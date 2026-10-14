@@ -3,6 +3,10 @@ import { formatDistanceToNow } from "date-fns";
 import { ChevronRight, RefreshCw, Shield, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { complianceAPI } from "../../../utils/complianceApi";
+import {
+	PROFILE_TYPE_LABELS,
+	profileTypeBadgeClass,
+} from "../../../utils/complianceProfiles";
 
 const DISPLAY_LIMIT = 5;
 
@@ -76,18 +80,14 @@ const ActiveBenchmarkScans = () => {
 											<span className="inline-flex items-center gap-1.5">
 												<RefreshCw className="h-3 w-3 animate-spin text-blue-600 dark:text-blue-400" />
 												<span
-													className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${
-														scan.profileType === "docker-bench"
-															? "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
-															: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
-													}`}
+													className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${profileTypeBadgeClass(
+														scan.profileType,
+													)}`}
 												>
 													<Shield className="h-3 w-3" />
-													{scan.profileType === "docker-bench"
-														? "Docker Bench"
-														: scan.profileType === "openscap"
-															? "OpenSCAP"
-															: scan.profileName || "Scanning"}
+													{PROFILE_TYPE_LABELS[scan.profileType] ||
+														scan.profileName ||
+														"Scanning"}
 												</span>
 											</span>
 										</td>

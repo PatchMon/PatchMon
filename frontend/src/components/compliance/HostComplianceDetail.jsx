@@ -14,6 +14,10 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { formatDate } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import {
+	MSCP_WARN_FINDING,
+	profileTypeLabel,
+} from "../../utils/complianceProfiles";
 
 const SEVERITY_COLORS = {
 	critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
@@ -111,8 +115,7 @@ const HostComplianceDetail = ({ hostId }) => {
 		? new Date(latest_scan.completed_at)
 		: null;
 	const profile_type = latest_scan?.compliance_profiles?.type;
-	const profile_label =
-		profile_type === "docker-bench" ? "Docker Bench" : "OpenSCAP";
+	const profile_label = profileTypeLabel(profile_type);
 
 	if (scan_loading) {
 		return (
@@ -383,6 +386,14 @@ const HostComplianceDetail = ({ hostId }) => {
 																	{title}
 																</span>
 															)}
+															{profile_type === "mscp" &&
+																["warn", "warning", "warned"].includes(
+																	String(row.status).toLowerCase(),
+																) && (
+																	<p className="mt-0.5 text-xs text-warning-700 dark:text-warning-300">
+																		{row.finding || MSCP_WARN_FINDING}
+																	</p>
+																)}
 														</td>
 														<td className="px-4 py-2 whitespace-nowrap">
 															<span
@@ -398,9 +409,7 @@ const HostComplianceDetail = ({ hostId }) => {
 															</span>
 														</td>
 														<td className="px-4 py-2 whitespace-nowrap text-sm text-secondary-500 dark:text-white">
-															{profile_type === "docker-bench"
-																? "Docker Bench"
-																: "OpenSCAP"}
+															{profile_label}
 														</td>
 													</tr>
 												);

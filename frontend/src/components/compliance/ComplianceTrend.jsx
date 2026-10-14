@@ -30,6 +30,7 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 	const hasDockerBench = trends.some(
 		(t) => t.compliance_profiles?.type === "docker-bench",
 	);
+	const hasMscp = trends.some((t) => t.compliance_profiles?.type === "mscp");
 
 	// Group data by date and profile type
 	const dateMap = new Map();
@@ -38,7 +39,12 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 		const type = t.compliance_profiles?.type || "unknown";
 
 		if (!dateMap.has(date)) {
-			dateMap.set(date, { date, openscap: null, dockerBench: null });
+			dateMap.set(date, {
+				date,
+				openscap: null,
+				dockerBench: null,
+				mscp: null,
+			});
 		}
 
 		const entry = dateMap.get(date);
@@ -47,6 +53,8 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 			entry.openscap = t.score;
 		} else if (type === "docker-bench") {
 			entry.dockerBench = t.score;
+		} else if (type === "mscp") {
+			entry.mscp = t.score;
 		}
 	});
 
@@ -123,7 +131,18 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 								connectNulls
 							/>
 						)}
-						{(hasOpenSCAP || hasDockerBench) && (
+						{hasMscp && (
+							<Line
+								type="monotone"
+								dataKey="mscp"
+								name="mSCP (macOS)"
+								stroke="#8b5cf6"
+								strokeWidth={2}
+								dot={{ fill: "#8b5cf6", r: 4 }}
+								connectNulls
+							/>
+						)}
+						{(hasOpenSCAP || hasDockerBench || hasMscp) && (
 							<Legend
 								wrapperStyle={{ paddingTop: "10px" }}
 								formatter={(value) => (

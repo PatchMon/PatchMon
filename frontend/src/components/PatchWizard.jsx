@@ -11,6 +11,7 @@ import {
 	ChevronUp,
 	Clock,
 	Eye,
+	Info,
 	RefreshCw,
 	Send,
 	Server,
@@ -140,6 +141,7 @@ async function runWithConcurrency(items, limit, worker) {
  *                      Windows-only per-package details for lockHosts flows.
  *                      Host discovery fills the same map on its own.
  *   presetHosts[].os_type  optional; enables the Windows behaviour.
+ *   notice             string - optional informational banner shown on every step.
  */
 export default function PatchWizard({
 	isOpen,
@@ -158,6 +160,7 @@ export default function PatchWizard({
 	patchTypeByRun,
 	windowsScopeByRun,
 	packageMeta,
+	notice,
 }) {
 	const queryClient = useQueryClient();
 	const { warning: toastWarning } = useToast();
@@ -1334,6 +1337,15 @@ export default function PatchWizard({
 								Approving {selectedTargetIds.size || "existing"} validated run
 								{selectedTargetIds.size !== 1 ? "s" : ""}. Packages and hosts
 								are fixed from the validation; you can still adjust timing.
+							</p>
+						</div>
+					)}
+
+					{notice && (
+						<div className="mb-3 flex items-start gap-2 rounded-lg bg-secondary-50 dark:bg-secondary-700/50 border border-secondary-200 dark:border-secondary-600 px-3 py-2">
+							<Info className="h-4 w-4 text-secondary-500 dark:text-secondary-300 mt-0.5 shrink-0" />
+							<p className="text-xs text-secondary-700 dark:text-secondary-200">
+								{notice}
 							</p>
 						</div>
 					)}

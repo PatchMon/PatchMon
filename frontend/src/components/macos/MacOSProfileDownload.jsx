@@ -1,4 +1,12 @@
-import { AlertTriangle, Download, Eye, EyeOff, RefreshCw } from "lucide-react";
+import {
+	AlertTriangle,
+	CheckSquare,
+	Download,
+	Eye,
+	EyeOff,
+	RefreshCw,
+	Square,
+} from "lucide-react";
 import { useId, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
 import { autoEnrollmentAPI } from "../../utils/api";
@@ -16,6 +24,7 @@ const MacOSProfileDownload = ({
 	const [pastedSecret, setPastedSecret] = useState("");
 	const [showSecret, setShowSecret] = useState(false);
 	const [isDownloading, setIsDownloading] = useState(false);
+	const [lockEnrolment, setLockEnrolment] = useState(true);
 	const effectiveSecret = secret || pastedSecret.trim();
 	const isUnrestricted =
 		!!restrictions &&
@@ -29,6 +38,7 @@ const MacOSProfileDownload = ({
 			const response = await autoEnrollmentAPI.downloadMacOSProfile(
 				tokenId,
 				effectiveSecret,
+				lockEnrolment,
 			);
 			const safeName = (tokenName || "auto-enrolment")
 				.replace(/[^A-Za-z0-9._-]+/g, "-")
@@ -118,6 +128,27 @@ const MacOSProfileDownload = ({
 					</div>
 				</div>
 			)}
+			<button
+				type="button"
+				aria-pressed={lockEnrolment}
+				onClick={() => setLockEnrolment(!lockEnrolment)}
+				className="flex items-start gap-2 text-left min-h-[44px] py-1"
+			>
+				{lockEnrolment ? (
+					<CheckSquare className="h-4 w-4 mt-0.5 flex-shrink-0 text-primary-600" />
+				) : (
+					<Square className="h-4 w-4 mt-0.5 flex-shrink-0 text-secondary-400" />
+				)}
+				<span>
+					<span className="block text-xs font-medium text-secondary-700 dark:text-white">
+						Lock enrolment
+					</span>
+					<span className="block text-xs text-secondary-500 dark:text-secondary-300">
+						Stops local administrators re-enrolling or uninstalling the agent
+						until the profile is removed via MDM.
+					</span>
+				</span>
+			</button>
 			<button
 				type="button"
 				onClick={handleDownload}

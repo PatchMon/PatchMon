@@ -2,9 +2,12 @@ import { useState } from "react";
 import { Bar } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import {
+	PROFILE_TYPE_LABELS,
+	PROFILE_TYPES,
+} from "../../../utils/complianceProfiles";
 import { getBarOptions } from "./chartOptions";
 
-const ROW_LABELS = ["OpenSCAP", "Docker Bench"];
 const PASSED_COLOR = "#10B981";
 const FAILED_COLOR = "#EF4444";
 const WARNINGS_COLOR = "#F59E0B";
@@ -25,19 +28,23 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 	const [show_skipped, set_show_skipped] = useState(false);
 
 	const profile_stats = data?.profile_type_stats || [];
-	const openscap = profile_stats.find((p) => p.type === "openscap");
-	const docker_bench = profile_stats.find((p) => p.type === "docker-bench");
+	const rows = PROFILE_TYPES.map((type) => {
+		const stats = profile_stats.find((p) => p.type === type);
+		return {
+			type,
+			label: PROFILE_TYPE_LABELS[type],
+			total: stats?.total_rules ?? 0,
+			values: getSegmentValues(stats),
+		};
+	}).filter((row) => row.type !== "mscp" || row.total > 0);
 
-	const osc = getSegmentValues(openscap);
-	const db = getSegmentValues(docker_bench);
-
-	const has_data =
-		(openscap?.total_rules ?? 0) > 0 || (docker_bench?.total_rules ?? 0) > 0;
+	const has_data = rows.some((row) => row.total > 0);
+	const series = (key) => rows.map((row) => row.values[key]);
 
 	const datasets = [
 		{
 			label: "Passed",
-			data: [osc.passed, db.passed],
+			data: series("passed"),
 			backgroundColor: PASSED_COLOR,
 			borderWidth: 0,
 			borderRadius: 4,
@@ -45,7 +52,7 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 		},
 		{
 			label: "Failed",
-			data: [osc.failed, db.failed],
+			data: series("failed"),
 			backgroundColor: FAILED_COLOR,
 			borderWidth: 0,
 			borderRadius: 4,
@@ -53,7 +60,7 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 		},
 		{
 			label: "Warnings",
-			data: [osc.warnings, db.warnings],
+			data: series("warnings"),
 			backgroundColor: WARNINGS_COLOR,
 			borderWidth: 0,
 			borderRadius: 4,
@@ -63,7 +70,7 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 			? [
 					{
 						label: "Skipped",
-						data: [osc.skipped, db.skipped],
+						data: series("skipped"),
 						backgroundColor: SKIPPED_COLOR,
 						borderWidth: 0,
 						borderRadius: 4,
@@ -74,7 +81,7 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 	];
 
 	const chart_data = {
-		labels: ROW_LABELS,
+		labels: rows.map((row) => row.label),
 		datasets,
 	};
 
@@ -84,10 +91,9 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 		plugins: { ...base_options.plugins },
 		scales: { ...base_options.scales },
 		onClick: (_event, elements) => {
-			if (elements.length > 0) {
-				const profile_type =
-					elements[0].index === 0 ? "openscap" : "docker-bench";
-				navigate(`/compliance?tab=hosts&profile_type=${profile_type}`);
+			const row = elements.length > 0 ? rows[elements[0].index] : null;
+			if (row) {
+				navigate(`/compliance?tab=hosts&profile_type=${row.type}`);
 			}
 		},
 		onHover: (event, elements) => {

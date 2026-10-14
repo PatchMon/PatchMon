@@ -4,6 +4,7 @@ import { DiWindows } from "react-icons/di";
 import {
 	SiAlmalinux,
 	SiAlpinelinux,
+	SiApple,
 	SiArchlinux,
 	SiCentos,
 	SiDebian,
@@ -15,7 +16,6 @@ import {
 	SiKalilinux,
 	SiLinux,
 	SiLinuxmint,
-	SiMacos,
 	SiManjaro,
 	SiOpensuse,
 	SiParrotsecurity,
@@ -108,7 +108,7 @@ export const getOSIcon = (osType) => {
 	if (os.includes("windows")) return DiWindows;
 
 	// macOS
-	if (os.includes("mac") || os.includes("darwin")) return SiMacos;
+	if (os.includes("mac") || os.includes("darwin")) return SiApple;
 
 	// pfSense (FreeBSD-based) – check before FreeBSD
 	if (os.includes("pfsense")) return SiPfsense;

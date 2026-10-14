@@ -7,6 +7,7 @@
 export const ALERT_LABEL_OVERRIDES = {
 	host_down: "Host Agent Down",
 	host_recovered: "Host Agent Recovered",
+	host_reenrolled: "Host re-enrolled",
 	// Add future overrides here.
 };
 

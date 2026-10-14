@@ -242,6 +242,12 @@ const ComplianceSettings = () => {
 					</button>
 				</div>
 
+				<p className="text-xs text-secondary-500 dark:text-secondary-400 mt-2">
+					macOS hosts use NIST mSCP instead of OpenSCAP. The mSCP content is
+					bundled in the macOS agent, so nothing is downloaded from this server;
+					each Mac shows its mSCP content version on its Compliance tab.
+				</p>
+
 				{serverSSGInfo !== undefined && ssgFileCount === 0 && (
 					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-2">
 						No SSG content configured on server

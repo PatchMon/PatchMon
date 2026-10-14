@@ -84,3 +84,11 @@ export const copyText = async (text) => {
 	document.body.removeChild(ta);
 	return ok;
 };
+
+export const APP_STORE_PATCH_NOTE =
+	"App Store updates are applied only when mas is installed and signed in on the Mac. Otherwise, update these apps through the App Store.";
+
+export const isAppStorePackage = (pkg) =>
+	[pkg?.category, pkg?.source_repository, pkg?.sourceRepository].some(
+		(v) => (v || "").toLowerCase() === "app-store",
+	);

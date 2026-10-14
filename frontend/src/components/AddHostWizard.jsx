@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DiWindows } from "react-icons/di";
-import { SiFreebsd, SiLinux, SiMacos } from "react-icons/si";
+import { SiApple, SiFreebsd, SiLinux } from "react-icons/si";
 import { Link, useNavigate } from "react-router-dom";
 import {
 	adminHostsAPI,
@@ -20,6 +20,7 @@ import {
 	hostGroupsAPI,
 	settingsAPI,
 } from "../utils/api";
+import { MSCP_SCANNER_LABEL } from "../utils/complianceProfiles";
 import { MACOS_PLATFORM } from "../utils/macosAgent";
 import { invalidateHostScope } from "../utils/queryScopes";
 import MacOSPackageInstall from "./macos/MacOSPackageInstall";
@@ -262,8 +263,6 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		try {
 			const response = await adminHostsAPI.create({
 				...formData,
-				compliance_enabled:
-					platform === MACOS_PLATFORM ? false : formData.compliance_enabled,
 				expected_platform: platform,
 			});
 			const data = response.data;
@@ -425,7 +424,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 										: "border-secondary-300 dark:border-secondary-600 hover:border-primary-400"
 								}`}
 							>
-								<SiMacos className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
+								<SiApple className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
 								<span className="text-sm font-medium">macOS</span>
 								<AlphaBadge className="mt-1" />
 							</button>
@@ -541,37 +540,42 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 										/>
 									</button>
 								</li>
-								{platform !== MACOS_PLATFORM && (
-									<li className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white dark:bg-secondary-700/50">
+								<li className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white dark:bg-secondary-700/50">
+									<span className="flex flex-col">
 										<span className="text-sm font-medium text-secondary-900 dark:text-white">
 											Compliance
 										</span>
-										<button
-											type="button"
-											role="switch"
-											aria-checked={formData.compliance_enabled}
-											onClick={() =>
-												setFormData({
-													...formData,
-													compliance_enabled: !formData.compliance_enabled,
-												})
-											}
-											className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
+										{platform === MACOS_PLATFORM && (
+											<span className="text-xs text-secondary-500 dark:text-secondary-300">
+												{MSCP_SCANNER_LABEL}
+											</span>
+										)}
+									</span>
+									<button
+										type="button"
+										role="switch"
+										aria-checked={formData.compliance_enabled}
+										onClick={() =>
+											setFormData({
+												...formData,
+												compliance_enabled: !formData.compliance_enabled,
+											})
+										}
+										className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
+											formData.compliance_enabled
+												? "bg-primary-600 dark:bg-primary-500"
+												: "bg-secondary-200 dark:bg-secondary-600"
+										}`}
+									>
+										<span
+											className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
 												formData.compliance_enabled
-													? "bg-primary-600 dark:bg-primary-500"
-													: "bg-secondary-200 dark:bg-secondary-600"
+													? "translate-x-5"
+													: "translate-x-1"
 											}`}
-										>
-											<span
-												className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-													formData.compliance_enabled
-														? "translate-x-5"
-														: "translate-x-1"
-												}`}
-											/>
-										</button>
-									</li>
-								)}
+										/>
+									</button>
+								</li>
 							</ul>
 						</div>
 						{error && (

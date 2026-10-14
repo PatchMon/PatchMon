@@ -23,11 +23,13 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import AppStoreBadge from "../components/macos/AppStoreBadge";
 import PatchWizard from "../components/PatchWizard";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { formatRelativeTime, packagesAPI } from "../utils/api";
+import { APP_STORE_PATCH_NOTE, isAppStorePackage } from "../utils/macosAgent";
 import {
 	hostOsType,
 	isBlockedUpdateReason,
@@ -354,6 +356,7 @@ const PackageDetail = () => {
 					<h1 className="text-xl sm:text-2xl font-semibold text-secondary-900 dark:text-white truncate">
 						{pkg.name}
 					</h1>
+					{isAppStorePackage(pkg) && <AppStoreBadge />}
 					{stats.updatesNeeded > 0 ? (
 						stats.securityUpdates > 0 ? (
 							<span className="badge-danger flex items-center gap-1">
@@ -1035,6 +1038,7 @@ const PackageDetail = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={[patchConfirmTarget.packageName]}
+					notice={isAppStorePackage(pkg) ? APP_STORE_PATCH_NOTE : undefined}
 					lockHosts
 					lockPackages
 					presetHosts={[
@@ -1067,6 +1071,7 @@ const PackageDetail = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={[pkg.name]}
+					notice={isAppStorePackage(pkg) ? APP_STORE_PATCH_NOTE : undefined}
 					restrictHostIds={selectedHostIds}
 					onSuccess={(mode, info) => {
 						handlePatchWizardSuccess(mode, info);

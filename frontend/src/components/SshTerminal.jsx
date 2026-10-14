@@ -60,19 +60,23 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 	const aiInputRef = useRef(null);
 	const currentLineRef = useRef(""); // Track current line for AI context
 
+	const isMacHost = isMacOSHost(host);
+	const defaultUsername = isMacHost ? "" : "root";
+	const usernamePlaceholder = isMacHost ? "Your macOS username" : "root";
+
 	// Load cached username from localStorage, keyed by host ID for per-host caching
 	const _getCachedUsername = () => {
-		if (!host?.id) return "root";
+		if (!host?.id) return defaultUsername;
 		try {
 			const cached = localStorage.getItem(`ssh_username_${host.id}`);
-			return cached || "root";
+			return cached || defaultUsername;
 		} catch {
-			return "root";
+			return defaultUsername;
 		}
 	};
 
 	const [sshConfig, setSshConfig] = useState({
-		username: "root", // Will be updated in useEffect when host is available
+		username: defaultUsername, // Will be updated in useEffect when host is available
 		password: "",
 		privateKey: "",
 		passphrase: "",
@@ -87,16 +91,16 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 	useEffect(() => {
 		if (host?.id) {
 			// Get cached username directly to avoid dependency issues
-			let cachedUsername = "root";
+			let cachedUsername = defaultUsername;
 			try {
 				const cached = localStorage.getItem(`ssh_username_${host.id}`);
-				cachedUsername = cached || "root";
+				cachedUsername = cached || defaultUsername;
 			} catch {
 				// localStorage might be disabled
 			}
 			setSshConfig((prev) => ({ ...prev, username: cachedUsername }));
 		}
-	}, [host?.id]);
+	}, [host?.id, defaultUsername]);
 
 	// Save username to localStorage when it changes (debounced on blur/connect)
 	const saveUsername = (username) => {
@@ -1015,6 +1019,33 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 								</div>
 							)}
 
+							{isMacHost && (
+								<div className="p-3 bg-secondary-700/50 border border-secondary-600 rounded text-xs text-secondary-200 space-y-1.5">
+									<p className="font-medium text-white">Connecting to a Mac</p>
+									<ol className="list-decimal list-inside space-y-1">
+										<li>
+											Turn on Remote Login in System Settings &gt; General &gt;
+											Sharing &gt; Remote Login.
+										</li>
+										<li>
+											To proxy through the agent, set{" "}
+											<code className="font-mono text-secondary-100">
+												ssh-proxy-enabled: true
+											</code>{" "}
+											in /etc/patchmon/config.yml, then restart the agent with{" "}
+											<code className="font-mono text-secondary-100">
+												sudo launchctl kickstart -k system/net.patchmon.agent
+											</code>
+											.
+										</li>
+										<li>
+											Sign in with your macOS username. Root login is disabled
+											on macOS.
+										</li>
+									</ol>
+								</div>
+							)}
+
 							{/* Connection Mode Toggle */}
 							<div className="flex gap-6 mb-1">
 								<label className="flex items-center gap-2 cursor-pointer group">
@@ -1156,7 +1187,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 											onBlur={(e) => saveUsername(e.target.value)}
 											autoComplete="username"
 											className="w-full px-3 py-2 text-sm bg-secondary-700 border border-secondary-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-											placeholder="root"
+											placeholder={usernamePlaceholder}
 											tabIndex="0"
 										/>
 									</div>
@@ -1226,7 +1257,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 											onBlur={(e) => saveUsername(e.target.value)}
 											autoComplete="username"
 											className="w-full px-3 py-2 text-sm bg-secondary-700 border border-secondary-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-											placeholder="root"
+											placeholder={usernamePlaceholder}
 											tabIndex="0"
 										/>
 									</div>

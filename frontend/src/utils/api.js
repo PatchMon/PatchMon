@@ -329,10 +329,10 @@ export const agentFileAPI = {
 };
 
 export const autoEnrollmentAPI = {
-	downloadMacOSProfile: (tokenId, secret) =>
+	downloadMacOSProfile: (tokenId, secret, lockEnrolment) =>
 		api.post(
 			`/auto-enrollment/tokens/${tokenId}/macos-profile`,
-			{ secret },
+			{ secret, lock_enrolment: lockEnrolment },
 			{ responseType: "blob" },
 		),
 };

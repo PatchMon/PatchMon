@@ -18,6 +18,7 @@ const TYPE_COLORS = {
 	host_down: "#ef4444",
 	server_update: "#8b5cf6",
 	agent_update: "#3b82f6",
+	host_reenrolled: "#f59e0b",
 };
 
 const AlertsByType = ({ alerts }) => {

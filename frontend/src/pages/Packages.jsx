@@ -27,13 +27,19 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import AppStoreBadge from "../components/macos/AppStoreBadge";
 import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, packagesAPI } from "../utils/api";
-import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
+import {
+	APP_STORE_PATCH_NOTE,
+	isAppStorePackage,
+	isMacOSHost,
+	MACOS_PATCH_ALL_TITLE,
+} from "../utils/macosAgent";
 import {
 	isPendingRestart,
 	RESTART_REQUIRED_BADGE,
@@ -471,6 +477,9 @@ const Packages = () => {
 		return packages || [];
 	}, [packages]);
 	const paginatedPackages = filteredAndSortedPackages;
+	const selectedIncludesAppStore = paginatedPackages.some(
+		(p) => selectedPackages.includes(p.name) && isAppStorePackage(p),
+	);
 	const selectableOnPage = paginatedPackages.filter(isPackageSelectable);
 	const allSelectableOnPageSelected =
 		selectableOnPage.length > 0 &&
@@ -581,10 +590,16 @@ const Packages = () => {
 								>
 									{pkg.name}
 								</div>
-								{pkg.category && (
-									<div className="text-xs text-secondary-400 dark:text-white">
-										Category: {pkg.category}
+								{isAppStorePackage(pkg) ? (
+									<div className="mt-0.5">
+										<AppStoreBadge />
 									</div>
+								) : (
+									pkg.category && (
+										<div className="text-xs text-secondary-400 dark:text-white">
+											Category: {pkg.category}
+										</div>
+									)
 								)}
 								{isWindowsHostFilter && (
 									<WindowsPackageTags info={windowsInfoFor(pkg)} />
@@ -1502,6 +1517,7 @@ const Packages = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={selectedPackages}
+					notice={selectedIncludesAppStore ? APP_STORE_PATCH_NOTE : undefined}
 					{...(hostFilter && hostFilter !== "all"
 						? {
 								lockHosts: true,
@@ -1551,6 +1567,7 @@ const Packages = () => {
 					mode="trigger"
 					patchType="patch_all"
 					lockHosts
+					notice={isMacOSHostFilter ? APP_STORE_PATCH_NOTE : undefined}
 					presetHosts={[
 						{
 							id: hostFilter,
