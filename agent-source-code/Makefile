@@ -69,11 +69,29 @@ build-windows:
 	@GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO_CMD) build $(BUILD_FLAGS) $(LDFLAGS) -o $(GOBIN)/$(BINARY_NAME)-windows-amd64.exe ./cmd/patchmon-agent
 	@GOOS=windows GOARCH=arm64 CGO_ENABLED=0 $(GO_CMD) build $(BUILD_FLAGS) $(LDFLAGS) -o $(GOBIN)/$(BINARY_NAME)-windows-arm64.exe ./cmd/patchmon-agent
 
-# Build all (Linux + FreeBSD + Windows) and copy to backend serve dirs
+# Build macOS binaries only (arm64, amd64)
+# The agent refuses a self-update that fails codesign -v, and Go only signs arm64.
+ADHOC_SIGN = $(if $(filter Darwin,$(shell uname -s)),codesign -s - -f,true)
+
+.PHONY: build-darwin
+build-darwin:
+	@mkdir -p $(BUILD_DIR)
+	@GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 $(GO_CMD) build $(BUILD_FLAGS) $(LDFLAGS) -o $(GOBIN)/$(BINARY_NAME)-darwin-arm64 ./cmd/patchmon-agent
+	@GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 $(GO_CMD) build $(BUILD_FLAGS) $(LDFLAGS) -o $(GOBIN)/$(BINARY_NAME)-darwin-amd64 ./cmd/patchmon-agent
+	@$(ADHOC_SIGN) $(GOBIN)/$(BINARY_NAME)-darwin-arm64 $(GOBIN)/$(BINARY_NAME)-darwin-amd64
+
+# Universal macOS binary (requires lipo). Kept out of the patchmon-agent-* glob the image build copies.
+.PHONY: build-darwin-universal
+build-darwin-universal: build-darwin
+	@mkdir -p $(GOBIN)/darwin-universal
+	@lipo -create -output $(GOBIN)/darwin-universal/$(BINARY_NAME) $(GOBIN)/$(BINARY_NAME)-darwin-arm64 $(GOBIN)/$(BINARY_NAME)-darwin-amd64
+	@$(ADHOC_SIGN) $(GOBIN)/darwin-universal/$(BINARY_NAME)
+
+# Build all (Linux + FreeBSD + Windows + macOS) and copy to backend serve dirs
 .PHONY: build-all
-build-all: build-linux build-freebsd build-windows
+build-all: build-linux build-freebsd build-windows build-darwin
 	@mkdir -p $(AGENTS_REPO) $(AGENTS_DOCKER)
-	@for f in $(GOBIN)/$(BINARY_NAME)-linux-* $(GOBIN)/$(BINARY_NAME)-freebsd-* $(GOBIN)/$(BINARY_NAME)-windows-*.exe; do \
+	@for f in $(GOBIN)/$(BINARY_NAME)-linux-* $(GOBIN)/$(BINARY_NAME)-freebsd-* $(GOBIN)/$(BINARY_NAME)-windows-*.exe $(GOBIN)/$(BINARY_NAME)-darwin-arm64 $(GOBIN)/$(BINARY_NAME)-darwin-amd64; do \
 		[ -f "$$f" ] && cp "$$f" $(AGENTS_REPO)/ && cp "$$f" $(AGENTS_DOCKER)/; \
 	done
 	@echo "Done. agents/ and docker/compose_dev_data/agents/ updated."
@@ -83,7 +101,7 @@ build-all: build-linux build-freebsd build-windows
 build-all-for-docker:
 	@mkdir -p ../agents-prebuilt
 	@$(MAKE) build-all
-	@cp $(BUILD_DIR)/$(BINARY_NAME)-linux-* $(BUILD_DIR)/$(BINARY_NAME)-freebsd-* $(BUILD_DIR)/$(BINARY_NAME)-windows-*.exe ../agents-prebuilt/ 2>/dev/null || true
+	@cp $(BUILD_DIR)/$(BINARY_NAME)-linux-* $(BUILD_DIR)/$(BINARY_NAME)-freebsd-* $(BUILD_DIR)/$(BINARY_NAME)-windows-*.exe $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 ../agents-prebuilt/ 2>/dev/null || true
 	@echo "Agent binaries copied to agents-prebuilt/"
 
 # Install dependencies
@@ -156,7 +174,9 @@ help:
 	@echo "  build-linux   Build Linux binaries (amd64, 386, arm64, arm)"
 	@echo "  build-freebsd Build FreeBSD binaries (amd64, 386, arm64, arm)"
 	@echo "  build-windows Build Windows binaries (amd64, arm64)"
-	@echo "  build-all     Build Linux + FreeBSD + Windows and copy to agents/"
+	@echo "  build-darwin  Build macOS binaries (arm64, amd64)"
+	@echo "  build-darwin-universal  Build a universal macOS binary with lipo"
+	@echo "  build-all     Build Linux + FreeBSD + Windows + macOS and copy to agents/"
 	@echo "  build-all-for-docker  Build all binaries into agents-prebuilt/ for local Docker build"
 	@echo "  deps          Install dependencies"
 	@echo "  test          Run tests"

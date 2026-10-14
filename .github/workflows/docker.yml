@@ -69,7 +69,8 @@ jobs:
           mkdir -p ../agents-prebuilt
           for target in "linux/amd64" "linux/arm64" "linux/386" "linux/arm" \
                         "freebsd/amd64" "freebsd/arm64" "freebsd/386" "freebsd/arm" \
-                        "windows/amd64" "windows/arm64"; do
+                        "windows/amd64" "windows/arm64" \
+                        "darwin/amd64" "darwin/arm64"; do
             GOOS=${target%/*}
             GOARCH=${target#*/}
             export GOOS GOARCH
@@ -85,6 +86,111 @@ jobs:
         with:
           name: agent-binaries
           path: agents-prebuilt/
+
+  # The pkg needs Apple tooling, so it cannot come from the Linux agent job.
+  # Signing secrets are withheld from pull_request_target so fork code is never
+  # signed with the Developer ID. A failure here must not block the image.
+  build-macos-pkg:
+    name: Build macOS installer package
+    runs-on: macos-latest
+    continue-on-error: true
+    if: |
+      github.event_name != 'pull_request_target' ||
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      contains(join(github.event.pull_request.labels.*.name, ', '), 'approved-for-build')
+    env:
+      HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
+      HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: ctx
+        uses: ./.github/actions/release-context
+        with:
+          token: ${{ github.token }}
+          fetch-notes: 'false'
+
+      - name: Set up Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: 'agent-source-code/go.mod'
+          cache-dependency-path: 'agent-source-code/go.sum'
+
+      - name: Import Developer ID certificates
+        if: env.HAS_SIGNING == 'true'
+        env:
+          APP_P12: ${{ secrets.MACOS_DEVELOPER_ID_APP_P12 }}
+          INSTALLER_P12: ${{ secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/patchmon-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          for name in app installer; do
+            case "$name" in app) p12="$APP_P12" ;; installer) p12="$INSTALLER_P12" ;; esac
+            printf '%s' "$p12" | base64 --decode > "$RUNNER_TEMP/$name.p12"
+            security import "$RUNNER_TEMP/$name.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" \
+              -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/pkgbuild
+            rm -f "$RUNNER_TEMP/$name.p12"
+          done
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          APP_ID="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+          INSTALLER_ID="$(security find-identity -v -p basic "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Installer: .*\)"$/\1/p' | head -n 1)"
+          if [ -z "$APP_ID" ] || [ -z "$INSTALLER_ID" ]; then
+            echo "::error::Developer ID Application or Installer identity not found in the imported certificates"
+            exit 1
+          fi
+          {
+            echo "SIGN_APP_IDENTITY=$APP_ID"
+            echo "SIGN_INSTALLER_IDENTITY=$INSTALLER_ID"
+            echo "SIGNING_KEYCHAIN=$KEYCHAIN"
+          } >> "$GITHUB_ENV"
+
+      - name: Write notary API key
+        if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          {
+            echo "NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+            echo "NOTARY_KEY_ID=$KEY_ID"
+            echo "NOTARY_ISSUER=$ISSUER"
+          } >> "$GITHUB_ENV"
+
+      - name: Build PatchMonAgent.pkg
+        env:
+          VERSION: ${{ steps.ctx.outputs.version }}
+        run: ./agent-source-code/packaging/macos/build-pkg.sh
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8"
+          if [ -n "${SIGNING_KEYCHAIN:-}" ]; then
+            security delete-keychain "$SIGNING_KEYCHAIN" || true
+          fi
+
+      - name: Upload macOS package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: agent-macos-pkg
+          path: agent-source-code/packaging/macos/build/PatchMonAgent.pkg
+          if-no-files-found: error
 
   build-server-binaries:
     name: Build server binaries
@@ -206,7 +312,8 @@ jobs:
 
   build-server:
     name: Build server image
-    needs: [build-agents, build-server-binaries]
+    needs: [build-agents, build-server-binaries, build-macos-pkg]
+    if: ${{ !cancelled() && needs.build-agents.result == 'success' && needs.build-server-binaries.result == 'success' }}
     runs-on: ubuntu-latest
     # id-token/attestations are scoped to this job rather than the workflow so
     # `build-agents` cannot mint a Sigstore token. They are needed by the
@@ -262,6 +369,14 @@ jobs:
         with:
           name: server-binaries
           path: server-prebuilt/
+
+      # Optional: the image ships without the pkg if the macOS job failed.
+      - name: Download macOS package
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: agent-macos-pkg
+          path: agents-prebuilt/
 
       - name: Log in to container registry (GHCR)
         if: github.event_name != 'pull_request_target'
@@ -369,7 +484,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server" >> "$GITHUB_OUTPUT"
-          echo "harbor=${HARBOR_REGISTRY}/pr/patchmon-server" >> "$GITHUB_OUTPUT"
+          echo "staging=${HARBOR_REGISTRY}/pr/patchmon-server" >> "$GITHUB_OUTPUT"
 
       # Source-side SBOM. This is not redundant with the image scan below:
       # the React frontend is bundled by Vite and then compiled into the Go
@@ -386,7 +501,7 @@ jobs:
           upload-artifact: false
 
       # Image SBOM: Alpine base packages plus the Go module graph of the
-      # server binary and the 10 bundled agent binaries (Go buildinfo survives
+      # server binary and the 12 bundled agent binaries (Go buildinfo survives
       # `-s -w`). Syft resolves a multi-arch index to linux/amd64; the module
       # and package sets do not differ by arch here.
       - name: Generate image SBOM
@@ -476,7 +591,7 @@ jobs:
         if: env.PUSHED == 'true' && env.HAS_HARBOR == 'true' && steps.build-harbor.outputs.digest != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ steps.img.outputs.harbor }}
+          subject-name: ${{ steps.img.outputs.staging }}
           subject-digest: ${{ steps.build-harbor.outputs.digest }}
           push-to-registry: true
 
@@ -489,7 +604,7 @@ jobs:
         if: env.PUSHED == 'true' && env.HAS_HARBOR == 'true' && steps.build-harbor.outputs.digest != '' && steps.build.outputs.digest != ''
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
-          subject-name: ${{ steps.img.outputs.harbor }}
+          subject-name: ${{ steps.img.outputs.staging }}
           subject-digest: ${{ steps.build-harbor.outputs.digest }}
           sbom-path: sbom-image.cdx.json
           push-to-registry: true
@@ -586,7 +701,7 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          expected=14
+          expected=16
           found=$(ls patchmon-* | wc -l)
           if [ "$found" -ne "$expected" ]; then
             echo "::error::expected ${expected} binaries, found ${found}"
@@ -598,6 +713,8 @@ jobs:
             chmod +x "$f"
             case "$f" in
               *windows*) pattern="PE32|MS Windows" ;;
+              *darwin-arm64) pattern="Mach-O 64-bit.*arm64" ;;
+              *darwin-amd64) pattern="Mach-O 64-bit.*x86_64" ;;
               *)         pattern="ELF" ;;
             esac
             if ! file "$f" | grep -qE "$pattern"; then

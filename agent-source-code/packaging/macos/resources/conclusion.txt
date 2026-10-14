@@ -1,0 +1,3 @@
+The PatchMon agent has been installed and its service is running.
+
+If this Mac has not been enrolled yet, click the PatchMon icon in the menu bar and paste the enrolment code from your PatchMon server. Until then the agent waits and retries in the background.

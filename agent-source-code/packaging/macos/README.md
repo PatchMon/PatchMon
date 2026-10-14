@@ -1,0 +1,63 @@
+# macOS installer package
+
+`build-pkg.sh` produces `build/PatchMonAgent.pkg`: a universal (arm64 + x86_64) agent at `/usr/local/libexec/patchmon/patchmon-agent` plus `/Applications/PatchMon Agent.app`. Needs macOS with Xcode command line tools and Go.
+
+## Build
+
+```sh
+# Unsigned (ad-hoc signed binary). Installs locally; Gatekeeper rejects it once downloaded.
+VERSION=2.1.0 ./build-pkg.sh
+
+# Without the menu-bar app
+VERSION=2.1.0 SKIP_APP=1 ./build-pkg.sh
+
+# Signed and notarised
+VERSION=2.1.0 \
+  SIGN_APP_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" \
+  SIGN_INSTALLER_IDENTITY="Developer ID Installer: <Name> (<TEAMID>)" \
+  NOTARY_PROFILE=patchmon-notary \
+  ./build-pkg.sh
+```
+
+Instead of `NOTARY_PROFILE`, CI passes an App Store Connect API key with `NOTARY_KEY` (path to the `.p8`), `NOTARY_KEY_ID` and `NOTARY_ISSUER`. Notarisation requires both identities.
+
+## One-off setup for signing
+
+1. In the Apple Developer portal (Account Holder role), create a **Developer ID Application** and a **Developer ID Installer** certificate and install both in the login keychain. Check with `security find-identity -v` (Application) and `security find-identity -v -p basic` (Installer).
+2. Store notary credentials in the keychain, using an app-specific password from appleid.apple.com:
+
+   ```sh
+   xcrun notarytool store-credentials patchmon-notary \
+     --apple-id <apple-id> --team-id <TEAMID> --password <app-specific-password>
+   ```
+
+   or with an App Store Connect API key: `--key AuthKey_XXXX.p8 --key-id <id> --issuer <issuer-uuid>`.
+
+## CI secrets (`docker.yml` job `build-macos-pkg`)
+
+| Secret | Content |
+|---|---|
+| `MACOS_DEVELOPER_ID_APP_P12` | base64 of the exported Developer ID Application `.p12` (cert + private key) |
+| `MACOS_DEVELOPER_ID_INSTALLER_P12` | base64 of the exported Developer ID Installer `.p12` |
+| `MACOS_CERT_PASSWORD` | export password of both `.p12` files |
+| `MACOS_NOTARY_KEY_ID` | App Store Connect API key ID |
+| `MACOS_NOTARY_ISSUER` | App Store Connect issuer UUID |
+| `MACOS_NOTARY_KEY_P8` | contents of `AuthKey_<id>.p8` |
+
+Without them the job builds an unsigned pkg. Signing is never attempted on `pull_request_target`.
+
+## Install behaviour
+
+- Two components, so Installer never rewrites the permissions of `/Applications` or `/usr/local`: `net.patchmon.agent.app.pkg` (the app, not relocatable, no version check) and `net.patchmon.agent.pkg` (the binary, carries the scripts). Uninstall forgets both receipts.
+
+- `preinstall` boots out `system/net.patchmon.agent` if an agent is already installed.
+- `postinstall` runs `patchmon-agent service install`, then `patchmon-agent enroll --from-managed-prefs` when `/Library/Managed Preferences/net.patchmon.agent.plist` exists and the host is not yet enrolled, then opens the app for the console user. Output goes to `/Library/Logs/PatchMon/install.log` (root, 0600). Works unattended (`installer -pkg PatchMonAgent.pkg -target /`, MDM).
+- `uninstall.sh` removes everything; its path list must match the darwin branch of `server-source-code/internal/agents/patchmon_remove.sh`.
+
+## Inspect a build
+
+```sh
+pkgutil --payload-files build/PatchMonAgent.pkg
+pkgutil --expand build/PatchMonAgent.pkg /tmp/pm-pkg && lsbom /tmp/pm-pkg/PatchMonAgent-component.pkg/Bom
+pkgutil --check-signature build/PatchMonAgent.pkg
+```
