@@ -31,6 +31,7 @@ import {
 } from "react";
 import { useToast } from "../contexts/ToastContext";
 import { formatDate, packagesAPI } from "../utils/api";
+import { isMacOSHost } from "../utils/macosAgent";
 import { patchingAPI, pollDryRunUntilDone } from "../utils/patchingApi";
 import { extraDependencies } from "../utils/patchRun";
 import {
@@ -175,6 +176,14 @@ export default function PatchWizard({
 		(presetHosts || []).length > 0 &&
 		(presetHosts || []).every((h) => isWindowsOs(hostOsType(h)));
 	const windowsPatchAll = isPatchAll && !isApprove && presetAllWindows;
+	const presetAllMacOS =
+		lockHosts &&
+		(presetHosts || []).length > 0 &&
+		(presetHosts || []).every((h) =>
+			isMacOSHost({ ...h, os_type: hostOsType(h) }),
+		);
+	const macosPatchAll = isPatchAll && !isApprove && presetAllMacOS;
+	const dryRunPatchAll = windowsPatchAll || macosPatchAll;
 
 	// --- Stable session identity ------------------------------------------
 	// Callers very commonly pass inline array/object literals for presetHosts,
@@ -215,8 +224,8 @@ export default function PatchWizard({
 				id: "validate",
 				label: "Validate",
 				// Approve mode already has a validation result on file.
-				// patch_all can only dry-run on Windows hosts.
-				hidden: isApprove || (isPatchAll && !windowsPatchAll),
+				// patch_all can only dry-run on Windows and macOS hosts.
+				hidden: isApprove || (isPatchAll && !dryRunPatchAll),
 			},
 			{ id: "timing", label: "Timing", hidden: false },
 			{
@@ -231,7 +240,7 @@ export default function PatchWizard({
 			},
 			{ id: "submit", label: "Submit", hidden: false },
 		],
-		[lockHosts, isApprove, isPatchAll, packagesAreFixed, windowsPatchAll],
+		[lockHosts, isApprove, isPatchAll, packagesAreFixed, dryRunPatchAll],
 	);
 	const steps = useMemo(() => allSteps.filter((s) => !s.hidden), [allSteps]);
 
@@ -739,12 +748,13 @@ export default function PatchWizard({
 
 	const canValidate = windowsPatchAll
 		? scopeValid
-		: !isApprove &&
-			!isPatchAll &&
-			selectedPkgs.length > 0 &&
-			selectedTargets.every(
-				(t) => packagesForTarget(t).length <= dryRunPackageLimit(t.osType),
-			);
+		: macosPatchAll ||
+			(!isApprove &&
+				!isPatchAll &&
+				selectedPkgs.length > 0 &&
+				selectedTargets.every(
+					(t) => packagesForTarget(t).length <= dryRunPackageLimit(t.osType),
+				));
 
 	const windowsScopeBody = (target) =>
 		isPatchAll && isWindowsTarget(target)
@@ -1446,7 +1456,9 @@ export default function PatchWizard({
 							<p className="text-sm text-secondary-600 dark:text-secondary-400 mb-4">
 								{windowsPatchAll
 									? "Run a dry-run validation to see which updates and apps would be installed. Nothing is downloaded or installed."
-									: "Run a dry-run validation to see exactly which packages will be updated on each host before committing."}
+									: macosPatchAll
+										? "Run a dry-run validation to see which Homebrew packages and macOS updates would be installed. Nothing is installed."
+										: "Run a dry-run validation to see exactly which packages will be updated on each host before committing."}
 							</p>
 							{!isValidating &&
 								Object.keys(validationByTarget).length === 0 && (
@@ -1969,7 +1981,7 @@ export default function PatchWizard({
 											: "No validation was run — submit will create pending approval runs directly."}
 								</div>
 							)}
-							{isPatchAll && !windowsPatchAll && (
+							{isPatchAll && !dryRunPatchAll && (
 								<div className="text-xs text-secondary-500 dark:text-secondary-400">
 									Patch All doesn't use dry-run validation, so submit will
 									create a pending approval run per host for a second approver
@@ -2495,7 +2507,7 @@ export default function PatchWizard({
 							<div className="flex gap-2">
 								{!validationDone &&
 									!isValidating &&
-									(canValidate || windowsPatchAll) && (
+									(canValidate || dryRunPatchAll) && (
 										<button
 											type="button"
 											onClick={goNext}
@@ -2516,7 +2528,7 @@ export default function PatchWizard({
 										<ArrowRight className="h-4 w-4" />
 									</button>
 								)}
-								{!canValidate && !validationDone && !windowsPatchAll && (
+								{!canValidate && !validationDone && !dryRunPatchAll && (
 									<button
 										type="button"
 										onClick={goNext}

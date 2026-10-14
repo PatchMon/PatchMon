@@ -1,16 +1,28 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle, Copy, Download, RefreshCw, Wifi, X } from "lucide-react";
+import {
+	CheckCircle,
+	Copy,
+	Download,
+	Package,
+	RefreshCw,
+	Server,
+	Terminal,
+	Wifi,
+	X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DiWindows } from "react-icons/di";
-import { SiFreebsd, SiLinux } from "react-icons/si";
-import { useNavigate } from "react-router-dom";
+import { SiFreebsd, SiLinux, SiMacos } from "react-icons/si";
+import { Link, useNavigate } from "react-router-dom";
 import {
 	adminHostsAPI,
 	dashboardAPI,
 	hostGroupsAPI,
 	settingsAPI,
 } from "../utils/api";
+import { MACOS_PLATFORM } from "../utils/macosAgent";
 import { invalidateHostScope } from "../utils/queryScopes";
+import MacOSPackageInstall from "./macos/MacOSPackageInstall";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import ModalPortal from "./ui/ModalPortal";
 
@@ -40,7 +52,7 @@ const hasInitialReport = (hostData) => {
 
 const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const [step, setStep] = useState(1);
-	const [platform, setPlatform] = useState("linux"); // linux | freebsd | windows
+	const [platform, setPlatform] = useState("linux"); // linux | freebsd | windows | macos
 	const [formData, setFormData] = useState({
 		friendly_name: "",
 		hostGroupIds: [],
@@ -96,7 +108,9 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		const params = new URLSearchParams();
 		if (platform === "freebsd") params.set("os", "freebsd");
 		if (platform === "windows") params.set("os", "windows");
-		if (force && platform !== "windows") params.set("force", "true");
+		if (platform === MACOS_PLATFORM) params.set("os", "darwin");
+		if (force && platform !== "windows" && platform !== MACOS_PLATFORM)
+			params.set("force", "true");
 		const qs = params.toString();
 		return qs ? `${base}?${qs}` : base;
 	};
@@ -126,9 +140,21 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		return force ? `${base} -s -- --force` : base;
 	};
 
+	const pollFromStep = platform === MACOS_PLATFORM ? 3 : 4;
+
+	useEffect(() => {
+		if (step === 3 && pollFromStep === 3 && connectionStage !== "waiting")
+			setStep(4);
+	}, [step, pollFromStep, connectionStage]);
+
 	// Poll for connection (steps 4–7)
 	useEffect(() => {
-		if (step < 4 || !createdHost?.api_id || connectionStage === "done") return;
+		if (
+			step < pollFromStep ||
+			!createdHost?.api_id ||
+			connectionStage === "done"
+		)
+			return;
 		let isMounted = true;
 		let pollInterval;
 		const fetchStatus = async () => {
@@ -194,6 +220,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		};
 	}, [
 		step,
+		pollFromStep,
 		createdHost?.api_id,
 		createdHost?.id,
 		connectionStage,
@@ -349,7 +376,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							Select the operating system of the host you want to add. The
 							install command will match this choice.
 						</p>
-						<div className="grid grid-cols-3 gap-4">
+						<div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
 							<button
 								type="button"
 								onClick={() => setPlatform("linux")}
@@ -385,6 +412,21 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							>
 								<DiWindows className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
 								<span className="text-sm font-medium">Windows</span>
+							</button>
+							<button
+								type="button"
+								onClick={() => setPlatform(MACOS_PLATFORM)}
+								className={`flex flex-col items-center justify-center p-6 rounded-lg border-2 transition-all ${
+									platform === MACOS_PLATFORM
+										? "border-primary-500 bg-primary-50 dark:bg-primary-900/30"
+										: "border-secondary-300 dark:border-secondary-600 hover:border-primary-400"
+								}`}
+							>
+								<SiMacos className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
+								<span className="text-sm font-medium">macOS</span>
+								<span className="mt-1 text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded">
+									Alpha
+								</span>
 							</button>
 						</div>
 						<div className="flex justify-end pt-2">
@@ -556,7 +598,98 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 				)}
 
 				{/* Step 3: Copy command */}
-				{step === 3 && createdHost && (
+				{step === 3 && createdHost && platform === MACOS_PLATFORM && (
+					<div className="space-y-4">
+						<p className="text-sm text-secondary-600 dark:text-white">
+							Choose how to install the agent on this Mac. macOS support is in
+							alpha. The wizard moves on by itself once the agent connects.
+						</p>
+						<ServerUrlCorsWarning enabled={isOpen} />
+
+						<section className="border-2 border-primary-300 dark:border-primary-700 rounded-lg p-4 space-y-3">
+							<div className="flex items-center gap-2 flex-wrap">
+								<Package className="h-5 w-5 text-primary-600 dark:text-primary-400" />
+								<h4 className="text-sm font-semibold text-secondary-900 dark:text-white">
+									Installer package
+								</h4>
+								<span className="badge-primary">Recommended</span>
+							</div>
+							<MacOSPackageInstall
+								hostId={createdHost.id}
+								apiKey={plaintextApiKey}
+							/>
+						</section>
+
+						<section className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 space-y-3">
+							<div className="flex items-center gap-2">
+								<Terminal className="h-5 w-5 text-secondary-600 dark:text-secondary-300" />
+								<h4 className="text-sm font-semibold text-secondary-900 dark:text-white">
+									Terminal
+								</h4>
+							</div>
+							<p className="text-sm text-secondary-600 dark:text-white">
+								Run this in Terminal on the Mac. It asks for your administrator
+								password.
+							</p>
+							<input
+								type="text"
+								readOnly
+								aria-label="Install command"
+								value={`curl ${curlFlags} "${buildInstallUrl()}" -H "X-API-ID: ${createdHost.api_id}" -H "X-API-KEY: ${plaintextApiKey}" | ${getShellCommand(false)}`}
+								className="w-full px-3 py-2 border-2 border-secondary-300 dark:border-secondary-600 rounded-lg bg-secondary-50 dark:bg-secondary-900 text-xs font-mono break-all"
+							/>
+							<button
+								type="button"
+								onClick={handleCopy}
+								className="btn-outline w-full flex items-center justify-center gap-2 min-h-[44px]"
+							>
+								<Copy className="h-4 w-4" />
+								Copy command
+							</button>
+						</section>
+
+						<section className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 space-y-2">
+							<div className="flex items-center gap-2">
+								<Server className="h-5 w-5 text-secondary-600 dark:text-secondary-300" />
+								<h4 className="text-sm font-semibold text-secondary-900 dark:text-white">
+									Fleet / MDM
+								</h4>
+							</div>
+							<p className="text-sm text-secondary-600 dark:text-white">
+								For many Macs, create a direct host auto-enrolment token in{" "}
+								<Link
+									to="/settings/integrations?tab=auto-enrollment-direct"
+									className="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 underline"
+								>
+									Settings &gt; Integrations
+								</Link>{" "}
+								and download its macOS configuration profile. Deploy the profile
+								and the package through your MDM, or install the package
+								silently:
+							</p>
+							<code className="block w-full px-3 py-2 rounded-lg bg-secondary-50 dark:bg-secondary-900 text-xs font-mono text-secondary-900 dark:text-white break-all">
+								sudo installer -pkg PatchMonAgent.pkg -target /
+							</code>
+						</section>
+
+						<div className="flex items-center justify-center gap-2 text-xs text-secondary-500 dark:text-secondary-300">
+							<RefreshCw className="h-4 w-4 animate-spin" />
+							<span>Waiting for the agent to connect...</span>
+						</div>
+
+						<div className="flex justify-between pt-2">
+							<button
+								type="button"
+								onClick={() => setStep(2)}
+								className="px-6 py-3 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border-2 border-secondary-300 dark:border-secondary-600 rounded-lg min-h-[44px]"
+							>
+								Back
+							</button>
+						</div>
+					</div>
+				)}
+
+				{step === 3 && createdHost && platform !== MACOS_PLATFORM && (
 					<div className="space-y-4">
 						<p className="text-sm text-secondary-600 dark:text-white">
 							Run this command on your{" "}

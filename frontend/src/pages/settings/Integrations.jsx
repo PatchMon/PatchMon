@@ -15,11 +15,21 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import MacOSProfileDownload from "../../components/macos/MacOSProfileDownload";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
+
+const INTEGRATION_TABS = [
+	"proxmox",
+	"auto-enrollment-direct",
+	"scoped-credentials",
+	"gethomepage",
+	"docker",
+	"checkmk",
+];
 
 // Checkmk CSV export: format per https://docs.checkmk.com/latest/en/hosts_setup.html#import
 const CHECKMK_CSV_DELIMITER = ";";
@@ -156,7 +166,13 @@ const Integrations = () => {
 	const token_base64_id = useId();
 	const gethomepage_config_id = useId();
 
-	const [activeTab, setActiveTab] = useState("proxmox");
+	const [searchParams] = useSearchParams();
+	const [activeTab, setActiveTab] = useState(() =>
+		INTEGRATION_TABS.includes(searchParams.get("tab"))
+			? searchParams.get("tab")
+			: "proxmox",
+	);
+	const [macos_profile_token_id, setMacosProfileTokenId] = useState(null);
 	const [tokens, setTokens] = useState([]);
 	const [host_groups, setHostGroups] = useState([]);
 	const [loading, setLoading] = useState(true);
@@ -1042,6 +1058,22 @@ const Integrations = () => {
 														<button
 															type="button"
 															onClick={() =>
+																setMacosProfileTokenId(
+																	macos_profile_token_id === token.id
+																		? null
+																		: token.id,
+																)
+															}
+															aria-expanded={
+																macos_profile_token_id === token.id
+															}
+															className="px-3 py-1 text-xs md:text-sm rounded bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
+														>
+															macOS profile
+														</button>
+														<button
+															type="button"
+															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
 															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
@@ -1050,6 +1082,22 @@ const Integrations = () => {
 														</button>
 													</div>
 												</div>
+												{macos_profile_token_id === token.id && (
+													<div className="mt-4 pt-4 border-t border-secondary-200 dark:border-secondary-600">
+														<div className="flex items-center gap-2 mb-2">
+															<h5 className="text-sm font-medium text-secondary-900 dark:text-white">
+																macOS configuration profile
+															</h5>
+															<span className="text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded">
+																Alpha
+															</span>
+														</div>
+														<MacOSProfileDownload
+															tokenId={token.id}
+															tokenName={token.token_name}
+														/>
+													</div>
+												)}
 											</div>
 										))}
 								</div>
@@ -2378,6 +2426,22 @@ const Integrations = () => {
 													FRIENDLY_NAME="My Server" sh
 												</code>
 											</p>
+
+											<div className="mt-6">
+												<div className="flex items-center gap-2 mb-2">
+													<span className="block text-sm font-medium text-secondary-700 dark:text-white">
+														macOS configuration profile
+													</span>
+													<span className="text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded">
+														Alpha
+													</span>
+												</div>
+												<MacOSProfileDownload
+													tokenId={new_token.id}
+													tokenName={new_token.token_name}
+													secret={new_token.token_secret}
+												/>
+											</div>
 										</div>
 									)}
 

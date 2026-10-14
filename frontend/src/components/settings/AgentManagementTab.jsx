@@ -9,7 +9,12 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { agentVersionAPI, getGlobalTimezone } from "../../utils/api";
+import {
+	agentFileAPI,
+	agentVersionAPI,
+	getGlobalTimezone,
+} from "../../utils/api";
+import { blobErrorMessage, saveBlobResponse } from "../../utils/macosAgent";
 
 const AgentManagementTab = () => {
 	const [toasts, setToasts] = useState([]);
@@ -170,6 +175,25 @@ const AgentManagementTab = () => {
 			showToast(`Download failed: ${err.message}`, "error");
 		}
 	};
+
+	const handleMacOSPackageDownload = async () => {
+		try {
+			const response = await agentFileAPI.downloadMacOSPackage();
+			const filename = saveBlobResponse(response, "PatchMonAgent.pkg");
+			showToast(`Downloaded ${filename}`, "success");
+		} catch (err) {
+			showToast(
+				err?.response?.status === 404
+					? "The macOS installer package is not available on this server"
+					: await blobErrorMessage(err, "Download failed"),
+				"error",
+			);
+		}
+	};
+
+	const hasDarwinBinaries = versionInfo?.supportedArchitectures?.some((arch) =>
+		arch.startsWith("darwin-"),
+	);
 
 	return (
 		<div className="space-y-6">
@@ -413,6 +437,30 @@ const AgentManagementTab = () => {
 								</div>
 							))}
 						</div>
+						{hasDarwinBinaries && (
+							<div className="mt-3 flex items-center justify-between gap-2 px-3 md:px-4 py-2 md:py-3 bg-secondary-50 dark:bg-secondary-700 rounded-lg border border-secondary-200 dark:border-secondary-600">
+								<div className="flex items-center gap-2 min-w-0">
+									<code className="text-xs md:text-sm font-mono text-secondary-700 dark:text-white truncate">
+										PatchMonAgent.pkg
+									</code>
+									<span className="text-xs text-secondary-500 dark:text-secondary-300 truncate">
+										macOS installer
+									</span>
+									<span className="text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded flex-shrink-0">
+										Alpha
+									</span>
+								</div>
+								<button
+									type="button"
+									onClick={handleMacOSPackageDownload}
+									className="flex-shrink-0 p-1.5 rounded-lg text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/30 transition-colors"
+									title="Download macOS installer package"
+									aria-label="Download macOS installer package"
+								>
+									<Download className="h-4 w-4" />
+								</button>
+							</div>
+						)}
 					</div>
 				)}
 		</div>

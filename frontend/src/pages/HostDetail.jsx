@@ -80,6 +80,7 @@ import {
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
 import { shortImageId } from "../utils/docker";
+import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
@@ -351,7 +352,9 @@ const HostDetail = () => {
 			? "Install pending Windows updates and winget app upgrades on this host"
 			: isFreeBSDHost
 				? "Run FreeBSD base-system and pkg updates on this host"
-				: "Run system package updates on this host";
+				: isMacOSHost(host)
+					? MACOS_PATCH_ALL_TITLE
+					: "Run system package updates on this host";
 
 	const deleteHostMutation = useMutation({
 		mutationFn: (hostId) => adminHostsAPI.delete(hostId),

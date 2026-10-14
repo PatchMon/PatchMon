@@ -33,6 +33,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, packagesAPI } from "../utils/api";
+import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import {
 	isPendingRestart,
 	RESTART_REQUIRED_BADGE,
@@ -450,6 +451,11 @@ const Packages = () => {
 			.toLowerCase()
 			.includes("windows");
 
+	const isMacOSHostFilter =
+		hostFilter &&
+		hostFilter !== "all" &&
+		isMacOSHost(hosts?.find((h) => h.id === hostFilter));
+
 	const windowsInfoFor = (pkg) =>
 		windowsPatchInfo(
 			pkg.packageHosts?.find((h) => h.hostId === hostFilter) || {
@@ -818,7 +824,9 @@ const Packages = () => {
 							title={
 								isWindowsHostFilter
 									? "Install pending Windows updates and winget app upgrades on this host"
-									: "Run system package updates on this host"
+									: isMacOSHostFilter
+										? MACOS_PATCH_ALL_TITLE
+										: "Run system package updates on this host"
 							}
 						>
 							<Wrench className="h-4 w-4" />

@@ -20,6 +20,7 @@ import {
 // Note: Auth is handled via httpOnly cookies - no need for useAuth token
 import { useSidebar } from "../contexts/SidebarContext";
 import { aiAPI, settingsAPI } from "../utils/api";
+import { isMacOSHost } from "../utils/macosAgent";
 import ModalPortal from "./ui/ModalPortal";
 
 /** Remove line breaks from values before logging to avoid log injection (CWE-117). */
@@ -240,6 +241,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 		const base = `${serverUrl}/api/v1/hosts/install`;
 		const params = new URLSearchParams();
 		if (host?.expected_platform === "freebsd") params.set("os", "freebsd");
+		if (isMacOSHost(host)) params.set("os", "darwin");
 		const installUrl = params.toString() ? `${base}?${params}` : base;
 		const shell_cmd = host?.expected_platform === "freebsd" ? "sh" : "sudo sh";
 		return `curl ${curlFlags} "${installUrl}" -H "X-API-ID: ${host.api_id}" -H "X-API-KEY: ${host.api_key}" | ${shell_cmd}`;
