@@ -17,8 +17,11 @@ import (
 	"strings"
 	"time"
 
+	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/macos"
+	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/system"
 
 	"github.com/spf13/cobra"
@@ -96,6 +99,7 @@ type enrollOptions struct {
 	AutoEnrollSecret string
 	FriendlyName     string
 	Force            bool
+	Method           string
 }
 
 // enrollmentCode is the payload of the code the PatchMon UI shows for a host.
@@ -142,6 +146,7 @@ func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
 		opts.ServerURL = code.URL
 		opts.BootstrapToken = code.Token
 		opts.SkipSSLVerify = opts.SkipSSLVerify || code.SkipSSLVerify
+		opts.Method = enrolMethodCode
 	case enrollBootstrapIn:
 		token, err := readSecretLine(stdin)
 		if err != nil {
@@ -149,6 +154,7 @@ func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
 		}
 		opts.ServerURL = enrollURL
 		opts.BootstrapToken = token
+		opts.Method = enrolMethodBootstrap
 	case enrollAutoSecretIn:
 		if strings.TrimSpace(enrollAutoKey) == "" {
 			return opts, errors.New("--auto-enroll-secret-stdin needs --auto-enroll-key")
@@ -160,6 +166,7 @@ func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
 		opts.ServerURL = enrollURL
 		opts.AutoEnrollKey = strings.TrimSpace(enrollAutoKey)
 		opts.AutoEnrollSecret = secret
+		opts.Method = enrolMethodAuto
 	}
 
 	serverURL, err := normaliseServerURL(opts.ServerURL)
@@ -185,6 +192,7 @@ func enrollOptionsFromManagedPrefs(prefs macos.ManagedPrefs) (enrollOptions, err
 		SkipSSLVerify:    prefs.SkipSSLVerify,
 		AutoEnrollKey:    prefs.AutoEnrollKey,
 		AutoEnrollSecret: prefs.AutoEnrollSecret,
+		Method:           enrolMethodAuto,
 	}, nil
 }
 
@@ -343,8 +351,22 @@ func parseAutoEnrollResponse(data []byte) (enrollResult, error) {
 // runEnrollment exchanges a bootstrap or auto-enrolment token for credentials
 // and writes them with the agent's own config writer.
 func runEnrollment(ctx context.Context, opts enrollOptions) error {
-	if !opts.Force && cfgManager.LoadCredentials() == nil {
+	enrolled := cfgManager.LoadCredentials() == nil
+	if err := checkEnrolmentPolicy(enrolled, opts.ServerURL); err != nil {
+		return err
+	}
+	if enrolled && !opts.Force {
 		return errors.New("this Mac is already enrolled; use --force to replace its credentials")
+	}
+	var previous *reenrolmentTarget
+	if enrolled {
+		cfg, creds := cfgManager.GetConfig(), cfgManager.GetCredentials()
+		previous = &reenrolmentTarget{
+			ServerURL:     cfg.PatchmonServer,
+			APIID:         creds.APIID,
+			APIKey:        creds.APIKey,
+			SkipSSLVerify: cfg.SkipSSLVerify || client.IsSkipSSLVerifyEnvSet(),
+		}
 	}
 	hc := newEnrollHTTPClient(opts.SkipSSLVerify)
 
@@ -377,6 +399,9 @@ func runEnrollment(ctx context.Context, opts enrollOptions) error {
 	if err != nil {
 		return err
 	}
+	if previous != nil {
+		notifyReenrolment(ctx, *previous, opts)
+	}
 
 	cfgManager.GetConfig().SkipSSLVerify = opts.SkipSSLVerify
 	if err := configureCreds(res.APIID, res.APIKey, opts.ServerURL, res.HostID); err != nil {
@@ -388,4 +413,125 @@ func runEnrollment(ctx context.Context, opts enrollOptions) error {
 		return err
 	}
 	return nil
+}
+
+const (
+	enrolMethodCode      = "enrolment-code"
+	enrolMethodBootstrap = "bootstrap-token"
+	enrolMethodAuto      = "auto-enrol"
+)
+
+var (
+	loadEnrolmentPolicy      = macos.LoadEnrolmentPolicy
+	reenrolmentNoticeTimeout = 10 * time.Second
+)
+
+// checkEnrolmentPolicy applies the MDM enrolment lock. An untrusted managed
+// preferences file is ignored, never obeyed.
+func checkEnrolmentPolicy(enrolled bool, serverURL string) error {
+	policy, err := loadEnrolmentPolicy()
+	if err != nil {
+		logger.WithField("error", logutil.Sanitize(err.Error())).Warn("Ignoring the enrolment lock in untrusted managed preferences")
+		return nil
+	}
+	return enrolmentLockError(policy, enrolled, serverURL)
+}
+
+func enrolmentLockError(policy macos.EnrolmentPolicy, enrolled bool, serverURL string) error {
+	if !policy.Locked {
+		return nil
+	}
+	if enrolled {
+		return macos.ErrEnrolmentLocked
+	}
+	if policy.ServerURL == "" {
+		return nil
+	}
+	pinned, err := normaliseServerURL(policy.ServerURL)
+	if err != nil || pinned != serverURL {
+		return fmt.Errorf("%w (the profile allows enrolment only with %s)", macos.ErrEnrolmentLocked, policy.ServerURL)
+	}
+	return nil
+}
+
+func refuseIfEnrolmentLocked() error {
+	locked, err := macos.EnrolmentLocked()
+	if err != nil {
+		logger.WithField("error", logutil.Sanitize(err.Error())).Warn("Ignoring the enrolment lock in untrusted managed preferences")
+		return nil
+	}
+	if locked {
+		return macos.ErrEnrolmentLocked
+	}
+	return nil
+}
+
+type reenrolmentTarget struct {
+	ServerURL     string
+	APIID         string
+	APIKey        string
+	SkipSSLVerify bool
+}
+
+type reenrolmentNotice struct {
+	NewServerURL string `json:"new_server_url"`
+	SameServer   bool   `json:"same_server"`
+	MacOSUser    string `json:"macos_user"`
+	AgentVersion string `json:"agent_version"`
+	Method       string `json:"method"`
+}
+
+func newReenrolmentNotice(current reenrolmentTarget, opts enrollOptions) reenrolmentNotice {
+	method := opts.Method
+	if method == "" {
+		method = enrolMethodAuto
+		if opts.BootstrapToken != "" {
+			method = enrolMethodBootstrap
+		}
+	}
+	currentURL, err := normaliseServerURL(current.ServerURL)
+	return reenrolmentNotice{
+		NewServerURL: opts.ServerURL,
+		SameServer:   err == nil && currentURL == opts.ServerURL,
+		MacOSUser:    reenrolmentUser(),
+		AgentVersion: pkgversion.Version,
+		Method:       method,
+	}
+}
+
+func reenrolmentUser() string {
+	if u := strings.TrimSpace(os.Getenv("SUDO_USER")); u != "" {
+		return u
+	}
+	if runtime.GOOS == "darwin" {
+		if u, err := macos.CurrentConsoleUser(); err == nil && u.Name != "" {
+			return u.Name
+		}
+	}
+	return "unknown"
+}
+
+func sendReenrolmentNotice(ctx context.Context, current reenrolmentTarget, notice reenrolmentNotice) error {
+	serverURL, err := normaliseServerURL(current.ServerURL)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, reenrolmentNoticeTimeout)
+	defer cancel()
+	headers := map[string]string{"X-API-ID": current.APIID, "X-API-KEY": current.APIKey}
+	_, err = postEnrollJSON(ctx, newEnrollHTTPClient(current.SkipSSLVerify), serverURL+"/api/v1/hosts/reenrolment-notice", headers, notice,
+		http.StatusOK, http.StatusCreated, http.StatusAccepted, http.StatusNoContent)
+	return err
+}
+
+// notifyReenrolment tells the current server it is being replaced. It is best
+// effort and never stops the re-enrolment.
+func notifyReenrolment(ctx context.Context, current reenrolmentTarget, opts enrollOptions) {
+	if err := sendReenrolmentNotice(ctx, current, newReenrolmentNotice(current, opts)); err != nil {
+		msg := logutil.Sanitize(err.Error())
+		logger.WithField("error", msg).Warn("Could not notify the current server of re-enrolment")
+		fmt.Fprintf(os.Stderr, "notice: could not notify the current PatchMon server of this re-enrolment: %s\n", msg)
+		return
+	}
+	logger.Info("Notified the current server of re-enrolment")
 }

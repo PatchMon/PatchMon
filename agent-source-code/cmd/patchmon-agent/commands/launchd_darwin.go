@@ -91,6 +91,7 @@ func launchdStatus() serviceStatus {
 	if out, err := launchctl("print", launchdTarget); err == nil {
 		parseLaunchctlPrint(out, &st)
 	}
+	st.EnrolmentLocked, _ = macos.EnrolmentLocked()
 	return st
 }
 

@@ -50,6 +50,9 @@ var serviceUninstallCmd = &cobra.Command{
 		if err := requireMacOSRoot(cmd); err != nil {
 			return err
 		}
+		if err := refuseIfEnrolmentLocked(); err != nil {
+			return err
+		}
 		if err := launchdUninstall(); err != nil {
 			return err
 		}
@@ -88,14 +91,15 @@ func requireMacOSRoot(cmd *cobra.Command) error {
 }
 
 type serviceStatus struct {
-	Label        string `json:"label"`
-	PlistPath    string `json:"plist_path"`
-	BinaryPath   string `json:"binary_path"`
-	Installed    bool   `json:"installed"`
-	Loaded       bool   `json:"loaded"`
-	Running      bool   `json:"running"`
-	PID          int    `json:"pid,omitempty"`
-	LastExitCode *int   `json:"last_exit_code,omitempty"`
+	Label           string `json:"label"`
+	PlistPath       string `json:"plist_path"`
+	BinaryPath      string `json:"binary_path"`
+	Installed       bool   `json:"installed"`
+	Loaded          bool   `json:"loaded"`
+	Running         bool   `json:"running"`
+	PID             int    `json:"pid,omitempty"`
+	LastExitCode    *int   `json:"last_exit_code,omitempty"`
+	EnrolmentLocked bool   `json:"enrolment_locked"`
 }
 
 var (
