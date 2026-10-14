@@ -22,8 +22,10 @@ struct MenuContent: View {
             if let url = store.serverURL { AgentActions.openServer(url) }
         }
         .disabled(store.serverURL == nil)
-        Button("View Logs") { AgentActions.viewLogs() }
-            .disabled(!store.logExists)
+        Button("View Logs") {
+            if let path = store.logPath { AgentActions.viewLogs(path) }
+        }
+        .disabled(store.logPath == nil)
         Button("Restart Agent") {
             AgentActions.restartAgent { await store.refresh() }
         }

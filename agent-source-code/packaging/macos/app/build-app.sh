@@ -15,13 +15,14 @@ rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 cp "$BIN_DIR/PatchMonAgent" "$BUNDLE/Contents/MacOS/$APP_NAME"
 cp Resources/Info.plist "$BUNDLE/Contents/Info.plist"
+cp Resources/MenuBarLogo.pdf "$BUNDLE/Contents/Resources/"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$BUNDLE/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "${VERSION%%[-+]*}" "$BUNDLE/Contents/Info.plist"
 plutil -lint "$BUNDLE/Contents/Info.plist" >/dev/null
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-swift make-icon.swift "$WORK/icon.png"
+swift make-icon.swift Resources/AppLogo.pdf "$WORK/icon.png"
 ICONSET="$WORK/AppIcon.iconset"
 mkdir "$ICONSET"
 for size in 16 32 128 256 512; do

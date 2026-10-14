@@ -5,4 +5,8 @@ public enum AgentPaths {
     public static let statusFile = "/Library/Application Support/PatchMon/status.json"
     public static let logFile = "/Library/Logs/PatchMon/agent.log"
     public static let urlScheme = "patchmon-agent"
+
+    public static func logCandidates(statusLogFile: String?) -> [String] {
+        [statusLogFile, logFile].compactMap { $0 }
+    }
 }

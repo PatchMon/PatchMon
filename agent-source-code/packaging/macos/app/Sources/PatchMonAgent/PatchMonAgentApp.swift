@@ -20,7 +20,7 @@ struct MenuBarLabel: View {
     @ObservedObject var store: StatusStore
 
     var body: some View {
-        Image(systemName: store.state.symbolName)
+        MenuBarIcon.image(for: store.state)
             .accessibilityLabel("PatchMon Agent: \(store.state.title)")
     }
 }

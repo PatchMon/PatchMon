@@ -38,6 +38,20 @@ public enum AgentState: Equatable, Sendable {
         }
     }
 
+    public enum Badge: Equatable, Sendable {
+        case none
+        case attention
+        case off
+    }
+
+    public var badge: Badge {
+        switch self {
+        case .connected: .none
+        case .notEnrolled, .disconnected: .attention
+        case .notInstalled, .notRunning: .off
+        }
+    }
+
     public var canEnrol: Bool {
         self != .notInstalled
     }

@@ -7,12 +7,15 @@ enum AgentActions {
         NSWorkspace.shared.open(url)
     }
 
-    static func viewLogs() {
-        guard FileManager.default.fileExists(atPath: AgentPaths.logFile) else {
-            Alerts.show("No log file yet", "The agent has not written \(AgentPaths.logFile).")
+    static func viewLogs(_ path: String) {
+        guard FileManager.default.isReadableFile(atPath: path) else {
+            Alerts.show(
+                "The agent log needs administrator access",
+                "\(path) is readable only by root. View it in Terminal with:\n\nsudo less \(path)"
+            )
             return
         }
-        let log = URL(fileURLWithPath: AgentPaths.logFile)
+        let log = URL(fileURLWithPath: path)
         guard let console = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Console") else {
             NSWorkspace.shared.open(log)
             return

@@ -24,6 +24,31 @@ import Testing
         #expect(status.lastReportAt == nil)
     }
 
+    @Test func treatsBlankStringsAsMissing() throws {
+        let status = try #require(AgentStatus.decode(Data(#"{"hostname":"","version":"  ","server_url":"https://a.b","last_error":""}"#.utf8)))
+        #expect(status.hostname == nil)
+        #expect(status.version == nil)
+        #expect(status.lastError == nil)
+        #expect(status.serverURL == "https://a.b")
+    }
+
+    @Test func logFileMustBeAbsolute() throws {
+        let absolute = try #require(AgentStatus.decode(Data(#"{"log_file":"/var/log/patchmon/agent.log"}"#.utf8)))
+        #expect(absolute.logFile == "/var/log/patchmon/agent.log")
+        #expect(AgentPaths.logCandidates(statusLogFile: absolute.logFile) == ["/var/log/patchmon/agent.log", AgentPaths.logFile])
+        let relative = try #require(AgentStatus.decode(Data(#"{"log_file":"agent.log"}"#.utf8)))
+        #expect(relative.logFile == nil)
+        #expect(AgentPaths.logCandidates(statusLogFile: relative.logFile) == [AgentPaths.logFile])
+    }
+
+    @Test func badgeFollowsState() {
+        #expect(AgentState.connected.badge == .none)
+        #expect(AgentState.notEnrolled.badge == .attention)
+        #expect(AgentState.disconnected.badge == .attention)
+        #expect(AgentState.notRunning.badge == .off)
+        #expect(AgentState.notInstalled.badge == .off)
+    }
+
     @Test func rejectsTruncatedFile() {
         #expect(AgentStatus.decode(Data(#"{"enrolled":tr"#.utf8)) == nil)
         #expect(AgentStatus.decode(Data()) == nil)

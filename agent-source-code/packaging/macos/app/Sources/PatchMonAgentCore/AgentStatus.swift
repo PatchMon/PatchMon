@@ -16,6 +16,7 @@ public struct AgentStatus: Decodable, Equatable, Sendable {
     public var lastError: String?
     public var packageCounts: PackageCounts?
     public var rebootRequired: Bool?
+    public var logFile: String?
 
     enum CodingKeys: String, CodingKey {
         case version, hostname, enrolled, connected
@@ -24,19 +25,26 @@ public struct AgentStatus: Decodable, Equatable, Sendable {
         case lastError = "last_error"
         case packageCounts = "package_counts"
         case rebootRequired = "reboot_required"
+        case logFile = "log_file"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = try? c.decodeIfPresent(String.self, forKey: .version)
-        serverURL = try? c.decodeIfPresent(String.self, forKey: .serverURL)
-        hostname = try? c.decodeIfPresent(String.self, forKey: .hostname)
+        func text(_ key: CodingKeys) -> String? {
+            guard let value = try? c.decodeIfPresent(String.self, forKey: key) else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        version = text(.version)
+        serverURL = text(.serverURL)
+        hostname = text(.hostname)
         enrolled = try? c.decodeIfPresent(Bool.self, forKey: .enrolled)
         connected = try? c.decodeIfPresent(Bool.self, forKey: .connected)
         lastReportAt = (try? c.decodeIfPresent(String.self, forKey: .lastReportAt)).flatMap { $0.flatMap(Self.parseDate) }
-        lastError = (try? c.decodeIfPresent(String.self, forKey: .lastError)).flatMap { $0?.isEmpty == false ? $0 : nil }
+        lastError = text(.lastError)
         packageCounts = try? c.decodeIfPresent(PackageCounts.self, forKey: .packageCounts)
         rebootRequired = try? c.decodeIfPresent(Bool.self, forKey: .rebootRequired)
+        logFile = text(.logFile).flatMap { $0.hasPrefix("/") ? $0 : nil }
     }
 
     public static func decode(_ data: Data) -> AgentStatus? {
