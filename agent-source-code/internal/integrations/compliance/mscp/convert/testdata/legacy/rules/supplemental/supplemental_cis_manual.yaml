@@ -1,0 +1,9 @@
+id: supplemental_cis_manual
+title: Manual CIS checks
+discussion: x
+check: |
+  The check is not applicable.
+fix: ""
+references: {}
+tags:
+  - supplemental

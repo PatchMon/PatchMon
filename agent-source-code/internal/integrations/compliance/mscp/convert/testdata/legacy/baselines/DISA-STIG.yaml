@@ -1,0 +1,7 @@
+title: "DISA STIG"
+parent_values: "stig"
+profile:
+  - section: "macos"
+    rules:
+      - pwpolicy_minimum_length_enforce
+      - os_bool_rule

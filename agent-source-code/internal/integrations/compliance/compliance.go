@@ -3,9 +3,12 @@ package compliance
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"runtime"
 	"time"
 
+	"patchmon-agent/internal/integrations/compliance/mscp"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/pkg/models"
 
@@ -13,6 +16,10 @@ import (
 )
 
 const integrationName = "compliance"
+
+// ErrRemediationUnsupported is returned when remediation is requested on a
+// host whose benchmark scanner is mSCP.
+var ErrRemediationUnsupported = errors.New("remediation is not supported for macOS in this release")
 
 // ScannerOptionsGetter returns openscap and docker bench enabled flags for scheduled scans.
 // When set, used when CollectWithOptions is called with options=nil.
@@ -23,6 +30,7 @@ type Integration struct {
 	logger                   *logrus.Logger
 	openscap                 *OpenSCAPScanner
 	dockerBench              *DockerBenchScanner
+	mscp                     *mscp.Scanner
 	dockerIntegrationEnabled bool
 	scannerOptionsGetter     ScannerOptionsGetter
 }
@@ -33,6 +41,7 @@ func New(logger *logrus.Logger) *Integration {
 		logger:                   logger,
 		openscap:                 NewOpenSCAPScanner(logger),
 		dockerBench:              NewDockerBenchScanner(logger),
+		mscp:                     mscp.New(logger),
 		dockerIntegrationEnabled: false,
 	}
 }
@@ -68,6 +77,7 @@ func (c *Integration) IsAvailable() bool {
 	// Available if either OpenSCAP or Docker Bench is available
 	oscapAvail := c.openscap.IsAvailable()
 	dockerBenchAvail := c.dockerBench.IsAvailable()
+	mscpAvail := c.mscp.IsAvailable()
 
 	if oscapAvail {
 		c.logger.Debug("OpenSCAP is available for compliance scanning")
@@ -75,8 +85,16 @@ func (c *Integration) IsAvailable() bool {
 	if dockerBenchAvail {
 		c.logger.Debug("Docker Bench is available for compliance scanning")
 	}
+	if mscpAvail {
+		c.logger.Debug("NIST mSCP is available for compliance scanning")
+	}
 
-	return oscapAvail || dockerBenchAvail
+	return oscapAvail || dockerBenchAvail || mscpAvail
+}
+
+// MSCP returns the macOS benchmark scanner.
+func (c *Integration) MSCP() *mscp.Scanner {
+	return c.mscp
 }
 
 // Collect gathers compliance scan data
@@ -91,7 +109,12 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 	c.logger.Info("Starting compliance scan collection...")
 
 	// Docker Bench is only available if Docker integration is enabled AND Docker is installed
-	dockerBenchEffectivelyAvailable := c.dockerIntegrationEnabled && c.dockerBench.IsAvailable()
+	dockerBenchEffectivelyAvailable := runtime.GOOS != "darwin" && c.dockerIntegrationEnabled && c.dockerBench.IsAvailable()
+	mscpAvailable := c.mscp.IsAvailable()
+
+	if mscpAvailable && options != nil && options.EnableRemediation && options.RuleID != "" {
+		return nil, ErrRemediationUnsupported
+	}
 
 	// Per-host scanner toggles: from options, or from config getter (scheduled scans), or default enabled
 	openscapScanEnabled := true
@@ -117,6 +140,12 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 			AvailableProfiles:    c.openscap.GetAvailableProfiles(),
 		},
 	}
+	if mscpAvailable {
+		complianceData.OSInfo = c.mscp.OSInfo()
+		complianceData.ScannerInfo.MSCPAvailable = true
+		complianceData.ScannerInfo.MSCPVersion = c.mscp.Version()
+		complianceData.ScannerInfo.AvailableProfiles = append(complianceData.ScannerInfo.AvailableProfiles, c.mscp.ProfileIDs()...)
+	}
 
 	// Determine which scans to run based on profile ID
 	profileID := ""
@@ -128,7 +157,11 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 	isDockerBenchOnly := profileID == "docker-bench"
 
 	// Run OpenSCAP scan if available, enabled via per-host toggle, and not a Docker Bench only request
-	if c.openscap.IsAvailable() && openscapScanEnabled && !isDockerBenchOnly {
+	if mscpAvailable && openscapScanEnabled && !isDockerBenchOnly {
+		complianceData.Scans = append(complianceData.Scans, c.runMSCP(ctx, profileID, options, startTime))
+	}
+
+	if !mscpAvailable && c.openscap.IsAvailable() && openscapScanEnabled && !isDockerBenchOnly {
 		var scan *models.ComplianceScan
 		var err error
 
@@ -212,6 +245,37 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 		CollectedAt:   utils.GetCurrentTimeUTC(),
 		ExecutionTime: executionTime,
 	}, nil
+}
+
+func (c *Integration) runMSCP(ctx context.Context, profileID string, options *models.ComplianceScanOptions, startTime time.Time) models.ComplianceScan {
+	if options != nil && options.EnableRemediation {
+		c.logger.Warn("Remediation is not supported for macOS in this release; running the scan without it")
+	}
+	if profileID == "" || profileID == "all" {
+		profileID = mscp.DefaultProfile
+	}
+	c.logger.WithField("profile", profileID).Info("Running NIST mSCP benchmark scan...")
+	scan, err := c.mscp.Run(ctx, profileID)
+	if err != nil {
+		c.logger.WithError(err).Warn("mSCP scan failed")
+		now := time.Now()
+		return models.ComplianceScan{
+			ProfileName: mscp.ProfileName(profileID),
+			ProfileType: mscp.ProfileType,
+			Status:      "failed",
+			StartedAt:   startTime,
+			CompletedAt: &now,
+			Error:       err.Error(),
+		}
+	}
+	c.logger.WithFields(logrus.Fields{
+		"profile":  scan.ProfileName,
+		"score":    fmt.Sprintf("%.1f%%", scan.Score),
+		"passed":   scan.Passed,
+		"failed":   scan.Failed,
+		"warnings": scan.Warnings,
+	}).Info("mSCP scan completed")
+	return *scan
 }
 
 // UpgradeSSGContentFromServer downloads SSG content from the PatchMon server,

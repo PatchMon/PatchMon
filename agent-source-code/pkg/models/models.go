@@ -342,6 +342,11 @@ type ComplianceScannerDetails struct {
 	// oscap-docker info (for Docker image CVE scanning)
 	OscapDockerAvailable bool `json:"oscap_docker_available"`
 
+	// NIST mSCP info (macOS)
+	MSCPAvailable bool   `json:"mscp_available,omitempty"`
+	MSCPVersion   string `json:"mscp_version,omitempty"`
+	MSCPOS        string `json:"mscp_os,omitempty"`
+
 	// OS info for content matching
 	OSName    string `json:"os_name,omitempty"`
 	OSVersion string `json:"os_version,omitempty"`
@@ -397,8 +402,14 @@ type Config struct {
 	Integrations              map[string]interface{}  `yaml:"integrations" mapstructure:"integrations"`                                   // Supports bool for simple integrations, string for compliance mode
 	DockerUpdateCheck         DockerUpdateCheckConfig `yaml:"docker_update_check" mapstructure:"docker_update_check"`
 	APKSecDB                  APKSecDBConfig          `yaml:"apk_secdb" mapstructure:"apk_secdb"`
+	AppStore                  AppStoreConfig          `yaml:"app_store" mapstructure:"app_store"`
 	HostID                    string                  `yaml:"host_id" mapstructure:"host_id"`
 	ConfigVersion             string                  `yaml:"config_version" mapstructure:"config_version"`
+}
+
+// AppStoreConfig controls the macOS App Store update lookup.
+type AppStoreConfig struct {
+	LookupEnabled *bool `yaml:"lookup_enabled" mapstructure:"lookup_enabled"`
 }
 
 // APKSecDBConfig controls the Alpine secdb lookup that flags security updates.
