@@ -3005,7 +3005,7 @@ All fields are optional. Only include fields you want to change.
 
 **Permission:** `can_manage_settings`
 
-Builds a macOS configuration profile (`.mobileconfig`) that enrols Macs with this token. The server stores only a hash of the token secret, so the caller sends the secret; it is checked against the token and never stored.
+Builds a macOS configuration profile (`.mobileconfig`) that enrols Macs with this token. Only direct host tokens (`metadata.integration_type` `direct-host`) are accepted. The server stores only a hash of the token secret, so the caller sends the secret; it is checked against the token and never stored.
 
 **Request Body:**
 ```json
@@ -3026,7 +3026,7 @@ Payload UUIDs are derived from the token ID, so downloading the profile again fo
 The profile contains the token secret, which any local user on a Mac with the profile installed can read. Use a dedicated token with `max_hosts_per_day`, `expires_at` and `allowed_ip_ranges` set.
 
 **Errors:**
-- `400 Bad Request`: `secret is required`, `Secret does not match this token`, or `Token is inactive or expired`
+- `400 Bad Request`: `secret is required`, `Secret does not match this token`, `Token is inactive or expired`, or `macOS profiles can only be generated for direct-host auto-enrolment tokens`
 - `403 Forbidden`: macOS agents are not enabled on this server
 - `404 Not Found`: token does not exist
 

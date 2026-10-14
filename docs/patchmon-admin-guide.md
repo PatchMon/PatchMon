@@ -297,7 +297,7 @@ Auto-enrolment tokens and per-integration API credentials:
 
 ##### macOS configuration profiles (alpha) {#macos-configuration-profile}
 
-On the **Auto-Enrollment (Direct)** tab you can download a macOS configuration profile (`.mobileconfig`) for a token, to deploy through your MDM (Jamf, Intune, Kandji and similar) together with `PatchMonAgent.pkg`. Macs with the profile enrol themselves with that token when the agent starts. The profile also pre-approves the agent's background service, so users do not get a prompt they could decline.
+On the **Auto-Enrollment (Direct)** tab you can download a macOS configuration profile (`.mobileconfig`) for a direct host token (other token types are refused), to deploy through your MDM (Jamf, Intune, Kandji and similar) together with `PatchMonAgent.pkg`. Macs with the profile enrol themselves with that token when the agent starts. The profile also pre-approves the agent's background service, so users do not get a prompt they could decline.
 
 PatchMon stores only a hash of a token's secret, so the profile can only be built while you have the secret:
 
@@ -533,7 +533,9 @@ For a Mac, step 3 shows three install methods instead of one command. The wizard
 - **Open in PatchMon Agent** opens the app with the code filled in. It only works when this page is open on the Mac itself.
 - Otherwise click **Copy code**, click the PatchMon icon in the Mac's menu bar, choose **Enrol this Mac…** and paste it. The app asks for an administrator password.
 
-Check the server address the enrolment window shows before you continue. When a code arrives from a link rather than being pasted, the window warns you, and a linked code that turns off certificate checking needs an extra confirmation.
+Check the server address the enrolment window shows before you continue. A code opened from a link never replaces a code you have already pasted. The window warns that the code came from a link and names its server, **Enrol** is not the default button (pressing Return does not enrol), and if the code turns off certificate checking you must tick a box acknowledging that first.
+
+To move an enrolled Mac to another server or host record, use **Re-enrol…** in the menu bar app. You must tick a confirmation that it replaces the current enrolment.
 
 An enrolment code needs the host's plaintext API key, so it is only available while the key is on screen: in the wizard straight after the host is created, or in **Deploy Agent** after **Regenerate**. Without it the section reads "An enrolment code needs this host's API key, which is only available straight after the host is created. Regenerate the credentials to get a code." If the server has no installer package, the download says so; use the Terminal method instead.
 
@@ -1725,6 +1727,8 @@ macOS hosts are patched from the same places as other hosts: Host Detail, the Pa
 | Mac App Store apps | Nothing | Not collected |
 
 Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
+
+When a cask has the same name as an installed formula, the cask is listed as `<token> (cask)`, and selecting that name patches the cask.
 
 The agent never runs Homebrew as root. Casks that run an installer package ask for an administrator, which the prefix owner cannot provide, so the agent leaves them alone.
 

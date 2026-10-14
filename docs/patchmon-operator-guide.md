@@ -3769,7 +3769,7 @@ Best for a single Mac where someone is sitting at it.
    - If the PatchMon page is open on the Mac itself, click **Open in PatchMon Agent**. The app opens with the code filled in.
    - Otherwise click **Copy code**, then click the PatchMon icon in the Mac's menu bar, choose **Enrol this Mac…**, and paste it.
 
-   Check the server address the enrolment window shows before you continue. When the code arrived from a link rather than being pasted, the window warns you, and a linked code that turns off certificate checking needs an extra confirmation.
+   Check the server address the enrolment window shows before you continue. A code opened from a link never replaces a code you have already pasted. The window warns that the code came from a link and names its server, **Enrol** is not the default button (pressing Return does not enrol), and if the code turns off certificate checking you must tick a box acknowledging that first.
 5. The app asks for an administrator password, enrols the Mac, and restarts the agent. The wizard moves on when the agent connects.
 
 An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on **Host Detail → Deploy Agent → API Credentials**. Each code carries the server URL, a single-use bootstrap token, and your **Ignore SSL self-signed** setting. It does not contain the API key.
@@ -3818,7 +3818,9 @@ The profile carries two payloads:
 | Managed preferences for `net.patchmon.agent` | `ServerURL`, `AutoEnrollKey`, `AutoEnrollSecret`, `SkipSSLVerify` |
 | Managed login items (`com.apple.servicemanagement`) | A rule for the label `net.patchmon.agent`, so macOS approves the agent's background service without asking the user |
 
-When the package installs and finds the managed preferences at `/Library/Managed Preferences/net.patchmon.agent.plist`, it enrols the Mac straight away. If the package arrives before the profile, the service enrols as soon as the preferences appear: it checks every 30 seconds at first, backing off to every 5 minutes. Enrolment output goes to `/Library/Logs/PatchMon/install.log` (readable by root only).
+The agent service enrols the Mac itself from the managed preferences at `/Library/Managed Preferences/net.patchmon.agent.plist`; the package's install script does not enrol. If the package arrives before the profile, the service enrols as soon as the preferences appear: it checks every 30 seconds at first, backing off to every 5 minutes. Enrolment progress is in `/Library/Logs/PatchMon/agent.log`.
+
+Only **direct host** auto-enrolment tokens can produce a macOS profile.
 
 **The profile contains the auto-enrolment token secret, and any local user on a managed Mac can read it** from the managed preferences. Treat the profile as a credential. The worst case is rogue host enrolments, up to the token's limits, until you disable or delete the token; existing hosts cannot be taken over with it. Use a dedicated token for macOS, and set **max hosts per day**, an **expiry** and **allowed IP ranges** on it.
 
@@ -3833,6 +3835,8 @@ A profile deployed through MDM pre-approves the item through its managed login i
 The app installed by the package shows the agent's state in the menu bar (**Connected**, **Disconnected**, **Not enrolled**, **Agent not running** or **Agent not installed**), with the server, hostname, agent version, time of the last report, outdated and security update counts, whether a restart is required, and the last error. It reads this from `/Library/Application Support/PatchMon/status.json`, which the agent writes and which never contains credentials.
 
 From the menu you can enrol the Mac, open PatchMon in the browser, open the agent log in Console, restart the agent (administrator password required), and turn **Launch at Login** on or off. Quitting the app does not stop the agent.
+
+**Enrol this Mac…** is greyed out, with "Install PatchMonAgent.pkg first", when the agent is not installed. On an enrolled Mac the item reads **Re-enrol…**: the window names the server the Mac is enrolled with, and you must tick **Replace the current enrolment with** the new server before you can continue. Re-enrolling replaces the Mac's credentials (it runs `enroll --force`).
 
 #### macOS file locations
 
@@ -3855,7 +3859,8 @@ From the menu you can enrol the Mac, open PatchMon in the browser, open the agen
 - **Casks that install through a macOS installer package** (a `pkg` or `installer` step) are report-only, because the prefix owner cannot give them the administrator rights they ask for. Pinned formulae and casks are skipped.
 - **Apple software updates** come from `softwareupdate`. Updates that install without a restart (for example Safari or Command Line Tools) are patchable. **macOS updates that need a restart are report-only**: install them from System Settings or your MDM. An Apple update is flagged as a security update when its title or label contains "security"; Homebrew packages are never flagged as security updates.
 - **Mac App Store apps** are not collected.
-- **Compliance scanning** (OpenSCAP and Docker Bench) is not supported on macOS. Leave the Compliance integration off for Macs.
+- **Compliance scanning** (OpenSCAP and Docker Bench) is not supported on macOS. The Add Host wizard hides the Compliance toggle for Macs.
+- **Formula and cask with the same name.** When a cask's token matches an installed formula, the cask is reported as `<token> (cask)` so the two stay separate.
 - **Reboot required** is set when a macOS or security release was installed after the Mac last started (read from `/Library/Receipts/InstallHistory.plist`), or when a downloaded update in `/Library/Updates` is waiting for a restart. An update that is only available, not yet downloaded, does not set it, and neither do the routine XProtect, MRT and Gatekeeper data updates.
 
 ### What Gets Installed
@@ -4737,7 +4742,7 @@ sudo tail -f /Library/Logs/PatchMon/agent.log
 
 An agent that is not enrolled yet does not exit and respawn. It waits for credentials, enrolling from the MDM profile if one is present, and retries every 30 seconds at first, backing off to every 5 minutes.
 
-On self-update the agent checks the new binary's code signature with `codesign -v --strict` before it replaces the old one, then asks launchd to restart it.
+On self-update the agent checks the new binary's code signature before it replaces the old one, then asks launchd to restart it. When the running agent is signed with an Apple Developer ID, the new binary must be signed by the same Apple team or the update is refused. An ad-hoc signed development build only requires a valid signature.
 
 For the **Background Items Added** notification, see [Installing on macOS (alpha)](#installing-on-macos).
 
