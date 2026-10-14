@@ -140,10 +140,10 @@ install_darwin() {
 
     info "Enrolling with $PATCHMON_URL..."
     if [ "$SKIP_SSL_VERIFY" = "true" ]; then
-        printf '%s\n' "$_token" | "$_bin" enroll --url "$PATCHMON_URL" --bootstrap-token-stdin --skip-ssl-verify \
+        printf '%s\n' "$_token" | "$_bin" enroll --force --url "$PATCHMON_URL" --bootstrap-token-stdin --skip-ssl-verify \
             || error "Enrolment failed. The install command is valid for 5 minutes; copy a fresh one from PatchMon and re-run it."
     else
-        printf '%s\n' "$_token" | "$_bin" enroll --url "$PATCHMON_URL" --bootstrap-token-stdin \
+        printf '%s\n' "$_token" | "$_bin" enroll --force --url "$PATCHMON_URL" --bootstrap-token-stdin \
             || error "Enrolment failed. The install command is valid for 5 minutes; copy a fresh one from PatchMon and re-run it."
     fi
     _token=""
