@@ -1,0 +1,372 @@
+package commands
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/macos"
+	"patchmon-agent/internal/system"
+
+	"github.com/spf13/cobra"
+)
+
+var (
+	enrollURL           string
+	enrollSkipSSL       bool
+	enrollBootstrapIn   bool
+	enrollAutoKey       string
+	enrollAutoSecretIn  bool
+	enrollCodeIn        bool
+	enrollManagedPrefs  bool
+	enrollForce         bool
+	enrollFriendlyName  string
+	enrollNoServiceKick bool
+)
+
+var enrollCmd = &cobra.Command{
+	Use:          "enroll",
+	Short:        "Enrol this Mac with a PatchMon server",
+	SilenceUsage: true,
+	Long: `Enrol this Mac with a PatchMon server and write config.yml and credentials.yml.
+
+Secrets are read from standard input, never from arguments:
+  patchmon-agent enroll --url https://patchmon.example.com --bootstrap-token-stdin
+  patchmon-agent enroll --url https://patchmon.example.com --auto-enroll-key KEY --auto-enroll-secret-stdin
+  patchmon-agent enroll --enrollment-code-stdin
+  patchmon-agent enroll --from-managed-prefs`,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		if runtime.GOOS != "darwin" {
+			return fmt.Errorf("%s is only supported on macOS", cmd.CommandPath())
+		}
+		if err := checkRoot(); err != nil {
+			return err
+		}
+		opts, err := enrollOptionsFromFlags(os.Stdin)
+		if err != nil {
+			return err
+		}
+		if err := runEnrollment(context.Background(), opts); err != nil {
+			return err
+		}
+		fmt.Println("Enrolled successfully")
+		if !enrollNoServiceKick {
+			if err := launchdKickstartIfInstalled(); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: could not restart the PatchMon service: %v\n", err)
+			}
+		}
+		return nil
+	},
+}
+
+func init() {
+	f := enrollCmd.Flags()
+	f.StringVar(&enrollURL, "url", "", "PatchMon server URL")
+	f.BoolVar(&enrollSkipSSL, "skip-ssl-verify", false, "skip TLS certificate verification")
+	f.BoolVar(&enrollBootstrapIn, "bootstrap-token-stdin", false, "read a bootstrap token from stdin")
+	f.StringVar(&enrollAutoKey, "auto-enroll-key", "", "auto-enrolment token key")
+	f.BoolVar(&enrollAutoSecretIn, "auto-enroll-secret-stdin", false, "read the auto-enrolment token secret from stdin")
+	f.BoolVar(&enrollCodeIn, "enrollment-code-stdin", false, "read an enrolment code from the PatchMon UI from stdin")
+	f.BoolVar(&enrollManagedPrefs, "from-managed-prefs", false, "read enrolment settings from the net.patchmon.agent managed preferences")
+	f.BoolVar(&enrollForce, "force", false, "replace existing credentials")
+	f.StringVar(&enrollFriendlyName, "friendly-name", "", "host name to register (auto-enrolment only; defaults to the hostname)")
+	f.BoolVar(&enrollNoServiceKick, "no-restart", false, "do not restart the PatchMon service after enrolling")
+	rootCmd.AddCommand(enrollCmd)
+}
+
+type enrollOptions struct {
+	ServerURL        string
+	SkipSSLVerify    bool
+	BootstrapToken   string
+	AutoEnrollKey    string
+	AutoEnrollSecret string
+	FriendlyName     string
+	Force            bool
+}
+
+// enrollmentCode is the payload of the code the PatchMon UI shows for a host.
+type enrollmentCode struct {
+	URL           string `json:"url"`
+	Token         string `json:"token"`
+	SkipSSLVerify bool   `json:"skip_ssl_verify"`
+}
+
+func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
+	modes := 0
+	for _, set := range []bool{enrollBootstrapIn, enrollAutoSecretIn, enrollCodeIn, enrollManagedPrefs} {
+		if set {
+			modes++
+		}
+	}
+	if modes != 1 {
+		return enrollOptions{}, errors.New("choose exactly one of --bootstrap-token-stdin, --auto-enroll-secret-stdin, --enrollment-code-stdin or --from-managed-prefs")
+	}
+	opts := enrollOptions{SkipSSLVerify: enrollSkipSSL, FriendlyName: enrollFriendlyName, Force: enrollForce}
+
+	switch {
+	case enrollManagedPrefs:
+		prefs, err := macos.LoadManagedPrefs()
+		if err != nil {
+			return opts, fmt.Errorf("read managed preferences: %w", err)
+		}
+		if !prefs.Complete() {
+			return opts, errors.New("managed preferences need ServerURL, AutoEnrollKey and AutoEnrollSecret")
+		}
+		opts.ServerURL = prefs.ServerURL
+		opts.AutoEnrollKey = prefs.AutoEnrollKey
+		opts.AutoEnrollSecret = prefs.AutoEnrollSecret
+		opts.SkipSSLVerify = opts.SkipSSLVerify || prefs.SkipSSLVerify
+	case enrollCodeIn:
+		raw, err := readSecretLine(stdin)
+		if err != nil {
+			return opts, err
+		}
+		code, err := decodeEnrollmentCode(raw)
+		if err != nil {
+			return opts, err
+		}
+		opts.ServerURL = code.URL
+		opts.BootstrapToken = code.Token
+		opts.SkipSSLVerify = opts.SkipSSLVerify || code.SkipSSLVerify
+	case enrollBootstrapIn:
+		token, err := readSecretLine(stdin)
+		if err != nil {
+			return opts, err
+		}
+		opts.ServerURL = enrollURL
+		opts.BootstrapToken = token
+	case enrollAutoSecretIn:
+		if strings.TrimSpace(enrollAutoKey) == "" {
+			return opts, errors.New("--auto-enroll-secret-stdin needs --auto-enroll-key")
+		}
+		secret, err := readSecretLine(stdin)
+		if err != nil {
+			return opts, err
+		}
+		opts.ServerURL = enrollURL
+		opts.AutoEnrollKey = strings.TrimSpace(enrollAutoKey)
+		opts.AutoEnrollSecret = secret
+	}
+
+	serverURL, err := normaliseServerURL(opts.ServerURL)
+	if err != nil {
+		return opts, err
+	}
+	opts.ServerURL = serverURL
+	return opts, nil
+}
+
+// readSecretLine reads the first line of stdin, which carries the secret.
+func readSecretLine(r io.Reader) (string, error) {
+	line, err := bufio.NewReader(io.LimitReader(r, 8192)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read stdin: %w", err)
+	}
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", errors.New("expected a secret on stdin, got nothing")
+	}
+	return line, nil
+}
+
+// decodeEnrollmentCode decodes the base64url JSON code shown in the PatchMon UI.
+func decodeEnrollmentCode(code string) (enrollmentCode, error) {
+	code = strings.TrimRight(strings.TrimSpace(code), "=")
+	data, err := base64.RawURLEncoding.DecodeString(code)
+	if err != nil {
+		return enrollmentCode{}, errors.New("enrolment code is not valid base64url")
+	}
+	var c enrollmentCode
+	if err := json.Unmarshal(data, &c); err != nil {
+		return enrollmentCode{}, errors.New("enrolment code does not contain valid JSON")
+	}
+	if strings.TrimSpace(c.Token) == "" {
+		return enrollmentCode{}, errors.New("enrolment code has no token")
+	}
+	if _, err := normaliseServerURL(c.URL); err != nil {
+		return enrollmentCode{}, fmt.Errorf("enrolment code: %w", err)
+	}
+	return c, nil
+}
+
+func normaliseServerURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errors.New("server URL is required")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("invalid server URL %q: must be http:// or https:// with a host", raw)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("invalid server URL %q: credentials, query and fragment are not allowed", raw)
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func newEnrollHTTPClient(skipSSLVerify bool) *http.Client {
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: skipSSLVerify},
+		},
+	}
+}
+
+type enrollResult struct {
+	APIID  string
+	APIKey string
+	HostID string
+}
+
+func postEnrollJSON(ctx context.Context, hc *http.Client, endpoint string, headers map[string]string, body any, want ...int) ([]byte, error) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("could not reach %s: %w", endpoint, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	for _, code := range want {
+		if resp.StatusCode == code {
+			return data, nil
+		}
+	}
+	var e struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(data, &e)
+	msg := strings.TrimSpace(e.Error + " " + e.Message)
+	if msg == "" {
+		msg = http.StatusText(resp.StatusCode)
+	}
+	return nil, fmt.Errorf("server returned %d: %s", resp.StatusCode, msg)
+}
+
+func exchangeBootstrapToken(ctx context.Context, hc *http.Client, serverURL, token string) (enrollResult, error) {
+	data, err := postEnrollJSON(ctx, hc, serverURL+"/api/v1/hosts/bootstrap/exchange", nil, map[string]string{"token": token}, http.StatusOK)
+	if err != nil {
+		return enrollResult{}, fmt.Errorf("bootstrap token exchange failed: %w", err)
+	}
+	var r struct {
+		APIID  string `json:"apiId"`
+		APIKey string `json:"apiKey"`
+	}
+	if err := json.Unmarshal(data, &r); err != nil || r.APIID == "" || r.APIKey == "" {
+		return enrollResult{}, errors.New("bootstrap token exchange returned no credentials")
+	}
+	return enrollResult{APIID: r.APIID, APIKey: r.APIKey}, nil
+}
+
+type autoEnrollRequest struct {
+	FriendlyName string         `json:"friendly_name"`
+	MachineID    string         `json:"machine_id"`
+	HostID       string         `json:"host_id,omitempty"`
+	Metadata     map[string]any `json:"metadata"`
+}
+
+func autoEnroll(ctx context.Context, hc *http.Client, serverURL, key, secret string, body autoEnrollRequest) (enrollResult, error) {
+	headers := map[string]string{"X-Auto-Enrollment-Key": key, "X-Auto-Enrollment-Secret": secret}
+	data, err := postEnrollJSON(ctx, hc, serverURL+"/api/v1/auto-enrollment/enroll", headers, body, http.StatusOK, http.StatusCreated)
+	if err != nil {
+		return enrollResult{}, fmt.Errorf("auto-enrolment failed: %w", err)
+	}
+	return parseAutoEnrollResponse(data)
+}
+
+func parseAutoEnrollResponse(data []byte) (enrollResult, error) {
+	var r struct {
+		Host struct {
+			ID     string `json:"id"`
+			APIID  string `json:"api_id"`
+			APIKey string `json:"api_key"`
+		} `json:"host"`
+	}
+	if err := json.Unmarshal(data, &r); err != nil || r.Host.APIID == "" || r.Host.APIKey == "" {
+		return enrollResult{}, errors.New("auto-enrolment returned no credentials")
+	}
+	res := enrollResult{APIID: r.Host.APIID, APIKey: r.Host.APIKey}
+	if config.ValidHostID(r.Host.ID) {
+		res.HostID = r.Host.ID
+	}
+	return res, nil
+}
+
+// runEnrollment exchanges a bootstrap or auto-enrolment token for credentials
+// and writes them with the agent's own config writer.
+func runEnrollment(ctx context.Context, opts enrollOptions) error {
+	if !opts.Force && cfgManager.LoadCredentials() == nil {
+		return errors.New("this Mac is already enrolled; use --force to replace its credentials")
+	}
+	hc := newEnrollHTTPClient(opts.SkipSSLVerify)
+
+	var (
+		res enrollResult
+		err error
+	)
+	if opts.BootstrapToken != "" {
+		res, err = exchangeBootstrapToken(ctx, hc, opts.ServerURL, opts.BootstrapToken)
+	} else {
+		det := system.New(logger)
+		hostname, _ := det.GetHostname()
+		name := strings.TrimSpace(opts.FriendlyName)
+		if name == "" {
+			name = hostname
+		}
+		osType, osVersion, _ := det.DetectOS()
+		res, err = autoEnroll(ctx, hc, opts.ServerURL, opts.AutoEnrollKey, opts.AutoEnrollSecret, autoEnrollRequest{
+			FriendlyName: name,
+			MachineID:    det.GetMachineID(),
+			HostID:       cfgManager.GetHostID(),
+			Metadata: map[string]any{
+				"hostname":     hostname,
+				"ip_address":   det.GetIPAddress(),
+				"os_info":      strings.TrimSpace(osType + " " + osVersion),
+				"architecture": det.GetArchitecture(),
+			},
+		})
+	}
+	if err != nil {
+		return err
+	}
+
+	cfgManager.GetConfig().SkipSSLVerify = opts.SkipSSLVerify
+	if err := configureCreds(res.APIID, res.APIKey, opts.ServerURL, res.HostID); err != nil {
+		// Credentials are already on disk when only the connectivity test failed.
+		if cfgManager.LoadCredentials() == nil && cfgManager.GetCredentials().APIID == res.APIID {
+			logger.WithError(err).Warn("Enrolled, but the first connectivity test failed")
+			return nil
+		}
+		return err
+	}
+	return nil
+}

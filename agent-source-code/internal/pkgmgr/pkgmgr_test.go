@@ -140,6 +140,8 @@ func TestDetectUnchangedForSupportedPlatforms(t *testing.T) {
 		{"FreeBSD with pkg on PATH", host{goos: "freebsd", uname: "FreeBSD", bins: []string{"pkg"}}, "pkg"},
 		{"pfSense", host{goos: "freebsd", uname: "FreeBSD", paths: map[string]fs.FileMode{"/usr/local/sbin/pkg": exec}}, "pkg"},
 		{"Windows", host{goos: "windows"}, "windows"},
+		{"macOS", host{goos: "darwin", uname: "Darwin"}, "macos"},
+		{"macOS with Homebrew apt and pkg on PATH", host{goos: "darwin", uname: "Darwin", bins: []string{"apt", "pkg", "dnf"}}, "macos"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

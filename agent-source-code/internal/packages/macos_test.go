@@ -1,0 +1,198 @@
+package packages
+
+import (
+	"os"
+	"reflect"
+	"testing"
+
+	"patchmon-agent/internal/macos"
+)
+
+func brewFixtureInventory(t *testing.T) BrewInventory {
+	t.Helper()
+	info, err := os.ReadFile("testdata/homebrew/info_installed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := ParseBrewInfo(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outdated, err := os.ReadFile("testdata/homebrew/outdated.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inv.ApplyBrewOutdated(outdated); err != nil {
+		t.Fatal(err)
+	}
+	return inv
+}
+
+func TestParseBrewFixture(t *testing.T) {
+	inv := brewFixtureInventory(t)
+	want := map[string]BrewItem{
+		"actionlint": {Name: "actionlint", ShortName: "actionlint", Kind: BrewKindFormula, Tap: "homebrew/core", Description: "Static checker for GitHub Actions workflow files", Installed: "1.7.12"},
+		"curl":       {Name: "curl", ShortName: "curl", Kind: BrewKindFormula, Tap: "homebrew/core", Installed: "8.22.0_1", Available: "8.23.0", Outdated: true},
+		"bash":       {Name: "bash", ShortName: "bash", Kind: BrewKindFormula, Tap: "homebrew/core", Installed: "5.3.15", Available: "5.3.20", Outdated: true},
+		"herd":       {Name: "herd", ShortName: "herd", Kind: BrewKindCask, Tap: "homebrew/cask", Installed: "1.30.0", Available: "1.30.2", Outdated: true},
+		"stats":      {Name: "stats", ShortName: "stats", Kind: BrewKindCask, Tap: "homebrew/cask", Installed: "3.0.9"},
+	}
+	if len(inv.Items) != len(want) {
+		t.Fatalf("got %d items: %+v", len(inv.Items), inv.Items)
+	}
+	for name, w := range want {
+		got := inv.Items[name]
+		got.Description, w.Description = "", ""
+		if got != w {
+			t.Errorf("%s: got %+v\nwant %+v", name, got, w)
+		}
+	}
+	if inv.Items["actionlint"].Description == "" {
+		t.Error("description not parsed")
+	}
+}
+
+func TestParseBrewInfoTapsPinsAndInstallers(t *testing.T) {
+	data := []byte(`{
+	"formulae": [
+		{"name": "foo@2", "full_name": "acme/tools/foo@2", "tap": "acme/tools", "installed": [{"version": "2.0"}, {"version": "2.1"}], "linked_keg": "", "versions": {"stable": "2.2"}, "pinned": true, "outdated": true},
+		{"name": "notinstalled", "full_name": "notinstalled", "installed": []}
+	],
+	"casks": [
+		{"token": "vpn-client", "full_token": "vpn-client", "installed": "1.0", "version": "1.1", "outdated": true, "artifacts": [{"pkg": ["VPN.pkg"]}, {"uninstall": []}]},
+		{"token": "gone", "full_token": "gone", "installed": null}
+	]
+}`)
+	inv, err := ParseBrewInfo(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foo, ok := inv.Lookup("foo@2")
+	if !ok || foo.Name != "acme/tools/foo@2" || foo.Installed != "2.1" || !foo.Pinned || foo.Available != "2.2" {
+		t.Fatalf("foo@2: %+v", foo)
+	}
+	if _, ok := inv.Items["notinstalled"]; ok {
+		t.Error("formula without an installed keg must be ignored")
+	}
+	if vpn := inv.Items["vpn-client"]; !vpn.PkgInstaller {
+		t.Error("pkg cask not detected")
+	}
+	if _, ok := inv.Items["gone"]; ok {
+		t.Error("cask with null installed must be ignored")
+	}
+	if _, err := ParseBrewInfo([]byte("not json")); err == nil {
+		t.Error("expected error")
+	}
+}
+
+func TestMacOSInventoryPackages(t *testing.T) {
+	inv := MacOSInventory{
+		Brew:      brewFixtureInventory(t),
+		OSVersion: "26.6.2",
+		SoftwareUpdates: []macos.SoftwareUpdate{
+			{Label: "macOS Tahoe 26.7.1-25G241", Title: "macOS Tahoe 26.7.1", Version: "26.7.1", Action: "restart"},
+			{Label: "Safari27.0TahoeAuto-27.0", Title: "Safari", Version: "27.0"},
+		},
+	}
+	pkgs := inv.Packages()
+	if len(pkgs) != 7 {
+		t.Fatalf("got %d packages", len(pkgs))
+	}
+	byName := map[string]int{}
+	for i, p := range pkgs {
+		byName[p.Name] = i
+		if p.SourceRepository == "" || p.Category == "" {
+			t.Errorf("%s missing source or category", p.Name)
+		}
+	}
+	osUpdate := pkgs[byName["macOS Tahoe 26.7.1-25G241"]]
+	if osUpdate.CurrentVersion != "26.6.2" || osUpdate.AvailableVersion != "26.7.1" || !osUpdate.NeedsUpdate || osUpdate.Category != MacOSCategoryUpdate || osUpdate.SourceRepository != MacOSSourceSoftwareUpdate {
+		t.Errorf("os update: %+v", osUpdate)
+	}
+	if safari := pkgs[byName["Safari27.0TahoeAuto-27.0"]]; safari.CurrentVersion != "" {
+		t.Errorf("safari current version should be unknown: %+v", safari)
+	}
+	if herd := pkgs[byName["herd"]]; herd.Category != BrewKindCask || !herd.NeedsUpdate || herd.SourceRepository != MacOSSourceHomebrew {
+		t.Errorf("herd: %+v", herd)
+	}
+}
+
+func TestPlanMacOSPatch(t *testing.T) {
+	brew := brewFixtureInventory(t)
+	brew.Items["acme/tools/foo@2"] = BrewItem{Name: "acme/tools/foo@2", ShortName: "foo@2", Kind: BrewKindFormula, Installed: "2.1", Available: "2.2", Outdated: true}
+	brew.Items["pinned"] = BrewItem{Name: "pinned", ShortName: "pinned", Kind: BrewKindFormula, Outdated: true, Pinned: true}
+	brew.Items["vpn-client"] = BrewItem{Name: "vpn-client", ShortName: "vpn-client", Kind: BrewKindCask, Outdated: true, PkgInstaller: true}
+	inv := MacOSInventory{
+		Brew: brew,
+		SoftwareUpdates: []macos.SoftwareUpdate{
+			{Label: "macOS Tahoe 26.7.1-25G241", Version: "26.7.1", Action: "restart"},
+			{Label: "Command Line Tools for Xcode 27.0-27.0", Version: "27.0"},
+		},
+	}
+
+	all := PlanMacOSPatch(inv, true, nil)
+	if got := names(all.Formulae); !reflect.DeepEqual(got, []string{"acme/tools/foo@2", "bash", "curl"}) {
+		t.Errorf("patch_all formulae: %v", got)
+	}
+	if got := names(all.Casks); !reflect.DeepEqual(got, []string{"herd"}) {
+		t.Errorf("patch_all casks: %v", got)
+	}
+	if got := names(all.SoftwareUpdates); !reflect.DeepEqual(got, []string{"Command Line Tools for Xcode 27.0-27.0"}) {
+		t.Errorf("patch_all softwareupdate: %v", got)
+	}
+	if got := skipped(all); !reflect.DeepEqual(got, []string{"pinned", "vpn-client", "macOS Tahoe 26.7.1-25G241"}) {
+		t.Errorf("patch_all skipped: %v", got)
+	}
+
+	some := PlanMacOSPatch(inv, false, []string{"foo@2", "actionlint", "missing", "curl", "curl", "macOS Tahoe 26.7.1-25G241", "Command Line Tools for Xcode 27.0-27.0"})
+	if got := names(some.Formulae); !reflect.DeepEqual(got, []string{"acme/tools/foo@2", "curl"}) {
+		t.Errorf("patch_package formulae: %v", got)
+	}
+	if got := skipped(some); !reflect.DeepEqual(got, []string{"actionlint", "missing", "macOS Tahoe 26.7.1-25G241"}) {
+		t.Errorf("patch_package skipped: %v", got)
+	}
+	if len(some.SoftwareUpdates) != 1 || some.Empty() {
+		t.Errorf("patch_package softwareupdate: %+v", some.SoftwareUpdates)
+	}
+
+	if none := PlanMacOSPatch(inv, false, []string{"vpn-client"}); !none.Empty() || len(none.Skipped) != 1 {
+		t.Errorf("pkg cask must be refused: %+v", none)
+	}
+}
+
+func names(actions []MacOSPatchAction) []string {
+	out := []string{}
+	for _, a := range actions {
+		out = append(out, a.Name)
+	}
+	return out
+}
+
+func skipped(p MacOSPatchPlan) []string {
+	out := []string{}
+	for _, s := range p.Skipped {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func TestValidMacOSPackageName(t *testing.T) {
+	valid := []string{
+		"curl", "python@3.13", "acme/tools/foo@2", "visual-studio-code",
+		"Command Line Tools for Xcode 27.0-27.0", "macOS Tahoe 26.7.1-25G241", "Safari27.0TahoeAuto-27.0", "4k-video-downloader+",
+	}
+	for _, n := range valid {
+		if !ValidMacOSPackageName(n) {
+			t.Errorf("%q should be valid", n)
+		}
+	}
+	invalid := []string{
+		"", "-rf", "--cask", " leading", "trailing ", "new\nline", "tab\tname", "nul\x00", "esc\x1b[0m", "\xff\xfe",
+		string(make([]byte, 257)),
+	}
+	for _, n := range invalid {
+		if ValidMacOSPackageName(n) {
+			t.Errorf("%q should be invalid", n)
+		}
+	}
+}

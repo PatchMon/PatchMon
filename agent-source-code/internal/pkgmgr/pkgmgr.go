@@ -36,7 +36,7 @@ func SystemProbe() Probe {
 	}
 }
 
-// Detect returns apt, dnf, yum, apk, pacman, pkg, windows or unknown.
+// Detect returns apt, dnf, yum, apk, pacman, pkg, windows, macos or unknown.
 func Detect() string {
 	return SystemProbe().Detect()
 }
@@ -60,6 +60,9 @@ var familyByOSID = map[string]string{
 func (p Probe) Detect() string {
 	if p.GOOS == "windows" {
 		return "windows"
+	}
+	if p.GOOS == "darwin" {
+		return "macos"
 	}
 	if p.GOOS == "freebsd" {
 		for _, path := range []string{"/usr/sbin/pkg", "/usr/local/sbin/pkg"} {

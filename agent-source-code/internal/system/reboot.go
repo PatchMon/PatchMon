@@ -22,6 +22,9 @@ func (d *Detector) CheckRebootRequired() (bool, string) {
 	if runtime.GOOS == "windows" {
 		return d.checkWindowsRebootRequired()
 	}
+	if runtime.GOOS == "darwin" {
+		return d.checkMacOSRebootRequired()
+	}
 	if isAlpine() {
 		return d.checkAlpineRebootRequired()
 	}
@@ -155,6 +158,9 @@ func (d *Detector) getRunningKernel() string {
 
 // GetLatestInstalledKernel gets the latest installed kernel version (public method)
 func (d *Detector) GetLatestInstalledKernel() string {
+	if runtime.GOOS == "darwin" {
+		return ""
+	}
 	if runtime.GOOS != "windows" && isAlpine() {
 		return d.alpineLatestInstalledKernel()
 	}

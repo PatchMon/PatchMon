@@ -1,0 +1,26 @@
+[
+	{
+		"name": "homebrew/cask",
+		"user": "Homebrew",
+		"repo": "cask",
+		"repository": "cask",
+		"path": "/opt/homebrew/Library/Taps/homebrew/homebrew-cask",
+		"installed": false,
+		"official": true,
+		"trusted": true,
+		"formula_names": [],
+		"cask_tokens": ["0-ad", "010-editor", "115browser"]
+	},
+	{
+		"name": "homebrew/core",
+		"user": "Homebrew",
+		"repo": "core",
+		"repository": "core",
+		"path": "/opt/homebrew/Library/Taps/homebrew/homebrew-core",
+		"installed": false,
+		"official": true,
+		"trusted": true,
+		"formula_names": ["a2ps", "a52dec", "aalib"],
+		"cask_tokens": []
+	}
+]

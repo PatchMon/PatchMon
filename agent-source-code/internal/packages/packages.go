@@ -27,6 +27,7 @@ type Manager struct {
 	pacmanManager  *PacmanManager
 	freebsdManager *FreeBSDManager
 	winManager     *WindowsManager
+	macosManager   *MacOSManager
 
 	windowsUpdatesOmitted bool
 }
@@ -48,6 +49,7 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 		pacmanManager:  pacmanManager,
 		freebsdManager: freebsdManager,
 		winManager:     winManager,
+		macosManager:   NewMacOSManager(logger),
 	}
 }
 
@@ -74,6 +76,8 @@ func (m *Manager) GetPackages() ([]models.Package, error) {
 		pkgs, err = m.pacmanManager.GetPackages()
 	case "pkg":
 		pkgs, err = m.freebsdManager.GetPackages()
+	case "macos":
+		pkgs, err = m.macosManager.GetPackages()
 	default:
 		return nil, fmt.Errorf("unsupported package manager: %s", packageManager)
 	}
@@ -93,7 +97,7 @@ func (m *Manager) SetAPKSecDBEnabled(enabled bool) { m.apkManager.SetSecDBEnable
 func (m *Manager) WindowsUpdatesOmitted() bool { return m.windowsUpdatesOmitted }
 
 // DetectPackageManager detects which package manager is available on the system.
-// Returns one of: apt, dnf, yum, apk, pacman, pkg, windows, or unknown.
+// Returns one of: apt, dnf, yum, apk, pacman, pkg, windows, macos, or unknown.
 func (m *Manager) DetectPackageManager() string {
 	return pkgmgr.Detect()
 }

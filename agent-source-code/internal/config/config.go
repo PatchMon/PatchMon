@@ -40,10 +40,16 @@ const (
 	DefaultLogFileWindows         = "C:\\ProgramData\\PatchMon\\patchmon-agent.log"
 )
 
+// DefaultLogFileDarwin is the macOS log path.
+const DefaultLogFileDarwin = "/Library/Logs/PatchMon/agent.log"
+
 // getDefaultPaths returns config, credentials, and log file paths based on OS
 func getDefaultPaths() (configFile, credentialsFile, logFile string) {
 	if runtime.GOOS == "windows" {
 		return DefaultConfigFileWindows, DefaultCredentialsFileWindows, DefaultLogFileWindows
+	}
+	if runtime.GOOS == "darwin" {
+		return DefaultConfigFile, DefaultCredentialsFile, DefaultLogFileDarwin
 	}
 	return DefaultConfigFile, DefaultCredentialsFile, DefaultLogFile
 }

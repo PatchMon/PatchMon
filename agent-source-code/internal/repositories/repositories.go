@@ -17,6 +17,7 @@ type Manager struct {
 	pacmanManager  *PacmanManager
 	freebsdManager *FreeBSDManager
 	winManager     *WindowsManager
+	brewManager    *HomebrewManager
 }
 
 // New creates a new repository manager
@@ -29,6 +30,7 @@ func New(logger *logrus.Logger) *Manager {
 		pacmanManager:  NewPacmanManager(logger),
 		freebsdManager: NewFreeBSDManager(logger),
 		winManager:     NewWindowsManager(logger),
+		brewManager:    NewHomebrewManager(logger),
 	}
 }
 
@@ -55,6 +57,8 @@ func (m *Manager) GetRepositories() ([]models.Repository, error) {
 		repos, err = m.pacmanManager.GetRepositories()
 	case "pkg":
 		repos, err = m.freebsdManager.GetRepositories()
+	case "macos":
+		repos, err = m.brewManager.GetRepositories()
 	default:
 		m.logger.WithField("package_manager", packageManager).Warn("Unsupported package manager")
 		return []models.Repository{}, nil

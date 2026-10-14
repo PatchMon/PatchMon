@@ -241,8 +241,17 @@ func updateAgent() error {
 		}
 		tempPath = filepath.Join(dir, fmt.Sprintf("patchmon-agent-update-%d.exe", time.Now().UnixNano()))
 	}
+	// Never write into an existing file: macOS kills a process exec'd from a
+	// signed binary whose pages were modified in place.
+	_ = os.Remove(tempPath)
 	if err := os.WriteFile(tempPath, newAgentData, 0755); err != nil {
 		return fmt.Errorf("failed to write new agent: %w", err)
+	}
+	if runtime.GOOS == "darwin" {
+		if err := verifyCodeSignature(tempPath); err != nil {
+			_ = os.Remove(tempPath)
+			return fmt.Errorf("new agent executable rejected: %w", err)
+		}
 	}
 
 	// Verify the new executable works and check its version.
@@ -646,6 +655,8 @@ func getPlatform() string {
 		return "windows"
 	case "freebsd":
 		return "freebsd"
+	case "darwin":
+		return "darwin"
 	default:
 		return "linux"
 	}
@@ -827,6 +838,11 @@ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyConti
 		logger.Info("Windows restart script launched, exiting...")
 		time.Sleep(500 * time.Millisecond)
 		os.Exit(0)
+		return nil
+	}
+
+	if runtime.GOOS == "darwin" {
+		launchdRestartSelf()
 		return nil
 	}
 

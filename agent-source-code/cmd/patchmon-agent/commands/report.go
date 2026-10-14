@@ -252,9 +252,15 @@ func sendReport(outputJSON bool) error {
 
 	collected, err := collectReportData()
 	if err != nil {
+		if !outputJSON {
+			statusRecordReport(err)
+		}
 		return err
 	}
 	payload := collected.Payload
+	if !outputJSON {
+		statusRecordCollection(payload)
+	}
 
 	// Stamp the canonical hashes on every full report so the server's host
 	// row gets the up-to-date values. Failure here is logged but not fatal —
@@ -290,7 +296,9 @@ func sendReport(outputJSON bool) error {
 		return nil
 	}
 
-	return deliverReport(context.Background(), payload)
+	err = deliverReport(context.Background(), payload)
+	statusRecordReport(err)
+	return err
 }
 
 // deliverReport ships a full /hosts/update payload and runs the post-report
@@ -629,12 +637,16 @@ func serverSupportsHashGate(resp *models.PingResponse) bool {
 //
 // On any failure runCheckIn falls back to legacy full-report behaviour so a
 // hashing bug, an old server, or a rejected partial cannot dark out the agent.
-func runCheckIn(ctx context.Context, forceFull bool) error {
+func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 	logger.Debug("Starting hash-gated check-in")
+	defer func() { statusRecordReport(err) }()
 	if err := cfgManager.LoadCredentials(); err != nil {
 		return err
 	}
 	collected, err := collectReportData()
+	if err == nil {
+		statusRecordCollection(collected.Payload)
+	}
 	if err != nil {
 		// Hard collector failure (os/hostname/packages panic). Fall through
 		// to sendReport-style error propagation — the caller will log and

@@ -171,6 +171,10 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 
 // runServiceLoop is the main service loop. stopCh signals shutdown (nil = run forever on Unix)
 func runServiceLoop(stopCh <-chan struct{}) error {
+	if runtime.GOOS == "darwin" && !waitForMacOSEnrolment(stopCh) {
+		return nil
+	}
+
 	// Starting on defaults when the file is present but unparseable means an
 	// empty patchmon_server, so every call fails and the agent reports nothing.
 	// Fail visibly instead of running blind.
@@ -459,9 +463,12 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				go func(msg wsMsg) {
 					defer endPatchRun()
 					var err error
-					if runtime.GOOS == "windows" {
+					switch runtime.GOOS {
+					case "windows":
 						err = runPatchWindows(msg.patchRunID, msg.windowsPatch, msg.patchParseError)
-					} else {
+					case "darwin":
+						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun)
+					default:
 						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun)
 					}
 					switch {
@@ -1390,6 +1397,15 @@ var (
 )
 
 // validateProfileID validates a compliance profile ID to prevent command injection
+// validPatchPackageName keeps the apt pattern for every platform except macOS,
+// whose Homebrew names and softwareupdate labels need a separate validator.
+func validPatchPackageName(name string) bool {
+	if runtime.GOOS == "darwin" {
+		return packages.ValidMacOSPackageName(name)
+	}
+	return validAptPackagePattern.MatchString(name)
+}
+
 func validateProfileID(profileID string) error {
 	if profileID == "" {
 		return nil // Empty is allowed - will use default
@@ -1769,10 +1785,12 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	globalWsConnMu.Lock()
 	globalWsConn = conn
 	globalWsConnMu.Unlock()
+	statusSetConnected(true)
 	defer func() {
 		globalWsConnMu.Lock()
 		globalWsConn = nil
 		globalWsConnMu.Unlock()
+		statusSetConnected(false)
 	}()
 
 	// Create a goroutine to send compliance scan progress updates through WebSocket
@@ -1931,7 +1949,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			var packageNames []string
 			if len(payload.PackageNames) > 0 {
 				for _, n := range payload.PackageNames {
-					if validAptPackagePattern.MatchString(n) {
+					if validPatchPackageName(n) {
 						packageNames = append(packageNames, n)
 					} else {
 						logger.WithError(fmt.Errorf("invalid package name")).WithField("package_name", logutil.Sanitize(n)).Warn("Invalid package name in run_patch package_names")
@@ -1942,7 +1960,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 					continue
 				}
 			} else if payload.PackageName != "" {
-				if validAptPackagePattern.MatchString(payload.PackageName) {
+				if validPatchPackageName(payload.PackageName) {
 					packageNames = []string{payload.PackageName}
 				} else {
 					logger.WithError(fmt.Errorf("invalid package name")).WithField("package_name", logutil.Sanitize(payload.PackageName)).Warn("Invalid package_name in run_patch")
@@ -2420,6 +2438,12 @@ var patchStepWaitDelay = 30 * time.Second
 func runStreamingPatchStep(ctx context.Context, sink *streamSink, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = env
+	return runStreamingPatchCmd(sink, cmd)
+}
+
+// runStreamingPatchCmd is runStreamingPatchStep for a command the caller has
+// already built with exec.CommandContext, environment and credentials set.
+func runStreamingPatchCmd(sink *streamSink, cmd *exec.Cmd) (string, error) {
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
