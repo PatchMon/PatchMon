@@ -1377,7 +1377,7 @@ func openscapInstallSupported(host *models.Host) bool {
 		return true
 	}
 	switch *host.PackageManager {
-	case "windows", "pkg", "apk", "pacman":
+	case "windows", "pkg", "apk", "pacman", macOSPackageManager:
 		return false
 	}
 	return true

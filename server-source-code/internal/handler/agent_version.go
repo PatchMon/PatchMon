@@ -142,7 +142,7 @@ func (h *AgentVersionHandler) GetVersionInfo(w http.ResponseWriter, r *http.Requ
 		"hasUpdate":              hasUpdate,
 		"updateStatus":           updateStatus,
 		"lastChecked":            h.lastChecked,
-		"supportedArchitectures": util.SupportedAgentTargets(),
+		"supportedArchitectures": supportedAgentTargets(r.Context()),
 		"status":                 "ready",
 	}
 	if latestVersion == "" {
@@ -180,9 +180,13 @@ func (h *AgentVersionHandler) ServeAgentDownload(w http.ResponseWriter, r *http.
 	if osParam == "" {
 		osParam = "linux"
 	}
-	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true}
+	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true, "darwin": true}
 	if !validOss[osParam] {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows"})
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows, darwin"})
+		return
+	}
+	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(w)
 		return
 	}
 	binaryName, supported := util.AgentBinaryName(osParam, architecture)
@@ -217,6 +221,11 @@ func (h *AgentVersionHandler) ServeAgentDownload(w http.ResponseWriter, r *http.
 	}
 	defer func() { _ = f.Close() }()
 	serveAgentBinary(w, r, binaryPath, info, f)
+}
+
+// ServeMacOSPkg handles GET /api/v1/agent/macos-pkg for authenticated users.
+func (h *AgentVersionHandler) ServeMacOSPkg(w http.ResponseWriter, r *http.Request) {
+	serveMacOSPkg(w, r, h.agentsDir)
 }
 
 // CheckForUpdates refreshes the upstream version from DNS and reports whether

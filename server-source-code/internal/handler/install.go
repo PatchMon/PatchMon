@@ -105,6 +105,9 @@ func inferHostOS(expectedPlatform *string, osType string) string {
 		if strings.Contains(ep, "freebsd") || strings.Contains(ep, "pfsense") {
 			return "freebsd"
 		}
+		if isMacOSName(ep) {
+			return "darwin"
+		}
 		return "linux"
 	}
 	if osType != "" {
@@ -115,9 +118,17 @@ func inferHostOS(expectedPlatform *string, osType string) string {
 		if strings.Contains(reported, "freebsd") || strings.Contains(reported, "pfsense") {
 			return "freebsd"
 		}
+		if isMacOSName(reported) {
+			return "darwin"
+		}
 		return "linux"
 	}
 	return "linux"
+}
+
+func isMacOSName(s string) bool {
+	s = strings.ToLower(s)
+	return strings.Contains(s, "darwin") || strings.Contains(s, "macos") || strings.Contains(s, "mac os")
 }
 
 // ServeInstall handles GET /api/v1/hosts/install.
@@ -175,8 +186,12 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		architecture = ""
 	}
 	osParam := r.URL.Query().Get("os")
-	if osParam != "linux" && osParam != "freebsd" && osParam != "windows" {
+	if osParam != "linux" && osParam != "freebsd" && osParam != "windows" && osParam != "darwin" {
 		osParam = inferHostOS(host.ExpectedPlatform, host.OSType)
+	}
+	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(w)
+		return
 	}
 	hostIDValue := ""
 	if util.ValidHostID(host.ID) {
@@ -224,6 +239,14 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 	archExport := ""
 	if architecture != "" {
 		archExport = fmt.Sprintf("export ARCHITECTURE=\"%s\"\n", architecture)
+	}
+	if osParam == "darwin" {
+		enrollToken, err := h.bootstrap.GenerateToken(r.Context(), host.ApiID, apiKey)
+		if err != nil {
+			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate bootstrap token"})
+			return
+		}
+		archExport += fmt.Sprintf("export ENROLL_TOKEN=\"%s\"\n", enrollToken)
 	}
 	forceStr := "false"
 	if forceInstall {
@@ -1000,9 +1023,13 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		osParam = inferHostOS(host.ExpectedPlatform, host.OSType)
 	}
 
-	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true}
+	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true, "darwin": true}
 	if !validOss[osParam] {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows"})
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows, darwin"})
+		return
+	}
+	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(w)
 		return
 	}
 
@@ -1144,18 +1171,13 @@ func (h *InstallHandler) ServeAgentDownload(w http.ResponseWriter, r *http.Reque
 		osParam = inferHostOS(host.ExpectedPlatform, host.OSType)
 	}
 
-	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true}
+	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true, "darwin": true}
 	if !validOss[osParam] {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows"})
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows, darwin"})
 		return
 	}
-
-	binaryName, supported := util.AgentBinaryName(osParam, architecture)
-	if !supported {
-		JSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("Invalid architecture for %s. Must be one of: %s",
-				osParam, strings.Join(util.SupportedAgentArches(osParam), ", ")),
-		})
+	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(w)
 		return
 	}
 
@@ -1166,6 +1188,24 @@ func (h *InstallHandler) ServeAgentDownload(w http.ResponseWriter, r *http.Reque
 	}
 	if binDir == "" {
 		binDir = "agents"
+	}
+
+	if format := r.URL.Query().Get("format"); format != "" {
+		if format != "pkg" || osParam != "darwin" {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid format. Only format=pkg with os=darwin is supported"})
+			return
+		}
+		serveMacOSPkg(w, r, binDir)
+		return
+	}
+
+	binaryName, supported := util.AgentBinaryName(osParam, architecture)
+	if !supported {
+		JSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("Invalid architecture for %s. Must be one of: %s",
+				osParam, strings.Join(util.SupportedAgentArches(osParam), ", ")),
+		})
+		return
 	}
 	binaryPath, err := util.SafePathUnderBase(binDir, binaryName)
 	if err != nil {

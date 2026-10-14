@@ -46,6 +46,7 @@ func TestOpenscapInstallSupported(t *testing.T) {
 		{name: "freebsd", pm: pm("pkg"), want: false},
 		{name: "alpine", pm: pm("apk"), want: false},
 		{name: "arch", pm: pm("pacman"), want: false},
+		{name: "macos", pm: pm("macos"), want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

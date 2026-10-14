@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +36,69 @@ func isFreeBSD(osType string) bool {
 	return strings.EqualFold(strings.TrimSpace(osType), "freebsd")
 }
 
+const (
+	macOSInstalledMarker    = "PATCHMON: installed "
+	macOSWouldInstallMarker = "PATCHMON: would-install "
+)
+
+var macOSBrewUpgradingLinePattern = regexp.MustCompile(`^==> Upgrading (\S+)`)
+
+func isMacOS(osType string) bool {
+	s := strings.ToLower(osType)
+	return strings.Contains(s, "darwin") || strings.Contains(s, "macos") || strings.Contains(s, "mac os")
+}
+
+// parseMacOSPackagesAffected keeps names verbatim: brew names carry "@" and "/", and
+// softwareupdate labels contain spaces, so the last field of a marker line is always the version.
+func parseMacOSPackagesAffected(osType, output string, dryRun bool) ([]string, bool) {
+	marker := macOSInstalledMarker
+	if dryRun {
+		marker = macOSWouldInstallMarker
+	}
+	lines := strings.Split(output, "\n")
+	if !isMacOS(osType) && !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasPrefix(strings.TrimSpace(l), marker)
+	}) {
+		return nil, false
+	}
+
+	var marked, upgrading []string
+	seenMarked := make(map[string]bool)
+	seenUpgrading := make(map[string]bool)
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(trimmed, marker); ok {
+			name := strings.TrimSpace(rest)
+			if i := strings.LastIndexAny(name, " \t"); i > 0 {
+				name = strings.TrimSpace(name[:i])
+			}
+			if name != "" && !seenMarked[name] {
+				seenMarked[name] = true
+				marked = append(marked, name)
+			}
+			continue
+		}
+		if dryRun {
+			continue
+		}
+		if m := macOSBrewUpgradingLinePattern.FindStringSubmatch(trimmed); len(m) == 2 {
+			if _, err := strconv.Atoi(m[1]); err == nil || seenUpgrading[m[1]] {
+				continue
+			}
+			seenUpgrading[m[1]] = true
+			upgrading = append(upgrading, m[1])
+		}
+	}
+	if len(marked) > 0 {
+		return marked, true
+	}
+	return upgrading, true
+}
+
 func parsePackagesAffectedFromDryRunOutput(osType, output string) []string {
+	if pkgs, ok := parseMacOSPackagesAffected(osType, output, true); ok {
+		return pkgs
+	}
 	var pkgs []string
 	seen := make(map[string]bool)
 	addPkg := func(name string) {
@@ -104,6 +167,9 @@ func parsePackagesAffectedFromDryRunOutput(osType, output string) []string {
 //   - FreeBSD pkg: transaction summary lines and "[1/3] Upgrading pkgname ..." execution lines
 //   - freebsd-update: base-system updates are recorded as the synthetic "freebsd-base" package (FreeBSD hosts only)
 func parsePackagesAffectedFromRealOutput(osType, output string) []string {
+	if pkgs, ok := parseMacOSPackagesAffected(osType, output, false); ok {
+		return pkgs
+	}
 	seen := make(map[string]bool)
 	var pkgs []string
 	addPkg := func(name string) {

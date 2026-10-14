@@ -916,7 +916,7 @@ func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request
 	// the bulk upgrade path). Re-validation only makes sense for patch_package
 	// pending runs that stalled mid dry-run (e.g. host was offline). Pending
 	// approval patch_all runs are just waiting for approval, not validation.
-	if run.PatchType != "patch_package" && !windows {
+	if run.PatchType != "patch_package" && !patchAllDryRunSupported(host) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Validation retry is only supported for patch_package runs"})
 		return
 	}
@@ -1084,7 +1084,7 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 	}
 	windows := store.IsWindowsOSType(host.OSType)
 
-	if body.DryRun && body.PatchType != "patch_package" && !windows {
+	if body.DryRun && body.PatchType != "patch_package" && !patchAllDryRunSupported(host) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "dry_run is only supported for patch_package"})
 		return
 	}
@@ -1116,9 +1116,10 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			WindowsIncludeApps:    plan.IncludeApps,
 		}
 	} else if body.PatchType == "patch_package" {
+		validName := packageNameValidator(host)
 		if len(body.PackageNames) > 0 {
 			for _, n := range body.PackageNames {
-				if !isValidPackageName(n) {
+				if !validName(n) {
 					JSON(w, http.StatusBadRequest, map[string]string{"error": "Every package_names entry must be a valid package name"})
 					return
 				}
@@ -1128,7 +1129,7 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			pkgNames = body.PackageNames
-		} else if body.PackageName != "" && isValidPackageName(body.PackageName) {
+		} else if body.PackageName != "" && validName(body.PackageName) {
 			pkgName = &body.PackageName
 		} else {
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Valid package_name or non-empty package_names is required for patch_package"})

@@ -67,7 +67,9 @@ func TestAgentBinaryName(t *testing.T) {
 		{"windows", "amd64", "patchmon-agent-windows-amd64.exe"},
 		{"windows", "arm64", "patchmon-agent-windows-arm64.exe"},
 		{"windows", "386", ""},
-		{"darwin", "amd64", ""},
+		{"darwin", "amd64", "patchmon-agent-darwin-amd64"},
+		{"darwin", "arm64", "patchmon-agent-darwin-arm64"},
+		{"darwin", "386", ""},
 		{"linux", "../../etc/passwd", ""},
 		{"linux", "amd64/../../../etc/passwd", ""},
 		{"../../etc", "passwd", ""},
@@ -99,7 +101,8 @@ func TestSupportedAgentArches(t *testing.T) {
 		{"linux", []string{"386", "amd64", "arm", "arm64"}},
 		{"freebsd", []string{"386", "amd64", "arm", "arm64"}},
 		{"windows", []string{"amd64", "arm64"}},
-		{"darwin", []string{}},
+		{"darwin", []string{"amd64", "arm64"}},
+		{"solaris", []string{}},
 	}
 
 	for _, tt := range tests {

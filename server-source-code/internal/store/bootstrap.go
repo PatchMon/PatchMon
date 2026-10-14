@@ -18,6 +18,9 @@ const (
 	bootstrapTTL    = 300 * time.Second // 5 minutes
 )
 
+// BootstrapTokenTTL is how long a generated bootstrap token stays redeemable.
+const BootstrapTokenTTL = bootstrapTTL
+
 // BootstrapStore stores one-time bootstrap tokens in Redis.
 type BootstrapStore struct {
 	rdb *hostctx.RedisResolver
