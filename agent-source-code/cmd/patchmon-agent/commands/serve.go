@@ -723,6 +723,10 @@ func (a *ssgClientAdapter) DownloadSSGContent(ctx context.Context, filename, des
 // A server with no content is reported as a failure rather than worked around,
 // so the operator sees it in the UI instead of the fleet silently drifting.
 func upgradeSSGContent(targetVersion string) error {
+	if runtime.GOOS == "darwin" {
+		logger.Info("SSG content is not used on macOS; ignoring upgrade_ssg")
+		return nil
+	}
 	httpClient := client.New(cfgManager, logger)
 	complianceInteg := compliance.New(logger)
 
@@ -851,6 +855,9 @@ func retrySend(attempts int, delay time.Duration, send func() error) error {
 // runInstallScanner installs OpenSCAP and SSG content (apt/dnf install, update SSG) and reports status via HTTP
 // Sends granular install events so the frontend can display real-time progress.
 func runInstallScanner() error {
+	if runtime.GOOS == "darwin" {
+		return runInstallMSCP()
+	}
 	httpClient := client.New(cfgManager, logger)
 	ctx := context.Background()
 	enabled := cfgManager.IsIntegrationEnabled("compliance")
@@ -1115,7 +1122,9 @@ func reportIntegrationStatus(ctx context.Context) {
 	httpClient := client.New(cfgManager, logger)
 
 	// Report compliance integration status if enabled
-	if cfgManager.IsIntegrationEnabled("compliance") {
+	if cfgManager.IsIntegrationEnabled("compliance") && runtime.GOOS == "darwin" {
+		reportMSCPIntegrationStatus(ctx, httpClient)
+	} else if cfgManager.IsIntegrationEnabled("compliance") {
 		// Create scanners to check actual availability
 		openscapScanner := compliance.NewOpenSCAPScanner(logger)
 		dockerBenchScanner := compliance.NewDockerBenchScanner(logger)
@@ -3117,7 +3126,11 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	}
 
 	// Send progress: evaluating
-	sendComplianceProgress("evaluating", profileName, "Running OpenSCAP evaluation (this may take several minutes)...", 15, "")
+	evaluatingMsg := "Running OpenSCAP evaluation (this may take several minutes)..."
+	if runtime.GOOS == "darwin" {
+		evaluatingMsg = "Running NIST mSCP evaluation (this may take a few minutes)..."
+	}
+	sendComplianceProgress("evaluating", profileName, evaluatingMsg, 15, "")
 
 	// Run the scan with options (25 min max; ctx can cancel earlier)
 	scanCtx, timeoutCancel := context.WithTimeout(ctx, 25*time.Minute)

@@ -20,6 +20,12 @@ public enum EnrolPolicy {
         return trimmed(currentText).isEmpty ? .fill : .offer
     }
 
+    public static let lockedMessage = "Enrolment managed by your organisation"
+
+    public static func menuEnrolEnabled(state: AgentState, locked: Bool) -> Bool {
+        state.canEnrol && !locked
+    }
+
     public static func needsInsecureConfirmation(_ code: EnrolmentCode, origin: CodeOrigin) -> Bool {
         origin == .link && code.skipSSLVerify
     }
@@ -34,15 +40,18 @@ public enum EnrolPolicy {
         insecureConfirmed: Bool,
         replacing: Bool = false,
         replaceConfirmed: Bool = false,
+        locked: Bool = false,
         isRunning: Bool
     ) -> Bool {
-        guard !isRunning, case .success(let code) = decoded else { return false }
+        guard !isRunning, !locked, case .success(let code) = decoded else { return false }
         if replacing && !replaceConfirmed { return false }
         return !needsInsecureConfirmation(code, origin: origin) || insecureConfirmed
     }
 
     public static func isAlreadyEnrolledError(_ message: String) -> Bool {
         message.localizedCaseInsensitiveContains("already enrolled")
+            && !message.localizedCaseInsensitiveContains("lock")
+            && !message.localizedCaseInsensitiveContains("managed")
     }
 }
 

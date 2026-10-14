@@ -32,7 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         EnrolWindowController.shared.show(
             prefill: prefill,
             replacing: store.status?.enrolled == true,
-            currentServer: store.status?.serverURL
+            currentServer: store.status?.serverURL,
+            locked: store.status?.enrolmentLocked == true
         ) { [store] in
             Task { await store.refresh() }
         }

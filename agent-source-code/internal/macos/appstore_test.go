@@ -1,0 +1,156 @@
+package macos
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseMdlsFixture(t *testing.T) {
+	v := ParseMdls(readFixture(t, "mdls_pages.txt"))
+	if v["kMDItemAppStoreAdamID"] != "361309726" || v["kMDItemCFBundleIdentifier"] != "com.apple.Pages" || v["kMDItemVersion"] != "15.1.1" || v["kMDItemDisplayName"] != "Pages" {
+		t.Fatalf("got %v", v)
+	}
+	if v := ParseMdls("kMDItemAppStoreAdamID = (null)\n"); v["kMDItemAppStoreAdamID"] != "" {
+		t.Errorf("(null) should be empty, got %q", v["kMDItemAppStoreAdamID"])
+	}
+}
+
+func TestAppPathsAndReceiptScan(t *testing.T) {
+	got := appPathsFromMdfind("/Applications/Slack.app\nrelative.app\n/Applications/Xcode.app/Contents/Developer\n/Applications/A b.app\n")
+	if !reflect.DeepEqual(got, []string{"/Applications/A b.app", "/Applications/Slack.app"}) {
+		t.Fatalf("mdfind paths: %v", got)
+	}
+	dir := t.TempDir()
+	for _, app := range []string{"Store.app/Contents/_MASReceipt", "Plain.app/Contents"} {
+		if err := os.MkdirAll(filepath.Join(dir, app), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := receiptScan(dir); !reflect.DeepEqual(got, []string{filepath.Join(dir, "Store.app")}) {
+		t.Fatalf("receipt scan: %v", got)
+	}
+}
+
+func TestParseAppStoreLookupFixture(t *testing.T) {
+	got, err := ParseAppStoreLookup([]byte(readFixture(t, "itunes_lookup.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[1].TrackID != 1451685025 || got[1].Kind != "mac-software" || got[0].Kind != "software" || got[2].MinimumOSVersion != "13.0" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestParseAppleLocale(t *testing.T) {
+	cases := map[string]string{"en_GB": "gb", "en_US@rg=dezzzz": "de", "fr": "", "zh-Hans_CN": "cn", "": "", "en_1A": ""}
+	for in, want := range cases {
+		if got := ParseAppleLocale(in); got != want {
+			t.Errorf("ParseAppleLocale(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCompareLooseVersions(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"15.4", "15.1.1", 1}, {"1.0.16", "1.0.16", 0}, {"4.52.178", "4.52.180", -1},
+		{"2.0", "2.0.0", 0}, {"10.0", "9.9", 1}, {"1.2b", "1.2a", 1}, {"", "1", -1},
+	}
+	for _, c := range cases {
+		if got := CompareLooseVersions(c.a, c.b); got != c.want {
+			t.Errorf("CompareLooseVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+func TestEvaluateAppStoreApp(t *testing.T) {
+	app := AppStoreApp{Name: "Slack", Version: "4.50.0"}
+	cases := []struct {
+		name string
+		r    *AppStoreLookupResult
+		host string
+		want AppStoreUpdate
+	}{
+		{"no result", nil, "26.6", AppStoreUpdate{}},
+		{"up to date", &AppStoreLookupResult{Version: "4.50.0", Kind: "mac-software"}, "26.6", AppStoreUpdate{}},
+		{"mac update", &AppStoreLookupResult{Version: "4.52.178", Kind: "mac-software", MinimumOSVersion: "13.0"}, "26.6", AppStoreUpdate{Available: "4.52.178", NeedsUpdate: true}},
+		{"needs newer macOS", &AppStoreLookupResult{Version: "5.0", Kind: "mac-software", MinimumOSVersion: "27.0"}, "26.6.2", AppStoreUpdate{Available: "5.0", Note: "App Store update requires macOS 27.0"}},
+		{"universal entry", &AppStoreLookupResult{Version: "5.0", Kind: "software"}, "26.6", AppStoreUpdate{Available: "5.0", Note: "App Store version check is low confidence for this app"}},
+	}
+	for _, c := range cases {
+		if got := EvaluateAppStoreApp(app, c.r, c.host); got != c.want {
+			t.Errorf("%s: got %+v want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestLookupAppStoreVersionsCacheAndFallback(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "appstore_lookup.json")
+	now := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
+	var calls []string
+	fetch := func(ids []string, cc string) ([]AppStoreLookupResult, error) {
+		calls = append(calls, cc+":"+strings.Join(ids, ","))
+		var out []AppStoreLookupResult
+		for _, id := range ids {
+			if id == "1" || (id == "2" && cc == "us") {
+				n := int64(1)
+				if id == "2" {
+					n = 2
+				}
+				out = append(out, AppStoreLookupResult{TrackID: n, Version: "9", Kind: "mac-software"})
+			}
+		}
+		return out, nil
+	}
+
+	got, err := LookupAppStoreVersions([]string{"1", "2", "3"}, []string{"de", "gb", "us"}, cache, now, fetch)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if want := []string{"de:1,2,3", "gb:2,3", "us:2,3"}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("storefront fallback calls %v, want %v", calls, want)
+	}
+
+	calls = nil
+	if _, err := LookupAppStoreVersions([]string{"1", "3"}, []string{"de", "gb", "us"}, cache, now.Add(time.Hour), fetch); err != nil || len(calls) != 0 {
+		t.Fatalf("fresh cache should be used, calls %v err %v", calls, err)
+	}
+	if _, _ = LookupAppStoreVersions([]string{"1"}, []string{"de"}, cache, now.Add(25*time.Hour), fetch); len(calls) != 1 {
+		t.Fatalf("stale cache should refetch, calls %v", calls)
+	}
+	calls = nil
+	if _, _ = LookupAppStoreVersions([]string{"1", "4"}, []string{"de"}, cache, now.Add(25*time.Hour), fetch); len(calls) != 1 {
+		t.Fatalf("uncovered id should refetch, calls %v", calls)
+	}
+
+	failing := func([]string, string) ([]AppStoreLookupResult, error) { return nil, errors.New("offline") }
+	if _, err := LookupAppStoreVersions([]string{"9"}, []string{"gb"}, filepath.Join(t.TempDir(), "c.json"), now, failing); err == nil {
+		t.Error("expected error when every fetch fails")
+	}
+}
+
+func TestConsoleUserArgsAndMasSignedIn(t *testing.T) {
+	cu := ConsoleUser{Name: "alice", UID: 501, Home: "/Users/alice"}
+	got := consoleUserArgs(cu, "/opt/homebrew/bin/mas", "update", "803453959")
+	want := []string{"asuser", "501", "/usr/bin/sudo", "-n", "-u", "alice", "--", "/usr/bin/env", "-i",
+		"HOME=/Users/alice", "USER=alice", "LOGNAME=alice", "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "NONINTERACTIVE=1",
+		"/opt/homebrew/bin/mas", "update", "803453959"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+	if !MasSignedIn("alice@example.com\n") {
+		t.Error("account email should count as signed in")
+	}
+	for _, out := range []string{"", "Not signed in", "Error: This command is not supported on this macOS version"} {
+		if MasSignedIn(out) {
+			t.Errorf("%q should not count as signed in", out)
+		}
+	}
+}

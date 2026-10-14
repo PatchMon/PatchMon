@@ -11,6 +11,10 @@ struct EnrolView: View {
                 .font(.title2.bold())
             Text("Paste the enrolment code from this host's page in PatchMon.")
                 .foregroundStyle(.secondary)
+            if model.locked {
+                Label(EnrolPolicy.lockedMessage, systemImage: "lock.fill")
+                    .foregroundStyle(.secondary)
+            }
             pendingLinkNotice
             TextField("Enrolment code", text: $model.codeText, axis: .vertical)
                 .lineLimit(3...6)

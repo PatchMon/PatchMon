@@ -262,3 +262,44 @@ func TestDedupePackageNames(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestAppStorePackagesAndPlan(t *testing.T) {
+	inv := MacOSInventory{
+		Brew: BrewInventory{Items: map[string]BrewItem{
+			"cask:slack": {Name: "slack", ShortName: "slack", Kind: BrewKindCask, Installed: "4.1"},
+			"cask:Xcode": {Name: "Xcode", ShortName: "Xcode", Kind: BrewKindCask, Installed: "1"},
+		}},
+		AppStore: []AppStoreEntry{
+			{App: macos.AppStoreApp{Name: "Slack", AdamID: "803453959", Version: "4.50"}, Update: macos.AppStoreUpdate{Available: "4.52", NeedsUpdate: true}},
+			{App: macos.AppStoreApp{Name: "Xcode", AdamID: "497799835", Version: "26.0"}},
+			{App: macos.AppStoreApp{Name: "Pages", AdamID: "361309726", Version: "15.1"}, Update: macos.AppStoreUpdate{Available: "15.4", Note: "App Store version check is low confidence for this app"}},
+			{App: macos.AppStoreApp{Name: "Old", Version: "1"}, Update: macos.AppStoreUpdate{Available: "2", NeedsUpdate: true}},
+		},
+	}
+	byName := map[string]models.Package{}
+	for _, p := range inv.Packages() {
+		byName[p.Name] = p
+	}
+	if p, ok := byName["Xcode (App Store)"]; !ok || p.Category != MacOSCategoryAppStore || p.SourceRepository != MacOSSourceAppStore {
+		t.Errorf("clashing name must be suffixed: %v", byName)
+	}
+	if p := byName["Slack"]; !p.NeedsUpdate || p.AvailableVersion != "4.52" {
+		t.Errorf("Slack: %+v", p)
+	}
+	if p := byName["Pages"]; p.NeedsUpdate || p.Description == "" {
+		t.Errorf("low-confidence app must not be outdated: %+v", p)
+	}
+
+	all := PlanMacOSPatch(inv, true, nil)
+	if len(all.AppStore) != 1 || all.AppStore[0].Name != "803453959" || all.AppStore[0].ReportName != "Slack" {
+		t.Errorf("patch_all App Store: %+v", all.AppStore)
+	}
+	if got := skipped(all); !reflect.DeepEqual(got, []string{"Old"}) {
+		t.Errorf("app without adamId must be skipped: %v", got)
+	}
+
+	some := PlanMacOSPatch(inv, false, []string{"Pages", "Xcode (App Store)", "Slack"})
+	if len(some.AppStore) != 1 || !reflect.DeepEqual(skipped(some), []string{"Pages", "Xcode (App Store)"}) {
+		t.Errorf("patch_package App Store: %+v", some)
+	}
+}

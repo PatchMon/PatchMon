@@ -506,6 +506,11 @@ func (m *Manager) saveConfigLocked() error {
 	configViper.Set("apk_secdb", map[string]interface{}{
 		"enabled": m.apkSecDBEnabledLocked(),
 	})
+	if runtime.GOOS == "darwin" {
+		configViper.Set("app_store", map[string]interface{}{
+			"lookup_enabled": m.appStoreLookupEnabledLocked(),
+		})
+	}
 
 	return writeConfigAtomically(configViper, m.configFile)
 }
@@ -747,6 +752,17 @@ func (m *Manager) GetAPKSecDBEnabled() bool {
 
 func (m *Manager) apkSecDBEnabledLocked() bool {
 	return m.config.APKSecDB.Enabled == nil || *m.config.APKSecDB.Enabled
+}
+
+// GetAppStoreLookupEnabled reports whether macOS hosts query the App Store for updates.
+func (m *Manager) GetAppStoreLookupEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.appStoreLookupEnabledLocked()
+}
+
+func (m *Manager) appStoreLookupEnabledLocked() bool {
+	return m.config.AppStore.LookupEnabled == nil || *m.config.AppStore.LookupEnabled
 }
 
 // IsIntegrationEnabled checks if an integration is enabled

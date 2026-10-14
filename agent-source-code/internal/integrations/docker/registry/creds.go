@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"patchmon-agent/internal/macos"
 )
 
 const (
@@ -52,6 +54,9 @@ type DockerConfig struct {
 	auths       map[string]authEntry
 	credHelpers map[string]string
 	credsStore  string
+	// Root cannot reach the console user's keychain, so on macOS the
+	// osxkeychain and desktop helpers would only fail.
+	skipHelpers bool
 
 	mu    sync.Mutex
 	cache map[string]cachedCred
@@ -67,6 +72,11 @@ func DefaultDockerConfigPath() string {
 	if dir := os.Getenv("DOCKER_CONFIG"); dir != "" {
 		return filepath.Join(dir, "config.json")
 	}
+	if runtime.GOOS == "darwin" {
+		if homes := macos.CandidateHomes(); len(homes) > 0 {
+			return filepath.Join(homes[0], ".docker", "config.json")
+		}
+	}
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, ".docker", "config.json")
@@ -75,9 +85,14 @@ func DefaultDockerConfigPath() string {
 	return "/root/.docker/config.json"
 }
 
+// HelpersSkipped reports whether credential helpers are configured but unusable.
+func (c *DockerConfig) HelpersSkipped() bool {
+	return c != nil && c.skipHelpers && (c.credsStore != "" || len(c.credHelpers) > 0)
+}
+
 // LoadDockerConfig reads path. A missing file yields an empty config.
 func LoadDockerConfig(path string) (*DockerConfig, error) {
-	cfg := &DockerConfig{auths: map[string]authEntry{}, credHelpers: map[string]string{}}
+	cfg := &DockerConfig{auths: map[string]authEntry{}, credHelpers: map[string]string{}, skipHelpers: runtime.GOOS == "darwin" && os.Geteuid() == 0}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return cfg, nil
@@ -150,7 +165,7 @@ func (c *DockerConfig) lookup(ctx context.Context, key string) (Credential, bool
 	if key == DockerHubHost {
 		serverURL = dockerHubConfigKey
 	}
-	if helper, ok := c.credHelpers[key]; ok {
+	if helper, ok := c.credHelpers[key]; ok && !c.skipHelpers {
 		return runHelper(ctx, helper, serverURL)
 	}
 	if e, ok := c.auths[key]; ok {
@@ -158,7 +173,7 @@ func (c *DockerConfig) lookup(ctx context.Context, key string) (Credential, bool
 			return cred, true
 		}
 	}
-	if c.credsStore != "" {
+	if c.credsStore != "" && !c.skipHelpers {
 		return runHelper(ctx, c.credsStore, serverURL)
 	}
 	return Credential{}, false

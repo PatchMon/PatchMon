@@ -23,7 +23,15 @@ const (
 	MacOSSourceHomebrew       = "homebrew"
 	MacOSSourceSoftwareUpdate = "softwareupdate"
 	MacOSCategoryUpdate       = "macos-update"
+	MacOSSourceAppStore       = "app-store"
+	MacOSCategoryAppStore     = "app-store"
 )
+
+// appStoreCachePath holds the 24 h iTunes lookup cache. A var so tests can move it.
+var appStoreCachePath = "/etc/patchmon/appstore_lookup.json"
+
+// appStoreSuffix marks an App Store app whose name clashes with another package.
+const appStoreSuffix = " (App Store)"
 
 const (
 	brewUpdateInterval = 6 * time.Hour
@@ -39,16 +47,30 @@ type MacOSInventory struct {
 	BrewAvailable   bool
 	SoftwareUpdates []macos.SoftwareUpdate
 	OSVersion       string
+
+	AppStore              []AppStoreEntry
+	AppStoreAutoUpdate    *bool
+	AppStoreLookupEnabled bool
 }
 
-// MacOSManager collects Homebrew and Apple software update inventory.
-type MacOSManager struct {
-	logger *logrus.Logger
+// AppStoreEntry is an installed App Store app and its update state.
+type AppStoreEntry struct {
+	App    macos.AppStoreApp
+	Update macos.AppStoreUpdate
 }
+
+// MacOSManager collects Homebrew, Apple software update and App Store inventory.
+type MacOSManager struct {
+	logger         *logrus.Logger
+	appStoreLookup bool
+}
+
+// SetAppStoreLookupEnabled controls the iTunes lookup that detects App Store updates.
+func (m *MacOSManager) SetAppStoreLookupEnabled(enabled bool) { m.appStoreLookup = enabled }
 
 // NewMacOSManager creates a macOS package manager.
 func NewMacOSManager(logger *logrus.Logger) *MacOSManager {
-	return &MacOSManager{logger: logger}
+	return &MacOSManager{logger: logger, appStoreLookup: true}
 }
 
 // GetPackages returns Homebrew formulae and casks plus pending Apple updates.
@@ -88,6 +110,8 @@ func (m *MacOSManager) Inventory(refresh bool) (MacOSInventory, error) {
 	}
 	inv.SoftwareUpdates = updates
 
+	m.collectAppStore(&inv)
+
 	if brewErr != nil && suErr != nil {
 		return inv, fmt.Errorf("homebrew: %w; softwareupdate: %w", brewErr, suErr)
 	}
@@ -112,6 +136,55 @@ func (m *MacOSManager) brewInventory() (BrewInventory, error) {
 		m.logger.WithError(err).Warn("Failed to parse brew outdated")
 	}
 	return inv, nil
+}
+
+func (m *MacOSManager) collectAppStore(inv *MacOSInventory) {
+	inv.AppStoreLookupEnabled = m.appStoreLookup
+	if on, known := macos.AppStoreAutoUpdate(); known {
+		inv.AppStoreAutoUpdate = &on
+	}
+	apps, err := macos.ListAppStoreApps()
+	if err != nil {
+		m.logger.WithError(err).Warn("Failed to list App Store apps")
+		return
+	}
+	var results map[string]macos.AppStoreLookupResult
+	if m.appStoreLookup {
+		var ids []string
+		for _, a := range apps {
+			if a.AdamID != "" {
+				ids = append(ids, a.AdamID)
+			}
+		}
+		results, err = macos.LookupAppStoreVersions(ids, macos.StorefrontCountries(), appStoreCachePath, time.Now(), macos.FetchAppStoreLookup)
+		if err != nil {
+			m.logger.WithError(err).Warn("App Store update lookup failed")
+		}
+	}
+	inv.AppStore = make([]AppStoreEntry, 0, len(apps))
+	for _, a := range apps {
+		var r *macos.AppStoreLookupResult
+		if found, ok := results[a.AdamID]; ok && a.AdamID != "" {
+			r = &found
+		}
+		inv.AppStore = append(inv.AppStore, AppStoreEntry{App: a, Update: macos.EvaluateAppStoreApp(a, r, inv.OSVersion)})
+	}
+}
+
+// AppStoreReportName is the package name for an App Store app, suffixed when
+// a Homebrew package or Apple update already uses the bare name.
+func (inv MacOSInventory) AppStoreReportName(e AppStoreEntry) string {
+	for _, item := range inv.Brew.Items {
+		if inv.Brew.ReportName(item) == e.App.Name {
+			return e.App.Name + appStoreSuffix
+		}
+	}
+	for _, u := range inv.SoftwareUpdates {
+		if u.Label == e.App.Name {
+			return e.App.Name + appStoreSuffix
+		}
+	}
+	return e.App.Name
 }
 
 // maybeBrewUpdate runs `brew update` at most every brewUpdateInterval. It only
@@ -168,6 +241,17 @@ func (inv MacOSInventory) Packages() []models.Package {
 			SourceRepository: MacOSSourceSoftwareUpdate,
 		})
 	}
+	for _, e := range inv.AppStore {
+		pkgs = append(pkgs, models.Package{
+			Name:             inv.AppStoreReportName(e),
+			Description:      e.Update.Note,
+			Category:         MacOSCategoryAppStore,
+			CurrentVersion:   e.App.Version,
+			AvailableVersion: e.Update.Available,
+			NeedsUpdate:      e.Update.NeedsUpdate,
+			SourceRepository: MacOSSourceAppStore,
+		})
+	}
 	return pkgs
 }
 
@@ -201,6 +285,7 @@ type MacOSPatchPlan struct {
 	Formulae        []MacOSPatchAction
 	Casks           []MacOSPatchAction
 	SoftwareUpdates []MacOSPatchAction
+	AppStore        []MacOSPatchAction
 	Skipped         []MacOSSkip
 }
 
@@ -212,7 +297,7 @@ type MacOSSkip struct {
 
 // Empty reports whether the plan has nothing to install.
 func (p MacOSPatchPlan) Empty() bool {
-	return len(p.Formulae) == 0 && len(p.Casks) == 0 && len(p.SoftwareUpdates) == 0
+	return len(p.Formulae) == 0 && len(p.Casks) == 0 && len(p.SoftwareUpdates) == 0 && len(p.AppStore) == 0
 }
 
 // PlanMacOSPatch resolves names against the inventory. With patchAll set,
@@ -228,6 +313,11 @@ func PlanMacOSPatch(inv MacOSInventory, patchAll bool, names []string) MacOSPatc
 		for _, u := range inv.SoftwareUpdates {
 			plan.addSoftwareUpdate(u)
 		}
+		for _, e := range inv.AppStore {
+			if e.Update.NeedsUpdate {
+				plan.addAppStore(inv, e)
+			}
+		}
 		return plan
 	}
 
@@ -239,6 +329,17 @@ func PlanMacOSPatch(inv MacOSInventory, patchAll bool, names []string) MacOSPatc
 		seen[name] = true
 		if u, ok := findSoftwareUpdate(inv.SoftwareUpdates, name); ok {
 			plan.addSoftwareUpdate(u)
+			continue
+		}
+		if e, ok := inv.findAppStore(name); ok {
+			switch {
+			case e.Update.NeedsUpdate:
+				plan.addAppStore(inv, e)
+			case e.Update.Note != "":
+				plan.Skipped = append(plan.Skipped, MacOSSkip{name, e.Update.Note})
+			default:
+				plan.Skipped = append(plan.Skipped, MacOSSkip{name, "already up to date"})
+			}
 			continue
 		}
 		item, ok := inv.Brew.Resolve(name)
@@ -275,6 +376,24 @@ func (p *MacOSPatchPlan) addSoftwareUpdate(u macos.SoftwareUpdate) {
 		return
 	}
 	p.SoftwareUpdates = append(p.SoftwareUpdates, MacOSPatchAction{Name: u.Label, ReportName: u.Label, Version: u.Version, Kind: MacOSCategoryUpdate})
+}
+
+func (p *MacOSPatchPlan) addAppStore(inv MacOSInventory, e AppStoreEntry) {
+	report := inv.AppStoreReportName(e)
+	if e.App.AdamID == "" {
+		p.Skipped = append(p.Skipped, MacOSSkip{report, "no App Store ID; update via the App Store"})
+		return
+	}
+	p.AppStore = append(p.AppStore, MacOSPatchAction{Name: e.App.AdamID, ReportName: report, Version: e.Update.Available, Kind: MacOSCategoryAppStore})
+}
+
+func (inv MacOSInventory) findAppStore(name string) (AppStoreEntry, bool) {
+	for _, e := range inv.AppStore {
+		if inv.AppStoreReportName(e) == name {
+			return e, true
+		}
+	}
+	return AppStoreEntry{}, false
 }
 
 func findSoftwareUpdate(updates []macos.SoftwareUpdate, name string) (macos.SoftwareUpdate, bool) {

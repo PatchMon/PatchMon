@@ -13,7 +13,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"patchmon-agent/internal/integrations/compliance/mscp"
 	"patchmon-agent/internal/macos"
 	"patchmon-agent/pkg/models"
 )
@@ -109,7 +111,7 @@ func TestEnrollOptionsModes(t *testing.T) {
 	reset()
 	enrollBootstrapIn, enrollURL = true, "https://pm.example.com/"
 	opts, err := enrollOptionsFromFlags(strings.NewReader("boot-token\n"))
-	if err != nil || opts.BootstrapToken != "boot-token" || opts.ServerURL != "https://pm.example.com" {
+	if err != nil || opts.BootstrapToken != "boot-token" || opts.ServerURL != "https://pm.example.com" || opts.Method != enrolMethodBootstrap {
 		t.Fatalf("bootstrap: %+v, %v", opts, err)
 	}
 
@@ -121,7 +123,7 @@ func TestEnrollOptionsModes(t *testing.T) {
 	}
 	enrollAutoKey = "patchmon_ae_x"
 	opts, err = enrollOptionsFromFlags(strings.NewReader("secret\n"))
-	if err != nil || opts.AutoEnrollKey != "patchmon_ae_x" || opts.AutoEnrollSecret != "secret" {
+	if err != nil || opts.AutoEnrollKey != "patchmon_ae_x" || opts.AutoEnrollSecret != "secret" || opts.Method != enrolMethodAuto {
 		t.Fatalf("auto-enrol: %+v, %v", opts, err)
 	}
 
@@ -129,7 +131,7 @@ func TestEnrollOptionsModes(t *testing.T) {
 	enrollCodeIn = true
 	code := encodeCode(t, map[string]any{"url": "https://pm.example.com", "token": "code-token", "skip_ssl_verify": true})
 	opts, err = enrollOptionsFromFlags(strings.NewReader(code + "\n"))
-	if err != nil || opts.BootstrapToken != "code-token" || !opts.SkipSSLVerify {
+	if err != nil || opts.BootstrapToken != "code-token" || !opts.SkipSSLVerify || opts.Method != enrolMethodCode {
 		t.Fatalf("code: %+v, %v", opts, err)
 	}
 }
@@ -264,12 +266,12 @@ func TestStatusCountsAndFile(t *testing.T) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"version", "server_url", "hostname", "enrolled", "connected", "last_report_at", "last_error", "package_counts", "reboot_required"} {
+	for _, key := range []string{"version", "server_url", "hostname", "log_file", "enrolled", "connected", "last_report_at", "last_error", "package_counts", "reboot_required", "enrolment_locked", "docker", "app_store", "compliance"} {
 		if _, ok := m[key]; !ok {
 			t.Errorf("status.json missing %q", key)
 		}
 	}
-	if len(m) != 9 {
+	if len(m) != 14 {
 		t.Errorf("status.json has unexpected keys: %v", m)
 	}
 	if runtime.GOOS != "windows" {
@@ -331,6 +333,150 @@ func TestEnrollOptionsFromManagedPrefs(t *testing.T) {
 	for _, p := range bad {
 		if _, err := enrollOptionsFromManagedPrefs(p); err == nil {
 			t.Errorf("expected error for %+v", p)
+		}
+	}
+}
+
+func TestStatusSummaries(t *testing.T) {
+	if c := complianceStatus(mscp.Summary{Score: 50}, false); c.Available || c.LastScanAt != nil || c.Score != 0 {
+		t.Fatalf("no scan: %+v", c)
+	}
+	at := time.Date(2026, 10, 14, 20, 0, 0, 0, time.UTC)
+	c := complianceStatus(mscp.Summary{Profile: "CIS Level 1 (via NIST mSCP mapping)", ProfileID: "cis_lvl1", Score: 87.5, Passed: 70, Failed: 8, Warn: 2, NotApplicable: 5, ScannedAt: at}, true)
+	if !c.Available || c.Profile != "CIS Level 1 (via NIST mSCP mapping)" || c.Score != 87.5 || c.Passed != 70 || c.Failed != 8 || c.Warn != 2 || c.LastScanAt == nil || !c.LastScanAt.Equal(at) {
+		t.Fatalf("summary: %+v", c)
+	}
+
+	apps, outdated := statusCountAppStore([]models.Package{
+		{Name: "Pages", Category: "app-store"}, {Name: "Slack", Category: "app-store", NeedsUpdate: true}, {Name: "curl", Category: "formula", NeedsUpdate: true},
+	})
+	if apps != 2 || outdated != 1 {
+		t.Fatalf("app store counts %d %d", apps, outdated)
+	}
+}
+
+func TestEnrolmentLockError(t *testing.T) {
+	const pinned = "https://pm.example.com"
+	lockedTo := macos.EnrolmentPolicy{Locked: true, ServerURL: pinned + "/"}
+	cases := []struct {
+		name     string
+		policy   macos.EnrolmentPolicy
+		enrolled bool
+		url      string
+		wantErr  string
+	}{
+		{"unlocked and enrolled", macos.EnrolmentPolicy{ServerURL: pinned}, true, "https://other.example.com", ""},
+		{"locked and enrolled", lockedTo, true, pinned, macos.EnrolmentLockedMessage},
+		{"locked, not enrolled, same server", lockedTo, false, pinned, ""},
+		{"locked, not enrolled, other server", lockedTo, false, "https://other.example.com", "allows enrolment only with"},
+		{"locked, not enrolled, other scheme", lockedTo, false, "http://pm.example.com", "allows enrolment only with"},
+		{"locked without a server, not enrolled", macos.EnrolmentPolicy{Locked: true}, false, "https://other.example.com", ""},
+		{"locked without a server, enrolled", macos.EnrolmentPolicy{Locked: true}, true, pinned, macos.EnrolmentLockedMessage},
+		{"locked to an invalid server", macos.EnrolmentPolicy{Locked: true, ServerURL: "pm.example.com"}, false, pinned, "allows enrolment only with"},
+	}
+	for _, tc := range cases {
+		err := enrolmentLockError(tc.policy, tc.enrolled, tc.url)
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("%s: unexpected error %v", tc.name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.wantErr)
+		case tc.wantErr != "" && !strings.HasPrefix(err.Error(), macos.EnrolmentLockedMessage):
+			t.Errorf("%s: message must lead with the lock text, got %v", tc.name, err)
+		}
+	}
+}
+
+func TestCheckEnrolmentPolicy(t *testing.T) {
+	orig := loadEnrolmentPolicy
+	t.Cleanup(func() { loadEnrolmentPolicy = orig })
+
+	loadEnrolmentPolicy = func() (macos.EnrolmentPolicy, error) {
+		return macos.EnrolmentPolicy{Locked: true}, errors.New("not owned by root")
+	}
+	if err := checkEnrolmentPolicy(true, "https://pm.example.com"); err != nil {
+		t.Errorf("untrusted prefs must be ignored, got %v", err)
+	}
+	loadEnrolmentPolicy = func() (macos.EnrolmentPolicy, error) {
+		return macos.EnrolmentPolicy{Locked: true, ServerURL: "https://pm.example.com"}, nil
+	}
+	if err := checkEnrolmentPolicy(true, "https://pm.example.com"); err == nil {
+		t.Error("enrolled Mac under a lock must be refused")
+	}
+	if err := checkEnrolmentPolicy(false, "https://pm.example.com"); err != nil {
+		t.Errorf("first enrolment to the pinned server must be allowed, got %v", err)
+	}
+}
+
+func TestSendReenrolmentNotice(t *testing.T) {
+	var (
+		gotPath, gotID, gotKey string
+		gotBody                map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotID, gotKey = r.URL.Path, r.Header.Get("X-API-ID"), r.Header.Get("X-API-KEY")
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &gotBody)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	t.Setenv("SUDO_USER", "alice")
+
+	current := reenrolmentTarget{ServerURL: srv.URL + "/", APIID: "patchmon_old", APIKey: "old-key"}
+	opts := enrollOptions{ServerURL: "https://new.example.com", BootstrapToken: "boot-secret", AutoEnrollSecret: "ae-secret", Method: enrolMethodCode}
+	if err := sendReenrolmentNotice(context.Background(), current, newReenrolmentNotice(current, opts)); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/api/v1/hosts/reenrolment-notice" || gotID != "patchmon_old" || gotKey != "old-key" {
+		t.Fatalf("request: path %q id %q key %q", gotPath, gotID, gotKey)
+	}
+	want := map[string]any{"new_server_url": "https://new.example.com", "same_server": false, "macos_user": "alice", "method": "enrolment-code"}
+	for k, v := range want {
+		if gotBody[k] != v {
+			t.Errorf("%s = %v, want %v", k, gotBody[k], v)
+		}
+	}
+	if _, ok := gotBody["agent_version"].(string); !ok || len(gotBody) != 5 {
+		t.Errorf("unexpected body %v", gotBody)
+	}
+	raw, _ := json.Marshal(gotBody)
+	for _, secret := range []string{"boot-secret", "ae-secret", "old-key"} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("notice leaks %q", secret)
+		}
+	}
+
+	same := newReenrolmentNotice(reenrolmentTarget{ServerURL: "https://new.example.com/"}, enrollOptions{ServerURL: "https://new.example.com", AutoEnrollKey: "k"})
+	if !same.SameServer || same.Method != enrolMethodAuto {
+		t.Errorf("same server notice: %+v", same)
+	}
+}
+
+func TestNotifyReenrolmentFailureDoesNotBlock(t *testing.T) {
+	orig := reenrolmentNoticeTimeout
+	reenrolmentNoticeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { reenrolmentNoticeTimeout = orig })
+
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer slow.Close()
+	defer close(release)
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
+	defer failing.Close()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+
+	opts := enrollOptions{ServerURL: "https://new.example.com", Method: enrolMethodBootstrap}
+	for _, u := range []string{slow.URL, failing.URL, closedURL, "not a url"} {
+		current := reenrolmentTarget{ServerURL: u, APIID: "id", APIKey: "key"}
+		if err := sendReenrolmentNotice(context.Background(), current, newReenrolmentNotice(current, opts)); err == nil {
+			t.Errorf("%s: expected an error", u)
+		}
+		start := time.Now()
+		notifyReenrolment(context.Background(), current, opts)
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s: notify blocked for %v", u, d)
 		}
 	}
 }

@@ -107,6 +107,11 @@ func dedupePackageNames(logger *logrus.Logger, pkgs []models.Package) []models.P
 	return out
 }
 
+// SetAppStoreLookupEnabled controls the macOS App Store update lookup.
+func (m *Manager) SetAppStoreLookupEnabled(enabled bool) {
+	m.macosManager.SetAppStoreLookupEnabled(enabled)
+}
+
 // SetAPKSecDBEnabled controls whether Alpine hosts look up security fixes in secdb.
 func (m *Manager) SetAPKSecDBEnabled(enabled bool) { m.apkManager.SetSecDBEnabled(enabled) }
 

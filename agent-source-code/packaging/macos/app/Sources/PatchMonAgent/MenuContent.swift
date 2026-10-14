@@ -12,12 +12,15 @@ struct MenuContent: View {
         if store.state == .notInstalled {
             Text("Install PatchMonAgent.pkg first")
         }
+        if store.status?.enrolmentLocked == true {
+            Text(EnrolPolicy.lockedMessage)
+        }
         details
         Divider()
         Button(store.status?.enrolled == true ? "Re-enrol…" : "Enrol this Mac…") {
             onEnrol()
         }
-        .disabled(!store.state.canEnrol)
+        .disabled(!EnrolPolicy.menuEnrolEnabled(state: store.state, locked: store.status?.enrolmentLocked == true))
         Button("Open PatchMon") {
             if let url = store.serverURL { AgentActions.openServer(url) }
         }
@@ -47,6 +50,9 @@ struct MenuContent: View {
             if let counts = status.packageCounts {
                 Text("Updates: \(counts.outdated ?? 0) outdated, \(counts.security ?? 0) security")
             }
+            if let docker = StatusSummary.docker(status.docker) { Text(docker) }
+            if let appStore = StatusSummary.appStore(status.appStore) { Text(appStore) }
+            if let compliance = StatusSummary.compliance(status.compliance, now: store.now) { Text(compliance) }
             if status.rebootRequired == true { Text("Restart required") }
             if let error = status.lastError { Text("Last error: \(error.prefix(120))") }
         }
@@ -54,8 +60,6 @@ struct MenuContent: View {
 
     private func lastReport(_ date: Date?) -> String {
         guard let date else { return "never" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: min(date, store.now), relativeTo: store.now)
+        return StatusSummary.relative(date, now: store.now)
     }
 }

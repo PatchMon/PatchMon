@@ -76,6 +76,7 @@ func collectReportData() (*collectedReport, error) {
 		MaxAge: cfgManager.GetPackageCacheRefreshMaxAge(),
 	})
 	packageMgr.SetAPKSecDBEnabled(cfgManager.GetAPKSecDBEnabled())
+	packageMgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
 	repoMgr := repositories.New(logger)
 	hardwareMgr := hardware.New(logger)
 	networkMgr := network.New(logger)
@@ -418,7 +419,8 @@ func sendIntegrationData() {
 	})
 
 	// Register available integrations
-	integrationMgr.Register(docker.New(logger))
+	dockerInteg := docker.New(logger)
+	integrationMgr.Register(dockerInteg)
 
 	// Future: integrationMgr.Register(proxmox.New(logger))
 	// Future: integrationMgr.Register(kubernetes.New(logger))
@@ -443,6 +445,9 @@ func sendIntegrationData() {
 
 	// Send Docker data if available
 	if dockerData, exists := integrationData["docker"]; exists && dockerData.Error == "" {
+		if dd, ok := dockerDataOf(dockerData); ok {
+			statusRecordDocker(true, dockerInteg.Endpoint(), dd)
+		}
 		sendDockerData(httpClient, dockerData, hostname, machineID)
 	}
 
@@ -453,6 +458,7 @@ func collectDockerInventory(ctx context.Context) *models.IntegrationData {
 	d := docker.New(logger)
 	defer func() { _ = d.Close() }()
 	if !d.IsAvailable() {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 		return nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -460,7 +466,11 @@ func collectDockerInventory(ctx context.Context) *models.IntegrationData {
 	data, err := d.Collect(cctx)
 	if err != nil {
 		logger.WithError(err).Warn("Failed to collect Docker data")
+		statusRecordDocker(true, d.Endpoint(), nil)
 		return nil
+	}
+	if dd, ok := dockerDataOf(data); ok {
+		statusRecordDocker(true, d.Endpoint(), dd)
 	}
 	return data
 }

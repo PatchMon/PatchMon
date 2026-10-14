@@ -39,6 +39,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
 
 	mgr := packages.NewMacOSManager(logger)
+	mgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
 	macos.InvalidateSoftwareUpdateCache()
 	sink.WriteString("Resolving packages against the current inventory...\n")
 	inv, invErr := mgr.Inventory(false)
@@ -190,10 +191,95 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 		sink.WriteString(macPatchInstalled(a.ReportName, a.Version))
 	}
 
+	failures = append(failures, runMacOSAppStore(ctx, sink, mgr, plan.AppStore, dryRun)...)
+
 	if len(failures) > 0 {
 		return errors.New(strings.Join(failures, "; "))
 	}
 	return ctx.Err()
+}
+
+const masUnavailable = "update via the App Store (mas not installed or not signed in)"
+
+// runMacOSAppStore updates App Store apps through mas as the console user.
+// Experimental: mas is optional and its sign-in check is best effort.
+func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOSManager, actions []packages.MacOSPatchAction, dryRun bool) []string {
+	if len(actions) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	if dryRun {
+		for _, a := range actions {
+			sink.WriteString(macPatchWouldInstall(a.ReportName, a.Version))
+		}
+		return nil
+	}
+	mas, cu, ok := masReady(ctx)
+	if !ok {
+		for _, a := range actions {
+			sink.WriteString(macPatchSkipped(a.ReportName, masUnavailable))
+		}
+		return nil
+	}
+	var failures []string
+	for _, a := range actions {
+		if ctx.Err() != nil {
+			break
+		}
+		cmd, err := macos.ConsoleUserCommand(ctx, cu, mas, "update", a.Name)
+		if err != nil {
+			sink.WriteString(macPatchSkipped(a.ReportName, masUnavailable))
+			continue
+		}
+		sink.WriteString(formatCmd("mas", "update", a.Name))
+		sink.Flush()
+		if _, err := runStreamingPatchCmd(sink, cmd); err != nil {
+			sink.WriteString(macPatchSkipped(a.ReportName, "mas update failed: "+err.Error()))
+			failures = append(failures, "mas update "+a.ReportName+": "+err.Error())
+		}
+	}
+
+	after, _ := mgr.Inventory(false)
+	for _, a := range actions {
+		installed := ""
+		for _, e := range after.AppStore {
+			if e.App.AdamID == a.Name {
+				installed = e.App.Version
+			}
+		}
+		switch {
+		case installed == "":
+			sink.WriteString(macPatchSkipped(a.ReportName, "could not confirm upgrade"))
+		case macos.CompareLooseVersions(installed, a.Version) < 0:
+			sink.WriteString(macPatchSkipped(a.ReportName, "upgrade did not complete"))
+		default:
+			sink.WriteString(macPatchInstalled(a.ReportName, installed))
+		}
+	}
+	return failures
+}
+
+// masReady finds mas and checks that the console user is signed in to the
+// App Store. Any failure means App Store apps stay report-only.
+func masReady(ctx context.Context) (string, macos.ConsoleUser, bool) {
+	mas, ok := macos.MasPath()
+	if !ok {
+		return "", macos.ConsoleUser{}, false
+	}
+	cu, err := macos.CurrentConsoleUser()
+	if err != nil {
+		return "", macos.ConsoleUser{}, false
+	}
+	actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, err := macos.ConsoleUserCommand(actx, cu, mas, "account")
+	if err != nil {
+		return "", macos.ConsoleUser{}, false
+	}
+	out, err := cmd.Output()
+	if err != nil || !macos.MasSignedIn(string(out)) {
+		return "", macos.ConsoleUser{}, false
+	}
+	return mas, cu, true
 }
 
 // The server reads the last field of these lines as the version, so it is never empty.

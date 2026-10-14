@@ -20,6 +20,32 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+MANAGED_PREFS="/Library/Managed Preferences/$LABEL.plist"
+
+managed_prefs_trusted() {
+    [ -f "$MANAGED_PREFS" ] && [ ! -L "$MANAGED_PREFS" ] || return 1
+    [ "$(stat -f '%u' "$MANAGED_PREFS")" = "0" ] || return 1
+    mode=$(stat -f '%Lp' "$MANAGED_PREFS")
+    [ $((0$mode & 022)) -eq 0 ]
+}
+
+enrolment_locked() {
+    if [ -x "$BIN" ]; then
+        status=$("$BIN" service status 2>/dev/null) || status=""
+        case "$status" in
+            *'"enrolment_locked":true'* | *'"enrolment_locked": true'*) return 0 ;;
+            *'"enrolment_locked":false'* | *'"enrolment_locked": false'*) return 1 ;;
+        esac
+    fi
+    managed_prefs_trusted &&
+        [ "$(/usr/bin/plutil -extract EnrolmentLocked raw "$MANAGED_PREFS" 2>/dev/null)" = "true" ]
+}
+
+if enrolment_locked; then
+    echo "Enrolment is locked by your organisation's device management profile. Remove the PatchMon profile via MDM to change it." >&2
+    exit 1
+fi
+
 if [ -x "$BIN" ]; then
     "$BIN" service uninstall >/dev/null 2>&1 || true
 fi
