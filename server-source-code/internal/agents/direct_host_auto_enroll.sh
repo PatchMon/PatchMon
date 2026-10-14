@@ -222,6 +222,10 @@ fi
 
 # Same sources and order as the install script, so the server sees one ID per machine
 get_machine_id() {
+    if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+        ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/"IOPlatformUUID"/ { print $4; exit }'
+        return
+    fi
     if [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then
         if [ -f /etc/hostid ]; then
             cat /etc/hostid
@@ -249,6 +253,8 @@ machine_id=$(get_machine_id 2>/dev/null | head -n 1 || echo "")
 os_info="unknown"
 if [ -f /etc/os-release ]; then
     os_info=$(grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null | cut -d'"' -f2 || echo "unknown")
+elif command -v sw_vers >/dev/null 2>&1; then
+    os_info="$(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null)"
 fi
 
 # Get IP address (first non-loopback)
@@ -299,6 +305,9 @@ case "$(uname -s 2>/dev/null)" in
     "FreeBSD")
         os_type="freebsd"
         ;;
+    "Darwin")
+        os_type="darwin"
+        ;;
     *)
         os_type="linux"
         ;;
@@ -334,11 +343,16 @@ fi
 # ===== CHECK IF AGENT ALREADY INSTALLED =====
 info "Checking if agent is already configured..."
 
+agent_bin=/usr/local/bin/patchmon-agent
+if [ "$os_type" = "darwin" ]; then
+    agent_bin=/usr/local/libexec/patchmon/patchmon-agent
+fi
+
 config_check=$(sh -c "
     if [ -f /etc/patchmon/config.yml ] && [ -f /etc/patchmon/credentials.yml ]; then
-        if [ -f /usr/local/bin/patchmon-agent ]; then
+        if [ -f $agent_bin ]; then
             # Try to ping using existing configuration
-            if /usr/local/bin/patchmon-agent ping >/dev/null 2>&1; then
+            if $agent_bin ping >/dev/null 2>&1; then
                 echo 'ping_success'
             else
                 echo 'ping_failed'

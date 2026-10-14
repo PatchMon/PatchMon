@@ -40,6 +40,149 @@ if [ "$(id -u)" -ne 0 ]; then
    error "This script must be run as root (use sudo)"
 fi
 
+darwin_dir_is_secure() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    [ "$(stat -f %u "$1")" = "0" ] || return 1
+    _mode=$(stat -f %Lp "$1") || return 1
+    [ $((0$_mode & 022)) -eq 0 ]
+}
+
+darwin_prepare_bin_dir() {
+    darwin_dir_is_secure / || return 1
+    _path=""
+    for _seg in usr local libexec patchmon; do
+        _path="$_path/$_seg"
+        if [ ! -e "$_path" ] && [ ! -L "$_path" ]; then
+            mkdir -m 0755 "$_path" || return 1
+            chown root:wheel "$_path" || return 1
+        fi
+        if ! darwin_dir_is_secure "$_path"; then
+            warning "$_path must be a directory (not a symlink) owned by root and not writable by group or others"
+            return 1
+        fi
+    done
+}
+
+install_darwin() {
+    _label="net.patchmon.agent"
+    _bin_dir="/usr/local/libexec/patchmon"
+    _bin="$_bin_dir/patchmon-agent"
+
+    if [ -z "$PATCHMON_URL" ] || [ -z "$API_ID" ] || [ -z "$API_KEY" ]; then
+        error "Missing required parameters. This script should be called via the PatchMon web interface."
+    fi
+    if [ -z "$ENROLL_TOKEN" ]; then
+        error "This install command was not generated for macOS. Copy the macOS install command from PatchMon and run it again."
+    fi
+    _token="$ENROLL_TOKEN"
+    unset ENROLL_TOKEN BOOTSTRAP_TOKEN
+
+    case "${ARCHITECTURE:-$(uname -m 2>/dev/null)}" in
+        arm64|aarch64) ARCHITECTURE="arm64" ;;
+        x86_64|amd64) ARCHITECTURE="amd64" ;;
+        *) error "Unsupported architecture '${ARCHITECTURE:-$(uname -m 2>/dev/null)}' for macOS. Must be one of: arm64, amd64" ;;
+    esac
+
+    MACHINE_ID=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/"IOPlatformUUID"/ { print $4; exit }')
+    [ -n "$MACHINE_ID" ] || error "Could not read IOPlatformUUID from ioreg"
+    export MACHINE_ID
+
+    info "Starting PatchMon Agent Installation (macOS alpha)..."
+    info "Server: $PATCHMON_URL"
+    info "API ID: $(echo "$API_ID" | cut -c1-16)..."
+    info "Machine ID: $(echo "$MACHINE_ID" | cut -c1-16)..."
+    info "Architecture: $ARCHITECTURE"
+    info "Platform: darwin ($(sw_vers -productVersion 2>/dev/null || echo unknown))"
+
+    command -v curl >/dev/null 2>&1 || error "curl is required but was not found"
+
+    info "Preparing $_bin_dir..."
+    darwin_prepare_bin_dir || error "Refusing to install into an insecure directory tree"
+
+    if [ -x "$_bin" ] && [ -f /etc/patchmon/config.yml ] && [ -f /etc/patchmon/credentials.yml ]; then
+        info "Found existing agent configuration, testing it with ping..."
+        if "$_bin" ping >/dev/null 2>&1; then
+            success "Agent is already configured and ping successful"
+            info "Existing configuration is working - skipping installation"
+            info "If you want to reinstall, remove the configuration files first:"
+            info "  sudo rm -f /etc/patchmon/config.yml /etc/patchmon/credentials.yml"
+            echo ""
+            exit 0
+        fi
+        warning "Agent configuration exists but ping failed, re-enrolling"
+    fi
+
+    info "Downloading PatchMon agent binary..."
+    _dl=$(mktemp "$_bin_dir/.patchmon-agent.download.XXXXXX") || error "Cannot create a temporary file in $_bin_dir"
+    # Headers go through stdin so the API key never shows up in ps output.
+    if ! printf 'X-API-ID: %s\nX-API-KEY: %s\n' "$API_ID" "$API_KEY" | curl $CURL_FLAGS -fS -H @- \
+        "$PATCHMON_URL/api/v1/hosts/agent/download?arch=$ARCHITECTURE&os=darwin&force=binary" \
+        -o "$_dl"; then
+        rm -f "$_dl"
+        error "Failed to download the agent binary from $PATCHMON_URL. Check the server URL, credentials and network, then re-run the installation script."
+    fi
+    if [ ! -s "$_dl" ]; then
+        rm -f "$_dl"
+        error "Downloaded agent binary is empty"
+    fi
+    chown root:wheel "$_dl"
+    chmod 0755 "$_dl"
+    if ! "$_dl" --version >/dev/null 2>&1; then
+        rm -f "$_dl"
+        error "Downloaded file is not a working agent binary for darwin/$ARCHITECTURE"
+    fi
+    # Rename, never copy over: macOS kills processes whose signed binary is modified in place.
+    mv -f "$_dl" "$_bin" || error "Failed to move the agent binary into $_bin"
+
+    AGENT_VERSION=$("$_bin" --version 2>/dev/null | awk '{print $NF}')
+    [ -n "$AGENT_VERSION" ] || AGENT_VERSION="Unknown"
+    info "Agent version: $AGENT_VERSION"
+
+    info "Enrolling with $PATCHMON_URL..."
+    if [ "$SKIP_SSL_VERIFY" = "true" ]; then
+        printf '%s\n' "$_token" | "$_bin" enroll --url "$PATCHMON_URL" --bootstrap-token-stdin --skip-ssl-verify \
+            || error "Enrolment failed. The install command is valid for 5 minutes; copy a fresh one from PatchMon and re-run it."
+    else
+        printf '%s\n' "$_token" | "$_bin" enroll --url "$PATCHMON_URL" --bootstrap-token-stdin \
+            || error "Enrolment failed. The install command is valid for 5 minutes; copy a fresh one from PatchMon and re-run it."
+    fi
+    _token=""
+
+    info "Installing LaunchDaemon $_label..."
+    "$_bin" service install || error "Failed to install the LaunchDaemon. Check: $_bin service status"
+
+    _link="/usr/local/bin/patchmon-agent"
+    if darwin_dir_is_secure /usr/local/bin && { [ ! -e "$_link" ] || [ -L "$_link" ]; }; then
+        ln -sf "$_bin" "$_link" && info "Linked $_link -> $_bin"
+    fi
+
+    success "PatchMon Agent installation completed successfully!"
+    echo ""
+    printf "%b\n" "${GREEN}Installation Summary:${NC}"
+    echo "   • Agent binary: $_bin"
+    echo "   • Configuration directory: /etc/patchmon"
+    echo "   • LaunchDaemon: /Library/LaunchDaemons/$_label.plist"
+    echo "   • Logs: /Library/Logs/PatchMon/agent.log"
+    echo "   • Architecture: $ARCHITECTURE"
+    launchctl print "system/$_label" 2>/dev/null | awk '($1 == "state" || $1 == "pid") && !seen[$1]++ { print "   • Service " $1 ": " $3 }'
+    echo ""
+    printf "%b\n" "${BLUE}Management Commands:${NC}"
+    echo "   • Test connection: $_bin ping"
+    echo "   • Service status: $_bin service status"
+    echo "   • launchd status: launchctl print system/$_label"
+    echo "   • Service logs: tail -f /Library/Logs/PatchMon/agent.log"
+    echo "   • Restart service: launchctl kickstart -k system/$_label"
+    echo ""
+    printf "%b\n" "${YELLOW}macOS may show a \"Background Items Added\" notification for PatchMon. This is expected; the agent runs as a system LaunchDaemon.${NC}"
+    echo ""
+    success "Your system is now being monitored by PatchMon!"
+}
+
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+    install_darwin
+    exit 0
+fi
+
 # Verify system datetime and timezone
 verify_datetime() {
     info "Verifying system datetime and timezone..."

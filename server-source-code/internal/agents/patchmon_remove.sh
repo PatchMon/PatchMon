@@ -68,6 +68,81 @@ if [ "$(id -u)" -ne 0 ]; then
    error "This script must be run as root (use sudo)"
 fi
 
+remove_darwin() {
+    _label="net.patchmon.agent"
+    _bin_dir="/usr/local/libexec/patchmon"
+    _bin="$_bin_dir/patchmon-agent"
+    _plist="/Library/LaunchDaemons/$_label.plist"
+    _link="/usr/local/bin/patchmon-agent"
+    _app="/Applications/PatchMon Agent.app"
+    _remaining=0
+
+    info "🛑 Stopping PatchMon service..."
+    if [ -x "$_bin" ] && "$_bin" service uninstall; then
+        success "✓ LaunchDaemon removed"
+    fi
+    if launchctl print "system/$_label" >/dev/null 2>&1; then
+        launchctl bootout "system/$_label" >/dev/null 2>&1 || true
+    fi
+    rm -f "$_plist"
+
+    _proc_re='^([^ ]*/)?patchmon-agent( |$)'
+    if pgrep -f "$_proc_re" >/dev/null 2>&1; then
+        warning "Stopping remaining patchmon-agent processes..."
+        pkill -f "$_proc_re" 2>/dev/null || true
+        sleep 2
+        pkill -9 -f "$_proc_re" 2>/dev/null || true
+    fi
+
+    if [ -d "$_app" ]; then
+        info "📄 Removing $_app..."
+        pkill -f "^$_app/" 2>/dev/null || true
+        rm -rf "$_app"
+    fi
+    for _receipt in net.patchmon.agent.pkg net.patchmon.agent.app.pkg; do
+        if pkgutil --pkg-info "$_receipt" >/dev/null 2>&1; then
+            pkgutil --forget "$_receipt" >/dev/null 2>&1 || true
+        fi
+    done
+
+    info "📄 Removing agent binary..."
+    if [ -L "$_link" ] && [ "$(readlink "$_link")" = "$_bin" ]; then
+        rm -f "$_link"
+    fi
+    rm -rf "$_bin_dir"
+
+    info "📁 Removing configuration, logs and status files..."
+    if [ -d /etc/patchmon ] && [ "$SILENT_MODE" -eq 0 ]; then
+        ls -la /etc/patchmon/ 2>/dev/null | grep -v "^total" | while read -r line; do
+            echo "   $line"
+        done
+    fi
+    rm -rf /etc/patchmon "/Library/Logs/PatchMon" "/Library/Application Support/PatchMon"
+
+    info "🔍 Verifying removal..."
+    for _p in "$_bin_dir" "$_plist" "$_app" /etc/patchmon "/Library/Logs/PatchMon" "/Library/Application Support/PatchMon"; do
+        if [ -e "$_p" ]; then
+            _remaining=$((_remaining + 1))
+        fi
+    done
+    if launchctl print "system/$_label" >/dev/null 2>&1; then
+        _remaining=$((_remaining + 1))
+    fi
+
+    if [ "$_remaining" -eq 0 ]; then
+        success "✅ PatchMon has been completely removed from the system!"
+    else
+        warning "⚠️  Some PatchMon files may still remain ($_remaining items)"
+    fi
+    success "🎉 PatchMon removal completed!"
+}
+
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+    info "🗑️  Starting PatchMon Agent Removal (macOS)..."
+    remove_darwin
+    exit 0
+fi
+
 info "🗑️  Starting PatchMon Agent Removal..."
 [ "$SILENT_MODE" -eq 0 ] && echo ""
 
