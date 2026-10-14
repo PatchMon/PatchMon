@@ -6,7 +6,9 @@ struct PatchMonAgentApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(store: appDelegate.store, loginItem: appDelegate.loginItem)
+            MenuContent(store: appDelegate.store, loginItem: appDelegate.loginItem) {
+                appDelegate.showEnrolWindow()
+            }
         } label: {
             MenuBarLabel(store: appDelegate.store)
         }

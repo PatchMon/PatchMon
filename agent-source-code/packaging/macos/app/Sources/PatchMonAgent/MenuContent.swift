@@ -5,6 +5,7 @@ import SwiftUI
 struct MenuContent: View {
     @ObservedObject var store: StatusStore
     @ObservedObject var loginItem: LoginItem
+    let onEnrol: () -> Void
 
     var body: some View {
         Text(store.state.title)
@@ -14,7 +15,7 @@ struct MenuContent: View {
         details
         Divider()
         Button(store.status?.enrolled == true ? "Re-enrol…" : "Enrol this Mac…") {
-            (NSApp.delegate as? AppDelegate)?.showEnrolWindow()
+            onEnrol()
         }
         .disabled(!store.state.canEnrol)
         Button("Open PatchMon") {
