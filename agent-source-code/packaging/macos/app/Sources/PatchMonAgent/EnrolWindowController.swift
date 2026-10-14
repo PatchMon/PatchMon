@@ -1,0 +1,39 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class EnrolWindowController {
+    static let shared = EnrolWindowController()
+
+    private let model = EnrolModel()
+    private var window: NSWindow?
+
+    func show(prefill: String?, onFinished: @escaping @MainActor () -> Void) {
+        model.onFinished = onFinished
+        if model.phase != .running {
+            if let prefill {
+                model.reset(codeText: prefill)
+            } else if window?.isVisible != true {
+                model.reset(codeText: "")
+            }
+        }
+        let window = window ?? makeWindow()
+        self.window = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWindow() -> NSWindow {
+        let host = NSHostingController(rootView: EnrolView(model: model) { [weak self] in self?.close() })
+        let window = NSWindow(contentViewController: host)
+        window.title = "Enrol this Mac"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    private func close() {
+        window?.close()
+    }
+}
