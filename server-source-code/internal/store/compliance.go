@@ -30,8 +30,14 @@ func NewComplianceStore(db database.DBProvider) *ComplianceStore {
 var (
 	ValidResultStatuses = []string{"pass", "fail", "warn", "skip", "notapplicable", "skipped", "error"}
 	ValidSeverities     = []string{"low", "medium", "high", "critical", "unknown"}
-	ValidProfileTypes   = []string{"openscap", "docker-bench", "oscap-docker", "all"}
+	ValidProfileTypes   = []string{"openscap", "docker-bench", "oscap-docker", "mscp", "all"}
 )
+
+// IsOSBenchmarkProfileType reports whether scans of this type are governed by the
+// compliance_openscap_enabled toggle, which on macOS hosts means mSCP.
+func IsOSBenchmarkProfileType(t string) bool {
+	return t == "openscap" || t == "mscp"
+}
 
 // Status priority for deduplication: fail > warn > pass > skip > notapplicable > error
 var statusPriority = map[string]int{
@@ -212,7 +218,7 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 			profileType = profile.Type
 		}
 		// Filter by scanner toggles
-		if (profileType == "openscap" && !openscapEnabled) || (profileType == "docker-bench" && !dockerBenchEnabled) {
+		if (IsOSBenchmarkProfileType(profileType) && !openscapEnabled) || (profileType == "docker-bench" && !dockerBenchEnabled) {
 			continue
 		}
 		// Compute stats
@@ -608,7 +614,7 @@ func (s *ComplianceStore) GetLatestScansByType(ctx context.Context, hostID strin
 			Skipped:     int(sc.Skipped),
 			CompletedAt: completedAt,
 		}
-		if sc.ProfileType == "openscap" {
+		if IsOSBenchmarkProfileType(sc.ProfileType) {
 			sevRows, _ := d.Queries.GetComplianceResultSeverityBreakdown(ctx, sc.ID)
 			for _, r := range sevRows {
 				sev := "unknown"

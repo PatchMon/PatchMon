@@ -238,6 +238,8 @@ func ListRunScanTasks(ctx context.Context, inspector *asynq.Inspector) ([]RunSca
 			profileName = "OpenSCAP"
 		case "docker-bench":
 			profileName = "Docker Bench"
+		case "mscp":
+			profileName = "mSCP (macOS)"
 		default:
 			profileName = p.ProfileType
 		}

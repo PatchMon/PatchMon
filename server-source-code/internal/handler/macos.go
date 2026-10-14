@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	macOSPackageManager = "macos"
+	macOSPackageManager = store.MacOSPackageManager
 	macOSPkgFileName    = "PatchMonAgent.pkg"
 )
 
@@ -36,7 +36,8 @@ func supportedAgentTargets(ctx context.Context) []string {
 	return slices.DeleteFunc(targets, func(t string) bool { return strings.HasPrefix(t, "darwin-") })
 }
 
-var macOSPackageNameRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+@/ (),-]*$`)
+// Names reach the agent as JSON and are matched against its inventory, never a shell, so "&" is safe here.
+var macOSPackageNameRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+@/ (),&-]*$`)
 
 func isValidMacOSPackageName(s string) bool {
 	return len(s) <= 256 &&
@@ -54,14 +55,34 @@ func packageNameValidator(host *models.Host) func(string) bool {
 }
 
 func isMacOSHost(host *models.Host) bool {
-	if host == nil {
-		return false
-	}
-	return (host.PackageManager != nil && *host.PackageManager == macOSPackageManager) || isMacOSName(host.OSType)
+	return host != nil && store.IsMacOSHost(host.PackageManager, host.OSType)
 }
 
 func patchAllDryRunSupported(host *models.Host) bool {
 	return host != nil && (store.IsWindowsOSType(host.OSType) || isMacOSHost(host))
+}
+
+type complianceAction int
+
+const (
+	complianceActionInstallScanner complianceAction = iota
+	complianceActionUpgradeSSG
+	complianceActionRemediate
+)
+
+func macOSComplianceRefusal(host *models.Host, action complianceAction) string {
+	if !isMacOSHost(host) {
+		return ""
+	}
+	switch action {
+	case complianceActionInstallScanner:
+		return "macOS hosts need no scanner install: mSCP checks are built into the agent"
+	case complianceActionUpgradeSSG:
+		return "macOS hosts use NIST mSCP content built into the agent, not SSG content"
+	case complianceActionRemediate:
+		return "Remediation is not supported for macOS in this release"
+	}
+	return ""
 }
 
 func serveMacOSPkg(w http.ResponseWriter, r *http.Request, binDir string) {

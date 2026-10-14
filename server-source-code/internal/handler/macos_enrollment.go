@@ -106,7 +106,8 @@ func (h *AutoEnrollmentHandler) MacOSProfile(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
-		Secret string `json:"secret"`
+		Secret        string `json:"secret"`
+		LockEnrolment bool   `json:"lock_enrolment"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Secret == "" {
 		Error(w, http.StatusBadRequest, "secret is required")
@@ -137,6 +138,7 @@ func (h *AutoEnrollmentHandler) MacOSProfile(w http.ResponseWriter, r *http.Requ
 		TokenKey:      token.TokenKey,
 		TokenSecret:   req.Secret,
 		SkipSSLVerify: skipSSLVerify,
+		LockEnrolment: req.LockEnrolment,
 	})
 	if err != nil {
 		if h.log != nil {
@@ -166,6 +168,7 @@ type macOSProfileParams struct {
 	TokenKey      string
 	TokenSecret   string
 	SkipSSLVerify bool
+	LockEnrolment bool
 }
 
 type plistEntry struct {
@@ -181,6 +184,15 @@ func macOSProfileUUID(tokenID, part string) string {
 
 func buildMacOSProfile(p macOSProfileParams) ([]byte, error) {
 	baseID := macOSAgentLabel + ".profile." + p.TokenID
+	settings := plistDict{
+		{"ServerURL", p.ServerURL},
+		{"AutoEnrollKey", p.TokenKey},
+		{"AutoEnrollSecret", p.TokenSecret},
+		{"SkipSSLVerify", p.SkipSSLVerify},
+	}
+	if p.LockEnrolment {
+		settings = append(settings, plistEntry{"EnrolmentLocked", true})
+	}
 	prefs := plistDict{
 		{"PayloadType", "com.apple.ManagedClient.preferences"},
 		{"PayloadVersion", 1},
@@ -190,12 +202,7 @@ func buildMacOSProfile(p macOSProfileParams) ([]byte, error) {
 		{"PayloadContent", plistDict{
 			{macOSAgentLabel, plistDict{
 				{"Forced", []interface{}{
-					plistDict{{"mcx_preference_settings", plistDict{
-						{"ServerURL", p.ServerURL},
-						{"AutoEnrollKey", p.TokenKey},
-						{"AutoEnrollSecret", p.TokenSecret},
-						{"SkipSSLVerify", p.SkipSSLVerify},
-					}}},
+					plistDict{{"mcx_preference_settings", settings}},
 				}},
 			}},
 		}},

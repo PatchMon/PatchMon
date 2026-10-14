@@ -42,13 +42,14 @@ type complianceScannerStatusPayload struct {
 
 // ValidateComplianceScanReadiness checks scanner state the agent has already reported.
 // Unknown or absent scanner status is allowed so older agents are not blocked.
-func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, profileID *string, openscapEnabled, dockerBenchEnabled bool) error {
-	requested := requestedComplianceScanners(profileType, profileID)
+// On macOS the OS-benchmark toggle (openscapEnabled) selects mSCP and Docker Bench is unavailable.
+func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, profileID *string, openscapEnabled, dockerBenchEnabled, macOS bool) error {
+	requested := requestedComplianceScanners(profileType, profileID, macOS)
 	if len(requested) == 0 {
 		if openscapEnabled {
-			requested = append(requested, "openscap")
+			requested = append(requested, osBenchmarkScanner(macOS))
 		}
-		if dockerBenchEnabled {
+		if dockerBenchEnabled && !macOS {
 			requested = append(requested, "docker-bench")
 		}
 		if len(requested) == 0 {
@@ -58,11 +59,14 @@ func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, p
 
 	for _, scanner := range requested {
 		switch scanner {
-		case "openscap":
+		case "openscap", "mscp":
 			if !openscapEnabled {
-				return fmt.Errorf("OpenSCAP scanner is disabled for this host")
+				return fmt.Errorf("%s scanner is disabled for this host", scannerDisplayName(scanner))
 			}
 		case "docker-bench":
+			if macOS {
+				return fmt.Errorf("docker-bench scanner is not supported on macOS")
+			}
 			if !dockerBenchEnabled {
 				return fmt.Errorf("docker-bench scanner is disabled for this host")
 			}
@@ -81,20 +85,25 @@ func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, p
 	return nil
 }
 
-func requestedComplianceScanners(profileType string, profileID *string) []string {
+func osBenchmarkScanner(macOS bool) string {
+	if macOS {
+		return "mscp"
+	}
+	return "openscap"
+}
+
+func requestedComplianceScanners(profileType string, profileID *string, macOS bool) []string {
 	if profileID != nil && strings.TrimSpace(*profileID) == "docker-bench" {
 		return []string{"docker-bench"}
 	}
 
 	switch strings.TrimSpace(profileType) {
-	case "openscap":
-		return []string{"openscap"}
 	case "docker-bench":
 		return []string{"docker-bench"}
 	case "", "all":
 		return nil
 	default:
-		return []string{"openscap"}
+		return []string{osBenchmarkScanner(macOS)}
 	}
 }
 
@@ -139,6 +148,8 @@ func scannerDisplayName(scanner string) string {
 		return "OpenSCAP"
 	case "docker-bench":
 		return "Docker Bench"
+	case "mscp":
+		return "mSCP (macOS)"
 	default:
 		return scanner
 	}
@@ -233,14 +244,29 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 
 	openscapEnabled := true
 	dockerBenchEnabled := false
+	macOS := false
 	host, err := d.Queries.GetHostByID(ctx, p.HostID)
 	if err == nil {
 		openscapEnabled = host.ComplianceOpenscapEnabled
 		dockerBenchEnabled = host.ComplianceDockerBenchEnabled
+		macOS = store.IsMacOSHost(host.PackageManager, host.OsType)
 	}
 
 	effectiveProfileType := p.ProfileType
-	if effectiveProfileType == "" || effectiveProfileType == "all" {
+	if macOS {
+		dockerBenchEnabled = false
+		switch {
+		case effectiveProfileType == "docker-bench":
+		case !openscapEnabled:
+			h.log.Warn("run_scan: mSCP scanner disabled, skipping", "host_id", p.HostID)
+			if taskID != "" && d != nil {
+				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
+			}
+			return nil
+		default:
+			effectiveProfileType = "mscp"
+		}
+	} else if effectiveProfileType == "" || effectiveProfileType == "all" {
 		if openscapEnabled && !dockerBenchEnabled {
 			effectiveProfileType = "openscap"
 		} else if !openscapEnabled && dockerBenchEnabled {
@@ -257,7 +283,7 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	}
 
 	if err == nil {
-		if readinessErr := ValidateComplianceScanReadiness(host.ComplianceScannerStatus, effectiveProfileType, p.ProfileID, openscapEnabled, dockerBenchEnabled); readinessErr != nil {
+		if readinessErr := ValidateComplianceScanReadiness(host.ComplianceScannerStatus, effectiveProfileType, p.ProfileID, openscapEnabled, dockerBenchEnabled, macOS); readinessErr != nil {
 			h.log.Warn("run_scan: scanner not ready", "host_id", p.HostID, "error", readinessErr)
 			if taskID != "" && d != nil {
 				msg := readinessErr.Error()
@@ -325,6 +351,14 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		prof, err := h.compliance.GetOrCreateProfile(ctx, "OpenSCAP Scan", "openscap")
 		if err != nil {
 			h.log.Warn("run_scan: could not resolve OpenSCAP profile", "host_id", p.HostID, "error", err)
+		} else {
+			profilesToUse = append(profilesToUse, prof.ID)
+		}
+	}
+	if effectiveProfileType == "mscp" {
+		prof, err := h.compliance.GetOrCreateProfile(ctx, "mSCP Scan", "mscp")
+		if err != nil {
+			h.log.Warn("run_scan: could not resolve mSCP profile", "host_id", p.HostID, "error", err)
 		} else {
 			profilesToUse = append(profilesToUse, prof.ID)
 		}

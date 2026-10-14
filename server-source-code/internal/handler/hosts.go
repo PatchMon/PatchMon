@@ -1373,6 +1373,9 @@ func openscapNewlyEnabled(before *models.Host, complianceEnabled, openscapEnable
 // openscapInstallSupported skips platforms the agent cannot install OpenSCAP on.
 // SUSE reports "unknown", so this must stay a deny-list.
 func openscapInstallSupported(host *models.Host) bool {
+	if isMacOSHost(host) {
+		return false
+	}
 	if host.PackageManager == nil {
 		return true
 	}

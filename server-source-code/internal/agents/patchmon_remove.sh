@@ -68,6 +68,25 @@ if [ "$(id -u)" -ne 0 ]; then
    error "This script must be run as root (use sudo)"
 fi
 
+darwin_enrolment_locked() {
+    if [ -x "$1" ]; then
+        _status=$("$1" service status 2>/dev/null || true)
+        case "$_status" in
+            *'"enrolment_locked":true'*|*'"enrolment_locked": true'*) return 0 ;;
+            *'"enrolment_locked"'*) return 1 ;;
+        esac
+    fi
+    _mp="/Library/Managed Preferences/net.patchmon.agent.plist"
+    [ -f "$_mp" ] && [ ! -L "$_mp" ] || return 1
+    [ "$(stat -f %u "$_mp")" = "0" ] || return 1
+    _mode=$(stat -f %Lp "$_mp") || return 1
+    [ $((0$_mode & 022)) -eq 0 ] || return 1
+    case "$(/usr/bin/plutil -extract EnrolmentLocked raw "$_mp" 2>/dev/null)" in
+        true|TRUE|True|1|YES|yes|Yes) return 0 ;;
+    esac
+    return 1
+}
+
 remove_darwin() {
     _label="net.patchmon.agent"
     _bin_dir="/usr/local/libexec/patchmon"
@@ -76,6 +95,11 @@ remove_darwin() {
     _link="/usr/local/bin/patchmon-agent"
     _app="/Applications/PatchMon Agent.app"
     _remaining=0
+
+    if darwin_enrolment_locked "$_bin"; then
+        printf '%s\n' "Enrolment is locked by your organisation's device management profile. Remove the PatchMon profile via MDM to change it." >&2
+        exit 1
+    fi
 
     info "🛑 Stopping PatchMon service..."
     if [ -x "$_bin" ] && "$_bin" service uninstall; then

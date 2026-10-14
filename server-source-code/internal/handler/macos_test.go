@@ -18,14 +18,14 @@ import (
 func TestIsValidMacOSPackageName(t *testing.T) {
 	for _, ok := range []string{
 		"wget", "python@3.12", "homebrew/cask/firefox", "owner/tap/name", "g++",
-		"Command Line Tools for Xcode 27.0-27.0", "Safari27.0TahoeAuto-27.0", "macOS Tahoe 26.7.1-25G241", "4k-video-downloader+",
+		"Command Line Tools for Xcode 27.0-27.0", "Safari27.0TahoeAuto-27.0", "macOS Tahoe 26.7.1-25G241", "4k-video-downloader+", "Pages", "Keynote 14.2", "Microsoft Word", "Pixelmator Pro", "Drafts & Notes", "Magnet (Window Manager)",
 	} {
 		if !isValidMacOSPackageName(ok) {
 			t.Errorf("%q rejected", ok)
 		}
 	}
 	for _, bad := range []string{
-		"", "-wget", "--force", " wget", "wget ", "a;b", "a|b", "a&b", "a$b", "a`b", "a<b", "a>b",
+		"", "-wget", "--force", " wget", "wget ", "a;b", "a|b", "&b", "a$b", "a`b", "a<b", "a>b",
 		`a"b`, "a'b", "a\\b", "a\nb", "a\x00b", "a\tb", "../etc", "a//b", "/abs", strings.Repeat("a", 257),
 	} {
 		if isValidMacOSPackageName(bad) {
@@ -41,6 +41,9 @@ func TestPackageNameValidatorByPackageManager(t *testing.T) {
 	}
 	if packageNameValidator(&models.Host{PackageManager: pm("apt")})("python@3.12") {
 		t.Error("apt host accepted @")
+	}
+	if packageNameValidator(&models.Host{PackageManager: pm("apt")})("Drafts & Notes") {
+		t.Error("apt host accepted &")
 	}
 	if packageNameValidator(&models.Host{})("a/b") {
 		t.Error("host with no package manager accepted /")
@@ -84,6 +87,23 @@ func TestIsDirectHostToken(t *testing.T) {
 		if got := isDirectHostToken([]byte(in)); got != want {
 			t.Errorf("isDirectHostToken(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+func TestMacOSComplianceRefusal(t *testing.T) {
+	pm := func(s string) *string { return &s }
+	mac := &models.Host{PackageManager: pm("macos"), OSType: "macOS"}
+	linux := &models.Host{PackageManager: pm("apt"), OSType: "Ubuntu"}
+	for _, a := range []complianceAction{complianceActionInstallScanner, complianceActionUpgradeSSG, complianceActionRemediate} {
+		if macOSComplianceRefusal(mac, a) == "" {
+			t.Errorf("action %d allowed on macOS", a)
+		}
+		if msg := macOSComplianceRefusal(linux, a); msg != "" {
+			t.Errorf("action %d refused on Linux: %s", a, msg)
+		}
+	}
+	if got := macOSComplianceRefusal(mac, complianceActionRemediate); !strings.Contains(got, "not supported for macOS in this release") {
+		t.Errorf("remediation message = %q", got)
 	}
 }
 
@@ -162,6 +182,19 @@ func TestBuildMacOSProfile(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "<key>SkipSSLVerify</key>\n<true/>") {
 		t.Error("SkipSSLVerify is not a boolean true")
+	}
+
+	if strings.Contains(string(body), "EnrolmentLocked") {
+		t.Error("EnrolmentLocked present without lock_enrolment")
+	}
+	locked := params
+	locked.LockEnrolment = true
+	lockedBody, err := buildMacOSProfile(locked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(lockedBody), "<key>EnrolmentLocked</key>\n<true/>") {
+		t.Error("EnrolmentLocked is not a boolean true when requested")
 	}
 
 	again, err := buildMacOSProfile(params)

@@ -56,3 +56,9 @@ func TestOpenscapInstallSupported(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenscapInstallUnsupportedOnMacOSBeforeFirstReport(t *testing.T) {
+	if openscapInstallSupported(&models.Host{OSType: "macOS"}) {
+		t.Error("macOS host with no package manager yet would be sent an OpenSCAP install")
+	}
+}
