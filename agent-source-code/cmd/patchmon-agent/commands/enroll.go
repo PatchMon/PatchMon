@@ -41,6 +41,7 @@ var enrollCmd = &cobra.Command{
 	Use:          "enroll",
 	Short:        "Enrol this Mac with a PatchMon server",
 	SilenceUsage: true,
+	Hidden:       runtime.GOOS != "darwin",
 	Long: `Enrol this Mac with a PatchMon server and write config.yml and credentials.yml.
 
 Secrets are read from standard input, never from arguments:
@@ -122,13 +123,13 @@ func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
 		if err != nil {
 			return opts, fmt.Errorf("read managed preferences: %w", err)
 		}
-		if !prefs.Complete() {
-			return opts, errors.New("managed preferences need ServerURL, AutoEnrollKey and AutoEnrollSecret")
+		managed, err := enrollOptionsFromManagedPrefs(prefs)
+		if err != nil {
+			return opts, err
 		}
-		opts.ServerURL = prefs.ServerURL
-		opts.AutoEnrollKey = prefs.AutoEnrollKey
-		opts.AutoEnrollSecret = prefs.AutoEnrollSecret
-		opts.SkipSSLVerify = opts.SkipSSLVerify || prefs.SkipSSLVerify
+		managed.SkipSSLVerify = managed.SkipSSLVerify || opts.SkipSSLVerify
+		managed.FriendlyName, managed.Force = opts.FriendlyName, opts.Force
+		return managed, nil
 	case enrollCodeIn:
 		raw, err := readSecretLine(stdin)
 		if err != nil {
@@ -167,6 +168,24 @@ func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
 	}
 	opts.ServerURL = serverURL
 	return opts, nil
+}
+
+// enrollOptionsFromManagedPrefs is the one path from MDM preferences to
+// enrolment options, shared by `enroll --from-managed-prefs` and serve.
+func enrollOptionsFromManagedPrefs(prefs macos.ManagedPrefs) (enrollOptions, error) {
+	if !prefs.Complete() {
+		return enrollOptions{}, errors.New("managed preferences need ServerURL, AutoEnrollKey and AutoEnrollSecret")
+	}
+	serverURL, err := normaliseServerURL(prefs.ServerURL)
+	if err != nil {
+		return enrollOptions{}, fmt.Errorf("managed preferences: %w", err)
+	}
+	return enrollOptions{
+		ServerURL:        serverURL,
+		SkipSSLVerify:    prefs.SkipSSLVerify,
+		AutoEnrollKey:    prefs.AutoEnrollKey,
+		AutoEnrollSecret: prefs.AutoEnrollSecret,
+	}, nil
 }
 
 // readSecretLine reads the first line of stdin, which carries the secret.

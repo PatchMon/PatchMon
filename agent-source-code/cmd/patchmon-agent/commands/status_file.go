@@ -154,23 +154,21 @@ func waitForMacOSEnrolment(stopCh <-chan struct{}) bool {
 		var enrolErr error
 		prefs, err := macos.LoadManagedPrefs()
 		switch {
-		case err == nil && prefs.Complete():
+		case err == nil:
+			opts, optErr := enrollOptionsFromManagedPrefs(prefs)
+			if optErr != nil {
+				enrolErr = optErr
+				break
+			}
 			logger.Info("Enrolling from managed preferences...")
 			_ = cfgManager.LoadConfig()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			enrolErr = runEnrollment(ctx, enrollOptions{
-				ServerURL:        prefs.ServerURL,
-				SkipSSLVerify:    prefs.SkipSSLVerify,
-				AutoEnrollKey:    prefs.AutoEnrollKey,
-				AutoEnrollSecret: prefs.AutoEnrollSecret,
-			})
+			enrolErr = runEnrollment(ctx, opts)
 			cancel()
 			if enrolErr == nil {
 				continue
 			}
 			logger.WithField("error", logutil.Sanitize(enrolErr.Error())).Warn("Enrolment from managed preferences failed")
-		case err == nil:
-			enrolErr = errors.New("managed preferences need ServerURL, AutoEnrollKey and AutoEnrollSecret")
 		case !errors.Is(err, fs.ErrNotExist):
 			enrolErr = err
 		default:

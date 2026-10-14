@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -289,5 +290,47 @@ func TestValidPatchPackageNamePerPlatform(t *testing.T) {
 	}
 	if !validPatchPackageName("curl") || validPatchPackageName("-y") {
 		t.Error("basic names misclassified")
+	}
+}
+
+func TestParseCodesignTeam(t *testing.T) {
+	devID := "Executable=/usr/local/libexec/patchmon/patchmon-agent\nIdentifier=net.patchmon.agent\nAuthority=Developer ID Application: Example Ltd (AB12CD34EF)\nTeamIdentifier=AB12CD34EF\n"
+	team, err := parseCodesignTeam(devID)
+	if err != nil || team != "AB12CD34EF" {
+		t.Fatalf("got %q, %v", team, err)
+	}
+	want := `identifier "net.patchmon.agent" and anchor apple generic and certificate leaf[subject.OU] = "AB12CD34EF"`
+	if got := updateSigningRequirement(team); got != want {
+		t.Fatalf("requirement %q", got)
+	}
+
+	for _, out := range []string{
+		"Identifier=patchmon-agent-darwin-arm64\nSignature=adhoc\nTeamIdentifier=not set\n",
+		"/tmp/x: code object is not signed at all\n",
+	} {
+		if _, err := parseCodesignTeam(out); !errors.Is(err, errNoTeamIdentifier) {
+			t.Errorf("expected errNoTeamIdentifier for %q, got %v", out, err)
+		}
+	}
+	if _, err := parseCodesignTeam("TeamIdentifier=\"; anchor apple\n"); err == nil || errors.Is(err, errNoTeamIdentifier) {
+		t.Errorf("malformed team must be rejected, got %v", err)
+	}
+}
+
+func TestEnrollOptionsFromManagedPrefs(t *testing.T) {
+	opts, err := enrollOptionsFromManagedPrefs(macos.ManagedPrefs{ServerURL: " https://pm.example.com/ ", AutoEnrollKey: "k", AutoEnrollSecret: "s", SkipSSLVerify: true})
+	if err != nil || opts.ServerURL != "https://pm.example.com" || opts.AutoEnrollKey != "k" || opts.AutoEnrollSecret != "s" || !opts.SkipSSLVerify {
+		t.Fatalf("got %+v, %v", opts, err)
+	}
+	bad := []macos.ManagedPrefs{
+		{ServerURL: "pm.example.com", AutoEnrollKey: "k", AutoEnrollSecret: "s"},
+		{ServerURL: "file:///etc/passwd", AutoEnrollKey: "k", AutoEnrollSecret: "s"},
+		{ServerURL: "https://u:p@pm.example.com", AutoEnrollKey: "k", AutoEnrollSecret: "s"},
+		{ServerURL: "https://pm.example.com", AutoEnrollKey: "k"},
+	}
+	for _, p := range bad {
+		if _, err := enrollOptionsFromManagedPrefs(p); err == nil {
+			t.Errorf("expected error for %+v", p)
+		}
 	}
 }

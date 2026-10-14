@@ -17,6 +17,7 @@ import {
 import { useEffect, useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import MacOSProfileDownload from "../../components/macos/MacOSProfileDownload";
+import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
@@ -314,7 +315,10 @@ const Integrations = () => {
 			}
 
 			const response = await api.post("/auto-enrollment/tokens", data);
-			setNewToken(response.data.token);
+			setNewToken({
+				...response.data.token,
+				allowed_ip_ranges: data.allowed_ip_ranges,
+			});
 			setShowCreateModal(false);
 			load_tokens();
 			// Keep usage_type so the success modal can use it
@@ -1088,13 +1092,13 @@ const Integrations = () => {
 															<h5 className="text-sm font-medium text-secondary-900 dark:text-white">
 																macOS configuration profile
 															</h5>
-															<span className="text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded">
-																Alpha
-															</span>
+															<AlphaBadge />
 														</div>
 														<MacOSProfileDownload
 															tokenId={token.id}
 															tokenName={token.token_name}
+															restrictions={token}
+															onEditToken={() => open_edit_modal(token)}
 														/>
 													</div>
 												)}
@@ -2432,14 +2436,13 @@ const Integrations = () => {
 													<span className="block text-sm font-medium text-secondary-700 dark:text-white">
 														macOS configuration profile
 													</span>
-													<span className="text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded">
-														Alpha
-													</span>
+													<AlphaBadge />
 												</div>
 												<MacOSProfileDownload
 													tokenId={new_token.id}
 													tokenName={new_token.token_name}
 													secret={new_token.token_secret}
+													restrictions={new_token}
 												/>
 											</div>
 										</div>

@@ -143,7 +143,7 @@ func (inv MacOSInventory) Packages() []models.Package {
 	pkgs := make([]models.Package, 0, len(inv.Brew.Items)+len(inv.SoftwareUpdates))
 	for _, item := range inv.Brew.Sorted() {
 		pkgs = append(pkgs, models.Package{
-			Name:             item.Name,
+			Name:             inv.Brew.ReportName(item),
 			Description:      item.Description,
 			Category:         item.Kind,
 			CurrentVersion:   item.Installed,
@@ -190,9 +190,10 @@ func ValidMacOSPackageName(name string) bool {
 
 // MacOSPatchAction is how a requested package will be patched.
 type MacOSPatchAction struct {
-	Name    string
-	Version string
-	Kind    string
+	Name       string
+	ReportName string
+	Version    string
+	Kind       string
 }
 
 // MacOSPatchPlan groups the work for one patch run.
@@ -221,7 +222,7 @@ func PlanMacOSPatch(inv MacOSInventory, patchAll bool, names []string) MacOSPatc
 	if patchAll {
 		for _, item := range inv.Brew.Sorted() {
 			if item.Outdated {
-				plan.addBrew(item)
+				plan.addBrew(inv.Brew, item)
 			}
 		}
 		for _, u := range inv.SoftwareUpdates {
@@ -240,29 +241,31 @@ func PlanMacOSPatch(inv MacOSInventory, patchAll bool, names []string) MacOSPatc
 			plan.addSoftwareUpdate(u)
 			continue
 		}
-		item, ok := inv.Brew.Lookup(name)
+		item, ok := inv.Brew.Resolve(name)
 		switch {
 		case !ok:
 			plan.Skipped = append(plan.Skipped, MacOSSkip{name, "not found in the current inventory"})
 		case !item.Outdated:
-			plan.Skipped = append(plan.Skipped, MacOSSkip{item.Name, "already up to date"})
+			plan.Skipped = append(plan.Skipped, MacOSSkip{inv.Brew.ReportName(item), "already up to date"})
 		default:
-			plan.addBrew(item)
+			plan.addBrew(inv.Brew, item)
 		}
 	}
 	return plan
 }
 
-func (p *MacOSPatchPlan) addBrew(item BrewItem) {
+func (p *MacOSPatchPlan) addBrew(inv BrewInventory, item BrewItem) {
+	report := inv.ReportName(item)
+	action := MacOSPatchAction{Name: item.Name, ReportName: report, Version: item.Available, Kind: item.Kind}
 	switch {
 	case item.Pinned:
-		p.Skipped = append(p.Skipped, MacOSSkip{item.Name, "pinned in Homebrew"})
+		p.Skipped = append(p.Skipped, MacOSSkip{report, "pinned in Homebrew"})
 	case item.Kind == BrewKindCask && item.PkgInstaller:
-		p.Skipped = append(p.Skipped, MacOSSkip{item.Name, "cask installs through a macOS installer package and needs an administrator"})
+		p.Skipped = append(p.Skipped, MacOSSkip{report, "cask installs through a macOS installer package and needs an administrator"})
 	case item.Kind == BrewKindCask:
-		p.Casks = append(p.Casks, MacOSPatchAction{item.Name, item.Available, item.Kind})
+		p.Casks = append(p.Casks, action)
 	default:
-		p.Formulae = append(p.Formulae, MacOSPatchAction{item.Name, item.Available, item.Kind})
+		p.Formulae = append(p.Formulae, action)
 	}
 }
 
@@ -271,7 +274,7 @@ func (p *MacOSPatchPlan) addSoftwareUpdate(u macos.SoftwareUpdate) {
 		p.Skipped = append(p.Skipped, MacOSSkip{u.Label, "requires a restart; install it from System Settings"})
 		return
 	}
-	p.SoftwareUpdates = append(p.SoftwareUpdates, MacOSPatchAction{u.Label, u.Version, MacOSCategoryUpdate})
+	p.SoftwareUpdates = append(p.SoftwareUpdates, MacOSPatchAction{Name: u.Label, ReportName: u.Label, Version: u.Version, Kind: MacOSCategoryUpdate})
 }
 
 func findSoftwareUpdate(updates []macos.SoftwareUpdate, name string) (macos.SoftwareUpdate, bool) {

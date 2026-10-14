@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import MacOSPackageInstall from "../../components/macos/MacOSPackageInstall";
+import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
 import { isMacOSHost } from "../../utils/macosAgent";
@@ -270,9 +271,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 									<h4 className="text-xs md:text-sm font-medium text-secondary-900 dark:text-white">
 										macOS installer package
 									</h4>
-									<span className="text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded">
-										Alpha
-									</span>
+									<AlphaBadge />
 								</div>
 								<MacOSPackageInstall
 									hostId={host.id}

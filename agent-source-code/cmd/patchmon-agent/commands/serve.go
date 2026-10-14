@@ -1396,7 +1396,6 @@ var (
 	validDockerContainerPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_\-]*$`)
 )
 
-// validateProfileID validates a compliance profile ID to prevent command injection
 // validPatchPackageName keeps the apt pattern for every platform except macOS,
 // whose Homebrew names and softwareupdate labels need a separate validator.
 func validPatchPackageName(name string) bool {
@@ -1406,6 +1405,7 @@ func validPatchPackageName(name string) bool {
 	return validAptPackagePattern.MatchString(name)
 }
 
+// validateProfileID validates a compliance profile ID to prevent command injection
 func validateProfileID(profileID string) error {
 	if profileID == "" {
 		return nil // Empty is allowed - will use default

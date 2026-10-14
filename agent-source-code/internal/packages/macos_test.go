@@ -1,11 +1,15 @@
 package packages
 
 import (
+	"io"
 	"os"
 	"reflect"
 	"testing"
 
 	"patchmon-agent/internal/macos"
+	"patchmon-agent/pkg/models"
+
+	"github.com/sirupsen/logrus"
 )
 
 func brewFixtureInventory(t *testing.T) BrewInventory {
@@ -41,13 +45,13 @@ func TestParseBrewFixture(t *testing.T) {
 		t.Fatalf("got %d items: %+v", len(inv.Items), inv.Items)
 	}
 	for name, w := range want {
-		got := inv.Items[name]
+		got := inv.Items[brewKey(w.Kind, name)]
 		got.Description, w.Description = "", ""
 		if got != w {
 			t.Errorf("%s: got %+v\nwant %+v", name, got, w)
 		}
 	}
-	if inv.Items["actionlint"].Description == "" {
+	if inv.Items["formula:actionlint"].Description == "" {
 		t.Error("description not parsed")
 	}
 }
@@ -71,13 +75,13 @@ func TestParseBrewInfoTapsPinsAndInstallers(t *testing.T) {
 	if !ok || foo.Name != "acme/tools/foo@2" || foo.Installed != "2.1" || !foo.Pinned || foo.Available != "2.2" {
 		t.Fatalf("foo@2: %+v", foo)
 	}
-	if _, ok := inv.Items["notinstalled"]; ok {
+	if _, ok := inv.Items["formula:notinstalled"]; ok {
 		t.Error("formula without an installed keg must be ignored")
 	}
-	if vpn := inv.Items["vpn-client"]; !vpn.PkgInstaller {
+	if vpn := inv.Items["cask:vpn-client"]; !vpn.PkgInstaller {
 		t.Error("pkg cask not detected")
 	}
-	if _, ok := inv.Items["gone"]; ok {
+	if _, ok := inv.Items["cask:gone"]; ok {
 		t.Error("cask with null installed must be ignored")
 	}
 	if _, err := ParseBrewInfo([]byte("not json")); err == nil {
@@ -119,9 +123,9 @@ func TestMacOSInventoryPackages(t *testing.T) {
 
 func TestPlanMacOSPatch(t *testing.T) {
 	brew := brewFixtureInventory(t)
-	brew.Items["acme/tools/foo@2"] = BrewItem{Name: "acme/tools/foo@2", ShortName: "foo@2", Kind: BrewKindFormula, Installed: "2.1", Available: "2.2", Outdated: true}
-	brew.Items["pinned"] = BrewItem{Name: "pinned", ShortName: "pinned", Kind: BrewKindFormula, Outdated: true, Pinned: true}
-	brew.Items["vpn-client"] = BrewItem{Name: "vpn-client", ShortName: "vpn-client", Kind: BrewKindCask, Outdated: true, PkgInstaller: true}
+	brew.Items["formula:acme/tools/foo@2"] = BrewItem{Name: "acme/tools/foo@2", ShortName: "foo@2", Kind: BrewKindFormula, Installed: "2.1", Available: "2.2", Outdated: true}
+	brew.Items["formula:pinned"] = BrewItem{Name: "pinned", ShortName: "pinned", Kind: BrewKindFormula, Outdated: true, Pinned: true}
+	brew.Items["cask:vpn-client"] = BrewItem{Name: "vpn-client", ShortName: "vpn-client", Kind: BrewKindCask, Outdated: true, PkgInstaller: true}
 	inv := MacOSInventory{
 		Brew: brew,
 		SoftwareUpdates: []macos.SoftwareUpdate{
@@ -194,5 +198,67 @@ func TestValidMacOSPackageName(t *testing.T) {
 		if ValidMacOSPackageName(n) {
 			t.Errorf("%q should be invalid", n)
 		}
+	}
+}
+
+func TestBrewFormulaCaskNameCollision(t *testing.T) {
+	data := []byte(`{
+	"formulae": [{"name": "docker", "full_name": "docker", "installed": [{"version": "28.0"}], "outdated": true, "versions": {"stable": "28.1"}}],
+	"casks": [{"token": "docker", "full_token": "docker", "installed": "4.40", "version": "4.41", "outdated": true, "artifacts": []}]
+}`)
+	inv, err := ParseBrewInfo(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Items) != 2 {
+		t.Fatalf("both kinds must be kept: %+v", inv.Items)
+	}
+	if item, _ := inv.Lookup("docker"); item.Kind != BrewKindFormula {
+		t.Errorf("Lookup should prefer the formula, got %+v", item)
+	}
+	if item, ok := inv.LookupKind(BrewKindCask, "docker"); !ok || item.Installed != "4.40" {
+		t.Errorf("LookupKind cask: %+v", item)
+	}
+	pkgs := (MacOSInventory{Brew: inv}).Packages()
+	got := []string{}
+	for _, p := range pkgs {
+		got = append(got, p.Name+"="+p.Category)
+	}
+	if !reflect.DeepEqual(got, []string{"docker=formula", "docker (cask)=cask"}) {
+		t.Errorf("reported names: %v", got)
+	}
+	if item, ok := inv.Resolve("docker (cask)"); !ok || item.Kind != BrewKindCask {
+		t.Errorf("Resolve cask suffix: %+v", item)
+	}
+	if item, ok := inv.Resolve("docker"); !ok || item.Kind != BrewKindFormula {
+		t.Errorf("Resolve bare name: %+v", item)
+	}
+
+	plan := PlanMacOSPatch(MacOSInventory{Brew: inv}, false, []string{"docker (cask)"})
+	if len(plan.Casks) != 1 || len(plan.Formulae) != 0 || plan.Casks[0].Name != "docker" || plan.Casks[0].ReportName != "docker (cask)" {
+		t.Errorf("cask plan: %+v", plan)
+	}
+	plan = PlanMacOSPatch(MacOSInventory{Brew: inv}, true, nil)
+	if len(plan.Casks) != 1 || plan.Casks[0].ReportName != "docker (cask)" || len(plan.Formulae) != 1 || plan.Formulae[0].ReportName != "docker" {
+		t.Errorf("patch_all plan: %+v", plan)
+	}
+
+	if (BrewInventory{Items: map[string]BrewItem{"cask:herd": {Name: "herd", Kind: BrewKindCask}}}).ReportName(BrewItem{Name: "herd", Kind: BrewKindCask}) != "herd" {
+		t.Error("a cask without a clashing formula keeps its bare name")
+	}
+}
+
+func TestDedupePackageNames(t *testing.T) {
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	in := []models.Package{
+		{Name: "curl", Category: BrewKindFormula},
+		{Name: "Safari", Category: MacOSCategoryUpdate},
+		{Name: "curl", Category: BrewKindCask},
+		{Name: "wget"},
+	}
+	got := dedupePackageNames(logger, in)
+	if len(got) != 3 || got[0].Category != BrewKindFormula || got[2].Name != "wget" {
+		t.Fatalf("got %+v", got)
 	}
 }

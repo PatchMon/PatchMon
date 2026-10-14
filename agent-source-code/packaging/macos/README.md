@@ -11,6 +11,9 @@ VERSION=2.1.0 ./build-pkg.sh
 # Without the menu-bar app
 VERSION=2.1.0 SKIP_APP=1 ./build-pkg.sh
 
+# Only the signed per-arch binaries (agent-source-code/build/patchmon-agent-darwin-*), as CI uses for self-update
+VERSION=2.1.0 BINARIES_ONLY=1 ./build-pkg.sh
+
 # Signed and notarised
 VERSION=2.1.0 \
   SIGN_APP_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" \
@@ -44,14 +47,14 @@ Instead of `NOTARY_PROFILE`, CI passes an App Store Connect API key with `NOTARY
 | `MACOS_NOTARY_ISSUER` | App Store Connect issuer UUID |
 | `MACOS_NOTARY_KEY_P8` | contents of `AuthKey_<id>.p8` |
 
-Without them the job builds an unsigned pkg. Signing is never attempted on `pull_request_target`.
+Without them the job builds an unsigned pkg and ad-hoc signed binaries, except on a `v*` tag, where it fails so nothing unsigned ships (the image and release then go out without macOS artefacts). Signing is never attempted on `pull_request_target`. The darwin per-arch binaries come from this job, not the Linux agent job.
 
 ## Install behaviour
 
 - Two components, so Installer never rewrites the permissions of `/Applications` or `/usr/local`: `net.patchmon.agent.app.pkg` (the app, not relocatable, no version check) and `net.patchmon.agent.pkg` (the binary, carries the scripts). Uninstall forgets both receipts.
 
 - `preinstall` boots out `system/net.patchmon.agent` if an agent is already installed.
-- `postinstall` runs `patchmon-agent service install`, then `patchmon-agent enroll --from-managed-prefs` when `/Library/Managed Preferences/net.patchmon.agent.plist` exists and the host is not yet enrolled, then opens the app for the console user. Output goes to `/Library/Logs/PatchMon/install.log` (root, 0600). Works unattended (`installer -pkg PatchMonAgent.pkg -target /`, MDM).
+- `postinstall` runs `patchmon-agent service install` and opens the app for the console user. It does not enrol: the daemon enrols itself from `/Library/Managed Preferences/net.patchmon.agent.plist` on start, and a second enrolment from postinstall could race it into a duplicate host. Output goes to `/Library/Logs/PatchMon/install.log` (root, 0600). Works unattended (`installer -pkg PatchMonAgent.pkg -target /`, MDM).
 - `uninstall.sh` removes everything; its path list must match the darwin branch of `server-source-code/internal/agents/patchmon_remove.sh`.
 
 ## Inspect a build

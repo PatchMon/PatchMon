@@ -248,7 +248,7 @@ func updateAgent() error {
 		return fmt.Errorf("failed to write new agent: %w", err)
 	}
 	if runtime.GOOS == "darwin" {
-		if err := verifyCodeSignature(tempPath); err != nil {
+		if err := verifyCodeSignature(tempPath, executablePath); err != nil {
 			_ = os.Remove(tempPath)
 			return fmt.Errorf("new agent executable rejected: %w", err)
 		}

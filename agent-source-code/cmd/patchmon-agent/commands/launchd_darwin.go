@@ -147,11 +147,27 @@ func writeRootFile(path string, data []byte, mode os.FileMode) error {
 }
 
 // verifyCodeSignature rejects a downloaded agent the kernel would SIGKILL on
-// launch, which would leave launchd respawning a binary that cannot start.
-func verifyCodeSignature(path string) error {
+// launch, and one not signed by the running binary's Developer ID team.
+func verifyCodeSignature(newPath, runningPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, macos.CodesignPath, "-v", "--strict", path).CombinedOutput()
+	info, infoErr := exec.CommandContext(ctx, macos.CodesignPath, "-dv", "--verbose=2", runningPath).CombinedOutput()
+	if infoErr != nil && !strings.Contains(string(info), "not signed at all") {
+		return fmt.Errorf("read signature of running agent: %w", infoErr)
+	}
+	if infoErr == nil && !strings.Contains(string(info), "TeamIdentifier=") {
+		return errors.New("read signature of running agent: no TeamIdentifier in codesign output")
+	}
+	args := []string{"-v", "--strict"}
+	team, err := parseCodesignTeam(string(info))
+	switch {
+	case err == nil:
+		args = append(args, "-R="+updateSigningRequirement(team))
+	case !errors.Is(err, errNoTeamIdentifier):
+		return fmt.Errorf("read signature of running agent: %w", err)
+	}
+	args = append(args, newPath)
+	out, err := exec.CommandContext(ctx, macos.CodesignPath, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("codesign verification failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}

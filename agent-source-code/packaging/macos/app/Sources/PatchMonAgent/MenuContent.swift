@@ -8,18 +8,21 @@ struct MenuContent: View {
 
     var body: some View {
         Text(store.state.title)
+        if store.state == .notInstalled {
+            Text("Install PatchMonAgent.pkg first")
+        }
         details
         Divider()
-        if store.state.canEnrol {
-            Button(store.state == .notEnrolled ? "Enrol this Mac…" : "Re-enrol this Mac…") {
-                (NSApp.delegate as? AppDelegate)?.showEnrolWindow()
-            }
+        Button(store.status?.enrolled == true ? "Re-enrol…" : "Enrol this Mac…") {
+            (NSApp.delegate as? AppDelegate)?.showEnrolWindow()
         }
+        .disabled(!store.state.canEnrol)
         Button("Open PatchMon") {
             if let url = store.serverURL { AgentActions.openServer(url) }
         }
         .disabled(store.serverURL == nil)
         Button("View Logs") { AgentActions.viewLogs() }
+            .disabled(!store.logExists)
         Button("Restart Agent") {
             AgentActions.restartAgent { await store.refresh() }
         }

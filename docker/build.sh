@@ -67,17 +67,42 @@ fi
 
 echo "==> Version: $VERSION"
 
+# Darwin binaries must be code-signed for self-update, which needs a Mac.
+ON_DARWIN="false"
+[ "$(uname -s)" = "Darwin" ] && ON_DARWIN="true"
+
 # The server image bundles agent binaries from agents-prebuilt/ (gitignored).
 if [ "$SKIP_AGENTS" = "true" ]; then
   echo "==> Skipping agent build"
 else
   echo "==> Building agent binaries"
-  make -C agent-source-code build-linux build-freebsd build-windows build-darwin VERSION="$VERSION"
+  agent_targets=(build-linux build-freebsd build-windows)
+  [ "$ON_DARWIN" = "true" ] && agent_targets+=(build-darwin)
+  make -C agent-source-code "${agent_targets[@]}" VERSION="$VERSION"
+  if [ "$ON_DARWIN" = "true" ]; then
+    for f in agent-source-code/build/patchmon-agent-darwin-arm64 agent-source-code/build/patchmon-agent-darwin-amd64; do
+      if [ -n "${SIGN_APP_IDENTITY:-}" ]; then
+        codesign --force --options runtime --timestamp --identifier net.patchmon.agent --sign "$SIGN_APP_IDENTITY" "$f"
+      else
+        codesign --force --identifier net.patchmon.agent --sign - "$f"
+      fi
+    done
+  fi
 fi
 
 mkdir -p agents-prebuilt
+rm -f agents-prebuilt/PatchMonAgent.pkg
 shopt -s nullglob
-agent_bins=(agent-source-code/build/patchmon-agent-*)
+if [ "$ON_DARWIN" = "true" ]; then
+  agent_bins=(agent-source-code/build/patchmon-agent-*)
+else
+  echo "warning: not on macOS, so the image carries no darwin agent binaries" >&2
+  rm -f agents-prebuilt/patchmon-agent-darwin-*
+  agent_bins=()
+  for f in agent-source-code/build/patchmon-agent-*; do
+    case "$f" in *-darwin-*) ;; *) agent_bins+=("$f") ;; esac
+  done
+fi
 if [ ${#agent_bins[@]} -eq 0 ]; then
   die "agents-prebuilt/ has nothing to copy and no agents were built.
   Run without --skip-agents, or build them with:
@@ -87,8 +112,21 @@ cp -f "${agent_bins[@]}" agents-prebuilt/
 echo "==> Staged ${#agent_bins[@]} agent binaries"
 macos_pkg=agent-source-code/packaging/macos/build/PatchMonAgent.pkg
 if [ -f "$macos_pkg" ]; then
-  cp -f "$macos_pkg" agents-prebuilt/
-  echo "==> Staged PatchMonAgent.pkg"
+  pkg_version=""
+  if command -v xar >/dev/null 2>&1; then
+    pkg_tmp="$(mktemp -d)"
+    if xar -xf "$macos_pkg" -C "$pkg_tmp" Distribution 2>/dev/null; then
+      pkg_version="$(sed -n 's/.*<pkg-ref id="net.patchmon.agent.pkg" version="\([^"]*\)".*/\1/p' "$pkg_tmp/Distribution" | head -n 1)"
+    fi
+    rm -rf "$pkg_tmp"
+  fi
+  if [ "$pkg_version" = "$VERSION" ]; then
+    cp -f "$macos_pkg" agents-prebuilt/
+    echo "==> Staged PatchMonAgent.pkg ($pkg_version)"
+  else
+    echo "warning: skipping $macos_pkg: its version '${pkg_version:-unknown}' is not $VERSION." >&2
+    echo "  Rebuild it with: VERSION=$VERSION agent-source-code/packaging/macos/build-pkg.sh" >&2
+  fi
 fi
 
 echo "==> Building frontend for embed"

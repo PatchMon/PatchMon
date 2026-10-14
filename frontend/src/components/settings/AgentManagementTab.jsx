@@ -15,6 +15,7 @@ import {
 	getGlobalTimezone,
 } from "../../utils/api";
 import { blobErrorMessage, saveBlobResponse } from "../../utils/macosAgent";
+import AlphaBadge from "../ui/AlphaBadge";
 
 const AgentManagementTab = () => {
 	const [toasts, setToasts] = useState([]);
@@ -446,14 +447,12 @@ const AgentManagementTab = () => {
 									<span className="text-xs text-secondary-500 dark:text-secondary-300 truncate">
 										macOS installer
 									</span>
-									<span className="text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded flex-shrink-0">
-										Alpha
-									</span>
+									<AlphaBadge />
 								</div>
 								<button
 									type="button"
 									onClick={handleMacOSPackageDownload}
-									className="flex-shrink-0 p-1.5 rounded-lg text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/30 transition-colors"
+									className="flex-shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 p-1.5 rounded-lg text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/30 transition-colors"
 									title="Download macOS installer package"
 									aria-label="Download macOS installer package"
 								>

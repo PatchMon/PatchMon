@@ -5,8 +5,6 @@ set -u
 BIN_DIR=/usr/local/libexec/patchmon
 BIN="$BIN_DIR/patchmon-agent"
 APP="/Applications/PatchMon Agent.app"
-MANAGED_PREFS="/Library/Managed Preferences/net.patchmon.agent.plist"
-CREDENTIALS=/etc/patchmon/credentials.yml
 LOG_DIR=/Library/Logs/PatchMon
 INSTALL_LOG="$LOG_DIR/install.log"
 
@@ -26,15 +24,6 @@ if ! "$BIN" service install >>"$INSTALL_LOG" 2>&1; then
     exit 1
 fi
 log "service net.patchmon.agent installed"
-
-# Enrolment output goes only to the root-only log: it can echo server responses.
-if [ -f "$MANAGED_PREFS" ] && [ ! -f "$CREDENTIALS" ]; then
-    if "$BIN" enroll --from-managed-prefs >>"$INSTALL_LOG" 2>&1; then
-        log "enrolled from managed preferences"
-    else
-        log "enrolment from managed preferences failed; the service retries on start"
-    fi
-fi
 
 CONSOLE_USER=$(stat -f '%Su' /dev/console 2>/dev/null || true)
 if [ -d "$APP" ] && [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then

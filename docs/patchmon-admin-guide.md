@@ -295,6 +295,21 @@ Auto-enrolment tokens and per-integration API credentials:
 - **Auto-enrolment tokens**: one-shot or long-lived tokens that let enrolment scripts register new hosts without a human in the loop. Each token can be scoped to specific host groups and flagged for integrations like Proxmox LXC or getHomepage.
 - **Integration-type tokens**: the scoped token model used by the integration `/api/*` routes, including `gethomepage` for the dashboard widget.
 
+##### macOS configuration profiles (alpha) {#macos-configuration-profile}
+
+On the **Auto-Enrollment (Direct)** tab you can download a macOS configuration profile (`.mobileconfig`) for a token, to deploy through your MDM (Jamf, Intune, Kandji and similar) together with `PatchMonAgent.pkg`. Macs with the profile enrol themselves with that token when the agent starts. The profile also pre-approves the agent's background service, so users do not get a prompt they could decline.
+
+PatchMon stores only a hash of a token's secret, so the profile can only be built while you have the secret:
+
+- **When you create a token**, the confirmation that shows the secret has a **macOS configuration profile** section. Click **Download macOS profile**.
+- **For an existing token**, click **macOS profile** on the token's row, paste the secret you saved when the token was created into **Token secret**, and click **Download macOS profile**. PatchMon checks the secret against the token and does not store it. A wrong secret, or an inactive or expired token, is refused.
+
+If the secret has been lost, create a new token.
+
+**The profile contains the auto-enrolment secret, and any local user on a managed Mac can read it.** Treat the profile as a credential. The worst case is rogue host enrolments, up to the token's limits, until you disable or delete the token; existing hosts cannot be taken over with it. Use a dedicated token for macOS and set **max hosts per day**, an **expiry** and **allowed IP ranges** on it.
+
+The profile uses the server URL from **Settings → Server URL** and your **Ignore SSL self-signed** setting. Requires `can_manage_settings`.
+
 #### AI Terminal
 
 **Path:** `/settings/ai-terminal`
@@ -433,7 +448,7 @@ The wizard has four steps:
 
 | Step | What happens |
 |------|--------------|
-| **1. Choose OS** | Pick Linux, FreeBSD, or Windows |
+| **1. Choose OS** | Pick Linux, FreeBSD, Windows, or macOS (alpha) |
 | **2. Host details** | Name the host, pick groups, toggle integrations |
 | **3. Copy command** | Copy the install one-liner, run it on the host |
 | **4. Connection** | The wizard waits for the agent to connect and report |
@@ -442,11 +457,12 @@ Step indicators at the top highlight where you are. You can go **Back** at any p
 
 ### Step 1: Choose OS
 
-You pick one of three tiles:
+You pick one of four tiles:
 
 - **Linux**: Ubuntu, Debian, CentOS, RHEL, Rocky, Alma, Fedora, Alpine, etc.
 - **FreeBSD**: FreeBSD 13 / 14, including pfSense.
 - **Windows**: Windows 10/11 (amd64 or ARM64) and Windows Server 2019 / 2022 / 2025.
+- **macOS** (marked **Alpha**): macOS 13 Ventura or later. Apple silicon is tested; Intel Macs are untested. See [macOS hosts (alpha)](#adding-a-macos-host).
 
 The choice controls which install command the wizard generates and which download URL the server uses. You do **not** pick an architecture (amd64 / arm64 / arm / 386) here. The install script detects it automatically on the target host and downloads the matching binary.
 
@@ -506,6 +522,28 @@ On Windows the command is a PowerShell snippet that downloads the installer via 
 - **Use curl instead of Invoke-WebRequest (if download fails)**: switches to `curl.exe` for the download, useful when corporate endpoint-protection tooling breaks `Invoke-WebRequest`.
 
 The Windows command must be run in an **elevated PowerShell** (Run as Administrator).
+
+#### macOS hosts (alpha) {#adding-a-macos-host}
+
+For a Mac, step 3 shows three install methods instead of one command. The wizard starts waiting for the agent as soon as this step opens and moves on by itself when the agent connects, so you do not need to copy anything to reach the waiting screen.
+
+**Installer package.** Click **Download PatchMon Agent.pkg** and open it on the Mac. It installs the agent and the PatchMon Agent menu bar app. Then click **Get enrolment code**:
+
+- The code is valid for **5 minutes**, with a countdown underneath. When it expires it is struck through and the buttons are disabled; click **Regenerate** for a fresh one.
+- **Open in PatchMon Agent** opens the app with the code filled in. It only works when this page is open on the Mac itself.
+- Otherwise click **Copy code**, click the PatchMon icon in the Mac's menu bar, choose **Enrol this Mac…** and paste it. The app asks for an administrator password.
+
+Check the server address the enrolment window shows before you continue. When a code arrives from a link rather than being pasted, the window warns you, and a linked code that turns off certificate checking needs an extra confirmation.
+
+An enrolment code needs the host's plaintext API key, so it is only available while the key is on screen: in the wizard straight after the host is created, or in **Deploy Agent** after **Regenerate**. Without it the section reads "An enrolment code needs this host's API key, which is only available straight after the host is created. Regenerate the credentials to get a code." If the server has no installer package, the download says so; use the Terminal method instead.
+
+**Terminal.** Copy the command and run it in Terminal on the Mac. It asks for an administrator password and installs the agent without the menu bar app. Like the other install commands it is valid for 5 minutes.
+
+**Fleet / MDM.** For many Macs, create a direct host auto-enrolment token and download its macOS configuration profile (see [macOS configuration profiles](#macos-configuration-profile)). Deploy the profile and the package through your MDM, or install the package silently with `sudo installer -pkg PatchMonAgent.pkg -target /`.
+
+macOS shows a **Background Items Added** notification when the agent's service is installed. That is expected. The Operator Guide chapter *Installing the PatchMon Agent* covers the install methods, file locations and limitations in full.
+
+The **Deploy Agent** modal on a Mac's Host Detail page shows the same installer package and enrolment code section, and its install command targets macOS.
 
 #### Copy
 
@@ -574,6 +612,14 @@ sudo rc-service patchmon-agent status
 ```powershell
 Get-Service -Name PatchMonAgent
 ```
+
+**macOS (alpha):**
+
+```bash
+/usr/local/libexec/patchmon/patchmon-agent service status
+```
+
+On a Mac the agent log is `/Library/Logs/PatchMon/agent.log`.
 
 For detailed service management, see Managing the PatchMon Agent.
 
@@ -880,6 +926,8 @@ A copy-ready install command for this host, pre-populated with its API ID and AP
 - **Force install (bypass broken packages)**: Linux / FreeBSD only.
 - **Self-signed certificate (SSL bypass)**: Windows only.
 - **Use curl instead of Invoke-WebRequest**: Windows only, workaround for hosts where PowerShell's downloader is blocked.
+
+On a Mac (alpha) the tab also has a **macOS installer package** section with the package download and the enrolment code. The code needs the plaintext API key, so regenerate credentials first if the key shows as hashed. See [macOS hosts (alpha)](#adding-a-macos-host).
 
 Click **Copy**. You're automatically moved to the **Waiting for Connection** screen, which polls until the agent connects and sends its first report. This is identical to step 4 of the Add Host wizard.
 
@@ -1661,6 +1709,54 @@ Installing an item accepts its licence terms on your behalf: the Windows Update 
 Agent updates are held while a patch run is queued, validating or running on the host, on every operating system. **Update Now** is refused with "A patch run is in progress on this host. Try again when it finishes.", automatic updates wait, and an agent that is told to update mid-run applies the update after the run and its post-patch report have finished. The reverse also holds: a patch run that reaches the agent while it is downloading or installing its own update fails straight away with "Agent update in progress, retry shortly". Run it again once the agent is back.
 
 The terminal pane on Run Detail shows Windows Update and winget progress instead of `apt-get` output.
+
+#### macOS patching (alpha) {#macos-patching}
+
+macOS hosts are patched from the same places as other hosts: Host Detail, the Packages page and the Patch wizard. macOS support is in alpha.
+
+##### What can be patched
+
+| Item | Installed by | Notes |
+|---|---|---|
+| Homebrew formulae | `brew upgrade --formula`, run as the user who owns the Homebrew prefix | Pinned formulae are skipped |
+| Homebrew casks | `brew upgrade --cask`, run as the prefix owner | Casks that install through a macOS installer package are report-only; pinned casks are skipped |
+| Apple updates that need no restart (for example Safari or Command Line Tools) | `softwareupdate --install <label> --agree-to-license` | Installing accepts Apple's licence terms on your behalf |
+| macOS updates that need a restart | Nothing | Report-only: install them from System Settings or your MDM |
+| Mac App Store apps | Nothing | Not collected |
+
+Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
+
+The agent never runs Homebrew as root. Casks that run an installer package ask for an administrator, which the prefix owner cannot provide, so the agent leaves them alone.
+
+##### Patch all
+
+Patch all upgrades every outdated Homebrew formula and cask except pinned and installer-package casks, and installs every Apple update that needs no restart. The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
+
+##### Validate first
+
+macOS supports a dry run for both **Patch selected** and **Patch all**, so the wizard offers the **Validate** step for both. A dry run runs `brew upgrade --dry-run` and lists the Apple updates that would be installed. Nothing is installed. Each item that would install appears in the output as `PATCHMON: would-install <name> <version>`.
+
+##### Run output
+
+Each package ends with a line the server uses to fill in the run's affected packages:
+
+- `PATCHMON: installed <name> <version>`
+- `PATCHMON: skipped <name>: <reason>`
+
+| Skip reason | Meaning |
+|---|---|
+| `not found in the current inventory` | The package is not installed, or the selection came from an out-of-date page |
+| `already up to date` | Nothing to upgrade |
+| `pinned in Homebrew` | Unpin it on the Mac (`brew unpin`) to patch it |
+| `cask installs through a macOS installer package and needs an administrator` | Update it on the Mac or through your MDM |
+| `requires a restart; install it from System Settings` | A macOS update that restarts the Mac |
+| `Homebrew is not usable: …` | No Homebrew at `/opt/homebrew` or `/usr/local`, or its prefix is owned by root |
+| `upgrade did not complete` | Homebrew ran but the package is still outdated |
+| `could not confirm the upgrade` | The agent could not read the inventory after upgrading |
+
+A **Patch selected** run where none of the selected packages can be patched fails with "none of the requested packages can be patched by the agent". A **Patch all** run with nothing eligible completes with "Nothing to patch." A run is stopped after 30 minutes.
+
+PatchMon never restarts a Mac. After a real run the agent sends a fresh inventory report.
 
 ---
 

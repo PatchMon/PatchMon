@@ -128,7 +128,7 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 		if err != nil {
 			failures = append(failures, err.Error())
 			for _, a := range actions {
-				sink.WriteString(macPatchSkipped(a.Name, "Homebrew is not usable: "+err.Error()))
+				sink.WriteString(macPatchSkipped(a.ReportName, "Homebrew is not usable: "+err.Error()))
 			}
 			return
 		}
@@ -142,7 +142,7 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 		}
 		if dryRun {
 			for _, a := range actions {
-				sink.WriteString(macPatchWouldInstall(a.Name, a.Version))
+				sink.WriteString(macPatchWouldInstall(a.ReportName, a.Version))
 			}
 		}
 	}
@@ -150,16 +150,16 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 	runBrew(packages.BrewKindCask, plan.Casks)
 
 	if !dryRun && len(plan.Formulae)+len(plan.Casks) > 0 {
-		after, err := mgr.Inventory(false)
+		after, _ := mgr.Inventory(false)
 		for _, a := range append(append([]packages.MacOSPatchAction{}, plan.Formulae...), plan.Casks...) {
-			item, found := after.Brew.Lookup(a.Name)
+			item, found := after.Brew.LookupKind(a.Kind, a.Name)
 			switch {
-			case err != nil && !found:
-				sink.WriteString(macPatchSkipped(a.Name, "could not confirm the upgrade"))
-			case found && item.Outdated:
-				sink.WriteString(macPatchSkipped(a.Name, "upgrade did not complete"))
+			case !after.BrewAvailable || !found:
+				sink.WriteString(macPatchSkipped(a.ReportName, "could not confirm upgrade"))
+			case item.Outdated:
+				sink.WriteString(macPatchSkipped(a.ReportName, "upgrade did not complete"))
 			default:
-				sink.WriteString(macPatchInstalled(a.Name, firstNonEmptyStr(item.Installed, a.Version)))
+				sink.WriteString(macPatchInstalled(a.ReportName, firstNonEmptyStr(item.Installed, a.Version)))
 			}
 		}
 	}
@@ -169,11 +169,11 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 			break
 		}
 		if dryRun {
-			sink.WriteString(macPatchWouldInstall(a.Name, a.Version))
+			sink.WriteString(macPatchWouldInstall(a.ReportName, a.Version))
 			continue
 		}
 		if os.Geteuid() != 0 {
-			sink.WriteString(macPatchSkipped(a.Name, "softwareupdate needs the agent to run as root"))
+			sink.WriteString(macPatchSkipped(a.ReportName, "softwareupdate needs the agent to run as root"))
 			failures = append(failures, "softwareupdate requires root")
 			continue
 		}
@@ -183,11 +183,11 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 		cmd := exec.CommandContext(ctx, macos.SoftwareUpdatePath, args...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/var/root"}
 		if _, err := runStreamingPatchCmd(sink, cmd); err != nil {
-			sink.WriteString(macPatchSkipped(a.Name, "softwareupdate failed: "+err.Error()))
+			sink.WriteString(macPatchSkipped(a.ReportName, "softwareupdate failed: "+err.Error()))
 			failures = append(failures, "softwareupdate "+a.Name+": "+err.Error())
 			continue
 		}
-		sink.WriteString(macPatchInstalled(a.Name, a.Version))
+		sink.WriteString(macPatchInstalled(a.ReportName, a.Version))
 	}
 
 	if len(failures) > 0 {

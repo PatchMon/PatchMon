@@ -25,6 +25,7 @@ var serviceCmd = &cobra.Command{
 	Use:          "service",
 	Short:        "Manage the PatchMon launchd service (macOS)",
 	SilenceUsage: true,
+	Hidden:       runtime.GOOS != "darwin",
 }
 
 var serviceInstallCmd = &cobra.Command{
@@ -95,6 +96,34 @@ type serviceStatus struct {
 	Running      bool   `json:"running"`
 	PID          int    `json:"pid,omitempty"`
 	LastExitCode *int   `json:"last_exit_code,omitempty"`
+}
+
+var (
+	codesignTeamRe       = regexp.MustCompile(`(?m)^TeamIdentifier=(.*)$`)
+	codesignValidTeamRe  = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+	errNoTeamIdentifier  = fmt.Errorf("binary has no team identifier")
+	agentSigningIdentity = "net.patchmon.agent"
+)
+
+// parseCodesignTeam reads TeamIdentifier from `codesign -dv` output.
+func parseCodesignTeam(out string) (string, error) {
+	m := codesignTeamRe.FindStringSubmatch(out)
+	if m == nil {
+		return "", errNoTeamIdentifier
+	}
+	team := strings.TrimSpace(m[1])
+	if team == "not set" {
+		return "", errNoTeamIdentifier
+	}
+	if !codesignValidTeamRe.MatchString(team) {
+		return "", fmt.Errorf("unexpected team identifier %q", team)
+	}
+	return team, nil
+}
+
+// updateSigningRequirement pins a self-update to the running binary's Developer ID team.
+func updateSigningRequirement(team string) string {
+	return `identifier "` + agentSigningIdentity + `" and anchor apple generic and certificate leaf[subject.OU] = "` + team + `"`
 }
 
 func renderLaunchdPlist(binary string) string {

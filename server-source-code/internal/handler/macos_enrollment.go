@@ -121,6 +121,10 @@ func (h *AutoEnrollmentHandler) MacOSProfile(w http.ResponseWriter, r *http.Requ
 		Error(w, http.StatusBadRequest, "Secret does not match this token")
 		return
 	}
+	if !isDirectHostToken(token.Metadata) {
+		Error(w, http.StatusBadRequest, "macOS profiles can only be generated for direct-host auto-enrolment tokens")
+		return
+	}
 	if !token.IsActive || (token.ExpiresAt.Valid && token.ExpiresAt.Time.Before(time.Now())) {
 		Error(w, http.StatusBadRequest, "Token is inactive or expired")
 		return
@@ -146,6 +150,13 @@ func (h *AutoEnrollmentHandler) MacOSProfile(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+}
+
+func isDirectHostToken(metadata []byte) bool {
+	var meta struct {
+		IntegrationType string `json:"integration_type"`
+	}
+	return json.Unmarshal(metadata, &meta) == nil && meta.IntegrationType == "direct-host"
 }
 
 type macOSProfileParams struct {

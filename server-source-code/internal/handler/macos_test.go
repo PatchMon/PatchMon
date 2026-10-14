@@ -70,6 +70,23 @@ func TestPatchAllDryRunSupported(t *testing.T) {
 	}
 }
 
+func TestIsDirectHostToken(t *testing.T) {
+	tests := map[string]bool{
+		`{"integration_type":"direct-host"}`: true,
+		`{"integration_type":"proxmox-lxc"}`: false,
+		`{"integration_type":"api"}`:         false,
+		`{"integration_type":"gethomepage"}`: false,
+		`{}`:                                 false,
+		``:                                   false,
+		`not json`:                           false,
+	}
+	for in, want := range tests {
+		if got := isDirectHostToken([]byte(in)); got != want {
+			t.Errorf("isDirectHostToken(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 func TestEncodeEnrollmentCode(t *testing.T) {
 	code, err := encodeEnrollmentCode(enrollmentCodePayload{URL: "https://pm.example.com", Token: "abc", SkipSSLVerify: true})
 	if err != nil {

@@ -83,16 +83,17 @@ const (
 var (
 	suMu       sync.Mutex
 	suCached   []SoftwareUpdate
+	suCachedEr error
 	suCachedAt time.Time
 )
 
 // ListSoftwareUpdates returns pending Apple updates, reusing a full scan under a
-// day old and caching briefly so the package and reboot collectors share one run.
+// day old. Results and failures are cached briefly so a hung scan costs one timeout.
 func ListSoftwareUpdates() ([]SoftwareUpdate, error) {
 	suMu.Lock()
 	defer suMu.Unlock()
 	if !suCachedAt.IsZero() && time.Since(suCachedAt) < listCacheTTL {
-		return suCached, nil
+		return suCached, suCachedEr
 	}
 	args := []string{"--list"}
 	if !NeedsFullScan(LastFullScan(), time.Now()) {
@@ -101,11 +102,12 @@ func ListSoftwareUpdates() ([]SoftwareUpdate, error) {
 	cmd, cancel := boundedCommand(scanTimeout, SoftwareUpdatePath, args...)
 	defer cancel()
 	out, err := cmd.CombinedOutput()
+	suCachedAt = time.Now()
 	if err != nil {
+		suCached, suCachedEr = nil, err
 		return nil, err
 	}
-	suCached = ParseSoftwareUpdateList(string(out))
-	suCachedAt = time.Now()
+	suCached, suCachedEr = ParseSoftwareUpdateList(string(out)), nil
 	return suCached, nil
 }
 

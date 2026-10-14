@@ -29,7 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showEnrolWindow(prefill: String? = nil) {
-        EnrolWindowController.shared.show(prefill: prefill) { [store] in
+        EnrolWindowController.shared.show(
+            prefill: prefill,
+            replacing: store.status?.enrolled == true,
+            currentServer: store.status?.serverURL
+        ) { [store] in
             Task { await store.refresh() }
         }
     }

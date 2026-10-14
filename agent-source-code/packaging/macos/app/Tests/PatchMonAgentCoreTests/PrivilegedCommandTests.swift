@@ -36,6 +36,11 @@ import Testing
         #expect(result.stdout == "enroll|--url|https://evil.example/'; touch /tmp/pwned; '|--bootstrap-token-stdin|stdin=s3cr3t-token\n")
     }
 
+    @Test func reEnrolCommandPassesForce() throws {
+        let command = try PrivilegedCommand.enrol(serverURL: "https://a.b", skipSSLVerify: true, tokenFile: "/t", installService: false, force: true)
+        #expect(command == "'/usr/local/libexec/patchmon/patchmon-agent' 'enroll' '--url' 'https://a.b' '--bootstrap-token-stdin' '--skip-ssl-verify' '--force' < '/t'")
+    }
+
     @Test func restartCommand() throws {
         #expect(try PrivilegedCommand.restart() == "'/bin/launchctl' 'kickstart' '-k' 'system/net.patchmon.agent'")
     }

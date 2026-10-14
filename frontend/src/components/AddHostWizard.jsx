@@ -24,6 +24,7 @@ import { MACOS_PLATFORM } from "../utils/macosAgent";
 import { invalidateHostScope } from "../utils/queryScopes";
 import MacOSPackageInstall from "./macos/MacOSPackageInstall";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
+import AlphaBadge from "./ui/AlphaBadge";
 import ModalPortal from "./ui/ModalPortal";
 
 const STEPS = [
@@ -261,6 +262,8 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		try {
 			const response = await adminHostsAPI.create({
 				...formData,
+				compliance_enabled:
+					platform === MACOS_PLATFORM ? false : formData.compliance_enabled,
 				expected_platform: platform,
 			});
 			const data = response.data;
@@ -424,9 +427,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							>
 								<SiMacos className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
 								<span className="text-sm font-medium">macOS</span>
-								<span className="mt-1 text-[10px] font-medium bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded">
-									Alpha
-								</span>
+								<AlphaBadge className="mt-1" />
 							</button>
 						</div>
 						<div className="flex justify-end pt-2">
@@ -540,35 +541,37 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 										/>
 									</button>
 								</li>
-								<li className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white dark:bg-secondary-700/50">
-									<span className="text-sm font-medium text-secondary-900 dark:text-white">
-										Compliance
-									</span>
-									<button
-										type="button"
-										role="switch"
-										aria-checked={formData.compliance_enabled}
-										onClick={() =>
-											setFormData({
-												...formData,
-												compliance_enabled: !formData.compliance_enabled,
-											})
-										}
-										className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-											formData.compliance_enabled
-												? "bg-primary-600 dark:bg-primary-500"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										}`}
-									>
-										<span
-											className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
+								{platform !== MACOS_PLATFORM && (
+									<li className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white dark:bg-secondary-700/50">
+										<span className="text-sm font-medium text-secondary-900 dark:text-white">
+											Compliance
+										</span>
+										<button
+											type="button"
+											role="switch"
+											aria-checked={formData.compliance_enabled}
+											onClick={() =>
+												setFormData({
+													...formData,
+													compliance_enabled: !formData.compliance_enabled,
+												})
+											}
+											className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
 												formData.compliance_enabled
-													? "translate-x-5"
-													: "translate-x-1"
+													? "bg-primary-600 dark:bg-primary-500"
+													: "bg-secondary-200 dark:bg-secondary-600"
 											}`}
-										/>
-									</button>
-								</li>
+										>
+											<span
+												className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
+													formData.compliance_enabled
+														? "translate-x-5"
+														: "translate-x-1"
+												}`}
+											/>
+										</button>
+									</li>
+								)}
 							</ul>
 						</div>
 						{error && (
@@ -636,7 +639,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 								readOnly
 								aria-label="Install command"
 								value={`curl ${curlFlags} "${buildInstallUrl()}" -H "X-API-ID: ${createdHost.api_id}" -H "X-API-KEY: ${plaintextApiKey}" | ${getShellCommand(false)}`}
-								className="w-full px-3 py-2 border-2 border-secondary-300 dark:border-secondary-600 rounded-lg bg-secondary-50 dark:bg-secondary-900 text-xs font-mono break-all"
+								className="input font-mono text-xs"
 							/>
 							<button
 								type="button"

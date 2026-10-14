@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -17,7 +16,34 @@ import (
 
 const killDelay = 10 * time.Second
 
-var brewCandidates = []string{"/opt/homebrew/bin/brew", "/usr/local/bin/brew"}
+// brewLayout is a trusted brew location. Ownership is read from the Homebrew
+// repository: on Intel the prefix /usr/local stays root-owned.
+type brewLayout struct {
+	brew   string
+	prefix string
+	repo   string
+}
+
+var brewLayouts = []brewLayout{
+	{brew: "/opt/homebrew/bin/brew", prefix: "/opt/homebrew", repo: "/opt/homebrew"},
+	{brew: "/usr/local/bin/brew", prefix: "/usr/local", repo: "/usr/local/Homebrew"},
+}
+
+// ownerUID returns the owner of path, refusing root.
+func ownerUID(path string) (uint32, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, fmt.Errorf("stat Homebrew repository %s: %w", path, err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, fmt.Errorf("cannot read owner of %s", path)
+	}
+	if st.Uid == 0 {
+		return 0, fmt.Errorf("refusing to run Homebrew: %s is owned by root", path)
+	}
+	return st.Uid, nil
+}
 
 // brewRunner is how brew is run: the binary, the prefix owner's identity and
 // the environment it gets.
@@ -33,26 +59,19 @@ type brewRunner struct {
 }
 
 func locateBrew() (*brewRunner, error) {
-	for _, candidate := range brewCandidates {
-		info, err := os.Stat(candidate)
+	for _, layout := range brewLayouts {
+		info, err := os.Stat(layout.brew)
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
 			continue
 		}
-		prefix := filepath.Dir(filepath.Dir(candidate))
-		pinfo, err := os.Stat(prefix)
+		candidate, prefix := layout.brew, layout.prefix
+		uid, err := ownerUID(layout.repo)
 		if err != nil {
-			return nil, fmt.Errorf("stat Homebrew prefix %s: %w", prefix, err)
+			return nil, err
 		}
-		st, ok := pinfo.Sys().(*syscall.Stat_t)
-		if !ok {
-			return nil, fmt.Errorf("cannot read owner of %s", prefix)
-		}
-		if st.Uid == 0 {
-			return nil, fmt.Errorf("refusing to run Homebrew: prefix %s is owned by root", prefix)
-		}
-		u, err := user.LookupId(strconv.FormatUint(uint64(st.Uid), 10))
+		u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 		if err != nil {
-			return nil, fmt.Errorf("look up Homebrew owner uid %d: %w", st.Uid, err)
+			return nil, fmt.Errorf("look up Homebrew owner uid %d: %w", uid, err)
 		}
 		if u.HomeDir == "" {
 			return nil, fmt.Errorf("homebrew owner %s has no home directory", u.Username)
@@ -64,7 +83,7 @@ func locateBrew() (*brewRunner, error) {
 		r := &brewRunner{
 			path:   candidate,
 			prefix: prefix,
-			uid:    st.Uid,
+			uid:    uid,
 			gid:    uint32(gid),
 			home:   u.HomeDir,
 			user:   u.Username,
@@ -80,7 +99,7 @@ func locateBrew() (*brewRunner, error) {
 					}
 				}
 			}
-		case uint32(euid) != st.Uid:
+		case uint32(euid) != uid:
 			return nil, fmt.Errorf("refusing to run Homebrew: prefix %s belongs to %s, not the current user", prefix, u.Username)
 		}
 		return r, nil

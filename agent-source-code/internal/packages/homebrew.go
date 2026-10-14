@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Homebrew item kinds, also reported as the package category.
@@ -26,7 +27,8 @@ type BrewItem struct {
 	PkgInstaller bool
 }
 
-// BrewInventory is the installed Homebrew state, keyed by full name.
+// BrewInventory is the installed Homebrew state, keyed by kind and full name,
+// because a formula and a cask may share a name.
 type BrewInventory struct {
 	Items map[string]BrewItem
 }
@@ -101,7 +103,7 @@ func ParseBrewInfo(data []byte) (BrewInventory, error) {
 		if f.Outdated {
 			item.Available = f.Versions.Stable
 		}
-		inv.Items[name] = item
+		inv.Items[brewKey(BrewKindFormula, name)] = item
 	}
 	for _, c := range raw.Casks {
 		name := firstNonEmpty(c.FullToken, c.Token)
@@ -122,7 +124,7 @@ func ParseBrewInfo(data []byte) (BrewInventory, error) {
 		if c.Outdated {
 			item.Available = c.Version
 		}
-		inv.Items[name] = item
+		inv.Items[brewKey(BrewKindCask, name)] = item
 	}
 	return inv, nil
 }
@@ -171,17 +173,49 @@ func (inv *BrewInventory) ApplyBrewOutdated(data []byte) error {
 	return nil
 }
 
-// Lookup finds an item by full or short name.
+func brewKey(kind, name string) string { return kind + ":" + name }
+
+// Lookup finds an item by full or short name, preferring a formula over a cask.
 func (inv BrewInventory) Lookup(name string) (BrewItem, bool) {
-	if item, ok := inv.Items[name]; ok {
+	if item, ok := inv.LookupKind(BrewKindFormula, name); ok {
+		return item, true
+	}
+	return inv.LookupKind(BrewKindCask, name)
+}
+
+// LookupKind finds a formula or cask by full or short name.
+func (inv BrewInventory) LookupKind(kind, name string) (BrewItem, bool) {
+	if item, ok := inv.Items[brewKey(kind, name)]; ok {
 		return item, true
 	}
 	for _, item := range inv.Items {
-		if item.ShortName == name {
+		if item.Kind == kind && item.ShortName == name {
 			return item, true
 		}
 	}
 	return BrewItem{}, false
+}
+
+// caskSuffix marks a cask whose name is also an installed formula, because the
+// server keys packages by name alone.
+const caskSuffix = " (cask)"
+
+// ReportName is the package name sent to the server.
+func (inv BrewInventory) ReportName(item BrewItem) string {
+	if item.Kind == BrewKindCask {
+		if _, clash := inv.Items[brewKey(BrewKindFormula, item.Name)]; clash {
+			return item.Name + caskSuffix
+		}
+	}
+	return item.Name
+}
+
+// Resolve maps a reported package name back to its item.
+func (inv BrewInventory) Resolve(name string) (BrewItem, bool) {
+	if token, ok := strings.CutSuffix(name, caskSuffix); ok {
+		return inv.LookupKind(BrewKindCask, token)
+	}
+	return inv.Lookup(name)
 }
 
 // Sorted returns the items ordered by kind then name.

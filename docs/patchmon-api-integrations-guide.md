@@ -2999,6 +2999,37 @@ All fields are optional. Only include fields you want to change.
 
 **Error:** `404 Not Found` if `tokenId` does not exist.
 
+#### Download macOS Configuration Profile (alpha)
+
+**Endpoint:** `POST /api/v1/auto-enrollment/tokens/{tokenId}/macos-profile`
+
+**Permission:** `can_manage_settings`
+
+Builds a macOS configuration profile (`.mobileconfig`) that enrols Macs with this token. The server stores only a hash of the token secret, so the caller sends the secret; it is checked against the token and never stored.
+
+**Request Body:**
+```json
+{
+  "secret": "the token_secret shown when the token was created"
+}
+```
+
+**Response:** `200 OK`, `Content-Type: application/x-apple-aspen-config`, `Content-Disposition: attachment; filename="PatchMonAgent.mobileconfig"`, `Cache-Control: no-store`. The profile has two payloads:
+
+| Payload type | Content |
+|---|---|
+| `com.apple.ManagedClient.preferences` | Forced preferences for the domain `net.patchmon.agent`: `ServerURL` (from the server URL setting), `AutoEnrollKey`, `AutoEnrollSecret`, `SkipSSLVerify` (from the Ignore SSL self-signed setting) |
+| `com.apple.servicemanagement` | A managed login items rule (`RuleType` `Label`, `RuleValue` `net.patchmon.agent`) that pre-approves the agent's LaunchDaemon |
+
+Payload UUIDs are derived from the token ID, so downloading the profile again for the same token produces the same identifiers.
+
+The profile contains the token secret, which any local user on a Mac with the profile installed can read. Use a dedicated token with `max_hosts_per_day`, `expires_at` and `allowed_ip_ranges` set.
+
+**Errors:**
+- `400 Bad Request`: `secret is required`, `Secret does not match this token`, or `Token is inactive or expired`
+- `403 Forbidden`: macOS agents are not enabled on this server
+- `404 Not Found`: token does not exist
+
 ### Enrollment Endpoints
 
 #### Download Enrollment Script
@@ -3171,8 +3202,11 @@ X-API-KEY: def456ghi789
 |-----------|----------|-------------|
 | `force` | No | Set to `true` to enable force install mode |
 | `arch` | No | Architecture override (e.g. `amd64`, `arm64`); auto-detected if omitted |
+| `os` | No | `linux`, `freebsd`, `windows` or `darwin` (macOS, alpha). Any other value, or none, is inferred from the host's expected platform or reported OS |
 
 **Response:** `200 OK`. Plain text shell script with bootstrap token injected.
+
+For `os=darwin` the script carries its own single-use bootstrap token (`ENROLL_TOKEN`, valid for 5 minutes), which it passes to `patchmon-agent enroll` on standard input. If macOS agents are not enabled on the server, the response is `403 Forbidden` with `{"error": "macOS agents are not enabled on this server"}`.
 
 #### Download Agent Binary/Script
 
@@ -3192,8 +3226,15 @@ X-API-KEY: def456ghi789
 |-----------|----------|-------------|
 | `arch` | No | Architecture (e.g. `amd64`, `arm64`) |
 | `force` | No | Set to `binary` to force binary download |
+| `os` | No | `linux`, `freebsd`, `windows` or `darwin` (macOS, alpha). Inferred from the host if omitted |
+| `format` | No | `pkg` returns the macOS installer package instead of a binary. Only valid with `os=darwin` |
 
-**Response:** `200 OK`. Binary file or shell script.
+**Response:** `200 OK`. Binary file or shell script. With `os=darwin&format=pkg`, the response is `PatchMonAgent.pkg` (`application/octet-stream`, `Content-Disposition: attachment; filename="PatchMonAgent.pkg"`), and `arch` is ignored because the package is universal.
+
+**Errors:**
+- `400 Bad Request`: invalid `os` or `arch`, or `format` other than `pkg`, or `format=pkg` without `os=darwin`
+- `403 Forbidden`: `os=darwin` when macOS agents are not enabled on the server
+- `404 Not Found`: `format=pkg` when the server has no `PatchMonAgent.pkg` in its agent binaries directory
 
 #### Host Data Update
 
@@ -3634,6 +3675,53 @@ All enrollment activity is logged:
 - `last_used_at` timestamp updated on each enrollment
 - Credential re-issues and refused re-enrolments are written to the server log with the host ID, token name and client IP, and the time of the latest re-issue is shown on the host's page
 
+### macOS Agent Endpoints (alpha)
+
+These endpoints back the macOS install methods in the web UI. They use the same JWT authentication as the token management endpoints. Every macOS-specific endpoint returns `403 Forbidden` with `{"error": "macOS agents are not enabled on this server"}` when macOS agents are disabled.
+
+#### Generate an Enrolment Code
+
+**Endpoint:** `POST /api/v1/hosts/{hostId}/enrollment-code`
+
+**Permission:** `can_manage_hosts`
+
+Returns a one-time code to paste into the PatchMon Agent menu bar app on a Mac (or pipe into `patchmon-agent enroll --enrollment-code-stdin`). The server stores only a hash of the host's API key, so the caller sends the plaintext key it was shown when the host was created or its credentials were regenerated. The key is verified and not included in the code.
+
+**Request Body:**
+```json
+{
+  "api_key": "the host's plaintext API key"
+}
+```
+
+**Response:** `200 OK`, `Cache-Control: no-store`
+```json
+{
+  "code": "eyJ1cmwiOiJodHRwczovL3BhdGNobW9uLmV4YW1wbGUuY29tIiwi...",
+  "expires_at": "2026-10-14T10:05:00Z"
+}
+```
+
+`code` is unpadded base64url-encoded JSON: `{"url": "<server URL>", "token": "<bootstrap token>", "skip_ssl_verify": <bool>}`. The bootstrap token is single-use and expires after 5 minutes (`expires_at`). The agent exchanges it at `POST /api/v1/hosts/bootstrap/exchange`. The web UI also offers the code as a `patchmon-agent://enrol?code=<code>` link, which opens the menu bar app when the page is viewed on the Mac.
+
+**Errors:**
+- `400 Bad Request`: `api_key is required`, or `API key does not match this host`
+- `404 Not Found`: host does not exist
+- `503 Service Unavailable`: bootstrap token storage is unavailable
+
+#### Download the macOS Installer Package
+
+**Endpoint:** `GET /api/v1/agent/macos-pkg`
+
+**Permission:** `can_manage_hosts`
+
+Downloads `PatchMonAgent.pkg` for a signed-in user, for the installer package method and the **Settings → Agent Version** page. Agents and scripts use `GET /api/v1/hosts/agent/download?os=darwin&format=pkg` with host credentials instead.
+
+**Response:** `200 OK`, `application/octet-stream`, `Content-Disposition: attachment; filename="PatchMonAgent.pkg"`.
+
+**Errors:**
+- `404 Not Found`: the server has no `PatchMonAgent.pkg` in its agent binaries directory
+
 ### Complete Endpoint Summary
 
 #### Admin Endpoints (JWT Authentication)
@@ -3645,6 +3733,9 @@ All enrollment activity is logged:
 | `GET` | `/api/v1/auto-enrollment/tokens/{tokenId}` | Get single token |
 | `PATCH` | `/api/v1/auto-enrollment/tokens/{tokenId}` | Update token |
 | `DELETE` | `/api/v1/auto-enrollment/tokens/{tokenId}` | Delete token |
+| `POST` | `/api/v1/auto-enrollment/tokens/{tokenId}/macos-profile` | Download a macOS configuration profile (alpha) |
+| `POST` | `/api/v1/hosts/{hostId}/enrollment-code` | Generate a macOS enrolment code (alpha) |
+| `GET` | `/api/v1/agent/macos-pkg` | Download the macOS installer package (alpha) |
 
 #### Enrollment Endpoints (Token Authentication)
 
@@ -3658,7 +3749,7 @@ All enrollment activity is logged:
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/v1/hosts/install` | Download installation script |
-| `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script |
+| `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script (`?os=darwin&format=pkg` for the macOS installer package) |
 | `POST` | `/api/v1/hosts/update` | Report host data |
 
 #### Quick Reference: curl Examples

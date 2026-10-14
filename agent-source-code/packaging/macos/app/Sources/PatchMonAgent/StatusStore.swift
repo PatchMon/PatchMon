@@ -5,6 +5,7 @@ struct StatusSnapshot: Sendable {
     let status: AgentStatus?
     let daemonLoaded: Bool
     let binaryInstalled: Bool
+    let logExists: Bool
 
     @concurrent
     static func probe() async -> StatusSnapshot {
@@ -13,7 +14,8 @@ struct StatusSnapshot: Sendable {
         return StatusSnapshot(
             status: data.flatMap(AgentStatus.decode),
             daemonLoaded: launchctl?.status == 0,
-            binaryInstalled: FileManager.default.isExecutableFile(atPath: AgentPaths.binary)
+            binaryInstalled: FileManager.default.isExecutableFile(atPath: AgentPaths.binary),
+            logExists: FileManager.default.fileExists(atPath: AgentPaths.logFile)
         )
     }
 }
@@ -23,6 +25,7 @@ final class StatusStore: ObservableObject {
     @Published private(set) var status: AgentStatus?
     @Published private(set) var state: AgentState = .notInstalled
     @Published private(set) var now = Date()
+    @Published private(set) var logExists = false
 
     private var pollTask: Task<Void, Never>?
 
@@ -40,6 +43,7 @@ final class StatusStore: ObservableObject {
         let snapshot = await StatusSnapshot.probe()
         status = snapshot.status
         state = AgentState(status: snapshot.status, daemonLoaded: snapshot.daemonLoaded, binaryInstalled: snapshot.binaryInstalled)
+        logExists = snapshot.logExists
         now = Date()
     }
 

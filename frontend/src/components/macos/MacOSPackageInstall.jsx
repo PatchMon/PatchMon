@@ -108,7 +108,7 @@ const MacOSPackageInstall = ({ hostId, apiKey }) => {
 					) : (
 						<Download className="h-4 w-4" />
 					)}
-					Download PatchMon Agent.pkg
+					Download installer (PatchMonAgent.pkg)
 				</button>
 			</div>
 

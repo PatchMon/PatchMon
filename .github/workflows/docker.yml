@@ -69,8 +69,7 @@ jobs:
           mkdir -p ../agents-prebuilt
           for target in "linux/amd64" "linux/arm64" "linux/386" "linux/arm" \
                         "freebsd/amd64" "freebsd/arm64" "freebsd/386" "freebsd/arm" \
-                        "windows/amd64" "windows/arm64" \
-                        "darwin/amd64" "darwin/arm64"; do
+                        "windows/amd64" "windows/arm64"; do
             GOOS=${target%/*}
             GOARCH=${target#*/}
             export GOOS GOARCH
@@ -87,11 +86,12 @@ jobs:
           name: agent-binaries
           path: agents-prebuilt/
 
-  # The pkg needs Apple tooling, so it cannot come from the Linux agent job.
-  # Signing secrets are withheld from pull_request_target so fork code is never
-  # signed with the Developer ID. A failure here must not block the image.
+  # Darwin binaries and the pkg need Apple tooling to be signed, so they come
+  # from here rather than the Linux agent job. Signing secrets are withheld from
+  # pull_request_target so fork code is never signed with the Developer ID. A
+  # failure here ships the image and release without macOS artefacts.
   build-macos-pkg:
-    name: Build macOS installer package
+    name: Build macOS binaries and installer package
     runs-on: macos-latest
     continue-on-error: true
     if: |
@@ -120,6 +120,12 @@ jobs:
         with:
           go-version-file: 'agent-source-code/go.mod'
           cache-dependency-path: 'agent-source-code/go.sum'
+
+      - name: Refuse to ship unsigned macOS artefacts on a release tag
+        if: github.ref_type == 'tag' && (env.HAS_SIGNING != 'true' || env.HAS_NOTARY != 'true')
+        run: |
+          echo "::error::Release tag without Developer ID signing and notary secrets; macOS artefacts are not built."
+          exit 1
 
       - name: Import Developer ID certificates
         if: env.HAS_SIGNING == 'true'
@@ -171,6 +177,24 @@ jobs:
             echo "NOTARY_KEY_ID=$KEY_ID"
             echo "NOTARY_ISSUER=$ISSUER"
           } >> "$GITHUB_ENV"
+
+      - name: Build and sign darwin agent binaries
+        env:
+          VERSION: ${{ steps.ctx.outputs.version }}
+          BINARIES_ONLY: "1"
+        run: |
+          set -euo pipefail
+          ./agent-source-code/packaging/macos/build-pkg.sh
+          mkdir -p darwin-prebuilt
+          cp agent-source-code/build/patchmon-agent-darwin-arm64 agent-source-code/build/patchmon-agent-darwin-amd64 darwin-prebuilt/
+          codesign -dv darwin-prebuilt/* 2>&1 | grep -E '^(Executable|Identifier|Authority|Signature)='
+
+      - name: Upload darwin agent binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: agent-darwin-binaries
+          path: darwin-prebuilt/
+          if-no-files-found: error
 
       - name: Build PatchMonAgent.pkg
         env:
@@ -370,7 +394,14 @@ jobs:
           name: server-binaries
           path: server-prebuilt/
 
-      # Optional: the image ships without the pkg if the macOS job failed.
+      # Optional: the image ships without macOS artefacts if the macOS job failed.
+      - name: Download darwin agent binaries
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: agent-darwin-binaries
+          path: agents-prebuilt/
+
       - name: Download macOS package
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -663,8 +694,8 @@ jobs:
   # race over which assets exist yet.
   release-assets:
     name: Publish release binaries, checksums and provenance
-    needs: [build-agents, build-server-binaries]
-    if: github.ref_type == 'tag'
+    needs: [build-agents, build-server-binaries, build-macos-pkg]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.build-agents.result == 'success' && needs.build-server-binaries.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -697,11 +728,25 @@ jobs:
           name: server-binaries
           path: dist/
 
+      # Absent when the macOS job refused to build unsigned artefacts.
+      - name: Download darwin agent binaries
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: agent-darwin-binaries
+          path: dist/
+
       - name: Verify binaries
         working-directory: dist
         run: |
           set -euo pipefail
-          expected=16
+          darwin=$(find . -maxdepth 1 -name 'patchmon-agent-darwin-*' | wc -l)
+          case "$darwin" in
+            0) echo "::warning::No signed darwin agent binaries; this release ships without macOS." ;;
+            2) ;;
+            *) echo "::error::expected 0 or 2 darwin binaries, found ${darwin}"; exit 1 ;;
+          esac
+          expected=$((14 + darwin))
           found=$(ls patchmon-* | wc -l)
           if [ "$found" -ne "$expected" ]; then
             echo "::error::expected ${expected} binaries, found ${found}"

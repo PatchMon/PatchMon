@@ -8,14 +8,14 @@ final class EnrolWindowController {
     private let model = EnrolModel()
     private var window: NSWindow?
 
-    func show(prefill: String?, onFinished: @escaping @MainActor () -> Void) {
+    func show(prefill: String?, replacing: Bool, currentServer: String?, onFinished: @escaping @MainActor () -> Void) {
         model.onFinished = onFinished
-        if model.phase != .running {
-            if let prefill {
-                model.reset(codeText: prefill)
-            } else if window?.isVisible != true {
-                model.reset(codeText: "")
-            }
+        if window?.isVisible != true {
+            model.clearIfIdle()
+        }
+        model.setReplacing(replacing, currentServer: currentServer)
+        if let prefill {
+            model.receiveLink(prefill)
         }
         let window = window ?? makeWindow()
         self.window = window

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 
+	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/pkgmgr"
 	"patchmon-agent/internal/textsan"
 	"patchmon-agent/pkg/models"
@@ -78,6 +79,7 @@ func (m *Manager) GetPackages() ([]models.Package, error) {
 		pkgs, err = m.freebsdManager.GetPackages()
 	case "macos":
 		pkgs, err = m.macosManager.GetPackages()
+		pkgs = dedupePackageNames(m.logger, textsan.CleanPackages(pkgs))
 	default:
 		return nil, fmt.Errorf("unsupported package manager: %s", packageManager)
 	}
@@ -87,6 +89,22 @@ func (m *Manager) GetPackages() ([]models.Package, error) {
 	// Cleaning here, at the single collection choke point, keeps the canonical
 	// hash and the report payload consistent — both are derived downstream.
 	return textsan.CleanPackages(pkgs), nil
+}
+
+// dedupePackageNames keeps the first package of each name: the server's bulk
+// upsert fails the whole report when one name appears twice.
+func dedupePackageNames(logger *logrus.Logger, pkgs []models.Package) []models.Package {
+	seen := make(map[string]bool, len(pkgs))
+	out := pkgs[:0]
+	for _, p := range pkgs {
+		if seen[p.Name] {
+			logger.WithFields(logrus.Fields{"package": logutil.Sanitize(p.Name), "category": logutil.Sanitize(p.Category)}).Warn("Dropping duplicate package name from report")
+			continue
+		}
+		seen[p.Name] = true
+		out = append(out, p)
+	}
+	return out
 }
 
 // SetAPKSecDBEnabled controls whether Alpine hosts look up security fixes in secdb.

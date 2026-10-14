@@ -10,8 +10,17 @@ final class EnrolModel: ObservableObject {
         case failed(String)
     }
 
-    @Published var codeText: String
+    @Published var codeText: String {
+        didSet { if codeText != oldValue { insecureConfirmed = false } }
+    }
     @Published private(set) var phase: Phase = .editing
+    @Published private(set) var pendingLinkCode: String?
+    @Published var insecureConfirmed = false
+    @Published private(set) var replacing = false
+    @Published private(set) var currentServer: String?
+    @Published var replaceConfirmed = false
+
+    private var linkText: String?
 
     var onFinished: @MainActor () -> Void = {}
 
@@ -20,16 +29,77 @@ final class EnrolModel: ObservableObject {
     }
 
     var decoded: Result<EnrolmentCode, EnrolmentCode.DecodeError> {
-        Result { () throws(EnrolmentCode.DecodeError) in try EnrolmentCode.decode(codeText) }
+        Self.decode(codeText)
     }
 
-    func reset(codeText: String) {
-        self.codeText = codeText
+    var origin: CodeOrigin {
+        CodeOrigin.resolve(text: codeText, linkText: linkText)
+    }
+
+    var pendingServerHost: String? {
+        pendingLinkCode.flatMap { try? Self.decode($0).get().serverURL.host }
+    }
+
+    var canEnrol: Bool {
+        EnrolPolicy.canEnrol(
+            decoded,
+            origin: origin,
+            insecureConfirmed: insecureConfirmed,
+            replacing: replacing,
+            replaceConfirmed: replaceConfirmed,
+            isRunning: phase == .running
+        )
+    }
+
+    func clearIfIdle() {
+        guard phase != .running else { return }
+        codeText = ""
+        linkText = nil
+        pendingLinkCode = nil
         phase = .editing
     }
 
+    func setReplacing(_ replacing: Bool, currentServer: String?) {
+        guard phase != .running, replacing != self.replacing || currentServer != self.currentServer else { return }
+        self.replacing = replacing
+        self.currentServer = currentServer
+        replaceConfirmed = false
+    }
+
+    func receiveLink(_ incoming: String) {
+        switch EnrolPolicy.incomingLink(incoming, currentText: codeText, isRunning: phase == .running) {
+        case .fill:
+            useLinkCode(incoming)
+        case .offer:
+            pendingLinkCode = incoming
+        case .ignore:
+            break
+        }
+    }
+
+    func acceptPendingLinkCode() {
+        guard let pending = pendingLinkCode, phase != .running else { return }
+        useLinkCode(pending)
+    }
+
+    func dismissPendingLinkCode() {
+        pendingLinkCode = nil
+    }
+
+    private func useLinkCode(_ code: String) {
+        linkText = code
+        codeText = code
+        pendingLinkCode = nil
+        insecureConfirmed = false
+        phase = .editing
+    }
+
+    private static func decode(_ text: String) -> Result<EnrolmentCode, EnrolmentCode.DecodeError> {
+        Result { () throws(EnrolmentCode.DecodeError) in try EnrolmentCode.decode(text) }
+    }
+
     func enrol() async {
-        guard phase != .running, case .success(let code) = decoded else { return }
+        guard canEnrol, case .success(let code) = decoded else { return }
         phase = .running
         let snapshot = await StatusSnapshot.probe()
         guard snapshot.binaryInstalled else {
@@ -43,7 +113,8 @@ final class EnrolModel: ObservableObject {
                 serverURL: code.serverURL.absoluteString,
                 skipSSLVerify: code.skipSSLVerify,
                 tokenFile: file.path,
-                installService: !snapshot.daemonLoaded
+                installService: !snapshot.daemonLoaded,
+                force: replacing && replaceConfirmed
             )
             let result = try await ProcessRunner.runAdminShell(command)
             switch AdminScriptOutcome(result) {
@@ -52,6 +123,9 @@ final class EnrolModel: ObservableObject {
                 onFinished()
             case .cancelled:
                 phase = .editing
+            case .failed(let message) where !replacing && EnrolPolicy.isAlreadyEnrolledError(message):
+                setReplacing(true, currentServer: currentServer)
+                phase = .failed("This Mac is already enrolled. Confirm below to replace its current enrolment.")
             case .failed(let message):
                 phase = .failed(message)
             }
