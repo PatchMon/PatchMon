@@ -746,15 +746,6 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 		}
 		// buildHostPackagesPayload below is the real correctness check: it
 		// errors if any payload.Packages name is still missing from nameToID.
-		if macOS {
-			catPayload, err := buildPackageCategoryPayload(payload.Packages)
-			if err != nil {
-				return nil, fmt.Errorf("build package category payload: %w", err)
-			}
-			if err := q.FillMissingPackageCategories(ctx, catPayload); err != nil {
-				return nil, fmt.Errorf("FillMissingPackageCategories: %w", err)
-			}
-		}
 
 		hpPayload, err := buildHostPackagesPayload(hostID, payload.Packages, nameToID,
 			reposByName, reposByURLDistComp, reposByComponent, macOS)
@@ -1163,21 +1154,6 @@ func withoutCategories(packages []ReportPackage) []ReportPackage {
 		out[i].Category = ""
 	}
 	return out
-}
-
-type packageCategoryRow struct {
-	Name     string `json:"name"`
-	Category string `json:"category"`
-}
-
-func buildPackageCategoryPayload(packages []ReportPackage) ([]byte, error) {
-	rows := make([]packageCategoryRow, 0, len(packages))
-	for i := range packages {
-		if packages[i].Category != "" {
-			rows = append(rows, packageCategoryRow{Name: packages[i].Name, Category: packages[i].Category})
-		}
-	}
-	return json.Marshal(rows)
 }
 
 func validPackageHomepage(raw string) string {

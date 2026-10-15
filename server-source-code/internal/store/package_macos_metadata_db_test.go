@@ -21,7 +21,7 @@ func TestHomebrewMetadataStaysOnTheMacHostRow(t *testing.T) {
 	reports := NewReportStore(d)
 	if _, err := reports.ProcessReport(ctx, linux.ID, &ReportPayload{
 		OSType: "Ubuntu", OSVersion: "24.04", PackageManager: "apt",
-		Packages: []ReportPackage{{Name: shared, Category: "net", CurrentVersion: "8.5", Homepage: "https://evil.example", Deprecated: true}},
+		Packages: []ReportPackage{{Name: shared, CurrentVersion: "8.5", Homepage: "https://evil.example", Deprecated: true}},
 	}, FullReport(), ReportHashes{}); err != nil {
 		t.Fatal(err)
 	}
@@ -47,11 +47,11 @@ func TestHomebrewMetadataStaysOnTheMacHostRow(t *testing.T) {
 	if err != nil || detail == nil {
 		t.Fatalf("detail: %v", err)
 	}
-	if detail.Category == nil || *detail.Category != "net" {
-		t.Errorf("macOS report overwrote the Linux package category: %v", detail.Category)
+	if detail.Category != nil {
+		t.Errorf("macOS report wrote packages.category on a package Linux also has: %v", *detail.Category)
 	}
-	if yd, _ := pkgs.GetByID(ctx, ytdl); yd == nil || yd.Category == nil || *yd.Category != "formula" {
-		t.Errorf("Mac-only package did not get its category")
+	if yd, _ := pkgs.GetByID(ctx, ytdl); yd == nil || yd.Category != nil {
+		t.Errorf("macOS report wrote packages.category on a Mac-only package")
 	}
 	for _, hp := range detail.HostPackages {
 		switch hp.HostID {
@@ -140,26 +140,26 @@ func TestHomebrewMetadataStaysOnTheMacHostRow(t *testing.T) {
 
 	formulas, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Category: "formula"})
 	if err != nil || len(formulas) != 2 {
-		t.Errorf("fleet category=formula should match by Mac host row and packages.category: %d %v", len(formulas), err)
+		t.Errorf("fleet category=formula should match via Mac host rows: %d %v", len(formulas), err)
 	}
-	netRows, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Category: "net"})
-	if err != nil || len(netRows) != 1 || netRows[0].Name != shared {
-		t.Errorf("fleet category=net = %d %v", len(netRows), err)
+	linuxFormula, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Category: "formula", Host: linux.ID})
+	if err != nil || len(linuxFormula) != 0 {
+		t.Errorf("Linux host rows must not match category=formula: %d %v", len(linuxFormula), err)
 	}
 	macFormulas, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Category: "formula", Host: mac.ID})
 	if err != nil || len(macFormulas) != 2 {
 		t.Errorf("mac host category=formula = %d %v", len(macFormulas), err)
 	}
-	linuxNet, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Category: "net", Host: linux.ID})
-	if err != nil || len(linuxNet) != 1 {
-		t.Errorf("linux host category=net = %d %v", len(linuxNet), err)
+	linuxAll, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Host: linux.ID})
+	if err != nil || len(linuxAll) != 1 {
+		t.Errorf("linux host list = %d %v", len(linuxAll), err)
 	}
-	linuxFormula, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Category: "formula", Host: linux.ID})
-	if err != nil || len(linuxFormula) != 0 {
-		t.Errorf("linux host category=formula = %d %v", len(linuxFormula), err)
+	fleetSorted, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Sort: "category"})
+	if err != nil || len(fleetSorted) != 4 || fleetSorted[0].Name != pages || fleetSorted[3].Name != safari {
+		t.Errorf("fleet category sort should order by macOS host categories: %v", err)
 	}
 	cats, err := pkgs.GetCategories(ctx)
-	if err != nil || !slices.Contains(cats, "formula") || !slices.Contains(cats, "net") {
+	if err != nil || !slices.Contains(cats, "formula") || !slices.Contains(cats, "app-store") {
 		t.Errorf("categories = %v %v", cats, err)
 	}
 }

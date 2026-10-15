@@ -117,6 +117,11 @@ export const macRowSource = (_pkg, row) =>
 
 export const firstMacHostRow = (rows) => (rows || []).find(isMacHostRow);
 
+export const onlyMacHostRow = (rows) =>
+	Array.isArray(rows) && rows.length > 0 && rows.every(isMacHostRow)
+		? rows[0]
+		: undefined;
+
 export const possibleAppStoreUpdate = (pkg, hostRow) => {
 	if (macRowSource(pkg, hostRow) !== "app-store") return null;
 	const available = hostRow.availableVersion ?? hostRow.available_version;
@@ -179,3 +184,25 @@ export const deprecatedOnMacsHint = (pkg) => {
 	if (!(count > 0)) return null;
 	return `Deprecated on ${count} Mac${count === 1 ? "" : "s"}`;
 };
+
+const SKIPPED_LINE = /^PATCHMON: skipped (.+?): (.+)$/;
+
+export const parseSkippedFromOutput = (output) => {
+	if (typeof output !== "string" || !output) return [];
+	const seen = new Set();
+	const skipped = [];
+	for (const raw of output.split(/\r?\n/)) {
+		const match = SKIPPED_LINE.exec(raw.trim());
+		if (!match || seen.has(match[1])) continue;
+		seen.add(match[1]);
+		skipped.push({ name: match[1], reason: match[2].trim() });
+	}
+	return skipped;
+};
+
+export const isMasSkipReason = (reason) => /\bmas\b/i.test(reason || "");
+
+export const MAC_TOOLS_LABEL = "Install Homebrew and mas";
+
+export const MAC_TOOLS_HINT =
+	"Needed to patch Homebrew packages and App Store apps. Installs Homebrew from its official signed installer, then mas, as the Mac's user. mas still needs the user signed in to the App Store.";

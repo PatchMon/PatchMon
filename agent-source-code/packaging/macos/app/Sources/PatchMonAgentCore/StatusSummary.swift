@@ -40,6 +40,27 @@ public enum StatusSummary {
         return "App Store: " + parts.joined(separator: ", ")
     }
 
+    public struct MacToolsLine: Equatable, Sendable {
+        public let text: String
+        public let details: String?
+    }
+
+    public static func macTools(_ tools: MacToolsStatus?) -> MacToolsLine? {
+        guard let tools, tools.requested == true else { return nil }
+        let states = [("Homebrew", tools.homebrew), ("mas", tools.mas)].compactMap { name, state in state.map { (name, $0) } }
+        let failed = states.filter { $0.1 == .failed }.map(\.0)
+        if !failed.isEmpty {
+            return MacToolsLine(text: joined(failed) + " install failed", details: tools.lastError)
+        }
+        let pending = states.filter { $0.1 == .installing || $0.1 == .missing }.map(\.0)
+        guard !pending.isEmpty else { return nil }
+        return MacToolsLine(text: "Setting up " + joined(pending) + "…", details: nil)
+    }
+
+    private static func joined(_ names: [String]) -> String {
+        names.joined(separator: " and ")
+    }
+
     public static let appStoreUpdatesURL = URL(string: "macappstore://showUpdatesPage")!
 
     public static func showsAppStoreUpdates(_ appStore: AppStoreStatus?) -> Bool {

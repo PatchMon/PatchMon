@@ -107,8 +107,16 @@ func TestMacOSComplianceRefusal(t *testing.T) {
 	}
 }
 
+func TestMacToolsRequested(t *testing.T) {
+	for q, want := range map[string]bool{"mac_tools=1": true, "mac_tools=true": true, "mac_tools=0": false, "mac_tools=yes": false, "": false} {
+		if got := macToolsRequested(httptest.NewRequest(http.MethodGet, "/x?"+q, nil)); got != want {
+			t.Errorf("%q = %v, want %v", q, got, want)
+		}
+	}
+}
+
 func TestEncodeEnrollmentCode(t *testing.T) {
-	code, err := encodeEnrollmentCode(enrollmentCodePayload{URL: "https://pm.example.com", Token: "abc", SkipSSLVerify: true})
+	code, err := encodeEnrollmentCode(enrollmentCodePayload{URL: "https://pm.example.com", Token: "abc", SkipSSLVerify: true, MacTools: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +131,7 @@ func TestEncodeEnrollmentCode(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["url"] != "https://pm.example.com" || got["token"] != "abc" || got["skip_ssl_verify"] != true {
+	if got["url"] != "https://pm.example.com" || got["token"] != "abc" || got["skip_ssl_verify"] != true || got["mac_tools"] != true {
 		t.Fatalf("decoded %v", got)
 	}
 }
@@ -195,6 +203,19 @@ func TestBuildMacOSProfile(t *testing.T) {
 	}
 	if !strings.Contains(string(lockedBody), "<key>EnrolmentLocked</key>\n<true/>") {
 		t.Error("EnrolmentLocked is not a boolean true when requested")
+	}
+
+	if strings.Contains(string(body), "InstallMacTools") {
+		t.Error("InstallMacTools present without install_mac_tools")
+	}
+	tools := params
+	tools.InstallMacTools = true
+	toolsBody, err := buildMacOSProfile(tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(toolsBody), "<key>InstallMacTools</key>\n<true/>") {
+		t.Error("InstallMacTools is not a boolean true when requested")
 	}
 
 	again, err := buildMacOSProfile(params)

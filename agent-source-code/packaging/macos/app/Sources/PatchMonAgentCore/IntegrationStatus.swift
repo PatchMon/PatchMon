@@ -81,3 +81,27 @@ extension KeyedDecodingContainer {
         return trimmed.isEmpty ? nil : trimmed
     }
 }
+
+public struct MacToolsStatus: Decodable, Equatable, Sendable {
+    public enum ToolState: String, Sendable {
+        case installed, installing, failed, missing
+    }
+
+    public var requested: Bool?
+    public var homebrew: ToolState?
+    public var mas: ToolState?
+    public var lastError: String?
+
+    enum CodingKeys: String, CodingKey {
+        case requested, homebrew, mas
+        case lastError = "last_error"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requested = c.lenient(Bool.self, .requested)
+        homebrew = c.text(.homebrew).flatMap { ToolState(rawValue: $0.lowercased()) }
+        mas = c.text(.mas).flatMap { ToolState(rawValue: $0.lowercased()) }
+        lastError = c.text(.lastError)
+    }
+}

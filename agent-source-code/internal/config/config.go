@@ -510,6 +510,9 @@ func (m *Manager) saveConfigLocked() error {
 		configViper.Set("app_store", map[string]interface{}{
 			"lookup_enabled": m.appStoreLookupEnabledLocked(),
 		})
+		configViper.Set("macos", map[string]interface{}{
+			"install_tools": m.config.MacOS.InstallTools != nil && *m.config.MacOS.InstallTools,
+		})
 	}
 
 	return writeConfigAtomically(configViper, m.configFile)
@@ -752,6 +755,21 @@ func (m *Manager) GetAPKSecDBEnabled() bool {
 
 func (m *Manager) apkSecDBEnabledLocked() bool {
 	return m.config.APKSecDB.Enabled == nil || *m.config.APKSecDB.Enabled
+}
+
+// GetMacOSInstallTools reports whether the agent may install Homebrew and mas.
+func (m *Manager) GetMacOSInstallTools() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.config.MacOS.InstallTools != nil && *m.config.MacOS.InstallTools
+}
+
+// SetMacOSInstallTools records the request to install Homebrew and mas.
+func (m *Manager) SetMacOSInstallTools(enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.config.MacOS.InstallTools = &enabled
+	return m.saveConfigLocked()
 }
 
 // GetAppStoreLookupEnabled reports whether macOS hosts query the App Store for updates.

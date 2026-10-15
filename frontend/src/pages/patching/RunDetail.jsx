@@ -17,6 +17,7 @@ import {
 
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import MacSkippedNotice from "../../components/macos/MacSkippedNotice";
 import {
 	PackageListDisplay,
 	PackageNameList,
@@ -779,6 +780,8 @@ const RunDetail = () => {
 							</p>
 						</div>
 					)}
+
+					{!notice && <MacSkippedNotice run={run} />}
 
 					<RunItemsCard items={run.items} />
 

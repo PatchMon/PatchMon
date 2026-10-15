@@ -21,9 +21,14 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { MSCP_SCANNER_LABEL } from "../utils/complianceProfiles";
-import { MACOS_PLATFORM } from "../utils/macosAgent";
+import {
+	MAC_TOOLS_HINT,
+	MAC_TOOLS_LABEL,
+	MACOS_PLATFORM,
+} from "../utils/macosAgent";
 import { invalidateHostScope } from "../utils/queryScopes";
 import MacOSPackageInstall from "./macos/MacOSPackageInstall";
+import OptionToggle from "./macos/OptionToggle";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import AlphaBadge from "./ui/AlphaBadge";
 import ModalPortal from "./ui/ModalPortal";
@@ -69,6 +74,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const [hasNavigated, setHasNavigated] = useState(false);
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
+	const [macTools, setMacTools] = useState(true);
 	const transitionTimeoutRef = useRef(null);
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
@@ -111,6 +117,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		if (platform === "freebsd") params.set("os", "freebsd");
 		if (platform === "windows") params.set("os", "windows");
 		if (platform === MACOS_PLATFORM) params.set("os", "darwin");
+		if (platform === MACOS_PLATFORM && macTools) params.set("mac_tools", "1");
 		if (force && platform !== "windows" && platform !== MACOS_PLATFORM)
 			params.set("force", "true");
 		const qs = params.toString();
@@ -328,6 +335,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		setHasNavigated(false);
 		setWindowsIgnoreSsl(false);
 		setWindowsUseCurl(false);
+		setMacTools(true);
 		setError("");
 	};
 
@@ -612,6 +620,12 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							alpha. The wizard moves on by itself once the agent connects.
 						</p>
 						<ServerUrlCorsWarning enabled={isOpen} />
+						<OptionToggle
+							checked={macTools}
+							onChange={setMacTools}
+							label={MAC_TOOLS_LABEL}
+							hint={MAC_TOOLS_HINT}
+						/>
 
 						<section className="border-2 border-primary-300 dark:border-primary-700 rounded-lg p-4 space-y-3">
 							<div className="flex items-center gap-2 flex-wrap">
@@ -624,6 +638,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							<MacOSPackageInstall
 								hostId={createdHost.id}
 								apiKey={plaintextApiKey}
+								macTools={macTools}
 							/>
 						</section>
 

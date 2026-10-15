@@ -410,8 +410,14 @@ type Config struct {
 	DockerUpdateCheck         DockerUpdateCheckConfig `yaml:"docker_update_check" mapstructure:"docker_update_check"`
 	APKSecDB                  APKSecDBConfig          `yaml:"apk_secdb" mapstructure:"apk_secdb"`
 	AppStore                  AppStoreConfig          `yaml:"app_store" mapstructure:"app_store"`
+	MacOS                     MacOSConfig             `yaml:"macos" mapstructure:"macos"`
 	HostID                    string                  `yaml:"host_id" mapstructure:"host_id"`
 	ConfigVersion             string                  `yaml:"config_version" mapstructure:"config_version"`
+}
+
+// MacOSConfig holds macOS-only agent settings.
+type MacOSConfig struct {
+	InstallTools *bool `yaml:"install_tools" mapstructure:"install_tools"`
 }
 
 // AppStoreConfig controls the macOS App Store update lookup.

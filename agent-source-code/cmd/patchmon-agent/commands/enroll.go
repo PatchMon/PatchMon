@@ -38,6 +38,7 @@ var (
 	enrollForce         bool
 	enrollFriendlyName  string
 	enrollNoServiceKick bool
+	enrollMacTools      bool
 )
 
 var enrollCmd = &cobra.Command{
@@ -88,6 +89,7 @@ func init() {
 	f.BoolVar(&enrollForce, "force", false, "replace existing credentials")
 	f.StringVar(&enrollFriendlyName, "friendly-name", "", "host name to register (auto-enrolment only; defaults to the hostname)")
 	f.BoolVar(&enrollNoServiceKick, "no-restart", false, "do not restart the PatchMon service after enrolling")
+	f.BoolVar(&enrollMacTools, "install-mac-tools", false, "let the agent install Homebrew and mas if they are missing")
 	rootCmd.AddCommand(enrollCmd)
 }
 
@@ -100,12 +102,14 @@ type enrollOptions struct {
 	FriendlyName     string
 	Force            bool
 	Method           string
+	InstallMacTools  bool
 }
 
 type enrollmentCode struct {
 	URL           string `json:"url"`
 	Token         string `json:"token"`
 	SkipSSLVerify bool   `json:"skip_ssl_verify"`
+	MacTools      bool   `json:"mac_tools"`
 }
 
 func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
@@ -118,7 +122,7 @@ func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
 	if modes != 1 {
 		return enrollOptions{}, errors.New("choose exactly one of --bootstrap-token-stdin, --auto-enroll-secret-stdin, --enrollment-code-stdin or --from-managed-prefs")
 	}
-	opts := enrollOptions{SkipSSLVerify: enrollSkipSSL, FriendlyName: enrollFriendlyName, Force: enrollForce}
+	opts := enrollOptions{SkipSSLVerify: enrollSkipSSL, FriendlyName: enrollFriendlyName, Force: enrollForce, InstallMacTools: enrollMacTools}
 
 	switch {
 	case enrollManagedPrefs:
@@ -132,6 +136,7 @@ func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
 		}
 		managed.SkipSSLVerify = managed.SkipSSLVerify || opts.SkipSSLVerify
 		managed.FriendlyName, managed.Force = opts.FriendlyName, opts.Force
+		managed.InstallMacTools = managed.InstallMacTools || opts.InstallMacTools
 		return managed, nil
 	case enrollCodeIn:
 		raw, err := readSecretLine(stdin)
@@ -145,6 +150,7 @@ func enrollOptionsFromFlags(stdin io.Reader) (enrollOptions, error) {
 		opts.ServerURL = code.URL
 		opts.BootstrapToken = code.Token
 		opts.SkipSSLVerify = opts.SkipSSLVerify || code.SkipSSLVerify
+		opts.InstallMacTools = opts.InstallMacTools || code.MacTools
 		opts.Method = enrolMethodCode
 	case enrollBootstrapIn:
 		token, err := readSecretLine(stdin)
@@ -192,6 +198,7 @@ func enrollOptionsFromManagedPrefs(prefs macos.ManagedPrefs) (enrollOptions, err
 		AutoEnrollKey:    prefs.AutoEnrollKey,
 		AutoEnrollSecret: prefs.AutoEnrollSecret,
 		Method:           enrolMethodAuto,
+		InstallMacTools:  prefs.InstallMacTools,
 	}, nil
 }
 
@@ -403,9 +410,19 @@ func runEnrollment(ctx context.Context, opts enrollOptions) error {
 		// Credentials are already on disk when only the connectivity test failed.
 		if cfgManager.LoadCredentials() == nil && cfgManager.GetCredentials().APIID == res.APIID {
 			logger.WithError(err).Warn("Enrolled, but the first connectivity test failed")
-			return nil
+			return persistMacToolsRequest(opts.InstallMacTools)
 		}
 		return err
+	}
+	return persistMacToolsRequest(opts.InstallMacTools)
+}
+
+func persistMacToolsRequest(requested bool) error {
+	if !requested || runtime.GOOS != "darwin" {
+		return nil
+	}
+	if err := cfgManager.SetMacOSInstallTools(true); err != nil {
+		return fmt.Errorf("save macos.install_tools: %w", err)
 	}
 	return nil
 }

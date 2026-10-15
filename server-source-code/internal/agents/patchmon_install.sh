@@ -216,13 +216,15 @@ install_darwin() {
     info "Agent version: $AGENT_VERSION"
 
     info "Enrolling with $PATCHMON_URL..."
+    set -- --force --url "$PATCHMON_URL" --bootstrap-token-stdin
     if [ "$SKIP_SSL_VERIFY" = "true" ]; then
-        printf '%s\n' "$_token" | "$_bin" enroll --force --url "$PATCHMON_URL" --bootstrap-token-stdin --skip-ssl-verify \
-            || error "Enrolment failed. The install command is valid for 5 minutes; copy a fresh one from PatchMon and re-run it."
-    else
-        printf '%s\n' "$_token" | "$_bin" enroll --force --url "$PATCHMON_URL" --bootstrap-token-stdin \
-            || error "Enrolment failed. The install command is valid for 5 minutes; copy a fresh one from PatchMon and re-run it."
+        set -- "$@" --skip-ssl-verify
     fi
+    if [ "$PATCHMON_MAC_TOOLS" = "1" ]; then
+        set -- "$@" --install-mac-tools
+    fi
+    printf '%s\n' "$_token" | "$_bin" enroll "$@" \
+        || error "Enrolment failed. The install command is valid for 5 minutes; copy a fresh one from PatchMon and re-run it."
     _token=""
 
     info "Installing LaunchDaemon $_label..."
@@ -241,6 +243,9 @@ install_darwin() {
     echo "   • LaunchDaemon: /Library/LaunchDaemons/$_label.plist"
     echo "   • Logs: /Library/Logs/PatchMon/agent.log"
     echo "   • Architecture: $ARCHITECTURE"
+    if [ "$PATCHMON_MAC_TOOLS" = "1" ]; then
+        echo "   • Homebrew and mas will be installed in the background once a user is logged in."
+    fi
     launchctl print "system/$_label" 2>/dev/null | awk '($1 == "state" || $1 == "pid") && !seen[$1]++ { print "   • Service " $1 ": " $3 }'
     echo ""
     printf "%b\n" "${BLUE}Management Commands:${NC}"

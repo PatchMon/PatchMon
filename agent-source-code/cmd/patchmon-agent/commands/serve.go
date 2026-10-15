@@ -210,6 +210,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 
 	httpClient := client.New(cfgManager, logger)
 	ctx := context.Background()
+	if runtime.GOOS == "darwin" {
+		startMacToolsInstaller(ctx)
+	}
 
 	// Get api_id for offset calculation
 	apiID := cfgManager.GetCredentials().APIID

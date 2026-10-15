@@ -31,6 +31,7 @@ type ManagedPrefs struct {
 	AutoEnrollSecret string
 	SkipSSLVerify    bool
 	EnrolmentLocked  bool
+	InstallMacTools  bool
 }
 
 // EnrolmentPolicy is the MDM enrolment lock and the server it pins the Mac to.
@@ -72,6 +73,7 @@ func ParseManagedPrefs(v any) (ManagedPrefs, error) {
 		AutoEnrollSecret: str("AutoEnrollSecret"),
 		SkipSSLVerify:    plistBool(m["SkipSSLVerify"]),
 		EnrolmentLocked:  plistBool(m["EnrolmentLocked"]),
+		InstallMacTools:  plistBool(m["InstallMacTools"]),
 	}, nil
 }
 

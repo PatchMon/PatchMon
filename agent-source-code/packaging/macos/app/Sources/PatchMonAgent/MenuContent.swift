@@ -51,6 +51,12 @@ struct MenuContent: View {
                 Text("Updates: \(counts.outdated ?? 0) outdated, \(counts.security ?? 0) security")
             }
             if let docker = StatusSummary.docker(status.docker) { Text(docker) }
+            if let tools = StatusSummary.macTools(status.macTools) {
+                Text(tools.text)
+                if let details = tools.details {
+                    Button("Details…") { Alerts.show(tools.text, details) }
+                }
+            }
             if let appStore = StatusSummary.appStore(status.appStore) { Text(appStore) }
             if StatusSummary.showsAppStoreUpdates(status.appStore) {
                 Button("Open App Store Updates…") { NSWorkspace.shared.open(StatusSummary.appStoreUpdatesURL) }

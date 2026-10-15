@@ -212,6 +212,7 @@ func TestParseManagedPrefs(t *testing.T) {
 	<key>AutoEnrollKey</key><string>patchmon_ae_key</string>
 	<key>AutoEnrollSecret</key><string>s3cret</string>
 	<key>SkipSSLVerify</key><true/>
+	<key>InstallMacTools</key><true/>
 	<key>PayloadUUID</key><string>ignored</string>
 	<key>Installed</key><date>2026-10-14T20:37:56Z</date>
 </dict></plist>`
@@ -223,7 +224,7 @@ func TestParseManagedPrefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ManagedPrefs{ServerURL: "https://patchmon.example.com", AutoEnrollKey: "patchmon_ae_key", AutoEnrollSecret: "s3cret", SkipSSLVerify: true}
+	want := ManagedPrefs{ServerURL: "https://patchmon.example.com", AutoEnrollKey: "patchmon_ae_key", AutoEnrollSecret: "s3cret", SkipSSLVerify: true, InstallMacTools: true}
 	if got != want || !got.Complete() {
 		t.Fatalf("got %+v", got)
 	}

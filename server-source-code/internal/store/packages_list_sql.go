@@ -157,21 +157,30 @@ func packagesListWhereSQL(filters packagesListFilters, tableAlias string) (strin
 
 	if filters.Category != nil && *filters.Category != "" {
 		if cats := splitCategories(*filters.Category); len(cats) > 0 {
-			var match string
-			if len(cats) == 1 {
-				match = " = " + addArg(cats[0])
-			} else {
-				match = " = ANY(" + addArg(cats) + "::text[])"
+			match := func(vals []string) string {
+				if len(vals) == 1 {
+					return " = " + addArg(vals[0])
+				}
+				return " = ANY(" + addArg(vals) + "::text[])"
 			}
-			// macOS hosts record their category per host row; other hosts never set it.
-			switch {
-			case !slices.ContainsFunc(cats, isMacOSCategory):
-				b.WriteString(" AND " + tableAlias + ".category" + match)
-			case hostScoped(filters):
-				b.WriteString(" AND COALESCE(hph.category, " + tableAlias + ".category)" + match)
-			default:
-				b.WriteString(" AND (" + tableAlias + ".category" + match +
-					" OR EXISTS (SELECT 1 FROM host_packages hpc WHERE hpc.package_id = " + tableAlias + ".id AND hpc.category" + match + "))")
+			// macOS categories live only on the host row; packages.category holds non-macOS values.
+			macCats := slices.DeleteFunc(slices.Clone(cats), func(c string) bool { return !isMacOSCategory(c) })
+			otherCats := slices.DeleteFunc(slices.Clone(cats), isMacOSCategory)
+			var preds []string
+			if len(otherCats) > 0 {
+				preds = append(preds, tableAlias+".category"+match(otherCats))
+			}
+			if len(macCats) > 0 {
+				if hostScoped(filters) {
+					preds = append(preds, "hph.category"+match(macCats))
+				} else {
+					preds = append(preds, "EXISTS (SELECT 1 FROM host_packages hpc WHERE hpc.package_id = "+tableAlias+".id AND hpc.category"+match(macCats)+")")
+				}
+			}
+			if len(preds) == 1 {
+				b.WriteString(" AND " + preds[0])
+			} else {
+				b.WriteString(" AND (" + strings.Join(preds, " OR ") + ")")
 			}
 		}
 	}
@@ -334,7 +343,13 @@ WHERE `)
        NULL::text AS homepage, false AS deprecated, false AS disabled, NULL::text AS deprecation_reason, false AS auto_updates,
        NULL::boolean AS installed_on_request,
        0 AS deprecated_host_count,
-       p.category AS category_sort
+       `)
+		if sortKey == "category" {
+			b.WriteString("COALESCE(p.category, (SELECT MIN(hps.category) FROM host_packages hps WHERE hps.package_id = p.id AND hps.category IS NOT NULL))")
+		} else {
+			b.WriteString("p.category")
+		}
+		b.WriteString(` AS category_sort
 FROM packages p
 LEFT JOIN mv_package_stats s ON s.package_id = p.id
 WHERE `)

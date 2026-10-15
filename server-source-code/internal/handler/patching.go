@@ -741,6 +741,10 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else if len(valRun.MacosScope) > 0 {
+		if verr := macOSScopeAgentVersionError(host.AgentVersion, valRun.MacosScope); verr != nil {
+			writeRunRequestError(w, verr)
+			return
+		}
 		approveOpts = &store.CreateRunOpts{MacOSScope: valRun.MacosScope}
 	}
 
@@ -935,6 +939,11 @@ func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	if verr := macOSScopeAgentVersionError(host.AgentVersion, run.MacosScope); verr != nil {
+		writeRunRequestError(w, verr)
+		return
+	}
+
 	if windows {
 		names := pkgNames
 		if len(names) == 0 && pkgName != nil {
@@ -1120,6 +1129,9 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if scope, reqErr := resolveMacOSScope(host, body.PatchType, body.MacOSScope); reqErr != nil {
 		writeRunRequestError(w, reqErr)
+		return
+	} else if verr := macOSScopeAgentVersionError(host.AgentVersion, scope); verr != nil {
+		writeRunRequestError(w, verr)
 		return
 	} else if scope != nil {
 		createOpts = &store.CreateRunOpts{MacOSScope: scope}

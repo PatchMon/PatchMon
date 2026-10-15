@@ -45,11 +45,11 @@ import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, packagesAPI } from "../utils/api";
 import {
 	APP_STORE_PATCH_NOTE,
-	firstMacHostRow,
 	isMacOSHost,
 	MAC_PACKAGE_SOURCE_LABELS,
 	MACOS_PATCH_ALL_TITLE,
 	macRowSource,
+	onlyMacHostRow,
 	packageCategoryLabel,
 	possibleAppStoreUpdate,
 } from "../utils/macosAgent";
@@ -552,7 +552,7 @@ const Packages = () => {
 	const macRowFor = (pkg) =>
 		hostFilter && hostFilter !== "all"
 			? hostScopedRow(pkg)
-			: firstMacHostRow(pkg.packageHosts);
+			: onlyMacHostRow(pkg.packageHosts);
 
 	const possibleUpdateRowFor = (pkg) =>
 		hostFilter && hostFilter !== "all"

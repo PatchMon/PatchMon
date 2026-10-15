@@ -1,7 +1,9 @@
 package store
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -82,5 +84,33 @@ func TestParseRealOutputIgnoresMacOSOnLinux(t *testing.T) {
 	got := parsePackagesAffectedFromRealOutput("ubuntu", "==> Upgrading wget\nSetting up curl (8.0) ...")
 	if want := []string{"curl"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestMacOSSkippedSummary(t *testing.T) {
+	out := "==> Upgrading wget\nPATCHMON: installed wget 1.24.5\nPATCHMON: skipped firefox: installed by a pkg installer\nPATCHMON: skipped macOS Sequoia 15.1-24B83: requires restart\nPATCHMON: skipped firefox: installed by a pkg installer\n"
+	got := macOSSkippedSummary("macOS", out, "")
+	want := "Skipped 2 items: firefox (installed by a pkg installer); macOS Sequoia 15.1-24B83 (requires restart)"
+	if got == nil || *got != want {
+		t.Fatalf("summary = %v, want %q", got, want)
+	}
+	if one := macOSSkippedSummary("macOS", "PATCHMON: skipped jq: pinned", ""); one == nil || *one != "Skipped 1 item: jq (pinned)" {
+		t.Errorf("single = %v", one)
+	}
+	if s := macOSSkippedSummary("macOS", "PATCHMON: installed jq 1.7", ""); s != nil {
+		t.Errorf("no skipped lines should leave the message alone: %q", *s)
+	}
+	if s := macOSSkippedSummary("Ubuntu", out, ""); s != nil {
+		t.Errorf("non-macOS run got a summary: %q", *s)
+	}
+	if s := macOSSkippedSummary("macOS", out, "agent says"); s == nil || *s != "agent says" {
+		t.Errorf("agent message should win: %v", s)
+	}
+	var many strings.Builder
+	for i := 0; i < 25; i++ {
+		fmt.Fprintf(&many, "PATCHMON: skipped pkg%d: reason\n", i)
+	}
+	if s := macOSSkippedSummary("macOS", many.String(), ""); s == nil || !strings.HasPrefix(*s, "Skipped 25 items: ") || !strings.HasSuffix(*s, "; and 5 more") {
+		t.Errorf("capped summary = %v", s)
 	}
 }

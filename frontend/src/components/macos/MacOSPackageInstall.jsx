@@ -23,13 +23,18 @@ import {
 const PKG_UNAVAILABLE =
 	"The macOS installer package is not available on this server yet. Use the Terminal method instead.";
 
-const MacOSPackageInstall = ({ hostId, apiKey }) => {
+const MacOSPackageInstall = ({ hostId, apiKey, macTools = false }) => {
 	const toast = useToast();
 	const [isDownloading, setIsDownloading] = useState(false);
 	const [enrolment, setEnrolment] = useState(null);
 	const [isFetchingCode, setIsFetchingCode] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const [now, setNow] = useState(Date.now());
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a code minted for the other setting must not be reused.
+	useEffect(() => {
+		setEnrolment(null);
+	}, [macTools]);
 
 	useEffect(() => {
 		if (!enrolment) return;
@@ -61,7 +66,11 @@ const MacOSPackageInstall = ({ hostId, apiKey }) => {
 		setIsFetchingCode(true);
 		setCopied(false);
 		try {
-			const { data } = await adminHostsAPI.getEnrollmentCode(hostId, apiKey);
+			const { data } = await adminHostsAPI.getEnrollmentCode(
+				hostId,
+				apiKey,
+				macTools,
+			);
 			const parsed = data?.expires_at
 				? Date.parse(data.expires_at)
 				: Number.NaN;

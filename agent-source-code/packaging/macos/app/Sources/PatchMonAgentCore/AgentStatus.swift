@@ -21,6 +21,7 @@ public struct AgentStatus: Decodable, Equatable, Sendable {
     public var appStore: AppStoreStatus?
     public var compliance: ComplianceStatus?
     public var enrolmentLocked: Bool?
+    public var macTools: MacToolsStatus?
 
     enum CodingKeys: String, CodingKey {
         case version, hostname, enrolled, connected
@@ -33,6 +34,7 @@ public struct AgentStatus: Decodable, Equatable, Sendable {
         case docker, compliance
         case appStore = "app_store"
         case enrolmentLocked = "enrolment_locked"
+        case macTools = "mac_tools"
     }
 
     public init(from decoder: Decoder) throws {
@@ -51,6 +53,7 @@ public struct AgentStatus: Decodable, Equatable, Sendable {
         appStore = c.lenient(AppStoreStatus.self, .appStore)
         compliance = c.lenient(ComplianceStatus.self, .compliance)
         enrolmentLocked = c.lenient(Bool.self, .enrolmentLocked)
+        macTools = c.lenient(MacToolsStatus.self, .macTools)
     }
 
     public static func decode(_ data: Data) -> AgentStatus? {

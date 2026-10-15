@@ -247,6 +247,9 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		archExport += fmt.Sprintf("export ENROLL_TOKEN=\"%s\"\n", enrollToken)
+		if macToolsRequested(r) {
+			archExport += "export PATCHMON_MAC_TOOLS=\"1\"\n"
+		}
 	}
 	forceStr := "false"
 	if forceInstall {

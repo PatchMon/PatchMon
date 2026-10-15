@@ -10,10 +10,15 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import MacOSPackageInstall from "../../components/macos/MacOSPackageInstall";
+import OptionToggle from "../../components/macos/OptionToggle";
 import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
-import { isMacOSHost } from "../../utils/macosAgent";
+import {
+	isMacOSHost,
+	MAC_TOOLS_HINT,
+	MAC_TOOLS_LABEL,
+} from "../../utils/macosAgent";
 import WaitingForConnection from "./WaitingForConnection";
 
 const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
@@ -22,6 +27,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	const [forceInstall, setForceInstall] = useState(false);
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
+	const [macTools, setMacTools] = useState(true);
 	const [regeneratedCredentials, setRegeneratedCredentials] = useState(null);
 	const [isRegenerating, setIsRegenerating] = useState(false);
 	const [showWaitingScreen, setShowWaitingScreen] = useState(false);
@@ -89,6 +95,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 		if (host?.expected_platform === "windows" || host?.os_type === "windows")
 			params.set("os", "windows");
 		if (isMacHost) params.set("os", "darwin");
+		if (isMacHost && macTools) params.set("mac_tools", "1");
 		if (forceInstall && host?.expected_platform !== "windows" && !isMacHost)
 			params.set("force", "true");
 		const qs = params.toString();
@@ -273,9 +280,20 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 									</h4>
 									<AlphaBadge />
 								</div>
+								<OptionToggle
+									checked={macTools}
+									onChange={setMacTools}
+									label={MAC_TOOLS_LABEL}
+									hint={MAC_TOOLS_HINT}
+								/>
+								<p className="text-xs text-secondary-500 dark:text-secondary-300 mb-3">
+									Applies to the installer package and the one-line command
+									below.
+								</p>
 								<MacOSPackageInstall
 									hostId={host.id}
 									apiKey={hasValidPlaintextKey ? effectiveApiKey : null}
+									macTools={macTools}
 								/>
 							</div>
 						)}

@@ -5,9 +5,12 @@ import {
 	enrolmentDeepLink,
 	formatCountdown,
 	isMacOSHost,
+	isMasSkipReason,
 	macPackageSource,
 	macRowSource,
+	onlyMacHostRow,
 	packageCategoryLabel,
+	parseSkippedFromOutput,
 	possibleAppStoreUpdate,
 	safeHomepage,
 } from "../../utils/macosAgent";
@@ -203,5 +206,44 @@ describe("deprecatedOnMacsHint", () => {
 		expect(deprecatedOnMacsHint({ deprecated_host_count: 3 })).toBe(
 			"Deprecated on 3 Macs",
 		);
+	});
+});
+
+describe("onlyMacHostRow", () => {
+	it("returns a row only when every host row is a Mac", () => {
+		const mac = { osType: "macOS", category: "formula" };
+		expect(onlyMacHostRow([mac, { osType: "macOS" }])).toBe(mac);
+		expect(onlyMacHostRow([mac, { osType: "Ubuntu" }])).toBeUndefined();
+		expect(onlyMacHostRow([])).toBeUndefined();
+		expect(onlyMacHostRow(undefined)).toBeUndefined();
+	});
+});
+
+describe("parseSkippedFromOutput", () => {
+	it("extracts each skipped package once with its reason", () => {
+		const output = [
+			"Resolving packages against the current inventory...",
+			"PATCHMON: skipped Keynote: update via the App Store (mas not installed or not signed in)",
+			"PATCHMON: installed wget 1.25.0",
+			"PATCHMON: skipped macOS Tahoe 26.1: needs a restart\r",
+			"PATCHMON: skipped Keynote: duplicate",
+		].join("\n");
+		expect(parseSkippedFromOutput(output)).toEqual([
+			{
+				name: "Keynote",
+				reason: "update via the App Store (mas not installed or not signed in)",
+			},
+			{ name: "macOS Tahoe 26.1", reason: "needs a restart" },
+		]);
+		expect(parseSkippedFromOutput(null)).toEqual([]);
+	});
+
+	it("recognises the mas reason", () => {
+		expect(
+			isMasSkipReason(
+				"update via the App Store (mas not installed or not signed in)",
+			),
+		).toBe(true);
+		expect(isMasSkipReason("needs a restart")).toBe(false);
 	});
 });

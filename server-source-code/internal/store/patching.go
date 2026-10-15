@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -93,6 +94,58 @@ func parseMacOSPackagesAffected(osType, output string, dryRun bool) ([]string, b
 		return marked, true
 	}
 	return upgrading, true
+}
+
+const (
+	macOSSkippedMarker      = "PATCHMON: skipped "
+	maxSkippedSummaryItems  = 20
+	maxSkippedSummaryLength = 2000
+)
+
+// macOSSkippedSummary turns the agent's skipped lines into the run's notice for a successful
+// macOS run, preferring a message the agent sent itself. Nil for every other OS.
+func macOSSkippedSummary(osType, output, agentMessage string) *string {
+	if !isMacOS(osType) {
+		return nil
+	}
+	if strings.TrimSpace(agentMessage) != "" {
+		return &agentMessage
+	}
+	var items []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(output, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), macOSSkippedMarker)
+		if !ok {
+			continue
+		}
+		name, reason, _ := strings.Cut(rest, ": ")
+		name, reason = strings.TrimSpace(name), strings.TrimSpace(reason)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if reason != "" {
+			name += " (" + reason + ")"
+		}
+		items = append(items, name)
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	shown := items
+	if len(shown) > maxSkippedSummaryItems {
+		shown = shown[:maxSkippedSummaryItems]
+	}
+	noun := "items"
+	if len(items) == 1 {
+		noun = "item"
+	}
+	msg := fmt.Sprintf("Skipped %d %s: %s", len(items), noun, strings.Join(shown, "; "))
+	if extra := len(items) - len(shown); extra > 0 {
+		msg += fmt.Sprintf("; and %d more", extra)
+	}
+	msg = truncateRunes(msg, maxSkippedSummaryLength)
+	return &msg
 }
 
 func parsePackagesAffectedFromDryRunOutput(osType, output string) []string {
@@ -530,7 +583,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		}
 		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
 	case "completed":
-		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output})
+		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		if err != nil {
 			return false, err
 		}
@@ -548,7 +601,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		if len(pkgs) > 0 {
 			b, _ = json.Marshal(pkgs)
 		}
-		return false, d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b})
+		return false, d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 	case "failed":
 		rows, err := d.Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{
 			ID:           id,

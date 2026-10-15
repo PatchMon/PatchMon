@@ -55,3 +55,34 @@ func TestMacOSScopeResponse(t *testing.T) {
 		t.Error("scope not passed through")
 	}
 }
+
+func TestMacOSScopeAgentVersionError(t *testing.T) {
+	v := func(s string) *string { return &s }
+	narrow := []byte(`{"formulae":true,"casks":false,"app_store":true,"system_updates":true}`)
+	full := []byte(`{"formulae":true,"casks":true,"app_store":true,"system_updates":true}`)
+	tests := []struct {
+		name    string
+		version *string
+		scope   []byte
+		wantErr bool
+	}{
+		{name: "no scope", version: v("2.1.0"), scope: nil},
+		{name: "full scope on old agent", version: v("2.1.0"), scope: full},
+		{name: "narrow scope on old agent", version: v("2.1.6"), scope: narrow, wantErr: true},
+		{name: "narrow scope, unknown version", scope: narrow, wantErr: true},
+		{name: "narrow scope on release", version: v("2.1.7"), scope: narrow},
+		{name: "narrow scope on release candidate", version: v("2.1.7-rc.3"), scope: narrow},
+		{name: "narrow scope on newer", version: v("2.2.0"), scope: narrow},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := macOSScopeAgentVersionError(tt.version, tt.scope)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %+v, wantErr %v", err, tt.wantErr)
+			}
+			if err != nil && err.Body["error"] != "Update the PatchMon agent on this host to v2.1.7 or later to limit a macOS patch run to selected categories" {
+				t.Errorf("message = %v", err.Body["error"])
+			}
+		})
+	}
+}

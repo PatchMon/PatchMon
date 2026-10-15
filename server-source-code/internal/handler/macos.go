@@ -28,6 +28,12 @@ func writeMacOSAgentsDisabled(w http.ResponseWriter) {
 	JSON(w, http.StatusForbidden, map[string]string{"error": "macOS agents are not enabled on this server"})
 }
 
+// macToolsRequested reports whether the install request opted in to installing Homebrew and mas.
+func macToolsRequested(r *http.Request) bool {
+	v := r.URL.Query().Get("mac_tools")
+	return v == "1" || v == "true"
+}
+
 func supportedAgentTargets(ctx context.Context) []string {
 	targets := util.SupportedAgentTargets()
 	if macOSAgentsEnabled(ctx) {

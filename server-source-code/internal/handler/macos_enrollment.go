@@ -40,6 +40,7 @@ type enrollmentCodePayload struct {
 	URL           string `json:"url"`
 	Token         string `json:"token"`
 	SkipSSLVerify bool   `json:"skip_ssl_verify"`
+	MacTools      bool   `json:"mac_tools"`
 }
 
 // EnrollmentCode handles POST /api/v1/hosts/{hostId}/enrollment-code.
@@ -55,7 +56,8 @@ func (h *InstallHandler) EnrollmentCode(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		APIKey string `json:"api_key"`
+		APIKey   string `json:"api_key"`
+		MacTools bool   `json:"mac_tools"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.APIKey == "" {
 		Error(w, http.StatusBadRequest, "api_key is required")
@@ -77,7 +79,7 @@ func (h *InstallHandler) EnrollmentCode(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	serverURL, skipSSLVerify := agentServerSettings(ctx, h.settings)
-	code, err := encodeEnrollmentCode(enrollmentCodePayload{URL: serverURL, Token: token, SkipSSLVerify: skipSSLVerify})
+	code, err := encodeEnrollmentCode(enrollmentCodePayload{URL: serverURL, Token: token, SkipSSLVerify: skipSSLVerify, MacTools: req.MacTools})
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to build enrollment code")
 		return
@@ -106,8 +108,9 @@ func (h *AutoEnrollmentHandler) MacOSProfile(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
-		Secret        string `json:"secret"`
-		LockEnrolment bool   `json:"lock_enrolment"`
+		Secret          string `json:"secret"`
+		LockEnrolment   bool   `json:"lock_enrolment"`
+		InstallMacTools bool   `json:"install_mac_tools"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Secret == "" {
 		Error(w, http.StatusBadRequest, "secret is required")
@@ -132,13 +135,14 @@ func (h *AutoEnrollmentHandler) MacOSProfile(w http.ResponseWriter, r *http.Requ
 	}
 	serverURL, skipSSLVerify := agentServerSettings(ctx, h.settings)
 	body, err := buildMacOSProfile(macOSProfileParams{
-		TokenID:       token.ID,
-		TokenName:     token.TokenName,
-		ServerURL:     serverURL,
-		TokenKey:      token.TokenKey,
-		TokenSecret:   req.Secret,
-		SkipSSLVerify: skipSSLVerify,
-		LockEnrolment: req.LockEnrolment,
+		TokenID:         token.ID,
+		TokenName:       token.TokenName,
+		ServerURL:       serverURL,
+		TokenKey:        token.TokenKey,
+		TokenSecret:     req.Secret,
+		SkipSSLVerify:   skipSSLVerify,
+		LockEnrolment:   req.LockEnrolment,
+		InstallMacTools: req.InstallMacTools,
 	})
 	if err != nil {
 		if h.log != nil {
@@ -162,13 +166,14 @@ func isDirectHostToken(metadata []byte) bool {
 }
 
 type macOSProfileParams struct {
-	TokenID       string
-	TokenName     string
-	ServerURL     string
-	TokenKey      string
-	TokenSecret   string
-	SkipSSLVerify bool
-	LockEnrolment bool
+	TokenID         string
+	TokenName       string
+	ServerURL       string
+	TokenKey        string
+	TokenSecret     string
+	SkipSSLVerify   bool
+	LockEnrolment   bool
+	InstallMacTools bool
 }
 
 type plistEntry struct {
@@ -192,6 +197,9 @@ func buildMacOSProfile(p macOSProfileParams) ([]byte, error) {
 	}
 	if p.LockEnrolment {
 		settings = append(settings, plistEntry{"EnrolmentLocked", true})
+	}
+	if p.InstallMacTools {
+		settings = append(settings, plistEntry{"InstallMacTools", true})
 	}
 	prefs := plistDict{
 		{"PayloadType", "com.apple.ManagedClient.preferences"},

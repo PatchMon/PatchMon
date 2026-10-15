@@ -121,6 +121,34 @@ private func status(_ json: String) throws -> AgentStatus {
         #expect(StatusSummary.compliance(s.compliance, now: now, locale: en) == "Compliance: CIS Level 1, 78%, 2 hours ago")
     }
 
+    @Test(arguments: [
+        (#"{"requested":true,"homebrew":"installing","mas":"missing"}"#, "Setting up Homebrew and mas…"),
+        (#"{"requested":true,"homebrew":"installed","mas":"installing"}"#, "Setting up mas…"),
+        (#"{"requested":true,"homebrew":"failed","mas":"installing","last_error":"curl: (6) could not resolve host"}"#, "Homebrew install failed"),
+        (#"{"requested":true,"homebrew":"failed","mas":"failed"}"#, "Homebrew and mas install failed"),
+    ])
+    func macToolsLine(json: String, expected: String) throws {
+        let line = try #require(StatusSummary.macTools(try status(#"{"mac_tools":"# + json + "}").macTools))
+        #expect(line.text == expected)
+    }
+
+    @Test func macToolsDetailsOnlyOnFailure() throws {
+        let failed = try status(#"{"mac_tools":{"requested":true,"homebrew":"failed","mas":"installed","last_error":"boom"}}"#)
+        #expect(StatusSummary.macTools(failed.macTools)?.details == "boom")
+        let installing = try status(#"{"mac_tools":{"requested":true,"homebrew":"installing","mas":"installed","last_error":"old"}}"#)
+        #expect(StatusSummary.macTools(installing.macTools)?.details == nil)
+    }
+
+    @Test func macToolsHiddenWhenDoneOrNotRequested() throws {
+        #expect(StatusSummary.macTools(try status(#"{"mac_tools":{"requested":true,"homebrew":"installed","mas":"installed"}}"#).macTools) == nil)
+        #expect(StatusSummary.macTools(try status(#"{"mac_tools":{"requested":false,"homebrew":"missing","mas":"missing"}}"#).macTools) == nil)
+        #expect(StatusSummary.macTools(try status(#"{"enrolled":true}"#).macTools) == nil)
+        let odd = try status(#"{"hostname":"h","mac_tools":{"requested":true,"homebrew":"exploded","mas":7}}"#)
+        #expect(odd.hostname == "h")
+        #expect(odd.macTools?.homebrew == nil)
+        #expect(StatusSummary.macTools(odd.macTools) == nil)
+    }
+
     @Test func appStoreUpdatesItemVisibility() throws {
         #expect(StatusSummary.showsAppStoreUpdates(try status(#"{"app_store":{"apps":11,"outdated":2,"lookup_enabled":true}}"#).appStore))
         #expect(StatusSummary.showsAppStoreUpdates(try status(#"{"app_store":{"apps":11,"outdated":1}}"#).appStore))

@@ -266,12 +266,12 @@ func TestStatusCountsAndFile(t *testing.T) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"version", "server_url", "hostname", "log_file", "enrolled", "connected", "last_report_at", "last_error", "package_counts", "reboot_required", "enrolment_locked", "docker", "app_store", "compliance"} {
+	for _, key := range []string{"version", "server_url", "hostname", "log_file", "enrolled", "connected", "last_report_at", "last_error", "package_counts", "reboot_required", "enrolment_locked", "docker", "app_store", "compliance", "mac_tools"} {
 		if _, ok := m[key]; !ok {
 			t.Errorf("status.json missing %q", key)
 		}
 	}
-	if len(m) != 14 {
+	if len(m) != 15 {
 		t.Errorf("status.json has unexpected keys: %v", m)
 	}
 	if runtime.GOOS != "windows" {
@@ -515,5 +515,34 @@ func TestStatusRecordComplianceWritesFile(t *testing.T) {
 	}
 	if _, ok := m["compliance"].(map[string]any); !ok {
 		t.Fatalf("compliance block missing: %s", data)
+	}
+}
+
+func TestMacToolsEnrolmentSignals(t *testing.T) {
+	t.Cleanup(func() {
+		enrollCodeIn, enrollBootstrapIn, enrollMacTools, enrollURL = false, false, false, ""
+	})
+	enrollCodeIn = true
+	code := encodeCode(t, map[string]any{"url": "https://pm.example.com", "token": "t", "mac_tools": true})
+	opts, err := enrollOptionsFromFlags(strings.NewReader(code + "\n"))
+	if err != nil || !opts.InstallMacTools {
+		t.Fatalf("enrolment code mac_tools: %+v, %v", opts, err)
+	}
+	plain := encodeCode(t, map[string]any{"url": "https://pm.example.com", "token": "t"})
+	if opts, _ := enrollOptionsFromFlags(strings.NewReader(plain + "\n")); opts.InstallMacTools {
+		t.Error("mac_tools must default to false")
+	}
+
+	enrollCodeIn, enrollBootstrapIn, enrollMacTools, enrollURL = false, true, true, "https://pm.example.com"
+	if opts, err := enrollOptionsFromFlags(strings.NewReader("tok\n")); err != nil || !opts.InstallMacTools {
+		t.Fatalf("--install-mac-tools: %+v, %v", opts, err)
+	}
+
+	managed, err := enrollOptionsFromManagedPrefs(macos.ManagedPrefs{ServerURL: "https://pm.example.com", AutoEnrollKey: "k", AutoEnrollSecret: "s", InstallMacTools: true})
+	if err != nil || !managed.InstallMacTools {
+		t.Fatalf("managed InstallMacTools: %+v, %v", managed, err)
+	}
+	if err := persistMacToolsRequest(false); err != nil {
+		t.Errorf("not requested must be a no-op: %v", err)
 	}
 }

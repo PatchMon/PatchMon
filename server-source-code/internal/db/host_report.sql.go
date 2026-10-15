@@ -253,19 +253,6 @@ func (q *Queries) DeleteHostPackagesExceptWindowsUpdates(ctx context.Context, ho
 	return err
 }
 
-const fillMissingPackageCategories = `-- name: FillMissingPackageCategories :exec
-UPDATE packages p SET category = t.category, updated_at = NOW()
-FROM jsonb_to_recordset($1::jsonb) AS t(name text, category text)
-WHERE p.name = t.name AND p.category IS NULL AND COALESCE(t.category, '') <> ''
-`
-
-// macOS reports upsert packages without a category so they never overwrite one
-// set by another host; this fills it only where none exists. Rows are already locked by the upsert.
-func (q *Queries) FillMissingPackageCategories(ctx context.Context, payload []byte) error {
-	_, err := q.db.Exec(ctx, fillMissingPackageCategories, payload)
-	return err
-}
-
 const getPackageByName = `-- name: GetPackageByName :one
 SELECT id, name, description, category, latest_version, created_at, updated_at
 FROM packages WHERE name = $1

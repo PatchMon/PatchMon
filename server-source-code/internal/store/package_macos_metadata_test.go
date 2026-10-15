@@ -115,17 +115,17 @@ func TestPackagesListFiltersDeprecatedAndRequestedOnly(t *testing.T) {
 }
 
 func TestPackagesListCategoryFilter(t *testing.T) {
-	one := "formula"
+	one := "net"
 	where, args := packagesListWhereSQL(packagesListFilters{Category: &one}, "p")
-	if !strings.Contains(where, "p.category = $1") || len(args) != 1 || args[0] != "formula" {
+	if where != "1=1 AND p.category = $1" || len(args) != 1 || args[0] != "net" {
 		t.Errorf("single category: %s %v", where, args)
 	}
-	many := " formula, cask,,formula "
+	many := " net, libs,,net "
 	where, args = packagesListWhereSQL(packagesListFilters{Category: &many}, "p")
-	if !strings.Contains(where, "p.category = ANY($1::text[])") {
+	if where != "1=1 AND p.category = ANY($1::text[])" {
 		t.Errorf("list category: %s", where)
 	}
-	if got, ok := args[0].([]string); !ok || len(got) != 2 || got[0] != "formula" || got[1] != "cask" {
+	if got, ok := args[0].([]string); !ok || len(got) != 2 || got[0] != "net" || got[1] != "libs" {
 		t.Errorf("list args = %v", args)
 	}
 	blank := " , "
@@ -148,12 +148,17 @@ func TestPackagesListCategoryFilterUsesHostCategoryForMacOS(t *testing.T) {
 	}
 	mac := "formula"
 	where, _ = packagesListWhereSQL(packagesListFilters{Category: &mac, HostID: &host}, "p")
-	if !strings.Contains(where, "COALESCE(hph.category, p.category) = $1") {
+	if where != "1=1 AND hph.category = $1" {
 		t.Errorf("host-scoped macOS category: %s", where)
 	}
 	where, _ = packagesListWhereSQL(packagesListFilters{Category: &mac}, "p")
-	if !strings.Contains(where, "(p.category = $1 OR EXISTS (SELECT 1 FROM host_packages hpc WHERE hpc.package_id = p.id AND hpc.category = $1))") {
+	if where != "1=1 AND EXISTS (SELECT 1 FROM host_packages hpc WHERE hpc.package_id = p.id AND hpc.category = $1)" {
 		t.Errorf("fleet macOS category: %s", where)
+	}
+	mixed := "formula,net,cask"
+	where, args := packagesListWhereSQL(packagesListFilters{Category: &mixed}, "p")
+	if where != "1=1 AND (p.category = $1 OR EXISTS (SELECT 1 FROM host_packages hpc WHERE hpc.package_id = p.id AND hpc.category = ANY($2::text[])))" || args[0] != "net" {
+		t.Errorf("mixed categories: %s %v", where, args)
 	}
 }
 
@@ -200,7 +205,11 @@ func TestPackagesListCategorySort(t *testing.T) {
 		t.Errorf("host-scoped sort column: %s", scoped)
 	}
 	fleet, _ := listPackagesSQL(packagesListFilters{}, "category", "asc", 10, 0)
-	if !strings.Contains(fleet, "p.category AS category_sort") || strings.Contains(fleet, "host_packages") {
-		t.Errorf("fleet sort column: %s", fleet)
+	if !strings.Contains(fleet, "COALESCE(p.category, (SELECT MIN(hps.category) FROM host_packages hps") {
+		t.Errorf("fleet category sort must fall back to macOS host categories: %s", fleet)
+	}
+	byName, _ := listPackagesSQL(packagesListFilters{}, "name", "asc", 10, 0)
+	if strings.Contains(byName, "host_packages") {
+		t.Errorf("non-category sorts must not read host_packages: %s", byName)
 	}
 }

@@ -160,13 +160,6 @@ JOIN jsonb_to_recordset(sqlc.arg('payload')::jsonb)
     AS i(name text) USING (name)
 WHERE NOT EXISTS (SELECT 1 FROM upserted u WHERE u.name = i.name);
 
--- name: FillMissingPackageCategories :exec
--- macOS reports upsert packages without a category so they never overwrite one
--- set by another host; this fills it only where none exists. Rows are already locked by the upsert.
-UPDATE packages p SET category = t.category, updated_at = NOW()
-FROM jsonb_to_recordset(sqlc.arg('payload')::jsonb) AS t(name text, category text)
-WHERE p.name = t.name AND p.category IS NULL AND COALESCE(t.category, '') <> '';
-
 -- name: GetPackageIDsByNames :many
 -- Off-fast-path resolver for names BulkUpsertPackages could not return (see
 -- the concurrency note there). Issued as its own statement so it reads at a
