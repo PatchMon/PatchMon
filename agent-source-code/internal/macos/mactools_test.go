@@ -3,6 +3,7 @@ package macos
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,8 @@ func TestParseHomebrewRelease(t *testing.T) {
 }
 
 type fakeTools struct {
+	notAdmin     bool
+	masErrUsable error
 	brew, mas    bool
 	console      bool
 	brewErr      error
@@ -87,6 +90,8 @@ func (f *fakeTools) installer() *MacToolsInstaller {
 			}
 			return ConsoleUser{Name: "alice", UID: 501, Home: "/Users/alice"}, nil
 		},
+		IsAdmin:   func(ConsoleUser) bool { return !f.notAdmin },
+		MasUsable: func() error { return f.masErrUsable },
 		InstallHomebrew: func(context.Context) error {
 			f.brewInstalls++
 			if f.brewErr == nil {
@@ -176,5 +181,57 @@ func TestMacToolsMasOnly(t *testing.T) {
 	}
 	if snap := f.installer().Snapshot(false); snap.Requested || snap.LastError != "" || snap.Mas != ToolMissing {
 		t.Errorf("unrequested snapshot: %+v", snap)
+	}
+}
+
+func TestMacToolsWaitsForAdmin(t *testing.T) {
+	f := newFakeTools(t)
+	f.notAdmin = true
+	st := f.installer().Run(context.Background())
+	if f.brewInstalls != 0 || st.Homebrew != ToolMissing || !strings.Contains(st.LastError, "administrator") {
+		t.Fatalf("got %+v", st)
+	}
+	if _, err := os.Stat(f.failurePath); err == nil {
+		t.Error("waiting for an admin is not a failure")
+	}
+}
+
+func TestMacToolsInstallerDeferredMidway(t *testing.T) {
+	f := newFakeTools(t)
+	f.brewErr = fmt.Errorf("%w: the administrator logged out", ErrInstallDeferred)
+	st := f.installer().Run(context.Background())
+	if st.Homebrew != ToolMissing || !strings.Contains(st.LastError, "logged out") {
+		t.Fatalf("got %+v", st)
+	}
+	if _, err := os.Stat(f.failurePath); err == nil {
+		t.Error("a deferral must not start the failure window")
+	}
+}
+
+func TestMacToolsRateLimitRetriesHourly(t *testing.T) {
+	f := newFakeTools(t)
+	f.brewErr = fmt.Errorf("fetch Homebrew release: %w (HTTP 403)", ErrRateLimited)
+	if st := f.installer().Run(context.Background()); st.Homebrew != ToolMissing || !strings.Contains(st.LastError, "hour") {
+		t.Fatalf("got %+v", st)
+	}
+	f.now = f.now.Add(30 * time.Minute)
+	f.installer().Run(context.Background())
+	if f.brewInstalls != 1 {
+		t.Fatalf("must wait an hour, installs %d", f.brewInstalls)
+	}
+	f.now = f.now.Add(31 * time.Minute)
+	f.brewErr = nil
+	if st := f.installer().Run(context.Background()); f.brewInstalls != 2 || st.Homebrew != ToolInstalled {
+		t.Fatalf("should retry after an hour: %+v", st)
+	}
+}
+
+func TestMacToolsUnusableMas(t *testing.T) {
+	f := newFakeTools(t)
+	f.brew, f.mas = true, true
+	f.masErrUsable = errors.New("mas at /usr/local/bin/mas is not trusted: /usr/local/bin is writable by a group other than admin")
+	st := f.installer().Run(context.Background())
+	if st.Mas != ToolFailed || !strings.Contains(st.LastError, "not trusted") || f.masInstalls != 0 {
+		t.Fatalf("unusable mas must be failed without reinstalling: %+v installs %d", st, f.masInstalls)
 	}
 }

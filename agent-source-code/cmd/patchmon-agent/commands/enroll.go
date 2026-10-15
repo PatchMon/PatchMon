@@ -198,7 +198,6 @@ func enrollOptionsFromManagedPrefs(prefs macos.ManagedPrefs) (enrollOptions, err
 		AutoEnrollKey:    prefs.AutoEnrollKey,
 		AutoEnrollSecret: prefs.AutoEnrollSecret,
 		Method:           enrolMethodAuto,
-		InstallMacTools:  prefs.InstallMacTools,
 	}, nil
 }
 
@@ -418,13 +417,32 @@ func runEnrollment(ctx context.Context, opts enrollOptions) error {
 }
 
 func persistMacToolsRequest(requested bool) error {
-	if !requested || runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" {
 		return nil
 	}
-	if err := cfgManager.SetMacOSInstallTools(true); err != nil {
-		return fmt.Errorf("save macos.install_tools: %w", err)
+	if requested {
+		if err := cfgManager.SetMacOSInstallTools(true); err != nil {
+			return fmt.Errorf("save macos.install_tools: %w", err)
+		}
 	}
+	applyManagedMacToolsPolicy()
 	return nil
+}
+
+// applyManagedMacToolsPolicy makes a profile's InstallMacTools, true or false,
+// override config.yml. An absent key leaves config.yml alone.
+func applyManagedMacToolsPolicy() {
+	enabled, set, err := macos.LoadMacToolsPolicy()
+	if err != nil {
+		logger.WithField("error", logutil.Sanitize(err.Error())).Warn("Ignoring InstallMacTools in untrusted managed preferences")
+		return
+	}
+	if !set || enabled == cfgManager.GetMacOSInstallTools() {
+		return
+	}
+	if err := cfgManager.SetMacOSInstallTools(enabled); err != nil {
+		logger.WithError(err).Warn("Failed to apply InstallMacTools from managed preferences")
+	}
 }
 
 const (

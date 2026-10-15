@@ -15,9 +15,25 @@ const sudoPath = "/usr/bin/sudo"
 
 var masCandidates = []string{"/opt/homebrew/bin/mas", "/usr/local/bin/mas"}
 
+// adminGID is the macOS admin group. Homebrew makes its directories writable
+// by admin, which only administrators (who can already sudo) belong to.
+const adminGID = 80
+
 // MasPath returns the resolved mas binary when it and every parent directory
-// are owned by root or the console user and not writable by group or others.
+// are owned by root or the console user and writable by nobody else but admin.
 func MasPath(consoleUID uint32) (string, bool) {
+	p, err := masPathErr(consoleUID)
+	return p, err == nil
+}
+
+// MasUsable explains why an installed mas cannot be used, or returns nil.
+func MasUsable(consoleUID uint32) error {
+	_, err := masPathErr(consoleUID)
+	return err
+}
+
+func masPathErr(consoleUID uint32) (string, error) {
+	lastErr := errors.New("mas is not installed")
 	for _, p := range masCandidates {
 		resolved, err := filepath.EvalSymlinks(p)
 		if err != nil {
@@ -27,11 +43,13 @@ func MasPath(consoleUID uint32) (string, bool) {
 		if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
 			continue
 		}
-		if trustedPath(resolved, 0, consoleUID) == nil {
-			return resolved, true
+		if err := trustedPath(resolved, 0, consoleUID); err != nil {
+			lastErr = fmt.Errorf("mas at %s is not trusted: %w", resolved, err)
+			continue
 		}
+		return resolved, nil
 	}
-	return "", false
+	return "", lastErr
 }
 
 func trustedPath(path string, owners ...uint32) error {
@@ -47,8 +65,14 @@ func trustedPath(path string, owners ...uint32) error {
 		if !ok || !slices.Contains(owners, uid) {
 			return fmt.Errorf("%s has an untrusted owner", p)
 		}
-		if info.Mode().Perm()&0o022 != 0 {
-			return fmt.Errorf("%s is writable by group or others", p)
+		perm := info.Mode().Perm()
+		if perm&0o002 != 0 {
+			return fmt.Errorf("%s is writable by others", p)
+		}
+		if perm&0o020 != 0 {
+			if gid, ok := fileGID(info); !ok || gid != adminGID {
+				return fmt.Errorf("%s is writable by a group other than admin", p)
+			}
 		}
 		if filepath.Dir(p) == p {
 			return nil

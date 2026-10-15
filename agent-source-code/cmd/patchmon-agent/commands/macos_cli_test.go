@@ -538,10 +538,6 @@ func TestMacToolsEnrolmentSignals(t *testing.T) {
 		t.Fatalf("--install-mac-tools: %+v, %v", opts, err)
 	}
 
-	managed, err := enrollOptionsFromManagedPrefs(macos.ManagedPrefs{ServerURL: "https://pm.example.com", AutoEnrollKey: "k", AutoEnrollSecret: "s", InstallMacTools: true})
-	if err != nil || !managed.InstallMacTools {
-		t.Fatalf("managed InstallMacTools: %+v, %v", managed, err)
-	}
 	if err := persistMacToolsRequest(false); err != nil {
 		t.Errorf("not requested must be a no-op: %v", err)
 	}

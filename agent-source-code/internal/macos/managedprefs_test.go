@@ -107,3 +107,31 @@ func TestLoadEnrolmentPolicyOffMacOS(t *testing.T) {
 		t.Fatalf("got %v, %v", locked, err)
 	}
 }
+
+func TestLoadMacToolsPolicy(t *testing.T) {
+	root := func(os.FileInfo) (uint32, bool) { return 0, true }
+	notRoot := func(os.FileInfo) (uint32, bool) { return 501, true }
+	noXML := func([]byte) ([]byte, error) { return nil, errors.New("unexpected conversion") }
+	on := `<plist version="1.0"><dict><key>InstallMacTools</key><true/></dict></plist>`
+	off := `<plist version="1.0"><dict><key>InstallMacTools</key><false/></dict></plist>`
+	absent := `<plist version="1.0"><dict><key>ServerURL</key><string>https://pm.example.com</string></dict></plist>`
+
+	if enabled, set, err := loadMacToolsPolicy(writePrefs(t, on, 0o644), root, noXML); err != nil || !set || !enabled {
+		t.Errorf("true: %v %v %v", enabled, set, err)
+	}
+	if enabled, set, err := loadMacToolsPolicy(writePrefs(t, off, 0o644), root, noXML); err != nil || !set || enabled {
+		t.Errorf("false must be authoritative: %v %v %v", enabled, set, err)
+	}
+	if _, set, err := loadMacToolsPolicy(writePrefs(t, absent, 0o644), root, noXML); err != nil || set {
+		t.Errorf("absent key: %v %v", set, err)
+	}
+	if _, set, err := loadMacToolsPolicy(filepath.Join(t.TempDir(), "none.plist"), root, noXML); err != nil || set {
+		t.Errorf("no profile: %v %v", set, err)
+	}
+	if _, set, err := loadMacToolsPolicy(writePrefs(t, on, 0o644), notRoot, noXML); err == nil || set {
+		t.Errorf("a non-root-owned file must not be trusted: %v %v", set, err)
+	}
+	if _, _, err := loadMacToolsPolicy(writePrefs(t, on, 0o666), root, noXML); err == nil {
+		t.Error("a writable file must not be trusted")
+	}
+}

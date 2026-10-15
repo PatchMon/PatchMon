@@ -31,7 +31,6 @@ type ManagedPrefs struct {
 	AutoEnrollSecret string
 	SkipSSLVerify    bool
 	EnrolmentLocked  bool
-	InstallMacTools  bool
 }
 
 // EnrolmentPolicy is the MDM enrolment lock and the server it pins the Mac to.
@@ -73,7 +72,6 @@ func ParseManagedPrefs(v any) (ManagedPrefs, error) {
 		AutoEnrollSecret: str("AutoEnrollSecret"),
 		SkipSSLVerify:    plistBool(m["SkipSSLVerify"]),
 		EnrolmentLocked:  plistBool(m["EnrolmentLocked"]),
-		InstallMacTools:  plistBool(m["InstallMacTools"]),
 	}, nil
 }
 
@@ -109,19 +107,10 @@ func EnrolmentLocked() (bool, error) {
 }
 
 func loadEnrolmentPolicy(path string, ownerUID func(os.FileInfo) (uint32, bool), toXML func([]byte) ([]byte, error)) (EnrolmentPolicy, error) {
-	data, err := readRootOwnedFile(path, ownerUID)
+	v, err := loadTrustedPrefs(path, ownerUID, toXML)
 	if errors.Is(err, fs.ErrNotExist) {
 		return EnrolmentPolicy{}, nil
 	}
-	if err != nil {
-		return EnrolmentPolicy{}, err
-	}
-	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<")) {
-		if data, err = toXML(data); err != nil {
-			return EnrolmentPolicy{}, fmt.Errorf("plutil %s: %w", path, err)
-		}
-	}
-	v, err := ParsePlistXML(data)
 	if err != nil {
 		return EnrolmentPolicy{}, err
 	}
@@ -130,6 +119,44 @@ func loadEnrolmentPolicy(path string, ownerUID func(os.FileInfo) (uint32, bool),
 		return EnrolmentPolicy{}, err
 	}
 	return EnrolmentPolicy{Locked: p.EnrolmentLocked, ServerURL: p.ServerURL}, nil
+}
+
+// LoadMacToolsPolicy reads InstallMacTools from the trusted managed
+// preferences. set is false when no profile sets the key.
+func LoadMacToolsPolicy() (enabled, set bool, err error) {
+	if runtime.GOOS != "darwin" {
+		return false, false, nil
+	}
+	return loadMacToolsPolicy(ManagedPrefsPath, fileUID, convertPlistToXML)
+}
+
+func loadMacToolsPolicy(path string, ownerUID func(os.FileInfo) (uint32, bool), toXML func([]byte) ([]byte, error)) (enabled, set bool, err error) {
+	v, err := loadTrustedPrefs(path, ownerUID, toXML)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return false, false, errors.New("managed preferences are not a dictionary")
+	}
+	raw, set := m["InstallMacTools"]
+	return set && plistBool(raw), set, nil
+}
+
+func loadTrustedPrefs(path string, ownerUID func(os.FileInfo) (uint32, bool), toXML func([]byte) ([]byte, error)) (any, error) {
+	data, err := readRootOwnedFile(path, ownerUID)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<")) {
+		if data, err = toXML(data); err != nil {
+			return nil, fmt.Errorf("plutil %s: %w", path, err)
+		}
+	}
+	return ParsePlistXML(data)
 }
 
 func readRootOwnedFile(path string, ownerUID func(os.FileInfo) (uint32, bool)) ([]byte, error) {

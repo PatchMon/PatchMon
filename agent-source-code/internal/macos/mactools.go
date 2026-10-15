@@ -32,6 +32,13 @@ const (
 	maxHomebrewPkgSize = 1 << 30
 )
 
+// ErrInstallDeferred means the install should wait for a later cycle rather
+// than count as a failure.
+var ErrInstallDeferred = errors.New("install deferred")
+
+// ErrRateLimited means the GitHub API refused the request for now.
+var ErrRateLimited = errors.New("GitHub API rate limited")
+
 // HomebrewPkgAsset is the .pkg attached to a Homebrew release.
 type HomebrewPkgAsset struct {
 	Tag  string
@@ -131,9 +138,9 @@ func CheckSpctlInstall(out string) error {
 }
 
 // InstallHomebrewPkg downloads Homebrew's latest signed .pkg, verifies it and
-// runs Apple's installer. The pkg installs for the console user, so one must be
-// logged in.
-func InstallHomebrewPkg(ctx context.Context) error {
+// runs Apple's installer. beforeInstall runs just before installer so the
+// caller can re-check who is logged in.
+func InstallHomebrewPkg(ctx context.Context, beforeInstall func() error) error {
 	hc := &http.Client{
 		Timeout: 20 * time.Minute,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -172,6 +179,9 @@ func InstallHomebrewPkg(ctx context.Context) error {
 	if err := CheckSpctlInstall(string(spctlOut)); err != nil {
 		return err
 	}
+	if err := beforeInstall(); err != nil {
+		return err
+	}
 	instCmd, cancelInst := commandCtx(ctx, 30*time.Minute, InstallerPath, "-pkg", pkg, "-target", "/")
 	out, err := instCmd.CombinedOutput()
 	cancelInst()
@@ -192,7 +202,11 @@ func httpGetCapped(ctx context.Context, hc *http.Client, url string, limit int64
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrRateLimited, resp.StatusCode)
+	default:
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, limit))

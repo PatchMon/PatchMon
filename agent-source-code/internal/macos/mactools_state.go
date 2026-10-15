@@ -17,7 +17,10 @@ const (
 	ToolMissing    = "missing"
 )
 
-const macToolsRetryAfter = 24 * time.Hour
+const (
+	macToolsRetryAfter    = 24 * time.Hour
+	macToolsRateLimitWait = time.Hour
+)
 
 // MacToolsStatus is the Homebrew and mas install state shown in status.json.
 type MacToolsStatus struct {
@@ -33,6 +36,8 @@ type MacToolsInstaller struct {
 	BrewPresent     func() bool
 	MasPresent      func() bool
 	ConsoleUser     func() (ConsoleUser, error)
+	IsAdmin         func(ConsoleUser) bool
+	MasUsable       func() error
 	InstallHomebrew func(context.Context) error
 	InstallMas      func(context.Context) error
 	Now             func() time.Time
@@ -41,8 +46,16 @@ type MacToolsInstaller struct {
 }
 
 type macToolsFailure struct {
-	At    time.Time `json:"at"`
-	Error string    `json:"error"`
+	At      time.Time `json:"at"`
+	RetryAt time.Time `json:"retry_at"`
+	Error   string    `json:"error"`
+}
+
+func (f macToolsFailure) blocks(now time.Time) bool {
+	if !f.RetryAt.IsZero() {
+		return now.Before(f.RetryAt)
+	}
+	return now.Sub(f.At) < macToolsRetryAfter
 }
 
 // Snapshot reports the current state without installing anything.
@@ -56,13 +69,27 @@ func (m *MacToolsInstaller) Snapshot(requested bool) MacToolsStatus {
 	}
 	if f, ok := m.readFailure(); ok && requested {
 		st.LastError = f.Error
-		if st.Homebrew != ToolInstalled {
+		switch {
+		case !f.RetryAt.IsZero():
+		case st.Homebrew != ToolInstalled:
 			st.Homebrew = ToolFailed
-		} else if st.Mas != ToolInstalled {
+		case st.Mas != ToolInstalled:
 			st.Mas = ToolFailed
 		}
 	}
+	m.checkMasUsable(&st)
 	return st
+}
+
+// checkMasUsable reports an installed mas that patching would refuse to run.
+func (m *MacToolsInstaller) checkMasUsable(st *MacToolsStatus) {
+	if st.Mas != ToolInstalled || m.MasUsable == nil {
+		return
+	}
+	if err := m.MasUsable(); err != nil {
+		st.Mas = ToolFailed
+		st.LastError = err.Error()
+	}
 }
 
 // Run installs whatever is missing. It does nothing within 24 h of a failure,
@@ -70,38 +97,49 @@ func (m *MacToolsInstaller) Snapshot(requested bool) MacToolsStatus {
 // the console user.
 func (m *MacToolsInstaller) Run(ctx context.Context) MacToolsStatus {
 	st := m.Snapshot(true)
-	if st.Homebrew == ToolInstalled && st.Mas == ToolInstalled {
+	if m.BrewPresent() && m.MasPresent() {
 		m.clearFailure()
-		st.LastError = ""
+		st = m.Snapshot(true)
 		m.emit(st)
 		return st
 	}
-	if f, ok := m.readFailure(); ok && m.Now().Sub(f.At) < macToolsRetryAfter {
+	if f, ok := m.readFailure(); ok && f.blocks(m.Now()) {
 		m.emit(st)
 		return st
 	}
 	st.LastError = ""
 
-	if st.Homebrew != ToolInstalled {
-		if _, err := m.ConsoleUser(); err != nil {
-			st.Homebrew, st.Mas = ToolMissing, ToolMissing
-			st.LastError = "waiting for a user to log in to install Homebrew"
-			m.emit(st)
-			return st
+	if !m.BrewPresent() {
+		cu, err := m.ConsoleUser()
+		if err != nil {
+			return m.deferred(st, "waiting for a user to log in to install Homebrew")
+		}
+		if !m.IsAdmin(cu) {
+			return m.deferred(st, "waiting for an administrator to log in to install Homebrew")
 		}
 		st.Homebrew = ToolInstalling
 		m.emit(st)
-		if err := m.InstallHomebrew(ctx); err != nil || !m.BrewPresent() {
-			if err == nil {
-				err = errors.New("the Homebrew installer finished but brew is not present")
-			}
+		err = m.InstallHomebrew(ctx)
+		switch {
+		case errors.Is(err, ErrInstallDeferred):
+			return m.deferred(st, err.Error())
+		case errors.Is(err, ErrRateLimited):
+			st.Homebrew = ToolMissing
+			st.LastError = err.Error() + "; retrying in an hour"
+			m.writeFailure(macToolsFailure{At: m.Now(), RetryAt: m.Now().Add(macToolsRateLimitWait), Error: st.LastError})
+			m.emit(st)
+			return st
+		case err == nil && !m.BrewPresent():
+			err = errors.New("the Homebrew installer finished but brew is not present")
+		}
+		if err != nil {
 			st.Homebrew = ToolFailed
 			return m.fail(st, err)
 		}
 		st.Homebrew = ToolInstalled
 	}
 
-	if st.Mas != ToolInstalled {
+	if !m.MasPresent() {
 		st.Mas = ToolInstalling
 		m.emit(st)
 		if err := m.InstallMas(ctx); err != nil || !m.MasPresent() {
@@ -114,6 +152,17 @@ func (m *MacToolsInstaller) Run(ctx context.Context) MacToolsStatus {
 		st.Mas = ToolInstalled
 	}
 	m.clearFailure()
+	m.checkMasUsable(&st)
+	m.emit(st)
+	return st
+}
+
+func (m *MacToolsInstaller) deferred(st MacToolsStatus, reason string) MacToolsStatus {
+	st.Homebrew = ToolMissing
+	if !m.MasPresent() {
+		st.Mas = ToolMissing
+	}
+	st.LastError = reason
 	m.emit(st)
 	return st
 }

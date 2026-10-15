@@ -207,6 +207,17 @@ func TestTrustedPath(t *testing.T) {
 	if err := trustedPath(bin, 0, me); err == nil || !strings.Contains(err.Error(), "writable") {
 		t.Errorf("group-writable binary must be refused, got %v", err)
 	}
+	if err := os.Chown(bin, -1, adminGID); err == nil {
+		if err := trustedPath(bin, 0, me); err != nil {
+			t.Errorf("admin-group-writable binary should be trusted: %v", err)
+		}
+		if err := os.Chmod(bin, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := trustedPath(bin, 0, me); err == nil {
+			t.Error("world-writable binary must be refused")
+		}
+	}
 	if err := trustedPath("/usr/bin/true", 0); err != nil {
 		t.Errorf("/usr/bin/true should be trusted: %v", err)
 	}

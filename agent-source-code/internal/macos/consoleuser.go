@@ -5,6 +5,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -67,4 +68,21 @@ func CurrentConsoleUser() (ConsoleUser, error) {
 		return ConsoleUser{}, ErrNoConsoleUser
 	}
 	return ConsoleUser{Name: name, UID: uid, GID: gid, Home: u.HomeDir}, nil
+}
+
+// IsAdmin reports whether the user belongs to the macOS admin group.
+func IsAdmin(cu ConsoleUser) bool {
+	g, err := user.LookupGroup("admin")
+	if err != nil {
+		return false
+	}
+	u, err := user.LookupId(strconv.FormatUint(uint64(cu.UID), 10))
+	if err != nil {
+		return false
+	}
+	gids, err := u.GroupIds()
+	if err != nil {
+		return false
+	}
+	return slices.Contains(gids, g.Gid)
 }

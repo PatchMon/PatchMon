@@ -224,7 +224,7 @@ func TestParseManagedPrefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ManagedPrefs{ServerURL: "https://patchmon.example.com", AutoEnrollKey: "patchmon_ae_key", AutoEnrollSecret: "s3cret", SkipSSLVerify: true, InstallMacTools: true}
+	want := ManagedPrefs{ServerURL: "https://patchmon.example.com", AutoEnrollKey: "patchmon_ae_key", AutoEnrollSecret: "s3cret", SkipSSLVerify: true}
 	if got != want || !got.Complete() {
 		t.Fatalf("got %+v", got)
 	}
