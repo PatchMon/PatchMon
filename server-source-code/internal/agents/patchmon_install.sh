@@ -107,6 +107,9 @@ darwin_enrolment_locked() {
 
 darwin_strip_url() {
     _u=$(printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    case "$_u" in
+        *://*) _u="$(printf '%s' "${_u%%://*}" | tr '[:upper:]' '[:lower:]')://${_u#*://}" ;;
+    esac
     while :; do
         case "$_u" in
             */) _u=${_u%/} ;;
