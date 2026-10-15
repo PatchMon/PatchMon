@@ -1,6 +1,26 @@
 {
-	"resultCount": 3,
+	"resultCount": 5,
 	"results": [
+		{
+			"trackId": 361285480,
+			"trackName": "Keynote: Design Presentations",
+			"bundleId": "com.apple.Keynote",
+			"version": "15.4",
+			"kind": "software",
+			"minimumOsVersion": "26.0",
+			"currentVersionReleaseDate": "2026-09-29T17:01:04Z",
+			"wrapperType": "software"
+		},
+		{
+			"trackId": 361304891,
+			"trackName": "Numbers: Make Spreadsheets",
+			"bundleId": "com.apple.Numbers",
+			"version": "15.4",
+			"kind": "software",
+			"minimumOsVersion": "26.0",
+			"currentVersionReleaseDate": "2026-09-29T17:01:12Z",
+			"wrapperType": "software"
+		},
 		{
 			"trackId": 361309726,
 			"trackName": "Pages: Create Documents",

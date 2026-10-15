@@ -42,7 +42,7 @@ func TestParseAppStoreLookupFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got[1].TrackID != 1451685025 || got[1].Kind != "mac-software" || got[0].Kind != "software" || got[2].MinimumOSVersion != "13.0" {
+	if len(got) != 5 || got[3].TrackID != 1451685025 || got[3].Kind != "mac-software" || got[0].Kind != "software" || got[4].MinimumOSVersion != "13.0" {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -72,23 +72,60 @@ func TestCompareLooseVersions(t *testing.T) {
 }
 
 func TestEvaluateAppStoreApp(t *testing.T) {
-	app := AppStoreApp{Name: "Slack", Version: "4.50.0"}
+	app := AppStoreApp{Name: "Slack", BundleID: "com.tinyspeck.slackmacgap", Version: "4.50.0"}
+	low := "App Store version check is low confidence for this app"
 	cases := []struct {
 		name string
+		app  AppStoreApp
 		r    *AppStoreLookupResult
 		host string
 		want AppStoreUpdate
 	}{
-		{"no result", nil, "26.6", AppStoreUpdate{}},
-		{"up to date", &AppStoreLookupResult{Version: "4.50.0", Kind: "mac-software"}, "26.6", AppStoreUpdate{}},
-		{"mac update", &AppStoreLookupResult{Version: "4.52.178", Kind: "mac-software", MinimumOSVersion: "13.0"}, "26.6", AppStoreUpdate{Available: "4.52.178", NeedsUpdate: true}},
-		{"needs newer macOS", &AppStoreLookupResult{Version: "5.0", Kind: "mac-software", MinimumOSVersion: "27.0"}, "26.6.2", AppStoreUpdate{Available: "5.0", Note: "App Store update requires macOS 27.0"}},
-		{"universal entry", &AppStoreLookupResult{Version: "5.0", Kind: "software"}, "26.6", AppStoreUpdate{Available: "5.0", Note: "App Store version check is low confidence for this app"}},
+		{"no result", app, nil, "26.6", AppStoreUpdate{}},
+		{"up to date", app, &AppStoreLookupResult{BundleID: app.BundleID, Version: "4.50.0", Kind: "mac-software"}, "26.6", AppStoreUpdate{}},
+		{"mac update", app, &AppStoreLookupResult{BundleID: app.BundleID, Version: "4.52.178", Kind: "mac-software", MinimumOSVersion: "13.0"}, "26.6", AppStoreUpdate{Available: "4.52.178", NeedsUpdate: true}},
+		{"needs newer macOS", app, &AppStoreLookupResult{BundleID: app.BundleID, Version: "5.0", Kind: "mac-software", MinimumOSVersion: "27.0"}, "26.6.2", AppStoreUpdate{Available: "5.0", Note: "App Store update requires macOS 27.0"}},
+		{"universal listing ignores iOS minimum", app, &AppStoreLookupResult{BundleID: app.BundleID, Version: "5.0", Kind: "software", MinimumOSVersion: "99.0"}, "26.6", AppStoreUpdate{Available: "5.0", NeedsUpdate: true}},
+		{"bundle id differs", app, &AppStoreLookupResult{BundleID: "com.other", Version: "5.0", Kind: "mac-software"}, "26.6", AppStoreUpdate{Available: "5.0", Note: low}},
+		{"bundle id missing", app, &AppStoreLookupResult{Version: "5.0", Kind: "software"}, "26.6", AppStoreUpdate{Available: "5.0", Note: low}},
+		{"version not comparable", AppStoreApp{BundleID: "x", Version: "beta"}, &AppStoreLookupResult{BundleID: "x", Version: "2.0", Kind: "mac-software"}, "26.6", AppStoreUpdate{Available: "2.0", Note: low}},
 	}
 	for _, c := range cases {
-		if got := EvaluateAppStoreApp(app, c.r, c.host); got != c.want {
+		if got := EvaluateAppStoreApp(c.app, c.r, c.host); got != c.want {
 			t.Errorf("%s: got %+v want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestEvaluateIWorkFromRealLookup(t *testing.T) {
+	results, err := ParseAppStoreLookup([]byte(readFixture(t, "itunes_lookup.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[int64]AppStoreLookupResult{}
+	for _, r := range results {
+		byID[r.TrackID] = r
+	}
+	installed := []struct {
+		id  int64
+		app AppStoreApp
+	}{
+		{361285480, AppStoreApp{Name: "Keynote", BundleID: "com.apple.Keynote", Version: "15.1.1"}},
+		{361304891, AppStoreApp{Name: "Numbers", BundleID: "com.apple.Numbers", Version: "15.1"}},
+		{361309726, AppStoreApp{Name: "Pages", BundleID: "com.apple.Pages", Version: "15.1.1"}},
+	}
+	for _, in := range installed {
+		r, ok := byID[in.id]
+		if !ok || r.Kind != "software" {
+			t.Fatalf("%s: fixture should hold a universal listing, got %+v", in.app.Name, r)
+		}
+		if got := EvaluateAppStoreApp(in.app, &r, "26.6.2"); !got.NeedsUpdate || got.Available != "15.4" || got.Note != "" {
+			t.Errorf("%s: got %+v", in.app.Name, got)
+		}
+	}
+	wg := byID[1451685025]
+	if got := EvaluateAppStoreApp(AppStoreApp{BundleID: "com.wireguard.macos", Version: "1.0.16"}, &wg, "26.6.2"); got != (AppStoreUpdate{}) {
+		t.Errorf("WireGuard is current: %+v", got)
 	}
 }
 

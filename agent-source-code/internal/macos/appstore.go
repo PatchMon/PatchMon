@@ -352,25 +352,36 @@ type AppStoreUpdate struct {
 	Note        string
 }
 
-// EvaluateAppStoreApp decides whether an app is outdated. Only results of kind
-// mac-software are trusted; universal "software" entries may track the iOS build.
+// EvaluateAppStoreApp decides whether an app is outdated. A result is trusted
+// when its bundle id matches the installed app; minimumOsVersion is checked only
+// for mac-software, since a universal "software" listing carries the iOS minimum.
 func EvaluateAppStoreApp(app AppStoreApp, r *AppStoreLookupResult, hostOS string) AppStoreUpdate {
 	if r == nil || r.Version == "" {
 		return AppStoreUpdate{}
 	}
-	if CompareLooseVersions(r.Version, app.Version) <= 0 {
+	versionsOK := looseVersionComparable(r.Version) && looseVersionComparable(app.Version)
+	if versionsOK && CompareLooseVersions(r.Version, app.Version) <= 0 {
 		return AppStoreUpdate{}
 	}
 	u := AppStoreUpdate{Available: r.Version}
 	switch {
-	case r.MinimumOSVersion != "" && hostOS != "" && CompareLooseVersions(hostOS, r.MinimumOSVersion) < 0:
-		u.Note = "App Store update requires macOS " + r.MinimumOSVersion
-	case r.Kind != "mac-software":
+	case !versionsOK || r.BundleID == "" || r.BundleID != app.BundleID:
 		u.Note = "App Store version check is low confidence for this app"
+	case r.Kind == "mac-software" && r.MinimumOSVersion != "" && hostOS != "" && CompareLooseVersions(hostOS, r.MinimumOSVersion) < 0:
+		u.Note = "App Store update requires macOS " + r.MinimumOSVersion
 	default:
 		u.NeedsUpdate = true
 	}
 	return u
+}
+
+func looseVersionComparable(v string) bool {
+	tokens := strings.FieldsFunc(v, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if len(tokens) == 0 {
+		return false
+	}
+	_, err := strconv.ParseUint(tokens[0], 10, 64)
+	return err == nil
 }
 
 // CompareLooseVersions compares dotted versions segment by segment, numerically
