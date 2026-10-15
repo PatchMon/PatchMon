@@ -708,7 +708,12 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 	//      DeleteHostPackagesByHostID has already cleared this host's rows,
 	//      so no ON CONFLICT path is needed.
 	if sections.Packages && len(payload.Packages) > 0 {
-		pkgPayload, err := buildPackageUpsertPayload(payload.Packages)
+		macOS := IsMacOSHost(&payload.PackageManager, payload.OSType)
+		upsertInput := payload.Packages
+		if macOS {
+			upsertInput = withoutCategories(payload.Packages)
+		}
+		pkgPayload, err := buildPackageUpsertPayload(upsertInput)
 		if err != nil {
 			return nil, fmt.Errorf("build package upsert payload: %w", err)
 		}
@@ -741,14 +746,13 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 		}
 		// buildHostPackagesPayload below is the real correctness check: it
 		// errors if any payload.Packages name is still missing from nameToID.
-		macOS := IsMacOSHost(&payload.PackageManager, payload.OSType)
 		if macOS {
-			metaPayload, err := buildMacOSMetadataPayload(payload.Packages)
+			catPayload, err := buildPackageCategoryPayload(payload.Packages)
 			if err != nil {
-				return nil, fmt.Errorf("build macOS metadata payload: %w", err)
+				return nil, fmt.Errorf("build package category payload: %w", err)
 			}
-			if err := q.UpdatePackagesMacOSMetadata(ctx, metaPayload); err != nil {
-				return nil, fmt.Errorf("UpdatePackagesMacOSMetadata: %w", err)
+			if err := q.FillMissingPackageCategories(ctx, catPayload); err != nil {
+				return nil, fmt.Errorf("FillMissingPackageCategories: %w", err)
 			}
 		}
 
@@ -1032,6 +1036,12 @@ type hostPackageRow struct {
 	WUABrowseOnly      *bool    `json:"wua_browse_only"`
 	WUAUpdateType      string   `json:"wua_update_type"`
 	InstalledOnRequest *bool    `json:"installed_on_request"`
+	Homepage           string   `json:"homepage"`
+	Deprecated         bool     `json:"deprecated"`
+	Disabled           bool     `json:"disabled"`
+	DeprecationReason  string   `json:"deprecation_reason"`
+	AutoUpdates        bool     `json:"auto_updates"`
+	Category           string   `json:"category"`
 }
 
 // buildHostPackagesPayload encodes host_packages rows as a jsonb array suitable
@@ -1091,8 +1101,20 @@ func buildHostPackagesPayload(
 			storeApp := true
 			row.WingetStoreApp = &storeApp
 		}
-		if macOS {
+		if macOS && isMacOSCategory(p.Category) {
+			row.Category = p.Category
+		}
+		if macOS && (isHomebrewCategory(p.Category) || p.Category == macOSAppStoreCategory) {
+			row.Homepage = validPackageHomepage(p.Homepage)
+		}
+		if macOS && isHomebrewCategory(p.Category) {
 			row.InstalledOnRequest = p.InstalledOnRequest
+			row.Deprecated = p.Deprecated
+			row.Disabled = p.Disabled
+			row.AutoUpdates = p.AutoUpdates
+			if p.Deprecated || p.Disabled {
+				row.DeprecationReason = truncateRunes(strings.TrimSpace(p.DeprecationReason), maxPackageDeprecationReasonLen)
+			}
 		}
 
 		// Windows Update entries carry WUA metadata. The agent flags them by
@@ -1124,37 +1146,36 @@ const (
 	maxPackageDeprecationReasonLen = 512
 )
 
-type macOSMetadataRow struct {
-	Name              string  `json:"name"`
-	Homepage          *string `json:"homepage"`
-	Deprecated        bool    `json:"deprecated"`
-	Disabled          bool    `json:"disabled"`
-	DeprecationReason *string `json:"deprecation_reason"`
-	AutoUpdates       bool    `json:"auto_updates"`
+const macOSAppStoreCategory = "app-store"
+
+func isHomebrewCategory(category string) bool {
+	return category == "formula" || category == "cask"
 }
 
-func buildMacOSMetadataPayload(packages []ReportPackage) ([]byte, error) {
-	rows := make([]macOSMetadataRow, 0, len(packages))
-	seen := make(map[string]struct{}, len(packages))
+func isMacOSCategory(category string) bool {
+	return isHomebrewCategory(category) || category == macOSAppStoreCategory || category == "macos-update"
+}
+
+func withoutCategories(packages []ReportPackage) []ReportPackage {
+	out := make([]ReportPackage, len(packages))
+	copy(out, packages)
+	for i := range out {
+		out[i].Category = ""
+	}
+	return out
+}
+
+type packageCategoryRow struct {
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
+func buildPackageCategoryPayload(packages []ReportPackage) ([]byte, error) {
+	rows := make([]packageCategoryRow, 0, len(packages))
 	for i := range packages {
-		p := &packages[i]
-		if _, dup := seen[p.Name]; dup {
-			continue
+		if packages[i].Category != "" {
+			rows = append(rows, packageCategoryRow{Name: packages[i].Name, Category: packages[i].Category})
 		}
-		seen[p.Name] = struct{}{}
-		row := macOSMetadataRow{
-			Name:        p.Name,
-			Deprecated:  p.Deprecated,
-			Disabled:    p.Disabled,
-			AutoUpdates: p.AutoUpdates,
-		}
-		if h := validPackageHomepage(p.Homepage); h != "" {
-			row.Homepage = &h
-		}
-		if r := truncateRunes(strings.TrimSpace(sanitizeText(p.DeprecationReason)), maxPackageDeprecationReasonLen); r != "" && (p.Deprecated || p.Disabled) {
-			row.DeprecationReason = &r
-		}
-		rows = append(rows, row)
 	}
 	return json.Marshal(rows)
 }

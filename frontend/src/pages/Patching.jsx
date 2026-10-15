@@ -264,6 +264,7 @@ const Patching = () => {
 		},
 		patchType: run.patch_type,
 		windowsScope: run.windows_scope || null,
+		macosScope: run.macos_scope || null,
 		packageNames:
 			Array.isArray(run.package_names) && run.package_names.length > 0
 				? run.package_names
@@ -563,6 +564,11 @@ const Patching = () => {
 						approveWizardRuns
 							.filter((r) => r.windowsScope)
 							.map((r) => [r.runId, r.windowsScope]),
+					)}
+					macosScopeByRun={Object.fromEntries(
+						approveWizardRuns
+							.filter((r) => r.macosScope)
+							.map((r) => [r.runId, r.macosScope]),
 					)}
 					onSuccess={handleApproveWizardSuccess}
 				/>

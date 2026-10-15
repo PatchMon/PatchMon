@@ -131,6 +131,7 @@ type Querier interface {
 	CountComplianceScansHistory(ctx context.Context, arg CountComplianceScansHistoryParams) (int64, error)
 	CountContainers(ctx context.Context, arg CountContainersParams) (int32, error)
 	CountContainersByImageID(ctx context.Context, imageID *string) (int32, error)
+	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
 	CountDockerHosts(ctx context.Context) (int32, error)
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)
@@ -237,6 +238,9 @@ type Querier interface {
 	DismissHostIdentityConflict(ctx context.Context, id string) (int64, error)
 	ExistsByUsernameOrEmail(ctx context.Context, arg ExistsByUsernameOrEmailParams) (bool, error)
 	ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatchPolicyExclusionParams) (bool, error)
+	// macOS reports upsert packages without a category so they never overwrite one
+	// set by another host; this fills it only where none exists. Rows are already locked by the upsert.
+	FillMissingPackageCategories(ctx context.Context, payload []byte) error
 	FindSessionByUserAndDevice(ctx context.Context, arg FindSessionByUserAndDeviceParams) (UserSession, error)
 	FindSessionByUserAndDeviceID(ctx context.Context, arg FindSessionByUserAndDeviceIDParams) (UserSession, error)
 	FindSessionWithTfaBypass(ctx context.Context, arg FindSessionWithTfaBypassParams) (FindSessionWithTfaBypassRow, error)
@@ -630,9 +634,6 @@ type Querier interface {
 	UpdateLastLogin(ctx context.Context, arg UpdateLastLoginParams) error
 	UpdateNotificationDestination(ctx context.Context, arg UpdateNotificationDestinationParams) (NotificationDestination, error)
 	UpdateNotificationRoute(ctx context.Context, arg UpdateNotificationRouteParams) (NotificationRoute, error)
-	// Runs after BulkUpsertPackages in the same transaction, which already holds
-	// the row locks in name order, so this takes no new locks. Rows only from macOS hosts.
-	UpdatePackagesMacOSMetadata(ctx context.Context, payload []byte) error
 	UpdatePassword(ctx context.Context, arg UpdatePasswordParams) error
 	UpdatePatchPolicy(ctx context.Context, arg UpdatePatchPolicyParams) error
 	// Terminal cancelled state set by the agent's late "cancelled" stage report.

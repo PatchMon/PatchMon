@@ -149,12 +149,7 @@ CREATE TABLE IF NOT EXISTS packages (
     category TEXT,
     latest_version TEXT,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP(3) NOT NULL,
-    homepage TEXT,
-    deprecated BOOLEAN NOT NULL DEFAULT false,
-    disabled BOOLEAN NOT NULL DEFAULT false,
-    deprecation_reason TEXT,
-    auto_updates BOOLEAN NOT NULL DEFAULT false
+    updated_at TIMESTAMP(3) NOT NULL
 );
 
 -- repositories
@@ -351,6 +346,12 @@ CREATE TABLE IF NOT EXISTS host_packages (
     wua_browse_only BOOLEAN,
     wua_update_type TEXT,
     installed_on_request BOOLEAN,
+    homepage TEXT,
+    deprecated BOOLEAN NOT NULL DEFAULT false,
+    disabled BOOLEAN NOT NULL DEFAULT false,
+    deprecation_reason TEXT,
+    auto_updates BOOLEAN NOT NULL DEFAULT false,
+    category TEXT,
     UNIQUE(host_id, package_id)
 );
 

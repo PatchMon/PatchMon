@@ -48,19 +48,47 @@ type PackageRepoRef struct {
 
 // PackageWithStats is a package with host counts and stats.
 type PackageWithStats struct {
-	ID                string           `json:"id"`
-	Name              string           `json:"name"`
-	Description       *string          `json:"description"`
-	Category          *string          `json:"category"`
-	LatestVersion     *string          `json:"latest_version"`
-	CreatedAt         time.Time        `json:"created_at"`
-	PackageHostsCount int              `json:"packageHostsCount"`
-	PackageHosts      []PackageHostRef `json:"packageHosts"`
-	Stats             PackageStats     `json:"stats"`
-	SourceRepos       []PackageRepoRef `json:"sourceRepos"`
-	models.PackageMacOSMetadata
+	ID                  string           `json:"id"`
+	Name                string           `json:"name"`
+	Description         *string          `json:"description"`
+	Category            *string          `json:"category"`
+	LatestVersion       *string          `json:"latest_version"`
+	CreatedAt           time.Time        `json:"created_at"`
+	PackageHostsCount   int              `json:"packageHostsCount"`
+	PackageHosts        []PackageHostRef `json:"packageHosts"`
+	Stats               PackageStats     `json:"stats"`
+	SourceRepos         []PackageRepoRef `json:"sourceRepos"`
+	DeprecatedHostCount int              `json:"deprecated_host_count"`
 	// Set only when the list is filtered to one host.
-	InstalledOnRequest *bool `json:"installed_on_request"`
+	Homepage           *string `json:"homepage,omitempty"`
+	Deprecated         *bool   `json:"deprecated,omitempty"`
+	Disabled           *bool   `json:"disabled,omitempty"`
+	DeprecationReason  *string `json:"deprecation_reason,omitempty"`
+	AutoUpdates        *bool   `json:"auto_updates,omitempty"`
+	InstalledOnRequest *bool   `json:"installed_on_request,omitempty"`
+}
+
+// MacOSHostPackageFields are per-host fields only macOS rows carry: the package category,
+// homepage (Homebrew and App Store), and Homebrew state (formula and cask only).
+type MacOSHostPackageFields struct {
+	Category           *string `json:"category"`
+	Homepage           *string `json:"homepage"`
+	Deprecated         bool    `json:"deprecated"`
+	Disabled           bool    `json:"disabled"`
+	DeprecationReason  *string `json:"deprecationReason"`
+	AutoUpdates        bool    `json:"autoUpdates"`
+	InstalledOnRequest *bool   `json:"installedOnRequest"`
+}
+
+// MacOSHostPackageFieldsSnake is MacOSHostPackageFields for endpoints that use snake_case keys.
+type MacOSHostPackageFieldsSnake struct {
+	Category           *string `json:"category"`
+	Homepage           *string `json:"homepage"`
+	Deprecated         bool    `json:"deprecated"`
+	Disabled           bool    `json:"disabled"`
+	DeprecationReason  *string `json:"deprecation_reason"`
+	AutoUpdates        bool    `json:"auto_updates"`
+	InstalledOnRequest *bool   `json:"installed_on_request"`
 }
 
 // orEmptyRepos returns an empty slice instead of nil so JSON serialises as [] not null.
@@ -73,14 +101,14 @@ func orEmptyRepos(r []PackageRepoRef) []PackageRepoRef {
 
 // PackageHostRef is a host reference in package list.
 type PackageHostRef struct {
-	HostID             string  `json:"hostId"`
-	FriendlyName       string  `json:"friendlyName"`
-	OSType             string  `json:"osType"`
-	CurrentVersion     string  `json:"currentVersion"`
-	AvailableVersion   *string `json:"availableVersion"`
-	NeedsUpdate        bool    `json:"needsUpdate"`
-	IsSecurityUpdate   bool    `json:"isSecurityUpdate"`
-	InstalledOnRequest *bool   `json:"installedOnRequest"`
+	HostID           string  `json:"hostId"`
+	FriendlyName     string  `json:"friendlyName"`
+	OSType           string  `json:"osType"`
+	CurrentVersion   string  `json:"currentVersion"`
+	AvailableVersion *string `json:"availableVersion"`
+	NeedsUpdate      bool    `json:"needsUpdate"`
+	IsSecurityUpdate bool    `json:"isSecurityUpdate"`
+	MacOSHostPackageFields
 	Patchability
 }
 
@@ -209,17 +237,36 @@ func (s *PackagesStore) List(ctx context.Context, p ListParams) ([]PackageWithSt
 		reposByPkg[r.PackageID] = append(reposByPkg[r.PackageID], ref)
 	}
 
+	deprecatedHosts := make(map[string]int32)
+	if !hostScoped(filters) {
+		counts, err := d.Queries.CountDeprecatedHostsByPackageIDs(ctx, ids)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		for _, c := range counts {
+			deprecatedHosts[c.PackageID] = c.HostCount
+		}
+	}
+
 	hostsByPkg := make(map[string][]PackageHostRef)
 	for _, r := range hostRefs {
 		ref := PackageHostRef{
-			HostID:             r.HostID,
-			FriendlyName:       r.FriendlyName,
-			OSType:             r.OsType,
-			CurrentVersion:     r.CurrentVersion,
-			AvailableVersion:   r.AvailableVersion,
-			NeedsUpdate:        r.NeedsUpdate,
-			IsSecurityUpdate:   r.IsSecurityUpdate,
-			InstalledOnRequest: r.InstalledOnRequest,
+			HostID:           r.HostID,
+			FriendlyName:     r.FriendlyName,
+			OSType:           r.OsType,
+			CurrentVersion:   r.CurrentVersion,
+			AvailableVersion: r.AvailableVersion,
+			NeedsUpdate:      r.NeedsUpdate,
+			IsSecurityUpdate: r.IsSecurityUpdate,
+			MacOSHostPackageFields: MacOSHostPackageFields{
+				Category:           r.HostCategory,
+				Homepage:           r.Homepage,
+				Deprecated:         r.Deprecated,
+				Disabled:           r.Disabled,
+				DeprecationReason:  r.DeprecationReason,
+				AutoUpdates:        r.AutoUpdates,
+				InstalledOnRequest: r.InstalledOnRequest,
+			},
 			Patchability: Patchability{
 				Patchable:          r.Patchable,
 				NotPatchableReason: r.NotPatchableReason,
@@ -252,9 +299,18 @@ func (s *PackagesStore) List(ctx context.Context, p ListParams) ([]PackageWithSt
 				UpdatesNeeded:   updatesNeeded,
 				SecurityUpdates: securityUpdates,
 			},
-			SourceRepos:          orEmptyRepos(reposByPkg[p.ID]),
-			PackageMacOSMetadata: p.PackageMacOSMetadata,
-			InstalledOnRequest:   p.InstalledOnRequest,
+			SourceRepos:         orEmptyRepos(reposByPkg[p.ID]),
+			DeprecatedHostCount: int(p.DeprecatedHostCount),
+		}
+		if !hostScoped(filters) {
+			out[i].DeprecatedHostCount = int(deprecatedHosts[p.ID])
+		} else {
+			out[i].Homepage = p.Homepage
+			out[i].Deprecated = &p.Deprecated
+			out[i].Disabled = &p.Disabled
+			out[i].DeprecationReason = p.DeprecationReason
+			out[i].AutoUpdates = &p.AutoUpdates
+			out[i].InstalledOnRequest = p.InstalledOnRequest
 		}
 	}
 	return out, int(total), totalInstalls, nil
@@ -317,7 +373,15 @@ func (s *PackagesStore) GetByID(ctx context.Context, id string) (*PackageDetail,
 			WUAUpdateType:      r.WuaUpdateType,
 			IsFeatureUpgrade:   r.IsFeatureUpgrade,
 			PendingRestart:     r.PendingRestart,
-			InstalledOnRequest: r.InstalledOnRequest,
+			MacOSHostPackageFieldsSnake: MacOSHostPackageFieldsSnake{
+				Category:           r.HostCategory,
+				Homepage:           r.Homepage,
+				Deprecated:         r.Deprecated,
+				Disabled:           r.Disabled,
+				DeprecationReason:  r.DeprecationReason,
+				AutoUpdates:        r.AutoUpdates,
+				InstalledOnRequest: r.InstalledOnRequest,
+			},
 			Hosts: HostPackageHostRef{
 				ID:           r.HostID,
 				FriendlyName: r.HostFriendlyName,
@@ -422,7 +486,7 @@ type HostPackageWithHost struct {
 	WUAUpdateType      string             `json:"wua_update_type,omitempty"`
 	IsFeatureUpgrade   bool               `json:"is_feature_upgrade,omitempty"`
 	PendingRestart     bool               `json:"pending_restart,omitempty"`
-	InstalledOnRequest *bool              `json:"installed_on_request"`
+	MacOSHostPackageFieldsSnake
 }
 
 // HostPackageHostRef has host fields for package detail.
@@ -473,21 +537,21 @@ type GetHostsParams struct {
 
 // PackageHostEntry is a host where package is installed.
 type PackageHostEntry struct {
-	HostID             string    `json:"hostId"`
-	FriendlyName       string    `json:"friendlyName"`
-	Hostname           *string   `json:"hostname"`
-	OSType             string    `json:"osType"`
-	OSVersion          string    `json:"osVersion"`
-	LastUpdate         time.Time `json:"lastUpdate"`
-	CurrentVersion     string    `json:"currentVersion"`
-	AvailableVersion   *string   `json:"availableVersion"`
-	NeedsUpdate        bool      `json:"needsUpdate"`
-	IsSecurityUpdate   bool      `json:"isSecurityUpdate"`
-	LastChecked        time.Time `json:"lastChecked"`
-	NeedsReboot        *bool     `json:"needsReboot"`
-	RebootReason       *string   `json:"rebootReason"`
-	SourceRepoName     *string   `json:"sourceRepoName"`
-	InstalledOnRequest *bool     `json:"installedOnRequest"`
+	HostID           string    `json:"hostId"`
+	FriendlyName     string    `json:"friendlyName"`
+	Hostname         *string   `json:"hostname"`
+	OSType           string    `json:"osType"`
+	OSVersion        string    `json:"osVersion"`
+	LastUpdate       time.Time `json:"lastUpdate"`
+	CurrentVersion   string    `json:"currentVersion"`
+	AvailableVersion *string   `json:"availableVersion"`
+	NeedsUpdate      bool      `json:"needsUpdate"`
+	IsSecurityUpdate bool      `json:"isSecurityUpdate"`
+	LastChecked      time.Time `json:"lastChecked"`
+	NeedsReboot      *bool     `json:"needsReboot"`
+	RebootReason     *string   `json:"rebootReason"`
+	SourceRepoName   *string   `json:"sourceRepoName"`
+	MacOSHostPackageFields
 	Patchability
 }
 
@@ -543,21 +607,29 @@ func (s *PackagesStore) GetHosts(ctx context.Context, packageIDOrName string, p 
 	out := make([]PackageHostEntry, len(rows))
 	for i, r := range rows {
 		out[i] = PackageHostEntry{
-			HostID:             r.ID,
-			FriendlyName:       r.FriendlyName,
-			Hostname:           r.Hostname,
-			OSType:             r.OsType,
-			OSVersion:          r.OsVersion,
-			LastUpdate:         pgTime(r.LastUpdate),
-			CurrentVersion:     r.CurrentVersion,
-			AvailableVersion:   r.AvailableVersion,
-			NeedsUpdate:        r.NeedsUpdate,
-			IsSecurityUpdate:   r.IsSecurityUpdate,
-			LastChecked:        pgTime(r.LastChecked),
-			NeedsReboot:        r.NeedsReboot,
-			RebootReason:       r.RebootReason,
-			SourceRepoName:     r.SourceRepoName,
-			InstalledOnRequest: r.InstalledOnRequest,
+			HostID:           r.ID,
+			FriendlyName:     r.FriendlyName,
+			Hostname:         r.Hostname,
+			OSType:           r.OsType,
+			OSVersion:        r.OsVersion,
+			LastUpdate:       pgTime(r.LastUpdate),
+			CurrentVersion:   r.CurrentVersion,
+			AvailableVersion: r.AvailableVersion,
+			NeedsUpdate:      r.NeedsUpdate,
+			IsSecurityUpdate: r.IsSecurityUpdate,
+			LastChecked:      pgTime(r.LastChecked),
+			NeedsReboot:      r.NeedsReboot,
+			RebootReason:     r.RebootReason,
+			SourceRepoName:   r.SourceRepoName,
+			MacOSHostPackageFields: MacOSHostPackageFields{
+				Category:           r.HostCategory,
+				Homepage:           r.Homepage,
+				Deprecated:         r.Deprecated,
+				Disabled:           r.Disabled,
+				DeprecationReason:  r.DeprecationReason,
+				AutoUpdates:        r.AutoUpdates,
+				InstalledOnRequest: r.InstalledOnRequest,
+			},
 			Patchability: Patchability{
 				Patchable:          r.Patchable,
 				NotPatchableReason: r.NotPatchableReason,

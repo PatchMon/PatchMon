@@ -88,24 +88,12 @@ export const copyText = async (text) => {
 export const APP_STORE_PATCH_NOTE =
 	"App Store updates are applied only when mas is installed and signed in on the Mac. Otherwise, update these apps through the App Store.";
 
-export const isAppStorePackage = (pkg) =>
-	[pkg?.category, pkg?.source_repository, pkg?.sourceRepository].some(
-		(v) => (v || "").toLowerCase() === "app-store",
-	);
-
 export const MAC_PACKAGE_SOURCE_LABELS = {
 	"app-store": "App Store",
 	formula: "Homebrew",
 	cask: "Homebrew cask",
 	"macos-update": "macOS update",
 };
-
-export const MAC_PACKAGE_SOURCE_FILTERS = [
-	{ value: "formula,cask", label: "Homebrew" },
-	{ value: "cask", label: "Homebrew casks" },
-	{ value: "app-store", label: "App Store" },
-	{ value: "macos-update", label: "macOS updates" },
-];
 
 export const macPackageSource = (pkg) => {
 	const category = (pkg?.category || "").toLowerCase();
@@ -118,8 +106,19 @@ export const packageCategoryLabel = (category) =>
 export const POSSIBLE_APP_STORE_UPDATE_TOOLTIP =
 	"Apple's catalogue may list the iPhone/iPad version for this app; check the App Store.";
 
+export const isMacHostRow = (row) =>
+	!!row &&
+	isMacOSHost({
+		os_type: row.osType ?? row.os_type ?? row.hosts?.os_type,
+	});
+
+export const macRowSource = (_pkg, row) =>
+	isMacHostRow(row) ? macPackageSource(row) : null;
+
+export const firstMacHostRow = (rows) => (rows || []).find(isMacHostRow);
+
 export const possibleAppStoreUpdate = (pkg, hostRow) => {
-	if (macPackageSource(pkg) !== "app-store" || !hostRow) return null;
+	if (macRowSource(pkg, hostRow) !== "app-store") return null;
 	const available = hostRow.availableVersion ?? hostRow.available_version;
 	const current = hostRow.currentVersion ?? hostRow.current_version;
 	const needsUpdate = hostRow.needsUpdate ?? hostRow.needs_update;
@@ -151,8 +150,18 @@ const pick = (sources, ...keys) => {
 	return undefined;
 };
 
+const EMPTY_BREW_METADATA = {
+	deprecated: false,
+	disabled: false,
+	deprecationReason: "",
+	autoUpdates: false,
+	isDependency: false,
+	homepage: null,
+};
+
 export const brewMetadata = (pkg, hostRow) => {
-	const sources = [hostRow, pkg];
+	if (!macRowSource(pkg, hostRow)) return EMPTY_BREW_METADATA;
+	const sources = [hostRow];
 	return {
 		deprecated: pick(sources, "deprecated") === true,
 		disabled: pick(sources, "disabled") === true,
@@ -163,4 +172,10 @@ export const brewMetadata = (pkg, hostRow) => {
 			pick(sources, "installedOnRequest", "installed_on_request") === false,
 		homepage: safeHomepage(pick(sources, "homepage")),
 	};
+};
+
+export const deprecatedOnMacsHint = (pkg) => {
+	const count = Number(pkg?.deprecated_host_count ?? pkg?.deprecatedHostCount);
+	if (!(count > 0)) return null;
+	return `Deprecated on ${count} Mac${count === 1 ? "" : "s"}`;
 };

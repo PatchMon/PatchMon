@@ -467,7 +467,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					case "windows":
 						err = runPatchWindows(msg.patchRunID, msg.windowsPatch, msg.patchParseError)
 					case "darwin":
-						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun)
+						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.macosScope)
 					default:
 						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun)
 					}
@@ -1379,6 +1379,7 @@ type wsMsg struct {
 	packageNames    []string
 	dryRun          bool
 	windowsPatch    packages.WindowsPatchRequest
+	macosScope      packages.MacOSPatchScope
 	patchParseError string
 	sshProxyData    string // SSH input data
 	// RDP proxy fields
@@ -1889,6 +1890,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			DryRun         bool                          `json:"dry_run"`
 			Targets        []packages.WindowsPatchTarget `json:"targets"`
 			IncludeUpdates *bool                         `json:"include_updates"`
+			MacOSScope     *packages.MacOSPatchScopeJSON `json:"macos_scope"`
 			IncludeApps    *bool                         `json:"include_apps"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
@@ -1991,6 +1993,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				patchType:    patchType,
 				packageNames: packageNames,
 				dryRun:       payload.DryRun,
+				macosScope:   payload.MacOSScope.Scope(),
 			})
 		case "compliance_scan":
 			// Validate profile ID to prevent command injection

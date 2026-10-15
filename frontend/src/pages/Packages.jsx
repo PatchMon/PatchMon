@@ -29,10 +29,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
 	BrewStatusBadges,
+	DeprecatedOnMacsHint,
 	HomepageLink,
 	MacPackageSourceBadge,
+	MacPackageSourceIcon,
 	PossibleAppStoreUpdate,
 } from "../components/macos/MacPackageSourceBadge";
+import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../components/macos/macSourceSegments";
 import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
 import { useAuth } from "../contexts/AuthContext";
@@ -42,11 +45,11 @@ import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, packagesAPI } from "../utils/api";
 import {
 	APP_STORE_PATCH_NOTE,
-	isAppStorePackage,
+	firstMacHostRow,
 	isMacOSHost,
-	MAC_PACKAGE_SOURCE_FILTERS,
+	MAC_PACKAGE_SOURCE_LABELS,
 	MACOS_PATCH_ALL_TITLE,
-	macPackageSource,
+	macRowSource,
 	packageCategoryLabel,
 	possibleAppStoreUpdate,
 } from "../utils/macosAgent";
@@ -86,6 +89,7 @@ function formatRepoName(name) {
 }
 
 const PACKAGE_COLUMN_WIDTH = {
+	category: "w-40",
 	packageHosts: "w-28",
 	status: "w-56",
 	latestVersion: "w-40",
@@ -224,10 +228,11 @@ const Packages = () => {
 	const [columnConfig, setColumnConfig] = useState(() => {
 		const defaultConfig = [
 			{ id: "name", label: "Package", visible: true, order: 0 },
-			{ id: "packageHosts", label: "Installed On", visible: true, order: 1 },
-			{ id: "status", label: "Status", visible: true, order: 2 },
-			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
-			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
+			{ id: "category", label: "Category", visible: true, order: 1 },
+			{ id: "packageHosts", label: "Installed On", visible: true, order: 2 },
+			{ id: "status", label: "Status", visible: true, order: 3 },
+			{ id: "latestVersion", label: "Latest Version", visible: true, order: 4 },
+			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 5 },
 		];
 
 		const saved = localStorage.getItem("packages-column-config");
@@ -245,6 +250,13 @@ const Packages = () => {
 		}
 		return defaultConfig;
 	});
+
+	const columnLabel = (column) =>
+		column.id === "category"
+			? hasMacHosts
+				? "Source"
+				: "Category"
+			: column.label;
 
 	// Update column configuration
 	const updateColumnConfig = (newConfig) => {
@@ -536,6 +548,11 @@ const Packages = () => {
 			? pkg.packageHosts?.find((h) => h.hostId === hostFilter)
 			: undefined;
 
+	const macRowFor = (pkg) =>
+		hostFilter && hostFilter !== "all"
+			? hostScopedRow(pkg)
+			: firstMacHostRow(pkg.packageHosts);
+
 	const possibleUpdateRowFor = (pkg) =>
 		hostFilter && hostFilter !== "all"
 			? pkg.packageHosts?.find((h) => h.hostId === hostFilter)
@@ -550,7 +567,9 @@ const Packages = () => {
 	}, [packages]);
 	const paginatedPackages = filteredAndSortedPackages;
 	const selectedIncludesAppStore = paginatedPackages.some(
-		(p) => selectedPackages.includes(p.name) && isAppStorePackage(p),
+		(p) =>
+			selectedPackages.includes(p.name) &&
+			macRowSource(p, macRowFor(p)) === "app-store",
 	);
 	const selectableOnPage = paginatedPackages.filter(isPackageSelectable);
 	const allSelectableOnPageSelected =
@@ -635,10 +654,11 @@ const Packages = () => {
 	const resetColumns = () => {
 		const defaultConfig = [
 			{ id: "name", label: "Package", visible: true, order: 0 },
-			{ id: "packageHosts", label: "Installed On", visible: true, order: 1 },
-			{ id: "status", label: "Status", visible: true, order: 2 },
-			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
-			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
+			{ id: "category", label: "Category", visible: true, order: 1 },
+			{ id: "packageHosts", label: "Installed On", visible: true, order: 2 },
+			{ id: "status", label: "Status", visible: true, order: 3 },
+			{ id: "latestVersion", label: "Latest Version", visible: true, order: 4 },
+			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 5 },
 		];
 		updateColumnConfig(defaultConfig);
 	};
@@ -662,19 +682,11 @@ const Packages = () => {
 								>
 									{pkg.name}
 								</div>
-								{macPackageSource(pkg) ? (
-									<div className="mt-0.5 flex flex-wrap items-center gap-1">
-										<MacPackageSourceBadge pkg={pkg} />
-										<BrewStatusBadges pkg={pkg} hostRow={hostScopedRow(pkg)} />
-									</div>
-								) : (
-									pkg.category && (
-										<div className="text-xs text-secondary-400 dark:text-white">
-											Category: {pkg.category}
-										</div>
-									)
-								)}
-								{macPackageSource(pkg) && pkg.description && (
+								<div className="mt-0.5 flex flex-wrap items-center gap-1 empty:hidden">
+									<BrewStatusBadges pkg={pkg} hostRow={hostScopedRow(pkg)} />
+									{!hostScopedRow(pkg) && <DeprecatedOnMacsHint pkg={pkg} />}
+								</div>
+								{macRowSource(pkg, macRowFor(pkg)) && pkg.description && (
 									<div
 										className="mt-0.5 text-xs text-secondary-500 dark:text-secondary-300 line-clamp-1"
 										title={pkg.description}
@@ -706,6 +718,27 @@ const Packages = () => {
 						)}
 					</div>
 				);
+			case "category": {
+				const macRow = macRowFor(pkg);
+				const source = macRowSource(pkg, macRow);
+				if (source) {
+					return (
+						<span className="inline-flex items-center gap-2 text-sm text-secondary-900 dark:text-white">
+							<MacPackageSourceIcon
+								pkg={pkg}
+								hostRow={macRow}
+								className="h-4 w-4"
+							/>
+							{MAC_PACKAGE_SOURCE_LABELS[source]}
+						</span>
+					);
+				}
+				return (
+					<span className="text-sm text-secondary-900 dark:text-white">
+						{pkg.category ? packageCategoryLabel(pkg.category) : "-"}
+					</span>
+				);
+			}
 			case "packageHosts": {
 				// Show total number of hosts where this package is installed
 				const installedHostsCount =
@@ -1104,6 +1137,37 @@ const Packages = () => {
 
 					{/* Table Controls */}
 					<div className="mb-4 space-y-4">
+						{isMacOSHostFilter && (
+							<fieldset>
+								<legend className="text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider mb-2">
+									Source
+								</legend>
+								<div className="grid grid-cols-2 sm:inline-flex sm:flex-wrap gap-2">
+									{MAC_PACKAGE_SOURCE_SEGMENTS.map((segment) => {
+										const active = categoryFilter === segment.value;
+										const Icon = segment.icon;
+										return (
+											<button
+												key={segment.value}
+												type="button"
+												onClick={() => selectCategoryFilter(segment.value)}
+												aria-pressed={active}
+												className={`flex items-center justify-center gap-2 px-4 py-2 min-h-[44px] md:min-h-0 rounded-md border text-sm font-medium transition-colors ${
+													active
+														? "bg-primary-600 border-primary-600 text-white"
+														: "bg-white dark:bg-secondary-800 border-secondary-300 dark:border-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700"
+												}`}
+											>
+												{Icon && (
+													<Icon className="h-4 w-4" aria-hidden="true" />
+												)}
+												{segment.label}
+											</button>
+										);
+									})}
+								</div>
+							</fieldset>
+						)}
 						<div className="flex flex-col sm:flex-row gap-4">
 							{/* Search */}
 							<div className="flex flex-1">
@@ -1120,34 +1184,23 @@ const Packages = () => {
 							</div>
 
 							{/* Category Filter */}
-							<div className="sm:w-48">
-								<select
-									value={categoryFilter}
-									onChange={(e) => selectCategoryFilter(e.target.value)}
-									aria-label={isMacOSHostFilter ? "Source" : "Category"}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									{isMacOSHostFilter ? (
-										<>
-											<option value="all">All sources</option>
-											{MAC_PACKAGE_SOURCE_FILTERS.map((source) => (
-												<option key={source.value} value={source.value}>
-													{source.label}
-												</option>
-											))}
-										</>
-									) : (
-										<>
-											<option value="all">All Categories</option>
-											{categories.map((category) => (
-												<option key={category} value={category}>
-													{packageCategoryLabel(category)}
-												</option>
-											))}
-										</>
-									)}
-								</select>
-							</div>
+							{!isMacOSHostFilter && (
+								<div className="sm:w-48">
+									<select
+										value={categoryFilter}
+										onChange={(e) => selectCategoryFilter(e.target.value)}
+										aria-label="Category"
+										className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
+									>
+										<option value="all">All Categories</option>
+										{categories.map((category) => (
+											<option key={category} value={category}>
+												{packageCategoryLabel(category)}
+											</option>
+										))}
+									</select>
+								</div>
+							)}
 
 							{/* Update Status Filter */}
 							<div className="sm:w-48">
@@ -1276,7 +1329,15 @@ const Packages = () => {
 														className="text-left flex-1 min-w-0"
 													>
 														<div className="flex items-center gap-3">
-															<Package className="h-5 w-5 text-secondary-400 flex-shrink-0" />
+															{macRowSource(pkg, macRowFor(pkg)) ? (
+																<MacPackageSourceIcon
+																	pkg={pkg}
+																	hostRow={macRowFor(pkg)}
+																	className="h-5 w-5"
+																/>
+															) : (
+																<Package className="h-5 w-5 text-secondary-400 flex-shrink-0" />
+															)}
 															<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 min-w-0">
 																<span
 																	className="line-clamp-2 [overflow-wrap:anywhere]"
@@ -1284,12 +1345,23 @@ const Packages = () => {
 																>
 																	{pkg.name}
 																</span>
-																<span className="flex flex-wrap items-center gap-1">
-																	<MacPackageSourceBadge pkg={pkg} />
+																{macRowSource(pkg, macRowFor(pkg)) && (
+																	<span className="flex items-center gap-1.5 text-xs font-normal text-secondary-500 dark:text-secondary-300">
+																		Source:
+																		<MacPackageSourceBadge
+																			pkg={pkg}
+																			hostRow={macRowFor(pkg)}
+																		/>
+																	</span>
+																)}
+																<span className="flex flex-wrap items-center gap-1 empty:hidden">
 																	<BrewStatusBadges
 																		pkg={pkg}
 																		hostRow={hostScopedRow(pkg)}
 																	/>
+																	{!hostScopedRow(pkg) && (
+																		<DeprecatedOnMacsHint pkg={pkg} />
+																	)}
 																</span>
 																{isWindowsHostFilter && (
 																	<WindowsPackageTags
@@ -1474,12 +1546,12 @@ const Packages = () => {
 																onClick={() => handleSort(column.id)}
 																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200 transition-colors"
 															>
-																{column.label}
+																{columnLabel(column)}
 																{getSortIcon(column.id)}
 															</button>
 														) : (
 															<span className="flex items-center gap-1">
-																{column.label}
+																{columnLabel(column)}
 															</span>
 														)}
 													</th>
@@ -1594,7 +1666,10 @@ const Packages = () => {
 			{/* Column Settings Modal */}
 			{showColumnSettings && (
 				<ColumnSettingsModal
-					columnConfig={columnConfig}
+					columnConfig={columnConfig.map((column) => ({
+						...column,
+						label: columnLabel(column),
+					}))}
 					onClose={() => setShowColumnSettings(false)}
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}

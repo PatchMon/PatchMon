@@ -52,6 +52,9 @@ struct MenuContent: View {
             }
             if let docker = StatusSummary.docker(status.docker) { Text(docker) }
             if let appStore = StatusSummary.appStore(status.appStore) { Text(appStore) }
+            if StatusSummary.showsAppStoreUpdates(status.appStore) {
+                Button("Open App Store Updates…") { NSWorkspace.shared.open(StatusSummary.appStoreUpdatesURL) }
+            }
             if let compliance = StatusSummary.compliance(status.compliance, now: store.now) { Text(compliance) }
             if status.rebootRequired == true { Text("Restart required") }
             if let error = status.lastError { Text("Last error: \(error.prefix(120))") }

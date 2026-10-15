@@ -115,13 +115,13 @@ func TestMacOSInventoryPackages(t *testing.T) {
 		}
 	}
 	osUpdate := pkgs[byName["macOS Tahoe 26.7.1-25G241"]]
-	if osUpdate.CurrentVersion != "26.6.2" || osUpdate.AvailableVersion != "26.7.1" || !osUpdate.NeedsUpdate || osUpdate.Category != MacOSCategoryUpdate || osUpdate.SourceRepository != MacOSSourceSoftwareUpdate {
+	if osUpdate.CurrentVersion != "26.6.2" || osUpdate.AvailableVersion != "26.7.1" || !osUpdate.NeedsUpdate || osUpdate.Category != MacOSCategoryUpdate || osUpdate.SourceRepository != "Apple Software Update" {
 		t.Errorf("os update: %+v", osUpdate)
 	}
 	if safari := pkgs[byName["Safari27.0TahoeAuto-27.0"]]; safari.CurrentVersion != "" {
 		t.Errorf("safari current version should be unknown: %+v", safari)
 	}
-	if herd := pkgs[byName["herd"]]; herd.Category != BrewKindCask || herd.NeedsUpdate || !herd.AutoUpdates || herd.AvailableVersion != "1.30.2" || herd.Homepage == "" || herd.SourceRepository != MacOSSourceHomebrew {
+	if herd := pkgs[byName["herd"]]; herd.Category != BrewKindCask || herd.NeedsUpdate || !herd.AutoUpdates || herd.AvailableVersion != "1.30.2" || herd.Homepage == "" || herd.SourceRepository != "homebrew/cask" {
 		t.Errorf("auto-updating cask must never need an update: %+v", herd)
 	}
 }
@@ -286,11 +286,19 @@ func TestAppStorePackagesAndPlan(t *testing.T) {
 	for _, p := range inv.Packages() {
 		byName[p.Name] = p
 	}
-	if p, ok := byName["Xcode (App Store)"]; !ok || p.Category != MacOSCategoryAppStore || p.SourceRepository != MacOSSourceAppStore {
+	if p, ok := byName["Xcode (App Store)"]; !ok || p.Category != MacOSCategoryAppStore || p.SourceRepository != "Mac App Store" {
 		t.Errorf("clashing name must be suffixed: %v", byName)
 	}
-	if p := byName["Slack"]; !p.NeedsUpdate || p.AvailableVersion != "4.52" {
+	if p := byName["Slack"]; !p.NeedsUpdate || p.AvailableVersion != "4.52" || p.Homepage != "https://apps.apple.com/app/id803453959" {
 		t.Errorf("Slack: %+v", p)
+	}
+	if p := byName["Old"]; p.Homepage != "" {
+		t.Errorf("an app without an adamId must have no store link: %+v", p)
+	}
+	for _, id := range []string{"", "abc", "123/../x", "+1", "-1"} {
+		if got := appStoreURL(id); got != "" {
+			t.Errorf("appStoreURL(%q) = %q", id, got)
+		}
 	}
 	if p := byName["Pages"]; p.NeedsUpdate || p.Description == "" {
 		t.Errorf("low-confidence app must not be outdated: %+v", p)
@@ -357,5 +365,47 @@ func TestBrewMetadataOmittedFromJSON(t *testing.T) {
 		if strings.Contains(string(data), key) {
 			t.Errorf("%s must be omitted when unset: %s", key, data)
 		}
+	}
+}
+
+func TestMacOSPatchScope(t *testing.T) {
+	var none *MacOSPatchScopeJSON
+	if none.Scope() != FullMacOSPatchScope() {
+		t.Error("absent macos_scope must select everything")
+	}
+	var j MacOSPatchScopeJSON
+	if err := json.Unmarshal([]byte(`{"casks": false, "app_store": false}`), &j); err != nil {
+		t.Fatal(err)
+	}
+	s := j.Scope()
+	if !s.Formulae || s.Casks || s.AppStore || !s.SystemUpdates {
+		t.Fatalf("scope: %+v", s)
+	}
+	if got := s.Excluded(); !reflect.DeepEqual(got, []string{"casks", "app_store"}) {
+		t.Errorf("excluded: %v", got)
+	}
+
+	plan := MacOSPatchPlan{
+		Formulae:        []MacOSPatchAction{{Name: "curl", Kind: BrewKindFormula}},
+		Casks:           []MacOSPatchAction{{Name: "firefox", Kind: BrewKindCask}},
+		AppStore:        []MacOSPatchAction{{Name: "803453959", Kind: MacOSCategoryAppStore}},
+		SoftwareUpdates: []MacOSPatchAction{{Name: "Safari", Kind: MacOSCategoryUpdate}},
+		Skipped: []MacOSSkip{
+			{Name: "pinned", Kind: BrewKindFormula}, {Name: "vpn", Kind: BrewKindCask},
+			{Name: "Old", Kind: MacOSCategoryAppStore}, {Name: "macOS 27", Kind: MacOSCategoryUpdate},
+		},
+	}
+	got := plan.Filter(s)
+	if names(got.Formulae)[0] != "curl" || len(got.Casks) != 0 || len(got.AppStore) != 0 || len(got.SoftwareUpdates) != 1 {
+		t.Errorf("filtered plan: %+v", got)
+	}
+	if !reflect.DeepEqual(skipped(got), []string{"pinned", "macOS 27"}) {
+		t.Errorf("skip notes of excluded categories must go: %v", skipped(got))
+	}
+	if all := plan.Filter(FullMacOSPatchScope()); !reflect.DeepEqual(all, plan) {
+		t.Error("full scope must leave the plan unchanged")
+	}
+	if empty := plan.Filter(MacOSPatchScope{}); !empty.Empty() || len(empty.Skipped) != 0 {
+		t.Errorf("empty scope: %+v", empty)
 	}
 }

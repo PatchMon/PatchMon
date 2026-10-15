@@ -2,7 +2,10 @@
 SELECT * FROM packages WHERE id = $1;
 
 -- name: GetCategories :many
-SELECT DISTINCT category FROM packages WHERE category IS NOT NULL AND category != '' ORDER BY category;
+SELECT category FROM packages WHERE category IS NOT NULL AND category != ''
+UNION
+SELECT category FROM host_packages WHERE category IS NOT NULL AND category != ''
+ORDER BY category;
 
 -- name: ListNeedingUpdates :many
 SELECT p.id as pkg_id, p.name as pkg_name, p.description, p.category, p.latest_version,
@@ -42,6 +45,7 @@ ORDER BY p.name;
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
     hp.source_repository_id, hp.installed_on_request,
+    hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
     r.name as source_repo_name, r.url as source_repo_url,
     h.friendly_name as host_friendly_name, h.hostname as host_hostname, h.ip as host_ip,
     h.os_type as host_os_type, h.os_version as host_os_version,
@@ -79,6 +83,7 @@ AND (sqlc.narg('needs_update')::bool IS NULL OR hp.needs_update = sqlc.narg('nee
 WITH ranked_refs AS (
     SELECT hp.package_id, h.id as host_id, h.friendly_name, h.os_type,
         hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update, hp.installed_on_request,
+        hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
         (CASE WHEN h.os_type ILIKE '%windows%'
             THEN hp.needs_update AND (hp.wua_guid IS NOT NULL OR hp.winget_id IS NOT NULL) AND NOT COALESCE(hp.winget_pinned, false) AND NOT COALESCE(hp.winget_store_app, false)
             ELSE hp.needs_update END)::boolean AS patchable,
@@ -105,10 +110,17 @@ WITH ranked_refs AS (
     AND (sqlc.narg('host_id')::text IS NULL OR hp.host_id = sqlc.narg('host_id'))
 )
 SELECT package_id, host_id, friendly_name, os_type, current_version, available_version, needs_update, is_security_update, installed_on_request,
+    homepage, deprecated, disabled, deprecation_reason, auto_updates, host_category,
     patchable, not_patchable_reason, patch_source, wua_browse_only, wua_update_type, is_feature_upgrade, pending_restart
 FROM ranked_refs
 WHERE rn <= 10
 ORDER BY package_id, needs_update DESC, friendly_name ASC;
+
+-- name: CountDeprecatedHostsByPackageIDs :many
+SELECT package_id, COUNT(*)::int AS host_count
+FROM host_packages
+WHERE package_id = ANY(sqlc.arg('package_ids')::text[]) AND (deprecated OR disabled)
+GROUP BY package_id;
 
 -- name: GetSourceReposByPackageIDs :many
 SELECT DISTINCT hp.package_id, r.id as repo_id, r.name as repo_name, r.url as repo_url, r.repo_type
@@ -122,6 +134,7 @@ ORDER BY hp.package_id, r.name;
 SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.last_update, h.needs_reboot, h.reboot_reason,
     hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update, hp.last_checked,
     hp.source_repository_id, r.name as source_repo_name, hp.installed_on_request,
+    hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
     (CASE WHEN h.os_type ILIKE '%windows%'
         THEN hp.needs_update AND (hp.wua_guid IS NOT NULL OR hp.winget_id IS NOT NULL) AND NOT COALESCE(hp.winget_pinned, false) AND NOT COALESCE(hp.winget_store_app, false)
         ELSE hp.needs_update END)::boolean AS patchable,

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	brewMetadata,
+	deprecatedOnMacsHint,
 	enrolmentDeepLink,
 	formatCountdown,
 	isMacOSHost,
 	macPackageSource,
+	macRowSource,
 	packageCategoryLabel,
 	possibleAppStoreUpdate,
 	safeHomepage,
@@ -63,11 +65,13 @@ describe("macPackageSource", () => {
 });
 
 describe("possibleAppStoreUpdate", () => {
-	const app = { category: "app-store", name: "Keynote" };
+	const app = { name: "Keynote" };
 
 	it("flags a differing version that is not marked outdated", () => {
 		expect(
 			possibleAppStoreUpdate(app, {
+				osType: "macOS",
+				category: "app-store",
 				currentVersion: "14.4",
 				availableVersion: "15.4",
 				needsUpdate: false,
@@ -77,6 +81,8 @@ describe("possibleAppStoreUpdate", () => {
 
 	it("ignores real updates, equal versions and other sources", () => {
 		const row = {
+			osType: "macOS",
+			category: "app-store",
 			currentVersion: "10.4.4",
 			availableVersion: "10.4.5",
 			needsUpdate: true,
@@ -84,6 +90,8 @@ describe("possibleAppStoreUpdate", () => {
 		expect(possibleAppStoreUpdate(app, row)).toBeNull();
 		expect(
 			possibleAppStoreUpdate(app, {
+				osType: "macOS",
+				category: "app-store",
 				currentVersion: "15.4",
 				availableVersion: "15.4",
 				needsUpdate: false,
@@ -91,8 +99,8 @@ describe("possibleAppStoreUpdate", () => {
 		).toBeNull();
 		expect(
 			possibleAppStoreUpdate(
-				{ category: "formula" },
-				{ ...row, needsUpdate: false },
+				{},
+				{ ...row, category: "formula", needsUpdate: false },
 			),
 		).toBeNull();
 	});
@@ -121,17 +129,79 @@ describe("brewMetadata", () => {
 		});
 	});
 
-	it("prefers the host row and treats only installed_on_request false as a dependency", () => {
+	it("reads only host-row fields and treats only installedOnRequest false as a dependency", () => {
 		const meta = brewMetadata(
 			{
+				category: "formula",
 				deprecated: true,
-				homepage: "https://a.example",
-				installed_on_request: true,
+				homepage: "https://pkg.example",
 			},
-			{ installed_on_request: false },
+			{
+				osType: "macOS",
+				category: "formula",
+				deprecated: false,
+				installedOnRequest: false,
+				homepage: "https://a.example",
+			},
 		);
-		expect(meta.deprecated).toBe(true);
+		expect(meta.deprecated).toBe(false);
 		expect(meta.isDependency).toBe(true);
 		expect(meta.homepage).toBe("https://a.example/");
+	});
+
+	it("reads snake_case host_packages fields", () => {
+		const meta = brewMetadata(
+			{ category: "formula" },
+			{
+				hosts: { os_type: "macOS" },
+				category: "formula",
+				deprecated: true,
+				deprecation_reason: "unmaintained",
+				auto_updates: true,
+			},
+		);
+		expect(meta.deprecated).toBe(true);
+		expect(meta.deprecationReason).toBe("unmaintained");
+		expect(meta.autoUpdates).toBe(true);
+	});
+
+	it("ignores package-level fields on non-macOS host rows", () => {
+		const meta = brewMetadata(
+			{ category: "formula", deprecated: true, homepage: "https://a.example" },
+			{ osType: "Ubuntu", category: "formula" },
+		);
+		expect(meta.deprecated).toBe(false);
+		expect(meta.homepage).toBeNull();
+	});
+});
+
+describe("macRowSource", () => {
+	it("uses the macOS host row category only", () => {
+		expect(
+			macRowSource(
+				{ category: "net" },
+				{ osType: "macOS", category: "formula" },
+			),
+		).toBe("formula");
+		expect(
+			macRowSource({ category: "formula" }, { osType: "macOS" }),
+		).toBeNull();
+		expect(
+			macRowSource({}, { osType: "Debian", category: "formula" }),
+		).toBeNull();
+		expect(macRowSource({ category: "formula" }, undefined)).toBeNull();
+	});
+});
+
+describe("deprecatedOnMacsHint", () => {
+	it("only renders for a positive count", () => {
+		expect(deprecatedOnMacsHint({ deprecated_host_count: 0 })).toBeNull();
+		expect(deprecatedOnMacsHint({})).toBeNull();
+		expect(deprecatedOnMacsHint({ deprecated_host_count: 1 })).toBe(
+			"Deprecated on 1 Mac",
+		);
+		expect(deprecatedOnMacsHint({ deprecated_host_count: 3 })).toBe(
+			"Deprecated on 3 Macs",
+		);
 	});
 });

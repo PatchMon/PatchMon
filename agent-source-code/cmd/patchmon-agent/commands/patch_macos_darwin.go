@@ -18,7 +18,7 @@ import (
 	"patchmon-agent/internal/packages"
 )
 
-func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool) error {
+func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool, scope packages.MacOSPatchScope) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	patchRunCancels.Store(patchRunID, cancel)
@@ -42,6 +42,12 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	sink.WriteString("Resolving packages against the current inventory...\n")
 	inv, invErr := mgr.Inventory(false)
 	plan := packages.PlanMacOSPatch(inv, patchType == "patch_all", packageNames)
+	if patchType == "patch_all" {
+		plan = plan.Filter(scope)
+		if excluded := scope.Excluded(); len(excluded) > 0 {
+			sink.WriteString("Not selected for this run: " + strings.Join(excluded, ", ") + "\n")
+		}
+	}
 	for _, s := range plan.Skipped {
 		sink.WriteString(macPatchSkipped(s.Name, s.Reason))
 	}

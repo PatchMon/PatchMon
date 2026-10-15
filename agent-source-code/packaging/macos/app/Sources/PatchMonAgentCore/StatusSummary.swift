@@ -40,6 +40,13 @@ public enum StatusSummary {
         return "App Store: " + parts.joined(separator: ", ")
     }
 
+    public static let appStoreUpdatesURL = URL(string: "macappstore://showUpdatesPage")!
+
+    public static func showsAppStoreUpdates(_ appStore: AppStoreStatus?) -> Bool {
+        guard let appStore, appStore.lookupEnabled != false, let outdated = appStore.outdated else { return false }
+        return outdated > 0
+    }
+
     public static func compliance(_ compliance: ComplianceStatus?, now: Date, locale: Locale = .current) -> String? {
         guard let compliance, compliance.available != false else { return nil }
         guard let scanned = compliance.lastScanAt else {

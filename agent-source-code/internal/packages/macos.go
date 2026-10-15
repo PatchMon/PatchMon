@@ -20,10 +20,9 @@ import (
 
 // Source repositories and category reported for macOS packages.
 const (
-	MacOSSourceHomebrew       = "homebrew"
-	MacOSSourceSoftwareUpdate = "softwareupdate"
+	MacOSSourceSoftwareUpdate = macos.SoftwareUpdateRepoName
 	MacOSCategoryUpdate       = "macos-update"
-	MacOSSourceAppStore       = "app-store"
+	MacOSSourceAppStore       = macos.AppStoreRepoName
 	MacOSCategoryAppStore     = "app-store"
 )
 
@@ -222,7 +221,7 @@ func (inv MacOSInventory) Packages() []models.Package {
 			CurrentVersion:   item.Installed,
 			AvailableVersion: item.Available,
 			NeedsUpdate:      item.Outdated,
-			SourceRepository: MacOSSourceHomebrew,
+			SourceRepository: item.Tap,
 
 			Homepage:           item.Homepage,
 			Deprecated:         item.Deprecated,
@@ -257,6 +256,7 @@ func (inv MacOSInventory) Packages() []models.Package {
 			AvailableVersion: e.Update.Available,
 			NeedsUpdate:      e.Update.NeedsUpdate,
 			SourceRepository: MacOSSourceAppStore,
+			Homepage:         appStoreURL(e.App.AdamID),
 		})
 	}
 	return pkgs
@@ -300,6 +300,99 @@ type MacOSPatchPlan struct {
 type MacOSSkip struct {
 	Name   string
 	Reason string
+	Kind   string
+}
+
+// MacOSPatchScope selects which categories a patch_all run touches.
+type MacOSPatchScope struct {
+	Formulae      bool
+	Casks         bool
+	AppStore      bool
+	SystemUpdates bool
+}
+
+// FullMacOSPatchScope selects every category.
+func FullMacOSPatchScope() MacOSPatchScope {
+	return MacOSPatchScope{Formulae: true, Casks: true, AppStore: true, SystemUpdates: true}
+}
+
+// MacOSPatchScopeJSON is the macos_scope object of a run_patch message. A
+// missing object or field means the category is selected.
+type MacOSPatchScopeJSON struct {
+	Formulae      *bool `json:"formulae"`
+	Casks         *bool `json:"casks"`
+	AppStore      *bool `json:"app_store"`
+	SystemUpdates *bool `json:"system_updates"`
+}
+
+// Scope resolves the message's scope, defaulting every category to selected.
+func (j *MacOSPatchScopeJSON) Scope() MacOSPatchScope {
+	s := FullMacOSPatchScope()
+	if j == nil {
+		return s
+	}
+	pick := func(v *bool, def bool) bool {
+		if v == nil {
+			return def
+		}
+		return *v
+	}
+	s.Formulae = pick(j.Formulae, true)
+	s.Casks = pick(j.Casks, true)
+	s.AppStore = pick(j.AppStore, true)
+	s.SystemUpdates = pick(j.SystemUpdates, true)
+	return s
+}
+
+// Excluded names the categories the scope leaves out.
+func (s MacOSPatchScope) Excluded() []string {
+	var out []string
+	for _, c := range []struct {
+		name string
+		on   bool
+	}{{"formulae", s.Formulae}, {"casks", s.Casks}, {"app_store", s.AppStore}, {"system_updates", s.SystemUpdates}} {
+		if !c.on {
+			out = append(out, c.name)
+		}
+	}
+	return out
+}
+
+func (s MacOSPatchScope) includes(kind string) bool {
+	switch kind {
+	case BrewKindFormula:
+		return s.Formulae
+	case BrewKindCask:
+		return s.Casks
+	case MacOSCategoryAppStore:
+		return s.AppStore
+	case MacOSCategoryUpdate:
+		return s.SystemUpdates
+	}
+	return true
+}
+
+// Filter drops the actions and skip notes of categories outside the scope.
+func (p MacOSPatchPlan) Filter(s MacOSPatchScope) MacOSPatchPlan {
+	out := MacOSPatchPlan{}
+	if s.Formulae {
+		out.Formulae = p.Formulae
+	}
+	if s.Casks {
+		out.Casks = p.Casks
+	}
+	if s.AppStore {
+		out.AppStore = p.AppStore
+	}
+	if s.SystemUpdates {
+		out.SoftwareUpdates = p.SoftwareUpdates
+	}
+	for _, sk := range p.Skipped {
+		if s.includes(sk.Kind) {
+			out.Skipped = append(out.Skipped, sk)
+		}
+	}
+	return out
 }
 
 // Empty reports whether the plan has nothing to install.
@@ -343,20 +436,20 @@ func PlanMacOSPatch(inv MacOSInventory, patchAll bool, names []string) MacOSPatc
 			case e.Update.NeedsUpdate:
 				plan.addAppStore(inv, e)
 			case e.Update.Note != "":
-				plan.Skipped = append(plan.Skipped, MacOSSkip{name, e.Update.Note})
+				plan.Skipped = append(plan.Skipped, MacOSSkip{Name: name, Reason: e.Update.Note, Kind: MacOSCategoryAppStore})
 			default:
-				plan.Skipped = append(plan.Skipped, MacOSSkip{name, "already up to date"})
+				plan.Skipped = append(plan.Skipped, MacOSSkip{Name: name, Reason: "already up to date", Kind: MacOSCategoryAppStore})
 			}
 			continue
 		}
 		item, ok := inv.Brew.Resolve(name)
 		switch {
 		case !ok:
-			plan.Skipped = append(plan.Skipped, MacOSSkip{name, "not found in the current inventory"})
+			plan.Skipped = append(plan.Skipped, MacOSSkip{Name: name, Reason: "not found in the current inventory"})
 		case item.AutoUpdates:
-			plan.Skipped = append(plan.Skipped, MacOSSkip{inv.Brew.ReportName(item), "cask updates itself; update it from within the app"})
+			plan.Skipped = append(plan.Skipped, MacOSSkip{Name: inv.Brew.ReportName(item), Reason: "cask updates itself; update it from within the app", Kind: item.Kind})
 		case !item.Outdated:
-			plan.Skipped = append(plan.Skipped, MacOSSkip{inv.Brew.ReportName(item), "already up to date"})
+			plan.Skipped = append(plan.Skipped, MacOSSkip{Name: inv.Brew.ReportName(item), Reason: "already up to date", Kind: item.Kind})
 		default:
 			plan.addBrew(inv.Brew, item)
 		}
@@ -369,9 +462,9 @@ func (p *MacOSPatchPlan) addBrew(inv BrewInventory, item BrewItem) {
 	action := MacOSPatchAction{Name: item.Name, ReportName: report, Version: item.Available, Kind: item.Kind}
 	switch {
 	case item.Pinned:
-		p.Skipped = append(p.Skipped, MacOSSkip{report, "pinned in Homebrew"})
+		p.Skipped = append(p.Skipped, MacOSSkip{Name: report, Reason: "pinned in Homebrew", Kind: item.Kind})
 	case item.Kind == BrewKindCask && item.PkgInstaller:
-		p.Skipped = append(p.Skipped, MacOSSkip{report, "cask installs through a macOS installer package and needs an administrator"})
+		p.Skipped = append(p.Skipped, MacOSSkip{Name: report, Reason: "cask installs through a macOS installer package and needs an administrator", Kind: item.Kind})
 	case item.Kind == BrewKindCask:
 		p.Casks = append(p.Casks, action)
 	default:
@@ -381,7 +474,7 @@ func (p *MacOSPatchPlan) addBrew(inv BrewInventory, item BrewItem) {
 
 func (p *MacOSPatchPlan) addSoftwareUpdate(u macos.SoftwareUpdate) {
 	if u.RequiresRestart() {
-		p.Skipped = append(p.Skipped, MacOSSkip{u.Label, "requires a restart; install it from System Settings"})
+		p.Skipped = append(p.Skipped, MacOSSkip{Name: u.Label, Reason: "requires a restart; install it from System Settings", Kind: MacOSCategoryUpdate})
 		return
 	}
 	p.SoftwareUpdates = append(p.SoftwareUpdates, MacOSPatchAction{Name: u.Label, ReportName: u.Label, Version: u.Version, Kind: MacOSCategoryUpdate})
@@ -390,10 +483,17 @@ func (p *MacOSPatchPlan) addSoftwareUpdate(u macos.SoftwareUpdate) {
 func (p *MacOSPatchPlan) addAppStore(inv MacOSInventory, e AppStoreEntry) {
 	report := inv.AppStoreReportName(e)
 	if e.App.AdamID == "" {
-		p.Skipped = append(p.Skipped, MacOSSkip{report, "no App Store ID; update via the App Store"})
+		p.Skipped = append(p.Skipped, MacOSSkip{Name: report, Reason: "no App Store ID; update via the App Store", Kind: MacOSCategoryAppStore})
 		return
 	}
 	p.AppStore = append(p.AppStore, MacOSPatchAction{Name: e.App.AdamID, ReportName: report, Version: e.Update.Available, Kind: MacOSCategoryAppStore})
+}
+
+func appStoreURL(adamID string) string {
+	if _, err := strconv.ParseUint(adamID, 10, 64); err != nil {
+		return ""
+	}
+	return "https://apps.apple.com/app/id" + adamID
 }
 
 func (inv MacOSInventory) findAppStore(name string) (AppStoreEntry, bool) {

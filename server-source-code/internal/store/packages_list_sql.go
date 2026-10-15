@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -16,17 +15,22 @@ import (
 // call site rendering loop did not need to change. status_rank is used
 // by the SQL for ORDER BY only; it is not surfaced to callers.
 type listPackagesRow struct {
-	ID              string
-	Name            string
-	Description     *string
-	Category        *string
-	LatestVersion   *string
-	CreatedAt       pgtype.Timestamp
-	TotalInstalls   int32
-	UpdatesNeeded   int32
-	SecurityUpdates int32
-	models.PackageMacOSMetadata
-	InstalledOnRequest *bool
+	ID                  string
+	Name                string
+	Description         *string
+	Category            *string
+	LatestVersion       *string
+	CreatedAt           pgtype.Timestamp
+	TotalInstalls       int32
+	UpdatesNeeded       int32
+	SecurityUpdates     int32
+	Homepage            *string
+	Deprecated          bool
+	Disabled            bool
+	DeprecationReason   *string
+	AutoUpdates         bool
+	InstalledOnRequest  *bool
+	DeprecatedHostCount int32
 }
 
 // packagesListSortColumn maps the public sort_key value (as documented in
@@ -140,27 +144,33 @@ func packagesListWhereSQL(filters packagesListFilters, tableAlias string) (strin
 	}
 
 	if filters.Deprecated {
-		b.WriteString(" AND (")
-		b.WriteString(tableAlias)
-		b.WriteString(".deprecated OR ")
-		b.WriteString(tableAlias)
-		b.WriteString(".disabled)")
+		if hostScoped(filters) {
+			b.WriteString(" AND (hph.deprecated OR hph.disabled)")
+		} else {
+			b.WriteString(" AND EXISTS (SELECT 1 FROM host_packages hpd WHERE hpd.package_id = ")
+			b.WriteString(tableAlias)
+			b.WriteString(".id AND (hpd.deprecated OR hpd.disabled))")
+		}
 	}
 
 	if filters.Category != nil && *filters.Category != "" {
-		if cats := splitCategories(*filters.Category); len(cats) == 1 {
-			p := addArg(cats[0])
-			b.WriteString(" AND ")
-			b.WriteString(tableAlias)
-			b.WriteString(".category = ")
-			b.WriteString(p)
-		} else if len(cats) > 1 {
-			p := addArg(cats)
-			b.WriteString(" AND ")
-			b.WriteString(tableAlias)
-			b.WriteString(".category = ANY(")
-			b.WriteString(p)
-			b.WriteString("::text[])")
+		if cats := splitCategories(*filters.Category); len(cats) > 0 {
+			var match string
+			if len(cats) == 1 {
+				match = " = " + addArg(cats[0])
+			} else {
+				match = " = ANY(" + addArg(cats) + "::text[])"
+			}
+			// macOS hosts record their category per host row; other hosts never set it.
+			switch {
+			case !slices.ContainsFunc(cats, isMacOSCategory):
+				b.WriteString(" AND " + tableAlias + ".category" + match)
+			case hostScoped(filters):
+				b.WriteString(" AND COALESCE(hph.category, " + tableAlias + ".category)" + match)
+			default:
+				b.WriteString(" AND (" + tableAlias + ".category" + match +
+					" OR EXISTS (SELECT 1 FROM host_packages hpc WHERE hpc.package_id = " + tableAlias + ".id AND hpc.category" + match + "))")
+			}
 		}
 	}
 
@@ -300,8 +310,9 @@ func listPackagesSQL(filters packagesListFilters, sortKey, sortDir string, limit
            WHEN hph.needs_update THEN 1
            ELSE 2
        END AS status_rank,
-       p.homepage, p.deprecated, p.disabled, p.deprecation_reason, p.auto_updates,
-       hph.installed_on_request
+       hph.homepage, hph.deprecated, hph.disabled, hph.deprecation_reason, hph.auto_updates,
+       hph.installed_on_request,
+       (hph.deprecated OR hph.disabled)::int AS deprecated_host_count
 FROM packages p
 `)
 		b.WriteString(hostJoin)
@@ -317,8 +328,9 @@ WHERE `)
            WHEN COALESCE(s.updates_needed, 0) > 0   THEN 1
            ELSE 2
        END AS status_rank,
-       p.homepage, p.deprecated, p.disabled, p.deprecation_reason, p.auto_updates,
-       NULL::boolean AS installed_on_request
+       NULL::text AS homepage, false AS deprecated, false AS disabled, NULL::text AS deprecation_reason, false AS auto_updates,
+       NULL::boolean AS installed_on_request,
+       0 AS deprecated_host_count
 FROM packages p
 LEFT JOIN mv_package_stats s ON s.package_id = p.id
 WHERE `)
@@ -388,6 +400,7 @@ func runListPackages(ctx context.Context, tx pgx.Tx, filters packagesListFilters
 			&r.DeprecationReason,
 			&r.AutoUpdates,
 			&r.InstalledOnRequest,
+			&r.DeprecatedHostCount,
 		); err != nil {
 			return nil, err
 		}

@@ -121,6 +121,16 @@ private func status(_ json: String) throws -> AgentStatus {
         #expect(StatusSummary.compliance(s.compliance, now: now, locale: en) == "Compliance: CIS Level 1, 78%, 2 hours ago")
     }
 
+    @Test func appStoreUpdatesItemVisibility() throws {
+        #expect(StatusSummary.showsAppStoreUpdates(try status(#"{"app_store":{"apps":11,"outdated":2,"lookup_enabled":true}}"#).appStore))
+        #expect(StatusSummary.showsAppStoreUpdates(try status(#"{"app_store":{"apps":11,"outdated":1}}"#).appStore))
+        #expect(!StatusSummary.showsAppStoreUpdates(try status(#"{"app_store":{"apps":11,"outdated":0,"lookup_enabled":true}}"#).appStore))
+        #expect(!StatusSummary.showsAppStoreUpdates(try status(#"{"app_store":{"apps":11,"outdated":3,"lookup_enabled":false}}"#).appStore))
+        #expect(!StatusSummary.showsAppStoreUpdates(try status(#"{"app_store":{"apps":11}}"#).appStore))
+        #expect(!StatusSummary.showsAppStoreUpdates(try status(#"{"enrolled":true}"#).appStore))
+        #expect(StatusSummary.appStoreUpdatesURL.absoluteString == "macappstore://showUpdatesPage")
+    }
+
     @Test func appStoreWithoutLookupOmitsUpdates() throws {
         let s = try status(#"{"app_store":{"apps":5,"outdated":0,"lookup_enabled":false}}"#)
         #expect(StatusSummary.appStore(s.appStore) == "App Store: 5 apps")

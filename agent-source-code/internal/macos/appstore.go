@@ -60,6 +60,21 @@ func ParseMdls(out string) map[string]string {
 	return vals
 }
 
+// Repository names that macOS packages attribute their source to.
+const (
+	AppStoreRepoName       = "Mac App Store"
+	SoftwareUpdateRepoName = "Apple Software Update"
+)
+
+// HasAppStoreApps reports whether any App Store app is installed, without
+// reading each app's metadata.
+func HasAppStoreApps() bool {
+	if out, err := runOutput(quickTimeout, MdfindPath, "kMDItemAppStoreHasReceipt == 1"); err == nil && len(appPathsFromMdfind(string(out))) > 0 {
+		return true
+	}
+	return len(receiptScan("/Applications")) > 0
+}
+
 // ListAppStoreApps finds App Store apps through Spotlight, falling back to a
 // receipt scan of /Applications when Spotlight is off or returns nothing.
 func ListAppStoreApps() ([]AppStoreApp, error) {

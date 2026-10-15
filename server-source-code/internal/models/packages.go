@@ -11,16 +11,6 @@ type Package struct {
 	LatestVersion *string   `db:"latest_version" json:"latest_version"`
 	CreatedAt     time.Time `db:"created_at" json:"created_at"`
 	UpdatedAt     time.Time `db:"updated_at" json:"updated_at"`
-	PackageMacOSMetadata
-}
-
-// PackageMacOSMetadata is Homebrew metadata, only ever populated from macOS hosts.
-type PackageMacOSMetadata struct {
-	Homepage          *string `db:"homepage" json:"homepage"`
-	Deprecated        bool    `db:"deprecated" json:"deprecated"`
-	Disabled          bool    `db:"disabled" json:"disabled"`
-	DeprecationReason *string `db:"deprecation_reason" json:"deprecation_reason"`
-	AutoUpdates       bool    `db:"auto_updates" json:"auto_updates"`
 }
 
 // Repository matches repositories table.

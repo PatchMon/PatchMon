@@ -33,6 +33,12 @@ import {
 import { useToast } from "../contexts/ToastContext";
 import { formatDate, packagesAPI } from "../utils/api";
 import { isMacOSHost } from "../utils/macosAgent";
+import {
+	DEFAULT_MACOS_SCOPE,
+	isMacOSScopeValid,
+	MACOS_SCOPE_OPTIONS,
+	macosPatchAllSummary,
+} from "../utils/macosPatching";
 import { patchingAPI, pollDryRunUntilDone } from "../utils/patchingApi";
 import { extraDependencies } from "../utils/patchRun";
 import {
@@ -135,6 +141,8 @@ async function runWithConcurrency(items, limit, worker) {
  *                      approve-mode bulk. Drives the per-run render in the
  *                      Submit step; patch_all rows show a summary instead of
  *                      a packages table.
+ *   macosScopeByRun    { [runId]: { formulae, casks, app_store, system_updates } }
+ *                      - optional, approve mode. Marks a patch_all run as macOS.
  *   windowsScopeByRun  { [runId]: { updates, apps } } - optional, approve mode.
  *                      Marks a patch_all run as Windows and carries its scope.
  *   packageMeta        { [name]: { source, featureUpgrade } } - optional,
@@ -159,6 +167,7 @@ export default function PatchWizard({
 	packagesByRun,
 	patchTypeByRun,
 	windowsScopeByRun,
+	macosScopeByRun,
 	packageMeta,
 	notice,
 }) {
@@ -268,6 +277,7 @@ export default function PatchWizard({
 	// matches the existing behaviour of Queue & patch.
 	const [approvalDecision, setApprovalDecision] = useState("approve_now");
 	const [windowsScope, setWindowsScope] = useState(DEFAULT_WINDOWS_SCOPE);
+	const [macosScope, setMacosScope] = useState(DEFAULT_MACOS_SCOPE);
 
 	// --- Host discovery (only used when !lockHosts) ---
 	// Fetch hosts for each package in parallel when we need to discover them.
@@ -423,6 +433,7 @@ export default function PatchWizard({
 		setPolicyOverrides({});
 		setApprovalDecision("approve_now");
 		setWindowsScope(DEFAULT_WINDOWS_SCOPE);
+		setMacosScope(DEFAULT_MACOS_SCOPE);
 		setSubmitResultByTarget({});
 		setSubmitMode(null);
 		hasReported.current = false;
@@ -747,22 +758,26 @@ export default function PatchWizard({
 		...(selectedTargets.length === 0 ? [dryRunPackageLimit("")] : []),
 	);
 
-	const scopeValid = !windowsPatchAll || isWindowsScopeValid(windowsScope);
+	const scopeValid =
+		(!windowsPatchAll || isWindowsScopeValid(windowsScope)) &&
+		(!macosPatchAll || isMacOSScopeValid(macosScope));
 
-	const canValidate = windowsPatchAll
-		? scopeValid
-		: macosPatchAll ||
-			(!isApprove &&
+	const canValidate =
+		windowsPatchAll || macosPatchAll
+			? scopeValid
+			: !isApprove &&
 				!isPatchAll &&
 				selectedPkgs.length > 0 &&
 				selectedTargets.every(
 					(t) => packagesForTarget(t).length <= dryRunPackageLimit(t.osType),
-				));
+				);
 
 	const windowsScopeBody = (target) =>
 		isPatchAll && isWindowsTarget(target)
 			? { windows_scope: { ...windowsScope } }
-			: {};
+			: macosPatchAll
+				? { macos_scope: { ...macosScope } }
+				: {};
 
 	const featureUpgradesSelected = isPatchAll
 		? []
@@ -770,6 +785,11 @@ export default function PatchWizard({
 
 	const toggleScope = (key) => {
 		setWindowsScope((prev) => ({ ...prev, [key]: !prev[key] }));
+		setValidationByTarget({});
+	};
+
+	const toggleMacosScope = (key) => {
+		setMacosScope((prev) => ({ ...prev, [key]: !prev[key] }));
 		setValidationByTarget({});
 	};
 
@@ -1250,6 +1270,49 @@ export default function PatchWizard({
 		</div>
 	);
 
+	const macosScopePicker = (
+		<div className="mb-4 space-y-2">
+			<p className="text-sm font-medium text-secondary-700 dark:text-white">
+				Include
+			</p>
+			<div className="grid sm:grid-cols-2 gap-2">
+				{MACOS_SCOPE_OPTIONS.map(({ key, label, hint }) => (
+					<button
+						key={key}
+						type="button"
+						aria-pressed={macosScope[key]}
+						onClick={() => toggleMacosScope(key)}
+						disabled={isValidating}
+						className={`flex items-start gap-3 p-3 border-2 rounded-lg w-full text-left min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed ${
+							macosScope[key]
+								? "border-primary-500 bg-primary-50 dark:bg-primary-900/30"
+								: "border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-700"
+						}`}
+					>
+						{macosScope[key] ? (
+							<CheckSquare className="h-5 w-5 text-primary-600 shrink-0" />
+						) : (
+							<Square className="h-5 w-5 text-secondary-400 shrink-0" />
+						)}
+						<span>
+							<span className="block text-sm font-medium text-secondary-900 dark:text-white">
+								{label}
+							</span>
+							{hint && (
+								<span className="block text-xs text-secondary-500 dark:text-secondary-300">
+									{hint}
+								</span>
+							)}
+						</span>
+					</button>
+				))}
+			</div>
+			<p className="text-xs text-secondary-600 dark:text-secondary-400">
+				{macosPatchAllSummary(macosScope)}
+			</p>
+		</div>
+	);
+
 	const modal = (
 		<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
 			<button
@@ -1465,6 +1528,7 @@ export default function PatchWizard({
 					{currentStepId === "validate" && (
 						<>
 							{windowsPatchAll && windowsScopePicker}
+							{macosPatchAll && macosScopePicker}
 							<p className="text-sm text-secondary-600 dark:text-secondary-400 mb-4">
 								{windowsPatchAll
 									? "Run a dry-run validation to see which updates and apps would be installed. Nothing is downloaded or installed."
@@ -2208,6 +2272,13 @@ export default function PatchWizard({
 										: isWindowsTarget(target) && !isApprove
 											? windowsScope
 											: null;
+								const runMacosScope = !hostIsPatchAll
+									? null
+									: target.runId && macosScopeByRun?.[target.runId]
+										? macosScopeByRun[target.runId]
+										: macosPatchAll && !isApprove
+											? macosScope
+											: null;
 								const packageGroups = groupPackagesForTarget(target, hostPkgs);
 
 								// Build package rows: requested packages first, then extra deps.
@@ -2296,7 +2367,9 @@ export default function PatchWizard({
 											<div className="px-4 py-3 bg-white dark:bg-secondary-800 text-sm text-secondary-700 dark:text-secondary-300">
 												{runWindowsScope
 													? `${windowsPatchAllSummary(runWindowsScope)} ${RESTART_NOT_AUTOMATIC}`
-													: "All pending system package updates on this host will be installed."}
+													: runMacosScope
+														? macosPatchAllSummary(runMacosScope)
+														: "All pending system package updates on this host will be installed."}
 											</div>
 										) : (
 											<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">

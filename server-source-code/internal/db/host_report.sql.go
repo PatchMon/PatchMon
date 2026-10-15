@@ -18,7 +18,7 @@ INSERT INTO host_packages (
     wua_guid, wua_kb, wua_severity, wua_categories,
     wua_description, wua_support_url, wua_revision_number,
     winget_id, winget_pinned, winget_store_app, wua_browse_only, wua_update_type,
-    installed_on_request,
+    installed_on_request, homepage, deprecated, disabled, deprecation_reason, auto_updates, category,
     last_checked
 )
 SELECT
@@ -39,6 +39,12 @@ SELECT
     wua_browse_only,
     NULLIF(wua_update_type, '')          AS wua_update_type,
     installed_on_request,
+    NULLIF(homepage, '')                 AS homepage,
+    COALESCE(deprecated, false),
+    COALESCE(disabled, false),
+    NULLIF(deprecation_reason, '')       AS deprecation_reason,
+    COALESCE(auto_updates, false),
+    NULLIF(category, '')                 AS category,
     NOW()
 FROM jsonb_to_recordset($1::jsonb)
     AS t(
@@ -51,7 +57,9 @@ FROM jsonb_to_recordset($1::jsonb)
         wua_description text, wua_support_url text,
         wua_revision_number int,
         winget_id text, winget_pinned boolean, winget_store_app boolean, wua_browse_only boolean, wua_update_type text,
-        installed_on_request boolean
+        installed_on_request boolean,
+        homepage text, deprecated boolean, disabled boolean, deprecation_reason text, auto_updates boolean,
+        category text
     )
 ORDER BY package_id
 `
@@ -245,8 +253,22 @@ func (q *Queries) DeleteHostPackagesExceptWindowsUpdates(ctx context.Context, ho
 	return err
 }
 
+const fillMissingPackageCategories = `-- name: FillMissingPackageCategories :exec
+UPDATE packages p SET category = t.category, updated_at = NOW()
+FROM jsonb_to_recordset($1::jsonb) AS t(name text, category text)
+WHERE p.name = t.name AND p.category IS NULL AND COALESCE(t.category, '') <> ''
+`
+
+// macOS reports upsert packages without a category so they never overwrite one
+// set by another host; this fills it only where none exists. Rows are already locked by the upsert.
+func (q *Queries) FillMissingPackageCategories(ctx context.Context, payload []byte) error {
+	_, err := q.db.Exec(ctx, fillMissingPackageCategories, payload)
+	return err
+}
+
 const getPackageByName = `-- name: GetPackageByName :one
-SELECT id, name, description, category, latest_version, created_at, updated_at, homepage, deprecated, disabled, deprecation_reason, auto_updates FROM packages WHERE name = $1
+SELECT id, name, description, category, latest_version, created_at, updated_at
+FROM packages WHERE name = $1
 `
 
 func (q *Queries) GetPackageByName(ctx context.Context, name string) (Package, error) {
@@ -260,11 +282,6 @@ func (q *Queries) GetPackageByName(ctx context.Context, name string) (Package, e
 		&i.LatestVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.Homepage,
-		&i.Deprecated,
-		&i.Disabled,
-		&i.DeprecationReason,
-		&i.AutoUpdates,
 	)
 	return i, err
 }
@@ -498,30 +515,5 @@ func (q *Queries) UpdateHostFromReport(ctx context.Context, arg UpdateHostFromRe
 		arg.LastFullReportAt,
 		arg.ID,
 	)
-	return err
-}
-
-const updatePackagesMacOSMetadata = `-- name: UpdatePackagesMacOSMetadata :exec
-UPDATE packages p SET
-    homepage           = COALESCE(t.homepage, p.homepage),
-    deprecated         = t.deprecated,
-    disabled           = t.disabled,
-    deprecation_reason = t.deprecation_reason,
-    auto_updates       = t.auto_updates,
-    updated_at         = NOW()
-FROM jsonb_to_recordset($1::jsonb)
-    AS t(name text, homepage text, deprecated boolean, disabled boolean, deprecation_reason text, auto_updates boolean)
-WHERE p.name = t.name
-  AND (   p.homepage           IS DISTINCT FROM COALESCE(t.homepage, p.homepage)
-       OR p.deprecated         IS DISTINCT FROM t.deprecated
-       OR p.disabled           IS DISTINCT FROM t.disabled
-       OR p.deprecation_reason IS DISTINCT FROM t.deprecation_reason
-       OR p.auto_updates       IS DISTINCT FROM t.auto_updates)
-`
-
-// Runs after BulkUpsertPackages in the same transaction, which already holds
-// the row locks in name order, so this takes no new locks. Rows only from macOS hosts.
-func (q *Queries) UpdatePackagesMacOSMetadata(ctx context.Context, payload []byte) error {
-	_, err := q.db.Exec(ctx, updatePackagesMacOSMetadata, payload)
 	return err
 }
