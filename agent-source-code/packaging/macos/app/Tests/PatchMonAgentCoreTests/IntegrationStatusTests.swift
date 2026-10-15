@@ -66,16 +66,21 @@ private func status(_ json: String) throws -> AgentStatus {
         #expect(try status(#"{"enrolment_locked":"yes","hostname":"h"}"#).enrolmentLocked == nil)
     }
 
-    @Test func lockDisablesEnrolment() throws {
-        #expect(!EnrolPolicy.menuEnrolEnabled(state: .connected, locked: true))
-        #expect(!EnrolPolicy.menuEnrolEnabled(state: .notEnrolled, locked: true))
-        #expect(EnrolPolicy.menuEnrolEnabled(state: .notEnrolled, locked: false))
-        #expect(!EnrolPolicy.menuEnrolEnabled(state: .notInstalled, locked: false))
+    @Test func lockShowsNoteButLeavesDecisionToAgent() throws {
+        #expect(EnrolPolicy.lockNote(locked: true, enrolled: true) == EnrolPolicy.reEnrolLockedNote)
+        #expect(EnrolPolicy.lockNote(locked: true, enrolled: false) == EnrolPolicy.lockedMessage)
+        #expect(EnrolPolicy.lockNote(locked: false, enrolled: true) == nil)
         let decoded = Result<EnrolmentCode, EnrolmentCode.DecodeError>.success(
             try EnrolmentCode.decode(Data(#"{"url":"https://a.b","token":"t"}"#.utf8).base64EncodedString())
         )
-        #expect(!EnrolPolicy.canEnrol(decoded, origin: .typed, insecureConfirmed: false, locked: true, isRunning: false))
-        #expect(EnrolPolicy.canEnrol(decoded, origin: .typed, insecureConfirmed: false, locked: false, isRunning: false))
+        #expect(EnrolPolicy.canEnrol(decoded, origin: .typed, insecureConfirmed: false, replacing: true, replaceConfirmed: true, isRunning: false))
+    }
+
+    @Test func agentLockRefusalIsShownVerbatim() {
+        let message = "Enrolment is locked by your organisation's device management profile. Remove the PatchMon profile via MDM to change it. (the profile allows enrolment only with https://pm.example.com)"
+        #expect(!EnrolPolicy.isAlreadyEnrolledError(message))
+        let result = ProcessResult(status: 1, stdout: "", stderr: "0:211: execution error: \(message) (1)\n")
+        #expect(AdminScriptOutcome(result) == .failed(message))
     }
 
     @Test func lockErrorIsShownVerbatimNotTreatedAsReEnrol() {

@@ -22,8 +22,11 @@ public enum EnrolPolicy {
 
     public static let lockedMessage = "Enrolment managed by your organisation"
 
-    public static func menuEnrolEnabled(state: AgentState, locked: Bool) -> Bool {
-        state.canEnrol && !locked
+    public static let reEnrolLockedNote = "This Mac can only be re-enrolled with the server set by your organisation."
+
+    public static func lockNote(locked: Bool, enrolled: Bool) -> String? {
+        guard locked else { return nil }
+        return enrolled ? reEnrolLockedNote : lockedMessage
     }
 
     public static func needsInsecureConfirmation(_ code: EnrolmentCode, origin: CodeOrigin) -> Bool {
@@ -40,10 +43,9 @@ public enum EnrolPolicy {
         insecureConfirmed: Bool,
         replacing: Bool = false,
         replaceConfirmed: Bool = false,
-        locked: Bool = false,
         isRunning: Bool
     ) -> Bool {
-        guard !isRunning, !locked, case .success(let code) = decoded else { return false }
+        guard !isRunning, case .success(let code) = decoded else { return false }
         if replacing && !replaceConfirmed { return false }
         return !needsInsecureConfirmation(code, origin: origin) || insecureConfirmed
     }

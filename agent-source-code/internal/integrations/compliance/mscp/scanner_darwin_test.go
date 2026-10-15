@@ -63,3 +63,23 @@ func TestSmokeCISLevel1(t *testing.T) {
 	}
 	t.Logf("errors=%d", errs)
 }
+
+func TestEmbeddedDataMatchesSHA256SUMS(t *testing.T) {
+	sums := readSHA256SUMS(t)
+	entries, err := bundles.ReadDir("data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(sums) {
+		t.Fatalf("embedded %d bundles, SHA256SUMS lists %d", len(entries), len(sums))
+	}
+	for _, e := range entries {
+		data, err := bundles.ReadFile("data/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := hashHex(data); got != sums[e.Name()] {
+			t.Errorf("%s: sha256 %s, SHA256SUMS has %s", e.Name(), got, sums[e.Name()])
+		}
+	}
+}

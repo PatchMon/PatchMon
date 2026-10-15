@@ -2,6 +2,7 @@ package macos
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -26,6 +27,11 @@ func TestParseScutilConsoleUser(t *testing.T) {
 		"<dictionary> {\n  Name : loginwindow\n  UID : 0\n}\n",
 		"<dictionary> {\n  Name : root\n  UID : 0\n}\n",
 		"  No such key\n",
+		"<dictionary> {\n  Name : _mbsetupuser\n  UID : 248\n}\n",
+		"<dictionary> {\n  Name : a;b\n  UID : 501\n}\n",
+		"<dictionary> {\n  Name : ../evil\n  UID : 501\n}\n",
+		"<dictionary> {\n  Name : " + strings.Repeat("a", 65) + "\n  UID : 501\n}\n",
+		"<dictionary> {\n  Name : alice\n  UID : 0\n}\n",
 	} {
 		if _, _, _, err := ParseScutilConsoleUser(o); !errors.Is(err, ErrNoConsoleUser) {
 			t.Errorf("expected ErrNoConsoleUser for %q, got %v", o, err)

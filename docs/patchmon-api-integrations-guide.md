@@ -3010,15 +3010,21 @@ Builds a macOS configuration profile (`.mobileconfig`) that enrols Macs with thi
 **Request Body:**
 ```json
 {
-  "secret": "the token_secret shown when the token was created"
+  "secret": "the token_secret shown when the token was created",
+  "lock_enrolment": true
 }
 ```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `secret` | string | Yes | The token secret. Checked against the stored hash, never stored |
+| `lock_enrolment` | boolean | No, default `false` | Adds `EnrolmentLocked` = `true` to the managed preferences, which locks the Mac's enrolment while the profile is installed: no re-enrolment, no first enrolment with a server other than `ServerURL`, and no uninstall through PatchMon's tools. The web UI's **Lock enrolment** checkbox sends `true` by default |
 
 **Response:** `200 OK`, `Content-Type: application/x-apple-aspen-config`, `Content-Disposition: attachment; filename="PatchMonAgent.mobileconfig"`, `Cache-Control: no-store`. The profile has two payloads:
 
 | Payload type | Content |
 |---|---|
-| `com.apple.ManagedClient.preferences` | Forced preferences for the domain `net.patchmon.agent`: `ServerURL` (from the server URL setting), `AutoEnrollKey`, `AutoEnrollSecret`, `SkipSSLVerify` (from the Ignore SSL self-signed setting) |
+| `com.apple.ManagedClient.preferences` | Forced preferences for the domain `net.patchmon.agent`: `ServerURL` (from the server URL setting), `AutoEnrollKey`, `AutoEnrollSecret`, `SkipSSLVerify` (from the Ignore SSL self-signed setting), and `EnrolmentLocked` (`true`) only when `lock_enrolment` was `true` |
 | `com.apple.servicemanagement` | A managed login items rule (`RuleType` `Label`, `RuleValue` `net.patchmon.agent`) that pre-approves the agent's LaunchDaemon |
 
 Payload UUIDs are derived from the token ID, so downloading the profile again for the same token produces the same identifiers.
@@ -3722,6 +3728,46 @@ Downloads `PatchMonAgent.pkg` for a signed-in user, for the installer package me
 **Errors:**
 - `404 Not Found`: the server has no `PatchMonAgent.pkg` in its agent binaries directory
 
+#### Re-enrolment Notice (agent)
+
+**Endpoint:** `POST /api/v1/hosts/reenrolment-notice`
+
+**Authentication:** the host's agent credentials in `X-API-ID` and `X-API-KEY`, not a user session. It shares the agent rate limit and the agent ping body size limit.
+
+The macOS agent calls this on its current server when an enrolled Mac is re-enrolled (`patchmon-agent enroll --force`, or **Re-enrol…** in the menu bar app), after the new enrolment has succeeded and before the old credentials are replaced. The server raises a `host_reenrolled` event for the host, which becomes a **Host re-enrolled** alert and is delivered to any destination routed for that event type. The agent treats the call as best effort (10-second timeout) and re-enrols even if it fails.
+
+**Request Body:**
+```json
+{
+  "new_server_url": "https://patchmon-prod.example.com",
+  "same_server": false,
+  "macos_user": "jsmith",
+  "agent_version": "2.1.4",
+  "method": "enrolment-code"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `new_server_url` | string | The server the Mac is re-enrolling with. The server keeps only the scheme and host (`https://patchmon-prod.example.com`); paths, query strings and user info are dropped, and anything that is not an `http` or `https` URL is discarded |
+| `same_server` | boolean | `true` when the new server is the one the Mac was already enrolled with. Sets the event severity to `informational`; otherwise it is `warning` |
+| `macos_user` | string | The user who ran `sudo`, otherwise the user logged in at the Mac's screen, otherwise `unknown`. Control characters are removed and it is cut to 64 characters |
+| `agent_version` | string | The agent's version, cut to 64 characters |
+| `method` | string | `enrolment-code`, `bootstrap-token` or `auto-enrol`, cut to 32 characters |
+
+The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-enrolled to <new server host> by <user>`, and metadata `host_id`, `host_name`, `new_server`, `same_server`, `macos_user`, `agent_version` and `method`.
+
+**Response:** `200 OK`
+```json
+{
+  "success": true
+}
+```
+
+**Errors:**
+- `400 Bad Request`: `Invalid request body`
+- `401 Unauthorized`: `API credentials required` (a header is missing) or `Invalid API credentials`
+
 ### Complete Endpoint Summary
 
 #### Admin Endpoints (JWT Authentication)
@@ -3751,6 +3797,7 @@ Downloads `PatchMonAgent.pkg` for a signed-in user, for the installer package me
 | `GET` | `/api/v1/hosts/install` | Download installation script |
 | `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script (`?os=darwin&format=pkg` for the macOS installer package) |
 | `POST` | `/api/v1/hosts/update` | Report host data |
+| `POST` | `/api/v1/hosts/reenrolment-notice` | Tell the current server that this Mac is being re-enrolled (alpha) |
 
 #### Quick Reference: curl Examples
 

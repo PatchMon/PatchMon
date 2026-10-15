@@ -172,11 +172,6 @@ type ComplianceDashboardHost struct {
 	IsMacOS            bool   `json:"is_macos"`
 }
 
-func (c *ComplianceDashboardHost) setPlatform(h db.ListHostsForComplianceDashboardRow) {
-	c.OSType = h.OsType
-	c.IsMacOS = IsMacOSHost(h.PackageManager, h.OsType)
-}
-
 type ComplianceDashboardWorstHost struct {
 	ID                 string                 `json:"id"`
 	HostID             string                 `json:"host_id"`
@@ -439,8 +434,9 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 			DockerEnabled:      h.DockerEnabled,
 			OpenscapEnabled:    h.ComplianceOpenscapEnabled,
 			DockerBenchEnabled: h.ComplianceDockerBenchEnabled,
+			OSType:             h.OsType,
+			IsMacOS:            IsMacOSHost(h.PackageManager, h.OsType),
 		})
-		hostsWithLatestScan[len(hostsWithLatestScan)-1].setPlatform(h)
 	}
 
 	// Sort by last scan date (most recent first)

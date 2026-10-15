@@ -421,8 +421,6 @@ func versioned(v any, key string) []string {
 	return stringList(v)
 }
 
-// odvValue mirrors mSCP: the baseline's key, then "custom" (legacy only),
-// then "recommended".
 func odvValue(odv map[string]any, pv string, allowCustom bool) any {
 	if v, ok := odv[pv]; ok && v != nil {
 		return v
@@ -451,8 +449,6 @@ func firstResult(v any) (string, any) {
 	return "", nil
 }
 
-// stringifyResult matches mSCP: legacy base64-encodes value+"\n", while
-// mSCP 2.0 compares the YAML value verbatim.
 func stringifyResult(kind string, v any, legacy bool) string {
 	switch kind {
 	case mscp.ResultBoolean:
@@ -467,7 +463,6 @@ func stringifyResult(kind string, v any, legacy bool) string {
 	}
 }
 
-// pyStr formats a YAML scalar the way Python's str() does.
 func pyStr(v any) string {
 	switch t := v.(type) {
 	case nil:

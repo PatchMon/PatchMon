@@ -11,8 +11,8 @@ struct EnrolView: View {
                 .font(.title2.bold())
             Text("Paste the enrolment code from this host's page in PatchMon.")
                 .foregroundStyle(.secondary)
-            if model.locked {
-                Label(EnrolPolicy.lockedMessage, systemImage: "lock.fill")
+            if let note = model.lockNote {
+                Label(note, systemImage: "lock.fill")
                     .foregroundStyle(.secondary)
             }
             pendingLinkNotice

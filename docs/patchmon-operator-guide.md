@@ -3815,7 +3815,7 @@ The profile carries two payloads:
 
 | Payload | Content |
 |---|---|
-| Managed preferences for `net.patchmon.agent` | `ServerURL`, `AutoEnrollKey`, `AutoEnrollSecret`, `SkipSSLVerify` |
+| Managed preferences for `net.patchmon.agent` | `ServerURL`, `AutoEnrollKey`, `AutoEnrollSecret`, `SkipSSLVerify`, plus `EnrolmentLocked` when the profile was downloaded with **Lock enrolment** ticked (see [Enrolment lock](#macos-enrolment-lock)) |
 | Managed login items (`com.apple.servicemanagement`) | A rule for the label `net.patchmon.agent`, so macOS approves the agent's background service without asking the user |
 
 The agent service enrols the Mac itself from the managed preferences at `/Library/Managed Preferences/net.patchmon.agent.plist`; the package's install script does not enrol. If the package arrives before the profile, the service enrols as soon as the preferences appear: it checks every 30 seconds at first, backing off to every 5 minutes. Enrolment progress is in `/Library/Logs/PatchMon/agent.log`.
@@ -3838,6 +3838,39 @@ From the menu you can enrol the Mac, open PatchMon in the browser, open the agen
 
 **Enrol this Mac…** is greyed out, with "Install PatchMonAgent.pkg first", when the agent is not installed. On an enrolled Mac the item reads **Re-enrol…**: the window names the server the Mac is enrolled with, and you must tick **Replace the current enrolment with** the new server before you can continue. Re-enrolling replaces the Mac's credentials (it runs `enroll --force`).
 
+The menu also shows a line each for Docker (container count, image updates and the runtime, for example OrbStack), App Store apps (app count, updates, and "auto-update off" when App Store automatic updates are off) and compliance (the last mSCP baseline scanned, its score and warning count, and when it ran), once the agent has something to report for them. When the Mac's enrolment is locked by a profile, the menu says so and **Enrol this Mac…** / **Re-enrol…** is greyed out.
+
+#### Enrolment lock {#macos-enrolment-lock}
+
+A configuration profile can lock the Mac's enrolment so that a local administrator cannot move the Mac to another PatchMon server or remove the agent with PatchMon's own tools. Tick **Lock enrolment** when you download the profile (see the Admin Guide, *macOS configuration profiles*). The profile then carries `EnrolmentLocked` set to `true` in the `net.patchmon.agent` managed preferences.
+
+While the lock is in place:
+
+| Action | Result |
+|---|---|
+| `patchmon-agent enroll` on an enrolled Mac, with or without `--force` | Refused |
+| `patchmon-agent enroll` on a Mac that is not enrolled yet | Allowed only with the server named in the profile's `ServerURL`; any other server is refused |
+| **Re-enrol…** / **Enrol this Mac…** in the menu bar app | Greyed out |
+| `patchmon-agent service uninstall` | Refused |
+| The Terminal install command from the PatchMon UI | Refused |
+| The PatchMon remove script on macOS | Refused |
+
+Each refusal prints: "Enrolment is locked by your organisation's device management profile. Remove the PatchMon profile via MDM to change it." `patchmon-agent service status` reports the lock as `"enrolment_locked": true`.
+
+The agent only honours the lock when `/Library/Managed Preferences/net.patchmon.agent.plist` is a regular file owned by root and not writable by group or others, which is how macOS installs MDM-managed preferences. A file that fails those checks is ignored, with a warning in the agent log, rather than obeyed.
+
+**To lift the lock**, remove the PatchMon profile from the Mac through your MDM, or redeploy a profile downloaded with **Lock enrolment** unticked. The managed preferences go with the profile, and the commands above work again.
+
+**What the lock does not do.** It stops PatchMon's supported tools, not a determined administrator. Anyone with root on the Mac can still stop the LaunchDaemon with `launchctl` or delete the agent's files by hand. Treat the lock as protection against casual or accidental changes, and rely on the [re-enrolment alert](#macos-reenrolment-alert) and the **Host Agent Down** alert to tell you when a managed Mac drops off.
+
+#### Re-enrolment alert {#macos-reenrolment-alert}
+
+When an enrolled Mac is re-enrolled (`enroll --force`, or **Re-enrol…** in the menu bar app), the agent tells the server it is leaving before it writes the new credentials. It sends the notice with its current credentials to `POST /api/v1/hosts/reenrolment-notice` on the current server, and the server raises a **Host re-enrolled** alert for the host. The alert says which server the Mac was re-enrolled to (scheme and host name only) and by whom: the user who ran `sudo`, otherwise the user logged in at the Mac's screen. It is **Warning** severity when the Mac moved to a different server and **Informational** when it re-enrolled with the same server.
+
+The notice is best effort. If the current server cannot be reached within 10 seconds, re-enrolment still goes ahead, and `enroll` prints "notice: could not notify the current PatchMon server of this re-enrolment" with the reason. First enrolments send no notice.
+
+The alert type is `host_reenrolled`. It is on by default and routed to Internal Alerts; route it to other channels from **Settings → Alert Channels** (see the Admin Guide, *Alerts Overview*).
+
 #### macOS file locations
 
 | Path | Purpose |
@@ -3851,6 +3884,8 @@ From the menu you can enrol the Mac, open PatchMon in the browser, open the agen
 | `/Library/Logs/PatchMon/launchd.log` | Standard output and error captured by launchd |
 | `/Library/Logs/PatchMon/install.log` | Installer package log (root only) |
 | `/Library/Application Support/PatchMon/status.json` | Agent status for the menu bar app, world-readable, no secrets |
+| `/etc/patchmon/mscp_last_scan.json` | Summary of the last mSCP compliance scan, for the menu bar app (root only, `0600`) |
+| `/etc/patchmon/appstore_lookup.json` | 24-hour cache of App Store version lookups |
 | `/Applications/PatchMon Agent.app` | Menu bar app (installer package only) |
 
 #### macOS limitations (alpha) {#macos-limitations}
@@ -3858,10 +3893,115 @@ From the menu you can enrol the Mac, open PatchMon in the browser, open the agen
 - **Homebrew formulae and casks** are reported and patchable. Homebrew must be at `/opt/homebrew` or `/usr/local`. The agent runs `brew` as the user who owns the Homebrew prefix, never as root, with Homebrew's auto-update turned off, and refuses a prefix owned by root. It runs `brew update` itself at most every 6 hours. Homebrew taps are reported as repositories.
 - **Casks that install through a macOS installer package** (a `pkg` or `installer` step) are report-only, because the prefix owner cannot give them the administrator rights they ask for. Pinned formulae and casks are skipped.
 - **Apple software updates** come from `softwareupdate`. Updates that install without a restart (for example Safari or Command Line Tools) are patchable. **macOS updates that need a restart are report-only**: install them from System Settings or your MDM. An Apple update is flagged as a security update when its title or label contains "security"; Homebrew packages are never flagged as security updates.
-- **Mac App Store apps** are not collected.
-- **Compliance scanning** (OpenSCAP and Docker Bench) is not supported on macOS. The Add Host wizard hides the Compliance toggle for Macs.
+- **Mac App Store apps** are collected and checked for updates. Updating them is experimental and needs `mas`. See [Mac App Store apps](#macos-app-store).
+- **Compliance scanning** uses NIST mSCP, not OpenSCAP, and is report-only. Docker Bench is not available on macOS. See [Compliance on macOS](#macos-compliance).
+- **Docker** is supported with Docker Desktop, OrbStack, Colima and Rancher Desktop. See [Docker on macOS](#macos-docker).
+- **Remote terminal** needs Remote Login turned on and the SSH proxy enabled by hand. See [Remote terminal on macOS](#macos-terminal).
 - **Formula and cask with the same name.** When a cask's token matches an installed formula, the cask is reported as `<token> (cask)` so the two stay separate.
 - **Reboot required** is set when a macOS or security release was installed after the Mac last started (read from `/Library/Receipts/InstallHistory.plist`), or when a downloaded update in `/Library/Updates` is waiting for a restart. An update that is only available, not yet downloaded, does not set it, and neither do the routine XProtect, MRT and Gatekeeper data updates.
+
+#### Compliance on macOS {#macos-compliance}
+
+On a Mac the compliance integration runs the **NIST macOS Security Compliance Project (mSCP)** benchmarks instead of OpenSCAP. Turn it on the same way as on Linux: the **Compliance** toggle in the Add Host wizard, or **Host Detail → Integrations → Compliance**, where the scanner is listed as **macOS benchmark (NIST mSCP)**. On a Mac that toggle is the host's OS benchmark scanner (the same `compliance_openscap_enabled` flag that selects OpenSCAP on Linux).
+
+**Content.** The mSCP rules are built into the macOS agent, one bundle per macOS version, so nothing is installed or downloaded and the host needs no **Install Scanner** step. The server refuses scanner installs and SSG content upgrades for macOS hosts. Each Mac shows the mSCP release it uses as **mSCP content** on its Compliance details. New mSCP content arrives with agent updates.
+
+| macOS | mSCP release in the agent |
+|---|---|
+| 13 Ventura | `ventura_rev6` |
+| 14 Sonoma | `sonoma_rev5` |
+| 15 Sequoia | `sequoia_rev4` |
+| 26 Tahoe | `tahoe_rev3` |
+| 27 | `release_27.0` |
+
+On a macOS version without a bundle the scanner reports itself unavailable ("macOS *x* is not supported by the bundled mSCP content").
+
+The content is adapted from mSCP (https://github.com/usnistgov/macos_security) under the Creative Commons Attribution 4.0 licence. Only the fields the agent needs are kept; mSCP's discussion text is removed.
+
+**Baselines.** Each mSCP baseline appears as a scan profile:
+
+| Profile ID | Shown as |
+|---|---|
+| `cis_lvl1` | CIS Level 1 (via NIST mSCP mapping) |
+| `cis_lvl2` | CIS Level 2 (via NIST mSCP mapping) |
+| `800-53r5_low` | NIST 800-53r5 Low |
+| `800-53r5_moderate` | NIST 800-53r5 Moderate |
+| `800-53r5_high` | NIST 800-53r5 High |
+| `800-171` | NIST 800-171 |
+| `cmmc_lvl1` | CMMC Level 1 |
+| `cmmc_lvl2` | CMMC Level 2 |
+| `disa_stig` | DISA STIG |
+
+A scan with no profile chosen, including a scheduled scan, runs `cis_lvl1`. **The CIS profiles are derived from mSCP's mapping of its rules to the CIS Benchmarks. They are not a CIS-certified assessment**, and PatchMon is not a CIS-certified product. Each rule's CIS, NIST 800-53r5 and DISA STIG references are shown in its description.
+
+**How a scan runs.** The agent runs each rule's mSCP check itself, as root, with `/bin/zsh --no-rcs`, four rules at a time, and compares the output with the expected result. A check that takes longer than 30 seconds is stopped and reported as an error. The whole scan has the same 25-minute limit as other scans.
+
+| Status | Meaning |
+|---|---|
+| Pass | The check returned the expected result |
+| Fail | The check did not return the expected result |
+| Warn | "On, but not enforced by a configuration profile". The strict mSCP check expects the setting to be enforced by a configuration profile and failed, but the setting is on (for example the firewall, Gatekeeper, FileVault, automatic updates or the screen saver password). The Mac is configured correctly today, but a user could turn the setting off |
+| Not applicable | The rule is for the other CPU architecture (Apple silicon or Intel), or it is a per-user rule and nobody is logged in at the Mac's screen ("Per-user rule: no user is logged in at the console") |
+| Skip | mSCP has no automated check for the rule (supplemental, manual, permanent, inherent or not-applicable rules) |
+| Error | The check could not run, or timed out |
+
+The score is passes divided by the rules that were evaluated (everything except Not applicable and Skip), so Warn and Error results lower it. Per-user rules are evaluated for whoever is logged in at the screen when the scan runs, so a scan of an unattended Mac at the login window marks them Not applicable; scan while a user is logged in for full coverage.
+
+**Report-only.** mSCP results cannot be remediated from PatchMon in this release. Per-rule remediation is refused with "Remediation is not supported for macOS in this release", and **Enable Remediation** on a scan is ignored for Macs: the scan runs without it. Apply fixes with a configuration profile from your MDM, or on the Mac itself; each failed rule carries mSCP's fix text.
+
+**Full Disk Access.** Running as root does not get past macOS privacy protection. A check that reads a file macOS protects may fail or error even though the setting is correct. If you see that, grant the agent binary (`/usr/local/libexec/patchmon/patchmon-agent`) Full Disk Access, in **System Settings → Privacy & Security → Full Disk Access** or with a Privacy Preferences Policy Control payload from your MDM. PatchMon's own profile does not include one.
+
+Docker Bench is Linux-only. On a Mac the Docker Bench toggle is hidden and a Docker Bench scan is refused with "docker-bench scanner is not supported on macOS", even when Docker is running.
+
+#### Docker on macOS {#macos-docker}
+
+The Docker integration works on a Mac with Docker Desktop, OrbStack, Colima or Rancher Desktop. The agent runs as root and these runtimes put their socket in a user's home folder, so it looks for the Docker API in this order and uses the first one that answers:
+
+1. `DOCKER_HOST`, if it is set in the agent's environment.
+2. `/var/run/docker.sock`. Docker Desktop and OrbStack can create it as a link to their own socket.
+3. In the home folder of the user logged in at the screen, then every other user's home folder under `/Users`:
+   - `~/.docker/run/docker.sock` (Docker Desktop)
+   - `~/.orbstack/run/docker.sock` (OrbStack)
+   - `~/.colima/default/docker.sock`, then other Colima profiles (`~/.colima/<profile>/docker.sock`)
+   - `~/.rd/docker.sock` (Rancher Desktop)
+
+Most of these runtimes only run while their user is logged in, so Docker data stops when they quit. The menu bar app shows which runtime the agent found.
+
+**Registry credentials.** For the image update check the agent reads `~/.docker/config.json` of the user logged in at the screen (or the first home folder found, when nobody is), unless `DOCKER_CONFIG` is set in the agent's environment. Logins stored in that file are used. Credential helpers (`credsStore` and `credHelpers`, which Docker Desktop sets to the macOS keychain) **cannot be used by the root agent**, because root cannot read the user's keychain. Registries that rely on them are checked anonymously, so private images may show **Unknown**. Nothing fails because of it.
+
+Docker Bench is not available on macOS (see above).
+
+#### Mac App Store apps {#macos-app-store}
+
+The agent lists installed Mac App Store apps (found through Spotlight, or by looking for App Store receipts in `/Applications` when Spotlight is off) and reports them as packages with the source `app-store`. PatchMon marks them with an **App Store** badge. If an App Store app has the same name as a Homebrew package or Apple update, it is listed as `<name> (App Store)`.
+
+**Update lookup.** To find updates the agent asks Apple's public App Store lookup service (`itunes.apple.com`) for the current version of each app, at most once every 24 hours, caching the answers in `/etc/patchmon/appstore_lookup.json`. The request contains only the apps' numeric App Store IDs and a two-letter storefront country (taken from the logged-in user's region setting, falling back to `gb` and then `us`). No Apple Account, host name or other device detail is sent. An app is marked as needing an update only when Apple lists a newer Mac version; if the newer version needs a later macOS than the host runs, or Apple's answer may describe the iOS version, the app is listed with the newer version and a note instead, and is not counted as outdated. The host needs outbound HTTPS to `itunes.apple.com`.
+
+The lookup is on by default. To turn it off, add this to `/etc/patchmon/config.yml` and restart the agent with `sudo launchctl kickstart -k system/net.patchmon.agent`:
+
+```yaml
+app_store:
+  lookup_enabled: false
+```
+
+With the lookup off, nothing is sent to Apple, and App Store apps are still listed with their installed version but never shown as outdated. See [`app_store`](#macos-app-store-lookup-app_store) in the configuration reference.
+
+**Automatic updates.** The agent reads the Mac's App Store automatic update setting and shows "auto-update off" in the menu bar app when it is off. It is not sent to PatchMon.
+
+**Updating App Store apps (experimental).** Patch runs update App Store apps only when `mas` (the command-line App Store client) is installed at `/opt/homebrew/bin/mas` or `/usr/local/bin/mas` and the user logged in at the screen is signed in to the App Store. The agent then runs `mas update <app ID>` as that user and checks the installed version afterwards. Otherwise each app is skipped with "update via the App Store (mas not installed or not signed in)"; update it in the App Store app or through your MDM. A dry run lists the App Store apps it would update whether or not `mas` is ready.
+
+#### Remote terminal on macOS {#macos-terminal}
+
+The web SSH terminal works on a Mac in both modes. The Mac needs SSH turned on, and proxy mode also needs the agent's SSH proxy:
+
+1. Turn on **Remote Login** in **System Settings → General → Sharing**.
+2. For proxy mode, set `ssh-proxy-enabled: true` under `integrations:` in `/etc/patchmon/config.yml` (see [SSH Proxy](#ssh-proxy-ssh-proxy-enabled)), then restart the agent:
+
+   ```bash
+   sudo launchctl kickstart -k system/net.patchmon.agent
+   ```
+
+3. Sign in with your macOS user name. The root account is disabled on macOS, so the terminal does not suggest `root` as the user name for a Mac.
 
 ### What Gets Installed
 
@@ -4118,9 +4258,9 @@ patchmon-agent [command] [flags]
 | `config sync-host-id` | Replace `host_id` in `config.yml` with the server's value (2.1.4+) | Yes |
 | `check-version` | Check if an agent update is available | Yes |
 | `update-agent` | Download and install the latest agent version | Yes |
-| `enroll` | Enrol this Mac and write `config.yml` and `credentials.yml` (macOS only) | Yes |
-| `service install` / `service uninstall` | Install and start, or stop and remove, the launchd service (macOS only) | Yes |
-| `service status` | Print the launchd service state as JSON (macOS only) | No |
+| `enroll` | Enrol this Mac and write `config.yml` and `credentials.yml` (macOS only). Refused on an enrolled Mac while [enrolment is locked](#macos-enrolment-lock) | Yes |
+| `service install` / `service uninstall` | Install and start, or stop and remove, the launchd service (macOS only). `service uninstall` is refused while enrolment is locked | Yes |
+| `service status` | Print the launchd service state as JSON, including `enrolment_locked` (macOS only) | No |
 | `--version` | Print the agent version. A flag, not a subcommand | No |
 
 `enroll` reads secrets from standard input, never from arguments. It takes exactly one of `--bootstrap-token-stdin` (with `--url`), `--auto-enroll-key <key> --auto-enroll-secret-stdin` (with `--url`), `--enrollment-code-stdin` (a code from the PatchMon UI) or `--from-managed-prefs` (the MDM profile). It refuses to replace existing credentials unless you pass `--force`, and restarts the service afterwards unless you pass `--no-restart`. For example:
@@ -4721,7 +4861,7 @@ On macOS the agent runs as a system LaunchDaemon with the label `net.patchmon.ag
 ##### Common Commands
 
 ```bash
-# Service state as JSON (installed, loaded, running, pid, last exit code)
+# Service state as JSON (installed, loaded, running, pid, last exit code, enrolment lock)
 /usr/local/libexec/patchmon/patchmon-agent service status
 
 # launchd's own view of the job
@@ -5142,7 +5282,7 @@ powershell.exe -ExecutionPolicy Bypass -File "$env:TEMP\patchmon-remove.ps1"
 
 `-OutFile` writes the script to disk byte for byte. Piping the response through `iex` makes Windows PowerShell 5.1 decode it as text first, which is a common source of parser errors.
 
-**macOS (alpha):** run the Linux / FreeBSD command above in Terminal. The script detects macOS and removes the LaunchDaemon, the binary, the menu bar app, the installer package receipts, `/etc/patchmon`, `/Library/Logs/PatchMon` and `/Library/Application Support/PatchMon`. See [Uninstalling the PatchMon Agent](#uninstalling-the-patchmon-agent).
+**macOS (alpha):** run the Linux / FreeBSD command above in Terminal. The script detects macOS and removes the LaunchDaemon, the binary, the menu bar app, the installer package receipts, `/etc/patchmon`, `/Library/Logs/PatchMon` and `/Library/Application Support/PatchMon`. It refuses to run while [enrolment is locked](#macos-enrolment-lock) by a profile. See [Uninstalling the PatchMon Agent](#uninstalling-the-patchmon-agent).
 
 The Linux/FreeBSD script handles everything:
 - Stops the service (systemd, OpenRC, or crontab)
@@ -5681,6 +5821,8 @@ pgrep -f patchmon-agent
 
 #### macOS (alpha)
 
+If the Mac's [enrolment is locked](#macos-enrolment-lock), remove the PatchMon profile through your MDM first: `service uninstall` and the remove script refuse to run while the lock is in place.
+
 ```bash
 # 1. Stop and remove the LaunchDaemon
 sudo /usr/local/libexec/patchmon/patchmon-agent service uninstall
@@ -5962,6 +6104,13 @@ docker_update_check:
 apk_secdb:
   # Default: true
   enabled: true
+
+# ─── macOS App Store Lookup ──────────────────────────────────────────
+# macOS hosts only. Checks App Store apps for updates with Apple's
+# lookup service. Not pushed from the server.
+app_store:
+  # Default: true
+  lookup_enabled: true
 ```
 
 ### Parameters In Detail
@@ -6137,7 +6286,9 @@ Controls OpenSCAP and Docker Bench security compliance scanning.
 
 When first enabled, the agent automatically installs the required compliance tools (OpenSCAP, SSG content packages, Docker Bench image if Docker is also enabled).
 
-#### SSH Proxy (`ssh-proxy-enabled`)
+On macOS the same setting controls NIST mSCP scanning. The mSCP content is built into the agent, so nothing is installed, and `openscap_enabled` turns mSCP on or off. See [Compliance on macOS](#macos-compliance).
+
+#### SSH Proxy (`ssh-proxy-enabled`) {#ssh-proxy-ssh-proxy-enabled}
 
 | | |
 |---|---|
@@ -6186,7 +6337,12 @@ sudo systemctl restart patchmon-agent.service
 
 # OpenRC (Alpine)
 sudo rc-service patchmon-agent restart
+
+# macOS
+sudo launchctl kickstart -k system/net.patchmon.agent
 ```
+
+On a Mac, also turn on Remote Login. See [Remote terminal on macOS](#macos-terminal).
 
 5. The SSH terminal feature is now available for this host in the PatchMon UI.
 
@@ -6282,7 +6438,9 @@ A registry served over plain HTTP is only contacted if the Docker daemon on the 
 
 Private registries use the logins already on the host. The agent reads `$DOCKER_CONFIG/config.json` when `DOCKER_CONFIG` is set in the agent's environment, otherwise the root user's `/root/.docker/config.json`, because the agent runs as root. Run `sudo docker login <registry>` on the host so the login lands in that file. Stored logins and identity tokens are supported, as are credential helpers configured with `credHelpers` or `credsStore` (the matching `docker-credential-<name>` program must be on the agent's `PATH`).
 
-On macOS and Windows the agent runs as a system service, so it does not see a desktop user's `~/.docker/config.json`. Point it at the right file by setting `DOCKER_CONFIG` in the agent service's environment, otherwise private registries report **Unknown** because the registry rejected the request.
+On Windows the agent runs as a system service, so it does not see a desktop user's `~/.docker/config.json`. Point it at the right file by setting `DOCKER_CONFIG` in the agent service's environment, otherwise private registries report **Unknown** because the registry rejected the request.
+
+On macOS the agent reads the logged-in user's `~/.docker/config.json` instead of root's, but cannot use keychain credential helpers. See [Docker on macOS](#macos-docker).
 
 Credentials are only sent to the registry they belong to, or to the login service that registry names. They are never written to the agent log and never sent to PatchMon. A registry with no login on the host is checked anonymously.
 
@@ -6297,6 +6455,16 @@ Alpine's `apk` has no security metadata of its own, so on Alpine hosts the agent
 The files are cached in `/var/cache/patchmon/apk-secdb/` and fetched again at most every 6 hours. The cache is only used while that directory is owned by root and not writable by group or others. Each request times out after 20 seconds, follows redirects only over HTTPS to the same host, and accepts at most 8 MiB. If the database cannot be reached, the agent waits an hour before trying it again and meanwhile uses its last cached copy, or, with none, sends the report without security flags; the report itself never fails because of it. The agent logs a warning about it at most once every 6 hours. The host needs outbound HTTPS (TCP/443) to `secdb.alpinelinux.org`, and the agent honours the standard `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` environment variables.
 
 Like `docker_update_check`, this block is **not server-pushable**: edit `config.yml` and restart the agent service to change it. The agent writes the block into `config.yml` with its current value whenever it saves its configuration.
+
+### macOS App Store Lookup (`app_store`) {#macos-app-store-lookup-app_store}
+
+On macOS hosts the agent checks installed Mac App Store apps for updates by asking Apple's lookup service (`itunes.apple.com`) for their current versions. Other operating systems ignore this block. What is sent, and how updates are decided, is described under [Mac App Store apps](#macos-app-store).
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `lookup_enabled` | Boolean | `true` | Set to `false` to stop the lookup. App Store apps are still listed, with their installed version, but never shown as outdated, and nothing is sent to Apple. |
+
+This block is **not server-pushable**: edit `config.yml` and restart the agent with `sudo launchctl kickstart -k system/net.patchmon.agent`. On macOS the agent writes the block into `config.yml` with its current value whenever it saves its configuration.
 
 ### How `config.yml` Is Generated
 
@@ -6387,6 +6555,7 @@ The agent updates `config.yml` automatically in several scenarios. These are in-
 | `host_id` (when set) | A different value from the server is reported, not adopted. Only `config set-api`, `config sync-host-id`, or a reinstall replaces it |
 | `docker_update_check` | Only changed by manual edit (the agent writes the defaults into the file if the block is missing) |
 | `apk_secdb` | Only changed by manual edit (the agent writes the default into the file if the block is missing) |
+| `app_store` | Only changed by manual edit (on macOS the agent writes the default into the file if the block is missing) |
 
 #### Important: How SaveConfig Works
 

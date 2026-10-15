@@ -8,37 +8,37 @@ import (
 
 func TestDiscoverEndpoint(t *testing.T) {
 	root := t.TempDir()
-	alice := filepath.Join(root, "alice")
-	bob := filepath.Join(root, "bob")
+	home := filepath.Join(root, "alice")
+	system := filepath.Join(root, "var-run-docker.sock")
 	sockets := map[string]bool{}
 	isSocket := func(p string) bool { return sockets[p] }
-	system := filepath.Join(root, "var-run-docker.sock")
 
-	if _, ok := discoverEndpoint("", system, []string{alice, bob}, isSocket); ok {
+	if _, ok := discoverEndpoint("", system, home, isSocket, isSocket); ok {
 		t.Fatal("nothing should be found")
 	}
 
-	ep, ok := discoverEndpoint("tcp://10.0.0.5:2376", system, nil, isSocket)
+	ep, ok := discoverEndpoint("tcp://10.0.0.5:2376", system, "", isSocket, isSocket)
 	if !ok || ep.Host != "tcp://10.0.0.5:2376" || ep.Runtime != RuntimeOther || ep.Socket != "" {
 		t.Fatalf("DOCKER_HOST: %+v", ep)
 	}
 
-	orb := filepath.Join(bob, ".orbstack/run/docker.sock")
+	orb := filepath.Join(home, ".orbstack/run/docker.sock")
 	sockets[orb] = true
-	ep, ok = discoverEndpoint("", system, []string{alice, bob}, isSocket)
+	ep, ok = discoverEndpoint("", system, home, isSocket, isSocket)
 	if !ok || ep.Socket != orb || ep.Host != "unix://"+orb || ep.Runtime != RuntimeOrbStack {
 		t.Fatalf("orbstack: %+v", ep)
 	}
-
-	desktop := filepath.Join(alice, ".docker/run/docker.sock")
-	sockets[desktop] = true
-	if ep, _ = discoverEndpoint("", system, []string{alice, bob}, isSocket); ep.Runtime != RuntimeDockerDesktop {
-		t.Fatalf("console user's home must come first: %+v", ep)
+	if _, ok := discoverEndpoint("", system, "", isSocket, isSocket); ok {
+		t.Fatal("without a console user only DOCKER_HOST and the system socket count")
+	}
+	never := func(string) bool { return false }
+	if _, ok := discoverEndpoint("", system, home, isSocket, never); ok {
+		t.Fatal("an untrusted home socket must be ignored")
 	}
 
 	sockets[system] = true
-	if ep, _ = discoverEndpoint("", system, []string{alice, bob}, isSocket); ep.Socket != system {
-		t.Fatalf("system socket must win over home sockets: %+v", ep)
+	if ep, _ = discoverEndpoint("", system, home, isSocket, never); ep.Socket != system {
+		t.Fatalf("system socket must win: %+v", ep)
 	}
 }
 

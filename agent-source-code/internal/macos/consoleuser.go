@@ -2,7 +2,6 @@ package macos
 
 import (
 	"errors"
-	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -21,7 +20,10 @@ type ConsoleUser struct {
 // ErrNoConsoleUser means nobody is logged in at the screen.
 var ErrNoConsoleUser = errors.New("no console user")
 
-var scutilTopLevelRe = regexp.MustCompile(`(?m)^  (Name|UID|GID) : (\S+)\s*$`)
+var (
+	scutilTopLevelRe  = regexp.MustCompile(`(?m)^  (Name|UID|GID) : (\S+)\s*$`)
+	consoleUserNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
 
 // ParseScutilConsoleUser reads `show State:/Users/ConsoleUser` from scutil.
 // Only top-level keys count; SessionInfo repeats them at a deeper indent.
@@ -33,7 +35,7 @@ func ParseScutilConsoleUser(out string) (name string, uid, gid uint32, err error
 		}
 	}
 	name = vals["Name"]
-	if name == "" || name == "loginwindow" || name == "root" {
+	if !consoleUserNameRe.MatchString(name) || name == "loginwindow" || name == "root" || name == "_mbsetupuser" {
 		return "", 0, 0, ErrNoConsoleUser
 	}
 	u, err := strconv.ParseUint(vals["UID"], 10, 32)
@@ -61,51 +63,8 @@ func CurrentConsoleUser() (ConsoleUser, error) {
 	if err != nil {
 		return ConsoleUser{}, err
 	}
-	if u.HomeDir == "" {
+	if u.HomeDir == "" || u.Username != name || !filepath.IsAbs(u.HomeDir) {
 		return ConsoleUser{}, ErrNoConsoleUser
 	}
 	return ConsoleUser{Name: name, UID: uid, GID: gid, Home: u.HomeDir}, nil
-}
-
-// usersDir is where local home directories live. A var so tests can move it.
-var usersDir = "/Users"
-
-// CandidateHomes returns the console user's home first, then every other
-// non-root-owned home under /Users, for when nobody is logged in.
-func CandidateHomes() []string {
-	var homes []string
-	if cu, err := CurrentConsoleUser(); err == nil {
-		homes = append(homes, cu.Home)
-	}
-	return append(homes, ownedHomes(usersDir, homes)...)
-}
-
-func ownedHomes(dir string, exclude []string) []string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	skip := map[string]bool{}
-	for _, h := range exclude {
-		skip[filepath.Clean(h)] = true
-	}
-	var homes []string
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || e.Name() == "Shared" || e.Name() == "Guest" {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		if skip[path] {
-			continue
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			continue
-		}
-		if uid, ok := fileUID(info); !ok || uid == 0 {
-			continue
-		}
-		homes = append(homes, path)
-	}
-	return homes
 }

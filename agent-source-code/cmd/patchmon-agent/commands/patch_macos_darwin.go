@@ -18,8 +18,6 @@ import (
 	"patchmon-agent/internal/packages"
 )
 
-// runPatchMacOS patches Homebrew formulae and casks and non-restart Apple
-// updates. Restart-requiring updates and installer-package casks are refused.
 func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
@@ -156,7 +154,7 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 			item, found := after.Brew.LookupKind(a.Kind, a.Name)
 			switch {
 			case !after.BrewAvailable || !found:
-				sink.WriteString(macPatchSkipped(a.ReportName, "could not confirm upgrade"))
+				sink.WriteString(macPatchSkipped(a.ReportName, macPatchUnconfirmed))
 			case item.Outdated:
 				sink.WriteString(macPatchSkipped(a.ReportName, "upgrade did not complete"))
 			default:
@@ -199,24 +197,24 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 	return ctx.Err()
 }
 
+const macPatchUnconfirmed = "could not confirm upgrade"
+
 const masUnavailable = "update via the App Store (mas not installed or not signed in)"
 
-// runMacOSAppStore updates App Store apps through mas as the console user.
-// Experimental: mas is optional and its sign-in check is best effort.
 func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOSManager, actions []packages.MacOSPatchAction, dryRun bool) []string {
 	if len(actions) == 0 || ctx.Err() != nil {
-		return nil
-	}
-	if dryRun {
-		for _, a := range actions {
-			sink.WriteString(macPatchWouldInstall(a.ReportName, a.Version))
-		}
 		return nil
 	}
 	mas, cu, ok := masReady(ctx)
 	if !ok {
 		for _, a := range actions {
 			sink.WriteString(macPatchSkipped(a.ReportName, masUnavailable))
+		}
+		return nil
+	}
+	if dryRun {
+		for _, a := range actions {
+			sink.WriteString(macPatchWouldInstall(a.ReportName, a.Version))
 		}
 		return nil
 	}
@@ -248,7 +246,7 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 		}
 		switch {
 		case installed == "":
-			sink.WriteString(macPatchSkipped(a.ReportName, "could not confirm upgrade"))
+			sink.WriteString(macPatchSkipped(a.ReportName, macPatchUnconfirmed))
 		case macos.CompareLooseVersions(installed, a.Version) < 0:
 			sink.WriteString(macPatchSkipped(a.ReportName, "upgrade did not complete"))
 		default:
@@ -258,25 +256,21 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 	return failures
 }
 
-// masReady finds mas and checks that the console user is signed in to the
-// App Store. Any failure means App Store apps stay report-only.
+// `mas account` is unsupported from macOS 12, so a successful `mas outdated`
+// in the console user's session stands in for a sign-in check.
 func masReady(ctx context.Context) (string, macos.ConsoleUser, bool) {
-	mas, ok := macos.MasPath()
-	if !ok {
-		return "", macos.ConsoleUser{}, false
-	}
 	cu, err := macos.CurrentConsoleUser()
 	if err != nil {
 		return "", macos.ConsoleUser{}, false
 	}
-	actx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd, err := macos.ConsoleUserCommand(actx, cu, mas, "account")
-	if err != nil {
+	mas, ok := macos.MasPath(cu.UID)
+	if !ok {
 		return "", macos.ConsoleUser{}, false
 	}
-	out, err := cmd.Output()
-	if err != nil || !macos.MasSignedIn(string(out)) {
+	actx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd, err := macos.ConsoleUserCommand(actx, cu, mas, "outdated")
+	if err != nil || cmd.Run() != nil {
 		return "", macos.ConsoleUser{}, false
 	}
 	return mas, cu, true

@@ -52,6 +52,14 @@ from the server.`,
 		apiKey := args[1]
 		serverURL := args[2]
 
+		target, err := normaliseServerURL(serverURL)
+		if err != nil {
+			target = serverURL
+		}
+		if err := checkEnrolmentPolicy(cfgManager.LoadCredentials() == nil, target); err != nil {
+			return err
+		}
+
 		return configureCreds(apiID, apiKey, serverURL, setAPIHostID)
 	},
 }

@@ -3,35 +3,59 @@ package macos
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
-	"strings"
 )
 
 const sudoPath = "/usr/bin/sudo"
 
 var masCandidates = []string{"/opt/homebrew/bin/mas", "/usr/local/bin/mas"}
 
-// MasPath returns the installed mas binary from a trusted location.
-func MasPath() (string, bool) {
+// MasPath returns the resolved mas binary when it and every parent directory
+// are owned by root or the console user and not writable by group or others.
+func MasPath(consoleUID uint32) (string, bool) {
 	for _, p := range masCandidates {
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-			return p, true
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+			continue
+		}
+		if trustedPath(resolved, 0, consoleUID) == nil {
+			return resolved, true
 		}
 	}
 	return "", false
 }
 
-// MasSignedIn reads `mas account`, which prints the Apple Account on success.
-func MasSignedIn(out string) bool {
-	out = strings.TrimSpace(out)
-	lower := strings.ToLower(out)
-	return out != "" && !strings.Contains(lower, "not signed in") && !strings.Contains(lower, "not supported") && !strings.Contains(lower, "error")
+func trustedPath(path string, owners ...uint32) error {
+	for p := path; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symlink", p)
+		}
+		uid, ok := fileUID(info)
+		if !ok || !slices.Contains(owners, uid) {
+			return fmt.Errorf("%s has an untrusted owner", p)
+		}
+		if info.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("%s is writable by group or others", p)
+		}
+		if filepath.Dir(p) == p {
+			return nil
+		}
+	}
 }
 
-// consoleUserArgs builds the argv that runs a tool inside the console user's
-// launchd session as that user, with a clean environment and no password prompt.
 func consoleUserArgs(cu ConsoleUser, tool string, args ...string) []string {
 	argv := []string{
 		"asuser", strconv.FormatUint(uint64(cu.UID), 10),

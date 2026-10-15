@@ -277,29 +277,6 @@ func TestUnavailableScanner(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestParseConsoleUser(t *testing.T) {
-	out := `<dictionary> {
-  GID : 20
-  Name : alice
-  SessionInfo : <array> {
-    0 : <dictionary> {
-      kCGSSessionUserNameKey : alice
-    }
-  }
-  UID : 501
-}`
-	name, uid := parseConsoleUser(out)
-	assert.Equal(t, "alice", name)
-	assert.Equal(t, "501", uid)
-
-	name, _ = parseConsoleUser("<dictionary> {\n  Name : loginwindow\n  UID : 0\n}")
-	assert.Empty(t, name)
-	name, _ = parseConsoleUser("  No such key\n")
-	assert.Empty(t, name)
-	name, _ = parseConsoleUser("  Name : bad;name\n")
-	assert.Empty(t, name)
-}
-
 func TestReadSummaryMissing(t *testing.T) {
 	_, ok := readSummary(filepath.Join(t.TempDir(), "none.json"))
 	assert.False(t, ok)

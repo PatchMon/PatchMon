@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Clock, Info, Save, Shield } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
+import { useHasMacHosts } from "../../hooks/useHasMacHosts";
 import { settingsAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 
@@ -18,6 +19,7 @@ const SUPPORTED_PROFILES = [
 ];
 
 const ComplianceSettings = () => {
+	const hasMacHosts = useHasMacHosts();
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const defaultComplianceModeId = useId();
@@ -242,11 +244,14 @@ const ComplianceSettings = () => {
 					</button>
 				</div>
 
-				<p className="text-xs text-secondary-500 dark:text-secondary-400 mt-2">
-					macOS hosts use NIST mSCP instead of OpenSCAP. The mSCP content is
-					bundled in the macOS agent, so nothing is downloaded from this server;
-					each Mac shows its mSCP content version on its Compliance tab.
-				</p>
+				{hasMacHosts && (
+					<p className="text-xs text-secondary-500 dark:text-secondary-400 mt-2">
+						macOS hosts use NIST mSCP instead of OpenSCAP. The mSCP content is
+						bundled in the macOS agent, so nothing is downloaded from this
+						server; each Mac shows its mSCP content version on its Compliance
+						tab.
+					</p>
+				)}
 
 				{serverSSGInfo !== undefined && ssgFileCount === 0 && (
 					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-2">

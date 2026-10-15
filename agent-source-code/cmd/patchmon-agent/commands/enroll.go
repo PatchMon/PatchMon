@@ -102,7 +102,6 @@ type enrollOptions struct {
 	Method           string
 }
 
-// enrollmentCode is the payload of the code the PatchMon UI shows for a host.
 type enrollmentCode struct {
 	URL           string `json:"url"`
 	Token         string `json:"token"`
@@ -196,7 +195,6 @@ func enrollOptionsFromManagedPrefs(prefs macos.ManagedPrefs) (enrollOptions, err
 	}, nil
 }
 
-// readSecretLine reads the first line of stdin, which carries the secret.
 func readSecretLine(r io.Reader) (string, error) {
 	line, err := bufio.NewReader(io.LimitReader(r, 8192)).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -209,7 +207,6 @@ func readSecretLine(r io.Reader) (string, error) {
 	return line, nil
 }
 
-// decodeEnrollmentCode decodes the base64url JSON code shown in the PatchMon UI.
 func decodeEnrollmentCode(code string) (enrollmentCode, error) {
 	code = strings.TrimRight(strings.TrimSpace(code), "=")
 	data, err := base64.RawURLEncoding.DecodeString(code)
@@ -348,8 +345,6 @@ func parseAutoEnrollResponse(data []byte) (enrollResult, error) {
 	return res, nil
 }
 
-// runEnrollment exchanges a bootstrap or auto-enrolment token for credentials
-// and writes them with the agent's own config writer.
 func runEnrollment(ctx context.Context, opts enrollOptions) error {
 	enrolled := cfgManager.LoadCredentials() == nil
 	if err := checkEnrolmentPolicy(enrolled, opts.ServerURL); err != nil {
@@ -426,8 +421,6 @@ var (
 	reenrolmentNoticeTimeout = 10 * time.Second
 )
 
-// checkEnrolmentPolicy applies the MDM enrolment lock. An untrusted managed
-// preferences file is ignored, never obeyed.
 func checkEnrolmentPolicy(enrolled bool, serverURL string) error {
 	policy, err := loadEnrolmentPolicy()
 	if err != nil {
@@ -441,10 +434,10 @@ func enrolmentLockError(policy macos.EnrolmentPolicy, enrolled bool, serverURL s
 	if !policy.Locked {
 		return nil
 	}
-	if enrolled {
-		return macos.ErrEnrolmentLocked
-	}
 	if policy.ServerURL == "" {
+		if enrolled {
+			return macos.ErrEnrolmentLocked
+		}
 		return nil
 	}
 	pinned, err := normaliseServerURL(policy.ServerURL)
@@ -519,13 +512,13 @@ func sendReenrolmentNotice(ctx context.Context, current reenrolmentTarget, notic
 	ctx, cancel := context.WithTimeout(ctx, reenrolmentNoticeTimeout)
 	defer cancel()
 	headers := map[string]string{"X-API-ID": current.APIID, "X-API-KEY": current.APIKey}
-	_, err = postEnrollJSON(ctx, newEnrollHTTPClient(current.SkipSSLVerify), serverURL+"/api/v1/hosts/reenrolment-notice", headers, notice,
+	hc := newEnrollHTTPClient(current.SkipSSLVerify)
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	_, err = postEnrollJSON(ctx, hc, serverURL+"/api/v1/hosts/reenrolment-notice", headers, notice,
 		http.StatusOK, http.StatusCreated, http.StatusAccepted, http.StatusNoContent)
 	return err
 }
 
-// notifyReenrolment tells the current server it is being replaced. It is best
-// effort and never stops the re-enrolment.
 func notifyReenrolment(ctx context.Context, current reenrolmentTarget, opts enrollOptions) {
 	if err := sendReenrolmentNotice(ctx, current, newReenrolmentNotice(current, opts)); err != nil {
 		msg := logutil.Sanitize(err.Error())

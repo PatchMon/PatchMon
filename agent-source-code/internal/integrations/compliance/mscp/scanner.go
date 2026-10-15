@@ -262,8 +262,6 @@ func (s *Scanner) baseResult(r Rule) models.ComplianceResult {
 	}
 }
 
-// classify returns the status and finding for a rule that is not executed,
-// or ok=false when the rule must be run.
 func (s *Scanner) classify(r Rule) (status, finding string, ok bool) {
 	for _, t := range skipTags {
 		if r.HasTag(t) {

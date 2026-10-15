@@ -3,7 +3,7 @@
 package mscp
 
 import (
-	"compress/gzip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -122,29 +122,58 @@ func (b *Bundle) RuleByID(id string) (Rule, bool) {
 	return Rule{}, false
 }
 
-// DecodeBundle reads a gzip-compressed JSON bundle.
+// DecodeBundle reads a JSON bundle.
 func DecodeBundle(r io.Reader) (*Bundle, error) {
-	zr, err := gzip.NewReader(r)
-	if err != nil {
-		return nil, fmt.Errorf("open mSCP bundle: %w", err)
-	}
-	defer func() { _ = zr.Close() }()
 	var b Bundle
-	if err := json.NewDecoder(zr).Decode(&b); err != nil {
+	if err := json.NewDecoder(r).Decode(&b); err != nil {
 		return nil, fmt.Errorf("decode mSCP bundle: %w", err)
 	}
 	return &b, nil
 }
 
-// EncodeBundle writes a bundle as gzip-compressed JSON.
+// EncodeBundle writes a bundle as deterministic JSON with one baseline and
+// one rule per line, so content changes show up as reviewable line diffs.
 func EncodeBundle(w io.Writer, b *Bundle) error {
-	zw, err := gzip.NewWriterLevel(w, gzip.BestCompression)
-	if err != nil {
+	var buf bytes.Buffer
+	line := func(v any) error {
+		var lb bytes.Buffer
+		enc := json.NewEncoder(&lb)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(v); err != nil {
+			return err
+		}
+		buf.Write(bytes.TrimRight(lb.Bytes(), "\n"))
+		return nil
+	}
+	buf.WriteString("{\n\"source\": ")
+	if err := line(b.Source); err != nil {
 		return err
 	}
-	if err := json.NewEncoder(zw).Encode(b); err != nil {
-		_ = zw.Close()
+	buf.WriteString(",\n\"version\": ")
+	if err := line(b.Version); err != nil {
 		return err
 	}
-	return zw.Close()
+	fmt.Fprintf(&buf, ",\n\"os_major\": %d,\n\"baselines\": [\n", b.OSMajor)
+	for i, bl := range b.Baselines {
+		if err := line(bl); err != nil {
+			return err
+		}
+		if i < len(b.Baselines)-1 {
+			buf.WriteByte(',')
+		}
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("],\n\"rules\": [\n")
+	for i, r := range b.Rules {
+		if err := line(r); err != nil {
+			return err
+		}
+		if i < len(b.Rules)-1 {
+			buf.WriteByte(',')
+		}
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("]\n}\n")
+	_, err := w.Write(buf.Bytes())
+	return err
 }

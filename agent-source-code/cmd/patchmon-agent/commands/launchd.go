@@ -109,7 +109,6 @@ var (
 	agentSigningIdentity = "net.patchmon.agent"
 )
 
-// parseCodesignTeam reads TeamIdentifier from `codesign -dv` output.
 func parseCodesignTeam(out string) (string, error) {
 	m := codesignTeamRe.FindStringSubmatch(out)
 	if m == nil {
@@ -125,7 +124,6 @@ func parseCodesignTeam(out string) (string, error) {
 	return team, nil
 }
 
-// updateSigningRequirement pins a self-update to the running binary's Developer ID team.
 func updateSigningRequirement(team string) string {
 	return `identifier "` + agentSigningIdentity + `" and anchor apple generic and certificate leaf[subject.OU] = "` + team + `"`
 }
@@ -167,7 +165,6 @@ var (
 	launchctlExitRe  = regexp.MustCompile(`(?m)^\s*last exit code = (-?\d+)`)
 )
 
-// parseLaunchctlPrint reads `launchctl print system/<label>`.
 func parseLaunchctlPrint(out string, st *serviceStatus) {
 	st.Loaded = true
 	if m := launchctlStateRe.FindStringSubmatch(out); m != nil {

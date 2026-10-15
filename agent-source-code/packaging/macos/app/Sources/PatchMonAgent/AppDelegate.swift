@@ -33,7 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prefill: prefill,
             replacing: store.status?.enrolled == true,
             currentServer: store.status?.serverURL,
-            locked: store.status?.enrolmentLocked == true
+            lockNote: EnrolPolicy.lockNote(
+                locked: store.status?.enrolmentLocked == true,
+                enrolled: store.status?.enrolled == true
+            )
         ) { [store] in
             Task { await store.refresh() }
         }

@@ -1,6 +1,7 @@
-// Command gen downloads pinned mSCP releases and writes the embedded bundles.
+// Command gen downloads pinned mSCP releases and writes the embedded bundles
+// plus SHA256SUMS. With -check it regenerates in memory and fails on any diff.
 //
-//	go run ./internal/integrations/compliance/mscp/gen -out internal/integrations/compliance/mscp/data
+//	go run ./internal/integrations/compliance/mscp/gen [-check] [-cache dir]
 package main
 
 import (
@@ -42,13 +43,13 @@ var releases = []release{
 const maxTarball = 64 << 20
 
 func main() {
-	out := flag.String("out", "internal/integrations/compliance/mscp/data", "output directory")
+	out := flag.String("out", "internal/integrations/compliance/mscp/data", "data directory")
 	cache := flag.String("cache", "", "directory holding <tag>.tar.gz to use instead of downloading")
+	check := flag.Bool("check", false, "regenerate and fail if the data directory differs")
 	flag.Parse()
 
-	if err := os.MkdirAll(*out, 0o755); err != nil {
-		log.Fatal(err)
-	}
+	files := map[string][]byte{}
+	var sums bytes.Buffer
 	for _, rel := range releases {
 		raw, err := fetch(rel, *cache)
 		if err != nil {
@@ -70,13 +71,39 @@ func main() {
 		if err := mscp.EncodeBundle(&buf, b); err != nil {
 			log.Fatal(err)
 		}
-		name := filepath.Join(*out, fmt.Sprintf("macos-%d.json.gz", rel.major))
-		if err := os.WriteFile(name, buf.Bytes(), 0o644); err != nil {
-			log.Fatal(err)
-		}
-		fmt.Printf("macOS %d  %-14s %6d bytes  %d rules\n", rel.major, rel.tag, buf.Len(), len(b.Rules))
+		name := fmt.Sprintf("macos-%d.json", rel.major)
+		files[name] = buf.Bytes()
+		fileSum := sha256.Sum256(buf.Bytes())
+		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(fileSum[:]), name)
+		fmt.Printf("macOS %d  %-14s %7d bytes  %d rules\n", rel.major, rel.tag, buf.Len(), len(b.Rules))
 		for _, bl := range b.Baselines {
 			fmt.Printf("    %-18s %d\n", bl.ID, len(bl.Rules))
+		}
+	}
+	files["SHA256SUMS"] = sums.Bytes()
+
+	if *check {
+		diff := false
+		for name, want := range files {
+			got, err := os.ReadFile(filepath.Join(*out, name))
+			if err != nil || !bytes.Equal(got, want) {
+				fmt.Printf("DIFF %s\n", name)
+				diff = true
+			}
+		}
+		if diff {
+			log.Fatal("embedded mSCP data does not match the pinned releases; rerun gen without -check")
+		}
+		fmt.Println("embedded mSCP data matches the pinned releases")
+		return
+	}
+
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		log.Fatal(err)
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(*out, name), data, 0o644); err != nil {
+			log.Fatal(err)
 		}
 	}
 }

@@ -110,8 +110,8 @@ var effectiveChecks = map[string]EffectiveCheck{
 		PerUser:  true,
 	},
 	"os_airdrop_disable": {
-		Script:   boolScript(`[[ "$(/usr/bin/defaults read /Users/"$CURRENT_USER"/Library/Preferences/com.apple.sharingd DiscoverableMode 2>/dev/null)" != "Off" ]]`),
-		Expected: "false",
+		Script:   `/usr/bin/defaults read /Users/"$CURRENT_USER"/Library/Preferences/com.apple.sharingd DiscoverableMode 2>/dev/null`,
+		Expected: "Off",
 		PerUser:  true,
 	},
 }

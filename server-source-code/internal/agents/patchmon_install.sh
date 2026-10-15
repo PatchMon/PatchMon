@@ -63,6 +63,37 @@ darwin_prepare_bin_dir() {
     done
 }
 
+DARWIN_MANAGED_PREFS="/Library/Managed Preferences/net.patchmon.agent.plist"
+
+darwin_managed_prefs_trusted() {
+    [ -f "$DARWIN_MANAGED_PREFS" ] && [ ! -L "$DARWIN_MANAGED_PREFS" ] || return 1
+    [ "$(stat -f %u "$DARWIN_MANAGED_PREFS")" = "0" ] || return 1
+    _mode=$(stat -f %Lp "$DARWIN_MANAGED_PREFS") || return 1
+    [ $((0$_mode & 022)) -eq 0 ]
+}
+
+darwin_managed_pref() {
+    /usr/bin/plutil -extract "$1" xml1 -o - "$DARWIN_MANAGED_PREFS" 2>/dev/null | sed -n '/<plist/{n;p;q;}'
+}
+
+# Must accept exactly what the agent's plistBool accepts.
+darwin_plist_lock_set() {
+    darwin_managed_prefs_trusted || return 1
+    _v=$(darwin_managed_pref EnrolmentLocked | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    case "$_v" in
+        "<true/>") return 0 ;;
+        "<integer>"*[1-9]*"</integer>") return 0 ;;
+        "<string>"*"</string>")
+            _v=${_v#<string>}
+            _v=${_v%</string>}
+            case "$(printf '%s' "$_v" | tr '[:upper:]' '[:lower:]')" in
+                true|yes|1) return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
 darwin_enrolment_locked() {
     if [ -x "$1" ]; then
         _status=$("$1" service status 2>/dev/null || true)
@@ -71,15 +102,34 @@ darwin_enrolment_locked() {
             *'"enrolment_locked"'*) return 1 ;;
         esac
     fi
-    _mp="/Library/Managed Preferences/net.patchmon.agent.plist"
-    [ -f "$_mp" ] && [ ! -L "$_mp" ] || return 1
-    [ "$(stat -f %u "$_mp")" = "0" ] || return 1
-    _mode=$(stat -f %Lp "$_mp") || return 1
-    [ $((0$_mode & 022)) -eq 0 ] || return 1
-    case "$(/usr/bin/plutil -extract EnrolmentLocked raw "$_mp" 2>/dev/null)" in
-        true|TRUE|True|1|YES|yes|Yes) return 0 ;;
-    esac
-    return 1
+    darwin_plist_lock_set
+}
+
+darwin_strip_url() {
+    _u=$(printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    while :; do
+        case "$_u" in
+            */) _u=${_u%/} ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$_u"
+}
+
+# Mirrors the agent's enrolmentLockError: a locked Mac may only (re-)enrol with the pinned ServerURL.
+darwin_install_refused() {
+    darwin_enrolment_locked "$1" || return 1
+    _pinned=""
+    if darwin_managed_prefs_trusted; then
+        _pinned=$(darwin_managed_pref ServerURL | sed -n 's/^[[:space:]]*<string>\(.*\)<\/string>[[:space:]]*$/\1/p' | sed 's/&amp;/\&/g')
+        _pinned=$(darwin_strip_url "$_pinned")
+    fi
+    _target=$(darwin_strip_url "$2")
+    if [ -z "$_pinned" ]; then
+        [ -f /etc/patchmon/credentials.yml ]
+        return
+    fi
+    [ "$_pinned" != "$_target" ]
 }
 
 install_darwin() {
@@ -87,7 +137,7 @@ install_darwin() {
     _bin_dir="/usr/local/libexec/patchmon"
     _bin="$_bin_dir/patchmon-agent"
 
-    if darwin_enrolment_locked "$_bin"; then
+    if darwin_install_refused "$_bin" "$PATCHMON_URL"; then
         printf '%s\n' "Enrolment is locked by your organisation's device management profile. Remove the PatchMon profile via MDM to change it." >&2
         exit 1
     fi

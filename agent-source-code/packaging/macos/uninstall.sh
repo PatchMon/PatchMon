@@ -37,8 +37,20 @@ enrolment_locked() {
             *'"enrolment_locked":false'* | *'"enrolment_locked": false'*) return 1 ;;
         esac
     fi
-    managed_prefs_trusted &&
-        [ "$(/usr/bin/plutil -extract EnrolmentLocked raw "$MANAGED_PREFS" 2>/dev/null)" = "true" ]
+    managed_prefs_trusted || return 1
+    xml=$(/usr/bin/plutil -extract EnrolmentLocked xml1 -o - "$MANAGED_PREFS" 2>/dev/null) || return 1
+    value=$(/usr/bin/plutil -extract EnrolmentLocked raw "$MANAGED_PREFS" 2>/dev/null)
+    case "$xml" in
+        *'<true/>'*) return 0 ;;
+        *'<integer>'*) [ "$value" -ne 0 ] 2>/dev/null ;;
+        *'<string>'*)
+            case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in
+                true | yes | 1) return 0 ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
 }
 
 if enrolment_locked; then

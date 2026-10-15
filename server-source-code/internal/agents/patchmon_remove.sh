@@ -68,6 +68,37 @@ if [ "$(id -u)" -ne 0 ]; then
    error "This script must be run as root (use sudo)"
 fi
 
+DARWIN_MANAGED_PREFS="/Library/Managed Preferences/net.patchmon.agent.plist"
+
+darwin_managed_prefs_trusted() {
+    [ -f "$DARWIN_MANAGED_PREFS" ] && [ ! -L "$DARWIN_MANAGED_PREFS" ] || return 1
+    [ "$(stat -f %u "$DARWIN_MANAGED_PREFS")" = "0" ] || return 1
+    _mode=$(stat -f %Lp "$DARWIN_MANAGED_PREFS") || return 1
+    [ $((0$_mode & 022)) -eq 0 ]
+}
+
+darwin_managed_pref() {
+    /usr/bin/plutil -extract "$1" xml1 -o - "$DARWIN_MANAGED_PREFS" 2>/dev/null | sed -n '/<plist/{n;p;q;}'
+}
+
+# Must accept exactly what the agent's plistBool accepts.
+darwin_plist_lock_set() {
+    darwin_managed_prefs_trusted || return 1
+    _v=$(darwin_managed_pref EnrolmentLocked | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    case "$_v" in
+        "<true/>") return 0 ;;
+        "<integer>"*[1-9]*"</integer>") return 0 ;;
+        "<string>"*"</string>")
+            _v=${_v#<string>}
+            _v=${_v%</string>}
+            case "$(printf '%s' "$_v" | tr '[:upper:]' '[:lower:]')" in
+                true|yes|1) return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
 darwin_enrolment_locked() {
     if [ -x "$1" ]; then
         _status=$("$1" service status 2>/dev/null || true)
@@ -76,15 +107,7 @@ darwin_enrolment_locked() {
             *'"enrolment_locked"'*) return 1 ;;
         esac
     fi
-    _mp="/Library/Managed Preferences/net.patchmon.agent.plist"
-    [ -f "$_mp" ] && [ ! -L "$_mp" ] || return 1
-    [ "$(stat -f %u "$_mp")" = "0" ] || return 1
-    _mode=$(stat -f %Lp "$_mp") || return 1
-    [ $((0$_mode & 022)) -eq 0 ] || return 1
-    case "$(/usr/bin/plutil -extract EnrolmentLocked raw "$_mp" 2>/dev/null)" in
-        true|TRUE|True|1|YES|yes|Yes) return 0 ;;
-    esac
-    return 1
+    darwin_plist_lock_set
 }
 
 remove_darwin() {

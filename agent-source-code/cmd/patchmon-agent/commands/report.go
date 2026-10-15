@@ -431,6 +431,7 @@ func sendIntegrationData() {
 	integrationData := integrationMgr.CollectAll(ctx)
 
 	if len(integrationData) == 0 {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 		logger.Debug("No integration data to send")
 		return
 	}
@@ -449,6 +450,8 @@ func sendIntegrationData() {
 			statusRecordDocker(true, dockerInteg.Endpoint(), dd)
 		}
 		sendDockerData(httpClient, dockerData, hostname, machineID)
+	} else {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 	}
 
 	// Future: Send other integration data here

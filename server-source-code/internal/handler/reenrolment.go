@@ -2,8 +2,10 @@ package handler
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -47,19 +49,60 @@ func (h *HostsHandler) ReenrolmentNotice(w http.ResponseWriter, r *http.Request)
 	}
 	if h.notify != nil {
 		if d := h.db.DB(r.Context()); d != nil {
-			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), buildReenrolmentEvent(host, req))
+			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), buildReenrolmentEvent(host, req, effectiveRequestHost(r)))
 		}
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{"success": true})
 }
 
-func buildReenrolmentEvent(host *models.Host, req reenrolmentNotice) notifications.Event {
+var macOSUsernamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+func effectiveRequestHost(r *http.Request) string {
+	if h := hostctx.TenantHostKey(r.Context()); h != "" {
+		return h
+	}
+	if h := hostFromRequest(r); h != "" {
+		return h
+	}
+	return r.Host
+}
+
+// sharesParentDomain reports whether serverHost sits under requestHost's parent domain,
+// so a move between contexts of one deployment does not name the other context.
+func sharesParentDomain(serverHost, requestHost string) bool {
+	strip := func(h string) string {
+		h = strings.ToLower(strings.TrimSuffix(h, "."))
+		if host, _, err := net.SplitHostPort(h); err == nil {
+			return host
+		}
+		return h
+	}
+	server, request := strip(serverHost), strip(requestHost)
+	if server == "" || request == "" || net.ParseIP(request) != nil {
+		return false
+	}
+	_, parent, ok := strings.Cut(request, ".")
+	if !ok || !strings.Contains(parent, ".") {
+		return false
+	}
+	return server == parent || strings.HasSuffix(server, "."+parent)
+}
+
+func buildReenrolmentEvent(host *models.Host, req reenrolmentNotice, requestHost string) notifications.Event {
 	server := serverOrigin(req.NewServerURL)
-	serverHost := "an unknown server"
+	destination := "an unknown server"
 	if u, err := url.Parse(server); err == nil && u.Host != "" {
-		serverHost = u.Host
+		if sharesParentDomain(u.Host, requestHost) {
+			server = ""
+			destination = "another PatchMon server"
+		} else {
+			destination = u.Host
+		}
 	}
 	user := cleanNoticeField(req.MacOSUser, 64)
+	if !macOSUsernamePattern.MatchString(user) {
+		user = ""
+	}
 	byUser := user
 	if byUser == "" {
 		byUser = "an unknown user"
@@ -72,7 +115,7 @@ func buildReenrolmentEvent(host *models.Host, req reenrolmentNotice) notificatio
 		Type:          hostReenrolledEvent,
 		Severity:      severity,
 		Title:         fmt.Sprintf("Host Re-enrolled - %s", host.FriendlyName),
-		Message:       fmt.Sprintf("Re-enrolled to %s by %s", serverHost, byUser),
+		Message:       fmt.Sprintf("Re-enrolled to %s by %s", destination, byUser),
 		ReferenceType: "host",
 		ReferenceID:   host.ID,
 		Metadata: map[string]interface{}{

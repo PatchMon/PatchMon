@@ -427,6 +427,46 @@ jobs:
           ./agent-source-code/packaging/macos/build-pkg.sh
           pkgutil --payload-files agent-source-code/packaging/macos/build/PatchMonAgent.pkg
 
+  # Fails when the embedded mSCP rule data no longer matches what the pinned
+  # upstream releases regenerate to. The tarball list mirrors the releases
+  # table in gen/main.go; a tag missing here is downloaded by gen itself.
+  agent-mscp-data:
+    name: Agent mSCP data matches pinned releases
+    runs-on: ubuntu-latest
+    env:
+      MSCP_CACHE: ${{ github.workspace }}/.mscp-cache
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+
+      - name: Set up Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: "agent-source-code/go.mod"
+          cache-dependency-path: "agent-source-code/go.sum"
+
+      - name: Restore mSCP tarballs
+        id: mscp-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mscp-cache
+          key: mscp-${{ hashFiles('agent-source-code/internal/integrations/compliance/mscp/gen/main.go') }}
+
+      - name: Download mSCP tarballs
+        if: steps.mscp-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$MSCP_CACHE"
+          for t in ventura_rev6 sonoma_rev5 sequoia_rev4 tahoe_rev3 release_27.0; do
+            curl -fsSL --retry 3 -o "$MSCP_CACHE/$t.tar.gz" \
+              "https://github.com/usnistgov/macos_security/archive/refs/tags/$t.tar.gz"
+          done
+
+      # gen verifies every tarball against its pinned SHA-256, cached or not.
+      - name: Regenerate and diff embedded mSCP data
+        working-directory: agent-source-code
+        run: go run ./internal/integrations/compliance/mscp/gen -check -cache "$MSCP_CACHE"
+
   # Runs the agent on a real Windows host: unit tests compiled for Windows, the
   # embedded PowerShell executed for real, the .exe exercised as a CLI, and the
   # service installed the same way patchmon_install_windows.ps1 installs it.

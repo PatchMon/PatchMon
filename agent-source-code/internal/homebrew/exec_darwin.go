@@ -29,7 +29,6 @@ var brewLayouts = []brewLayout{
 	{brew: "/usr/local/bin/brew", prefix: "/usr/local", repo: "/usr/local/Homebrew"},
 }
 
-// ownerUID returns the owner of path, refusing root.
 func ownerUID(path string) (uint32, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -45,8 +44,6 @@ func ownerUID(path string) (uint32, error) {
 	return st.Uid, nil
 }
 
-// brewRunner is how brew is run: the binary, the prefix owner's identity and
-// the environment it gets.
 type brewRunner struct {
 	path   string
 	prefix string

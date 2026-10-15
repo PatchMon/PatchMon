@@ -72,11 +72,6 @@ func DefaultDockerConfigPath() string {
 	if dir := os.Getenv("DOCKER_CONFIG"); dir != "" {
 		return filepath.Join(dir, "config.json")
 	}
-	if runtime.GOOS == "darwin" {
-		if homes := macos.CandidateHomes(); len(homes) > 0 {
-			return filepath.Join(homes[0], ".docker", "config.json")
-		}
-	}
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		if home, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(home, ".docker", "config.json")
@@ -90,9 +85,37 @@ func (c *DockerConfig) HelpersSkipped() bool {
 	return c != nil && c.skipHelpers && (c.credsStore != "" || len(c.credHelpers) > 0)
 }
 
+// ErrConfigSkipped means a user-owned config.json failed the safety checks.
+var ErrConfigSkipped = errors.New("docker config skipped")
+
+// LoadDefaultDockerConfig loads the Docker CLI config the agent should use. On
+// macOS that is the console user's, read only if it is a regular file they own.
+func LoadDefaultDockerConfig() (*DockerConfig, error) {
+	if runtime.GOOS == "darwin" && os.Getenv("DOCKER_CONFIG") == "" {
+		cu, err := macos.CurrentConsoleUser()
+		if err != nil {
+			return newDockerConfig(), nil
+		}
+		path := filepath.Join(cu.Home, ".docker", "config.json")
+		raw, err := readOwnedRegularFile(path, cu.UID, maxConfigSize)
+		if errors.Is(err, os.ErrNotExist) {
+			return newDockerConfig(), nil
+		}
+		if err != nil {
+			return newDockerConfig(), fmt.Errorf("%w: %s: %w", ErrConfigSkipped, path, err)
+		}
+		return parseDockerConfig(raw)
+	}
+	return LoadDockerConfig(DefaultDockerConfigPath())
+}
+
+func newDockerConfig() *DockerConfig {
+	return &DockerConfig{auths: map[string]authEntry{}, credHelpers: map[string]string{}, skipHelpers: runtime.GOOS == "darwin" && os.Geteuid() == 0}
+}
+
 // LoadDockerConfig reads path. A missing file yields an empty config.
 func LoadDockerConfig(path string) (*DockerConfig, error) {
-	cfg := &DockerConfig{auths: map[string]authEntry{}, credHelpers: map[string]string{}, skipHelpers: runtime.GOOS == "darwin" && os.Geteuid() == 0}
+	cfg := newDockerConfig()
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return cfg, nil
@@ -105,6 +128,11 @@ func LoadDockerConfig(path string) (*DockerConfig, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("read docker config: %w", err)
 	}
+	return parseDockerConfig(raw)
+}
+
+func parseDockerConfig(raw []byte) (*DockerConfig, error) {
+	cfg := newDockerConfig()
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return cfg, nil
 	}

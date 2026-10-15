@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useHasMacHosts } from "../../hooks/useHasMacHosts";
 import { complianceAPI } from "../../utils/complianceApi";
 import {
 	PROFILE_TYPE_LABELS,
@@ -57,6 +58,7 @@ const format_duration = (ms) => {
 };
 
 const ScanHistoryTab = ({ scanned_hosts }) => {
+	const hasMacHosts = useHasMacHosts();
 	const [page, set_page] = useState(0);
 	const [status_filter, set_status_filter] = useState("");
 	const [type_filter, set_type_filter] = useState("");
@@ -146,7 +148,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 						<option value="">All Types</option>
 						<option value="openscap">OpenSCAP</option>
 						<option value="docker-bench">Docker Bench</option>
-						<option value="mscp">mSCP (macOS)</option>
+						{hasMacHosts && <option value="mscp">mSCP (macOS)</option>}
 					</select>
 
 					{host_options.length > 0 && (

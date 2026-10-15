@@ -20,7 +20,7 @@ struct MenuContent: View {
         Button(store.status?.enrolled == true ? "Re-enrol…" : "Enrol this Mac…") {
             onEnrol()
         }
-        .disabled(!EnrolPolicy.menuEnrolEnabled(state: store.state, locked: store.status?.enrolmentLocked == true))
+        .disabled(!store.state.canEnrol)
         Button("Open PatchMon") {
             if let url = store.serverURL { AgentActions.openServer(url) }
         }

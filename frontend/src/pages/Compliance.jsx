@@ -1088,7 +1088,6 @@ const Compliance = () => {
 												<option value="all">All Profiles</option>
 												<option value="openscap">OpenSCAP Only</option>
 												<option value="docker-bench">Docker Bench Only</option>
-												<option value="mscp">mSCP (macOS) Only</option>
 											</select>
 										</div>
 										<div className="flex items-center gap-2">
@@ -1111,11 +1110,14 @@ const Compliance = () => {
 												Enable Remediation
 											</label>
 										</div>
-										{bulkScanOptions.enableRemediation && (
-											<p className="w-full text-xs text-secondary-300">
-												{MSCP_REPORT_ONLY_NOTE}
-											</p>
-										)}
+										{bulkScanOptions.enableRemediation &&
+											allHosts.some(
+												(h) => selectedHosts.includes(h.id) && isMacOSHost(h),
+											) && (
+												<p className="w-full text-xs text-secondary-300">
+													{MSCP_REPORT_ONLY_NOTE}
+												</p>
+											)}
 									</div>
 								</div>
 

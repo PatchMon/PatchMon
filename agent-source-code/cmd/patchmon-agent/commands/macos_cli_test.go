@@ -366,7 +366,8 @@ func TestEnrolmentLockError(t *testing.T) {
 		wantErr  string
 	}{
 		{"unlocked and enrolled", macos.EnrolmentPolicy{ServerURL: pinned}, true, "https://other.example.com", ""},
-		{"locked and enrolled", lockedTo, true, pinned, macos.EnrolmentLockedMessage},
+		{"locked, enrolled, re-enrol to the pinned server", lockedTo, true, pinned, ""},
+		{"locked, enrolled, other server", lockedTo, true, "https://other.example.com", "allows enrolment only with"},
 		{"locked, not enrolled, same server", lockedTo, false, pinned, ""},
 		{"locked, not enrolled, other server", lockedTo, false, "https://other.example.com", "allows enrolment only with"},
 		{"locked, not enrolled, other scheme", lockedTo, false, "http://pm.example.com", "allows enrolment only with"},
@@ -400,8 +401,11 @@ func TestCheckEnrolmentPolicy(t *testing.T) {
 	loadEnrolmentPolicy = func() (macos.EnrolmentPolicy, error) {
 		return macos.EnrolmentPolicy{Locked: true, ServerURL: "https://pm.example.com"}, nil
 	}
-	if err := checkEnrolmentPolicy(true, "https://pm.example.com"); err == nil {
-		t.Error("enrolled Mac under a lock must be refused")
+	if err := checkEnrolmentPolicy(true, "https://other.example.com"); err == nil {
+		t.Error("enrolled Mac under a lock must not move to another server")
+	}
+	if err := checkEnrolmentPolicy(true, "https://pm.example.com"); err != nil {
+		t.Errorf("re-enrolment to the pinned server must be allowed, got %v", err)
 	}
 	if err := checkEnrolmentPolicy(false, "https://pm.example.com"); err != nil {
 		t.Errorf("first enrolment to the pinned server must be allowed, got %v", err)
@@ -444,6 +448,18 @@ func TestSendReenrolmentNotice(t *testing.T) {
 		if strings.Contains(string(raw), secret) {
 			t.Errorf("notice leaks %q", secret)
 		}
+	}
+
+	redirected := false
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected = true }))
+	defer other.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+	moved := reenrolmentTarget{ServerURL: redirector.URL, APIID: "id", APIKey: "key"}
+	if err := sendReenrolmentNotice(context.Background(), moved, newReenrolmentNotice(moved, opts)); err == nil || redirected {
+		t.Errorf("redirect must not be followed: err %v, redirected %v", err, redirected)
 	}
 
 	same := newReenrolmentNotice(reenrolmentTarget{ServerURL: "https://new.example.com/"}, enrollOptions{ServerURL: "https://new.example.com", AutoEnrollKey: "k"})

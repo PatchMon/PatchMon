@@ -95,7 +95,6 @@ func launchdStatus() serviceStatus {
 	return st
 }
 
-// launchdKickstartIfInstalled restarts the daemon so it picks up new credentials.
 func launchdKickstartIfInstalled() error {
 	if _, err := os.Stat(launchdPlistPath); err != nil {
 		return nil

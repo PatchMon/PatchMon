@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -136,7 +137,7 @@ func TestLookupAppStoreVersionsCacheAndFallback(t *testing.T) {
 	}
 }
 
-func TestConsoleUserArgsAndMasSignedIn(t *testing.T) {
+func TestConsoleUserArgs(t *testing.T) {
 	cu := ConsoleUser{Name: "alice", UID: 501, Home: "/Users/alice"}
 	got := consoleUserArgs(cu, "/opt/homebrew/bin/mas", "update", "803453959")
 	want := []string{"asuser", "501", "/usr/bin/sudo", "-n", "-u", "alice", "--", "/usr/bin/env", "-i",
@@ -145,12 +146,31 @@ func TestConsoleUserArgsAndMasSignedIn(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
 	}
-	if !MasSignedIn("alice@example.com\n") {
-		t.Error("account email should count as signed in")
+}
+
+func TestTrustedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("ownership checks are Unix-only")
 	}
-	for _, out := range []string{"", "Not signed in", "Error: This command is not supported on this macOS version"} {
-		if MasSignedIn(out) {
-			t.Errorf("%q should not count as signed in", out)
-		}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "mas")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	me := uint32(os.Getuid())
+	if err := trustedPath(bin, 99999, 99998); err == nil {
+		t.Error("untrusted owners must be refused")
+	}
+	if err := os.Chmod(bin, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := trustedPath(bin, 0, me); err == nil || !strings.Contains(err.Error(), "writable") {
+		t.Errorf("group-writable binary must be refused, got %v", err)
+	}
+	if err := trustedPath("/usr/bin/true", 0); err != nil {
+		t.Errorf("/usr/bin/true should be trusted: %v", err)
 	}
 }

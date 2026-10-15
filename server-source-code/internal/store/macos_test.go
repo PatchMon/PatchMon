@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
 
 func TestIsMacOSHost(t *testing.T) {
@@ -44,24 +42,8 @@ func TestMSCPIsAnOSBenchmarkProfileType(t *testing.T) {
 	}
 }
 
-func TestComplianceDashboardHostPlatform(t *testing.T) {
-	pm := "macos"
-	var mac ComplianceDashboardHost
-	mac.setPlatform(db.ListHostsForComplianceDashboardRow{OsType: "macOS", PackageManager: &pm})
-	if mac.OSType != "macOS" || !mac.IsMacOS {
-		t.Errorf("mac row = %+v", mac)
-	}
-	var unreported ComplianceDashboardHost
-	unreported.setPlatform(db.ListHostsForComplianceDashboardRow{OsType: "macOS"})
-	if !unreported.IsMacOS {
-		t.Error("never-scanned Mac with no package manager yet not flagged")
-	}
-	var linux ComplianceDashboardHost
-	linux.setPlatform(db.ListHostsForComplianceDashboardRow{OsType: "Ubuntu"})
-	if linux.IsMacOS {
-		t.Error("Linux row flagged as macOS")
-	}
-	b, err := json.Marshal(mac)
+func TestComplianceDashboardHostPlatformJSON(t *testing.T) {
+	b, err := json.Marshal(ComplianceDashboardHost{OSType: "macOS", IsMacOS: true})
 	if err != nil {
 		t.Fatal(err)
 	}

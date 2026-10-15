@@ -19,7 +19,7 @@ final class EnrolModel: ObservableObject {
     @Published private(set) var replacing = false
     @Published private(set) var currentServer: String?
     @Published var replaceConfirmed = false
-    @Published var locked = false
+    @Published var lockNote: String?
 
     private var linkText: String?
 
@@ -48,7 +48,6 @@ final class EnrolModel: ObservableObject {
             insecureConfirmed: insecureConfirmed,
             replacing: replacing,
             replaceConfirmed: replaceConfirmed,
-            locked: locked,
             isRunning: phase == .running
         )
     }

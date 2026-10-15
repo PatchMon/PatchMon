@@ -15,10 +15,12 @@ import (
 	"syscall"
 	"time"
 
+	"patchmon-agent/internal/macos"
+
 	"github.com/sirupsen/logrus"
 )
 
-//go:embed data/*.json.gz
+//go:embed data/*.json
 var bundles embed.FS
 
 const maxCheckOutput = 1 << 20
@@ -29,7 +31,7 @@ func New(logger *logrus.Logger) *Scanner {
 	if err != nil {
 		return unavailable(logger, err.Error())
 	}
-	data, err := bundles.ReadFile(fmt.Sprintf("data/macos-%d.json.gz", host.OSMajor))
+	data, err := bundles.ReadFile(fmt.Sprintf("data/macos-%d.json", host.OSMajor))
 	if err != nil {
 		return unavailable(logger, fmt.Sprintf("macOS %s is not supported by the bundled mSCP content", host.OSVersion))
 	}
@@ -56,18 +58,10 @@ func detectHost() (Host, error) {
 	if runtime.GOARCH == "arm64" {
 		h.Arch = "arm64"
 	}
-	h.ConsoleUser, h.ConsoleUID = consoleUser(ctx)
-	return h, nil
-}
-
-func consoleUser(ctx context.Context) (string, string) {
-	cmd := exec.CommandContext(ctx, "/usr/sbin/scutil")
-	cmd.Stdin = strings.NewReader("show State:/Users/ConsoleUser\n")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", ""
+	if cu, err := macos.CurrentConsoleUser(); err == nil {
+		h.ConsoleUser, h.ConsoleUID = cu.Name, strconv.FormatUint(uint64(cu.UID), 10)
 	}
-	return parseConsoleUser(string(out))
+	return h, nil
 }
 
 func zshExecutor(ctx context.Context, script string, env []string) (string, int, error) {
