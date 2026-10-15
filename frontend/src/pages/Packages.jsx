@@ -76,6 +76,7 @@ const PACKAGES_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
 // control because the backend would silently fall back to name.
 const PACKAGES_SORTABLE_COLUMNS = new Set([
 	"name",
+	"category",
 	"packageHosts",
 	"status",
 	"latestVersion",

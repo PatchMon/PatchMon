@@ -894,6 +894,9 @@ func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows
 		if len(p.PackageNames) > 0 {
 			payload["package_names"] = p.PackageNames
 		}
+		if p.PatchType == "patch_all" && run != nil && len(run.MacosScope) > 0 {
+			payload["macos_scope"] = json.RawMessage(run.MacosScope)
+		}
 		return payload
 	}
 	switch p.PatchType {

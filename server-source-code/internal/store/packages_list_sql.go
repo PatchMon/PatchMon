@@ -47,6 +47,7 @@ var packagesListSortColumn = map[string]string{
 	"latestVersion": "latest_version",
 	"packageHosts":  "total_installs",
 	"status":        "status_rank",
+	"category":      "category_sort",
 }
 
 // nullsTrailingOnSortKey marks which whitelisted sort keys can contain
@@ -55,6 +56,7 @@ var packagesListSortColumn = map[string]string{
 // COALESCE-zeroed in the SELECT, and `name` is non-null UNIQUE.
 var nullsTrailingOnSortKey = map[string]bool{
 	"latestVersion": true,
+	"category":      true,
 }
 
 // resolvePackagesListSort returns the safe ORDER BY clause for the
@@ -312,7 +314,8 @@ func listPackagesSQL(filters packagesListFilters, sortKey, sortDir string, limit
        END AS status_rank,
        hph.homepage, hph.deprecated, hph.disabled, hph.deprecation_reason, hph.auto_updates,
        hph.installed_on_request,
-       (hph.deprecated OR hph.disabled)::int AS deprecated_host_count
+       (hph.deprecated OR hph.disabled)::int AS deprecated_host_count,
+       COALESCE(hph.category, p.category) AS category_sort
 FROM packages p
 `)
 		b.WriteString(hostJoin)
@@ -330,7 +333,8 @@ WHERE `)
        END AS status_rank,
        NULL::text AS homepage, false AS deprecated, false AS disabled, NULL::text AS deprecation_reason, false AS auto_updates,
        NULL::boolean AS installed_on_request,
-       0 AS deprecated_host_count
+       0 AS deprecated_host_count,
+       p.category AS category_sort
 FROM packages p
 LEFT JOIN mv_package_stats s ON s.package_id = p.id
 WHERE `)
@@ -382,6 +386,7 @@ func runListPackages(ctx context.Context, tx pgx.Tx, filters packagesListFilters
 		// status_rank is computed for ORDER BY only — scan into a
 		// throwaway int so the column count matches.
 		var statusRank int32
+		var categorySort *string
 		var createdAt pgtype.Timestamp
 		if err := rows.Scan(
 			&r.ID,
@@ -401,6 +406,7 @@ func runListPackages(ctx context.Context, tx pgx.Tx, filters packagesListFilters
 			&r.AutoUpdates,
 			&r.InstalledOnRequest,
 			&r.DeprecatedHostCount,
+			&categorySort,
 		); err != nil {
 			return nil, err
 		}

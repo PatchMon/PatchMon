@@ -332,6 +332,7 @@ type CreateRunOpts struct {
 	Items                 []NewPatchRunItem
 	WindowsIncludeUpdates *bool
 	WindowsIncludeApps    *bool
+	MacOSScope            []byte
 }
 
 // ErrHostHasActivePatchRun is returned when a host already has a queued,
@@ -456,7 +457,9 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var validationRunID *string
 	var approvedByUserID *string
 	var includeUpdates, includeApps *bool
+	var macOSScope []byte
 	if opts != nil {
+		macOSScope = opts.MacOSScope
 		validationRunID = opts.ValidationRunID
 		approvedByUserID = opts.ApprovedByUserID
 		includeUpdates = opts.WindowsIncludeUpdates
@@ -481,6 +484,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		ApprovedByUserID:      approvedByUserID,
 		WindowsIncludeUpdates: includeUpdates,
 		WindowsIncludeApps:    includeApps,
+		MacosScope:            macOSScope,
 	}, nil
 }
 
@@ -864,6 +868,7 @@ func convertStartedAtRows(r []db.ListPatchRunsOrderByStartedAtRow) []db.ListPatc
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -895,6 +900,7 @@ func convertStartedAtAscRows(r []db.ListPatchRunsOrderByStartedAtAscRow) []db.Li
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -926,6 +932,7 @@ func convertCompletedAtRows(r []db.ListPatchRunsOrderByCompletedAtRow) []db.List
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -957,6 +964,7 @@ func convertCompletedAtAscRows(r []db.ListPatchRunsOrderByCompletedAtAscRow) []d
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -988,6 +996,7 @@ func convertStatusRows(r []db.ListPatchRunsOrderByStatusRow) []db.ListPatchRunsR
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -1019,6 +1028,7 @@ func convertStatusDescRows(r []db.ListPatchRunsOrderByStatusDescRow) []db.ListPa
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -1050,6 +1060,7 @@ func convertCreatedAtAscRows(r []db.ListPatchRunsOrderByCreatedAtAscRow) []db.Li
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out

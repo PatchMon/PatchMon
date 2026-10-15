@@ -189,3 +189,18 @@ func TestWithoutCategoriesDoesNotMutateInput(t *testing.T) {
 		t.Errorf("in=%+v out=%+v", in, out)
 	}
 }
+
+func TestPackagesListCategorySort(t *testing.T) {
+	if got := resolvePackagesListSort("category", "desc"); got != "category_sort DESC NULLS LAST, name ASC, id ASC" {
+		t.Errorf("sort = %q", got)
+	}
+	host := "h1"
+	scoped, _ := listPackagesSQL(packagesListFilters{HostID: &host}, "category", "asc", 10, 0)
+	if !strings.Contains(scoped, "COALESCE(hph.category, p.category) AS category_sort") {
+		t.Errorf("host-scoped sort column: %s", scoped)
+	}
+	fleet, _ := listPackagesSQL(packagesListFilters{}, "category", "asc", 10, 0)
+	if !strings.Contains(fleet, "p.category AS category_sort") || strings.Contains(fleet, "host_packages") {
+		t.Errorf("fleet sort column: %s", fleet)
+	}
+}

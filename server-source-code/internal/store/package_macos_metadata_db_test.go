@@ -14,7 +14,7 @@ func TestHomebrewMetadataStaysOnTheMacHostRow(t *testing.T) {
 	mac := pendingHost(t, hosts)
 	linux := pendingHost(t, hosts)
 	tag := "brewmeta-" + uuid.New().String()[:8]
-	shared, ytdl := tag+"-curl", tag+"-youtube-dl"
+	shared, ytdl, pages, safari := tag+"-curl", tag+"-youtube-dl", tag+"-Pages", tag+"-Safari"
 	yes, no := true, false
 	avail := "8.10"
 
@@ -27,9 +27,16 @@ func TestHomebrewMetadataStaysOnTheMacHostRow(t *testing.T) {
 	}
 	if _, err := reports.ProcessReport(ctx, mac.ID, &ReportPayload{
 		OSType: "macOS", OSVersion: "15.1", PackageManager: "macos",
+		Repositories: []ReportRepository{
+			{Name: "homebrew/core", URL: "https://github.com/Homebrew/homebrew-core", Distribution: "homebrew/core", RepoType: "homebrew-tap", IsEnabled: true, IsSecure: true},
+			{Name: "Mac App Store", URL: "https://apps.apple.com", Distribution: "Mac App Store", RepoType: "app-store", IsEnabled: true, IsSecure: true},
+			{Name: "Apple Software Update", Distribution: "Apple Software Update", RepoType: "softwareupdate", IsEnabled: true, IsSecure: true},
+		},
 		Packages: []ReportPackage{
-			{Name: shared, Category: "formula", CurrentVersion: "8.9", AvailableVersion: &avail, Homepage: "https://curl.se", InstalledOnRequest: &no},
-			{Name: ytdl, Category: "formula", CurrentVersion: "1.0", Deprecated: true, DeprecationReason: "unmaintained", InstalledOnRequest: &yes},
+			{Name: shared, Category: "formula", SourceRepository: "homebrew/core", CurrentVersion: "8.9", AvailableVersion: &avail, Homepage: "https://curl.se", InstalledOnRequest: &no},
+			{Name: ytdl, Category: "formula", SourceRepository: "homebrew/core", CurrentVersion: "1.0", Deprecated: true, DeprecationReason: "unmaintained", InstalledOnRequest: &yes},
+			{Name: pages, Category: "app-store", SourceRepository: "Mac App Store", CurrentVersion: "14.2", Homepage: "https://apps.apple.com/app/id409201541"},
+			{Name: safari, Category: "macos-update", SourceRepository: "Apple Software Update", CurrentVersion: "18.0"},
 		},
 	}, FullReport(), ReportHashes{}); err != nil {
 		t.Fatal(err)
@@ -70,12 +77,37 @@ func TestHomebrewMetadataStaysOnTheMacHostRow(t *testing.T) {
 		t.Errorf("GetHosts: %+v %v", hostEntries, err)
 	}
 
+	for name, repo := range map[string]string{shared: "homebrew/core", pages: "Mac App Store", safari: "Apple Software Update"} {
+		dd, err := pkgs.GetByID(ctx, name)
+		if err != nil || dd == nil {
+			t.Fatalf("detail %s: %v", name, err)
+		}
+		linked := false
+		for _, hp := range dd.HostPackages {
+			if hp.HostID == mac.ID && hp.SourceRepoName != nil && *hp.SourceRepoName == repo {
+				linked = true
+			}
+		}
+		if !linked {
+			t.Errorf("%s not linked to source repository %q", name, repo)
+		}
+	}
+
+	sorted, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Host: mac.ID, Sort: "category"})
+	if err != nil || len(sorted) != 4 || sorted[0].Name != pages || sorted[3].Name != safari {
+		names := []string{}
+		for _, p := range sorted {
+			names = append(names, p.Name)
+		}
+		t.Errorf("host-scoped category sort = %v %v", names, err)
+	}
+
 	fleet, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Deprecated: true})
 	if err != nil || len(fleet) != 1 || fleet[0].Name != ytdl || fleet[0].DeprecatedHostCount != 1 || fleet[0].Deprecated != nil {
 		t.Errorf("fleet deprecated list = %+v %v", fleet, err)
 	}
 	all, _, _, err := pkgs.List(ctx, ListParams{Search: tag})
-	if err != nil || len(all) != 2 {
+	if err != nil || len(all) != 4 {
 		t.Fatalf("fleet list = %+v %v", all, err)
 	}
 	for _, p := range all {
@@ -90,8 +122,16 @@ func TestHomebrewMetadataStaysOnTheMacHostRow(t *testing.T) {
 	}
 
 	requested, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Host: mac.ID, RequestedOnly: true})
-	if err != nil || len(requested) != 1 || requested[0].Name != ytdl || requested[0].InstalledOnRequest == nil || !*requested[0].InstalledOnRequest {
-		t.Errorf("requested_only = %+v %v", requested, err)
+	if err != nil || len(requested) != 3 {
+		t.Errorf("requested_only should drop only the dependency-installed formula: %d %v", len(requested), err)
+	}
+	for _, p := range requested {
+		if p.Name == shared {
+			t.Errorf("dependency-installed %s survived requested_only", shared)
+		}
+		if p.Name == ytdl && (p.InstalledOnRequest == nil || !*p.InstalledOnRequest) {
+			t.Errorf("ytdl installed_on_request = %v", p.InstalledOnRequest)
+		}
 	}
 	linuxRequested, _, _, err := pkgs.List(ctx, ListParams{Search: tag, Host: linux.ID, RequestedOnly: true})
 	if err != nil || len(linuxRequested) != 1 {

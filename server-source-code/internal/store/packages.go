@@ -318,7 +318,7 @@ func (s *PackagesStore) List(ctx context.Context, p ListParams) ([]PackageWithSt
 
 func packageListSortKey(sort string) string {
 	switch sort {
-	case "name", "latestVersion", "packageHosts", "status":
+	case "name", "latestVersion", "packageHosts", "status", "category":
 		return sort
 	default:
 		return "name"

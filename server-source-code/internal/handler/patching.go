@@ -740,6 +740,8 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 				WindowsIncludeApps:    valRun.WindowsIncludeApps,
 			}
 		}
+	} else if len(valRun.MacosScope) > 0 {
+		approveOpts = &store.CreateRunOpts{MacOSScope: valRun.MacosScope}
 	}
 
 	// Compute policy and delay.
@@ -1060,6 +1062,7 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		PendingApproval  bool          `json:"pending_approval"`
 		ScheduleOverride string        `json:"schedule_override"` // "immediate" to bypass policy delay
 		WindowsScope     *windowsScope `json:"windows_scope"`
+		MacOSScope       *macOSScope   `json:"macos_scope"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
@@ -1115,6 +1118,11 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			WindowsIncludeUpdates: plan.IncludeUpdates,
 			WindowsIncludeApps:    plan.IncludeApps,
 		}
+	} else if scope, reqErr := resolveMacOSScope(host, body.PatchType, body.MacOSScope); reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	} else if scope != nil {
+		createOpts = &store.CreateRunOpts{MacOSScope: scope}
 	} else if body.PatchType == "patch_package" {
 		validName := packageNameValidator(host)
 		if len(body.PackageNames) > 0 {
@@ -1677,6 +1685,7 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		"policy_name":           r.PolicyName,
 		"reboot_required":       r.RebootRequired,
 		"windows_scope":         windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps),
+		"macos_scope":           macOSScopeResponse(r.MacosScope),
 	}
 	if len(r.PolicySnapshot) > 0 {
 		var snap map[string]interface{}
@@ -1783,6 +1792,7 @@ func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{
 		m["dry_run"] = r.DryRun
 		m["validation_run_id"] = r.ValidationRunID
 		m["windows_scope"] = windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps)
+		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
 		if len(r.PackagesAffected) > 0 {
 			var pkgs []string
 			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
