@@ -223,6 +223,13 @@ func (inv MacOSInventory) Packages() []models.Package {
 			AvailableVersion: item.Available,
 			NeedsUpdate:      item.Outdated,
 			SourceRepository: MacOSSourceHomebrew,
+
+			Homepage:           item.Homepage,
+			Deprecated:         item.Deprecated,
+			Disabled:           item.Disabled,
+			DeprecationReason:  item.DeprecationReason,
+			AutoUpdates:        item.AutoUpdates,
+			InstalledOnRequest: item.InstalledOnRequest,
 		})
 	}
 	for _, u := range inv.SoftwareUpdates {
@@ -346,6 +353,8 @@ func PlanMacOSPatch(inv MacOSInventory, patchAll bool, names []string) MacOSPatc
 		switch {
 		case !ok:
 			plan.Skipped = append(plan.Skipped, MacOSSkip{name, "not found in the current inventory"})
+		case item.AutoUpdates:
+			plan.Skipped = append(plan.Skipped, MacOSSkip{inv.Brew.ReportName(item), "cask updates itself; update it from within the app"})
 		case !item.Outdated:
 			plan.Skipped = append(plan.Skipped, MacOSSkip{inv.Brew.ReportName(item), "already up to date"})
 		default:

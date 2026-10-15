@@ -496,3 +496,24 @@ func TestNotifyReenrolmentFailureDoesNotBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusRecordComplianceWritesFile(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("status.json is macOS-only")
+	}
+	orig := statusFilePath
+	statusFilePath = filepath.Join(t.TempDir(), "status.json")
+	t.Cleanup(func() { statusFilePath = orig })
+	statusRecordCompliance()
+	data, err := os.ReadFile(statusFilePath)
+	if err != nil {
+		t.Fatalf("status.json not written: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["compliance"].(map[string]any); !ok {
+		t.Fatalf("compliance block missing: %s", data)
+	}
+}

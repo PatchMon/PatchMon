@@ -34,6 +34,8 @@ type ListParams struct {
 	Repository       string
 	Sort             string
 	Order            string
+	Deprecated       bool
+	RequestedOnly    bool
 }
 
 // PackageRepoRef is a source repository reference for a package.
@@ -56,6 +58,9 @@ type PackageWithStats struct {
 	PackageHosts      []PackageHostRef `json:"packageHosts"`
 	Stats             PackageStats     `json:"stats"`
 	SourceRepos       []PackageRepoRef `json:"sourceRepos"`
+	models.PackageMacOSMetadata
+	// Set only when the list is filtered to one host.
+	InstalledOnRequest *bool `json:"installed_on_request"`
 }
 
 // orEmptyRepos returns an empty slice instead of nil so JSON serialises as [] not null.
@@ -68,13 +73,14 @@ func orEmptyRepos(r []PackageRepoRef) []PackageRepoRef {
 
 // PackageHostRef is a host reference in package list.
 type PackageHostRef struct {
-	HostID           string  `json:"hostId"`
-	FriendlyName     string  `json:"friendlyName"`
-	OSType           string  `json:"osType"`
-	CurrentVersion   string  `json:"currentVersion"`
-	AvailableVersion *string `json:"availableVersion"`
-	NeedsUpdate      bool    `json:"needsUpdate"`
-	IsSecurityUpdate bool    `json:"isSecurityUpdate"`
+	HostID             string  `json:"hostId"`
+	FriendlyName       string  `json:"friendlyName"`
+	OSType             string  `json:"osType"`
+	CurrentVersion     string  `json:"currentVersion"`
+	AvailableVersion   *string `json:"availableVersion"`
+	NeedsUpdate        bool    `json:"needsUpdate"`
+	IsSecurityUpdate   bool    `json:"isSecurityUpdate"`
+	InstalledOnRequest *bool   `json:"installedOnRequest"`
 	Patchability
 }
 
@@ -136,6 +142,8 @@ func (s *PackagesStore) List(ctx context.Context, p ListParams) ([]PackageWithSt
 	if p.Repository != "" {
 		filters.RepositoryID = &p.Repository
 	}
+	filters.Deprecated = p.Deprecated
+	filters.RequestedOnly = p.RequestedOnly
 
 	// CountPackages + ListPackages run in one transaction. Both queries
 	// are now built dynamically (see packages_list_sql.go) so the WHERE
@@ -204,13 +212,14 @@ func (s *PackagesStore) List(ctx context.Context, p ListParams) ([]PackageWithSt
 	hostsByPkg := make(map[string][]PackageHostRef)
 	for _, r := range hostRefs {
 		ref := PackageHostRef{
-			HostID:           r.HostID,
-			FriendlyName:     r.FriendlyName,
-			OSType:           r.OsType,
-			CurrentVersion:   r.CurrentVersion,
-			AvailableVersion: r.AvailableVersion,
-			NeedsUpdate:      r.NeedsUpdate,
-			IsSecurityUpdate: r.IsSecurityUpdate,
+			HostID:             r.HostID,
+			FriendlyName:       r.FriendlyName,
+			OSType:             r.OsType,
+			CurrentVersion:     r.CurrentVersion,
+			AvailableVersion:   r.AvailableVersion,
+			NeedsUpdate:        r.NeedsUpdate,
+			IsSecurityUpdate:   r.IsSecurityUpdate,
+			InstalledOnRequest: r.InstalledOnRequest,
 			Patchability: Patchability{
 				Patchable:          r.Patchable,
 				NotPatchableReason: r.NotPatchableReason,
@@ -243,7 +252,9 @@ func (s *PackagesStore) List(ctx context.Context, p ListParams) ([]PackageWithSt
 				UpdatesNeeded:   updatesNeeded,
 				SecurityUpdates: securityUpdates,
 			},
-			SourceRepos: orEmptyRepos(reposByPkg[p.ID]),
+			SourceRepos:          orEmptyRepos(reposByPkg[p.ID]),
+			PackageMacOSMetadata: p.PackageMacOSMetadata,
+			InstalledOnRequest:   p.InstalledOnRequest,
 		}
 	}
 	return out, int(total), totalInstalls, nil
@@ -306,6 +317,7 @@ func (s *PackagesStore) GetByID(ctx context.Context, id string) (*PackageDetail,
 			WUAUpdateType:      r.WuaUpdateType,
 			IsFeatureUpgrade:   r.IsFeatureUpgrade,
 			PendingRestart:     r.PendingRestart,
+			InstalledOnRequest: r.InstalledOnRequest,
 			Hosts: HostPackageHostRef{
 				ID:           r.HostID,
 				FriendlyName: r.HostFriendlyName,
@@ -410,6 +422,7 @@ type HostPackageWithHost struct {
 	WUAUpdateType      string             `json:"wua_update_type,omitempty"`
 	IsFeatureUpgrade   bool               `json:"is_feature_upgrade,omitempty"`
 	PendingRestart     bool               `json:"pending_restart,omitempty"`
+	InstalledOnRequest *bool              `json:"installed_on_request"`
 }
 
 // HostPackageHostRef has host fields for package detail.
@@ -460,20 +473,21 @@ type GetHostsParams struct {
 
 // PackageHostEntry is a host where package is installed.
 type PackageHostEntry struct {
-	HostID           string    `json:"hostId"`
-	FriendlyName     string    `json:"friendlyName"`
-	Hostname         *string   `json:"hostname"`
-	OSType           string    `json:"osType"`
-	OSVersion        string    `json:"osVersion"`
-	LastUpdate       time.Time `json:"lastUpdate"`
-	CurrentVersion   string    `json:"currentVersion"`
-	AvailableVersion *string   `json:"availableVersion"`
-	NeedsUpdate      bool      `json:"needsUpdate"`
-	IsSecurityUpdate bool      `json:"isSecurityUpdate"`
-	LastChecked      time.Time `json:"lastChecked"`
-	NeedsReboot      *bool     `json:"needsReboot"`
-	RebootReason     *string   `json:"rebootReason"`
-	SourceRepoName   *string   `json:"sourceRepoName"`
+	HostID             string    `json:"hostId"`
+	FriendlyName       string    `json:"friendlyName"`
+	Hostname           *string   `json:"hostname"`
+	OSType             string    `json:"osType"`
+	OSVersion          string    `json:"osVersion"`
+	LastUpdate         time.Time `json:"lastUpdate"`
+	CurrentVersion     string    `json:"currentVersion"`
+	AvailableVersion   *string   `json:"availableVersion"`
+	NeedsUpdate        bool      `json:"needsUpdate"`
+	IsSecurityUpdate   bool      `json:"isSecurityUpdate"`
+	LastChecked        time.Time `json:"lastChecked"`
+	NeedsReboot        *bool     `json:"needsReboot"`
+	RebootReason       *string   `json:"rebootReason"`
+	SourceRepoName     *string   `json:"sourceRepoName"`
+	InstalledOnRequest *bool     `json:"installedOnRequest"`
 	Patchability
 }
 
@@ -529,20 +543,21 @@ func (s *PackagesStore) GetHosts(ctx context.Context, packageIDOrName string, p 
 	out := make([]PackageHostEntry, len(rows))
 	for i, r := range rows {
 		out[i] = PackageHostEntry{
-			HostID:           r.ID,
-			FriendlyName:     r.FriendlyName,
-			Hostname:         r.Hostname,
-			OSType:           r.OsType,
-			OSVersion:        r.OsVersion,
-			LastUpdate:       pgTime(r.LastUpdate),
-			CurrentVersion:   r.CurrentVersion,
-			AvailableVersion: r.AvailableVersion,
-			NeedsUpdate:      r.NeedsUpdate,
-			IsSecurityUpdate: r.IsSecurityUpdate,
-			LastChecked:      pgTime(r.LastChecked),
-			NeedsReboot:      r.NeedsReboot,
-			RebootReason:     r.RebootReason,
-			SourceRepoName:   r.SourceRepoName,
+			HostID:             r.ID,
+			FriendlyName:       r.FriendlyName,
+			Hostname:           r.Hostname,
+			OSType:             r.OsType,
+			OSVersion:          r.OsVersion,
+			LastUpdate:         pgTime(r.LastUpdate),
+			CurrentVersion:     r.CurrentVersion,
+			AvailableVersion:   r.AvailableVersion,
+			NeedsUpdate:        r.NeedsUpdate,
+			IsSecurityUpdate:   r.IsSecurityUpdate,
+			LastChecked:        pgTime(r.LastChecked),
+			NeedsReboot:        r.NeedsReboot,
+			RebootReason:       r.RebootReason,
+			SourceRepoName:     r.SourceRepoName,
+			InstalledOnRequest: r.InstalledOnRequest,
 			Patchability: Patchability{
 				Patchable:          r.Patchable,
 				NotPatchableReason: r.NotPatchableReason,

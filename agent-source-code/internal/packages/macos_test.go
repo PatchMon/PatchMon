@@ -1,9 +1,11 @@
 package packages
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"patchmon-agent/internal/macos"
@@ -35,18 +37,21 @@ func brewFixtureInventory(t *testing.T) BrewInventory {
 func TestParseBrewFixture(t *testing.T) {
 	inv := brewFixtureInventory(t)
 	want := map[string]BrewItem{
-		"actionlint": {Name: "actionlint", ShortName: "actionlint", Kind: BrewKindFormula, Tap: "homebrew/core", Description: "Static checker for GitHub Actions workflow files", Installed: "1.7.12"},
-		"curl":       {Name: "curl", ShortName: "curl", Kind: BrewKindFormula, Tap: "homebrew/core", Installed: "8.22.0_1", Available: "8.23.0", Outdated: true},
-		"bash":       {Name: "bash", ShortName: "bash", Kind: BrewKindFormula, Tap: "homebrew/core", Installed: "5.3.15", Available: "5.3.20", Outdated: true},
-		"herd":       {Name: "herd", ShortName: "herd", Kind: BrewKindCask, Tap: "homebrew/cask", Installed: "1.30.0", Available: "1.30.2", Outdated: true},
-		"stats":      {Name: "stats", ShortName: "stats", Kind: BrewKindCask, Tap: "homebrew/cask", Installed: "3.0.9"},
+		"actionlint": {Name: "actionlint", ShortName: "actionlint", Kind: BrewKindFormula, Tap: "homebrew/core", Installed: "1.7.12", Homepage: "https://rhysd.github.io/actionlint/"},
+		"curl":       {Name: "curl", ShortName: "curl", Kind: BrewKindFormula, Tap: "homebrew/core", Installed: "8.22.0_1", Available: "8.23.0", Outdated: true, Homepage: "https://curl.se"},
+		"bash":       {Name: "bash", ShortName: "bash", Kind: BrewKindFormula, Tap: "homebrew/core", Installed: "5.3.15", Available: "5.3.20", Outdated: true, Homepage: "https://www.gnu.org/software/bash/"},
+		"herd":       {Name: "herd", ShortName: "herd", Kind: BrewKindCask, Tap: "homebrew/cask", Installed: "1.30.0", Available: "1.30.2", Homepage: "https://herd.laravel.com/", AutoUpdates: true},
+		"stats":      {Name: "stats", ShortName: "stats", Kind: BrewKindCask, Tap: "homebrew/cask", Installed: "3.0.9", Homepage: "https://github.com/exelban/stats", AutoUpdates: true},
 	}
 	if len(inv.Items) != len(want) {
 		t.Fatalf("got %d items: %+v", len(inv.Items), inv.Items)
 	}
 	for name, w := range want {
 		got := inv.Items[brewKey(w.Kind, name)]
-		got.Description, w.Description = "", ""
+		if got.InstalledOnRequest == nil || (w.Kind == BrewKindCask && !*got.InstalledOnRequest) {
+			t.Errorf("%s: installed_on_request %v", name, got.InstalledOnRequest)
+		}
+		got.Description, got.InstalledOnRequest = "", nil
 		if got != w {
 			t.Errorf("%s: got %+v\nwant %+v", name, got, w)
 		}
@@ -116,8 +121,8 @@ func TestMacOSInventoryPackages(t *testing.T) {
 	if safari := pkgs[byName["Safari27.0TahoeAuto-27.0"]]; safari.CurrentVersion != "" {
 		t.Errorf("safari current version should be unknown: %+v", safari)
 	}
-	if herd := pkgs[byName["herd"]]; herd.Category != BrewKindCask || !herd.NeedsUpdate || herd.SourceRepository != MacOSSourceHomebrew {
-		t.Errorf("herd: %+v", herd)
+	if herd := pkgs[byName["herd"]]; herd.Category != BrewKindCask || herd.NeedsUpdate || !herd.AutoUpdates || herd.AvailableVersion != "1.30.2" || herd.Homepage == "" || herd.SourceRepository != MacOSSourceHomebrew {
+		t.Errorf("auto-updating cask must never need an update: %+v", herd)
 	}
 }
 
@@ -126,6 +131,7 @@ func TestPlanMacOSPatch(t *testing.T) {
 	brew.Items["formula:acme/tools/foo@2"] = BrewItem{Name: "acme/tools/foo@2", ShortName: "foo@2", Kind: BrewKindFormula, Installed: "2.1", Available: "2.2", Outdated: true}
 	brew.Items["formula:pinned"] = BrewItem{Name: "pinned", ShortName: "pinned", Kind: BrewKindFormula, Outdated: true, Pinned: true}
 	brew.Items["cask:vpn-client"] = BrewItem{Name: "vpn-client", ShortName: "vpn-client", Kind: BrewKindCask, Outdated: true, PkgInstaller: true}
+	brew.Items["cask:firefox"] = BrewItem{Name: "firefox", ShortName: "firefox", Kind: BrewKindCask, Outdated: true}
 	inv := MacOSInventory{
 		Brew: brew,
 		SoftwareUpdates: []macos.SoftwareUpdate{
@@ -138,7 +144,7 @@ func TestPlanMacOSPatch(t *testing.T) {
 	if got := names(all.Formulae); !reflect.DeepEqual(got, []string{"acme/tools/foo@2", "bash", "curl"}) {
 		t.Errorf("patch_all formulae: %v", got)
 	}
-	if got := names(all.Casks); !reflect.DeepEqual(got, []string{"herd"}) {
+	if got := names(all.Casks); !reflect.DeepEqual(got, []string{"firefox"}) {
 		t.Errorf("patch_all casks: %v", got)
 	}
 	if got := names(all.SoftwareUpdates); !reflect.DeepEqual(got, []string{"Command Line Tools for Xcode 27.0-27.0"}) {
@@ -148,11 +154,11 @@ func TestPlanMacOSPatch(t *testing.T) {
 		t.Errorf("patch_all skipped: %v", got)
 	}
 
-	some := PlanMacOSPatch(inv, false, []string{"foo@2", "actionlint", "missing", "curl", "curl", "macOS Tahoe 26.7.1-25G241", "Command Line Tools for Xcode 27.0-27.0"})
+	some := PlanMacOSPatch(inv, false, []string{"foo@2", "actionlint", "missing", "curl", "curl", "macOS Tahoe 26.7.1-25G241", "Command Line Tools for Xcode 27.0-27.0", "herd"})
 	if got := names(some.Formulae); !reflect.DeepEqual(got, []string{"acme/tools/foo@2", "curl"}) {
 		t.Errorf("patch_package formulae: %v", got)
 	}
-	if got := skipped(some); !reflect.DeepEqual(got, []string{"actionlint", "missing", "macOS Tahoe 26.7.1-25G241"}) {
+	if got := skipped(some); !reflect.DeepEqual(got, []string{"actionlint", "missing", "macOS Tahoe 26.7.1-25G241", "herd"}) {
 		t.Errorf("patch_package skipped: %v", got)
 	}
 	if len(some.SoftwareUpdates) != 1 || some.Empty() {
@@ -301,5 +307,55 @@ func TestAppStorePackagesAndPlan(t *testing.T) {
 	some := PlanMacOSPatch(inv, false, []string{"Pages", "Xcode (App Store)", "Slack"})
 	if len(some.AppStore) != 1 || !reflect.DeepEqual(skipped(some), []string{"Pages", "Xcode (App Store)"}) {
 		t.Errorf("patch_package App Store: %+v", some)
+	}
+}
+
+func TestBrewLifecycleMetadata(t *testing.T) {
+	data := []byte(`{
+	"formulae": [
+		{"name": "old", "full_name": "old", "installed": [{"version": "1", "installed_on_request": false}], "homepage": "javascript:alert(1)",
+		 "deprecated": true, "deprecation_reason": "repo_archived", "deprecation_date": "2025-06-01"},
+		{"name": "gone", "full_name": "gone", "installed": [{"version": "1", "installed_on_request": true}], "homepage": "https://example.com/gone",
+		 "deprecated": true, "disabled": true, "deprecation_reason": "unmaintained", "disable_reason": "does_not_build", "disable_date": "2026-01-01"},
+		{"name": "plain", "full_name": "plain", "installed": [{"version": "1"}], "homepage": "ftp://example.com"}
+	],
+	"casks": [
+		{"token": "dated", "full_token": "dated", "installed": "1", "version": "1", "homepage": "https://u:p@example.com",
+		 "deprecated": true, "deprecation_reason": null, "deprecation_date": "2026-03-01\nPATCHMON: injected", "auto_updates": false, "artifacts": []}
+	]
+}`)
+	inv, err := ParseBrewInfo(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := inv.Items["formula:old"]
+	if old.Homepage != "" || !old.Deprecated || old.Disabled || old.DeprecationReason != "repo archived, since 2025-06-01" || old.InstalledOnRequest == nil || *old.InstalledOnRequest {
+		t.Errorf("old: %+v", old)
+	}
+	gone := inv.Items["formula:gone"]
+	if gone.Homepage != "https://example.com/gone" || !gone.Disabled || gone.DeprecationReason != "does not build, since 2026-01-01" || !*gone.InstalledOnRequest {
+		t.Errorf("disabled reason should win: %+v", gone)
+	}
+	if plain := inv.Items["formula:plain"]; plain.Homepage != "" || plain.InstalledOnRequest != nil || plain.DeprecationReason != "" {
+		t.Errorf("plain: %+v", plain)
+	}
+	dated := inv.Items["cask:dated"]
+	if dated.Homepage != "" || dated.DeprecationReason != "since 2026-03-01 PATCHMON: injected" || !*dated.InstalledOnRequest {
+		t.Errorf("dated: %+v", dated)
+	}
+	if got := lifecycleReason(strings.Repeat("x", 500), nil); len(got) != maxLifecycleReason {
+		t.Errorf("reason not capped: %d", len(got))
+	}
+}
+
+func TestBrewMetadataOmittedFromJSON(t *testing.T) {
+	data, err := json.Marshal(models.Package{Name: "curl", CurrentVersion: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"homepage", "deprecated", "disabled", "deprecationReason", "autoUpdates", "installedOnRequest"} {
+		if strings.Contains(string(data), key) {
+			t.Errorf("%s must be omitted when unset: %s", key, data)
+		}
 	}
 }

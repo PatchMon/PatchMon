@@ -3095,6 +3095,7 @@ func sendComplianceProgress(phase, profileName, message string, progress float64
 // ctx can be cancelled from the server (e.g. user clicks Cancel) to abort the scan.
 // Run scan now works for both on-demand and scheduled compliance modes.
 func runComplianceScanWithOptions(ctx context.Context, options *models.ComplianceScanOptions) error {
+	defer statusRecordCompliance()
 	profileName := options.ProfileID
 	if profileName == "" {
 		profileName = "default"

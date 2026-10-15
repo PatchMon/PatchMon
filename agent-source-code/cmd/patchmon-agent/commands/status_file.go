@@ -207,6 +207,10 @@ func statusRecordCollection(p *models.ReportPayload) {
 	})
 }
 
+func statusRecordCompliance() {
+	updateAgentStatus(func(s *agentStatus) { s.Compliance = complianceStatus(mscp.LastScanSummary()) })
+}
+
 func statusRecordReport(err error) {
 	updateAgentStatus(func(s *agentStatus) {
 		if err != nil {

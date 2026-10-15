@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -23,6 +25,8 @@ type listPackagesRow struct {
 	TotalInstalls   int32
 	UpdatesNeeded   int32
 	SecurityUpdates int32
+	models.PackageMacOSMetadata
+	InstalledOnRequest *bool
 }
 
 // packagesListSortColumn maps the public sort_key value (as documented in
@@ -90,6 +94,8 @@ type packagesListFilters struct {
 	NeedsUpdate      *string
 	IsSecurityUpdate *string
 	RepositoryID     *string
+	Deprecated       bool
+	RequestedOnly    bool
 }
 
 // packagesListWhereSQL builds the WHERE predicate plus the matching args
@@ -133,12 +139,29 @@ func packagesListWhereSQL(filters packagesListFilters, tableAlias string) (strin
 		b.WriteByte(')')
 	}
 
-	if filters.Category != nil && *filters.Category != "" {
-		p := addArg(*filters.Category)
-		b.WriteString(" AND ")
+	if filters.Deprecated {
+		b.WriteString(" AND (")
 		b.WriteString(tableAlias)
-		b.WriteString(".category = ")
-		b.WriteString(p)
+		b.WriteString(".deprecated OR ")
+		b.WriteString(tableAlias)
+		b.WriteString(".disabled)")
+	}
+
+	if filters.Category != nil && *filters.Category != "" {
+		if cats := splitCategories(*filters.Category); len(cats) == 1 {
+			p := addArg(cats[0])
+			b.WriteString(" AND ")
+			b.WriteString(tableAlias)
+			b.WriteString(".category = ")
+			b.WriteString(p)
+		} else if len(cats) > 1 {
+			p := addArg(cats)
+			b.WriteString(" AND ")
+			b.WriteString(tableAlias)
+			b.WriteString(".category = ANY(")
+			b.WriteString(p)
+			b.WriteString("::text[])")
+		}
 	}
 
 	// is_security_update='false' means "exclude packages that have any
@@ -170,6 +193,9 @@ func packagesListWhereSQL(filters packagesListFilters, tableAlias string) (strin
 		(filters.RepositoryID != nil && *filters.RepositoryID != "")
 
 	if hostScoped(filters) {
+		if filters.RequestedOnly {
+			b.WriteString(" AND hph.installed_on_request IS NOT FALSE")
+		}
 		if filters.NeedsUpdate != nil && *filters.NeedsUpdate == "true" {
 			b.WriteString(" AND hph.needs_update = true")
 		}
@@ -212,6 +238,22 @@ func packagesListWhereSQL(filters packagesListFilters, tableAlias string) (strin
 	}
 
 	return b.String(), args
+}
+
+const maxCategoryFilterValues = 20
+
+// splitCategories turns "formula,cask" into exact-match values, dropping blanks and duplicates.
+func splitCategories(raw string) []string {
+	var out []string
+	for _, c := range strings.Split(raw, ",") {
+		if c = strings.TrimSpace(c); c != "" && !slices.Contains(out, c) {
+			out = append(out, c)
+			if len(out) == maxCategoryFilterValues {
+				break
+			}
+		}
+	}
+	return out
 }
 
 // hostScoped reports whether the list is filtered to one host, in which case
@@ -257,7 +299,9 @@ func listPackagesSQL(filters packagesListFilters, sortKey, sortDir string, limit
            WHEN hph.needs_update AND hph.is_security_update THEN 0
            WHEN hph.needs_update THEN 1
            ELSE 2
-       END AS status_rank
+       END AS status_rank,
+       p.homepage, p.deprecated, p.disabled, p.deprecation_reason, p.auto_updates,
+       hph.installed_on_request
 FROM packages p
 `)
 		b.WriteString(hostJoin)
@@ -272,7 +316,9 @@ WHERE `)
            WHEN COALESCE(s.security_updates, 0) > 0 THEN 0
            WHEN COALESCE(s.updates_needed, 0) > 0   THEN 1
            ELSE 2
-       END AS status_rank
+       END AS status_rank,
+       p.homepage, p.deprecated, p.disabled, p.deprecation_reason, p.auto_updates,
+       NULL::boolean AS installed_on_request
 FROM packages p
 LEFT JOIN mv_package_stats s ON s.package_id = p.id
 WHERE `)
@@ -336,6 +382,12 @@ func runListPackages(ctx context.Context, tx pgx.Tx, filters packagesListFilters
 			&r.UpdatesNeeded,
 			&r.SecurityUpdates,
 			&statusRank,
+			&r.Homepage,
+			&r.Deprecated,
+			&r.Disabled,
+			&r.DeprecationReason,
+			&r.AutoUpdates,
+			&r.InstalledOnRequest,
 		); err != nil {
 			return nil, err
 		}

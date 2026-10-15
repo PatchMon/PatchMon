@@ -630,6 +630,9 @@ type Querier interface {
 	UpdateLastLogin(ctx context.Context, arg UpdateLastLoginParams) error
 	UpdateNotificationDestination(ctx context.Context, arg UpdateNotificationDestinationParams) (NotificationDestination, error)
 	UpdateNotificationRoute(ctx context.Context, arg UpdateNotificationRouteParams) (NotificationRoute, error)
+	// Runs after BulkUpsertPackages in the same transaction, which already holds
+	// the row locks in name order, so this takes no new locks. Rows only from macOS hosts.
+	UpdatePackagesMacOSMetadata(ctx context.Context, payload []byte) error
 	UpdatePassword(ctx context.Context, arg UpdatePasswordParams) error
 	UpdatePatchPolicy(ctx context.Context, arg UpdatePatchPolicyParams) error
 	// Terminal cancelled state set by the agent's late "cancelled" stage report.

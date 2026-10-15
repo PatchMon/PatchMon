@@ -92,3 +92,75 @@ export const isAppStorePackage = (pkg) =>
 	[pkg?.category, pkg?.source_repository, pkg?.sourceRepository].some(
 		(v) => (v || "").toLowerCase() === "app-store",
 	);
+
+export const MAC_PACKAGE_SOURCE_LABELS = {
+	"app-store": "App Store",
+	formula: "Homebrew",
+	cask: "Homebrew cask",
+	"macos-update": "macOS update",
+};
+
+export const MAC_PACKAGE_SOURCE_FILTERS = [
+	{ value: "formula,cask", label: "Homebrew" },
+	{ value: "cask", label: "Homebrew casks" },
+	{ value: "app-store", label: "App Store" },
+	{ value: "macos-update", label: "macOS updates" },
+];
+
+export const macPackageSource = (pkg) => {
+	const category = (pkg?.category || "").toLowerCase();
+	return Object.hasOwn(MAC_PACKAGE_SOURCE_LABELS, category) ? category : null;
+};
+
+export const packageCategoryLabel = (category) =>
+	MAC_PACKAGE_SOURCE_LABELS[(category || "").toLowerCase()] || category;
+
+export const POSSIBLE_APP_STORE_UPDATE_TOOLTIP =
+	"Apple's catalogue may list the iPhone/iPad version for this app; check the App Store.";
+
+export const possibleAppStoreUpdate = (pkg, hostRow) => {
+	if (macPackageSource(pkg) !== "app-store" || !hostRow) return null;
+	const available = hostRow.availableVersion ?? hostRow.available_version;
+	const current = hostRow.currentVersion ?? hostRow.current_version;
+	const needsUpdate = hostRow.needsUpdate ?? hostRow.needs_update;
+	if (needsUpdate || !available || available === current) return null;
+	return available;
+};
+
+export const SELF_UPDATING_TOOLTIP =
+	"This app updates itself; PatchMon doesn't count it as outdated or patch it.";
+
+export const safeHomepage = (url) => {
+	if (typeof url !== "string" || !url) return null;
+	try {
+		const parsed = new URL(url);
+		return parsed.protocol === "http:" || parsed.protocol === "https:"
+			? parsed.href
+			: null;
+	} catch {
+		return null;
+	}
+};
+
+const pick = (sources, ...keys) => {
+	for (const src of sources) {
+		for (const key of keys) {
+			if (src && src[key] !== undefined && src[key] !== null) return src[key];
+		}
+	}
+	return undefined;
+};
+
+export const brewMetadata = (pkg, hostRow) => {
+	const sources = [hostRow, pkg];
+	return {
+		deprecated: pick(sources, "deprecated") === true,
+		disabled: pick(sources, "disabled") === true,
+		deprecationReason:
+			pick(sources, "deprecationReason", "deprecation_reason") || "",
+		autoUpdates: pick(sources, "autoUpdates", "auto_updates") === true,
+		isDependency:
+			pick(sources, "installedOnRequest", "installed_on_request") === false,
+		homepage: safeHomepage(pick(sources, "homepage")),
+	};
+};

@@ -961,6 +961,7 @@ func runScheduledComplianceScan() {
 	complianceScanCancelMu.Lock()
 	complianceScanSource = "scheduled"
 	complianceScanCancelMu.Unlock()
+	defer statusRecordCompliance()
 
 	defer func() {
 		complianceScanCancelMu.Lock()

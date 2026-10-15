@@ -3,8 +3,11 @@ package packages
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Homebrew item kinds, also reported as the package category.
@@ -25,6 +28,80 @@ type BrewItem struct {
 	Outdated     bool
 	Pinned       bool
 	PkgInstaller bool
+
+	Homepage           string
+	Deprecated         bool
+	Disabled           bool
+	DeprecationReason  string
+	AutoUpdates        bool
+	InstalledOnRequest *bool
+}
+
+type brewLifecycle struct {
+	Homepage          string `json:"homepage"`
+	Deprecated        bool   `json:"deprecated"`
+	Disabled          bool   `json:"disabled"`
+	DeprecationReason any    `json:"deprecation_reason"`
+	DeprecationDate   any    `json:"deprecation_date"`
+	DisableReason     any    `json:"disable_reason"`
+	DisableDate       any    `json:"disable_date"`
+}
+
+func (l brewLifecycle) apply(item *BrewItem) {
+	item.Homepage = safeHomepage(l.Homepage)
+	item.Deprecated, item.Disabled = l.Deprecated, l.Disabled
+	switch {
+	case l.Disabled:
+		item.DeprecationReason = lifecycleReason(l.DisableReason, l.DisableDate)
+	case l.Deprecated:
+		item.DeprecationReason = lifecycleReason(l.DeprecationReason, l.DeprecationDate)
+	}
+}
+
+const maxLifecycleReason = 200
+
+// lifecycleReason turns brew's reason, often a symbol like repo_archived, and
+// its date into a short phrase.
+func lifecycleReason(reason, date any) string {
+	r, _ := reason.(string)
+	d, _ := date.(string)
+	r = strings.ReplaceAll(cleanMeta(r), "_", " ")
+	d = cleanMeta(d)
+	switch {
+	case r != "" && d != "":
+		r += ", since " + d
+	case d != "":
+		r = "since " + d
+	}
+	return truncateRunes(r, maxLifecycleReason)
+}
+
+func safeHomepage(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 2048 || strings.ContainsFunc(raw, unicode.IsControl) {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return raw
+}
+
+func cleanMeta(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s))
+}
+
+func truncateRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
 }
 
 // BrewInventory is the installed Homebrew state, keyed by kind and full name,
@@ -41,24 +118,28 @@ type brewInfoJSON struct {
 		Desc      string `json:"desc"`
 		LinkedKeg string `json:"linked_keg"`
 		Installed []struct {
-			Version string `json:"version"`
+			Version            string `json:"version"`
+			InstalledOnRequest *bool  `json:"installed_on_request"`
 		} `json:"installed"`
 		Versions struct {
 			Stable string `json:"stable"`
 		} `json:"versions"`
 		Pinned   bool `json:"pinned"`
 		Outdated bool `json:"outdated"`
+		brewLifecycle
 	} `json:"formulae"`
 	Casks []struct {
-		Token     string           `json:"token"`
-		FullToken string           `json:"full_token"`
-		Tap       string           `json:"tap"`
-		Desc      string           `json:"desc"`
-		Installed *string          `json:"installed"`
-		Version   string           `json:"version"`
-		Outdated  bool             `json:"outdated"`
-		Pinned    bool             `json:"pinned"`
-		Artifacts []map[string]any `json:"artifacts"`
+		Token       string           `json:"token"`
+		FullToken   string           `json:"full_token"`
+		Tap         string           `json:"tap"`
+		Desc        string           `json:"desc"`
+		Installed   *string          `json:"installed"`
+		Version     string           `json:"version"`
+		Outdated    bool             `json:"outdated"`
+		Pinned      bool             `json:"pinned"`
+		AutoUpdates bool             `json:"auto_updates"`
+		Artifacts   []map[string]any `json:"artifacts"`
+		brewLifecycle
 	} `json:"casks"`
 }
 
@@ -103,6 +184,13 @@ func ParseBrewInfo(data []byte) (BrewInventory, error) {
 		if f.Outdated {
 			item.Available = f.Versions.Stable
 		}
+		f.apply(&item)
+		item.InstalledOnRequest = f.Installed[0].InstalledOnRequest
+		for _, k := range f.Installed {
+			if k.Version == installed && k.InstalledOnRequest != nil {
+				item.InstalledOnRequest = k.InstalledOnRequest
+			}
+		}
 		inv.Items[brewKey(BrewKindFormula, name)] = item
 	}
 	for _, c := range raw.Casks {
@@ -123,6 +211,13 @@ func ParseBrewInfo(data []byte) (BrewInventory, error) {
 		}
 		if c.Outdated {
 			item.Available = c.Version
+		}
+		c.apply(&item)
+		onRequest := true
+		item.InstalledOnRequest = &onRequest
+		item.AutoUpdates = c.AutoUpdates
+		if item.AutoUpdates {
+			item.Outdated = false
 		}
 		inv.Items[brewKey(BrewKindCask, name)] = item
 	}
@@ -162,7 +257,7 @@ func (inv *BrewInventory) ApplyBrewOutdated(data []byte) error {
 		if !ok {
 			e, ok = outdated[item.Kind+":"+item.ShortName]
 		}
-		item.Outdated = ok
+		item.Outdated = ok && !item.AutoUpdates
 		item.Available = ""
 		if ok {
 			item.Available = e.CurrentVersion

@@ -383,6 +383,7 @@ type HostPackage struct {
 	WingetStoreApp     *bool            `json:"winget_store_app"`
 	WuaBrowseOnly      *bool            `json:"wua_browse_only"`
 	WuaUpdateType      *string          `json:"wua_update_type"`
+	InstalledOnRequest *bool            `json:"installed_on_request"`
 }
 
 type HostPendingConfig struct {
@@ -466,13 +467,18 @@ type NotificationRoute struct {
 }
 
 type Package struct {
-	ID            string           `json:"id"`
-	Name          string           `json:"name"`
-	Description   *string          `json:"description"`
-	Category      *string          `json:"category"`
-	LatestVersion *string          `json:"latest_version"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	Description       *string          `json:"description"`
+	Category          *string          `json:"category"`
+	LatestVersion     *string          `json:"latest_version"`
+	CreatedAt         pgtype.Timestamp `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+	Homepage          *string          `json:"homepage"`
+	Deprecated        bool             `json:"deprecated"`
+	Disabled          bool             `json:"disabled"`
+	DeprecationReason *string          `json:"deprecation_reason"`
+	AutoUpdates       bool             `json:"auto_updates"`
 }
 
 type PatchPolicy struct {

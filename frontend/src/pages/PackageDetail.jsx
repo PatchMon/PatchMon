@@ -23,7 +23,12 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import AppStoreBadge from "../components/macos/AppStoreBadge";
+import {
+	BrewStatusBadges,
+	HomepageLink,
+	MacPackageSourceBadge,
+	PossibleAppStoreUpdate,
+} from "../components/macos/MacPackageSourceBadge";
 import PatchWizard from "../components/PatchWizard";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -356,7 +361,8 @@ const PackageDetail = () => {
 					<h1 className="text-xl sm:text-2xl font-semibold text-secondary-900 dark:text-white truncate">
 						{pkg.name}
 					</h1>
-					{isAppStorePackage(pkg) && <AppStoreBadge />}
+					<MacPackageSourceBadge pkg={pkg} />
+					<BrewStatusBadges pkg={pkg} interactive />
 					{stats.updatesNeeded > 0 ? (
 						stats.securityUpdates > 0 ? (
 							<span className="badge-danger flex items-center gap-1">
@@ -489,6 +495,9 @@ const PackageDetail = () => {
 				<p className="text-sm text-secondary-600 dark:text-white">
 					{pkg.description || "No description available."}
 				</p>
+				<div className="mt-2 empty:hidden">
+					<HomepageLink pkg={pkg} />
+				</div>
 			</div>
 
 			{/* Hosts / Activity Tabs */}
@@ -685,6 +694,10 @@ const PackageDetail = () => {
 																	className="text-xs"
 																/>
 															)}
+															<PossibleAppStoreUpdate
+																pkg={pkg}
+																hostRow={host}
+															/>
 															<WindowsBadges host={host} />
 														</div>
 													</div>
@@ -854,6 +867,10 @@ const PackageDetail = () => {
 															) : (
 																<UpToDateBadge host={host} className="w-fit" />
 															)}
+															<PossibleAppStoreUpdate
+																pkg={pkg}
+																hostRow={host}
+															/>
 															<div className="flex flex-wrap gap-1 mt-1 empty:hidden">
 																<WindowsBadges host={host} />
 															</div>

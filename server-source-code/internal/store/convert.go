@@ -406,6 +406,13 @@ func dbPackageToModel(p db.Package) models.Package {
 		LatestVersion: p.LatestVersion,
 		CreatedAt:     pgTime(p.CreatedAt),
 		UpdatedAt:     pgTime(p.UpdatedAt),
+		PackageMacOSMetadata: models.PackageMacOSMetadata{
+			Homepage:          p.Homepage,
+			Deprecated:        p.Deprecated,
+			Disabled:          p.Disabled,
+			DeprecationReason: p.DeprecationReason,
+			AutoUpdates:       p.AutoUpdates,
+		},
 	}
 }
 

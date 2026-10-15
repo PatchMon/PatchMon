@@ -80,6 +80,13 @@ type PackageHashRow struct {
 	// omitempty on purpose: unpinned rows must encode exactly as before this field existed.
 	WingetPinned   bool `json:"wingetPinned,omitempty"`
 	WingetStoreApp bool `json:"wingetStoreApp,omitempty"`
+	// macOS metadata, omitempty so non-macOS rows keep their existing hash.
+	Homepage           string `json:"homepage,omitempty"`
+	Deprecated         bool   `json:"deprecated,omitempty"`
+	Disabled           bool   `json:"disabled,omitempty"`
+	DeprecationReason  string `json:"deprecationReason,omitempty"`
+	AutoUpdates        bool   `json:"autoUpdates,omitempty"`
+	InstalledOnRequest *bool  `json:"installedOnRequest,omitempty"`
 }
 
 // CanonicalPackagesHash hashes the agent's package list. Pre-sorts by name and
@@ -100,22 +107,28 @@ func CanonicalPackagesHash(pkgs []store.ReportPackage) (string, error) {
 			cats[j] = nfc(c)
 		}
 		rows = append(rows, PackageHashRow{
-			Name:              nfc(p.Name),
-			Description:       nfc(p.Description),
-			Category:          nfc(p.Category),
-			CurrentVersion:    nfc(p.CurrentVersion),
-			AvailableVersion:  avail,
-			NeedsUpdate:       p.NeedsUpdate,
-			IsSecurityUpdate:  p.IsSecurityUpdate,
-			SourceRepository:  nfc(p.SourceRepository),
-			WUAGuid:           nfc(p.WUAGuid),
-			WUAKb:             nfc(p.WUAKb),
-			WUASeverity:       nfc(p.WUASeverity),
-			WUACategories:     cats,
-			WUASupportURL:     nfc(p.WUASupportURL),
-			WUARevisionNumber: p.WUARevisionNumber,
-			WingetPinned:      p.WingetPinned,
-			WingetStoreApp:    p.WingetStoreApp,
+			Name:               nfc(p.Name),
+			Description:        nfc(p.Description),
+			Category:           nfc(p.Category),
+			CurrentVersion:     nfc(p.CurrentVersion),
+			AvailableVersion:   avail,
+			NeedsUpdate:        p.NeedsUpdate,
+			IsSecurityUpdate:   p.IsSecurityUpdate,
+			SourceRepository:   nfc(p.SourceRepository),
+			WUAGuid:            nfc(p.WUAGuid),
+			WUAKb:              nfc(p.WUAKb),
+			WUASeverity:        nfc(p.WUASeverity),
+			WUACategories:      cats,
+			WUASupportURL:      nfc(p.WUASupportURL),
+			WUARevisionNumber:  p.WUARevisionNumber,
+			WingetPinned:       p.WingetPinned,
+			WingetStoreApp:     p.WingetStoreApp,
+			Homepage:           nfc(p.Homepage),
+			Deprecated:         p.Deprecated,
+			Disabled:           p.Disabled,
+			DeprecationReason:  nfc(p.DeprecationReason),
+			AutoUpdates:        p.AutoUpdates,
+			InstalledOnRequest: p.InstalledOnRequest,
 		})
 	}
 	// Sort by name. Stable so duplicates (same name) preserve agent order
