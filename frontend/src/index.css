@@ -127,6 +127,18 @@
 	.badge-danger {
 		@apply badge bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200;
 	}
+
+	.row-selected {
+		@apply bg-primary-50 hover:bg-primary-100 dark:bg-primary-900/30 dark:hover:bg-primary-900/45;
+	}
+
+	.row-selected > :first-child {
+		box-shadow: inset 3px 0 0 theme("colors.primary.500");
+	}
+
+	.row-hover {
+		@apply hover:bg-secondary-50 dark:hover:bg-secondary-700/50;
+	}
 }
 
 @layer utilities {

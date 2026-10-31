@@ -364,7 +364,7 @@ export default function RuleDetail() {
 								<button
 									type="button"
 									onClick={copy_remediation}
-									className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white hover:bg-secondary-200 dark:hover:bg-secondary-600 border border-secondary-200 dark:border-secondary-600 transition-colors"
+									className="btn-outline gap-1.5 px-2.5 py-1.5 text-xs"
 								>
 									{remediation_copied ? (
 										<>

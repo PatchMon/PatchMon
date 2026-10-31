@@ -970,8 +970,9 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 															copyCommand(getInstallCommand());
 															setShowInstallCommands(false);
 														}}
-														className="px-2 py-1 text-xs bg-primary-600 hover:bg-primary-700 text-white rounded flex items-center gap-1"
+														className="btn-primary px-2 py-1 text-xs gap-1"
 														title="Copy"
+														aria-label="Copy install command"
 													>
 														<Copy className="h-3 w-3" />
 													</button>
@@ -980,7 +981,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 														onClick={() => {
 															pasteToTerminal(getInstallCommand());
 														}}
-														className="px-2 py-1 text-xs bg-secondary-700 hover:bg-secondary-600 text-white rounded"
+														className="btn-secondary px-2 py-1 text-xs"
 														title="Paste to Terminal"
 													>
 														Paste
@@ -1215,7 +1216,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 										type="button"
 										onClick={connectSsh}
 										disabled={!sshConfig.username || !sshConfig.password}
-										className="px-4 py-2 text-sm bg-primary-600 hover:bg-primary-700 text-white font-medium rounded transition-all disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shadow-sm hover:shadow disabled:shadow-none"
+										className="btn-primary whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 										tabIndex="0"
 									>
 										Connect
@@ -1328,7 +1329,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 									type="button"
 									onClick={connectSsh}
 									disabled={!sshConfig.username || !sshConfig.privateKey}
-									className="w-full px-4 py-2 text-sm bg-primary-600 hover:bg-primary-700 text-white font-medium rounded transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-sm hover:shadow disabled:shadow-none"
+									className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 									tabIndex="0"
 								>
 									Connect
@@ -1507,7 +1508,8 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 											type="button"
 											onClick={sendAiMessage}
 											disabled={!aiInput.trim() || aiLoading}
-											className="px-3 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
+											className="btn-primary px-3 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+											aria-label="Send message to AI assistant"
 										>
 											<Send className="h-4 w-4" />
 										</button>
@@ -1645,7 +1647,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 								type="button"
 								onClick={connectSsh}
 								disabled={!sshConfig.username || !sshConfig.password}
-								className="w-full px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white font-medium rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+								className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								Connect
 							</button>

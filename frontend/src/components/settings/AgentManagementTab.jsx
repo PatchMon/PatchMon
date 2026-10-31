@@ -291,7 +291,7 @@ const AgentManagementTab = () => {
 						type="button"
 						onClick={() => checkUpdatesMutation.mutate()}
 						disabled={checkUpdatesMutation.isPending}
-						className="flex items-center px-3 md:px-4 py-2 bg-white dark:bg-secondary-700 text-secondary-700 dark:text-secondary-200 rounded-lg hover:bg-secondary-50 dark:hover:bg-secondary-600 border border-secondary-300 dark:border-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 shadow-sm hover:shadow w-full sm:w-auto justify-center sm:justify-start flex-shrink-0"
+						className="btn-outline px-3 md:px-4 w-full sm:w-auto flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						<RefreshCw
 							className={`h-4 w-4 mr-2 ${checkUpdatesMutation.isPending ? "animate-spin" : ""}`}
@@ -365,7 +365,7 @@ const AgentManagementTab = () => {
 					href="https://github.com/PatchMon/PatchMon"
 					target="_blank"
 					rel="noopener noreferrer"
-					className="inline-flex items-center justify-center px-4 py-3 text-secondary-700 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 font-medium border border-secondary-300 dark:border-secondary-600 rounded-lg hover:bg-secondary-50 dark:hover:bg-secondary-700"
+					className="btn-outline px-4 py-3"
 				>
 					<ExternalLink className="h-4 w-4 mr-2" />
 					View on GitHub

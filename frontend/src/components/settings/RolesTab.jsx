@@ -427,7 +427,7 @@ const RolePermissionsCard = ({
 								<button
 									type="button"
 									onClick={handleSave}
-									className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-green-600 hover:bg-green-700"
+									className="btn-primary px-3 py-1"
 								>
 									<Save className="h-4 w-4 mr-1" />
 									Save
@@ -435,7 +435,7 @@ const RolePermissionsCard = ({
 								<button
 									type="button"
 									onClick={onCancel}
-									className="inline-flex items-center px-3 py-1 border border-secondary-300 dark:border-secondary-600 text-sm font-medium rounded-md text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 hover:bg-secondary-50 dark:hover:bg-secondary-600"
+									className="btn-outline px-3 py-1"
 								>
 									<X className="h-4 w-4 mr-1" />
 									Cancel
@@ -444,7 +444,7 @@ const RolePermissionsCard = ({
 									<button
 										type="button"
 										onClick={() => onDelete(role.role)}
-										className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-red-600 hover:bg-red-700"
+										className="btn-danger px-3 py-1"
 									>
 										<Trash2 className="h-4 w-4 mr-1" />
 										Delete
@@ -457,7 +457,7 @@ const RolePermissionsCard = ({
 									type="button"
 									onClick={onEdit}
 									disabled={cannotEditPermissions}
-									className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-primary px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									<Edit className="h-4 w-4 mr-1" />
 									Edit
@@ -466,7 +466,7 @@ const RolePermissionsCard = ({
 									<button
 										type="button"
 										onClick={() => onDelete(role.role)}
-										className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-red-600 hover:bg-red-700"
+										className="btn-danger px-3 py-1"
 									>
 										<Trash2 className="h-4 w-4 mr-1" />
 										Delete
@@ -654,7 +654,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 						<button
 							type="button"
 							onClick={() => applyPreset("clear")}
-							className="px-3 py-1.5 text-xs font-medium rounded-md border border-secondary-300 dark:border-secondary-600 text-secondary-700 dark:text-secondary-300 bg-white dark:bg-secondary-700 hover:bg-secondary-50 dark:hover:bg-secondary-600"
+							className="btn-outline px-3 py-1.5 text-xs"
 						>
 							Clear All
 						</button>
@@ -741,17 +741,13 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 							{enabled}/{total} permissions selected
 						</span>
 						<div className="flex space-x-3">
-							<button
-								type="button"
-								onClick={onClose}
-								className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600"
-							>
+							<button type="button" onClick={onClose} className="btn-outline">
 								Cancel
 							</button>
 							<button
 								type="submit"
 								disabled={isLoading}
-								className="px-4 py-2 text-sm font-medium text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700 disabled:opacity-50"
+								className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{isLoading ? "Creating..." : "Create Role"}
 							</button>

@@ -370,7 +370,7 @@ const ErrorPanel = ({ code, message, onRetry }) => {
 						<button
 							type="button"
 							onClick={onRetry}
-							className="mt-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary-600 hover:bg-primary-500 text-white text-sm font-medium"
+							className="btn-primary mt-4 gap-1.5 px-3 py-1.5"
 						>
 							<RefreshCw className="h-4 w-4" />
 							Retry
@@ -1001,7 +1001,7 @@ const RdpViewer = ({ host, isOpen }) => {
 							type="button"
 							onClick={connect}
 							disabled={isConnecting}
-							className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary-600 hover:bg-primary-500 text-white text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+							className="btn-primary gap-1.5 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							{isConnecting ? (
 								<RefreshCw className="h-4 w-4 animate-spin" />
@@ -1016,7 +1016,7 @@ const RdpViewer = ({ host, isOpen }) => {
 							<button
 								type="button"
 								onClick={handleDisconnect}
-								className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-red-700 hover:bg-red-600 text-white text-sm font-medium"
+								className="btn-danger gap-1.5 px-3 py-1.5"
 							>
 								<Power className="h-4 w-4" />
 								Disconnect
@@ -1026,6 +1026,7 @@ const RdpViewer = ({ host, isOpen }) => {
 								onClick={toggleFullscreen}
 								className="p-1.5 rounded hover:bg-secondary-600 text-secondary-300 hover:text-white"
 								title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+								aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
 							>
 								{isFullscreen ? (
 									<Minimize2 className="h-4 w-4" />

@@ -674,7 +674,7 @@ function RunRowActions({
 				to={`/patching/runs/${run.id}`}
 				className={
 					isMobile
-						? "inline-flex items-center justify-center gap-1.5 text-sm px-3 py-2 rounded-md min-h-[44px] border border-secondary-300 dark:border-secondary-600 text-primary-600 dark:text-primary-400 hover:bg-secondary-50 dark:hover:bg-secondary-700"
+						? "btn-outline gap-1.5 px-3 min-h-[44px]"
 						: "text-primary-600 dark:text-primary-400 hover:underline text-sm px-2"
 				}
 			>
@@ -1090,9 +1090,7 @@ function RunsTab({
 											<tr
 												key={run.id}
 												className={`transition-colors ${
-													isSelected
-														? "bg-primary-50 dark:bg-primary-600/20 hover:bg-primary-50 dark:hover:bg-primary-600/30"
-														: "hover:bg-secondary-50 dark:hover:bg-secondary-700"
+													isSelected ? "row-selected" : "row-hover"
 												}`}
 											>
 												<td className="px-3 sm:px-4 py-2 whitespace-nowrap w-10">

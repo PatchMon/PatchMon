@@ -2427,7 +2427,7 @@ const Dashboard = () => {
 									update_preferences_mutation.isPending ||
 									update_layout_mutation.isPending
 								}
-								className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium bg-primary-600 text-white hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
+								className="btn-primary gap-2 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{update_preferences_mutation.isPending ||
 								update_layout_mutation.isPending ? (
@@ -2462,7 +2462,7 @@ const Dashboard = () => {
 									update_preferences_mutation.isPending ||
 									update_layout_mutation.isPending
 								}
-								className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium bg-white dark:bg-secondary-800 border border-secondary-300 dark:border-secondary-600 text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-700 disabled:opacity-50"
+								className="btn-outline gap-2 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								<X className="h-4 w-4" />
 								Cancel

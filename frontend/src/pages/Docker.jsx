@@ -2175,7 +2175,7 @@ const Docker = () => {
 										deleteContainerMutation.mutate(deleteContainerModal.id)
 									}
 									disabled={deleteContainerMutation.isPending}
-									className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-red-600 text-base font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-danger w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{deleteContainerMutation.isPending
 										? "Deleting..."
@@ -2185,7 +2185,7 @@ const Docker = () => {
 									type="button"
 									onClick={() => setDeleteContainerModal(null)}
 									disabled={deleteContainerMutation.isPending}
-									className="mt-3 w-full inline-flex justify-center rounded-md border border-secondary-300 dark:border-secondary-600 shadow-sm px-4 py-2 bg-white dark:bg-secondary-700 text-base font-medium text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:mt-0 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-outline mt-3 w-full sm:mt-0 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									Cancel
 								</button>
@@ -2250,7 +2250,7 @@ const Docker = () => {
 										deleteImageMutation.isPending ||
 										deleteImageModal._count?.docker_containers > 0
 									}
-									className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-red-600 text-base font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-danger w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{deleteImageMutation.isPending
 										? "Deleting..."
@@ -2260,7 +2260,7 @@ const Docker = () => {
 									type="button"
 									onClick={() => setDeleteImageModal(null)}
 									disabled={deleteImageMutation.isPending}
-									className="mt-3 w-full inline-flex justify-center rounded-md border border-secondary-300 dark:border-secondary-600 shadow-sm px-4 py-2 bg-white dark:bg-secondary-700 text-base font-medium text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:mt-0 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-outline mt-3 w-full sm:mt-0 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									Cancel
 								</button>
@@ -2322,7 +2322,7 @@ const Docker = () => {
 										deleteVolumeMutation.mutate(deleteVolumeModal.id)
 									}
 									disabled={deleteVolumeMutation.isPending}
-									className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-red-600 text-base font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-danger w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{deleteVolumeMutation.isPending
 										? "Deleting..."
@@ -2332,7 +2332,7 @@ const Docker = () => {
 									type="button"
 									onClick={() => setDeleteVolumeModal(null)}
 									disabled={deleteVolumeMutation.isPending}
-									className="mt-3 w-full inline-flex justify-center rounded-md border border-secondary-300 dark:border-secondary-600 shadow-sm px-4 py-2 bg-white dark:bg-secondary-700 text-base font-medium text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:mt-0 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-outline mt-3 w-full sm:mt-0 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									Cancel
 								</button>
@@ -2398,7 +2398,7 @@ const Docker = () => {
 										deleteNetworkMutation.mutate(deleteNetworkModal.id)
 									}
 									disabled={deleteNetworkMutation.isPending}
-									className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-red-600 text-base font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-danger w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{deleteNetworkMutation.isPending
 										? "Deleting..."
@@ -2408,7 +2408,7 @@ const Docker = () => {
 									type="button"
 									onClick={() => setDeleteNetworkModal(null)}
 									disabled={deleteNetworkMutation.isPending}
-									className="mt-3 w-full inline-flex justify-center rounded-md border border-secondary-300 dark:border-secondary-600 shadow-sm px-4 py-2 bg-white dark:bg-secondary-700 text-base font-medium text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:mt-0 sm:w-auto sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-outline mt-3 w-full sm:mt-0 sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									Cancel
 								</button>

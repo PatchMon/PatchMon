@@ -2012,7 +2012,7 @@ export default function PatchWizard({
 											for (const t of selectedTargets) next[t.id] = "default";
 											setPolicyOverrides(next);
 										}}
-										className="text-xs px-2 py-1 rounded border border-secondary-300 dark:border-secondary-600 hover:bg-white dark:hover:bg-secondary-700"
+										className="btn-outline text-xs px-2 py-1"
 									>
 										Use host policy
 									</button>
@@ -2023,7 +2023,7 @@ export default function PatchWizard({
 											for (const t of selectedTargets) next[t.id] = "immediate";
 											setPolicyOverrides(next);
 										}}
-										className="text-xs px-2 py-1 rounded border border-secondary-300 dark:border-secondary-600 hover:bg-white dark:hover:bg-secondary-700"
+										className="btn-outline text-xs px-2 py-1"
 									>
 										Run immediately
 									</button>

@@ -5,11 +5,15 @@ import {
 	Folder,
 	Image,
 	KeyRound,
+	Plug,
 	RefreshCw,
+	Server,
+	ServerCog,
 	Settings,
 	Shield,
 	UserCircle,
 	Users,
+	UsersRound,
 	Variable,
 	Wrench,
 } from "lucide-react";
@@ -70,7 +74,7 @@ export const buildSettingsNavigation = ({
 			{ name: "OIDC / SSO", href: "/settings/oidc-auth", icon: KeyRound },
 		);
 	}
-	nav.push({ section: "User Management", items: userItems });
+	nav.push({ section: "User Management", icon: UsersRound, items: userItems });
 
 	if (canManageHosts || canManageSettings) {
 		const hostItems = [];
@@ -95,12 +99,13 @@ export const buildSettingsNavigation = ({
 				},
 			);
 		}
-		nav.push({ section: "Hosts Management", items: hostItems });
+		nav.push({ section: "Host Management", icon: Server, items: hostItems });
 	}
 
 	if (canManageSettings) {
 		nav.push({
 			section: "Integrations",
+			icon: Plug,
 			items: [
 				{
 					name: "API integrations",
@@ -139,7 +144,7 @@ export const buildSettingsNavigation = ({
 				{ name: "Metrics", href: "/settings/metrics", icon: BarChart3 },
 			);
 		}
-		nav.push({ section: "Server", items: serverItems });
+		nav.push({ section: "Server", icon: ServerCog, items: serverItems });
 	}
 
 	return nav;

@@ -986,7 +986,7 @@ const Reporting = () => {
 											type="button"
 											onClick={() => handleBulkAction(action.name)}
 											disabled={bulkActionMutation.isPending}
-											className="px-3 py-1.5 text-sm font-medium text-secondary-700 dark:text-white bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 hover:bg-secondary-50 dark:hover:bg-secondary-600 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+											className="btn-outline px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											{action.display_name}
 										</button>
@@ -1006,7 +1006,7 @@ const Reporting = () => {
 										type="button"
 										onClick={handleDeleteSelected}
 										disabled={deleteAlertsMutation.isPending}
-										className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-white bg-danger-600 hover:bg-danger-700 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+										className="btn-danger gap-2 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										<Trash2 className="h-4 w-4" />
 										Delete
@@ -1606,7 +1606,7 @@ const Reporting = () => {
 										setShowAlertModal(false);
 										setSelectedAlert(null);
 									}}
-									className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700"
+									className="btn-primary"
 								>
 									Close
 								</button>

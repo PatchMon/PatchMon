@@ -50,7 +50,7 @@ const LinkRow = ({ link, onDonate }) => {
 			target={isMailto ? undefined : "_blank"}
 			rel={isMailto ? undefined : "noopener noreferrer"}
 			onClick={handleClick}
-			className="flex items-center gap-3 rounded-lg border border-secondary-200 dark:border-secondary-600 px-3 py-2.5 min-h-[44px] hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+			className="flex items-center gap-3 rounded-lg border border-secondary-200 bg-white px-3 py-2.5 min-h-[44px] transition-colors hover:bg-secondary-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-secondary-600 dark:bg-secondary-800 dark:hover:bg-secondary-700"
 		>
 			<Icon
 				className={`h-5 w-5 flex-shrink-0 text-secondary-600 dark:text-white ${ICON_COLORS[link.id] || ""}`}

@@ -201,8 +201,7 @@ const DiscordSettings = () => {
 								type="button"
 								onClick={handleSaveSecret}
 								disabled={!secretInput.trim() || updateMutation.isPending}
-								className="px-4 py-2 text-sm font-medium text-white rounded-md hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
-								style={{ backgroundColor: "#5865F2" }}
+								className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								Save
 							</button>
@@ -211,7 +210,9 @@ const DiscordSettings = () => {
 									type="button"
 									onClick={handleClearSecret}
 									disabled={updateMutation.isPending}
-									className="px-3 py-2 text-sm font-medium text-red-700 dark:text-red-400 border border-red-300 dark:border-red-700 rounded-md hover:bg-red-50 dark:hover:bg-red-900/20"
+									className="btn-danger px-3 disabled:opacity-50 disabled:cursor-not-allowed"
+									aria-label="Clear client secret"
+									title="Clear client secret"
 								>
 									<X className="h-4 w-4" />
 								</button>
@@ -275,8 +276,7 @@ const DiscordSettings = () => {
 							type="button"
 							onClick={handleApply}
 							disabled={updateMutation.isPending}
-							className="px-4 py-2 text-sm font-medium text-white rounded-md hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
-							style={{ backgroundColor: "#5865F2" }}
+							className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							{updateMutation.isPending ? (
 								<>

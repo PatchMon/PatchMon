@@ -212,7 +212,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 								type="button"
 								onClick={handleClose}
 								disabled={isAccepting}
-								className="inline-flex items-center px-3 py-1.5 text-sm font-medium text-secondary-700 dark:text-white bg-secondary-100 dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+								className="btn-outline px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 								aria-label="Close"
 							>
 								Close
@@ -470,7 +470,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 							<button
 								type="button"
 								onClick={handleNext}
-								className="w-full inline-flex justify-center items-center gap-2 rounded-md border border-transparent shadow-sm px-4 py-2 text-base font-medium text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:ml-3 sm:w-auto sm:text-sm transition-colors min-h-[44px]"
+								className="btn-primary w-full sm:w-auto sm:ml-3 gap-2 min-h-[44px]"
 							>
 								Next
 								<ArrowRight className="h-4 w-4" />
@@ -493,7 +493,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 							<button
 								type="button"
 								onClick={handleSubscribeNext}
-								className="w-full inline-flex justify-center items-center gap-2 rounded-md border border-transparent shadow-sm px-4 py-2 text-base font-medium text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:ml-3 sm:w-auto sm:text-sm transition-colors min-h-[44px]"
+								className="btn-primary w-full sm:w-auto sm:ml-3 gap-2 min-h-[44px]"
 							>
 								Next
 								<ArrowRight className="h-4 w-4" />
@@ -501,7 +501,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 							<button
 								type="button"
 								onClick={handleBack}
-								className="mt-3 sm:mt-0 w-full sm:w-auto inline-flex justify-center items-center px-4 py-2 text-sm font-medium text-secondary-700 dark:text-white bg-white dark:bg-secondary-800 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500 transition-colors min-h-[44px]"
+								className="btn-outline mt-3 sm:mt-0 w-full sm:w-auto min-h-[44px]"
 							>
 								Back
 							</button>

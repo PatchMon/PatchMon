@@ -1041,7 +1041,7 @@ const Packages = () => {
 								<button
 									type="button"
 									onClick={() => setShowColumnSettings(true)}
-									className="flex items-center gap-2 px-3 py-2 text-sm text-secondary-700 dark:text-white bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600 transition-colors"
+									className="btn-outline gap-2 px-3"
 								>
 									<Columns className="h-4 w-4" />
 									Columns
@@ -1305,10 +1305,8 @@ const Packages = () => {
 												return (
 													<tr
 														key={pkg.id}
-														className={`hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors ${
-															isSelected
-																? "ring-1 ring-inset ring-primary-500 bg-primary-50/50 dark:bg-primary-900/10"
-																: ""
+														className={`transition-colors ${
+															isSelected ? "row-selected" : "row-hover"
 														}`}
 													>
 														<td className="w-12 px-2 py-2">
@@ -1496,7 +1494,7 @@ const Packages = () => {
 								<button
 									type="button"
 									onClick={() => setDescriptionModal(null)}
-									className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700"
+									className="btn-primary"
 								>
 									Close
 								</button>
@@ -1677,18 +1675,10 @@ const ColumnSettingsModal = ({
 				</div>
 
 				<div className="flex justify-between mt-6">
-					<button
-						type="button"
-						onClick={onReset}
-						className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600"
-					>
+					<button type="button" onClick={onReset} className="btn-outline">
 						Reset to Default
 					</button>
-					<button
-						type="button"
-						onClick={onClose}
-						className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700"
-					>
+					<button type="button" onClick={onClose} className="btn-primary">
 						Done
 					</button>
 				</div>

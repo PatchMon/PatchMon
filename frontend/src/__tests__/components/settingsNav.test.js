@@ -28,7 +28,7 @@ describe("buildSettingsNavigation", () => {
 		);
 		expect(nav.map((s) => s.section)).toEqual([
 			"User Management",
-			"Hosts Management",
+			"Host Management",
 			"Integrations",
 			"Server",
 		]);
@@ -40,7 +40,7 @@ describe("buildSettingsNavigation", () => {
 			names(buildSettingsNavigation(flags({ canManageHosts: true }))),
 		).toEqual({
 			"User Management": ["My Profile"],
-			"Hosts Management": ["Host Groups"],
+			"Host Management": ["Host Groups"],
 		});
 	});
 
@@ -48,7 +48,7 @@ describe("buildSettingsNavigation", () => {
 		const nav = names(
 			buildSettingsNavigation(flags({ canManageSettings: true })),
 		);
-		expect(nav["Hosts Management"]).toEqual(["Agent Updates", "Agent Version"]);
+		expect(nav["Host Management"]).toEqual(["Agent Updates", "Agent Version"]);
 	});
 
 	it("hides process-level server items in admin mode", () => {

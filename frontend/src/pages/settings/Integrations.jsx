@@ -727,7 +727,7 @@ const Integrations = () => {
 										href="https://patchmon.net/docs/patchmon-api-integrations-guide#proxmox-lxc-auto-enrollment-guide"
 										target="_blank"
 										rel="noopener noreferrer"
-										className="inline-flex items-center gap-2 px-3 py-2 bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-600 text-white rounded-lg text-sm transition-colors"
+										className="btn-primary gap-2"
 									>
 										<BookOpen className="h-4 w-4" />
 										View Guide
@@ -936,7 +936,7 @@ const Integrations = () => {
 										href="https://patchmon.net/docs/patchmon-api-integrations-guide#auto-enrolment-api-docs"
 										target="_blank"
 										rel="noopener noreferrer"
-										className="inline-flex items-center gap-2 px-3 py-2 bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-600 text-white rounded-lg text-sm transition-colors"
+										className="btn-primary gap-2"
 									>
 										<BookOpen className="h-4 w-4" />
 										View Guide
@@ -1136,7 +1136,7 @@ const Integrations = () => {
 											href="https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-documentation"
 											target="_blank"
 											rel="noopener noreferrer"
-											className="inline-flex items-center gap-2 px-3 py-2 bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-600 text-white rounded-lg text-sm transition-colors"
+											className="btn-primary gap-2"
 										>
 											<BookOpen className="h-4 w-4" />
 											View Guide
@@ -1145,7 +1145,7 @@ const Integrations = () => {
 											href="/api/v1/api-docs"
 											target="_blank"
 											rel="noopener noreferrer"
-											className="inline-flex items-center gap-2 px-3 py-2 bg-secondary-600 hover:bg-secondary-700 dark:bg-secondary-500 dark:hover:bg-secondary-600 text-white rounded-lg text-sm transition-colors"
+											className="btn-secondary gap-2"
 										>
 											<BookOpen className="h-4 w-4" />
 											Swagger documentation
@@ -1310,7 +1310,7 @@ const Integrations = () => {
 										href="https://patchmon.net/docs/patchmon-api-integrations-guide#gethomepage-dashboard-card"
 										target="_blank"
 										rel="noopener noreferrer"
-										className="px-4 py-2 bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-600 text-white rounded-lg flex items-center gap-2 transition-colors w-full sm:w-auto justify-center sm:justify-start"
+										className="btn-primary gap-2 w-full sm:w-auto"
 									>
 										<BookOpen className="h-4 w-4" />
 										Documentation

@@ -280,7 +280,7 @@ const SettingsMetrics = () => {
 							type="button"
 							onClick={() => regenerateIdMutation.mutate()}
 							disabled={regenerateIdMutation.isPending}
-							className="inline-flex items-center px-4 py-2 border border-secondary-300 dark:border-secondary-600 text-sm font-medium rounded-md text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 hover:bg-secondary-50 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50"
+							className="btn-outline disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							{regenerateIdMutation.isPending ? (
 								<>
@@ -301,7 +301,7 @@ const SettingsMetrics = () => {
 							disabled={
 								!metricsSettings?.metrics_enabled || sendNowMutation.isPending
 							}
-							className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed"
+							className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							{sendNowMutation.isPending ? (
 								<>

@@ -1,24 +1,27 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	Calendar,
+	Ban,
 	CheckCircle,
 	CheckSquare,
+	Circle,
 	Edit,
+	Eye,
+	EyeOff,
 	Info,
 	Key,
-	Mail,
 	RefreshCw,
-	Save,
 	Search,
 	Shield,
 	ShieldOff,
 	Square,
 	Trash2,
 	User,
+	UserCog,
+	UserPlus,
 	X,
 	XCircle,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -32,6 +35,8 @@ import {
 } from "../../utils/api";
 import { isRenderableAvatarSrc } from "../../utils/avatar";
 import ModalPortal from "../ui/ModalPortal";
+import Tooltip from "../ui/Tooltip";
+import { useDialogFocus } from "../ui/useDialogFocus";
 
 // Mirrors roleCovers and roleOutranks in role_guard.go on the server.
 const roleCovers = (roles, callerRole, targetRole) => {
@@ -56,6 +61,333 @@ const canResetTfaOf = (roles, actor, target) =>
 	actor.id !== target.id &&
 	roleOutranks(roles, actor.role, target.role);
 
+const formatRole = (role) => {
+	if (!role) return "";
+	if (role === "superadmin") return "Super Admin";
+	return role.charAt(0).toUpperCase() + role.slice(1).replaceAll("_", " ");
+};
+
+const roleBadgeClass = (role) => {
+	switch (role) {
+		case "superadmin":
+			return "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200";
+		case "admin":
+			return "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200";
+		case "host_manager":
+			return "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200";
+		case "readonly":
+			return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200";
+		default:
+			return "bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200";
+	}
+};
+
+const RoleBadge = ({ role }) => (
+	<span
+		className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ${roleBadgeClass(role)}`}
+	>
+		<Shield className="h-3 w-3 mr-1" />
+		{formatRole(role)}
+	</span>
+);
+
+const StatusIcon = ({ active }) =>
+	active ? (
+		<span
+			role="img"
+			aria-label="Active"
+			title="Active"
+			className="inline-flex text-success-600 dark:text-success-400"
+		>
+			<CheckCircle className="h-5 w-5" aria-hidden="true" />
+		</span>
+	) : (
+		<span
+			role="img"
+			aria-label="Inactive"
+			title="Inactive"
+			className="inline-flex text-secondary-400 dark:text-secondary-500"
+		>
+			<Ban className="h-5 w-5" aria-hidden="true" />
+		</span>
+	);
+
+const ACTION_TONES = {
+	neutral:
+		"text-secondary-500 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white",
+	primary:
+		"text-primary-600 hover:text-primary-800 dark:text-primary-400 dark:hover:text-primary-300",
+	warning:
+		"text-warning-600 hover:text-warning-700 dark:text-warning-400 dark:hover:text-warning-300",
+	danger:
+		"text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300",
+};
+
+const unavailableName = (label, disabled, reason) =>
+	disabled && reason
+		? `${label} (unavailable: ${reason.charAt(0).toLowerCase()}${reason.slice(1)})`
+		: label;
+
+const RowAction = ({
+	icon: Icon,
+	label,
+	reason,
+	onClick,
+	disabled = false,
+	tone,
+}) => {
+	const button = (
+		<button
+			type="button"
+			onClick={onClick}
+			disabled={disabled}
+			aria-label={unavailableName(label, disabled, reason)}
+			className={`inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-secondary-100 dark:hover:bg-secondary-700 disabled:opacity-40 disabled:cursor-not-allowed ${
+				disabled ? "pointer-events-none" : ""
+			} ${ACTION_TONES[tone]}`}
+		>
+			<Icon className="h-4 w-4" />
+		</button>
+	);
+	return (
+		<Tooltip
+			content={disabled && reason ? reason : label}
+			side="top"
+			variant="label"
+		>
+			{disabled ? <span className="inline-flex">{button}</span> : button}
+		</Tooltip>
+	);
+};
+
+const DEFAULT_PASSWORD_POLICY = {
+	min_length: 8,
+	require_uppercase: true,
+	require_lowercase: true,
+	require_number: true,
+	require_special: true,
+};
+
+const usePasswordPolicy = () =>
+	useQuery({
+		queryKey: ["passwordPolicy"],
+		queryFn: async () => {
+			const res = await fetch("/api/v1/settings/login-settings");
+			const data = res.ok ? await res.json() : {};
+			const p = data?.password_policy;
+			if (!p || typeof p.min_length !== "number")
+				return DEFAULT_PASSWORD_POLICY;
+			return {
+				min_length: p.min_length,
+				require_uppercase: p.require_uppercase !== false,
+				require_lowercase: p.require_lowercase !== false,
+				require_number: p.require_number !== false,
+				require_special: p.require_special !== false,
+			};
+		},
+		staleTime: 5 * 60 * 1000,
+	});
+
+const passwordRules = (policy) =>
+	[
+		{
+			key: "length",
+			label: `At least ${policy.min_length} characters`,
+			test: (v) => v.length >= policy.min_length,
+		},
+		policy.require_uppercase && {
+			key: "upper",
+			label: "An uppercase letter",
+			test: (v) => /[A-Z]/.test(v),
+		},
+		policy.require_lowercase && {
+			key: "lower",
+			label: "A lowercase letter",
+			test: (v) => /[a-z]/.test(v),
+		},
+		policy.require_number && {
+			key: "number",
+			label: "A number",
+			test: (v) => /[0-9]/.test(v),
+		},
+		policy.require_special && {
+			key: "special",
+			label: "A special character",
+			test: (v) => /[^A-Za-z0-9]/.test(v),
+		},
+	].filter(Boolean);
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const ModalShell = ({
+	title,
+	icon: Icon,
+	onClose,
+	onSubmit,
+	footer,
+	initialFocusRef,
+	children,
+}) => {
+	const panelRef = useRef(null);
+	const titleId = useId();
+	useDialogFocus(panelRef, { isOpen: true, onClose, initialFocusRef });
+
+	return (
+		<ModalPortal>
+			<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120] p-4">
+				<button
+					type="button"
+					tabIndex={-1}
+					onClick={onClose}
+					className="fixed inset-0 cursor-default"
+					aria-label="Close dialog"
+				/>
+				<div
+					ref={panelRef}
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby={titleId}
+					className="relative z-10 bg-white dark:bg-secondary-800 rounded-lg shadow-xl w-full max-w-lg max-h-[90vh] flex flex-col"
+				>
+					<form
+						onSubmit={onSubmit}
+						noValidate
+						className="flex flex-col min-h-0 flex-1"
+					>
+						<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between flex-shrink-0">
+							<h3
+								id={titleId}
+								className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+							>
+								<Icon className="h-5 w-5 text-primary-600 dark:text-primary-400" />
+								{title}
+							</h3>
+							<button
+								type="button"
+								onClick={onClose}
+								aria-label="Close"
+								className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 inline-flex items-center justify-center"
+							>
+								<X className="h-5 w-5" />
+							</button>
+						</div>
+						<div className="px-6 py-5 space-y-4 overflow-y-auto flex-1">
+							{children}
+						</div>
+						<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end gap-3 flex-shrink-0">
+							{footer}
+						</div>
+					</form>
+				</div>
+			</div>
+		</ModalPortal>
+	);
+};
+
+const Field = ({ id, label, required, hint, error, children }) => (
+	<div>
+		<label htmlFor={id} className="label mb-1">
+			{label}
+			{required && (
+				<span
+					className="text-danger-600 dark:text-danger-400"
+					aria-hidden="true"
+				>
+					{" "}
+					*
+				</span>
+			)}
+		</label>
+		{children}
+		{error ? (
+			<p
+				id={`${id}-error`}
+				className="mt-1 text-xs text-danger-600 dark:text-danger-400"
+			>
+				{error}
+			</p>
+		) : hint ? (
+			<p
+				id={`${id}-hint`}
+				className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
+			>
+				{hint}
+			</p>
+		) : null}
+	</div>
+);
+
+const fieldProps = (id, error, hint) => ({
+	id,
+	"aria-invalid": error ? true : undefined,
+	"aria-describedby": error ? `${id}-error` : hint ? `${id}-hint` : undefined,
+	className: `input ${
+		error
+			? "border-danger-500 focus:border-danger-500 focus:ring-danger-500"
+			: ""
+	}`,
+});
+
+const Switch = ({ checked, onChange, labelledBy, describedBy, disabled }) => (
+	<button
+		type="button"
+		role="switch"
+		aria-checked={checked}
+		aria-labelledby={labelledBy}
+		aria-describedby={describedBy}
+		onClick={() => onChange(!checked)}
+		disabled={disabled}
+		className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed ${
+			checked ? "bg-primary-600" : "bg-secondary-200"
+		}`}
+	>
+		<span
+			aria-hidden="true"
+			className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
+				checked ? "translate-x-5" : "translate-x-0"
+			}`}
+		/>
+	</button>
+);
+
+const RoleOptions = ({ roles }) =>
+	roles && Array.isArray(roles) && roles.length > 0 ? (
+		roles.map((role) => (
+			<option key={role.role} value={role.role}>
+				{formatRole(role.role)}
+			</option>
+		))
+	) : (
+		<>
+			<option value="user">User</option>
+			<option value="admin">Admin</option>
+		</>
+	);
+
+const MOBILE_ACTION =
+	"flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] px-2 rounded-md text-sm font-medium hover:bg-secondary-100 dark:hover:bg-secondary-700 disabled:opacity-40 disabled:cursor-not-allowed";
+
+const UserAvatar = ({ user, size }) =>
+	isRenderableAvatarSrc(user.avatar_url) ? (
+		<img
+			src={user.avatar_url}
+			alt=""
+			className={`${size} rounded-full object-cover flex-shrink-0`}
+		/>
+	) : (
+		<div
+			className={`${size} rounded-full bg-primary-100 dark:bg-primary-900 flex items-center justify-center flex-shrink-0`}
+		>
+			<User className="h-4 w-4 text-primary-600 dark:text-primary-400" />
+		</div>
+	);
+
+const YouBadge = () => (
+	<span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 flex-shrink-0">
+		You
+	</span>
+);
+
 const UsersTab = () => {
 	const confirm = useConfirm();
 	const toast = useToast();
@@ -67,13 +399,13 @@ const UsersTab = () => {
 	const { user: currentUser } = useAuth();
 	const { settings: publicSettings } = useSettings();
 	const isAdminMode = publicSettings?.admin_mode;
-	const signupEnabledId = useId();
+	const signupLabelId = useId();
+	const signupDescId = useId();
 	const defaultRoleId = useId();
 	const [signupFormData, setSignupFormData] = useState({
 		signupEnabled: false,
 		defaultUserRole: "user",
 	});
-	const [isSignupDirty, setIsSignupDirty] = useState(false);
 
 	// Fetch OIDC config to determine if OIDC is enabled
 	const { data: oidcConfig } = useQuery({
@@ -165,14 +497,13 @@ const UsersTab = () => {
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 	});
 
-	// Never hydrate over unsaved edits: a refetch would otherwise discard them.
 	useEffect(() => {
-		if (!settings || isSignupDirty) return;
+		if (!settings) return;
 		setSignupFormData({
 			signupEnabled: settings.signup_enabled === true,
 			defaultUserRole: settings.default_user_role || "user",
 		});
-	}, [settings, isSignupDirty]);
+	}, [settings]);
 
 	// Delete user mutation
 	const deleteUserMutation = useMutation({
@@ -236,28 +567,37 @@ const UsersTab = () => {
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["settings"] });
-			setIsSignupDirty(false);
+			toast.success("Registration settings saved");
 		},
 		onError: (error) => {
+			queryClient.invalidateQueries({ queryKey: ["settings"] });
 			toast.error(
 				error.response?.data?.error || "Failed to save registration settings",
 			);
 		},
 	});
 
-	const handleSignupInputChange = (field, value) => {
-		setSignupFormData((prev) => ({
-			...prev,
-			[field]: value,
-		}));
-		setIsSignupDirty(true);
+	const saveSignup = (changes) => {
+		const previous = signupFormData;
+		const next = { ...previous, ...changes };
+		setSignupFormData(next);
+		updateSignupSettingsMutation.mutate(
+			{
+				signupEnabled: next.signupEnabled,
+				defaultUserRole: next.defaultUserRole,
+			},
+			{ onError: () => setSignupFormData(previous) },
+		);
 	};
 
-	const handleSignupSave = () => {
-		updateSignupSettingsMutation.mutate({
-			signupEnabled: signupFormData.signupEnabled,
-			defaultUserRole: signupFormData.defaultUserRole,
-		});
+	const adminCount = Array.isArray(users)
+		? users.filter((u) => u.role === "admin").length
+		: 0;
+	const deleteBlockedReason = (user) => {
+		if (user.id === currentUser?.id) return "Cannot delete your own account";
+		if (user.role === "admin" && adminCount === 1)
+			return "Cannot delete the last admin user";
+		return null;
 	};
 
 	const handleDeleteUser = async (userId, username) => {
@@ -311,7 +651,7 @@ const UsersTab = () => {
 	if (isLoading) {
 		return (
 			<div className="flex items-center justify-center h-64">
-				<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600"></div>
+				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 			</div>
 		);
 	}
@@ -353,166 +693,111 @@ const UsersTab = () => {
 				{visibleUsers.length > 0 ? (
 					<>
 						{/* Mobile Card Layout */}
-						<div className="md:hidden space-y-3 p-4">
-							{visibleUsers.map((user) => (
-								<div key={user.id} className="card p-4 space-y-3">
-									{/* User Name and Avatar */}
-									<div className="flex items-center gap-3">
-										<div className="flex-shrink-0 h-10 w-10">
-											{isRenderableAvatarSrc(user.avatar_url) ? (
-												<img
-													src={user.avatar_url}
-													alt={user.username}
-													className="h-10 w-10 rounded-full object-cover"
-												/>
-											) : (
-												<div className="h-10 w-10 rounded-full bg-primary-100 dark:bg-primary-900 flex items-center justify-center">
-													<User className="h-5 w-5 text-primary-600 dark:text-primary-400" />
+						<div className="md:hidden space-y-3 p-2">
+							{visibleUsers.map((user) => {
+								const deleteBlocked = deleteBlockedReason(user);
+								return (
+									<div key={user.id} className="card p-4 space-y-3">
+										<div className="flex items-center gap-3">
+											<UserAvatar user={user} size="h-10 w-10" />
+											<div className="flex-1 min-w-0">
+												<div className="flex items-center gap-2">
+													<div className="text-base font-semibold text-secondary-900 dark:text-white truncate">
+														{user.username}
+													</div>
+													{user.id === currentUser?.id && <YouBadge />}
 												</div>
-											)}
+												<div className="text-sm text-secondary-500 dark:text-secondary-400 truncate">
+													{user.email}
+												</div>
+											</div>
 										</div>
-										<div className="flex-1 min-w-0">
-											<div className="flex items-center gap-2">
-												<div className="text-base font-semibold text-secondary-900 dark:text-white truncate">
-													{user.username}
-												</div>
-												{user.id === currentUser?.id && (
-													<span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 flex-shrink-0">
-														You
-													</span>
+
+										<div className="flex items-center justify-between gap-2">
+											<RoleBadge role={user.role} />
+											<span className="inline-flex items-center gap-1.5 text-sm text-secondary-700 dark:text-secondary-200">
+												<StatusIcon active={user.is_active} />
+												<span aria-hidden="true">
+													{user.is_active ? "Active" : "Inactive"}
+												</span>
+											</span>
+										</div>
+
+										<dl className="grid grid-cols-2 gap-2 pt-2 border-t border-secondary-200 dark:border-secondary-600 text-sm">
+											<div>
+												<dt className="text-secondary-500 dark:text-secondary-400">
+													Created
+												</dt>
+												<dd className="text-secondary-900 dark:text-white">
+													{formatDateOnly(user.created_at)}
+												</dd>
+											</div>
+											<div>
+												<dt className="text-secondary-500 dark:text-secondary-400">
+													Last login
+												</dt>
+												<dd className="text-secondary-900 dark:text-white">
+													{user.last_login
+														? formatDateOnly(user.last_login)
+														: "Never"}
+												</dd>
+											</div>
+										</dl>
+
+										<div className="flex flex-wrap gap-1 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+											<button
+												type="button"
+												onClick={() => handleEditUser(user)}
+												aria-label={`Edit ${user.username}`}
+												className={`${MOBILE_ACTION} ${ACTION_TONES.neutral}`}
+											>
+												<Edit className="h-4 w-4" />
+												Edit
+											</button>
+											<button
+												type="button"
+												onClick={() => handleResetPassword(user)}
+												disabled={!user.is_active}
+												aria-label={unavailableName(
+													`Reset password for ${user.username}`,
+													!user.is_active,
+													"Cannot reset password for inactive user",
 												)}
-											</div>
+												className={`${MOBILE_ACTION} ${ACTION_TONES.primary}`}
+											>
+												<Key className="h-4 w-4" />
+												Password
+											</button>
+											{user.tfa_enabled &&
+												canResetTfaOf(roles, currentUser, user) && (
+													<button
+														type="button"
+														onClick={() => setResetTfaUser(user)}
+														aria-label={`Reset two-factor authentication for ${user.username}`}
+														className={`${MOBILE_ACTION} ${ACTION_TONES.warning}`}
+													>
+														<ShieldOff className="h-4 w-4" />
+														2FA
+													</button>
+												)}
+											<button
+												type="button"
+												onClick={() => handleDeleteUser(user.id, user.username)}
+												disabled={Boolean(deleteBlocked)}
+												aria-label={unavailableName(
+													`Delete ${user.username}`,
+													Boolean(deleteBlocked),
+													deleteBlocked,
+												)}
+												className={`${MOBILE_ACTION} ${ACTION_TONES.danger}`}
+											>
+												<Trash2 className="h-4 w-4" />
+												Delete
+											</button>
 										</div>
 									</div>
-
-									{/* Email */}
-									<div className="flex items-center gap-2 text-sm">
-										<Mail className="h-4 w-4 text-secondary-400 flex-shrink-0" />
-										<span className="text-secondary-900 dark:text-white truncate">
-											{user.email}
-										</span>
-									</div>
-
-									{/* Role and Status */}
-									<div className="flex items-center justify-between gap-2">
-										<span
-											className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium ${
-												user.role === "superadmin"
-													? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
-													: user.role === "admin"
-														? "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200"
-														: user.role === "host_manager"
-															? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-															: user.role === "readonly"
-																? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-																: "bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200"
-											}`}
-										>
-											<Shield className="h-3 w-3 mr-1" />
-											{user.role === "superadmin"
-												? "Super Admin"
-												: user.role.charAt(0).toUpperCase() +
-													user.role.slice(1).replace("_", " ")}
-										</span>
-										{user.is_active ? (
-											<div className="flex items-center text-green-600 dark:text-green-400">
-												<CheckCircle className="h-4 w-4 mr-1" />
-												<span className="text-xs font-medium">Active</span>
-											</div>
-										) : (
-											<div className="flex items-center text-red-600 dark:text-red-400">
-												<XCircle className="h-4 w-4 mr-1" />
-												<span className="text-xs font-medium">Inactive</span>
-											</div>
-										)}
-									</div>
-
-									{/* Created and Last Login */}
-									<div className="space-y-2 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-										<div className="flex items-center gap-2 text-sm">
-											<Calendar className="h-4 w-4 text-secondary-400 flex-shrink-0" />
-											<span className="text-secondary-500 dark:text-white">
-												Created:&nbsp;
-											</span>
-											<span className="text-secondary-900 dark:text-white">
-												{formatDateOnly(user.created_at)}
-											</span>
-										</div>
-										<div className="text-sm">
-											<span className="text-secondary-500 dark:text-white">
-												Last Login:&nbsp;
-											</span>
-											<span className="text-secondary-900 dark:text-white">
-												{user.last_login
-													? formatDateOnly(user.last_login)
-													: "Never"}
-											</span>
-										</div>
-									</div>
-
-									{/* Actions */}
-									<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-										<button
-											type="button"
-											onClick={() => handleEditUser(user)}
-											className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300 inline-flex items-center gap-1 text-sm"
-											title="Edit user"
-										>
-											<Edit className="h-4 w-4" />
-											Edit
-										</button>
-										<button
-											type="button"
-											onClick={() => handleResetPassword(user)}
-											className="text-blue-400 hover:text-blue-600 dark:text-blue-500 dark:hover:text-blue-300 disabled:text-gray-300 disabled:cursor-not-allowed inline-flex items-center gap-1 text-sm"
-											title={
-												!user.is_active
-													? "Cannot reset password for inactive user"
-													: "Reset password"
-											}
-											disabled={!user.is_active}
-										>
-											<Key className="h-4 w-4" />
-											Reset
-										</button>
-										{user.tfa_enabled &&
-											canResetTfaOf(roles, currentUser, user) && (
-												<button
-													type="button"
-													onClick={() => setResetTfaUser(user)}
-													className="text-warning-500 hover:text-warning-700 dark:text-warning-400 dark:hover:text-warning-300 inline-flex items-center gap-1 text-sm min-h-[44px]"
-													title="Reset two-factor authentication"
-													aria-label={`Reset two-factor authentication for ${user.username}`}
-												>
-													<ShieldOff className="h-4 w-4" />
-													Reset 2FA
-												</button>
-											)}
-										<button
-											type="button"
-											onClick={() => handleDeleteUser(user.id, user.username)}
-											className="text-danger-400 hover:text-danger-600 dark:text-danger-500 dark:hover:text-danger-400 disabled:text-gray-300 disabled:cursor-not-allowed inline-flex items-center gap-1 text-sm"
-											title={
-												user.id === currentUser?.id
-													? "Cannot delete your own account"
-													: user.role === "admin" &&
-															users.filter((u) => u.role === "admin").length ===
-																1
-														? "Cannot delete the last admin user"
-														: "Delete user"
-											}
-											disabled={
-												user.id === currentUser?.id ||
-												(user.role === "admin" &&
-													users.filter((u) => u.role === "admin").length === 1)
-											}
-										>
-											<Trash2 className="h-4 w-4" />
-											Delete
-										</button>
-									</div>
-								</div>
-							))}
+								);
+							})}
 						</div>
 
 						{/* Desktop Table Layout */}
@@ -520,180 +805,126 @@ const UsersTab = () => {
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th
+											scope="col"
+											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										>
 											User
 										</th>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
-											Email
-										</th>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th
+											scope="col"
+											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										>
 											Role
 										</th>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th
+											scope="col"
+											className="w-px px-3 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										>
 											Status
 										</th>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th
+											scope="col"
+											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										>
 											Created
 										</th>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
-											Last Login
+										<th
+											scope="col"
+											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										>
+											Last login
 										</th>
-										<th className="px-2 py-3 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th
+											scope="col"
+											className="px-4 py-2.5 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										>
 											Actions
 										</th>
 									</tr>
 								</thead>
 								<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-									{visibleUsers.map((user) => (
-										<tr
-											key={user.id}
-											className="hover:bg-secondary-50 dark:hover:bg-secondary-700"
-										>
-											<td className="px-6 py-4 whitespace-nowrap">
-												<div className="flex items-center">
-													<div className="flex-shrink-0 h-10 w-10">
-														{isRenderableAvatarSrc(user.avatar_url) ? (
-															<img
-																src={user.avatar_url}
-																alt={user.username}
-																className="h-10 w-10 rounded-full object-cover"
-															/>
-														) : (
-															<div className="h-10 w-10 rounded-full bg-primary-100 flex items-center justify-center">
-																<User className="h-5 w-5 text-primary-600" />
-															</div>
-														)}
-													</div>
-													<div className="ml-4">
-														<div className="flex items-center">
-															<div className="text-sm font-medium text-secondary-900 dark:text-white">
-																{user.username}
-															</div>
-															{user.id === currentUser?.id && (
-																<span className="ml-2 inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium bg-blue-100 text-blue-800">
-																	You
+									{visibleUsers.map((user) => {
+										const deleteBlocked = deleteBlockedReason(user);
+										return (
+											<tr
+												key={user.id}
+												className="hover:bg-secondary-50 dark:hover:bg-secondary-700"
+											>
+												<td className="px-4 py-2.5 whitespace-nowrap">
+													<div className="flex items-center gap-3 min-w-0">
+														<UserAvatar user={user} size="h-8 w-8" />
+														<div className="min-w-0">
+															<div className="flex items-center gap-2">
+																<span className="text-sm font-medium text-secondary-900 dark:text-white">
+																	{user.username}
 																</span>
-															)}
+																{user.id === currentUser?.id && <YouBadge />}
+															</div>
+															<div className="text-xs text-secondary-500 dark:text-secondary-400 truncate max-w-[18rem]">
+																{user.email}
+															</div>
 														</div>
 													</div>
-												</div>
-											</td>
-											<td className="px-6 py-4 whitespace-nowrap">
-												<div className="flex items-center text-sm text-secondary-500 dark:text-white">
-													<Mail className="h-4 w-4 mr-2" />
-													{user.email}
-												</div>
-											</td>
-											<td className="px-6 py-4 whitespace-nowrap">
-												<span
-													className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium ${
-														user.role === "superadmin"
-															? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
-															: user.role === "admin"
-																? "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200"
-																: user.role === "host_manager"
-																	? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																	: user.role === "readonly"
-																		? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-																		: "bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200"
-													}`}
-												>
-													<Shield className="h-3 w-3 mr-1" />
-													{user.role === "superadmin"
-														? "Super Admin"
-														: user.role.charAt(0).toUpperCase() +
-															user.role.slice(1).replace("_", " ")}
-												</span>
-											</td>
-											<td className="px-6 py-4 whitespace-nowrap">
-												{user.is_active ? (
-													<div className="flex items-center text-green-600">
-														<CheckCircle className="h-4 w-4 mr-1" />
-														<span className="text-sm">Active</span>
-													</div>
-												) : (
-													<div className="flex items-center text-red-600">
-														<XCircle className="h-4 w-4 mr-1" />
-														<span className="text-sm">Inactive</span>
-													</div>
-												)}
-											</td>
-											<td className="px-6 py-4 whitespace-nowrap">
-												<div className="flex items-center text-sm text-secondary-500 dark:text-white">
-													<Calendar className="h-4 w-4 mr-2" />
+												</td>
+												<td className="px-4 py-2.5 whitespace-nowrap">
+													<RoleBadge role={user.role} />
+												</td>
+												<td className="px-3 py-2.5 whitespace-nowrap">
+													<StatusIcon active={user.is_active} />
+												</td>
+												<td className="px-4 py-2.5 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-300">
 													{formatDateOnly(user.created_at)}
-												</div>
-											</td>
-											<td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-500 dark:text-white">
-												{user.last_login ? (
-													formatDateOnly(user.last_login)
-												) : (
-													<span className="text-secondary-400">Never</span>
-												)}
-											</td>
-											<td className="px-2 py-4 whitespace-nowrap text-right text-sm font-medium">
-												<div className="grid grid-cols-2 gap-x-3 gap-y-2 justify-items-center w-fit ml-auto">
-													<button
-														type="button"
-														onClick={() => handleEditUser(user)}
-														className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
-														title="Edit user"
-													>
-														<Edit className="h-4 w-4" />
-													</button>
-													<button
-														type="button"
-														onClick={() => handleResetPassword(user)}
-														className="text-blue-400 hover:text-blue-600 dark:text-blue-500 dark:hover:text-blue-300 disabled:text-gray-300 disabled:cursor-not-allowed"
-														title={
-															!user.is_active
-																? "Cannot reset password for inactive user"
-																: "Reset password"
-														}
-														disabled={!user.is_active}
-													>
-														<Key className="h-4 w-4" />
-													</button>
-													{user.tfa_enabled &&
-														canResetTfaOf(roles, currentUser, user) && (
-															<button
-																type="button"
-																onClick={() => setResetTfaUser(user)}
-																className="text-warning-500 hover:text-warning-700 dark:text-warning-400 dark:hover:text-warning-300"
-																title="Reset two-factor authentication"
-																aria-label={`Reset two-factor authentication for ${user.username}`}
-															>
-																<ShieldOff className="h-4 w-4" />
-															</button>
-														)}
-													<button
-														type="button"
-														onClick={() =>
-															handleDeleteUser(user.id, user.username)
-														}
-														className="col-start-2 text-danger-400 hover:text-danger-600 dark:text-danger-500 dark:hover:text-danger-400 disabled:text-gray-300 disabled:cursor-not-allowed"
-														title={
-															user.id === currentUser?.id
-																? "Cannot delete your own account"
-																: user.role === "admin" &&
-																		users.filter((u) => u.role === "admin")
-																			.length === 1
-																	? "Cannot delete the last admin user"
-																	: "Delete user"
-														}
-														disabled={
-															user.id === currentUser?.id ||
-															(user.role === "admin" &&
-																users.filter((u) => u.role === "admin")
-																	.length === 1)
-														}
-													>
-														<Trash2 className="h-4 w-4" />
-													</button>
-												</div>
-											</td>
-										</tr>
-									))}
+												</td>
+												<td className="px-4 py-2.5 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-300">
+													{user.last_login ? (
+														formatDateOnly(user.last_login)
+													) : (
+														<span className="text-secondary-400 dark:text-secondary-500">
+															Never
+														</span>
+													)}
+												</td>
+												<td className="px-4 py-2.5 whitespace-nowrap">
+													<div className="flex items-center justify-end gap-1">
+														<RowAction
+															icon={Edit}
+															label={`Edit ${user.username}`}
+															onClick={() => handleEditUser(user)}
+															tone="neutral"
+														/>
+														<RowAction
+															icon={Key}
+															label={`Reset password for ${user.username}`}
+															reason="Cannot reset password for inactive user"
+															onClick={() => handleResetPassword(user)}
+															disabled={!user.is_active}
+															tone="primary"
+														/>
+														{user.tfa_enabled &&
+															canResetTfaOf(roles, currentUser, user) && (
+																<RowAction
+																	icon={ShieldOff}
+																	label={`Reset two-factor authentication for ${user.username}`}
+																	onClick={() => setResetTfaUser(user)}
+																	tone="warning"
+																/>
+															)}
+														<RowAction
+															icon={Trash2}
+															label={`Delete ${user.username}`}
+															reason={deleteBlocked}
+															onClick={() =>
+																handleDeleteUser(user.id, user.username)
+															}
+															disabled={Boolean(deleteBlocked)}
+															tone="danger"
+														/>
+													</div>
+												</td>
+											</tr>
+										);
+									})}
 								</tbody>
 							</table>
 						</div>
@@ -801,69 +1032,66 @@ const UsersTab = () => {
 						</h3>
 					</div>
 					<div className="px-6 py-4 space-y-4">
-						{/* User Signup Setting */}
-						<div>
-							<label className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-2">
-								<div className="flex items-center gap-2">
-									<input
-										id={signupEnabledId}
-										type="checkbox"
-										checked={signupFormData.signupEnabled}
-										onChange={(e) =>
-											handleSignupInputChange("signupEnabled", e.target.checked)
-										}
-										className="rounded border-secondary-300 text-primary-600 shadow-sm focus:border-primary-300 focus:ring focus:ring-primary-200 focus:ring-opacity-50"
-										disabled={settingsLoading}
-									/>
-									<label htmlFor={signupEnabledId}>
-										Enable User Self-Registration
-									</label>
-								</div>
-							</label>
-
-							{/* Default User Role Dropdown */}
-							{signupFormData.signupEnabled && (
-								<div className="mt-3 ml-6">
-									<label
-										htmlFor={defaultRoleId}
-										className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-2"
-									>
-										Default Role for New Users
-									</label>
-									<select
-										id={defaultRoleId}
-										value={signupFormData.defaultUserRole}
-										onChange={(e) =>
-											handleSignupInputChange("defaultUserRole", e.target.value)
-										}
-										className="w-full max-w-xs border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-										disabled={rolesLoading}
-									>
-										{rolesLoading ? (
-											<option>Loading roles...</option>
-										) : roles && Array.isArray(roles) ? (
-											roles.map((role) => (
-												<option key={role.role} value={role.role}>
-													{role.role.charAt(0).toUpperCase() +
-														role.role.slice(1)}
-												</option>
-											))
-										) : (
-											<option value="user">User</option>
-										)}
-									</select>
-									<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-										New users will be assigned this role when they register.
-									</p>
-								</div>
-							)}
-
-							<p className="mt-1 text-sm text-secondary-500 dark:text-white">
-								When enabled, users can create their own accounts through the
-								signup page. When disabled, only administrators can create user
-								accounts.
-							</p>
+						<div className="flex items-start justify-between gap-4 min-h-[44px]">
+							<div className="min-w-0">
+								<p
+									id={signupLabelId}
+									className="text-sm font-medium text-secondary-900 dark:text-white"
+								>
+									Enable user self-registration
+								</p>
+								<p
+									id={signupDescId}
+									className="mt-1 text-sm text-secondary-500 dark:text-secondary-400"
+								>
+									When enabled, users can create their own accounts through the
+									signup page. When disabled, only administrators can create
+									user accounts.
+								</p>
+							</div>
+							<Switch
+								checked={signupFormData.signupEnabled}
+								onChange={(value) => saveSignup({ signupEnabled: value })}
+								labelledBy={signupLabelId}
+								describedBy={signupDescId}
+								disabled={
+									settingsLoading || updateSignupSettingsMutation.isPending
+								}
+							/>
 						</div>
+
+						{signupFormData.signupEnabled && (
+							<div>
+								<label htmlFor={defaultRoleId} className="label mb-1">
+									Default role for new users
+								</label>
+								<select
+									id={defaultRoleId}
+									value={signupFormData.defaultUserRole}
+									onChange={(e) =>
+										saveSignup({ defaultUserRole: e.target.value })
+									}
+									aria-describedby={`${defaultRoleId}-hint`}
+									className="input max-w-xs"
+									disabled={
+										rolesLoading || updateSignupSettingsMutation.isPending
+									}
+								>
+									{rolesLoading ? (
+										<option>Loading roles...</option>
+									) : (
+										<RoleOptions roles={roles} />
+									)}
+								</select>
+								<p
+									id={`${defaultRoleId}-hint`}
+									className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
+								>
+									New users will be assigned this role when they register.
+									Changes save automatically.
+								</p>
+							</div>
+						)}
 
 						{/* Security Notice */}
 						<div className="bg-blue-50 dark:bg-blue-900 border border-blue-200 dark:border-blue-700 rounded-md p-4">
@@ -877,52 +1105,11 @@ const UsersTab = () => {
 										When enabling user self-registration, exercise caution on
 										internal networks. Consider restricting access to trusted
 										networks only and ensure proper role assignments to prevent
-										unauthorized access to sensitive systems.
+										unauthorised access to sensitive systems.
 									</p>
 								</div>
 							</div>
 						</div>
-
-						{/* Save Button */}
-						<div className="flex justify-end">
-							<button
-								type="button"
-								onClick={handleSignupSave}
-								disabled={
-									!isSignupDirty || updateSignupSettingsMutation.isPending
-								}
-								className={`inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white ${
-									!isSignupDirty || updateSignupSettingsMutation.isPending
-										? "bg-secondary-400 cursor-not-allowed"
-										: "bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500"
-								}`}
-							>
-								{updateSignupSettingsMutation.isPending ? (
-									<>
-										<div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-										Saving...
-									</>
-								) : (
-									<>
-										<Save className="h-4 w-4 mr-2" />
-										Save Settings
-									</>
-								)}
-							</button>
-						</div>
-
-						{updateSignupSettingsMutation.isSuccess && (
-							<div className="bg-green-50 dark:bg-green-900 border border-green-200 dark:border-green-700 rounded-md p-4">
-								<div className="flex">
-									<CheckCircle className="h-5 w-5 text-green-400 dark:text-green-300" />
-									<div className="ml-3">
-										<p className="text-sm text-green-700 dark:text-green-300">
-											Settings saved successfully!
-										</p>
-									</div>
-								</div>
-							</div>
-						)}
 					</div>
 				</div>
 			)}
@@ -930,68 +1117,166 @@ const UsersTab = () => {
 	);
 };
 
-// Add User Modal Component
+const usernameError = (value) => {
+	const v = value.trim();
+	if (!v) return "Enter a username";
+	if (v.length < 3) return "Username must be at least 3 characters";
+	return "";
+};
+
+const PasswordField = ({
+	id,
+	label,
+	name,
+	value,
+	onChange,
+	error,
+	policy,
+	inputRef,
+}) => {
+	const rulesId = useId();
+	const [visible, setVisible] = useState(false);
+	const base = fieldProps(id, error);
+	return (
+		<>
+			<Field id={id} label={label} required error={error}>
+				<div className="relative">
+					<input
+						ref={inputRef}
+						{...base}
+						aria-describedby={`${error ? `${id}-error ` : ""}${rulesId}`}
+						className={`${base.className} pr-10`}
+						type={visible ? "text" : "password"}
+						name={name}
+						autoComplete="new-password"
+						value={value}
+						onChange={onChange}
+					/>
+					<button
+						type="button"
+						onClick={() => setVisible((v) => !v)}
+						aria-label={visible ? "Hide password" : "Show password"}
+						aria-pressed={visible}
+						className="absolute inset-y-0 right-0 flex items-center px-3 text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200"
+					>
+						{visible ? (
+							<EyeOff className="h-4 w-4" />
+						) : (
+							<Eye className="h-4 w-4" />
+						)}
+					</button>
+				</div>
+			</Field>
+			<ul
+				id={rulesId}
+				className="-mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1"
+			>
+				{passwordRules(policy).map((rule) => {
+					const met = rule.test(value);
+					return (
+						<li
+							key={rule.key}
+							className={`flex items-center gap-1.5 text-xs ${
+								met
+									? "text-success-700 dark:text-success-400"
+									: "text-secondary-500 dark:text-secondary-400"
+							}`}
+						>
+							{met ? (
+								<CheckCircle
+									className="h-3.5 w-3.5 flex-shrink-0"
+									aria-hidden="true"
+								/>
+							) : (
+								<Circle
+									className="h-3.5 w-3.5 flex-shrink-0"
+									aria-hidden="true"
+								/>
+							)}
+							{rule.label}
+							<span className="sr-only">{met ? " (met)" : " (not met)"}</span>
+						</li>
+					);
+				})}
+			</ul>
+		</>
+	);
+};
+
+const EMPTY_NEW_USER = {
+	username: "",
+	email: "",
+	password: "",
+	first_name: "",
+	last_name: "",
+	role: "user",
+};
+
 const AddUserModal = ({ isOpen, onClose, onUserCreated, roles }) => {
+	if (!isOpen) return null;
+	return (
+		<AddUserForm
+			onClose={onClose}
+			onUserCreated={onUserCreated}
+			roles={roles}
+		/>
+	);
+};
+
+const AddUserForm = ({ onClose, onUserCreated, roles }) => {
+	const toast = useToast();
 	const usernameId = useId();
 	const emailId = useId();
 	const firstNameId = useId();
 	const lastNameId = useId();
 	const passwordId = useId();
 	const roleId = useId();
-
-	const [formData, setFormData] = useState({
-		username: "",
-		email: "",
-		password: "",
-		first_name: "",
-		last_name: "",
-		role: "user",
-	});
+	const usernameRef = useRef(null);
+	const { data: policy = DEFAULT_PASSWORD_POLICY } = usePasswordPolicy();
+	const [formData, setFormData] = useState(EMPTY_NEW_USER);
+	const [submitted, setSubmitted] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
-	const [success, setSuccess] = useState(false);
 
-	// Reset form when modal is closed
-	useEffect(() => {
-		if (!isOpen) {
-			setFormData({
-				username: "",
-				email: "",
-				password: "",
-				first_name: "",
-				last_name: "",
-				role: "user",
-			});
-			setError("");
-			setSuccess(false);
-		}
-	}, [isOpen]);
+	const rules = passwordRules(policy);
+	const errors = {
+		username: usernameError(formData.username),
+		email: !formData.email.trim()
+			? "Enter an email address"
+			: EMAIL_PATTERN.test(formData.email.trim())
+				? ""
+				: "Enter a valid email address",
+		password: rules.every((r) => r.test(formData.password))
+			? ""
+			: "The password does not meet the requirements below",
+	};
+	const shown = (key) => (submitted ? errors[key] : "");
+
+	const handleChange = (e) => {
+		const { name, value } = e.target;
+		setFormData((prev) => ({ ...prev, [name]: value }));
+	};
 
 	const handleSubmit = async (e) => {
 		e.preventDefault();
-		setIsLoading(true);
+		setSubmitted(true);
 		setError("");
-		setSuccess(false);
-
+		if (Object.values(errors).some(Boolean)) return;
+		setIsLoading(true);
 		try {
-			// Only send role if roles are available from API
 			const payload = {
-				username: formData.username,
-				email: formData.email,
+				username: formData.username.trim(),
+				email: formData.email.trim(),
 				password: formData.password,
-				first_name: formData.first_name,
-				last_name: formData.last_name,
+				first_name: formData.first_name.trim(),
+				last_name: formData.last_name.trim(),
 			};
 			if (roles && Array.isArray(roles) && roles.length > 0) {
 				payload.role = formData.role;
 			}
 			await adminUsersAPI.create(payload);
-			setSuccess(true);
+			toast.success(`User "${payload.username}" created`);
 			onUserCreated();
-			// Auto-close after 1.5 seconds
-			setTimeout(() => {
-				onClose();
-			}, 1500);
 		} catch (err) {
 			setError(err.response?.data?.error || "Failed to create user");
 		} finally {
@@ -999,187 +1284,129 @@ const AddUserModal = ({ isOpen, onClose, onUserCreated, roles }) => {
 		}
 	};
 
-	const handleInputChange = (e) => {
-		setFormData({
-			...formData,
-			[e.target.name]: e.target.value,
-		});
-	};
+	return (
+		<ModalShell
+			title="Add user"
+			icon={UserPlus}
+			initialFocusRef={usernameRef}
+			onClose={onClose}
+			onSubmit={handleSubmit}
+			footer={
+				<>
+					<button type="button" onClick={onClose} className="btn-outline">
+						Cancel
+					</button>
+					<button
+						type="submit"
+						disabled={isLoading}
+						className="btn-primary gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+					>
+						{isLoading && <RefreshCw className="h-4 w-4 animate-spin" />}
+						{isLoading ? "Creating..." : "Create user"}
+					</button>
+				</>
+			}
+		>
+			<Field
+				id={usernameId}
+				label="Username"
+				required
+				error={shown("username")}
+			>
+				<input
+					ref={usernameRef}
+					{...fieldProps(usernameId, shown("username"))}
+					type="text"
+					name="username"
+					autoComplete="off"
+					value={formData.username}
+					onChange={handleChange}
+				/>
+			</Field>
 
-	if (!isOpen) return null;
-
-	const modal = (
-		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
-					Add New User
-				</h3>
-
-				<form onSubmit={handleSubmit} className="space-y-4">
-					<div>
-						<label
-							htmlFor={usernameId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							Username
-						</label>
-						<input
-							id={usernameId}
-							type="text"
-							name="username"
-							required
-							value={formData.username}
-							onChange={handleInputChange}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-						/>
-					</div>
-
-					<div>
-						<label
-							htmlFor={emailId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							Email
-						</label>
-						<input
-							id={emailId}
-							type="email"
-							name="email"
-							required
-							value={formData.email}
-							onChange={handleInputChange}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-						/>
-					</div>
-
-					<div className="grid grid-cols-2 gap-4">
-						<div>
-							<label
-								htmlFor={firstNameId}
-								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-							>
-								First Name
-							</label>
-							<input
-								id={firstNameId}
-								type="text"
-								name="first_name"
-								value={formData.first_name}
-								onChange={handleInputChange}
-								className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-							/>
-						</div>
-						<div>
-							<label
-								htmlFor={lastNameId}
-								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-							>
-								Last Name
-							</label>
-							<input
-								id={lastNameId}
-								type="text"
-								name="last_name"
-								value={formData.last_name}
-								onChange={handleInputChange}
-								className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-							/>
-						</div>
-					</div>
-
-					<div>
-						<label
-							htmlFor={passwordId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							Password
-						</label>
-						<input
-							id={passwordId}
-							type="password"
-							name="password"
-							required
-							minLength={6}
-							value={formData.password}
-							onChange={handleInputChange}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-						/>
-						<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-							Minimum 6 characters
-						</p>
-					</div>
-
-					<div>
-						<label
-							htmlFor={roleId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							Role
-						</label>
-						<select
-							id={roleId}
-							name="role"
-							value={formData.role}
-							onChange={handleInputChange}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-						>
-							{roles && Array.isArray(roles) && roles.length > 0 ? (
-								roles.map((role) => (
-									<option key={role.role} value={role.role}>
-										{role.role.charAt(0).toUpperCase() +
-											role.role.slice(1).replace("_", " ")}
-									</option>
-								))
-							) : (
-								<>
-									<option value="user">User</option>
-									<option value="admin">Admin</option>
-								</>
-							)}
-						</select>
-					</div>
-
-					{success && (
-						<div className="bg-green-50 dark:bg-green-900 border border-green-200 dark:border-green-700 rounded-md p-3">
-							<div className="flex items-center">
-								<CheckCircle className="h-4 w-4 text-green-600 dark:text-green-400 mr-2" />
-								<p className="text-sm text-green-700 dark:text-green-300">
-									User created successfully!
-								</p>
-							</div>
-						</div>
+			<Field
+				id={emailId}
+				label="Email"
+				required
+				error={shown("email")}
+				hint="Users can sign in with their username or this email address."
+			>
+				<input
+					{...fieldProps(
+						emailId,
+						shown("email"),
+						"Users can sign in with their username or this email address.",
 					)}
+					type="email"
+					name="email"
+					autoComplete="off"
+					value={formData.email}
+					onChange={handleChange}
+				/>
+			</Field>
 
-					{error && (
-						<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-3">
-							<p className="text-sm text-danger-700 dark:text-danger-300">
-								{error}
-							</p>
-						</div>
-					)}
-
-					<div className="flex justify-end space-x-3">
-						<button
-							type="button"
-							onClick={onClose}
-							className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600"
-						>
-							Cancel
-						</button>
-						<button
-							type="submit"
-							disabled={isLoading}
-							className="px-4 py-2 text-sm font-medium text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700 disabled:opacity-50"
-						>
-							{isLoading ? "Creating..." : "Create User"}
-						</button>
-					</div>
-				</form>
+			<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+				<Field id={firstNameId} label="First name">
+					<input
+						{...fieldProps(firstNameId)}
+						type="text"
+						name="first_name"
+						value={formData.first_name}
+						onChange={handleChange}
+					/>
+				</Field>
+				<Field id={lastNameId} label="Last name">
+					<input
+						{...fieldProps(lastNameId)}
+						type="text"
+						name="last_name"
+						value={formData.last_name}
+						onChange={handleChange}
+					/>
+				</Field>
 			</div>
-		</div>
-	);
 
-	return <ModalPortal>{modal}</ModalPortal>;
+			<PasswordField
+				id={passwordId}
+				label="Password"
+				name="password"
+				value={formData.password}
+				onChange={handleChange}
+				error={shown("password")}
+				policy={policy}
+			/>
+
+			<Field
+				id={roleId}
+				label="Role"
+				hint="Controls what this user can see and change."
+			>
+				<select
+					{...fieldProps(
+						roleId,
+						"",
+						"Controls what this user can see and change.",
+					)}
+					name="role"
+					value={formData.role}
+					onChange={handleChange}
+				>
+					<RoleOptions roles={roles} />
+				</select>
+			</Field>
+
+			{error && (
+				<div
+					role="alert"
+					className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-3"
+				>
+					<p className="text-sm text-danger-700 dark:text-danger-300">
+						{error}
+					</p>
+				</div>
+			)}
+		</ModalShell>
+	);
 };
 
 // Edit User Modal Component
@@ -1200,7 +1427,8 @@ const EditUserModal = ({
 	const editFirstNameId = useId();
 	const editLastNameId = useId();
 	const editRoleId = useId();
-	const editActiveId = useId();
+	const activeLabelId = useId();
+	const activeDescId = useId();
 
 	const [formData, setFormData] = useState({
 		username: user?.username || "",
@@ -1210,10 +1438,9 @@ const EditUserModal = ({
 		role: user?.role || "user",
 		is_active: user?.is_active ?? true,
 	});
+	const [submitted, setSubmitted] = useState(false);
 	const [error, setError] = useState("");
-	const [success, setSuccess] = useState(false);
 
-	// Update formData when user prop changes or modal opens
 	useEffect(() => {
 		if (user && isOpen) {
 			setFormData({
@@ -1224,29 +1451,36 @@ const EditUserModal = ({
 				role: user.role || "user",
 				is_active: user.is_active ?? true,
 			});
+			setSubmitted(false);
+			setError("");
 		}
 	}, [user, isOpen]);
 
-	// Reset error and success when modal closes
-	useEffect(() => {
-		if (!isOpen) {
-			setError("");
-			setSuccess(false);
-		}
-	}, [isOpen]);
+	const errors = {
+		username: usernameError(formData.username),
+		email: !formData.email.trim()
+			? "Enter an email address"
+			: EMAIL_PATTERN.test(formData.email.trim())
+				? ""
+				: "Enter a valid email address",
+	};
+	const shown = (key) => (submitted ? errors[key] : "");
 
 	const handleSubmit = async (e) => {
 		e.preventDefault();
+		setSubmitted(true);
 		setError("");
-		setSuccess(false);
-
+		if (Object.values(errors).some(Boolean)) return;
 		try {
-			await onUpdateUser({ id: user.id, data: formData });
-			setSuccess(true);
-			// Auto-close after 1.5 seconds
-			setTimeout(() => {
-				onClose();
-			}, 1500);
+			await onUpdateUser({
+				id: user.id,
+				data: {
+					...formData,
+					username: formData.username.trim(),
+					email: formData.email.trim(),
+				},
+			});
+			toast.success(`User "${formData.username.trim()}" updated`);
 		} catch (err) {
 			setError(err.response?.data?.error || "Failed to update user");
 		}
@@ -1270,208 +1504,154 @@ const EditUserModal = ({
 		}
 	};
 
-	const handleInputChange = (e) => {
-		const { name, value, type, checked } = e.target;
-		setFormData({
-			...formData,
-			[name]: type === "checkbox" ? checked : value,
-		});
+	const handleChange = (e) => {
+		const { name, value } = e.target;
+		setFormData((prev) => ({ ...prev, [name]: value }));
 	};
 
 	if (!isOpen || !user) return null;
 
-	const modal = (
-		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
-					Edit User
-				</h3>
+	return (
+		<ModalShell
+			title={`Edit ${user.username}`}
+			icon={UserCog}
+			onClose={onClose}
+			onSubmit={handleSubmit}
+			footer={
+				<>
+					<button type="button" onClick={onClose} className="btn-outline">
+						Cancel
+					</button>
+					<button
+						type="submit"
+						disabled={isLoading}
+						className="btn-primary gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+					>
+						{isLoading && <RefreshCw className="h-4 w-4 animate-spin" />}
+						{isLoading ? "Saving..." : "Save changes"}
+					</button>
+				</>
+			}
+		>
+			<Field
+				id={editUsernameId}
+				label="Username"
+				required
+				error={shown("username")}
+			>
+				<input
+					{...fieldProps(editUsernameId, shown("username"))}
+					type="text"
+					name="username"
+					autoComplete="off"
+					value={formData.username}
+					onChange={handleChange}
+				/>
+			</Field>
 
-				<form onSubmit={handleSubmit} className="space-y-4">
-					<div>
-						<label
-							htmlFor={editUsernameId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							Username
-						</label>
-						<input
-							id={editUsernameId}
-							type="text"
-							name="username"
-							required
-							value={formData.username}
-							onChange={handleInputChange}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-						/>
-					</div>
+			<Field id={editEmailId} label="Email" required error={shown("email")}>
+				<input
+					{...fieldProps(editEmailId, shown("email"))}
+					type="email"
+					name="email"
+					autoComplete="off"
+					value={formData.email}
+					onChange={handleChange}
+				/>
+			</Field>
 
-					<div>
-						<label
-							htmlFor={editEmailId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							Email
-						</label>
-						<input
-							id={editEmailId}
-							type="email"
-							name="email"
-							required
-							value={formData.email}
-							onChange={handleInputChange}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-						/>
-					</div>
-
-					<div className="grid grid-cols-2 gap-4">
-						<div>
-							<label
-								htmlFor={editFirstNameId}
-								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-							>
-								First Name
-							</label>
-							<input
-								id={editFirstNameId}
-								type="text"
-								name="first_name"
-								value={formData.first_name}
-								onChange={handleInputChange}
-								className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-							/>
-						</div>
-						<div>
-							<label
-								htmlFor={editLastNameId}
-								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-							>
-								Last Name
-							</label>
-							<input
-								id={editLastNameId}
-								type="text"
-								name="last_name"
-								value={formData.last_name}
-								onChange={handleInputChange}
-								className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-							/>
-						</div>
-					</div>
-
-					<div>
-						<label
-							htmlFor={editRoleId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							Role
-						</label>
-						<select
-							id={editRoleId}
-							name="role"
-							value={formData.role}
-							onChange={handleInputChange}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-						>
-							{roles && Array.isArray(roles) ? (
-								roles.map((role) => (
-									<option key={role.role} value={role.role}>
-										{role.role.charAt(0).toUpperCase() +
-											role.role.slice(1).replace("_", " ")}
-									</option>
-								))
-							) : (
-								<>
-									<option value="user">User</option>
-									<option value="admin">Admin</option>
-								</>
-							)}
-						</select>
-					</div>
-
-					<div className="flex items-center">
-						<input
-							id={editActiveId}
-							type="checkbox"
-							name="is_active"
-							checked={formData.is_active}
-							onChange={handleInputChange}
-							className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded"
-						/>
-						<label
-							htmlFor={editActiveId}
-							className="ml-2 block text-sm text-secondary-700 dark:text-secondary-200"
-						>
-							Active user
-						</label>
-					</div>
-
-					{user.oidc_linked && (
-						<div className="border-t border-secondary-200 dark:border-secondary-600 pt-4">
-							<p className="text-sm font-medium text-secondary-700 dark:text-secondary-200">
-								SSO identity
-							</p>
-							<p className="mt-1 text-sm text-secondary-500 dark:text-secondary-400">
-								Linked
-								{user.oidc_provider ? ` via ${user.oidc_provider}` : ""}. Unlink
-								it if the user was re-created at the identity provider, or you
-								changed provider, and their SSO login is refused.
-							</p>
-							<button
-								type="button"
-								onClick={handleUnlinkOidc}
-								disabled={isUnlinkingOidc}
-								className="btn-danger mt-3 inline-flex items-center gap-2 min-h-[44px] md:min-h-0"
-							>
-								{isUnlinkingOidc && (
-									<RefreshCw className="h-4 w-4 animate-spin" />
-								)}
-								{isUnlinkingOidc ? "Unlinking..." : "Unlink SSO identity"}
-							</button>
-						</div>
-					)}
-
-					{success && (
-						<div className="bg-green-50 dark:bg-green-900 border border-green-200 dark:border-green-700 rounded-md p-3">
-							<div className="flex items-center">
-								<CheckCircle className="h-4 w-4 text-green-600 dark:text-green-400 mr-2" />
-								<p className="text-sm text-green-700 dark:text-green-300">
-									User updated successfully!
-								</p>
-							</div>
-						</div>
-					)}
-
-					{error && (
-						<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-3">
-							<p className="text-sm text-danger-700 dark:text-danger-300">
-								{error}
-							</p>
-						</div>
-					)}
-
-					<div className="flex justify-end space-x-3">
-						<button
-							type="button"
-							onClick={onClose}
-							className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600"
-						>
-							Cancel
-						</button>
-						<button
-							type="submit"
-							disabled={isLoading}
-							className="px-4 py-2 text-sm font-medium text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700 disabled:opacity-50"
-						>
-							{isLoading ? "Updating..." : "Update User"}
-						</button>
-					</div>
-				</form>
+			<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+				<Field id={editFirstNameId} label="First name">
+					<input
+						{...fieldProps(editFirstNameId)}
+						type="text"
+						name="first_name"
+						value={formData.first_name}
+						onChange={handleChange}
+					/>
+				</Field>
+				<Field id={editLastNameId} label="Last name">
+					<input
+						{...fieldProps(editLastNameId)}
+						type="text"
+						name="last_name"
+						value={formData.last_name}
+						onChange={handleChange}
+					/>
+				</Field>
 			</div>
-		</div>
-	);
 
-	return <ModalPortal>{modal}</ModalPortal>;
+			<Field id={editRoleId} label="Role">
+				<select
+					{...fieldProps(editRoleId)}
+					name="role"
+					value={formData.role}
+					onChange={handleChange}
+				>
+					<RoleOptions roles={roles} />
+				</select>
+			</Field>
+
+			<div className="flex items-start justify-between gap-4 min-h-[44px]">
+				<div className="min-w-0">
+					<p
+						id={activeLabelId}
+						className="text-sm font-medium text-secondary-900 dark:text-white"
+					>
+						Account active
+					</p>
+					<p
+						id={activeDescId}
+						className="mt-0.5 text-xs text-secondary-500 dark:text-secondary-400"
+					>
+						Inactive users cannot sign in.
+					</p>
+				</div>
+				<Switch
+					checked={formData.is_active}
+					onChange={(value) =>
+						setFormData((prev) => ({ ...prev, is_active: value }))
+					}
+					labelledBy={activeLabelId}
+					describedBy={activeDescId}
+				/>
+			</div>
+
+			{user.oidc_linked && (
+				<div className="border-t border-secondary-200 dark:border-secondary-600 pt-4">
+					<p className="text-sm font-medium text-secondary-700 dark:text-secondary-200">
+						SSO identity
+					</p>
+					<p className="mt-1 text-sm text-secondary-500 dark:text-secondary-400">
+						Linked
+						{user.oidc_provider ? ` via ${user.oidc_provider}` : ""}. Unlink it
+						if the user was re-created at the identity provider, or you changed
+						provider, and their SSO login is refused.
+					</p>
+					<button
+						type="button"
+						onClick={handleUnlinkOidc}
+						disabled={isUnlinkingOidc}
+						className="btn-danger mt-3 inline-flex items-center gap-2 min-h-[44px] md:min-h-0"
+					>
+						{isUnlinkingOidc && <RefreshCw className="h-4 w-4 animate-spin" />}
+						{isUnlinkingOidc ? "Unlinking..." : "Unlink SSO identity"}
+					</button>
+				</div>
+			)}
+
+			{error && (
+				<div
+					role="alert"
+					className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-3"
+				>
+					<p className="text-sm text-danger-700 dark:text-danger-300">
+						{error}
+					</p>
+				</div>
+			)}
+		</ModalShell>
+	);
 };
 
 // Reset Password Modal Component
@@ -1484,141 +1664,109 @@ const ResetPasswordModal = ({
 }) => {
 	const newPasswordId = useId();
 	const confirmPasswordId = useId();
+	const newPasswordRef = useRef(null);
+	const { data: policy = DEFAULT_PASSWORD_POLICY } = usePasswordPolicy();
 	const [newPassword, setNewPassword] = useState("");
 	const [confirmPassword, setConfirmPassword] = useState("");
+	const [submitted, setSubmitted] = useState(false);
 	const [error, setError] = useState("");
+
+	const errors = {
+		newPassword: passwordRules(policy).every((r) => r.test(newPassword))
+			? ""
+			: "The password does not meet the requirements below",
+		confirmPassword: !confirmPassword
+			? "Confirm the new password"
+			: confirmPassword === newPassword
+				? ""
+				: "Passwords do not match",
+	};
+	const shown = (key) => (submitted ? errors[key] : "");
 
 	const handleSubmit = async (e) => {
 		e.preventDefault();
+		setSubmitted(true);
 		setError("");
-
-		// Validate passwords
-		if (newPassword.length < 6) {
-			setError("Password must be at least 6 characters long");
-			return;
-		}
-
-		if (newPassword !== confirmPassword) {
-			setError("Passwords do not match");
-			return;
-		}
-
+		if (Object.values(errors).some(Boolean)) return;
 		try {
 			await onPasswordReset({ userId: user.id, newPassword });
-			// Reset form on success
-			setNewPassword("");
-			setConfirmPassword("");
 		} catch (err) {
 			setError(err.response?.data?.error || "Failed to reset password");
 		}
 	};
 
-	const handleClose = () => {
-		setNewPassword("");
-		setConfirmPassword("");
-		setError("");
-		onClose();
-	};
-
 	if (!isOpen) return null;
 
-	const modal = (
-		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
-					Reset Password for {user.username}
-				</h3>
+	return (
+		<ModalShell
+			title={`Reset password for ${user.username}`}
+			icon={Key}
+			initialFocusRef={newPasswordRef}
+			onClose={onClose}
+			onSubmit={handleSubmit}
+			footer={
+				<>
+					<button type="button" onClick={onClose} className="btn-outline">
+						Cancel
+					</button>
+					<button
+						type="submit"
+						disabled={isLoading}
+						className="btn-primary gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+					>
+						{isLoading && <RefreshCw className="h-4 w-4 animate-spin" />}
+						{isLoading ? "Resetting..." : "Reset password"}
+					</button>
+				</>
+			}
+		>
+			<PasswordField
+				id={newPasswordId}
+				label="New password"
+				name="newPassword"
+				value={newPassword}
+				onChange={(e) => setNewPassword(e.target.value)}
+				error={shown("newPassword")}
+				policy={policy}
+				inputRef={newPasswordRef}
+			/>
 
-				<form onSubmit={handleSubmit} className="space-y-4">
-					<div>
-						<label
-							htmlFor={newPasswordId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							New Password
-						</label>
-						<input
-							id={newPasswordId}
-							type="password"
-							required
-							minLength={6}
-							value={newPassword}
-							onChange={(e) => setNewPassword(e.target.value)}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-							placeholder="Enter new password (min 6 characters)"
-						/>
-					</div>
+			<Field
+				id={confirmPasswordId}
+				label="Confirm password"
+				required
+				error={shown("confirmPassword")}
+			>
+				<input
+					{...fieldProps(confirmPasswordId, shown("confirmPassword"))}
+					type="password"
+					name="confirmPassword"
+					autoComplete="new-password"
+					value={confirmPassword}
+					onChange={(e) => setConfirmPassword(e.target.value)}
+				/>
+			</Field>
 
-					<div>
-						<label
-							htmlFor={confirmPasswordId}
-							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-						>
-							Confirm Password
-						</label>
-						<input
-							id={confirmPasswordId}
-							type="password"
-							required
-							value={confirmPassword}
-							onChange={(e) => setConfirmPassword(e.target.value)}
-							className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-							placeholder="Confirm new password"
-						/>
-					</div>
-
-					<div className="bg-yellow-50 dark:bg-yellow-900 border border-yellow-200 dark:border-yellow-700 rounded-md p-3">
-						<div className="flex">
-							<div className="flex-shrink-0">
-								<Key className="h-5 w-5 text-yellow-400" />
-							</div>
-							<div className="ml-3">
-								<h3 className="text-sm font-medium text-yellow-800 dark:text-yellow-200">
-									Password Reset Warning
-								</h3>
-								<div className="mt-2 text-sm text-yellow-700 dark:text-yellow-300">
-									<p>
-										This will immediately change the user's password. The user
-										will need to use the new password to login.
-									</p>
-								</div>
-							</div>
-						</div>
-					</div>
-
-					{error && (
-						<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-3">
-							<p className="text-sm text-danger-700 dark:text-danger-300">
-								{error}
-							</p>
-						</div>
-					)}
-
-					<div className="flex justify-end space-x-3">
-						<button
-							type="button"
-							onClick={handleClose}
-							className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600"
-						>
-							Cancel
-						</button>
-						<button
-							type="submit"
-							disabled={isLoading}
-							className="px-4 py-2 text-sm font-medium text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700 disabled:opacity-50 flex items-center"
-						>
-							{isLoading && (
-								<div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-							)}
-							{isLoading ? "Resetting..." : "Reset Password"}
-						</button>
-					</div>
-				</form>
+			<div className="bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md p-3 flex gap-3">
+				<Key className="h-5 w-5 text-warning-500 flex-shrink-0" />
+				<p className="text-sm text-warning-800 dark:text-warning-200">
+					This changes the user's password straight away and signs them out on
+					every device. They must sign in with the new password.
+				</p>
 			</div>
-		</div>
-	);
 
-	return <ModalPortal>{modal}</ModalPortal>;
+			{error && (
+				<div
+					role="alert"
+					className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-3"
+				>
+					<p className="text-sm text-danger-700 dark:text-danger-300">
+						{error}
+					</p>
+				</div>
+			)}
+		</ModalShell>
+	);
 };
 
 const ResetTfaModal = ({

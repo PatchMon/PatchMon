@@ -101,7 +101,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), the page's actions (for example **Refresh** and **Add Host**) and the **Links** button. Hover an icon-only button to see what it does. On a phone, the header also shows the name of the page you are on.
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit just below the header, at the top of the page. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection.
-- **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, packages need permission to view packages, and Docker results appear only when the Docker module is enabled. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
+- **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, packages need permission to view packages, and Docker results appear only when the Docker module is enabled. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
 
 ---
 
@@ -169,12 +169,12 @@ This page is the map of the Settings area: what each page does, which permission
 
 Click **Settings** in the **System** section of the left sidebar, or go directly to `/settings`. The `/settings` address takes you to the first settings page you can use: **Server URL** if you have `can_manage_settings`, **Users** if you can view users, **Host Groups** if you can manage hosts, and **My Profile** otherwise.
 
-While you are in Settings, the left sidebar shows the settings menu in place of the main menu, and settings pages use the full width of the screen. To leave Settings, click **Main Menu** at the bottom of the sidebar: it takes you back to the page you were on before you opened Settings, or to the Dashboard. On a phone, the settings menu is in the slide-out sidebar (open it with the menu button at the top left).
+While you are in Settings, the left sidebar shows the settings menu in place of the main menu, and settings pages use the full width of the screen. To leave Settings, click **Main Menu** at the top of the sidebar: it takes you back to the page you were on before you opened Settings, or to the Dashboard. Each section of the settings menu opens and closes with its heading; the section holding the page you are on starts open, and PatchMon remembers which sections you open or close in this browser. A closed section that contains the current page stays highlighted. When the sidebar is collapsed to icons, each section shows as one icon: it opens the page you are on if you are already in that section, and otherwise the section's first page. On a phone, the settings menu is in the slide-out sidebar (open it with the menu button at the top left). Search stays available from anywhere with **Cmd+K** or **Ctrl+K**.
 
 The settings menu groups pages into four sections, and only shows the pages your role can use:
 
 1. **User Management**: your own profile (everyone), users and roles, and social/SSO authentication
-2. **Hosts Management**: host groups (`can_manage_hosts`) and agent update behaviour
+2. **Host Management**: host groups (`can_manage_hosts`) and agent update behaviour
 3. **Integrations**: API integrations (auto-enrolment tokens) and AI Terminal
 4. **Server**: server URL, environment variables, branding, server version, and metrics
 
@@ -277,7 +277,7 @@ For a step-by-step walk-through (Authentik, Keycloak, Entra ID, Okta), see Setti
 
 ---
 
-### Hosts Management
+### Host Management
 
 #### Host Groups
 
@@ -5025,17 +5025,17 @@ To delete:
 
 ### Creating Users
 
-Go to **Settings → Users** and click **Add User** in the top-right.
+Go to **Settings → Users** and click **Add User** in the top header. The **Add user** dialog opens; fields marked with an asterisk are required.
 
 | Field | Notes |
 |-------|-------|
 | **Username** | Minimum 3 characters. Lowercase recommended |
 | **Email** | Must be a valid email. Used for OIDC account linking and email alerts |
 | **First Name / Last Name** | Optional |
-| **Password** | Must satisfy the active password policy (configured under **Settings → Server Config → Security**) |
+| **Password** | Must satisfy the active password policy (the `PASSWORD_*` variables under **Settings → Environment**). The dialog lists each requirement under the field and ticks it off as you type; the eye icon shows or hides the password |
 | **Role** | Choose from built-in or custom roles |
 
-Click **Add User**. The account is created immediately and can sign in straight away.
+Click **Create user**. If a field is missing or invalid, the dialog says which one under the field. The account is created immediately and can sign in straight away.
 
 > **Role escalation protection:** Only a `superadmin` can make someone an `admin`. Other than that, you can only give a user a role whose permissions are all held by your own role. A non-superadmin can create and manage `superadmin` accounts only if their role holds every permission, including `can_manage_superusers`.
 
@@ -5045,9 +5045,10 @@ PatchMon can also let users register themselves rather than having an admin invi
 
 1. Go to **Settings → Users**.
 2. Scroll to **User Registration Settings**.
-3. Tick **Enable User Self-Registration**.
-4. Pick a **Default Role for New Users**: the role that self-registered accounts are assigned. The same rule as assigning a role applies: only a `superadmin` can choose `admin` or `superadmin`, and anyone else can only choose a role whose permissions are all held by their own role. A save that breaks this rule is refused.
-5. Click **Save Settings**.
+3. Turn on the **Enable user self-registration** switch.
+4. Pick a **Default role for new users**: the role that self-registered accounts are assigned. The same rule as assigning a role applies: only a `superadmin` can choose `admin` or `superadmin`, and anyone else can only choose a role whose permissions are all held by their own role. A change that breaks this rule is refused.
+
+Both changes save as soon as you make them; a confirmation message appears each time.
 
 A sign-up link now appears on the login page. Anyone who can reach the login page can create an account.
 
@@ -5058,8 +5059,8 @@ A sign-up link now appears on the login page. Anyone who can reach the login pag
 ### Editing a Role for an Existing User
 
 1. Go to **Settings → Users**.
-2. Find the user in the table and click the **Edit** (pencil) icon.
-3. Change **Role** in the dropdown and click **Save**.
+2. Find the user in the table and click the **Edit** (pencil) icon in the **Actions** column.
+3. Change **Role** in the dropdown and click **Save changes**.
 
 Important side effects:
 
@@ -5070,13 +5071,17 @@ Important side effects:
 
 #### Resetting a User's Password
 
-1. In the users table, click the **Reset** (key) icon on that user's row.
+1. In the users table, click the key icon (**Reset password**) in that user's **Actions** column. On a phone, tap **Password** on the user's card.
 2. Enter a new password.
-3. Click **Reset Password**.
+3. Click **Reset password**. The dialog lists the password requirements under the field and ticks them off as you type.
 
 After a reset, all of that user's sessions and trusted-device records are revoked. This is the standard post-compromise response. The user must sign in with the new password on every device.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
+
+#### Deactivating a User
+
+Open the user with the **Edit** (pencil) icon, turn off **Account active**, and click **Save changes**. Inactive users cannot sign in. In the users table the **Status** column shows a green tick for active accounts and a grey crossed circle for inactive ones; hover the icon to see which.
 
 #### Unlinking a User's SSO Identity
 

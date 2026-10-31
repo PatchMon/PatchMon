@@ -323,11 +323,7 @@ const ComplianceSettings = () => {
 					type="button"
 					onClick={handleSave}
 					disabled={!isDirty || updateMutation.isPending}
-					className={`inline-flex items-center px-4 py-2 text-sm font-medium rounded-md text-white ${
-						!isDirty || updateMutation.isPending
-							? "bg-secondary-400 cursor-not-allowed"
-							: "bg-primary-600 hover:bg-primary-700"
-					}`}
+					className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 				>
 					{updateMutation.isPending ? (
 						<>

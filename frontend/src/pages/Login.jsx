@@ -858,7 +858,7 @@ const Login = () => {
 									<button
 										type="submit"
 										disabled={isLoading}
-										className="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed"
+										className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										{isLoading ? (
 											<div className="flex items-center">
@@ -902,7 +902,7 @@ const Login = () => {
 											sessionStorage.removeItem("explicit_logout");
 											window.location.href = "/api/v1/auth/oidc/login";
 										}}
-										className={`${oidcConfig.disableLocalAuth ? "" : "mt-4"} w-full flex justify-center py-2 px-4 border border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-800 hover:bg-secondary-50 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500`}
+										className={`btn-outline w-full ${oidcConfig.disableLocalAuth ? "" : "mt-4"}`}
 										type="button"
 									>
 										{oidcConfig.buttonText || "Login with SSO"}
@@ -1030,7 +1030,7 @@ const Login = () => {
 								<button
 									type="submit"
 									disabled={isLoading || tfaData.token.length !== 6}
-									className="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{isLoading ? (
 										<div className="flex items-center">
@@ -1045,7 +1045,7 @@ const Login = () => {
 								<button
 									type="button"
 									onClick={handleBackToLogin}
-									className="group relative w-full flex justify-center py-2 px-4 border border-secondary-300 dark:border-secondary-600 text-sm font-medium rounded-md text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-800 hover:bg-secondary-50 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 items-center gap-2"
+									className="btn-outline w-full gap-2"
 								>
 									<ArrowLeft
 										size={16}

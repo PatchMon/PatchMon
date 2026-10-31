@@ -2376,7 +2376,7 @@ const Hosts = () => {
 																key={host.id}
 																className={`card p-4 space-y-3 ${
 																	isSelected
-																		? "ring-2 ring-primary-500 bg-primary-50 dark:bg-primary-900/20"
+																		? "ring-2 ring-primary-500 !bg-primary-50 dark:!bg-primary-900/30"
 																		: isInactive
 																			? "bg-red-50 dark:bg-red-900/20"
 																			: ""
@@ -2769,12 +2769,10 @@ const Hosts = () => {
 																	host.id,
 																);
 
-																let rowClasses =
-																	"hover:bg-secondary-50 dark:hover:bg-secondary-700";
+																let rowClasses = "row-hover";
 
 																if (isSelected) {
-																	rowClasses +=
-																		" bg-primary-50 dark:bg-primary-600";
+																	rowClasses = "row-selected";
 																} else if (isInactive) {
 																	rowClasses += " bg-red-50 dark:bg-red-900/20";
 																}
@@ -2972,14 +2970,14 @@ const Hosts = () => {
 											hostName: null,
 										})
 									}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Cancel
 								</button>
 								<button
 									type="button"
 									onClick={handleEnableHostOnly}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Enable Host Only
 								</button>
@@ -2987,7 +2985,7 @@ const Hosts = () => {
 									type="button"
 									onClick={handleEnableBoth}
 									disabled={enableGlobalAutoUpdateMutation.isPending}
-									className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{enableGlobalAutoUpdateMutation.isPending
 										? "Enabling..."

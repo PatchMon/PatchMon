@@ -810,7 +810,7 @@ const Profile = () => {
 									<button
 										type="submit"
 										disabled={isLoading || isOIDCUser}
-										className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 w-full sm:w-auto justify-center sm:justify-end"
+										className="btn-primary w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										<Save className="h-4 w-4 mr-2" />
 										{isLoading ? "Saving..." : "Save Changes"}
@@ -1013,7 +1013,7 @@ const Profile = () => {
 								<button
 									type="submit"
 									disabled={isLoading}
-									className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 w-full sm:w-auto justify-center sm:justify-end"
+									className="btn-primary w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									<Key className="h-4 w-4 mr-2" />
 									{isLoading ? "Changing..." : "Change Password"}
@@ -1103,7 +1103,7 @@ const Profile = () => {
 													discordUnlinking ||
 													(!user?.has_password && !user?.oidc_sub)
 												}
-												className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md border border-red-300 dark:border-red-700 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50 disabled:cursor-not-allowed"
+												className="btn-danger gap-1.5 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 												title={
 													!user?.has_password && !user?.oidc_sub
 														? "Cannot unlink - no other login method available"
@@ -1889,7 +1889,7 @@ const SessionsTab = () => {
 								type="button"
 								onClick={handleRevokeAllSessions}
 								disabled={revokeAllSessionsMutation.isPending}
-								className="inline-flex items-center px-4 py-2 border border-danger-300 text-sm font-medium rounded-md text-danger-700 bg-white hover:bg-danger-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger-500 disabled:opacity-50 w-full sm:w-auto justify-center sm:justify-end"
+								className="btn-danger w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								<LogOut className="h-4 w-4 mr-2" />
 								{revokeAllSessionsMutation.isPending
@@ -1964,7 +1964,9 @@ const SessionsTab = () => {
 										type="button"
 										onClick={() => handleRevokeSession(session.id)}
 										disabled={revokeSessionMutation.isPending}
-										className="inline-flex items-center px-3 py-2 border border-danger-300 text-sm font-medium rounded-md text-danger-700 bg-white hover:bg-danger-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger-500 disabled:opacity-50 flex-shrink-0"
+										aria-label="Revoke this session"
+										title="Revoke this session"
+										className="btn-danger px-3 flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										<LogOut className="h-4 w-4" />
 									</button>
@@ -2106,7 +2108,7 @@ const TrustedDevicesTab = () => {
 								type="button"
 								onClick={handleRevokeAll}
 								disabled={revokeAllMutation.isPending}
-								className="inline-flex items-center px-4 py-2 border border-danger-300 text-sm font-medium rounded-md text-danger-700 bg-white hover:bg-danger-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger-500 disabled:opacity-50 w-full sm:w-auto justify-center sm:justify-end"
+								className="btn-danger w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								<LogOut className="h-4 w-4 mr-2" />
 								{revokeAllMutation.isPending
@@ -2169,7 +2171,8 @@ const TrustedDevicesTab = () => {
 									onClick={() => handleRevoke(device.id)}
 									disabled={revokeMutation.isPending}
 									title="Forget this device"
-									className="inline-flex items-center px-3 py-2 border border-danger-300 text-sm font-medium rounded-md text-danger-700 bg-white hover:bg-danger-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger-500 disabled:opacity-50 flex-shrink-0"
+									aria-label="Forget this device"
+									className="btn-danger px-3 flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									<Trash2 className="h-4 w-4" />
 								</button>

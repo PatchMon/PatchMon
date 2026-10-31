@@ -148,6 +148,20 @@ const Layout = ({ children }) => {
 	const [headerTabsEl, setHeaderTabsEl] = useState(null);
 	const [headerActionsEl, setHeaderActionsEl] = useState(null);
 	const [headerToolbarEl, setHeaderToolbarEl] = useState(null);
+	const [settingsGroupPrefs, setSettingsGroupPrefs] = useState(() => {
+		try {
+			const stored = JSON.parse(
+				localStorage.getItem("settingsNavGroups") || "{}",
+			);
+			return typeof stored === "object" &&
+				stored !== null &&
+				!Array.isArray(stored)
+				? stored
+				: {};
+		} catch {
+			return {};
+		}
+	});
 	const headerRef = useRef(null);
 	const mainRef = useRef(null);
 	const [pageHasHeading, setPageHasHeading] = useState(false);
@@ -701,97 +715,167 @@ const Layout = ({ children }) => {
 		</button>
 	);
 
-	const settingsLinkClass = (active, collapsed) =>
-		`group flex items-center gap-x-2.5 rounded-lg text-sm leading-6 font-medium transition-all duration-200 min-h-[36px] ${
+	const settingsRailLinkClass = (active) =>
+		`group flex items-center justify-center gap-x-2.5 rounded-lg px-2 py-1.5 text-sm leading-6 font-medium transition-all duration-200 min-h-[36px] ${
 			active
 				? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
 				: "text-secondary-700 dark:text-secondary-200 hover:text-primary-700 dark:hover:text-primary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700"
-		} ${collapsed ? "justify-center px-2 py-1.5" : "px-2 py-2"}`;
+		}`;
+
+	const activeSettingsSection = settingsNav.items.find(
+		(item) => item.href === settingsNav.activeHref,
+	)?.section;
+	const isSettingsGroupOpen = (section, prefs = settingsGroupPrefs) =>
+		prefs[section] ?? section === activeSettingsSection;
+	const toggleSettingsGroup = (section) => {
+		setSettingsGroupPrefs((prev) => {
+			const next = { ...prev, [section]: !isSettingsGroupOpen(section, prev) };
+			try {
+				localStorage.setItem("settingsNavGroups", JSON.stringify(next));
+			} catch {}
+			return next;
+		});
+	};
+	const settingsGroupId = (section, mobile) =>
+		`${mobile ? "mobile" : "desktop"}-settings-group-${section
+			.toLowerCase()
+			.replace(/[^a-z]+/g, "-")}`;
+
+	const renderSettingsGroupHeader = (section, open, containsActive, mobile) => {
+		const highlighted = !open && containsActive;
+		return (
+			<button
+				type="button"
+				onClick={() => toggleSettingsGroup(section.section)}
+				aria-expanded={open}
+				aria-controls={settingsGroupId(section.section, mobile)}
+				data-nav-active={(!mobile && highlighted) || undefined}
+				className={`relative z-[1] flex w-full items-center rounded-lg text-left text-sm font-medium transition-all duration-200 ${
+					mobile
+						? "px-2 py-3 min-h-[44px] gap-x-3"
+						: "gap-x-2.5 leading-6 px-2 py-2 min-h-[36px]"
+				} ${
+					highlighted
+						? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
+						: "text-secondary-700 dark:text-secondary-200 hover:text-primary-700 dark:hover:text-primary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700"
+				}`}
+			>
+				<section.icon className="h-5 w-5 shrink-0" />
+				<span className="min-w-0 flex-1 truncate" title={section.section}>
+					{section.section}
+				</span>
+				<ChevronDown
+					className={`h-4 w-4 shrink-0 text-secondary-400 transition-transform duration-200 motion-reduce:transition-none ${
+						open ? "rotate-180" : ""
+					}`}
+				/>
+			</button>
+		);
+	};
+
+	const renderSettingsGroupItems = (section, open, mobile) => (
+		<div
+			id={settingsGroupId(section.section, mobile)}
+			inert={open ? undefined : ""}
+			className={`grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none ${
+				open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+			}`}
+		>
+			<ul className="ml-4 min-h-0 space-y-0.5 overflow-hidden border-l border-secondary-200 pl-2 dark:border-secondary-700">
+				{section.items.map((item) => {
+					const active = item.href === settingsNav.activeHref;
+					return (
+						<li key={item.href}>
+							<Link
+								to={item.href}
+								data-nav-active={(!mobile && active) || undefined}
+								aria-current={active ? "page" : undefined}
+								onClick={mobile ? () => setSidebarOpen(false) : undefined}
+								className={`group flex items-center text-sm font-medium transition-all duration-200 ${
+									mobile
+										? "rounded-md px-2 py-3 min-h-[44px]"
+										: "gap-x-2.5 rounded-lg leading-6 px-2 py-2 min-h-[36px]"
+								} ${
+									active
+										? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
+										: "text-secondary-600 dark:text-secondary-200 hover:text-primary-700 dark:hover:text-primary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700"
+								}`}
+							>
+								<item.icon
+									className={`h-5 w-5 shrink-0 ${mobile ? "mr-3" : ""}`}
+								/>
+								<span className="truncate">{item.name}</span>
+								{item.lockedTier && <TierBadge tier={item.lockedTier} />}
+							</Link>
+						</li>
+					);
+				})}
+			</ul>
+		</div>
+	);
 
 	const renderDesktopSettingsNav = () => (
 		<>
-			{canSearch && (
-				<li className="mb-1">{renderSidebarSearch(sidebarCollapsed, true)}</li>
-			)}
-			{settingsNav.sections.map((section) => (
-				<li
-					key={section.section}
-					className="mt-2 pt-2 border-t border-secondary-100 dark:border-white/5 first:mt-0 first:pt-0 first:border-t-0"
-				>
-					{!sidebarCollapsed && (
-						<h3 className="text-[11px] font-medium text-secondary-400 dark:text-white/50 uppercase tracking-widest mb-1.5 px-2">
-							{section.section}
-						</h3>
-					)}
-					<ul className="space-y-0.5">
-						{section.items.map((item) => {
-							const active = item.href === settingsNav.activeHref;
+			<li className="mb-1">{renderMainMenuButton(sidebarCollapsed)}</li>
+			<li>
+				<ul className="space-y-0.5">
+					{settingsNav.sections.map((section) => {
+						const containsActive = section.section === activeSettingsSection;
+						if (sidebarCollapsed) {
+							const target =
+								section.items.find((i) => i.href === settingsNav.activeHref) ??
+								section.items[0];
 							return (
-								<li key={item.href}>
+								<li key={section.section}>
 									<Link
-										to={item.href}
-										data-nav-active={active || undefined}
-										aria-current={active ? "page" : undefined}
-										className={settingsLinkClass(active, sidebarCollapsed)}
-										title={sidebarCollapsed ? item.name : ""}
+										to={target.href}
+										data-nav-active={containsActive || undefined}
+										aria-current={containsActive ? "page" : undefined}
+										aria-label={section.section}
+										title={section.section}
+										className={settingsRailLinkClass(containsActive)}
 									>
-										<item.icon
-											className={`h-5 w-5 shrink-0 ${sidebarCollapsed ? "mx-auto" : ""}`}
-										/>
-										{!sidebarCollapsed && (
-											<span className="flex min-w-0 flex-1 items-center gap-2">
-												<span className="truncate">{item.name}</span>
-												{item.lockedTier && (
-													<TierBadge tier={item.lockedTier} />
-												)}
-											</span>
-										)}
+										<section.icon className="mx-auto h-5 w-5 shrink-0" />
 									</Link>
 								</li>
 							);
-						})}
-					</ul>
-				</li>
-			))}
+						}
+						const open = isSettingsGroupOpen(section.section);
+						return (
+							<li key={section.section}>
+								{renderSettingsGroupHeader(
+									section,
+									open,
+									containsActive,
+									false,
+								)}
+								{renderSettingsGroupItems(section, open, false)}
+							</li>
+						);
+					})}
+				</ul>
+			</li>
 		</>
 	);
 
 	const renderMobileSettingsNav = () => (
 		<>
-			{canSearch && renderMobileSearch(true)}
-			{settingsNav.sections.map((section) => (
-				<div key={section.section}>
-					<h3 className="text-xs font-semibold text-secondary-500 dark:text-white uppercase tracking-wider mb-2">
-						{section.section}
-					</h3>
-					<div className="space-y-1">
-						{section.items.map((item) => {
-							const active = item.href === settingsNav.activeHref;
-							return (
-								<Link
-									key={item.href}
-									to={item.href}
-									aria-current={active ? "page" : undefined}
-									onClick={() => setSidebarOpen(false)}
-									className={`group flex items-center px-2 py-3 text-sm font-medium rounded-md min-h-[44px] ${
-										active
-											? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
-											: "text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 hover:text-secondary-900 dark:hover:text-white"
-									}`}
-								>
-									<item.icon className="mr-3 h-5 w-5 flex-shrink-0" />
-									<span className="flex min-w-0 flex-1 items-center gap-2">
-										<span className="truncate">{item.name}</span>
-										{item.lockedTier && <TierBadge tier={item.lockedTier} />}
-									</span>
-								</Link>
-							);
-						})}
-					</div>
-				</div>
-			))}
-			<div className="border-t border-secondary-200 pt-4 dark:border-secondary-700">
-				{renderMainMenuButton(false, true)}
+			{renderMainMenuButton(false, true)}
+			<div className="space-y-1">
+				{settingsNav.sections.map((section) => {
+					const open = isSettingsGroupOpen(section.section);
+					return (
+						<div key={section.section}>
+							{renderSettingsGroupHeader(
+								section,
+								open,
+								section.section === activeSettingsSection,
+								true,
+							)}
+							{renderSettingsGroupItems(section, open, true)}
+						</div>
+					);
+				})}
 			</div>
 		</>
 	);
@@ -807,8 +891,8 @@ const Layout = ({ children }) => {
 					} catch {}
 					navigate(target);
 				}}
-				aria-label={collapsed ? "Main menu" : undefined}
-				className={`flex w-full items-center gap-x-2.5 rounded-lg text-sm font-medium text-secondary-700 hover:text-primary-700 hover:bg-secondary-50 dark:text-secondary-200 dark:hover:text-primary-300 dark:hover:bg-secondary-700 transition-colors ${
+				aria-label={collapsed ? "Main Menu" : undefined}
+				className={`flex w-full items-center gap-x-2.5 rounded-lg text-sm leading-6 font-medium text-secondary-700 hover:text-primary-700 hover:bg-secondary-50 dark:text-secondary-200 dark:hover:text-primary-300 dark:hover:bg-secondary-700 transition-colors ${
 					mobile
 						? "px-2 py-3 min-h-[44px]"
 						: collapsed
@@ -821,7 +905,7 @@ const Layout = ({ children }) => {
 			</button>
 		);
 		return collapsed ? (
-			<Tooltip content="Main menu" side="right" variant="label">
+			<Tooltip content="Main Menu" side="right" variant="label">
 				{button}
 			</Tooltip>
 		) : (
@@ -893,7 +977,7 @@ const Layout = ({ children }) => {
 			for (const scope of scopes) {
 				const target =
 					scope.querySelector(
-						'nav a[aria-current="page"]:not([inert] *), nav a[data-nav-active="true"]:not([inert] *)',
+						'nav [aria-current="page"]:not([inert] *), nav [data-nav-active="true"]:not([inert] *)',
 					) ?? scope.querySelector("nav a:not([inert] *)");
 				if (target) {
 					target.focus();
@@ -1622,21 +1706,6 @@ const Layout = ({ children }) => {
 											)}
 											<span className="flex items-center gap-2">
 												{user?.first_name || user?.username}
-												{(user?.role === "admin" ||
-													user?.role === "superadmin") && (
-													<span
-														className={`inline-flex items-center text-xs px-1.5 py-0.5 rounded ${
-															user?.role === "superadmin"
-																? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
-																: "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200"
-														}`}
-													>
-														<Shield className="h-3 w-3 mr-1" />
-														{user?.role === "superadmin"
-															? "Super Admin"
-															: "Admin"}
-													</span>
-												)}
 											</span>
 										</Link>
 										<button
@@ -1761,12 +1830,6 @@ const Layout = ({ children }) => {
 								/>
 							</nav>
 
-							{isSettingsPage && (
-								<div className="flex-shrink-0 border-t border-secondary-200 px-2 pt-2 dark:border-white/10">
-									{renderMainMenuButton(sidebarCollapsed)}
-								</div>
-							)}
-
 							{/* Profile - Bottom of Sidebar */}
 							<div className="flex-shrink-0 px-2 pb-1">
 								{!sidebarCollapsed ? (
@@ -1806,21 +1869,6 @@ const Layout = ({ children }) => {
 														>
 															{user?.first_name || user?.username}
 														</span>
-														{(user?.role === "admin" ||
-															user?.role === "superadmin") && (
-															<span
-																className={`inline-flex w-fit items-center whitespace-nowrap text-xs leading-4 px-1.5 py-0.5 rounded ${
-																	user?.role === "superadmin"
-																		? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
-																		: "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200"
-																}`}
-															>
-																<Shield className="h-3 w-3 mr-1" />
-																{user?.role === "superadmin"
-																	? "Super Admin"
-																	: "Admin"}
-															</span>
-														)}
 													</div>
 												</div>
 											</Link>

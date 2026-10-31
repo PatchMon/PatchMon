@@ -609,7 +609,7 @@ const Repositories = () => {
 								<button
 									type="button"
 									onClick={() => setShowColumnSettings(true)}
-									className="flex items-center gap-2 px-3 py-2 text-sm text-secondary-700 dark:text-white bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600 transition-colors"
+									className="btn-outline gap-2 px-3"
 								>
 									<Columns className="h-4 w-4" />
 									Columns
@@ -1052,18 +1052,10 @@ const ColumnSettingsModal = ({
 				</div>
 
 				<div className="flex justify-between mt-6">
-					<button
-						type="button"
-						onClick={onReset}
-						className="px-4 py-2 text-sm text-secondary-600 dark:text-white hover:text-secondary-800 dark:hover:text-secondary-200"
-					>
+					<button type="button" onClick={onReset} className="btn-outline">
 						Reset to Default
 					</button>
-					<button
-						type="button"
-						onClick={onClose}
-						className="px-4 py-2 bg-primary-600 text-white text-sm rounded-md hover:bg-primary-700 transition-colors"
-					>
+					<button type="button" onClick={onClose} className="btn-primary">
 						Done
 					</button>
 				</div>

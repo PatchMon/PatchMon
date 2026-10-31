@@ -1004,7 +1004,7 @@ const PackageDetail = () => {
 													type="button"
 													onClick={() => setCurrentPage(currentPage - 1)}
 													disabled={currentPage === 1}
-													className="px-3 py-1 text-xs sm:text-sm border border-secondary-300 dark:border-secondary-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-secondary-50 dark:hover:bg-secondary-700"
+													className="btn-outline px-3 py-1 text-xs sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
 												>
 													Previous
 												</button>
@@ -1015,7 +1015,7 @@ const PackageDetail = () => {
 													type="button"
 													onClick={() => setCurrentPage(currentPage + 1)}
 													disabled={currentPage === totalPages}
-													className="px-3 py-1 text-xs sm:text-sm border border-secondary-300 dark:border-secondary-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-secondary-50 dark:hover:bg-secondary-700"
+													className="btn-outline px-3 py-1 text-xs sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
 												>
 													Next
 												</button>

@@ -391,7 +391,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							<button
 								type="button"
 								onClick={() => setStep(2)}
-								className="px-6 py-3 text-sm font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 min-h-[44px]"
+								className="btn-primary px-6 py-3 min-h-[44px]"
 							>
 								Next
 							</button>
@@ -547,7 +547,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							<button
 								type="submit"
 								disabled={isSubmitting}
-								className="px-6 py-3 text-sm font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 disabled:opacity-50 min-h-[44px]"
+								className="btn-primary px-6 py-3 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{isSubmitting ? "Creating..." : "Next"}
 							</button>

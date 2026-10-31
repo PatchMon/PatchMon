@@ -68,8 +68,10 @@ import RdpViewer from "../components/RdpViewer";
 import SshTerminal from "../components/SshTerminal";
 import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
+import EmphasisFrame from "../components/ui/EmphasisFrame";
 import FitText from "../components/ui/FitText";
 import ModalPortal from "../components/ui/ModalPortal";
+import Tooltip from "../components/ui/Tooltip";
 import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -1982,17 +1984,20 @@ const HostDetail = () => {
 				actions={
 					<>
 						{canManageHosts() && (
-							<HeaderIconButton
-								icon={Wrench}
-								label={
-									wsStatus?.connected
-										? `Patch all: ${patchAllTitle}`
-										: patchAllTitle
-								}
-								onClick={() => setShowPatchConfirmModal(true)}
-								disabled={!wsStatus?.connected}
-								emphasis
-							/>
+							<EmphasisFrame>
+								<Tooltip content={patchAllTitle} side="bottom" variant="label">
+									<button
+										type="button"
+										onClick={() => setShowPatchConfirmModal(true)}
+										disabled={!wsStatus?.connected}
+										aria-label={`Patch all: ${patchAllTitle}`}
+										className="btn-outline gap-2 px-0 sm:px-3 h-[38px] min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										<Wrench className="h-4 w-4" />
+										<span className="hidden sm:inline">Patch all</span>
+									</button>
+								</Tooltip>
+							</EmphasisFrame>
 						)}
 						{integrationsData?.pending_config_exists && (
 							<button
@@ -2889,7 +2894,7 @@ const HostDetail = () => {
 											});
 										}}
 										disabled={updateNotesMutation.isPending}
-										className="px-3 py-1.5 text-xs font-medium text-white bg-primary-600 hover:bg-primary-700 disabled:bg-primary-400 rounded-md transition-colors"
+										className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										{updateNotesMutation.isPending ? "Saving..." : "Save Notes"}
 									</button>
@@ -2979,45 +2984,51 @@ const HostDetail = () => {
 								<div className="flex flex-wrap gap-2">
 									<button
 										type="button"
-										onClick={() => toggleHostDownAlertsMutation.mutate(null)}
-										disabled={
-											toggleHostDownAlertsMutation.isPending ||
+										onClick={() => {
+											if (host?.host_down_alerts_enabled !== null) {
+												toggleHostDownAlertsMutation.mutate(null);
+											}
+										}}
+										aria-pressed={host?.host_down_alerts_enabled === null}
+										disabled={toggleHostDownAlertsMutation.isPending}
+										className={`px-3 py-1.5 ${
 											host?.host_down_alerts_enabled === null
-										}
-										className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-											host?.host_down_alerts_enabled === null
-												? "bg-primary-600 text-white"
-												: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
+												? "btn-primary cursor-default"
+												: "btn-outline"
 										} disabled:opacity-50 disabled:cursor-not-allowed`}
 									>
 										Inherit
 									</button>
 									<button
 										type="button"
-										onClick={() => toggleHostDownAlertsMutation.mutate(true)}
-										disabled={
-											toggleHostDownAlertsMutation.isPending ||
+										onClick={() => {
+											if (host?.host_down_alerts_enabled !== true) {
+												toggleHostDownAlertsMutation.mutate(true);
+											}
+										}}
+										aria-pressed={host?.host_down_alerts_enabled === true}
+										disabled={toggleHostDownAlertsMutation.isPending}
+										className={`px-3 py-1.5 ${
 											host?.host_down_alerts_enabled === true
-										}
-										className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-											host?.host_down_alerts_enabled === true
-												? "bg-green-600 text-white"
-												: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
+												? "btn-success cursor-default"
+												: "btn-outline"
 										} disabled:opacity-50 disabled:cursor-not-allowed`}
 									>
 										Enable
 									</button>
 									<button
 										type="button"
-										onClick={() => toggleHostDownAlertsMutation.mutate(false)}
-										disabled={
-											toggleHostDownAlertsMutation.isPending ||
+										onClick={() => {
+											if (host?.host_down_alerts_enabled !== false) {
+												toggleHostDownAlertsMutation.mutate(false);
+											}
+										}}
+										aria-pressed={host?.host_down_alerts_enabled === false}
+										disabled={toggleHostDownAlertsMutation.isPending}
+										className={`px-3 py-1.5 ${
 											host?.host_down_alerts_enabled === false
-										}
-										className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-											host?.host_down_alerts_enabled === false
-												? "bg-red-600 text-white"
-												: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
+												? "btn-danger cursor-default"
+												: "btn-outline"
 										} disabled:opacity-50 disabled:cursor-not-allowed`}
 									>
 										Disable
@@ -3896,7 +3907,7 @@ const HostDetail = () => {
 													});
 												}}
 												disabled={updateNotesMutation.isPending}
-												className="px-3 py-1.5 text-xs font-medium text-white bg-primary-600 hover:bg-primary-700 disabled:bg-primary-400 rounded-md transition-colors"
+												className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
 											>
 												{updateNotesMutation.isPending
 													? "Saving..."
@@ -5473,45 +5484,51 @@ const HostDetail = () => {
 									<div className="flex flex-wrap gap-2">
 										<button
 											type="button"
-											onClick={() => toggleHostDownAlertsMutation.mutate(null)}
-											disabled={
-												toggleHostDownAlertsMutation.isPending ||
+											onClick={() => {
+												if (host?.host_down_alerts_enabled !== null) {
+													toggleHostDownAlertsMutation.mutate(null);
+												}
+											}}
+											aria-pressed={host?.host_down_alerts_enabled === null}
+											disabled={toggleHostDownAlertsMutation.isPending}
+											className={`px-3 py-1.5 ${
 												host?.host_down_alerts_enabled === null
-											}
-											className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-												host?.host_down_alerts_enabled === null
-													? "bg-primary-600 text-white"
-													: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
+													? "btn-primary cursor-default"
+													: "btn-outline"
 											} disabled:opacity-50 disabled:cursor-not-allowed`}
 										>
 											Inherit
 										</button>
 										<button
 											type="button"
-											onClick={() => toggleHostDownAlertsMutation.mutate(true)}
-											disabled={
-												toggleHostDownAlertsMutation.isPending ||
+											onClick={() => {
+												if (host?.host_down_alerts_enabled !== true) {
+													toggleHostDownAlertsMutation.mutate(true);
+												}
+											}}
+											aria-pressed={host?.host_down_alerts_enabled === true}
+											disabled={toggleHostDownAlertsMutation.isPending}
+											className={`px-3 py-1.5 ${
 												host?.host_down_alerts_enabled === true
-											}
-											className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-												host?.host_down_alerts_enabled === true
-													? "bg-green-600 text-white"
-													: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
+													? "btn-success cursor-default"
+													: "btn-outline"
 											} disabled:opacity-50 disabled:cursor-not-allowed`}
 										>
 											Enable
 										</button>
 										<button
 											type="button"
-											onClick={() => toggleHostDownAlertsMutation.mutate(false)}
-											disabled={
-												toggleHostDownAlertsMutation.isPending ||
+											onClick={() => {
+												if (host?.host_down_alerts_enabled !== false) {
+													toggleHostDownAlertsMutation.mutate(false);
+												}
+											}}
+											aria-pressed={host?.host_down_alerts_enabled === false}
+											disabled={toggleHostDownAlertsMutation.isPending}
+											className={`px-3 py-1.5 ${
 												host?.host_down_alerts_enabled === false
-											}
-											className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-												host?.host_down_alerts_enabled === false
-													? "bg-red-600 text-white"
-													: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
+													? "btn-danger cursor-default"
+													: "btn-outline"
 											} disabled:opacity-50 disabled:cursor-not-allowed`}
 										>
 											Disable
@@ -5679,7 +5696,7 @@ const HostDetail = () => {
 								<button
 									type="button"
 									onClick={() => setShowApplyConfigModal(false)}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Cancel
 								</button>
@@ -5693,7 +5710,7 @@ const HostDetail = () => {
 									disabled={
 										applyPendingConfigMutation.isPending || !wsStatus?.connected
 									}
-									className="px-4 py-2 text-sm font-medium text-white bg-warning-600 hover:bg-warning-700 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+									className="btn-warning gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{applyPendingConfigMutation.isPending ? (
 										<>
@@ -5743,14 +5760,14 @@ const HostDetail = () => {
 								<button
 									type="button"
 									onClick={() => setAutoUpdateDialog(false)}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Cancel
 								</button>
 								<button
 									type="button"
 									onClick={handleEnableHostOnly}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Enable Host Only
 								</button>
@@ -5758,7 +5775,7 @@ const HostDetail = () => {
 									type="button"
 									onClick={handleEnableBoth}
 									disabled={enableGlobalAutoUpdateMutation.isPending}
-									className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{enableGlobalAutoUpdateMutation.isPending
 										? "Enabling..."
