@@ -9,9 +9,10 @@ import {
 import { createPortal } from "react-dom";
 import { usePageHeaderSlots } from "../../contexts/PageHeaderContext";
 import { useGlassSegmented } from "../glass/useGlassSegmented";
+import EmphasisFrame from "../ui/EmphasisFrame";
 import Tooltip from "../ui/Tooltip";
 
-const PageHeader = ({ title, tabs, actions }) => {
+const PageHeader = ({ title, tabs, toolbar, actions }) => {
 	const slots = usePageHeaderSlots();
 	const setTitle = slots?.setTitle;
 
@@ -22,10 +23,11 @@ const PageHeader = ({ title, tabs, actions }) => {
 	}, [setTitle, title]);
 
 	if (!slots) {
-		if (!tabs && !actions) return null;
+		if (!tabs && !toolbar && !actions) return null;
 		return (
 			<div className="flex flex-wrap items-center justify-between gap-3 mb-4">
 				<div className="min-w-0">{tabs}</div>
+				<div className="min-w-0 flex-1">{toolbar}</div>
 				<div className="flex items-center gap-2">{actions}</div>
 			</div>
 		);
@@ -34,6 +36,14 @@ const PageHeader = ({ title, tabs, actions }) => {
 	return (
 		<>
 			{tabs && slots.tabsEl ? createPortal(tabs, slots.tabsEl) : null}
+			{toolbar && slots.toolbarEl
+				? createPortal(
+						<div className="flex w-full min-w-0 items-center gap-2">
+							{toolbar}
+						</div>,
+						slots.toolbarEl,
+					)
+				: null}
 			{actions && slots.actionsEl
 				? createPortal(
 						<div className="flex items-center gap-2">{actions}</div>,
@@ -220,19 +230,22 @@ export const HeaderIconButton = ({
 	onClick,
 	disabled = false,
 	spinning = false,
+	emphasis = false,
 	className = "",
 }) => (
-	<Tooltip content={label} side="bottom" variant="label">
-		<button
-			type="button"
-			aria-label={label}
-			onClick={onClick}
-			disabled={disabled}
-			className={`btn-outline p-0 h-[38px] w-[38px] min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 disabled:opacity-50 disabled:cursor-not-allowed ${className}`}
-		>
-			<Icon className={`h-4 w-4 ${spinning ? "animate-spin" : ""}`} />
-		</button>
-	</Tooltip>
+	<EmphasisFrame active={emphasis}>
+		<Tooltip content={label} side="bottom" variant="label">
+			<button
+				type="button"
+				aria-label={label}
+				onClick={onClick}
+				disabled={disabled}
+				className={`btn-outline p-0 h-[38px] w-[38px] min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 disabled:opacity-50 disabled:cursor-not-allowed ${className}`}
+			>
+				<Icon className={`h-4 w-4 ${spinning ? "animate-spin" : ""}`} />
+			</button>
+		</Tooltip>
+	</EmphasisFrame>
 );
 
 export default PageHeader;

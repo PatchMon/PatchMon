@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Outlet, Route, Routes } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import AccountSetupRequired from "./components/AccountSetupRequired";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FirstTimeWizard from "./components/FirstTimeWizard";
@@ -360,6 +360,7 @@ function AppRoutes() {
 									"can_manage_notifications",
 									"can_view_notification_logs",
 									"can_manage_settings",
+									"can_manage_hosts",
 								]}
 							>
 								<SettingsLayout>
@@ -407,7 +408,7 @@ function AppRoutes() {
 						<Route
 							path="host-groups"
 							element={
-								<ProtectedRoute requirePermission="can_manage_settings">
+								<ProtectedRoute requirePermission="can_manage_hosts">
 									<SettingsHostGroups />
 								</ProtectedRoute>
 							}
@@ -529,14 +530,7 @@ function AppRoutes() {
 							}
 						/>
 					</Route>
-					<Route
-						path="/options"
-						element={
-							<ProtectedRoute requirePermission="can_manage_hosts">
-								<SettingsHostGroups />
-							</ProtectedRoute>
-						}
-					/>
+					<Route path="/options" element={<OptionsRedirect />} />
 					<Route
 						path="/packages/:packageId"
 						element={
@@ -550,6 +544,11 @@ function AppRoutes() {
 		</Suspense>
 	);
 }
+
+const OptionsRedirect = () => {
+	const { search } = useLocation();
+	return <Navigate to={`/settings/host-groups${search}`} replace />;
+};
 
 function App() {
 	return (

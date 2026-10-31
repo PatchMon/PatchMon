@@ -67,7 +67,7 @@ import {
 	DeliveryByDestination,
 	RecentAlerts,
 } from "../components/alerting/widgets";
-import { measureText } from "../components/charts/chartFit";
+import { decorateLineDatasets } from "../components/charts/chartGradients";
 import FitChart from "../components/charts/FitChart";
 import {
 	ActiveBenchmarkScans,
@@ -92,6 +92,8 @@ import {
 	PatchRunsByType,
 } from "../components/patching/widgets";
 import FitText from "../components/ui/FitText";
+import { measureInElement } from "../components/ui/measureDom";
+import StatCardBody from "../components/ui/StatCardBody";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
@@ -151,20 +153,27 @@ const QuickStatsCard = ({ items }) => {
 		if (!grid) return undefined;
 		const values = valueKey.split("|");
 		const measure = () => {
-			const valueEl = grid.querySelector("[data-qs-value]");
-			const width = grid.clientWidth;
-			if (!valueEl || width === 0) return;
-			const cs = getComputedStyle(valueEl);
-			const size = window.matchMedia("(min-width: 640px)").matches ? 20 : 18;
-			const font = `${cs.fontWeight} ${size}px ${cs.fontFamily}`;
-			const gap = size === 20 ? 12 : 8;
-			const widest = Math.max(...values.map((v) => measureText(v, font)));
-			setCompact(widest > (width - gap * 3) / 4);
+			const card = grid.parentElement;
+			if (!card || card.clientWidth === 0) return;
+			const wide = window.matchMedia("(min-width: 640px)").matches;
+			const padding = wide ? 16 : 12;
+			const gap = wide ? 12 : 8;
+			const column = (card.clientWidth - padding * 2 - gap * 3) / 4;
+			const widest = Math.max(
+				...values.map((v) =>
+					measureInElement(grid, v, {
+						fontSize: wide ? "20px" : "18px",
+						fontWeight: "700",
+					}),
+				),
+			);
+			setCompact(widest > column - 1);
 		};
 		measure();
+		document.fonts?.ready?.then(measure);
 		if (typeof ResizeObserver === "undefined") return undefined;
 		const observer = new ResizeObserver(measure);
-		observer.observe(grid);
+		observer.observe(grid.parentElement);
 		return () => observer.disconnect();
 	}, [valueKey]);
 
@@ -178,12 +187,12 @@ const QuickStatsCard = ({ items }) => {
 			>
 				{items.map((item) => (
 					<div key={item.label[0]} className="text-center min-w-0">
-						<FitText
-							text={item.value}
-							className={`${compact ? "text-base" : "text-lg sm:text-xl"} font-bold ${item.valueClass}`}
+						<div
+							className={`${compact ? "text-base" : "text-lg sm:text-xl"} font-bold whitespace-nowrap ${item.valueClass}`}
+							title={item.value}
 						>
-							<span data-qs-value>{item.display}</span>
-						</FitText>
+							{item.display}
+						</div>
 						<FitText
 							text={item.label}
 							className="text-xs text-secondary-500 dark:text-white/70"
@@ -313,6 +322,16 @@ const SortableDashboardCard = ({ card_id, render_card }) => {
 	);
 };
 
+const decoratePackageTrends = (d) =>
+	d?.chartData
+		? {
+				...d,
+				chartData: {
+					...d.chartData,
+					datasets: decorateLineDatasets(d.chartData.datasets),
+				},
+			}
+		: d;
 const Dashboard = () => {
 	const [dashboard_edit_mode, set_dashboard_edit_mode] = useState(false);
 	const [edit_mode_order, set_edit_mode_order] = useState(null);
@@ -375,11 +394,11 @@ const Dashboard = () => {
 
 	// New navigation handlers for top cards
 	const handleUsersClick = () => {
-		navigate("/users");
+		navigate("/settings/users");
 	};
 
 	const handleHostGroupsClick = () => {
-		navigate("/options");
+		navigate("/settings/host-groups");
 	};
 
 	const handleRepositoriesClick = () => {
@@ -515,6 +534,7 @@ const Dashboard = () => {
 			}
 			return dashboardAPI.getPackageTrends(params).then((res) => res.data);
 		},
+		select: decoratePackageTrends,
 		// Deliberately above the 60s default. This aggregates up to a year of
 		// system_statistics with no server-side cache, and the series is
 		// day-granular, so refetching it on every remount past a minute costs a
@@ -998,19 +1018,12 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<RotateCcw className="h-5 w-5 text-orange-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Needs Reboots
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.hostsNeedingReboot} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={RotateCcw}
+							iconClass="text-orange-600"
+							label="Needs Reboots"
+							value={<CountUp value={stats.cards.hostsNeedingReboot} />}
+						/>
 					</button>
 				);
 			case "totalHosts":
@@ -1026,19 +1039,12 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Server className="h-5 w-5 text-primary-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Total Hosts
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.totalHosts} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={Server}
+							iconClass="text-primary-600"
+							label="Total Hosts"
+							value={<CountUp value={stats.cards.totalHosts} />}
+						/>
 					</button>
 				);
 
@@ -1055,19 +1061,12 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<AlertTriangle className="h-5 w-5 text-warning-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Needs Updating
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.hostsNeedingUpdates} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={AlertTriangle}
+							iconClass="text-warning-600"
+							label="Needs Updating"
+							value={<CountUp value={stats.cards.hostsNeedingUpdates} />}
+						/>
 					</button>
 				);
 
@@ -1084,19 +1083,12 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<CheckCircle className="h-5 w-5 text-success-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Up to date
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.upToDateHosts} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={CheckCircle}
+							iconClass="text-success-600"
+							label="Up to date"
+							value={<CountUp value={stats.cards.upToDateHosts} />}
+						/>
 					</button>
 				);
 
@@ -1113,19 +1105,12 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Package className="h-5 w-5 text-secondary-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Outdated Packages
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.totalOutdatedPackages} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={Package}
+							iconClass="text-secondary-600"
+							label="Outdated Packages"
+							value={<CountUp value={stats.cards.totalOutdatedPackages} />}
+						/>
 					</button>
 				);
 
@@ -1142,19 +1127,12 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Shield className="h-5 w-5 text-danger-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Security Updates
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.securityUpdates} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={Shield}
+							iconClass="text-danger-600"
+							label="Security Updates"
+							value={<CountUp value={stats.cards.securityUpdates} />}
+						/>
 					</button>
 				);
 
@@ -1171,19 +1149,12 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Folder className="h-5 w-5 text-primary-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Host Groups
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.totalHostGroups} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={Folder}
+							iconClass="text-primary-600"
+							label="Host Groups"
+							value={<CountUp value={stats.cards.totalHostGroups} />}
+						/>
 					</button>
 				);
 
@@ -1200,19 +1171,12 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Users className="h-5 w-5 text-success-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Users
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.totalUsers} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={Users}
+							iconClass="text-success-600"
+							label="Users"
+							value={<CountUp value={stats.cards.totalUsers} />}
+						/>
 					</button>
 				);
 
@@ -1229,19 +1193,13 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<GitBranch className="h-5 w-5 text-warning-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Repositories
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={stats.cards.totalRepos} />
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={GitBranch}
+							iconClass="text-warning-600"
+							label="Repositories"
+							short="Repos"
+							value={<CountUp value={stats.cards.totalRepos} />}
+						/>
 					</button>
 				);
 
@@ -1262,21 +1220,16 @@ const Dashboard = () => {
 							}
 						}}
 					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Shield className="h-5 w-5 text-primary-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Compliance
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp
-										value={`${compliance_compliant}/${compliance_total} ${compliance_total === 1 ? "host" : "hosts"}`}
-									/>
-								</p>
-							</div>
-						</div>
+						<StatCardBody
+							icon={Shield}
+							iconClass="text-primary-600"
+							label="Compliance"
+							value={
+								<CountUp
+									value={`${compliance_compliant}/${compliance_total} ${compliance_total === 1 ? "host" : "hosts"}`}
+								/>
+							}
+						/>
 					</button>
 				);
 			}
@@ -1393,8 +1346,8 @@ const Dashboard = () => {
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							OS Distribution
 						</h3>
-						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-							<div className="w-full h-full max-w-sm">
+						<div className="relative w-full flex-1 min-h-[12rem]">
+							<div className="absolute inset-0">
 								<FitChart
 									chart={Pie}
 									data={osChartData}
@@ -1402,6 +1355,12 @@ const Dashboard = () => {
 									className="w-full h-full"
 								/>
 							</div>
+						</div>
+						<div
+							aria-hidden="true"
+							className="mt-3 py-2 min-h-[44px] sm:min-h-0 text-sm flex-shrink-0"
+						>
+							&nbsp;
 						</div>
 					</div>
 				);
@@ -1412,8 +1371,8 @@ const Dashboard = () => {
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							OS Distribution
 						</h3>
-						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-							<div className="w-full h-full max-w-sm">
+						<div className="relative w-full flex-1 min-h-[12rem]">
+							<div className="absolute inset-0">
 								<FitChart
 									chart={Doughnut}
 									data={osChartData}
@@ -1421,6 +1380,12 @@ const Dashboard = () => {
 									className="w-full h-full"
 								/>
 							</div>
+						</div>
+						<div
+							aria-hidden="true"
+							className="mt-3 py-2 min-h-[44px] sm:min-h-0 text-sm flex-shrink-0"
+						>
+							&nbsp;
 						</div>
 					</div>
 				);
@@ -1448,8 +1413,8 @@ const Dashboard = () => {
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							Update Status
 						</h3>
-						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-							<div className="w-full h-full max-w-sm">
+						<div className="relative w-full flex-1 min-h-[12rem]">
+							<div className="absolute inset-0">
 								<FitChart
 									chart={Pie}
 									data={updateStatusChartData}
@@ -1475,8 +1440,8 @@ const Dashboard = () => {
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							Outdated Packages by Priority
 						</h3>
-						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-							<div className="w-full h-full max-w-sm">
+						<div className="relative w-full flex-1 min-h-[12rem]">
+							<div className="absolute inset-0">
 								<FitChart
 									chart={Pie}
 									data={packagePriorityChartData}
@@ -1484,6 +1449,12 @@ const Dashboard = () => {
 									className="w-full h-full"
 								/>
 							</div>
+						</div>
+						<div
+							aria-hidden="true"
+							className="mt-3 py-2 min-h-[44px] sm:min-h-0 text-sm flex-shrink-0"
+						>
+							&nbsp;
 						</div>
 					</div>
 				);
@@ -1728,11 +1699,15 @@ const Dashboard = () => {
 									<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 								</div>
 							) : packageTrendsData?.chartData ? (
-								<Line
-									key={`${packageTrendsPeriod}-${packageTrendsHost}`}
-									data={packageTrendsData.chartData}
-									options={packageTrendsChartOptions}
-								/>
+								<div className="relative h-full min-h-[150px]">
+									<div className="absolute inset-0">
+										<Line
+											key={`${packageTrendsPeriod}-${packageTrendsHost}`}
+											data={packageTrendsData.chartData}
+											options={packageTrendsChartOptions}
+										/>
+									</div>
+								</div>
 							) : (
 								<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white/70">
 									No data available

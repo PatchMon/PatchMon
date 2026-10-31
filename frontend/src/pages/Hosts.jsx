@@ -36,9 +36,17 @@ import {
 	WifiOff,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
+import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
 import HostStatusPills from "../components/HostStatusPills";
 import {
@@ -49,7 +57,9 @@ import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import InlineToggle from "../components/InlineToggle";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import FitText from "../components/ui/FitText";
 import ModalPortal from "../components/ui/ModalPortal";
+import { measureInElement } from "../components/ui/measureDom";
 import Tooltip from "../components/ui/Tooltip";
 import {
 	HOSTS_SORT_FIELDS,
@@ -171,6 +181,35 @@ const Hosts = () => {
 	} = useHostsUrlFilters();
 	const [showFilters, setShowFilters] = useState(false);
 	const filtersRef = useRef(null);
+	const [connectionRow, setConnectionRow] = useState(null);
+	const [connectionWords, setConnectionWords] = useState(true);
+
+	useLayoutEffect(() => {
+		const row = connectionRow;
+		if (!row) return undefined;
+		const measure = () => {
+			const words = ["Online", "Offline"].reduce(
+				(sum, w) =>
+					sum +
+					measureInElement(row, w, { fontSize: "12px", fontWeight: "500" }) +
+					6,
+				0,
+			);
+			const shown = row.dataset.words === "true";
+			setConnectionWords(
+				shown
+					? row.scrollWidth <= row.clientWidth
+					: row.scrollWidth + words + 4 <= row.clientWidth,
+			);
+		};
+		measure();
+		document.fonts?.ready?.then(measure);
+		if (typeof ResizeObserver === "undefined") return undefined;
+		const observer = new ResizeObserver(measure);
+		observer.observe(row);
+		for (const chip of row.children) observer.observe(chip);
+		return () => observer.disconnect();
+	}, [connectionRow]);
 	const filtersButtonRef = useRef(null);
 	const filtersPanelRef = useRef(null);
 	const chipRowRef = useRef(null);
@@ -196,6 +235,7 @@ const Hosts = () => {
 		};
 		const onKey = (e) => {
 			if (e.key === "Escape") {
+				e.preventDefault();
 				setShowFilters(false);
 				filtersButtonRef.current?.focus();
 			}
@@ -1965,10 +2005,97 @@ const Hosts = () => {
 		</>
 	);
 
+	const hostsToolbar = (
+		<div className="flex w-full min-w-0 flex-wrap md:flex-nowrap items-center gap-2">
+			<div className="w-full md:w-auto md:flex-1 min-w-0">
+				<div className="relative">
+					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
+					<input
+						type="text"
+						placeholder="Search hosts, IP addresses, or OS..."
+						value={searchTerm}
+						onChange={(e) => setSearchTerm(e.target.value)}
+						className="pl-10 pr-4 py-2 md:py-0 md:h-[38px] min-h-[44px] md:min-h-0 w-full border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+					/>
+				</div>
+			</div>
+			<div className="flex flex-shrink-0 items-center gap-2">
+				<div ref={filtersRef} className="relative">
+					<button
+						ref={filtersButtonRef}
+						type="button"
+						onClick={() => setShowFilters(!showFilters)}
+						aria-label={
+							activeFilterChips.length > 0
+								? `Filters (${activeFilterChips.length} active)`
+								: "Filters"
+						}
+						aria-expanded={showFilters}
+						aria-haspopup="dialog"
+						className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
+					>
+						<Filter className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden xl:inline">Filters</span>
+						{activeFilterChips.length > 0 && (
+							<span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-md bg-primary-600 text-white text-xs font-semibold">
+								{activeFilterChips.length}
+							</span>
+						)}
+					</button>
+					{showFilters && (
+						<div
+							ref={filtersPanelRef}
+							role="dialog"
+							aria-label="Host filters"
+							className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-4 space-y-3"
+						>
+							{filtersPanel}
+						</div>
+					)}
+				</div>
+				<button
+					type="button"
+					onClick={() => setShowColumnSettings(true)}
+					aria-label="Columns"
+					className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm"
+				>
+					<Columns className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden xl:inline">Columns</span>
+				</button>
+				<div className="relative">
+					<select
+						value={groupBy}
+						onChange={(e) => updateFilters({ groupBy: e.target.value })}
+						className="appearance-none bg-white dark:bg-secondary-800 border-2 border-secondary-300 dark:border-secondary-600 rounded-lg px-2 py-2 pr-6 text-xs sm:text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-secondary-900 dark:text-white hover:border-secondary-400 dark:hover:border-secondary-500 transition-colors min-w-[100px] sm:min-w-[120px] min-h-[44px] md:min-h-0 md:h-[38px] md:py-0"
+					>
+						<option value="none">No Grouping</option>
+						<option value="group">By Group</option>
+						<option value="status">By Status</option>
+						<option value="os">By OS</option>
+					</select>
+					<ChevronDown className="absolute right-1 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white pointer-events-none" />
+				</div>
+				<button
+					type="button"
+					onClick={() => updateFilters({ hideStale: !hideStale })}
+					aria-label="Hide Stale"
+					aria-pressed={hideStale}
+					className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm ${hideStale ? "bg-primary-50 border-primary-300" : ""}`}
+				>
+					<AlertTriangle className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden xl:inline">Hide Stale</span>
+				</button>
+			</div>
+		</div>
+	);
+
 	return (
-		<div className="min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden">
+		<div
+			className={`min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden ${selectedHosts.length > 0 ? "pb-24 sm:pb-20" : ""}`}
+		>
 			<PageHeader
 				title="Hosts"
+				toolbar={hostsToolbar}
 				actions={
 					<>
 						<HeaderIconButton
@@ -2060,9 +2187,11 @@ const Hosts = () => {
 					<div className="flex items-center">
 						<Wifi className="h-5 w-5 text-primary-600 mr-2 shrink-0" />
 						<div className="flex-1 min-w-0">
-							<p className="text-sm text-secondary-500 dark:text-white truncate">
-								Connection<span className="hidden sm:inline"> status</span>
-							</p>
+							<FitText
+								as="p"
+								text={["Connection status", "Connection"]}
+								className="text-sm text-secondary-500 dark:text-white"
+							/>
 							{(() => {
 								const totalForStatus = hostCounts?.total ?? 0;
 								const connectedCount = wsStatusSummary?.connected ?? 0;
@@ -2073,7 +2202,11 @@ const Hosts = () => {
 								const chip =
 									"relative inline-flex items-center justify-center gap-1.5 h-7 min-w-[44px] px-2 rounded-md text-base font-semibold leading-none transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-['']";
 								return (
-									<div className="flex items-center gap-2">
+									<div
+										ref={setConnectionRow}
+										data-words={connectionWords}
+										className="flex items-center gap-2 min-w-0"
+									>
 										<button
 											type="button"
 											onClick={() => handleConnectionFilterClick("connected")}
@@ -2082,7 +2215,11 @@ const Hosts = () => {
 										>
 											<span className="w-2 h-2 bg-success-500 rounded-full shrink-0" />
 											<CountUp value={connectedCount} />
-											<span className="sr-only sm:not-sr-only text-xs font-medium">
+											<span
+												className={
+													connectionWords ? "text-xs font-medium" : "sr-only"
+												}
+											>
 												Online
 											</span>
 										</button>
@@ -2094,7 +2231,11 @@ const Hosts = () => {
 										>
 											<span className="w-2 h-2 bg-danger-500 rounded-full shrink-0" />
 											<CountUp value={offlineCount} />
-											<span className="sr-only sm:not-sr-only text-xs font-medium">
+											<span
+												className={
+													connectionWords ? "text-xs font-medium" : "sr-only"
+												}
+											>
 												Offline
 											</span>
 										</button>
@@ -2126,142 +2267,10 @@ const Hosts = () => {
 								<span>{bulkFetchReportMessage.text}</span>
 							</div>
 						)}
-						{selectedHosts.length > 0 && (
-							<div className="flex flex-wrap items-center gap-2 sm:gap-3 motion-pop">
-								<span className="text-sm text-secondary-600 dark:text-white/80 flex-shrink-0">
-									{selectedHosts.length} host
-									{selectedHosts.length !== 1 ? "s" : ""} selected
-								</span>
-								<button
-									type="button"
-									onClick={handleBulkFetchReport}
-									disabled={bulkFetchReportMutation.isPending}
-									className="btn-outline flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-									title="Fetch reports from selected hosts"
-								>
-									<Download
-										className={`h-4 w-4 flex-shrink-0 ${
-											bulkFetchReportMutation.isPending ? "animate-spin" : ""
-										}`}
-									/>
-									<span className="hidden sm:inline">Fetch Reports</span>
-									<span className="sm:hidden">Fetch</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setShowBulkAssignModal(true)}
-									className="btn-outline flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-								>
-									<FolderPlus className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">Assign to Group</span>
-									<span className="sm:hidden">Assign</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setShowBulkDeleteModal(true)}
-									className="btn-danger flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-								>
-									<Trash2 className="h-4 w-4 flex-shrink-0" />
-									<span>Delete</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setSelectedHosts([])}
-									className="text-xs sm:text-sm text-secondary-500 dark:text-white/70 hover:text-secondary-700 dark:hover:text-white/90 min-h-[44px] px-2"
-								>
-									<span className="hidden sm:inline">Clear Selection</span>
-									<span className="sm:hidden">Clear</span>
-								</button>
-							</div>
-						)}
 					</div>
 
-					{/* Table Controls */}
-					<div className="mb-4 space-y-4">
-						{/* Search and Filter Bar */}
-						<div className="flex flex-col sm:flex-row gap-4">
-							<div className="flex-1">
-								<div className="relative">
-									<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-									<input
-										type="text"
-										placeholder="Search hosts, IP addresses, or OS..."
-										value={searchTerm}
-										onChange={(e) => setSearchTerm(e.target.value)}
-										className="pl-10 pr-4 py-2 w-full border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
-									/>
-								</div>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								<div ref={filtersRef} className="relative">
-									<button
-										ref={filtersButtonRef}
-										type="button"
-										onClick={() => setShowFilters(!showFilters)}
-										aria-label={
-											activeFilterChips.length > 0
-												? `Filters (${activeFilterChips.length} active)`
-												: "Filters"
-										}
-										aria-expanded={showFilters}
-										aria-haspopup="dialog"
-										className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
-									>
-										<Filter className="h-4 w-4 flex-shrink-0" />
-										<span className="hidden sm:inline">Filters</span>
-										{activeFilterChips.length > 0 && (
-											<span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-md bg-primary-600 text-white text-xs font-semibold">
-												{activeFilterChips.length}
-											</span>
-										)}
-									</button>
-									{showFilters && (
-										<div
-											ref={filtersPanelRef}
-											role="dialog"
-											aria-label="Host filters"
-											className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-4 space-y-3"
-										>
-											{filtersPanel}
-										</div>
-									)}
-								</div>
-								<button
-									type="button"
-									onClick={() => setShowColumnSettings(true)}
-									aria-label="Columns"
-									className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-								>
-									<Columns className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">Columns</span>
-								</button>
-								<div className="relative">
-									<select
-										value={groupBy}
-										onChange={(e) => updateFilters({ groupBy: e.target.value })}
-										className="appearance-none bg-white dark:bg-secondary-800 border-2 border-secondary-300 dark:border-secondary-600 rounded-lg px-2 py-2 pr-6 text-xs sm:text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-secondary-900 dark:text-white hover:border-secondary-400 dark:hover:border-secondary-500 transition-colors min-w-[100px] sm:min-w-[120px] min-h-[44px]"
-									>
-										<option value="none">No Grouping</option>
-										<option value="group">By Group</option>
-										<option value="status">By Status</option>
-										<option value="os">By OS</option>
-									</select>
-									<ChevronDown className="absolute right-1 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white pointer-events-none" />
-								</div>
-								<button
-									type="button"
-									onClick={() => updateFilters({ hideStale: !hideStale })}
-									aria-label="Hide Stale"
-									aria-pressed={hideStale}
-									className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm ${hideStale ? "bg-primary-50 border-primary-300" : ""}`}
-								>
-									<AlertTriangle className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">Hide Stale</span>
-								</button>
-							</div>
-						</div>
-
-						{activeFilterChips.length > 0 && (
+					{activeFilterChips.length > 0 && (
+						<div className="mb-4">
 							<div
 								ref={chipRowRef}
 								className="flex flex-wrap items-center gap-2"
@@ -2290,8 +2299,8 @@ const Hosts = () => {
 									Clear all
 								</button>
 							</div>
-						)}
-					</div>
+						</div>
+					)}
 
 					{liveFilterTruncated && (
 						<div className="mb-4 flex items-start gap-2 rounded-md border border-warning-200 dark:border-warning-700 bg-warning-50 dark:bg-warning-900 p-3">
@@ -2306,7 +2315,9 @@ const Hosts = () => {
 					)}
 
 					<div className="flex-1 md:overflow-hidden">
-						{!hosts || hosts.length === 0 ? (
+						{(!hosts || hosts.length === 0) &&
+						activeFilterChips.length === 0 &&
+						!searchTerm ? (
 							<div className="text-center py-8">
 								<Server className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 								<p className="text-secondary-500">No hosts registered yet</p>
@@ -2315,7 +2326,7 @@ const Hosts = () => {
 									credentials
 								</p>
 							</div>
-						) : visibleHosts.length === 0 ? (
+						) : !hosts || hosts.length === 0 || visibleHosts.length === 0 ? (
 							<div className="text-center py-8">
 								<Search className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 								<p className="text-secondary-500">
@@ -2845,6 +2856,47 @@ const Hosts = () => {
 			</div>
 
 			{/* Modals */}
+			<BulkActionBar
+				open={selectedHosts.length > 0}
+				summary={`${selectedHosts.length} ${selectedHosts.length === 1 ? "host" : "hosts"} selected`}
+				onClear={() => setSelectedHosts([])}
+				label="Bulk host actions"
+				spacer={false}
+			>
+				<button
+					type="button"
+					onClick={handleBulkFetchReport}
+					disabled={bulkFetchReportMutation.isPending}
+					aria-label="Fetch Reports (selected hosts)"
+					className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+				>
+					<Download
+						className={`h-4 w-4 flex-shrink-0 ${
+							bulkFetchReportMutation.isPending ? "animate-spin" : ""
+						}`}
+					/>
+					<span className="hidden sm:inline">Fetch Reports</span>
+				</button>
+				<button
+					type="button"
+					onClick={() => setShowBulkAssignModal(true)}
+					aria-label="Assign to Group (selected hosts)"
+					className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+				>
+					<FolderPlus className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden sm:inline">Assign to Group</span>
+				</button>
+				<button
+					type="button"
+					onClick={() => setShowBulkDeleteModal(true)}
+					aria-label="Delete (selected hosts)"
+					className="btn-danger flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+				>
+					<Trash2 className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden sm:inline">Delete</span>
+				</button>
+			</BulkActionBar>
+
 			<AddHostWizard
 				isOpen={showAddModal}
 				onClose={() => setShowAddModal(false)}

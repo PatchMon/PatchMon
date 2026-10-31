@@ -52,5 +52,6 @@ export const useCountUp = (value, { duration = 900 } = {}) => {
 	}, [animate, targetNumber, duration]);
 
 	if (!animate || current === targetNumber) return value;
-	return `${target.prefix}${current.toFixed(target.decimals)}${target.suffix}`;
+	const shown = typeof current === "number" ? current : 0;
+	return `${target.prefix}${shown.toFixed(target.decimals)}${target.suffix}`;
 };

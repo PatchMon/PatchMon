@@ -1,10 +1,16 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { measureText } from "../charts/chartFit";
+import { measureInElement } from "./measureDom";
 
 export const pickFittingText = (candidates, width, measure) =>
 	candidates.find((text) => measure(text) <= width) ?? null;
 
-const FitText = ({ text, className = "", children, as: Tag = "div" }) => {
+const FitText = ({
+	text,
+	title,
+	className = "",
+	children,
+	as: Tag = "div",
+}) => {
 	const candidates = Array.isArray(text) ? text : [text];
 	const full = candidates[0];
 	const key = candidates.join("\u0000");
@@ -16,16 +22,15 @@ const FitText = ({ text, className = "", children, as: Tag = "div" }) => {
 		if (!el) return undefined;
 		const list = key.split("\u0000");
 		const measure = () => {
-			const cs = getComputedStyle(el);
-			const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
 			const width = el.clientWidth;
 			setShown(
 				width > 0
-					? pickFittingText(list, width + 0.5, (t) => measureText(t, font))
+					? pickFittingText(list, width, (t) => measureInElement(el, t))
 					: list[0],
 			);
 		};
 		measure();
+		document.fonts?.ready?.then(measure);
 		if (typeof ResizeObserver === "undefined") return undefined;
 		const observer = new ResizeObserver(measure);
 		observer.observe(el);
@@ -36,7 +41,7 @@ const FitText = ({ text, className = "", children, as: Tag = "div" }) => {
 		<Tag
 			ref={ref}
 			className={`${className} overflow-hidden whitespace-nowrap`}
-			title={full}
+			title={title ?? full}
 		>
 			{shown === full ? (
 				(children ?? full)

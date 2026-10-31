@@ -12,6 +12,7 @@ import { useMemo, useState } from "react";
 import { Line } from "react-chartjs-2";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { decorateLineDatasets } from "../../charts/chartGradients";
 import { chartGridColor } from "../../compliance/widgets/chartOptions";
 import { useGlassSegmented } from "../../glass/useGlassSegmented";
 
@@ -136,7 +137,9 @@ const AlertVolumeTrend = ({ alerts }) => {
 
 	const chart_data = {
 		labels,
-		datasets: view === "volume" ? volume_datasets : severity_datasets,
+		datasets: decorateLineDatasets(
+			view === "volume" ? volume_datasets : severity_datasets,
+		),
 	};
 
 	const options = {
@@ -206,7 +209,7 @@ const AlertVolumeTrend = ({ alerts }) => {
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 					Alert Volume Trend
 				</h3>
-				<div className="flex gap-1">
+				<div className="flex flex-wrap gap-1">
 					<div
 						ref={viewRef}
 						className="flex gap-1 glass-segmented"
@@ -258,7 +261,11 @@ const AlertVolumeTrend = ({ alerts }) => {
 			</div>
 			<div className="flex-1 min-h-0">
 				{has_data ? (
-					<Line data={chart_data} options={options} />
+					<div className="relative h-full min-h-[150px]">
+						<div className="absolute inset-0">
+							<Line data={chart_data} options={options} />
+						</div>
+					</div>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No alert data for this period

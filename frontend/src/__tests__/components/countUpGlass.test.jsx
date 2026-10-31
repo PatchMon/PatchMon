@@ -49,6 +49,22 @@ describe("CountUp in glass", () => {
 		expect(screen.getByTestId("n").textContent).toBe("80.0%");
 	});
 
+	it("does not crash when the value turns numeric after an unparseable one", () => {
+		const { rerender } = render(
+			<span data-testid="n">
+				<CountUp value={undefined} duration={100} />
+			</span>,
+		);
+		rerender(
+			<span data-testid="n">
+				<CountUp value={42} duration={100} />
+			</span>,
+		);
+		expect(screen.getByTestId("n").textContent).toBe("0");
+		step(120);
+		expect(screen.getByTestId("n").textContent).toBe("42");
+	});
+
 	it("does not animate under reduce motion", () => {
 		theme.reduceMotion = true;
 		render(

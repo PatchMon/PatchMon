@@ -5,6 +5,7 @@ import { Bar } from "react-chartjs-2";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { notificationsAPI } from "../../../utils/api";
+import { decorateBarDatasets } from "../../charts/chartGradients";
 import { chartGridColor } from "../../compliance/widgets/chartOptions";
 import { useGlassSegmented } from "../../glass/useGlassSegmented";
 
@@ -104,7 +105,7 @@ const DeliveryByDestination = () => {
 
 		return {
 			labels: day_labels,
-			datasets: chart_datasets,
+			datasets: decorateBarDatasets(chart_datasets, false),
 			has_data: filtered.length > 0,
 		};
 	}, [logEntries, dest_map, days]);
@@ -209,7 +210,11 @@ const DeliveryByDestination = () => {
 			</div>
 			<div className="flex-1 min-h-0">
 				{has_data ? (
-					<Bar data={chart_data} options={options} />
+					<div className="relative h-full min-h-[150px]">
+						<div className="absolute inset-0">
+							<Bar data={chart_data} options={options} />
+						</div>
+					</div>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No delivery data for this period

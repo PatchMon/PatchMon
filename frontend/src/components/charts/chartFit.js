@@ -1,4 +1,5 @@
 import { Chart } from "chart.js";
+import { decorateArcDatasets, decorateBarDatasets } from "./chartGradients";
 
 let measureCtx;
 
@@ -133,7 +134,7 @@ const labelsAbove = ({
 	data,
 	availWidth,
 	availHeight,
-	width,
+	height,
 }) => {
 	const y = options.scales?.y;
 	const x = options.scales?.x;
@@ -158,18 +159,16 @@ const labelsAbove = ({
 			typeof d.barThickness === "number" ? Math.max(t, d.barThickness) : t,
 		MIN_BAR,
 	);
-	const chartHeight = Math.max(
-		availHeight,
-		fixed + categories.length * (labelSpace + preferred),
-	);
+	const neededHeight = fixed + categories.length * (labelSpace + preferred);
+	const chartHeight = Math.max(availHeight, neededHeight);
 	const thickness = Math.floor(
 		(chartHeight - fixed) / categories.length - labelSpace,
 	);
 	return {
+		minHeight: Math.ceil(neededHeight + height - availHeight),
 		options: {
 			...options,
-			maintainAspectRatio: true,
-			aspectRatio: width / chartHeight,
+			maintainAspectRatio: false,
 			layout: {
 				...options.layout,
 				padding: withPaddingTop(options.layout?.padding, labelSpace),
@@ -200,8 +199,7 @@ const labelsAbove = ({
 	};
 };
 
-export const fitChart = (options, data, size) => {
-	if (!size || !options) return { options, data };
+const fitScaled = (options, data, size) => {
 	const pad = normalisePadding(options.layout?.padding);
 	const availWidth = size.width - pad.left - pad.right;
 	const availHeight = size.height - pad.top - pad.bottom;
@@ -272,7 +270,7 @@ export const fitChart = (options, data, size) => {
 				data,
 				availWidth,
 				availHeight,
-				width: size.width,
+				height: size.height,
 			});
 			if (above) return above;
 			next = {
@@ -286,6 +284,163 @@ export const fitChart = (options, data, size) => {
 	}
 
 	return { options: next, data };
+};
+
+const ARC_MAX_DIAMETER = 200;
+const ARC_LEGEND_GAP = 16;
+
+const ARC_LEGEND_ROW = 20;
+const ARC_LEGEND_ROWS = 2;
+const ARC_LEGEND_FONT = 12;
+const ARC_LEGEND_DOT = 16;
+const ARC_LEGEND_MIN = 110;
+const ARC_WRAP_SLACK = 1.6;
+const ARC_MIN_RATIO = 0.7;
+
+const FALLBACK_COLOURS = [
+	"#3B82F6",
+	"#10B981",
+	"#F59E0B",
+	"#EF4444",
+	"#8B5CF6",
+	"#6B7280",
+];
+
+export const arcColours = (data) => {
+	const bg = data?.datasets?.[0]?.backgroundColor;
+	return (data?.labels ?? []).map((_, i) => {
+		const c = Array.isArray(bg) ? bg[i] : bg;
+		return typeof c === "string" && c
+			? c
+			: FALLBACK_COLOURS[i % FALLBACK_COLOURS.length];
+	});
+};
+
+const fitArc = (options, data, size, measure) => {
+	const availWidth = size.width;
+	const availHeight = size.height;
+	const legend = options.plugins?.legend;
+	const labels = (data?.labels ?? []).map(String);
+	const showLegend = legend?.display !== false && labels.length > 0;
+	const font = chartFont(ARC_LEGEND_FONT);
+	const textWidth = (t) => (measure ? measure(t) : measureText(t, font));
+
+	let layout = null;
+	let diameter = Math.min(availWidth, availHeight, ARC_MAX_DIAMETER);
+	if (showLegend) {
+		const colours = arcColours(data);
+		const items = labels.map((label, i) => ({ label, colour: colours[i] }));
+		const widths = labels.map(textWidth);
+		const besideD = Math.min(availHeight, ARC_MAX_DIAMETER);
+		const longest = Math.max(0, ...widths);
+		const twoLineRoom =
+			ARC_LEGEND_DOT + Math.min(longest, longest / ARC_WRAP_SLACK) + 2;
+		const legendRoom = Math.max(
+			availWidth - besideD - ARC_LEGEND_GAP,
+			Math.min(
+				twoLineRoom,
+				availWidth - besideD * ARC_MIN_RATIO - ARC_LEGEND_GAP,
+			),
+		);
+		const besideFits =
+			availWidth - besideD - ARC_LEGEND_GAP >= ARC_LEGEND_MIN &&
+			legendRoom >= twoLineRoom;
+		if (besideFits) {
+			diameter = Math.min(besideD, availWidth - legendRoom - ARC_LEGEND_GAP);
+			layout = {
+				position: "right",
+				diameter,
+				legendWidth: Math.ceil(
+					Math.min(ARC_LEGEND_DOT + longest + 2, legendRoom),
+				),
+				items,
+			};
+		} else {
+			const legendHeight = ARC_LEGEND_ROWS * ARC_LEGEND_ROW + 4;
+			diameter = Math.min(
+				availWidth,
+				availHeight - legendHeight - 8,
+				ARC_MAX_DIAMETER,
+			);
+			const textRoom = availWidth - ARC_LEGEND_DOT;
+			const item = (w) => ({
+				width: Math.min(availWidth, ARC_LEGEND_DOT + w + 12),
+				rows: w > textRoom * ARC_WRAP_SLACK ? 3 : w > textRoom ? 2 : 1,
+			});
+			const rowsFor = (list) => {
+				let rows = 0;
+				let line = 0;
+				for (const it of list) {
+					if (it.rows > 1) {
+						rows += (line > 0 ? 1 : 0) + it.rows;
+						line = 0;
+					} else if (line === 0 || line + it.width > availWidth) {
+						rows += 1;
+						line = it.width;
+					} else {
+						line += it.width;
+					}
+				}
+				return rows;
+			};
+			const all = widths.map(item);
+			const moreItem = (n) => item(textWidth(`+${n} more`));
+			let visible = labels.length;
+			if (rowsFor(all) > ARC_LEGEND_ROWS) {
+				while (
+					visible > 0 &&
+					rowsFor([
+						...all.slice(0, visible),
+						moreItem(labels.length - visible),
+					]) > ARC_LEGEND_ROWS
+				) {
+					visible -= 1;
+				}
+			}
+			layout = {
+				position: "bottom",
+				diameter,
+				legendHeight,
+				items: items.slice(0, visible),
+				more: items.slice(visible).map((it) => it.label),
+			};
+		}
+	}
+
+	return {
+		arcLayout: layout,
+		options: {
+			...options,
+			maintainAspectRatio: false,
+			radius: (ctx) => {
+				const r = Math.max(0, Math.floor(diameter / 2));
+				const area = ctx.chart?.chartArea;
+				return area ? Math.min(r, Math.min(area.width, area.height) / 2) : r;
+			},
+			layout: { ...options.layout, padding: 2 },
+			plugins: {
+				...options.plugins,
+				legend: { ...legend, display: false },
+			},
+		},
+		data: { ...data, datasets: decorateArcDatasets(data?.datasets) },
+	};
+};
+
+export const fitChart = (options, data, size, measure) => {
+	if (!size || !options) return { options, data };
+	if (!options.scales) return fitArc(options, data, size, measure);
+	const fitted = fitScaled(options, data, size);
+	return {
+		...fitted,
+		data: {
+			...fitted.data,
+			datasets: decorateBarDatasets(
+				fitted.data?.datasets,
+				options.indexAxis === "y",
+			),
+		},
+	};
 };
 
 export const fitChartOptions = (options, data, size) =>

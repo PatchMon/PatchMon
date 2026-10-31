@@ -98,7 +98,9 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 ### Finding Your Way Around
 
 - **Sidebar**: the left sidebar lists every module. Collapse it with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
-- **Top header**: shows the sections (tabs) of the page you are on, the page's actions (for example **Refresh** and **Add Host**) and the **Links** button. Hover an icon-only button to see what it does.
+- **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), the page's actions (for example **Refresh** and **Add Host**) and the **Links** button. Hover an icon-only button to see what it does. On a phone, the header also shows the name of the page you are on.
+- **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit just below the header, at the top of the page. The selected tab is kept in the address, so a link or bookmark opens the same section.
+- **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, packages need permission to view packages, and Docker results appear only when the Docker module is enabled. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
 
 ---
@@ -165,16 +167,20 @@ This page is the map of the Settings area: what each page does, which permission
 
 ### How to reach Settings
 
-Click the cog icon in the top navigation bar, or go directly to `/settings`. You land on whatever your highest-priority settings page is (users, for people with `can_view_users`; branding, for everyone else with settings permissions).
+Click **Settings** in the **System** section of the left sidebar, or go directly to `/settings`. The `/settings` address takes you to the first settings page you can use: **Server URL** if you have `can_manage_settings`, **Users** if you can view users, **Host Groups** if you can manage hosts, and **My Profile** otherwise.
 
-The left sidebar groups settings into four sections:
+While you are in Settings, the left sidebar shows the settings menu in place of the main menu, and settings pages use the full width of the screen. To leave Settings, click **Main Menu** at the bottom of the sidebar: it takes you back to the page you were on before you opened Settings, or to the Dashboard. On a phone, the settings menu is in the slide-out sidebar (open it with the menu button at the top left).
 
-1. **User Management**: users, roles, your own profile, and social/SSO authentication
-2. **Hosts Management**: host groups and agent update behaviour
+The settings menu groups pages into four sections, and only shows the pages your role can use:
+
+1. **User Management**: your own profile (everyone), users and roles, and social/SSO authentication
+2. **Hosts Management**: host groups (`can_manage_hosts`) and agent update behaviour
 3. **Integrations**: API integrations (auto-enrolment tokens) and AI Terminal
 4. **Server**: server URL, environment variables, branding, server version, and metrics
 
-Some items only appear depending on your deployment or your edition. For example, **Server URL** and **Metrics** are only shown on the self-hosted version, and features like **Roles** (custom RBAC), **Branding**, and **AI Terminal** are gated by the corresponding capability modules on paid tiers.
+Some pages with more than one part, such as **Users** and **Roles** or **Agent Updates** and **Agent Version**, also show those parts as tabs at the top of the page.
+
+Some items only appear depending on your deployment or your edition. For example, **Server URL**, **Environment**, **Server Version** and **Metrics** are only shown on the self-hosted version, and features like **Roles** (custom RBAC), **Branding**, and **AI Terminal** are gated by the corresponding capability modules on paid tiers.
 
 ---
 
@@ -187,7 +193,7 @@ Some items only appear depending on your deployment or your edition. For example
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
 | Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
 | OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on | `can_manage_settings` |
-| Host Groups | `/settings/host-groups` | Organise hosts into groups for policy and visibility | `can_manage_settings` |
+| Host Groups | `/settings/host-groups` | Organise hosts into groups for policy and visibility | `can_manage_hosts` |
 | Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
 | Agent Version | `/settings/agent-version` | Check and manage bundled agent binary versions | `can_manage_settings` |
 | API integrations | `/settings/integrations` | Auto-enrolment tokens, Proxmox LXC, getHomepage, etc. | `can_manage_settings` |
@@ -667,10 +673,10 @@ The top of the page has four main areas:
 - **Friendly name** (large heading), editable inline.
 - **Hostname** and **IP** underneath, both editable inline (clicking shows a text field; Enter to save, Esc to cancel).
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means):
-  - **WS** — WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
-  - **Reporting** — agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
-  - **Reboot pending** — only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates).
-  - **Updates** — grey "No package data" until the first report arrives, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
+  - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
+  - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
+  - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates).
+  - **Updates**: grey "No package data" until the first report arrives, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
 - **Uptime** and **Last updated** relative timestamps.
 
 **Suspended machines catch up on their own.** A laptop or VM does not run its report timer while it is asleep, so it wakes up with an amber Reporting pill (red, while it was still asleep and its WebSocket was down). When an agent connects and the host has not reported within its update interval, the server asks it for a fresh report within the following minute, so the pill clears without anyone pressing **Fetch Report**. The same applies to a host that was powered off, or cut off by a network outage. Hosts that keep reporting on schedule are unaffected.
@@ -953,21 +959,18 @@ Host groups are the primary way to organise your fleet in PatchMon. A group is a
 
 This page covers creating, editing, and deleting groups, assigning hosts to them, and how groups feed into other parts of PatchMon.
 
-**Permission required:** `can_manage_settings` to create / edit / delete groups (the page sits under **Settings**); `can_manage_hosts` to change which groups a host belongs to.
+**Permission required:** `can_manage_hosts` to open the Host Groups page, to create / edit / delete groups, and to change which groups a host belongs to. You do not need `can_manage_settings`: a role with `can_manage_hosts` sees **Host Groups** in the settings menu even if it has no other settings pages.
 
 ### Where to Find Host Groups
 
-There are two places to manage groups in the UI, and both edit the same data:
+Groups are managed on **Settings → Host Groups** (`/settings/host-groups`): a table of groups with their host counts and create / edit / delete actions. A search box above the table filters the list by group name or description; the search is kept in the address (`?search=`), so you can bookmark or share a filtered view.
 
-- **Settings → Host Groups**: full management page with a table view, create / edit / delete actions, and host counts.
-- **Options page** (`/options`): the same host-groups component, rendered inline for operators who have `can_manage_hosts` but not `can_manage_settings`.
-
-You can get to host counts and host assignments from either place, but the **Settings → Host Groups** route is the canonical one and is the one this page describes.
+The old **Options** page address (`/options`) now redirects to **Settings → Host Groups**, keeping anything after the `?` in the address, so existing bookmarks still work.
 
 ### Creating a Group
 
-1. In the left navigation, open **Settings**.
-2. Click **Host Groups** in the settings sub-menu. The page opens with a table listing existing groups and a **Create Group** button in the top right.
+1. In the left navigation, open **Settings**. The sidebar switches to the settings menu.
+2. Click **Host Groups** in the settings menu. The page opens with a table listing existing groups, and a **Create Group** button appears in the top header.
 3. Click **Create Group**. A modal titled **Create Host Group** opens.
 
 The form has three fields:
@@ -999,7 +1002,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 1. Open **Hosts**.
 2. Select multiple rows using the checkboxes in the **Select** column.
-3. A toolbar appears above the table with **Fetch Reports**, **Assign to Group**, and **Delete**.
+3. A bar floats at the bottom of the screen showing how many hosts are selected, with **Fetch Reports**, **Assign to Group**, **Delete** and **Clear**. On a phone the buttons show icons only. Press **Esc** (or click **Clear**) to clear the selection.
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
 5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
 
@@ -1023,7 +1026,7 @@ Editing a group's name or colour updates it **everywhere**: the Hosts table, the
 
 Deletion is restricted to prevent you from orphaning hosts by accident.
 
-1. From **Settings → Host Groups**, click the trash icon next to a group.
+1. From **Settings → Host Groups**, click the pencil icon in the **Actions** column of the group, then click **Delete Group** at the bottom left of the **Edit Host Group** modal.
 2. The **Delete Host Group** modal opens.
 3. If the group **has no hosts**, the **Delete Group** button is enabled. Confirm to delete.
 4. If the group **has one or more hosts**, the modal shows a yellow warning with the list of hosts in the group, and the **Delete Group** button stays disabled.
@@ -1043,10 +1046,14 @@ Once the group is empty, return to **Settings → Host Groups** and delete it.
 
 #### On the Hosts page
 
-1. Click **Filters** in the Hosts toolbar to reveal the filter panel.
+The Hosts search box and its **Filters**, **Columns**, grouping and **Hide Stale** controls sit in the top header (on a phone, in a row under the page name).
+
+1. Click **Filters** in the header. A filters popover opens under the button.
 2. Open the **Host Group** dropdown. It lists every group plus an **Ungrouped** option.
 3. Pick a group. The table reloads showing only hosts in that group.
-4. Use **Clear Filters** to reset.
+4. Click **Done** or anywhere outside the popover (or press **Esc**) to close it. **Clear filters** in the popover resets every filter.
+
+Each active filter is shown as a chip above the table (for example `Group: Production` or `Connection: Offline`), and the **Filters** button shows how many are active. Click a chip to remove just that filter, or **Clear all** to remove them all.
 
 You can also deep-link by visiting `/hosts?group=<groupId>`; group-clicks from other parts of the UI (for example the Host Groups page's host count badge) do exactly this.
 
@@ -1054,11 +1061,11 @@ Every filter on the Hosts page is kept in the address bar: the search box, Host 
 
 #### Grouping the table
 
-Above the filter panel, the **No Grouping** dropdown lets you group rows by **Group**, **Status**, or **OS**. Picking **By Group** splits the Hosts table into sections, one per group, each with a count header. Hosts in multiple groups appear under each of their groups. This is a visual grouping, not a filter.
+In the header, next to **Columns**, the **No Grouping** dropdown lets you group rows by **Group**, **Status**, or **OS**. Picking **By Group** splits the Hosts table into sections, one per group, each with a count header. Hosts in multiple groups appear under each of their groups. This is a visual grouping, not a filter.
 
 #### Hiding stale hosts
 
-The **Hide Stale** toggle on the Hosts toolbar can be combined with a group filter to narrow a view down to "active hosts in the production group", for example.
+The **Hide Stale** toggle in the Hosts header can be combined with a group filter to narrow a view down to "active hosts in the production group", for example.
 
 ### How Groups Feed Other Features
 
@@ -1231,8 +1238,8 @@ Two flows produce a patch run from the Packages page:
 
 #### Patch selected packages across chosen hosts
 
-1. Tick the checkbox on each package to include. The header shows `N selected`.
-2. Click **Patch selected (N)** (top right).
+1. Tick the checkbox on each package to include. A bar floats at the bottom of the screen showing `N packages selected`.
+2. Click **Patch selected** in that bar. Press **Esc** (or click **Clear**) to clear the selection instead.
 3. The **Patch wizard** opens in multi-host mode, discovers which hosts have the selected packages installed and need updates, and lets you pick which to include.
 4. If the **Host** filter is already set to a single host, the wizard locks to that host to avoid offering unrelated hosts.
 
@@ -1241,7 +1248,7 @@ Arch Linux hosts are listed as **Not patchable** in the wizard, and **Patch sele
 #### Patch all on a single host
 
 1. Set the **Host** filter to one host.
-2. Click **Patch all** (top right, only appears when a single host is filtered).
+2. Click **Patch all** in the top header (it only appears when a single host is filtered).
 3. Confirm in the wizard to upgrade every outdated package on that host.
 
 Both flows route you into the Patching chapter. See the patch-run pages there for what happens next.
@@ -1513,7 +1520,7 @@ Each policy has a **delay type**:
 
 - **Immediate**: run as soon as the task is dequeued.
 - **Delayed**: wait N minutes after the trigger before running (useful for "give me 30 minutes to change my mind").
-- **Fixed time**: run at a specific wall-clock time (`HH:MM`) interpreted as local time in the **organization timezone** (Settings → General → Timezone). Used for maintenance windows.
+- **Fixed time**: run at a specific wall-clock time (`HH:MM`) interpreted as local time in the **organisation timezone** (the `TIMEZONE` variable, set under **Settings → Environment**). Used for maintenance windows.
 
 Policies are assigned to **hosts** or **host groups**. You can also add per-host **exclusions** to carve specific hosts out of a group-assigned policy. See [Patch Policies and Scheduling](#patch-policies-and-scheduling) for full details.
 
@@ -2063,12 +2070,7 @@ If `patching_policies` is not enabled, the **Policies** tab on the Patching page
 
 ### Where Policies Live in the UI
 
-There are two equivalent entry points, both showing the same policy list with the same editor:
-
-- **Patching page → Policies tab**: the main view. Lists every policy, shows schedule type and assignment count, and lets you expand a policy to manage its assignments and exclusions inline.
-- **Settings → Patch Management**: the admin-centric view, identical in function, kept so patch policies are discoverable alongside other operational settings.
-
-Both pages are backed by the same `/api/v1/patching/policies` endpoints, so any change you make in one is visible immediately in the other.
+Policies live on the **Patching** page, **Policies** tab (`/patching?tab=policies`). It lists every policy, shows schedule type and assignment count, and lets you expand a policy to manage its assignments and exclusions inline. It is backed by the `/api/v1/patching/policies` endpoints.
 
 ---
 
@@ -2082,7 +2084,7 @@ Each policy has the following fields:
 | `description` | string, optional | Free-text description. |
 | `patch_delay_type` | enum, required | `immediate`, `delayed`, or `fixed_time`. |
 | `delay_minutes` | integer, required when `delayed` | Minutes to wait after the trigger before running. |
-| `fixed_time_utc` | string, required when `fixed_time` | Time of day in `HH:MM` (or `HH:MM:SS`) format. Interpreted as local wall-clock time in the resolved organization timezone. The column name is retained for backward compatibility — see the timezone note below. |
+| `fixed_time_utc` | string, required when `fixed_time` | Time of day in `HH:MM` (or `HH:MM:SS`) format. Interpreted as local wall-clock time in the resolved organization timezone. The column name is retained for backward compatibility; see the timezone note below. |
 | `timezone` | string, deprecated | Legacy IANA timezone field. **No longer read by the scheduler** and ignored on create/update. Persisted as `NULL` going forward. Existing values on old rows are kept for audit purposes only. |
 
 #### The three delay types
@@ -2099,22 +2101,22 @@ Fixed-time policies fire at the configured `HH:MM` interpreted as **local wall-c
 
 1. `TZ` environment variable on the server process.
 2. `TIMEZONE` environment variable on the server process.
-3. **Settings → General → Timezone** (stored in the DB).
+3. The **TIMEZONE** row on **Settings → Environment** (stored in the DB; when `TIMEZONE` is set in `.env` the row is marked **Set in .env** and cannot be edited there).
 4. Final fallback: `UTC`.
 
-The policy form shows the resolved zone next to the time input so operators can confirm which zone applies before saving. There is no per-policy timezone dropdown — scheduling is governed by a single org-wide timezone for consistency.
+The policy form shows the resolved zone next to the time input so operators can confirm which zone applies before saving. There is no per-policy timezone dropdown: scheduling is governed by a single org-wide timezone for consistency.
 
 **DST.** During spring-forward, a policy time inside the missing hour is normalized one hour forward (e.g. `02:30` on the EU spring transition day fires at `03:30` local on that day). During fall-back, when a wall-clock time occurs twice, the standard-time (post-shift) occurrence is used. Review fixed-time policies in DST zones if a one-day shift on transition days would affect a maintenance window.
 
-**Column name.** The DB column is still called `fixed_time_utc` for backward compatibility, but its contents are now local wall-clock time in the resolved timezone — not UTC. Renaming would require a multi-step migration; the name is preserved to avoid churn.
+**Column name.** The DB column is still called `fixed_time_utc` for backward compatibility, but its contents are now local wall-clock time in the resolved timezone, not UTC. Renaming would require a multi-step migration; the name is preserved to avoid churn.
 
-> **Breaking change in this release.** Earlier versions parsed `fixed_time_utc` as a literal UTC time and ignored the per-policy timezone dropdown. Existing fixed-time policies created under the old behavior will now fire at a different absolute instant — review and adjust them after upgrade. The per-policy `timezone` field on the API is silently ignored on create/update going forward.
+> **Breaking change in this release.** Earlier versions parsed `fixed_time_utc` as a literal UTC time and ignored the per-policy timezone dropdown. Existing fixed-time policies created under the old behavior will now fire at a different absolute instant, so review and adjust them after upgrade. The per-policy `timezone` field on the API is silently ignored on create/update going forward.
 
 ---
 
 ### Creating a Policy
 
-1. Open **Patching → Policies** (or **Settings → Patch Management**).
+1. Open **Patching → Policies**.
 2. Click **Create policy**. A modal opens with the policy form.
 3. Fill in:
     - **Name**: required. Pick something that describes the window, not the host set (e.g. "Nightly 03:00 UTC", not "Production web tier"). Host assignment is done separately.
@@ -2122,8 +2124,8 @@ The policy form shows the resolved zone next to the time input so operators can 
     - **Patch delay**: `Immediate`, `Delayed (run after N minutes)`, or `Fixed time (e.g. 3:00 AM)`.
 4. If you picked **Delayed**, enter the number of minutes (minimum 1).
 5. If you picked **Fixed time**:
-    - Enter the time in `HH:MM` format. The form displays the organization timezone next to the field; the time is interpreted as local wall-clock time in that zone (see the timezone handling note above).
-    - There is no per-policy timezone dropdown. Change the org-wide zone under **Settings → General → Timezone** if you need a different default for scheduling.
+    - Enter the time in `HH:MM` format. The form displays the organisation timezone next to the field; the time is interpreted as local wall-clock time in that zone (see the timezone handling note above).
+    - There is no per-policy timezone dropdown. Change the org-wide zone with the **TIMEZONE** row on **Settings → Environment** if you need a different default for scheduling.
 6. Click **Create**. The policy appears in the list with `0 assignment(s)`.
 
 Policies are empty until you assign them. A newly-created policy is inert and does not automatically apply to any host.
@@ -2346,14 +2348,14 @@ The rightmost **Actions** column shows action buttons specific to the row's curr
 
 At the top of each row are two optional checkboxes, one for delete and one for approve. Clicking them adds the row to a selection set; the header checkbox selects every eligible row on the current page.
 
-Once at least one row is selected, a **bulk action bar** appears above the table:
+Once at least one row is selected, a **bulk action bar** floats at the bottom of the screen, showing how many runs are selected:
 
-- **Delete N selected**: deletes every selected run. This also removes any scheduled asynq task for each run.
-- **Approve N selected**: opens the Patch Wizard pre-loaded with every selected validation. You get one Timing / Submit sequence for the batch, with per-host policy overrides.
+- **Delete N**: deletes every selected run. This also removes any scheduled asynq task for each run.
+- **Approve N**: opens the Patch Wizard pre-loaded with every selected validation. You get one Timing / Submit sequence for the batch, with per-host policy overrides. It only appears when at least one run is selected for approval.
 
 After a bulk approval, the UI shows a summary banner (e.g. "Approved 5, 1 failed"). Failures for individual hosts are surfaced without blocking the other approvals.
 
-You cannot mix a delete selection and an approve selection for the same row. The two checkboxes toggle independently and both sets are tracked. You can clear either selection at any time with the **Clear delete** or **Clear approve** buttons.
+You cannot mix a delete selection and an approve selection for the same row. The two checkboxes toggle independently and both sets are tracked. **Clear** in the bar (or **Esc**) clears both selections at once.
 
 ---
 
@@ -2361,7 +2363,7 @@ You cannot mix a delete selection and an approve selection for the same row. The
 
 Click **View** on any row, or navigate directly to `/patching/runs/{id}`, to open the Run Detail page. The layout is:
 
-- **Header**: back arrow, host name as H1, subtitle with run type / status badge / post-patch pill, and primary action buttons (Approve & Patch, Retry Validation, Skip & Patch, Stop Run) right-aligned.
+- **Header**: at the top of the page, a back arrow (to **Patching → Runs**) and the run name ("Run on *host*"), with the run type, status badge and post-patch pill underneath. The primary action buttons for the current state (Approve & Patch, Retry Validation, Skip & Patch, Stop Run) are in the top header.
 - **Run summary** sidebar (left, on desktop): host, type, initiated by, approved by, started / completed / scheduled-for, link to the linked validation run (when applicable), patch policy in effect, and the full list of packages affected.
 - **Primary content** (right): state banners for non-terminal statuses (`pending_validation`, `pending_approval`, `validated`), an error panel when `error_message` is set, and the **Shell output** terminal.
 
@@ -2454,7 +2456,7 @@ There is no server-side export endpoint for runs. You cannot download a run's lo
 
 ### Notifications for Runs
 
-Run lifecycle events emit notifications via the normal notifications pipeline. Destinations like SMTP, webhooks, or ntfy configured in **Settings → Notifications** see them. The events are:
+Run lifecycle events emit notifications via the normal notifications pipeline. Destinations like SMTP, webhooks, or ntfy, configured under **Reporting → Destinations** and routed by **Reporting → Event Rules**, see them. The events are:
 
 | Event type | Emitted when | Default severity |
 |---|---|---|
@@ -3556,7 +3558,7 @@ Use this view to scope impact: "this rule fails on 14 hosts; is it the same root
 
 The per-host compliance view (`/compliance/hosts/{hostId}`) is reached by clicking any host name across Compliance. Its layout:
 
-- **Header**: back link, Shield icon, host name as H1, **Run Scan** button with connection-status pill, link to Full Host Details.
+- **Header**: at the top of the page, a back arrow (to **Security Compliance**), the host name, its IP address and a **Connected** / **Disconnected** pill. **Run Scan** and **View host** (which opens the full Host Detail page) are in the top header; on a phone **View host** is a link next to the pill.
 - **Five summary cards**: Passed, Failed, Warning, N/A, and Score (or recent scan metadata).
 - **Scan Results table**: paginated at 25 rows per page, drilled into the most recent scan for this host by default, filterable by status and severity.
 - **Inline rule actions**: each failed rule row has an expand button that shows the Why / Rationale / Remediation inline, plus a "Remediate this rule" button (see below).

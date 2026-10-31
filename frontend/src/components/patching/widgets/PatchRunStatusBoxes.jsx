@@ -1,6 +1,5 @@
 import { CheckCircle, Clock, ListChecks, XCircle } from "lucide-react";
-import { Link } from "react-router-dom";
-import CountUp from "../../glass/CountUp";
+import StatTileGrid from "../../compliance/widgets/StatTileGrid";
 
 const PatchRunStatusBoxes = ({ data }) => {
 	const summary = data?.summary || {};
@@ -15,6 +14,7 @@ const PatchRunStatusBoxes = ({ data }) => {
 	const boxes = [
 		{
 			label: "Total Runs",
+			short: "Total",
 			value: total,
 			Icon: ListChecks,
 			icon_class: "text-primary-600",
@@ -29,6 +29,7 @@ const PatchRunStatusBoxes = ({ data }) => {
 		},
 		{
 			label: "Completed",
+			short: "Done",
 			value: completed,
 			Icon: CheckCircle,
 			icon_class: "text-green-600",
@@ -48,32 +49,10 @@ const PatchRunStatusBoxes = ({ data }) => {
 			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 				Patch Run Status
 			</h3>
-			<div className="grid grid-cols-2 gap-3 flex-1 min-h-0">
-				{boxes.map((box) => {
-					const Icon = box.Icon;
-					return (
-						<Link
-							key={box.label}
-							to={box.to}
-							className="card p-4 text-left w-full hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200"
-						>
-							<div className="flex items-center">
-								<Icon
-									className={`h-5 w-5 ${box.icon_class} mr-2 flex-shrink-0`}
-								/>
-								<div>
-									<p className="text-sm text-secondary-500 dark:text-white">
-										{box.label}
-									</p>
-									<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-										<CountUp value={box.value} />
-									</p>
-								</div>
-							</div>
-						</Link>
-					);
-				})}
-			</div>
+			<StatTileGrid
+				boxes={boxes}
+				tileClassName="hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200"
+			/>
 		</div>
 	);
 };

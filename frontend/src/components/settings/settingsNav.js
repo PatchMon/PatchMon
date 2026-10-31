@@ -1,0 +1,176 @@
+import {
+	BarChart3,
+	Bot,
+	Code,
+	Folder,
+	Image,
+	KeyRound,
+	RefreshCw,
+	Settings,
+	Shield,
+	UserCircle,
+	Users,
+	Variable,
+	Wrench,
+} from "lucide-react";
+import { useLocation } from "react-router-dom";
+import { getRequiredTier } from "../../constants/tiers";
+import { useAuth } from "../../contexts/AuthContext";
+import { useSettings } from "../../contexts/SettingsContext";
+import DiscordIcon from "../DiscordIcon";
+
+const ACTIVE_ALIASES = {
+	"/settings/server-config": "/settings/server-url",
+	"/settings/server-config/version": "/settings/server-version",
+	"/settings/agent-config/management": "/settings/agent-version",
+};
+
+const tierLocked = (hasModule, module) => {
+	const locked = !hasModule(module);
+	return {
+		lockedModule: locked ? module : null,
+		lockedTier: locked ? getRequiredTier(module) : null,
+	};
+};
+
+export const buildSettingsNavigation = ({
+	canManageSettings,
+	canManageHosts,
+	canViewUsers,
+	canManageUsers,
+	hasModule,
+	isAdminMode,
+}) => {
+	const nav = [];
+
+	const userItems = [];
+	if (canViewUsers || canManageUsers) {
+		userItems.push(
+			{ name: "Users", href: "/settings/users", icon: Users },
+			{
+				name: "Roles",
+				href: "/settings/roles",
+				icon: Shield,
+				...tierLocked(hasModule, "rbac_custom"),
+			},
+		);
+	}
+	userItems.push({
+		name: "My Profile",
+		href: "/settings/profile",
+		icon: UserCircle,
+	});
+	if (canManageSettings) {
+		userItems.push(
+			{
+				name: "Discord Auth",
+				href: "/settings/discord-auth",
+				icon: DiscordIcon,
+			},
+			{ name: "OIDC / SSO", href: "/settings/oidc-auth", icon: KeyRound },
+		);
+	}
+	nav.push({ section: "User Management", items: userItems });
+
+	if (canManageHosts || canManageSettings) {
+		const hostItems = [];
+		if (canManageHosts) {
+			hostItems.push({
+				name: "Host Groups",
+				href: "/settings/host-groups",
+				icon: Folder,
+			});
+		}
+		if (canManageSettings) {
+			hostItems.push(
+				{
+					name: "Agent Updates",
+					href: "/settings/agent-config",
+					icon: RefreshCw,
+				},
+				{
+					name: "Agent Version",
+					href: "/settings/agent-version",
+					icon: Settings,
+				},
+			);
+		}
+		nav.push({ section: "Hosts Management", items: hostItems });
+	}
+
+	if (canManageSettings) {
+		nav.push({
+			section: "Integrations",
+			items: [
+				{
+					name: "API integrations",
+					href: "/settings/integrations",
+					icon: Wrench,
+				},
+				{
+					name: "AI Terminal",
+					href: "/settings/ai-terminal",
+					icon: Bot,
+					...tierLocked(hasModule, "ai"),
+				},
+			],
+		});
+
+		const serverItems = [];
+		if (!isAdminMode) {
+			serverItems.push(
+				{ name: "Server URL", href: "/settings/server-url", icon: Wrench },
+				{ name: "Environment", href: "/settings/environment", icon: Variable },
+			);
+		}
+		serverItems.push({
+			name: "Branding",
+			href: "/settings/branding",
+			icon: Image,
+			...tierLocked(hasModule, "custom_branding"),
+		});
+		if (!isAdminMode) {
+			serverItems.push(
+				{
+					name: "Server Version",
+					href: "/settings/server-version",
+					icon: Code,
+				},
+				{ name: "Metrics", href: "/settings/metrics", icon: BarChart3 },
+			);
+		}
+		nav.push({ section: "Server", items: serverItems });
+	}
+
+	return nav;
+};
+
+export const settingsActiveHref = (pathname) =>
+	ACTIVE_ALIASES[pathname] ?? pathname;
+
+export const settingsTitle = (items, activeHref) =>
+	items.find((item) => item.href === activeHref)?.name;
+
+export const useSettingsNavigation = () => {
+	const { pathname } = useLocation();
+	const {
+		canManageSettings,
+		canManageHosts,
+		canViewUsers,
+		canManageUsers,
+		hasModule,
+	} = useAuth();
+	const { settings } = useSettings();
+	const sections = buildSettingsNavigation({
+		canManageSettings: canManageSettings(),
+		canManageHosts: canManageHosts(),
+		canViewUsers: canViewUsers(),
+		canManageUsers: canManageUsers(),
+		hasModule,
+		isAdminMode: Boolean(settings?.admin_mode),
+	});
+	const items = sections.flatMap((s) =>
+		s.items.map((item) => ({ ...item, section: s.section })),
+	);
+	return { sections, items, activeHref: settingsActiveHref(pathname) };
+};

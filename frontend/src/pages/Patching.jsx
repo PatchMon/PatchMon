@@ -31,6 +31,7 @@ import {
 	useNavigate,
 	useSearchParams,
 } from "react-router-dom";
+import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
@@ -728,85 +729,6 @@ function RunsTab({
 
 	return (
 		<div className="mt-4 space-y-4">
-			{/* Bulk action bar (§4.5) — shown only when items are selected */}
-			{hasSelection && (
-				<div className="card p-3 sm:p-4">
-					<div className="flex flex-wrap items-center gap-2 sm:gap-3">
-						{selectedRunIds.size > 0 && (
-							<>
-								<span className="text-sm text-secondary-600 dark:text-white/80 flex-shrink-0">
-									{selectedRunIds.size} run
-									{selectedRunIds.size !== 1 ? "s" : ""} selected for delete
-								</span>
-								<button
-									type="button"
-									onClick={handleDeleteSelected}
-									disabled={deletingIds.size > 0}
-									className="btn-danger flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-								>
-									<Trash2 className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">
-										Delete {selectedRunIds.size} selected
-									</span>
-									<span className="sm:hidden">Delete</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setSelectedRunIds(new Set())}
-									className="text-xs sm:text-sm text-secondary-500 hover:text-secondary-700 dark:text-white/70 dark:hover:text-white min-h-[44px] px-2"
-								>
-									<span className="hidden sm:inline">Clear delete</span>
-									<span className="sm:hidden">Clear</span>
-								</button>
-							</>
-						)}
-						{selectedRunIds.size > 0 && selectedApproveIds.size > 0 && (
-							<span
-								className="hidden sm:inline h-5 w-px bg-secondary-200 dark:bg-secondary-600"
-								aria-hidden="true"
-							/>
-						)}
-						{selectedApproveIds.size > 0 && (
-							<>
-								<span className="text-sm text-secondary-600 dark:text-white/80 flex-shrink-0">
-									{selectedApproveIds.size} run
-									{selectedApproveIds.size !== 1 ? "s" : ""} selected for
-									approve
-								</span>
-								<button
-									type="button"
-									onClick={handleApproveSelected}
-									disabled={bulkApproving}
-									className="btn-primary flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-								>
-									{bulkApproving ? (
-										<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
-									) : (
-										<CheckCircle className="h-4 w-4 flex-shrink-0" />
-									)}
-									<span className="hidden sm:inline">
-										{bulkApproving ? "Approving…" : "Approve"}{" "}
-										{selectedApproveIds.size} selected
-									</span>
-									<span className="sm:hidden">
-										{bulkApproving ? "…" : "Approve"}
-									</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setSelectedApproveIds(new Set())}
-									disabled={bulkApproving}
-									className="text-xs sm:text-sm text-secondary-500 hover:text-secondary-700 dark:text-white/70 dark:hover:text-white min-h-[44px] px-2"
-								>
-									<span className="hidden sm:inline">Clear approve</span>
-									<span className="sm:hidden">Clear</span>
-								</button>
-							</>
-						)}
-					</div>
-				</div>
-			)}
-
 			{/* Bulk-approve result banner */}
 			{bulkApproveResult && (
 				<div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-secondary-200 dark:border-secondary-600 bg-secondary-50 dark:bg-secondary-800 text-sm">
@@ -1321,6 +1243,55 @@ function RunsTab({
 					</div>
 				)}
 			</div>
+			<BulkActionBar
+				open={hasSelection}
+				summary={[
+					selectedApproveIds.size > 0 &&
+						`${selectedApproveIds.size} to approve`,
+					selectedRunIds.size > 0 && `${selectedRunIds.size} to delete`,
+				]
+					.filter(Boolean)
+					.join(", ")}
+				onClear={() => {
+					setSelectedRunIds(new Set());
+					setSelectedApproveIds(new Set());
+				}}
+				label="Bulk run actions"
+			>
+				{selectedApproveIds.size > 0 && (
+					<button
+						type="button"
+						onClick={handleApproveSelected}
+						disabled={bulkApproving}
+						aria-label={`Approve ${selectedApproveIds.size} selected ${selectedApproveIds.size === 1 ? "run" : "runs"}`}
+						className="btn-primary flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						{bulkApproving ? (
+							<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
+						) : (
+							<CheckCircle className="h-4 w-4 flex-shrink-0" />
+						)}
+						<span className="hidden sm:inline">
+							{bulkApproving ? "Approving…" : "Approve"}{" "}
+							{selectedApproveIds.size}
+						</span>
+					</button>
+				)}
+				{selectedRunIds.size > 0 && (
+					<button
+						type="button"
+						onClick={handleDeleteSelected}
+						disabled={deletingIds.size > 0}
+						aria-label={`Delete ${selectedRunIds.size} selected ${selectedRunIds.size === 1 ? "run" : "runs"}`}
+						className="btn-danger flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<Trash2 className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline">
+							Delete {selectedRunIds.size}
+						</span>
+					</button>
+				)}
+			</BulkActionBar>
 		</div>
 	);
 }

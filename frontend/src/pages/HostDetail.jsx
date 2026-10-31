@@ -45,6 +45,7 @@ import React, {
 	useState,
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { compactScanTime } from "../components/compliance/scanTime";
 import UpdateStatusBadge from "../components/docker/UpdateStatusBadge";
 import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
@@ -67,6 +68,7 @@ import RdpViewer from "../components/RdpViewer";
 import SshTerminal from "../components/SshTerminal";
 import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
+import FitText from "../components/ui/FitText";
 import ModalPortal from "../components/ui/ModalPortal";
 import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
@@ -727,6 +729,12 @@ const HostDetail = () => {
 			// whether the scanning tools are still installed on the host.
 			enabled: !!hostId && hasModule("compliance"),
 		});
+	const selectedComplianceProfileName =
+		complianceProfileId === "all"
+			? "All Profiles"
+			: complianceSetupStatus?.status?.scanner_info?.available_profiles?.find(
+					(p) => (p.xccdf_id || p.id) === complianceProfileId,
+				)?.name;
 
 	// Compliance tools the agent has reported as present on this host.
 	const installedComplianceTools = useMemo(() => {
@@ -1973,6 +1981,19 @@ const HostDetail = () => {
 				}
 				actions={
 					<>
+						{canManageHosts() && (
+							<HeaderIconButton
+								icon={Wrench}
+								label={
+									wsStatus?.connected
+										? `Patch all: ${patchAllTitle}`
+										: patchAllTitle
+								}
+								onClick={() => setShowPatchConfirmModal(true)}
+								disabled={!wsStatus?.connected}
+								emphasis
+							/>
+						)}
 						{integrationsData?.pending_config_exists && (
 							<button
 								type="button"
@@ -2001,18 +2022,6 @@ const HostDetail = () => {
 							disabled={fetchReportMutation.isPending || !wsStatus?.connected}
 							spinning={fetchReportMutation.isPending}
 						/>
-						{canManageHosts() && (
-							<HeaderIconButton
-								icon={Wrench}
-								label={
-									wsStatus?.connected
-										? `Patch all: ${patchAllTitle}`
-										: patchAllTitle
-								}
-								onClick={() => setShowPatchConfirmModal(true)}
-								disabled={!wsStatus?.connected}
-							/>
-						)}
 						{isDesktop && credentialsAction}
 						<HeaderIconButton
 							icon={RefreshCw}
@@ -4878,18 +4887,27 @@ const HostDetail = () => {
 												</div>
 											</div>
 										</Link>
-										<div className="card p-4">
+										<div className="card p-4 min-w-0">
 											<div className="flex items-center">
-												<Calendar className="h-5 w-5 text-primary-600 dark:text-primary-400 mr-2" />
-												<div>
+												<Calendar className="h-5 w-5 text-primary-600 dark:text-primary-400 mr-2 flex-shrink-0" />
+												<div className="w-0 flex-1">
 													<p className="text-sm text-secondary-500 dark:text-white">
 														Last Scan
 													</p>
-													<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-														{complianceLatest.completed_at
-															? formatDate(complianceLatest.completed_at)
-															: " -"}
-													</p>
+													{complianceLatest.completed_at ? (
+														<FitText
+															as="p"
+															text={compactScanTime(
+																complianceLatest.completed_at,
+															)}
+															title={formatDate(complianceLatest.completed_at)}
+															className="text-xl font-semibold text-secondary-900 dark:text-white"
+														/>
+													) : (
+														<p className="text-xl font-semibold text-secondary-900 dark:text-white">
+															-
+														</p>
+													)}
 												</div>
 											</div>
 										</div>
@@ -4899,236 +4917,137 @@ const HostDetail = () => {
 								{/* Compliance scanner card - consistent layout: details left, actions right */}
 								{integrationsData?.data?.integrations?.compliance && (
 									<div className="card p-4">
-										<div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-											{/* Left: scanner status and details */}
-											<div className="min-w-0 flex-1">
-												<div className="flex items-center gap-2 mb-3">
-													<Shield className="h-5 w-5 text-primary-600 dark:text-primary-400 flex-shrink-0" />
-													<span className="text-sm font-medium text-secondary-900 dark:text-white">
-														Compliance scanner
-													</span>
-													{(() => {
-														const isJobActive =
-															complianceInstallJob?.status === "active" ||
-															complianceInstallJob?.status === "waiting";
-														const scannerStatus =
-															complianceSetupStatus?.status?.status;
-														let label, colorClass;
-														if (
-															scannerStatus === "ready" ||
-															scannerStatus === "partial"
-														) {
-															label = "Ready";
-															colorClass =
-																"bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
-														} else if (
-															scannerStatus === "installing" ||
-															isJobActive
-														) {
-															label = "Installing…";
-															colorClass =
-																"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
-														} else if (scannerStatus === "error") {
-															label = "Error";
-															colorClass =
-																"bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300";
-														} else {
-															label = "Not installed";
-															colorClass =
-																"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
-														}
-														return (
-															<span
-																className={`px-2 py-0.5 rounded text-xs font-medium ${colorClass}`}
-															>
-																{label}
-															</span>
-														);
-													})()}
-													{complianceSetupStatus?.source === "cached" && (
-														<span className="text-xs text-secondary-500 dark:text-white italic">
-															(cached)
+										<div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+											<div className="flex items-center gap-2 min-w-0 mr-auto">
+												<Shield className="h-5 w-5 text-primary-600 dark:text-primary-400 flex-shrink-0" />
+												<span className="text-sm font-medium text-secondary-900 dark:text-white whitespace-nowrap">
+													Compliance scanner
+												</span>
+												{(() => {
+													const isJobActive =
+														complianceInstallJob?.status === "active" ||
+														complianceInstallJob?.status === "waiting";
+													const scannerStatus =
+														complianceSetupStatus?.status?.status;
+													let label, colorClass;
+													if (
+														scannerStatus === "ready" ||
+														scannerStatus === "partial"
+													) {
+														label = "Ready";
+														colorClass =
+															"bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
+													} else if (
+														scannerStatus === "installing" ||
+														isJobActive
+													) {
+														label = "Installing…";
+														colorClass =
+															"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
+													} else if (scannerStatus === "error") {
+														label = "Error";
+														colorClass =
+															"bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300";
+													} else {
+														label = "Not installed";
+														colorClass =
+															"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
+													}
+													return (
+														<span
+															className={`px-2 py-0.5 rounded text-xs font-medium ${colorClass}`}
+														>
+															{label}
 														</span>
-													)}
-												</div>
-												<div className="space-y-1.5 text-sm">
-													{complianceSetupStatus?.status?.scanner_info
-														?.openscap_version && (
-														<div className="flex gap-2">
-															<span className="text-secondary-500 dark:text-white font-medium shrink-0">
-																OpenSCAP
-															</span>
-															<span className="text-secondary-900 dark:text-white font-mono">
-																{
-																	complianceSetupStatus.status.scanner_info
-																		.openscap_version
-																}
-															</span>
-														</div>
-													)}
-													{(complianceSetupStatus?.status?.scanner_info
-														?.content_package ||
-														complianceSetupStatus?.status?.scanner_info
-															?.ssg_version) && (
-														<div className="flex gap-2">
-															<span className="text-secondary-500 dark:text-white font-medium shrink-0">
-																SSG content
-															</span>
-															<span className="text-secondary-900 dark:text-white font-mono">
-																{complianceSetupStatus.status.scanner_info
-																	.content_package ||
-																	complianceSetupStatus.status.scanner_info
-																		.ssg_version ||
-																	" -"}
-															</span>
-														</div>
-													)}
-													{complianceSetupStatus?.status?.scanner_info
-														?.content_file && (
-														<div className="flex gap-2">
-															<span className="text-secondary-500 dark:text-white font-medium shrink-0">
-																Content file on server
-															</span>
-															<span className="text-secondary-900 dark:text-white font-mono text-xs break-all min-w-0">
-																{
-																	complianceSetupStatus.status.scanner_info
-																		.content_file
-																}
-															</span>
-														</div>
-													)}
-												</div>
-												{!complianceSetupStatus?.status?.scanner_info
-													?.openscap_version &&
-													!complianceSetupStatus?.status?.scanner_info
-														?.content_file && (
-														<p className="text-xs text-secondary-500 dark:text-white mt-1">
-															No version or path data yet. Use Refresh status or
-															Install scanner.
-														</p>
-													)}
-												{(complianceSetupStatus?.status?.scanner_info
-													?.ssg_needs_upgrade ||
-													complianceSetupStatus?.status?.scanner_info
-														?.content_mismatch) && (
-													<div className="mt-2 space-y-1">
-														{complianceSetupStatus.status.scanner_info
-															.ssg_needs_upgrade && (
-															<p className="text-xs text-amber-600 dark:text-amber-400">
-																{complianceSetupStatus.status.scanner_info
-																	.ssg_upgrade_message ||
-																	"SSG upgrade recommended"}
-															</p>
-														)}
-														{(complianceSetupStatus.status.scanner_info
-															.content_mismatch ||
-															complianceSetupStatus.status.scanner_info
-																.mismatch_warning) && (
-															<p className="text-xs text-amber-600 dark:text-amber-400">
-																{complianceSetupStatus.status.scanner_info
-																	.mismatch_warning ||
-																	"Content mismatch with OS"}
-															</p>
-														)}
-													</div>
-												)}
-												{(complianceSetupStatus?.status?.scanner_info
-													?.docker_bench_available ||
-													complianceSetupStatus?.status?.scanner_info
-														?.oscap_docker_available) && (
-													<p className="text-xs text-secondary-500 dark:text-white mt-2">
-														{[
-															complianceSetupStatus.status.scanner_info
-																.docker_bench_available && "Docker Bench",
-															complianceSetupStatus.status.scanner_info
-																.oscap_docker_available && "oscap-docker",
-														]
-															.filter(Boolean)
-															.join(", ")}{" "}
-														available
-													</p>
+													);
+												})()}
+												{complianceSetupStatus?.source === "cached" && (
+													<span className="text-xs text-secondary-500 dark:text-white italic">
+														(cached)
+													</span>
 												)}
 											</div>
-											{/* Right: actions */}
-											<div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2 sm:flex-shrink-0">
-												<div className="flex flex-wrap items-center gap-2">
-													<button
-														type="button"
-														onClick={() => {
-															adminHostsAPI
-																.requestComplianceStatus(hostId)
-																.then(() => {
-																	refetchComplianceStatus();
-																	safeSetTimeout(
-																		() => refetchComplianceStatus(),
-																		2000,
-																	);
-																	safeSetTimeout(
-																		() => refetchComplianceStatus(),
-																		5000,
-																	);
-																})
-																.catch(() => {});
-														}}
-														className="btn-outline inline-flex items-center gap-2 text-sm"
-														title="Ask agent to report current scanner status"
-													>
-														<RefreshCw className="h-4 w-4" />
-														Refresh status
-													</button>
-													{/* "partial" means some scanner failed to install, which is
-													    precisely when this button is needed. Excluding it here left
-													    any host with Docker permanently stuck: OpenSCAP missing plus
-													    Docker Bench ready resolves to "partial", and the only way to
-													    install OpenSCAP was hidden by that same status. */}
-													{complianceSetupStatus?.status?.status !== "ready" &&
-														wsStatus?.connected &&
-														(complianceInstallJob?.status !== "active" &&
-														complianceInstallJob?.status !== "waiting" ? (
-															<button
-																type="button"
-																onClick={() =>
-																	installComplianceScannerMutation.mutate()
-																}
-																disabled={
-																	installComplianceScannerMutation.isPending
-																}
-																className="btn-primary inline-flex items-center gap-2 text-sm"
-															>
-																{installComplianceScannerMutation.isPending
-																	? "Starting…"
-																	: complianceSetupStatus?.status?.status ===
-																			"partial"
-																		? "Retry install"
-																		: "Install scanner"}
-															</button>
-														) : (
-															<button
-																type="button"
-																onClick={() => {
-																	complianceAPI
-																		.cancelInstallScanner(hostId)
-																		.then(() => {
-																			setComplianceInstallJob(null);
-																			refetchComplianceStatus();
-																		})
-																		.catch(() => {});
-																}}
-																className="btn-outline inline-flex items-center gap-2 text-sm"
-															>
-																Cancel
-															</button>
-														))}
-													<Link
-														to={`/compliance/hosts/${hostId}`}
-														className="btn-outline inline-flex items-center gap-2 text-sm"
-													>
-														<ExternalLink className="h-4 w-4" />
-														View Full Details
-													</Link>
-												</div>
-												{/* Profile + Run scan: compact row, fixed-width dropdown */}
-												<div className="flex items-center gap-2 shrink-0">
+											<div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+												<button
+													type="button"
+													onClick={() => {
+														adminHostsAPI
+															.requestComplianceStatus(hostId)
+															.then(() => {
+																refetchComplianceStatus();
+																safeSetTimeout(
+																	() => refetchComplianceStatus(),
+																	2000,
+																);
+																safeSetTimeout(
+																	() => refetchComplianceStatus(),
+																	5000,
+																);
+															})
+															.catch(() => {});
+													}}
+													className="btn-outline inline-flex items-center gap-2 text-sm"
+													title="Ask agent to report current scanner status"
+												>
+													<RefreshCw className="h-4 w-4" />
+													Refresh status
+												</button>
+												{/* "partial" means some scanner failed to install, which is
+												    precisely when this button is needed. Excluding it here left
+												    any host with Docker permanently stuck: OpenSCAP missing plus
+												    Docker Bench ready resolves to "partial", and the only way to
+												    install OpenSCAP was hidden by that same status. */}
+												{complianceSetupStatus?.status?.status !== "ready" &&
+													wsStatus?.connected &&
+													(complianceInstallJob?.status !== "active" &&
+													complianceInstallJob?.status !== "waiting" ? (
+														<button
+															type="button"
+															onClick={() =>
+																installComplianceScannerMutation.mutate()
+															}
+															disabled={
+																installComplianceScannerMutation.isPending
+															}
+															className={`${
+																complianceSetupStatus?.status?.status ===
+																"partial"
+																	? "btn-outline"
+																	: "btn-primary"
+															} inline-flex items-center gap-2 text-sm whitespace-nowrap`}
+														>
+															{installComplianceScannerMutation.isPending
+																? "Starting…"
+																: complianceSetupStatus?.status?.status ===
+																		"partial"
+																	? "Retry install"
+																	: "Install scanner"}
+														</button>
+													) : (
+														<button
+															type="button"
+															onClick={() => {
+																complianceAPI
+																	.cancelInstallScanner(hostId)
+																	.then(() => {
+																		setComplianceInstallJob(null);
+																		refetchComplianceStatus();
+																	})
+																	.catch(() => {});
+															}}
+															className="btn-outline inline-flex items-center gap-2 text-sm"
+														>
+															Cancel
+														</button>
+													))}
+												<Link
+													to={`/compliance/hosts/${hostId}`}
+													className="btn-outline inline-flex items-center gap-2 text-sm"
+												>
+													<ExternalLink className="h-4 w-4" />
+													View Full Details
+												</Link>
+												<div className="flex w-full sm:w-auto items-center gap-2 min-w-0">
 													<label
 														htmlFor="compliance-profile-select"
 														className="text-sm text-secondary-500 dark:text-white whitespace-nowrap shrink-0"
@@ -5141,8 +5060,11 @@ const HostDetail = () => {
 														onChange={(e) =>
 															setComplianceProfileId(e.target.value)
 														}
-														className="px-2 py-1.5 bg-secondary-700 dark:bg-secondary-800 border border-secondary-600 rounded-lg text-white text-sm min-w-0 max-w-[180px] shrink"
-														title="Select profile for next scan"
+														className="input py-1.5 text-sm min-w-0 w-full sm:w-auto sm:max-w-[20rem] truncate"
+														title={
+															selectedComplianceProfileName ||
+															"Select profile for next scan"
+														}
 													>
 														<option value="all">All Profiles</option>
 														{(complianceSetupStatus?.status?.scanner_info
@@ -5238,7 +5160,7 @@ const HostDetail = () => {
 																complianceSetupStatus?.status?.status !==
 																	"partial")
 														}
-														className="btn-primary inline-flex items-center gap-2 text-sm"
+														className="btn-primary inline-flex items-center gap-2 text-sm whitespace-nowrap flex-shrink-0"
 														title={
 															complianceSetupStatus?.status?.status !==
 																"ready" &&
@@ -5260,6 +5182,84 @@ const HostDetail = () => {
 												</div>
 											</div>
 										</div>
+										{(() => {
+											const info = complianceSetupStatus?.status?.scanner_info;
+											const details = [
+												info?.openscap_version && {
+													label: "OpenSCAP",
+													value: info.openscap_version,
+												},
+												(info?.content_package || info?.ssg_version) && {
+													label: "SSG content",
+													value: info.content_package || info.ssg_version,
+												},
+												info?.content_file && {
+													label: "Content file on server",
+													value: info.content_file,
+													breakAll: true,
+												},
+											].filter(Boolean);
+											const warnings = [
+												info?.ssg_needs_upgrade &&
+													(info.ssg_upgrade_message ||
+														"SSG upgrade recommended"),
+												(info?.content_mismatch || info?.mismatch_warning) &&
+													(info.mismatch_warning || "Content mismatch with OS"),
+											].filter(Boolean);
+											return (
+												<>
+													{details.length > 0 ? (
+														<dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-6 gap-y-3 text-sm">
+															{details.map((d) => (
+																<div key={d.label} className="min-w-0">
+																	<dt className="text-xs font-medium text-secondary-500 dark:text-white">
+																		{d.label}
+																	</dt>
+																	<dd
+																		className={`mt-0.5 font-mono text-secondary-900 dark:text-white ${
+																			d.breakAll ? "break-all" : "break-words"
+																		}`}
+																	>
+																		{d.value}
+																	</dd>
+																</div>
+															))}
+														</dl>
+													) : (
+														<p className="text-xs text-secondary-500 dark:text-white mt-3">
+															No version or path data yet. Use Refresh status or
+															Install scanner.
+														</p>
+													)}
+													{warnings.length > 0 && (
+														<div className="mt-4 flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">
+															<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0 text-warning-600 dark:text-warning-400" />
+															<div className="space-y-1 text-sm text-warning-800 dark:text-warning-200">
+																{warnings.map((w) => (
+																	<p key={w}>{w}</p>
+																))}
+															</div>
+														</div>
+													)}
+												</>
+											);
+										})()}
+										{(complianceSetupStatus?.status?.scanner_info
+											?.docker_bench_available ||
+											complianceSetupStatus?.status?.scanner_info
+												?.oscap_docker_available) && (
+											<p className="text-xs text-secondary-500 dark:text-white mt-2">
+												{[
+													complianceSetupStatus.status.scanner_info
+														.docker_bench_available && "Docker Bench",
+													complianceSetupStatus.status.scanner_info
+														.oscap_docker_available && "oscap-docker",
+												]
+													.filter(Boolean)
+													.join(", ")}{" "}
+												available
+											</p>
+										)}
 										{complianceScanFeedback && (
 											<div
 												className={`mt-3 px-3 py-2 rounded-lg text-sm ${

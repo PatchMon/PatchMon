@@ -72,8 +72,8 @@ const PatchRunOutcomesDoughnut = ({ data }) => {
 			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 				Run Outcomes
 			</h3>
-			<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-				<div className="w-full h-full max-w-sm">
+			<div className="relative w-full flex-1 min-h-[12rem]">
+				<div className="absolute inset-0">
 					{has_data ? (
 						<FitChart
 							chart={Doughnut}

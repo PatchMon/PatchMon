@@ -31,12 +31,16 @@ afterEach(() => {
 const Slots = ({ children }) => {
 	const [tabsEl, setTabsEl] = useState(null);
 	const [actionsEl, setActionsEl] = useState(null);
+	const [toolbarEl, setToolbarEl] = useState(null);
 	const [title, setTitle] = useState(null);
 	return (
-		<PageHeaderContext.Provider value={{ tabsEl, actionsEl, setTitle }}>
+		<PageHeaderContext.Provider
+			value={{ tabsEl, toolbarEl, actionsEl, setTitle }}
+		>
 			<header>
 				<span data-testid="title">{title}</span>
 				<div data-testid="tabs-slot" ref={setTabsEl} />
+				<div data-testid="toolbar-slot" ref={setToolbarEl} />
 				<div data-testid="actions-slot" ref={setActionsEl} />
 			</header>
 			<main data-testid="page">{children}</main>
@@ -85,6 +89,18 @@ describe("PageHeader", () => {
 		);
 		expect(screen.getByTestId("page")).toBeEmptyDOMElement();
 		expect(screen.getByTestId("title")).toHaveTextContent("Example");
+	});
+
+	it("portals the toolbar into its own slot", () => {
+		render(
+			<Slots>
+				<PageHeader toolbar={<input aria-label="Filter rows" />} />
+			</Slots>,
+		);
+		expect(screen.getByTestId("toolbar-slot")).toContainElement(
+			screen.getByRole("textbox", { name: "Filter rows" }),
+		);
+		expect(screen.getByTestId("tabs-slot")).toBeEmptyDOMElement();
 	});
 
 	it("switches tabs through onChange", () => {

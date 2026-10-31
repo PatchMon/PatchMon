@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PatchWizard from "../components/PatchWizard";
@@ -785,47 +786,6 @@ const Packages = () => {
 			<PageHeader
 				actions={
 					<>
-						{selectedPackages.length > 0 &&
-							canManageHosts() &&
-							isPacmanHostFilter && (
-								<Tooltip content={PACMAN_SELECTED_PATCH_UNSUPPORTED}>
-									<span
-										// biome-ignore lint/a11y/noNoninteractiveTabindex: a disabled button cannot take focus, so the wrapper carries the explanation
-										tabIndex={0}
-										className="inline-flex"
-									>
-										<button
-											type="button"
-											disabled
-											className="btn-primary flex items-center gap-2 pointer-events-none disabled:opacity-50 disabled:cursor-not-allowed"
-										>
-											<Wrench className="h-4 w-4" />
-											<span className="hidden sm:inline">Patch selected</span>
-											{`(${selectedPackages.length})`}
-										</button>
-									</span>
-								</Tooltip>
-							)}
-						{selectedPackages.length > 0 &&
-							canManageHosts() &&
-							!isPacmanHostFilter && (
-								<button
-									type="button"
-									onClick={() => setShowPatchPackageMultiHostModal(true)}
-									className="btn-primary flex items-center gap-2 min-h-[44px] md:min-h-0"
-									title={
-										hostFilter && hostFilter !== "all"
-											? `Patch ${selectedPackages.length} selected package(s) on ${
-													patchModalHostName || "this host"
-												}`
-											: `Patch ${selectedPackages.length} selected package(s) on chosen hosts`
-									}
-								>
-									<Wrench className="h-4 w-4" />
-									<span className="hidden sm:inline">Patch selected</span>
-									{`(${selectedPackages.length})`}
-								</button>
-							)}
 						{hostFilter && hostFilter !== "all" && canManageHosts() && (
 							<button
 								type="button"
@@ -1009,24 +969,6 @@ const Packages = () => {
 			{/* Packages List */}
 			<div className="card flex-1 flex flex-col md:overflow-hidden min-h-0">
 				<div className="px-4 py-4 sm:p-4 flex-1 flex flex-col md:overflow-hidden min-h-0">
-					<div className="flex items-center justify-between mb-4">
-						{selectedPackages.length > 0 && (
-							<div className="flex items-center gap-2">
-								<span className="text-sm text-secondary-600 dark:text-white/80">
-									{selectedPackages.length} package
-									{selectedPackages.length !== 1 ? "s" : ""} selected
-								</span>
-								<button
-									type="button"
-									onClick={() => setSelectedPackages([])}
-									className="text-sm text-secondary-500 dark:text-white/70 hover:text-secondary-700 dark:hover:text-white/90"
-								>
-									Clear selection
-								</button>
-							</div>
-						)}
-					</div>
-
 					{/* Table Controls */}
 					<div className="mb-4 space-y-4">
 						<div className="flex flex-col sm:flex-row gap-4">
@@ -1461,6 +1403,53 @@ const Packages = () => {
 					)}
 				</div>
 			</div>
+
+			<BulkActionBar
+				open={selectedPackages.length > 0}
+				summary={`${selectedPackages.length} ${selectedPackages.length === 1 ? "package" : "packages"} selected`}
+				onClear={() => setSelectedPackages([])}
+				label="Bulk package actions"
+			>
+				{canManageHosts() && isPacmanHostFilter && (
+					<Tooltip content={PACMAN_SELECTED_PATCH_UNSUPPORTED}>
+						<span
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: a disabled button cannot take focus, so the wrapper carries the explanation
+							tabIndex={0}
+							className="inline-flex"
+						>
+							<button
+								type="button"
+								disabled
+								className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px] pointer-events-none disabled:opacity-50 disabled:cursor-not-allowed"
+								aria-label={`Patch selected (${selectedPackages.length})`}
+							>
+								<Wrench className="h-4 w-4" />
+								<span className="hidden sm:inline">Patch selected</span>
+								{`(${selectedPackages.length})`}
+							</button>
+						</span>
+					</Tooltip>
+				)}
+				{canManageHosts() && !isPacmanHostFilter && (
+					<button
+						type="button"
+						onClick={() => setShowPatchPackageMultiHostModal(true)}
+						className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px]"
+						aria-label={`Patch selected (${selectedPackages.length})`}
+						title={
+							hostFilter && hostFilter !== "all"
+								? `Patch ${selectedPackages.length} selected package(s) on ${
+										patchModalHostName || "this host"
+									}`
+								: `Patch ${selectedPackages.length} selected package(s) on chosen hosts`
+						}
+					>
+						<Wrench className="h-4 w-4" />
+						<span className="hidden sm:inline">Patch selected</span>
+						{`(${selectedPackages.length})`}
+					</button>
+				)}
+			</BulkActionBar>
 
 			{/* Column Settings Modal */}
 			{showColumnSettings && (

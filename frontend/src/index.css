@@ -19,7 +19,9 @@
 	:root {
 		--app-main-pt: calc(var(--app-header-h, 3.5rem) + 1.25rem);
 		--app-main-pb: 1.5rem;
-		--app-main-inset: calc(var(--app-main-pt) + var(--app-main-pb));
+		--app-main-inset: calc(
+			var(--app-main-pt) + var(--app-main-pb) + var(--app-tabs-h, 0px)
+		);
 	}
 
 	html {
@@ -166,44 +168,202 @@
 	.text-shadow {
 		text-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 	}
+}
 
-	.scrollbar-thin {
-		scrollbar-width: thin;
-		scrollbar-color: #cbd5e1 #f1f5f9;
+:root {
+	--sb-thumb: rgba(100, 116, 139, 0.45);
+	--sb-thumb-hover: rgba(71, 85, 105, 0.7);
+	--sb-track: rgba(15, 23, 42, 0.04);
+}
+
+.dark {
+	--sb-thumb: rgba(148, 163, 184, 0.4);
+	--sb-thumb-hover: rgba(203, 213, 225, 0.65);
+	--sb-track: rgba(255, 255, 255, 0.04);
+}
+
+@media (hover: hover) and (pointer: fine) {
+	@supports not selector(::-webkit-scrollbar) {
+		:is(.scrollbar-thin, [class~="overflow-auto"], [class~="overflow-x-auto"], [class~="overflow-y-auto"], [class~="overflow-scroll"], [class~="overflow-x-scroll"], [class~="overflow-y-scroll"]):not(.scrollbar-hide) {
+			scrollbar-width: thin;
+			scrollbar-color: var(--sb-thumb) var(--sb-track);
+		}
 	}
 
-	.dark .scrollbar-thin {
-		scrollbar-color: #64748b #475569;
+	:is(.scrollbar-thin, [class~="overflow-auto"], [class~="overflow-x-auto"], [class~="overflow-y-auto"], [class~="overflow-scroll"], [class~="overflow-x-scroll"], [class~="overflow-y-scroll"]):not(.scrollbar-hide)::-webkit-scrollbar {
+		width: 10px;
+		height: 10px;
 	}
 
-	.scrollbar-thin::-webkit-scrollbar {
-		width: 6px;
+	:is(.scrollbar-thin, [class~="overflow-auto"], [class~="overflow-x-auto"], [class~="overflow-y-auto"], [class~="overflow-scroll"], [class~="overflow-x-scroll"], [class~="overflow-y-scroll"]):not(.scrollbar-hide)::-webkit-scrollbar-track {
+		background: var(--sb-track);
+		border-radius: 9999px;
 	}
 
-	.scrollbar-thin::-webkit-scrollbar-track {
-		background: #f1f5f9;
+	:is(.scrollbar-thin, [class~="overflow-auto"], [class~="overflow-x-auto"], [class~="overflow-y-auto"], [class~="overflow-scroll"], [class~="overflow-x-scroll"], [class~="overflow-y-scroll"]):not(.scrollbar-hide)::-webkit-scrollbar-thumb {
+		background-color: var(--sb-thumb);
+		border: 2px solid transparent;
+		background-clip: padding-box;
+		border-radius: 9999px;
 	}
 
-	.dark .scrollbar-thin::-webkit-scrollbar-track {
-		background: #475569;
+	:is(.scrollbar-thin, [class~="overflow-auto"], [class~="overflow-x-auto"], [class~="overflow-y-auto"], [class~="overflow-scroll"], [class~="overflow-x-scroll"], [class~="overflow-y-scroll"]):not(.scrollbar-hide)::-webkit-scrollbar-thumb:hover {
+		background-color: var(--sb-thumb-hover);
 	}
 
-	.scrollbar-thin::-webkit-scrollbar-thumb {
-		background-color: #cbd5e1;
-		border-radius: 3px;
+	:is(.scrollbar-thin, [class~="overflow-auto"], [class~="overflow-x-auto"], [class~="overflow-y-auto"], [class~="overflow-scroll"], [class~="overflow-x-scroll"], [class~="overflow-y-scroll"]):not(.scrollbar-hide)::-webkit-scrollbar-corner {
+		background: transparent;
 	}
+}
 
-	.dark .scrollbar-thin::-webkit-scrollbar-thumb {
-		background-color: #64748b;
-	}
+.sidebar-scroll[data-more="true"] {
+	-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+}
 
-	.scrollbar-thin::-webkit-scrollbar-thumb:hover {
-		background-color: #94a3b8;
-	}
+:root {
+	--emphasis-base: rgba(37, 99, 235, 0.28);
+	--emphasis-backing: #ffffff;
+	--emphasis-radius: 0.5rem;
+}
 
-	.dark .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-		background-color: #94a3b8;
+.dark {
+	--emphasis-base: rgba(96, 165, 250, 0.3);
+	--emphasis-backing: var(--card-bg, #1e293b);
+}
+
+[data-ui-style="glass"] {
+	--emphasis-backing: var(--glass-surface-solid, #ffffff);
+	--emphasis-radius: 0.625rem;
+}
+
+[data-ui-style="glass"].dark {
+	--emphasis-backing: var(--glass-surface-solid, #1e293b);
+}
+
+.emphasis-frame {
+	position: relative;
+	display: inline-flex;
+	flex-shrink: 0;
+	padding: 2px;
+	border-radius: var(--emphasis-radius);
+	isolation: isolate;
+}
+
+.emphasis-ring {
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	overflow: hidden;
+	border-radius: inherit;
+	background: var(--emphasis-base);
+}
+
+.emphasis-ring::before {
+	content: "";
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	width: 250%;
+	aspect-ratio: 1;
+	translate: -50% -50%;
+	background: conic-gradient(
+		from 0deg,
+		transparent 0deg 250deg,
+		#3b82f6 300deg,
+		#22c55e 340deg,
+		transparent 360deg
+	);
+	animation: emphasis-orbit 3.6s linear infinite;
+	will-change: rotate;
+}
+
+.emphasis-ring::after {
+	content: "";
+	position: absolute;
+	inset: 2px;
+	border-radius: calc(var(--emphasis-radius) - 2px);
+	background: var(--emphasis-backing);
+}
+
+.emphasis-frame > :not(.emphasis-ring) {
+	position: relative;
+}
+
+@keyframes emphasis-orbit {
+	to {
+		rotate: 360deg;
 	}
+}
+
+[data-reduce-motion="true"] .emphasis-ring::before {
+	animation: none !important;
+	background: linear-gradient(135deg, #3b82f6, #22c55e);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.emphasis-ring::before {
+		animation: none !important;
+		background: linear-gradient(135deg, #3b82f6, #22c55e);
+	}
+}
+
+@keyframes menu-swap-in-forward {
+	from {
+		translate: 100% 0;
+		opacity: 0.3;
+	}
+}
+
+@keyframes menu-swap-out-forward {
+	to {
+		translate: -100% 0;
+		opacity: 0;
+	}
+}
+
+@keyframes menu-swap-in-back {
+	from {
+		translate: -100% 0;
+		opacity: 0.3;
+	}
+}
+
+@keyframes menu-swap-out-back {
+	to {
+		translate: 100% 0;
+		opacity: 0;
+	}
+}
+
+.menu-swap-in-forward,
+.menu-swap-in-back,
+.menu-swap-out-forward,
+.menu-swap-out-back {
+	animation-duration: 260ms;
+	animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+	animation-fill-mode: both;
+}
+
+.menu-swap-in-forward {
+	animation-name: menu-swap-in-forward;
+}
+
+.menu-swap-out-forward {
+	animation-name: menu-swap-out-forward;
+}
+
+.menu-swap-in-back {
+	animation-name: menu-swap-in-back;
+}
+
+.menu-swap-out-back {
+	animation-name: menu-swap-out-back;
+}
+
+.glass-nav:has(.menu-swap-in-forward, .menu-swap-in-back) > .glass-nav-indicator {
+	opacity: 0 !important;
+	transition: none !important;
 }
 
 /*
