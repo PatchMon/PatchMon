@@ -35,6 +35,7 @@ var defaultCommunityLinks = []CommunityLink{
 	// the portal, so these must not be collapsed back into one link.
 	{ID: "roadmap", URL: "https://feedback.patchmon.net/roadmap", Label: "Feature Roadmap"},
 	{ID: "github_issues", URL: "https://github.com/PatchMon/PatchMon/issues", Label: "Report a Bug"},
+	{ID: "status", URL: "https://feedback.patchmon.net/status", Label: "System Status"},
 	{ID: "docs", URL: "https://patchmon.net/docs", Label: "Documentation"},
 	{ID: "website", URL: "https://patchmon.net", Label: "Website"},
 	{ID: "trust", URL: "https://trust.patchmon.net", Label: "Trust Centre"},

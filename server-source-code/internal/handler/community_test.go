@@ -94,3 +94,15 @@ func TestApplyInjectedStat_MalformedValueKeepsDefault(t *testing.T) {
 		t.Errorf("got stat %q, want the compiled-in default to survive", link.Stat)
 	}
 }
+
+func TestDefaultCommunityLinks_IncludesSystemStatus(t *testing.T) {
+	for _, l := range defaultCommunityLinks {
+		if l.ID == "status" {
+			if l.URL != "https://feedback.patchmon.net/status" || l.Label != "System Status" {
+				t.Fatalf("status link = %+v", l)
+			}
+			return
+		}
+	}
+	t.Fatal("status link missing from defaultCommunityLinks")
+}

@@ -13,6 +13,7 @@ import {
 	BookOpen,
 	Calendar,
 	CheckCircle,
+	CheckSquare,
 	ChevronLeft,
 	ChevronRight,
 	GitBranch,
@@ -22,6 +23,7 @@ import {
 	RefreshCw,
 	Search,
 	Settings,
+	Square,
 	Trash2,
 	X,
 	XCircle,
@@ -997,7 +999,7 @@ const Reporting = () => {
 											type="button"
 											onClick={() => handleBulkAction(action.name)}
 											disabled={bulkActionMutation.isPending}
-											className="px-3 py-1.5 text-sm font-medium text-green-700 dark:text-green-300 bg-green-50 dark:bg-green-900/30 border border-green-300 dark:border-green-700 hover:bg-green-100 dark:hover:bg-green-900/50 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+											className="btn-success px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											{action.display_name}
 										</button>
@@ -1043,19 +1045,31 @@ const Reporting = () => {
 												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
 												onClick={(e) => e.stopPropagation()}
 											>
-												<input
-													type="checkbox"
-													checked={
+												<button
+													type="button"
+													onClick={(e) => {
+														e.stopPropagation();
+														handleSelectAll(
+															!(
+																selectedAlerts.size > 0 &&
+																selectedAlerts.size === alerts.length
+															),
+														);
+													}}
+													aria-label="Select all alerts"
+													aria-pressed={
 														selectedAlerts.size > 0 &&
 														selectedAlerts.size === alerts.length
 													}
-													onChange={(e) => {
-														e.stopPropagation();
-														handleSelectAll(e.target.checked);
-													}}
-													onClick={(e) => e.stopPropagation()}
-													className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded cursor-pointer"
-												/>
+													className="flex items-center"
+												>
+													{selectedAlerts.size > 0 &&
+													selectedAlerts.size === alerts.length ? (
+														<CheckSquare className="h-4 w-4 text-primary-600" />
+													) : (
+														<Square className="h-4 w-4 text-secondary-400" />
+													)}
+												</button>
 											</th>
 											<th
 												scope="col"
@@ -1123,22 +1137,35 @@ const Reporting = () => {
 										{alerts.map((alert) => (
 											<tr
 												key={alert.id}
-												className="hover:bg-secondary-50 dark:hover:bg-secondary-800"
+												className={
+													selectedAlerts.has(alert.id)
+														? "row-selected"
+														: "row-hover"
+												}
 											>
 												<td
 													className="px-4 py-2 whitespace-nowrap"
 													onClick={(e) => e.stopPropagation()}
 												>
-													<input
-														type="checkbox"
-														checked={selectedAlerts.has(alert.id)}
-														onChange={(e) => {
+													<button
+														type="button"
+														onClick={(e) => {
 															e.stopPropagation();
-															handleSelectAlert(alert.id, e.target.checked);
+															handleSelectAlert(
+																alert.id,
+																!selectedAlerts.has(alert.id),
+															);
 														}}
-														onClick={(e) => e.stopPropagation()}
-														className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded cursor-pointer"
-													/>
+														aria-label={`Select alert ${alert.title}`}
+														aria-pressed={selectedAlerts.has(alert.id)}
+														className="flex items-center"
+													>
+														{selectedAlerts.has(alert.id) ? (
+															<CheckSquare className="h-4 w-4 text-primary-600" />
+														) : (
+															<Square className="h-4 w-4 text-secondary-400" />
+														)}
+													</button>
 												</td>
 												<td
 													className="px-4 py-2 whitespace-nowrap cursor-pointer"
@@ -1554,7 +1581,7 @@ const Reporting = () => {
 													setShowAlertModal(false);
 													setSelectedAlert(null);
 												}}
-												className="btn-outline text-xs px-3 py-1 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-600 dark:text-red-400 dark:hover:bg-red-900"
+												className="btn-success text-xs px-3 py-1"
 												disabled={performActionMutation.isPending}
 											>
 												{action.display_name}

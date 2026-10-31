@@ -1510,6 +1510,7 @@ const Hosts = () => {
 							onSave={(autoUpdate) => handleAutoUpdateToggle(host, autoUpdate)}
 							trueLabel="Yes"
 							falseLabel="No"
+							ariaLabel={`Agent auto-update for ${host.friendly_name}`}
 						/>
 						{/* Warning badge when global auto-update is disabled */}
 						{!settings?.auto_update && host.auto_update && (
@@ -1822,7 +1823,26 @@ const Hosts = () => {
 		stale: "Stale",
 		awaiting: "Awaiting report",
 	};
+	const URL_FILTER_LABELS = {
+		needsUpdates: "Needs updates",
+		inactive: "Not reporting",
+		upToDate: "Up to date",
+		awaitingData: "Awaiting data",
+		stale: "Stale",
+		selected: "Selected hosts",
+	};
 	const activeFilterChips = [
+		urlFilter &&
+			URL_FILTER_LABELS[urlFilter] && {
+				key: "filter",
+				label: `Showing: ${URL_FILTER_LABELS[urlFilter]}`,
+				clear: () => updateFilters({ filter: "", selected: "" }),
+			},
+		searchParams.get("reboot") === "true" && {
+			key: "reboot",
+			label: "Showing: Needs reboot",
+			clear: () => updateFilters({ reboot: "" }),
+		},
 		groupFilter &&
 			groupFilter !== "all" && {
 				key: "group",
@@ -1835,7 +1855,8 @@ const Hosts = () => {
 				clear: () => updateFilters({ group: "" }),
 			},
 		statusFilter &&
-			statusFilter !== "all" && {
+			statusFilter !== "all" &&
+			(searchParams.get("status") || !URL_FILTER_LABELS[urlFilter]) && {
 				key: "status",
 				label: `Reporting: ${STATUS_LABELS[statusFilter] ?? statusFilter}`,
 				clear: () => updateFilters({ status: "", filter: "" }),
@@ -2315,7 +2336,7 @@ const Hosts = () => {
 					)}
 
 					<div className="flex-1 md:overflow-hidden">
-						{(!hosts || hosts.length === 0) &&
+						{(hostCounts?.total ?? hosts?.length ?? 0) === 0 &&
 						activeFilterChips.length === 0 &&
 						!searchTerm ? (
 							<div className="text-center py-8">

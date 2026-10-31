@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from "react";
 import { settingsAPI } from "../../utils/api";
 import { FORM_INPUT_CLASS } from "../FormInput";
 import ServerUrlCorsWarning from "../ServerUrlCorsWarning";
+import Toggle from "../ui/Toggle";
 
 const ProtocolUrlTab = () => {
 	const protocolId = useId();
@@ -293,29 +294,13 @@ const ProtocolUrlTab = () => {
 								caution on production systems as this reduces security.
 							</p>
 						</div>
-						<button
-							type="button"
+						<Toggle
 							id={ignoreSslId}
-							onClick={() =>
-								handleInputChange(
-									"ignoreSslSelfSigned",
-									!formData.ignoreSslSelfSigned,
-								)
+							checked={Boolean(formData.ignoreSslSelfSigned)}
+							onChange={(value) =>
+								handleInputChange("ignoreSslSelfSigned", value)
 							}
-							className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-								formData.ignoreSslSelfSigned
-									? "bg-warning-500 dark:bg-warning-600"
-									: "bg-secondary-200 dark:bg-secondary-600"
-							}`}
-						>
-							<span
-								className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-									formData.ignoreSslSelfSigned
-										? "translate-x-5"
-										: "translate-x-0"
-								}`}
-							/>
-						</button>
+						/>
 					</div>
 				</div>
 

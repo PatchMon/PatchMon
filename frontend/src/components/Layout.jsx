@@ -2,6 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
+	BarChart3,
+	Bell,
+	BookOpen,
+	Calendar,
 	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
@@ -9,10 +13,15 @@ import {
 	Container,
 	CreditCard,
 	GitBranch,
+	HardDrive,
+	History,
+	Layers,
 	LayoutDashboard,
 	Link2,
+	ListChecks,
 	LogOut,
 	Menu,
+	Network,
 	Package,
 	Plus,
 	RefreshCw,
@@ -21,6 +30,7 @@ import {
 	Settings,
 	Shield,
 	UserCircle,
+	Users,
 	Wrench,
 	X,
 } from "lucide-react";
@@ -57,6 +67,15 @@ import Tooltip from "./ui/Tooltip";
 
 const SHORTCUT_PASSTHROUGH = '[data-shortcuts="off"], .xterm';
 const menuDepth = (mode) => (mode === "settings" ? 1 : 0);
+
+const navChildClass = (active, mobile) =>
+	`flex items-center gap-2 rounded px-2 transition-colors ${
+		mobile ? "min-h-[44px] py-2 text-sm" : "py-1 text-[13px]"
+	} ${
+		active
+			? "text-primary-600 dark:text-primary-400 font-medium"
+			: "text-secondary-500 dark:text-white hover:text-secondary-900 dark:hover:text-primary-400"
+	}`;
 const SETTINGS_ALIAS_PATHS = ["/options", "/users", "/permissions"];
 const MENU_INTENT_WINDOW_MS = 1500;
 
@@ -351,11 +370,16 @@ const Layout = ({ children }) => {
 				const patchingLocked = !hasModule("patching");
 				const policiesLocked = !hasModule("patching_policies");
 				const patchingChildren = [
-					{ name: "Overview", href: "/patching?tab=overview" },
-					{ name: "Runs & History", href: "/patching?tab=runs" },
+					{
+						name: "Overview",
+						href: "/patching?tab=overview",
+						icon: LayoutDashboard,
+					},
+					{ name: "Runs & History", href: "/patching?tab=runs", icon: History },
 					{
 						name: "Policies",
 						href: "/patching?tab=policies",
+						icon: Shield,
 						lockedModule: policiesLocked ? "patching_policies" : null,
 						lockedTier: policiesLocked
 							? getRequiredTier("patching_policies")
@@ -382,11 +406,23 @@ const Layout = ({ children }) => {
 					lockedModule: complianceLocked ? "compliance" : null,
 					lockedTier: complianceLocked ? getRequiredTier("compliance") : null,
 					children: [
-						{ name: "Overview", href: "/compliance?tab=overview" },
-						{ name: "Hosts", href: "/compliance?tab=hosts" },
-						{ name: "Scan Results", href: "/compliance?tab=scan-results" },
-						{ name: "History", href: "/compliance?tab=history" },
-						{ name: "Settings", href: "/compliance?tab=settings" },
+						{
+							name: "Overview",
+							href: "/compliance?tab=overview",
+							icon: BarChart3,
+						},
+						{ name: "Hosts", href: "/compliance?tab=hosts", icon: Users },
+						{
+							name: "Scan Results",
+							href: "/compliance?tab=scan-results",
+							icon: ListChecks,
+						},
+						{ name: "History", href: "/compliance?tab=history", icon: History },
+						{
+							name: "Settings",
+							href: "/compliance?tab=settings",
+							icon: Settings,
+						},
 					],
 				});
 			}
@@ -396,20 +432,41 @@ const Layout = ({ children }) => {
 				// which require the alerts_advanced module (Plus tier).
 				const alertLifecycleLocked = !hasModule("alerts_advanced");
 				const reportingChildren = [
-					{ name: "Overview", href: "/reporting?tab=overview" },
-					{ name: "Alerts", href: "/reporting?tab=alerts" },
+					{
+						name: "Overview",
+						href: "/reporting?tab=overview",
+						icon: LayoutDashboard,
+					},
+					{
+						name: "Alerts",
+						href: "/reporting?tab=alerts",
+						icon: AlertTriangle,
+					},
 					{
 						name: "Alert Lifecycle",
 						href: "/reporting?tab=alert-settings",
+						icon: Settings,
 						lockedModule: alertLifecycleLocked ? "alerts_advanced" : null,
 						lockedTier: alertLifecycleLocked
 							? getRequiredTier("alerts_advanced")
 							: null,
 					},
-					{ name: "Destinations", href: "/reporting?tab=destinations" },
-					{ name: "Event Rules", href: "/reporting?tab=rules" },
-					{ name: "Scheduled Reports", href: "/reporting?tab=reports" },
-					{ name: "Delivery Log", href: "/reporting?tab=log" },
+					{
+						name: "Destinations",
+						href: "/reporting?tab=destinations",
+						icon: Bell,
+					},
+					{
+						name: "Event Rules",
+						href: "/reporting?tab=rules",
+						icon: GitBranch,
+					},
+					{
+						name: "Scheduled Reports",
+						href: "/reporting?tab=reports",
+						icon: Calendar,
+					},
+					{ name: "Delivery Log", href: "/reporting?tab=log", icon: BookOpen },
 				];
 				opsItems.push({
 					name: "Reporting",
@@ -430,12 +487,16 @@ const Layout = ({ children }) => {
 					lockedModule: dockerLocked ? "docker" : null,
 					lockedTier: dockerLocked ? getRequiredTier("docker") : null,
 					children: [
-						{ name: "Stacks", href: "/docker?tab=stacks" },
-						{ name: "Containers", href: "/docker?tab=containers" },
-						{ name: "Images", href: "/docker?tab=images" },
-						{ name: "Volumes", href: "/docker?tab=volumes" },
-						{ name: "Networks", href: "/docker?tab=networks" },
-						{ name: "Hosts", href: "/docker?tab=hosts" },
+						{ name: "Stacks", href: "/docker?tab=stacks", icon: Layers },
+						{
+							name: "Containers",
+							href: "/docker?tab=containers",
+							icon: Container,
+						},
+						{ name: "Images", href: "/docker?tab=images", icon: Package },
+						{ name: "Volumes", href: "/docker?tab=volumes", icon: HardDrive },
+						{ name: "Networks", href: "/docker?tab=networks", icon: Network },
+						{ name: "Hosts", href: "/docker?tab=hosts", icon: Server },
 					],
 				});
 			}
@@ -742,7 +803,7 @@ const Layout = ({ children }) => {
 			.replace(/[^a-z]+/g, "-")}`;
 
 	const renderSettingsGroupHeader = (section, open, containsActive, mobile) => {
-		const highlighted = !open && containsActive;
+		const highlighted = containsActive;
 		return (
 			<button
 				type="button"
@@ -781,30 +842,21 @@ const Layout = ({ children }) => {
 				open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
 			}`}
 		>
-			<ul className="ml-4 min-h-0 space-y-0.5 overflow-hidden border-l border-secondary-200 pl-2 dark:border-secondary-700">
+			<ul
+				className={`${mobile ? "ml-8" : "ml-7"} min-h-0 space-y-0.5 overflow-hidden border-l border-secondary-200 pl-2 pt-0.5 dark:border-secondary-700`}
+			>
 				{section.items.map((item) => {
 					const active = item.href === settingsNav.activeHref;
 					return (
 						<li key={item.href}>
 							<Link
 								to={item.href}
-								data-nav-active={(!mobile && active) || undefined}
 								aria-current={active ? "page" : undefined}
 								onClick={mobile ? () => setSidebarOpen(false) : undefined}
-								className={`group flex items-center text-sm font-medium transition-all duration-200 ${
-									mobile
-										? "rounded-md px-2 py-3 min-h-[44px]"
-										: "gap-x-2.5 rounded-lg leading-6 px-2 py-2 min-h-[36px]"
-								} ${
-									active
-										? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
-										: "text-secondary-600 dark:text-secondary-200 hover:text-primary-700 dark:hover:text-primary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700"
-								}`}
+								className={navChildClass(active, mobile)}
 							>
-								<item.icon
-									className={`h-5 w-5 shrink-0 ${mobile ? "mr-3" : ""}`}
-								/>
-								<span className="truncate">{item.name}</span>
+								<item.icon className="h-4 w-4 shrink-0" />
+								<span>{item.name}</span>
 								{item.lockedTier && <TierBadge tier={item.lockedTier} />}
 							</Link>
 						</li>
@@ -1334,16 +1386,18 @@ const Layout = ({ children }) => {
 																		) : (
 																			<Link
 																				to={child.href}
-																				className={`text-[13px] py-1 px-2 rounded transition-colors flex items-center gap-2 ${
+																				className={navChildClass(
 																					isNavChildActive(
 																						location,
 																						subItem,
 																						child,
-																					)
-																						? "text-primary-600 dark:text-primary-400 font-medium"
-																						: "text-secondary-500 dark:text-white hover:text-secondary-900 dark:hover:text-primary-400"
-																				}`}
+																					),
+																					false,
+																				)}
 																			>
+																				{child.icon && (
+																					<child.icon className="h-4 w-4 shrink-0" />
+																				)}
 																				<span>{child.name}</span>
 																				{child.lockedTier && (
 																					<TierBadge tier={child.lockedTier} />
@@ -1572,17 +1626,19 @@ const Layout = ({ children }) => {
 																	) : (
 																		<Link
 																			to={child.href}
-																			className={`text-sm py-2 px-2 rounded transition-colors min-h-[44px] flex items-center gap-2 ${
+																			className={navChildClass(
 																				isNavChildActive(
 																					location,
 																					subItem,
 																					child,
-																				)
-																					? "text-primary-600 dark:text-primary-400 font-medium"
-																					: "text-secondary-500 dark:text-white hover:text-secondary-900 dark:hover:text-primary-400"
-																			}`}
+																				),
+																				true,
+																			)}
 																			onClick={() => setSidebarOpen(false)}
 																		>
+																			{child.icon && (
+																				<child.icon className="h-4 w-4 shrink-0" />
+																			)}
 																			<span>{child.name}</span>
 																			{child.lockedTier && (
 																				<TierBadge tier={child.lockedTier} />

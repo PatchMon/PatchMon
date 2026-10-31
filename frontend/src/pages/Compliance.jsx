@@ -48,6 +48,7 @@ import { getDoughnutOptions } from "../components/compliance/widgets/chartOption
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
+import Toggle from "../components/ui/Toggle";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
 import { useTabParam } from "../hooks/useTabParam";
@@ -1049,17 +1050,16 @@ const Compliance = () => {
 											</select>
 										</div>
 										<div className="flex items-center gap-2">
-											<input
-												type="checkbox"
+											<Toggle
 												id="enableRemediation"
+												size="sm"
 												checked={bulkScanOptions.enableRemediation}
-												onChange={(e) =>
+												onChange={(checked) =>
 													setBulkScanOptions((prev) => ({
 														...prev,
-														enableRemediation: e.target.checked,
+														enableRemediation: checked,
 													}))
 												}
-												className="w-4 h-4 rounded bg-secondary-700 border-secondary-600"
 											/>
 											<label
 												htmlFor="enableRemediation"

@@ -14,6 +14,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { authAPI, versionAPI } from "../utils/api";
 import ModalPortal from "./ui/ModalPortal";
+import Toggle from "./ui/Toggle";
 
 // Closing the modal or finishing the last step calls `acceptReleaseNotes` so
 // the version is marked read even if the user skips later steps.
@@ -399,24 +400,11 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 												</div>
 											)}
 										</div>
-										<button
-											type="button"
-											role="switch"
-											aria-checked={optIn}
-											aria-labelledby={stayUpdatedId}
-											onClick={() => setOptIn((v) => !v)}
-											className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-												optIn
-													? "bg-primary-600 dark:bg-primary-500"
-													: "bg-secondary-200 dark:bg-secondary-600"
-											}`}
-										>
-											<span
-												className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-													optIn ? "translate-x-5" : "translate-x-0"
-												}`}
-											/>
-										</button>
+										<Toggle
+											checked={optIn}
+											onChange={setOptIn}
+											ariaLabelledby={stayUpdatedId}
+										/>
 									</div>
 								</div>
 							</div>

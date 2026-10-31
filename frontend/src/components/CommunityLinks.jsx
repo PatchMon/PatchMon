@@ -6,6 +6,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import {
+	Activity,
 	BookOpen,
 	Bug,
 	CreditCard,
@@ -35,6 +36,7 @@ export const ICON_MAP = {
 	docs: BookOpen,
 	website: Globe,
 	trust: ShieldCheck,
+	status: Activity,
 	billing: CreditCard,
 };
 
@@ -50,6 +52,7 @@ export const ICON_COLORS = {
 	docs: "",
 	website: "",
 	trust: "",
+	status: "",
 	billing: "",
 };
 

@@ -13,6 +13,7 @@ import { useNavigate } from "react-router-dom";
 import { LoginCommunityLinks } from "../components/CommunityLinks";
 import DiscordIcon from "../components/DiscordIcon";
 import AmbientBackground from "../components/glass/AmbientBackground";
+import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
@@ -998,22 +999,15 @@ const Login = () => {
 								</p>
 							</div>
 
-							<div className="flex items-center">
-								<input
-									id={rememberMeId}
-									name="remember_me"
-									type="checkbox"
-									checked={tfaData.remember_me}
-									onChange={handleTfaInputChange}
-									className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded"
-								/>
-								<label
-									htmlFor={rememberMeId}
-									className="ml-2 block text-sm text-secondary-900 dark:text-secondary-200"
-								>
-									Remember me on this computer (skip TFA for 30 days)
-								</label>
-							</div>
+							<Toggle
+								id={rememberMeId}
+								checked={tfaData.remember_me}
+								onChange={(value) =>
+									setTfaData((prev) => ({ ...prev, remember_me: value }))
+								}
+								label="Remember me on this computer"
+								description="Skip two-factor authentication on this computer for 30 days"
+							/>
 
 							{error && (
 								<div className="bg-danger-50 border border-danger-200 rounded-md p-3">

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
 import {
 	AlertTriangle,
 	Check,
@@ -11,6 +12,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import Toggle from "../../components/ui/Toggle";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { formatAlertType } from "../../utils/alertLabels";
@@ -156,23 +158,6 @@ const groupConfigsByCategory = (configs) => {
 	}
 	return ordered;
 };
-
-const Toggle = ({ checked, onChange, disabled }) => (
-	<button
-		type="button"
-		onClick={() => onChange(!checked)}
-		disabled={disabled}
-		className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-			checked
-				? "bg-primary-600 dark:bg-primary-500"
-				: "bg-secondary-200 dark:bg-secondary-600"
-		} disabled:opacity-50 disabled:cursor-not-allowed`}
-	>
-		<span
-			className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${checked ? "translate-x-5" : "translate-x-1"}`}
-		/>
-	</button>
-);
 
 const AlertSettings = () => {
 	const queryClient = useQueryClient();
@@ -483,6 +468,8 @@ const AlertSettings = () => {
 																		)
 																	}
 																	disabled={dis}
+																	size="sm"
+																	ariaLabel={`Enable ${formatAlertType(c.alert_type)} alerts`}
 																/>
 															</td>
 															<td className={TD}>
@@ -677,6 +664,8 @@ const AlertSettings = () => {
 																				)
 																			}
 																			disabled={dis}
+																			size="sm"
+																			ariaLabel={`Auto-assign ${formatAlertType(c.alert_type)} alerts`}
 																		/>
 																		{c.auto_assign_enabled && (
 																			<select
@@ -834,7 +823,8 @@ const AlertSettings = () => {
 										alerts_enabled: !alertsEnabled,
 									})
 								}
-								disabled={updateSettingsMutation.isPending}
+								loading={updateSettingsMutation.isPending}
+								ariaLabel="Alerts system"
 							/>
 							<span className="text-sm font-medium text-secondary-700 dark:text-white">
 								{alertsEnabled ? "Enabled" : "Disabled"}

@@ -71,6 +71,7 @@ import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import EmphasisFrame from "../components/ui/EmphasisFrame";
 import FitText from "../components/ui/FitText";
 import ModalPortal from "../components/ui/ModalPortal";
+import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
@@ -1317,38 +1318,20 @@ const HostDetail = () => {
 									</p>
 								</div>
 								<div className="flex-shrink-0">
-									<button
-										type="button"
-										onClick={() =>
+									<Toggle
+										size="sm"
+										checked={Boolean(
+											integrationsData?.data?.integrations?.docker,
+										)}
+										onChange={(enabled) =>
 											toggleIntegrationMutation.mutate({
 												integrationName: "docker",
-												enabled: !integrationsData?.data?.integrations?.docker,
+												enabled,
 											})
 										}
-										disabled={toggleIntegrationMutation.isPending}
-										title={
-											integrationsData?.data?.integrations?.docker
-												? "Disable Docker integration"
-												: "Enable Docker integration"
-										}
-										className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors after:absolute after:-inset-3 after:content-[''] md:after:hidden focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-											integrationsData?.data?.integrations?.docker
-												? "bg-primary-600 dark:bg-primary-500"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										} ${
-											toggleIntegrationMutation.isPending
-												? "opacity-50 cursor-not-allowed"
-												: ""
-										}`}
-									>
-										<span
-											className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-												integrationsData?.data?.integrations?.docker
-													? "translate-x-5"
-													: "translate-x-1"
-											}`}
-										/>
-									</button>
+										loading={toggleIntegrationMutation.isPending}
+										ariaLabel="Docker integration"
+									/>
 								</div>
 							</div>
 							{!wsStatus?.connected &&
@@ -1756,59 +1739,46 @@ const HostDetail = () => {
 									<p className="text-xs font-medium text-secondary-600 dark:text-white">
 										Scanner Types
 									</p>
-									<label className="flex items-center justify-between gap-2 min-h-[44px] md:min-h-0 cursor-pointer">
-										<span className="text-xs text-secondary-700 dark:text-white">
-											OpenSCAP (CIS Benchmarks)
-										</span>
-										<input
-											type="checkbox"
-											checked={
-												integrationsData?.data?.compliance_openscap_enabled ??
-												integrationsData?.compliance_openscap_enabled ??
-												true
-											}
-											onChange={(e) => {
-												adminHostsAPI
-													.setComplianceScanners(hostId, {
-														openscap_enabled: e.target.checked,
-													})
-													.then(() => refetchIntegrations())
-													.catch(() => {});
-											}}
-											className="h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500"
-										/>
-									</label>
-									<label className="flex items-center justify-between gap-2 min-h-[44px] md:min-h-0 cursor-pointer">
-										<div className="flex flex-col">
-											<span className="text-xs text-secondary-700 dark:text-white">
-												Docker Bench
-											</span>
-											{!integrationsData?.data?.integrations?.docker && (
-												<span className="text-[10px] text-secondary-400">
-													Docker integration not enabled
-												</span>
-											)}
-										</div>
-										<input
-											type="checkbox"
-											checked={
-												integrationsData?.data
-													?.compliance_docker_bench_enabled ??
-												integrationsData?.compliance_docker_bench_enabled ??
-												false
-											}
-											disabled={!integrationsData?.data?.integrations?.docker}
-											onChange={(e) => {
-												adminHostsAPI
-													.setComplianceScanners(hostId, {
-														docker_bench_enabled: e.target.checked,
-													})
-													.then(() => refetchIntegrations())
-													.catch(() => {});
-											}}
-											className="h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500 disabled:opacity-40"
-										/>
-									</label>
+									<Toggle
+										size="sm"
+										label="OpenSCAP (CIS Benchmarks)"
+										checked={
+											integrationsData?.data?.compliance_openscap_enabled ??
+											integrationsData?.compliance_openscap_enabled ??
+											true
+										}
+										onChange={(checked) => {
+											adminHostsAPI
+												.setComplianceScanners(hostId, {
+													openscap_enabled: checked,
+												})
+												.then(() => refetchIntegrations())
+												.catch(() => {});
+										}}
+									/>
+									<Toggle
+										size="sm"
+										label="Docker Bench"
+										description={
+											integrationsData?.data?.integrations?.docker
+												? undefined
+												: "Docker integration not enabled"
+										}
+										checked={
+											integrationsData?.data?.compliance_docker_bench_enabled ??
+											integrationsData?.compliance_docker_bench_enabled ??
+											false
+										}
+										disabled={!integrationsData?.data?.integrations?.docker}
+										onChange={(checked) => {
+											adminHostsAPI
+												.setComplianceScanners(hostId, {
+													docker_bench_enabled: checked,
+												})
+												.then(() => refetchIntegrations())
+												.catch(() => {});
+										}}
+									/>
 								</div>
 							)}
 						</div>
@@ -2317,22 +2287,13 @@ const HostDetail = () => {
 										Agent Auto-update
 									</p>
 									<div className="flex items-center gap-2">
-										<button
-											type="button"
-											onClick={handleAutoUpdateToggle}
-											disabled={toggleAutoUpdateMutation.isPending}
-											className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-												host.auto_update
-													? "bg-primary-600 dark:bg-primary-500"
-													: "bg-secondary-200 dark:bg-secondary-600"
-											}`}
-										>
-											<span
-												className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-													host.auto_update ? "translate-x-5" : "translate-x-1"
-												}`}
-											/>
-										</button>
+										<Toggle
+											size="sm"
+											checked={Boolean(host.auto_update)}
+											onChange={() => handleAutoUpdateToggle()}
+											loading={toggleAutoUpdateMutation.isPending}
+											ariaLabel="Agent auto-update"
+										/>
 										{/* Warning badge when global auto-update is disabled */}
 										{!settings?.auto_update && host.auto_update && (
 											<span
@@ -3227,22 +3188,13 @@ const HostDetail = () => {
 											Agent Auto-update
 										</p>
 										<div className="flex items-center gap-2">
-											<button
-												type="button"
-												onClick={handleAutoUpdateToggle}
-												disabled={toggleAutoUpdateMutation.isPending}
-												className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-													host.auto_update
-														? "bg-primary-600 dark:bg-primary-500"
-														: "bg-secondary-200 dark:bg-secondary-600"
-												}`}
-											>
-												<span
-													className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-														host.auto_update ? "translate-x-5" : "translate-x-1"
-													}`}
-												/>
-											</button>
+											<Toggle
+												size="sm"
+												checked={Boolean(host.auto_update)}
+												onChange={() => handleAutoUpdateToggle()}
+												loading={toggleAutoUpdateMutation.isPending}
+												ariaLabel="Agent auto-update"
+											/>
 											{/* Warning badge when global auto-update is disabled */}
 											{!settings?.auto_update && host.auto_update && (
 												<span

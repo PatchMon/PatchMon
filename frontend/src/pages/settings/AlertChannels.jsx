@@ -28,6 +28,7 @@ import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
+import Toggle from "../../components/ui/Toggle";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
@@ -754,18 +755,11 @@ const DestinationModal = ({
 									/>
 								</div>
 								<div className="flex items-end pb-1">
-									<label className="flex items-center gap-2 text-sm text-secondary-700 dark:text-white">
-										<div
-											className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors ${enabled ? "bg-primary-600 dark:bg-primary-500" : "bg-secondary-200 dark:bg-secondary-600"}`}
-											onClick={() => setEnabled(!enabled)}
-											onKeyDown={() => {}}
-										>
-											<span
-												className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${enabled ? "translate-x-5" : "translate-x-1"}`}
-											/>
-										</div>
-										Enabled
-									</label>
+									<Toggle
+										checked={enabled}
+										onChange={setEnabled}
+										label="Enabled"
+									/>
 								</div>
 							</div>
 							{renderFields()}
@@ -1070,14 +1064,11 @@ const RouteModal = ({
 						</div>
 					)}
 
-					<label className="flex items-center gap-2 text-sm text-secondary-700 dark:text-white">
-						<input
-							type="checkbox"
-							checked={form.enabled}
-							onChange={(e) => upd("enabled", e.target.checked)}
-						/>
-						Enabled
-					</label>
+					<Toggle
+						checked={form.enabled}
+						onChange={(value) => upd("enabled", value)}
+						label="Enabled"
+					/>
 				</div>
 				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end gap-2 sticky bottom-0 bg-white dark:bg-secondary-800">
 					<button type="button" className="btn-outline" onClick={onClose}>
@@ -1425,14 +1416,11 @@ const ReportModal = ({
 							/>
 						</div>
 						<div className="flex items-end pb-1">
-							<label className="flex items-center gap-2 text-sm text-secondary-700 dark:text-white">
-								<input
-									type="checkbox"
-									checked={form.enabled}
-									onChange={(e) => upd("enabled", e.target.checked)}
-								/>
-								Enabled
-							</label>
+							<Toggle
+								checked={form.enabled}
+								onChange={(value) => upd("enabled", value)}
+								label="Enabled"
+							/>
 						</div>
 					</div>
 				</div>
@@ -1795,25 +1783,18 @@ export const NotificationPanel = ({ panel }) => {
 												</td>
 												<td className={TD}>{d.display_name}</td>
 												<td className={TD}>
-													<button
-														type="button"
-														onClick={() =>
+													<Toggle
+														checked={Boolean(d.enabled)}
+														onChange={(value) =>
 															updateDest.mutate({
 																id: d.id,
-																body: { enabled: !d.enabled },
+																body: { enabled: value },
 															})
 														}
 														disabled={updateDest.isPending}
-														className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-															d.enabled
-																? "bg-primary-600 dark:bg-primary-500"
-																: "bg-secondary-200 dark:bg-secondary-600"
-														} disabled:opacity-50`}
-													>
-														<span
-															className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${d.enabled ? "translate-x-5" : "translate-x-1"}`}
-														/>
-													</button>
+														size="sm"
+														ariaLabel={`Enable ${d.display_name}`}
+													/>
 												</td>
 												<td className={`${TD} flex items-center gap-2`}>
 													{!isBuiltIn && (

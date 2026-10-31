@@ -10,6 +10,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import Toggle from "../../components/ui/Toggle";
 import { discordAPI } from "../../utils/api";
 
 const DiscordSettings = () => {
@@ -103,24 +104,12 @@ const DiscordSettings = () => {
 							Allow users to log in and link their Discord accounts
 						</p>
 					</div>
-					<button
-						type="button"
-						onClick={handleToggleEnabled}
-						disabled={updateMutation.isPending}
-						className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[#5865F2] focus:ring-offset-2 ${
-							settings?.discord_oauth_enabled
-								? "bg-[#5865F2]"
-								: "bg-secondary-300 dark:bg-secondary-600"
-						}`}
-					>
-						<span
-							className={`inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-								settings?.discord_oauth_enabled
-									? "translate-x-5"
-									: "translate-x-0"
-							}`}
-						/>
-					</button>
+					<Toggle
+						checked={Boolean(settings?.discord_oauth_enabled)}
+						onChange={handleToggleEnabled}
+						loading={updateMutation.isPending}
+						ariaLabel="Enable Discord OAuth"
+					/>
 				</div>
 			</div>
 

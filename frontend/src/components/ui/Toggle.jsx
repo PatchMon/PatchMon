@@ -22,6 +22,7 @@ const Toggle = ({
 	label,
 	description,
 	ariaLabel,
+	ariaLabelledby,
 	disabled = false,
 	loading = false,
 	size = "md",
@@ -41,8 +42,8 @@ const Toggle = ({
 			id={switchId}
 			role="switch"
 			aria-checked={Boolean(checked)}
-			aria-labelledby={label ? labelId : undefined}
-			aria-label={label ? undefined : ariaLabel}
+			aria-labelledby={label ? labelId : ariaLabelledby}
+			aria-label={label || ariaLabelledby ? undefined : ariaLabel}
 			aria-describedby={description ? descriptionId : undefined}
 			aria-busy={loading || undefined}
 			disabled={inactive}

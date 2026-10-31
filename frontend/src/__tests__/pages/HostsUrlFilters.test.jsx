@@ -307,7 +307,7 @@ describe("existing deep links into /hosts still apply", () => {
 		);
 		expect(params().has("connection")).toBe(false);
 		fireEvent.click(
-			screen.getByRole("button", { name: "Remove filter Reporting: Stale" }),
+			screen.getByRole("button", { name: "Remove filter Showing: Stale" }),
 		);
 		expect(params().has("filter")).toBe(false);
 		expect(
@@ -324,7 +324,7 @@ describe("existing deep links into /hosts still apply", () => {
 		fireEvent.click(connection);
 		await waitFor(() =>
 			expect(document.activeElement).toBe(
-				screen.getByRole("button", { name: "Remove filter Reporting: Stale" }),
+				screen.getByRole("button", { name: "Remove filter Showing: Stale" }),
 			),
 		);
 		fireEvent.click(document.activeElement);

@@ -27,6 +27,7 @@ import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PatchWizard from "../components/PatchWizard";
+import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -587,18 +588,16 @@ const PackageDetail = () => {
 								/>
 							</div>
 							{/* Only pending update filter */}
-							<label className="inline-flex items-center gap-2 text-sm text-secondary-700 dark:text-white select-none whitespace-nowrap cursor-pointer">
-								<input
-									type="checkbox"
-									checked={onlyPending}
-									onChange={(e) => {
-										setOnlyPending(e.target.checked);
-										setCurrentPage(1);
-									}}
-									className="h-4 w-4 rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500"
-								/>
-								Only pending update
-							</label>
+							<Toggle
+								checked={onlyPending}
+								onChange={(value) => {
+									setOnlyPending(value);
+									setCurrentPage(1);
+								}}
+								label="Only pending update"
+								size="sm"
+								className="whitespace-nowrap"
+							/>
 							{/* Patch selected button */}
 							{canManageHosts() && selectedHostIds.size > 0 && (
 								<button

@@ -3,6 +3,7 @@ import { Bar } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import FitChart from "../../charts/FitChart";
+import Toggle from "../../ui/Toggle";
 import { getBarOptions } from "./chartOptions";
 
 const ROW_LABELS = ["OpenSCAP", "Docker Bench"];
@@ -103,17 +104,12 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 					Benchmark Distribution
 				</h3>
-				<label className="flex items-center gap-2 cursor-pointer">
-					<input
-						type="checkbox"
-						checked={show_skipped}
-						onChange={(e) => set_show_skipped(e.target.checked)}
-						className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500"
-					/>
-					<span className="text-sm text-secondary-600 dark:text-white">
-						Show skipped
-					</span>
-				</label>
+				<Toggle
+					checked={show_skipped}
+					onChange={set_show_skipped}
+					label="Show skipped"
+					size="sm"
+				/>
 			</div>
 			<div className="h-48 sm:h-56 w-full flex-1 min-h-0">
 				{has_data ? (

@@ -28,6 +28,7 @@ import {
 import { Link, useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
+import Toggle from "../components/ui/Toggle";
 import {
 	formatDateOnly,
 	formatRelativeTime,
@@ -518,21 +519,15 @@ const RepositoryDetail = () => {
 								/>
 							</div>
 							<div className="flex items-center">
-								<input
-									type="checkbox"
+								<Toggle
 									id={isActiveId}
 									checked={formData.is_active}
-									onChange={(e) =>
-										setFormData({ ...formData, is_active: e.target.checked })
+									onChange={(value) =>
+										setFormData({ ...formData, is_active: value })
 									}
-									className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded"
+									label="Repository is active"
+									size="sm"
 								/>
-								<label
-									htmlFor={isActiveId}
-									className="ml-2 block text-sm text-secondary-900 dark:text-white"
-								>
-									Repository is active
-								</label>
 							</div>
 						</div>
 					) : (

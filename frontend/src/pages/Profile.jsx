@@ -34,6 +34,7 @@ import { useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
 import { FORM_INPUT_CLASS } from "../components/FormInput";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
+import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
 import { THEME_PRESETS, useColorTheme } from "../contexts/ColorThemeContext";
 import { useConfirm } from "../contexts/ConfirmContext";
@@ -121,6 +122,7 @@ const Profile = () => {
 	const emailId = useId();
 	const firstNameId = useId();
 	const reduceMotionLabelId = useId();
+	const themeLabelId = useId();
 	const lastNameId = useId();
 	const currentPasswordId = useId();
 	const newPasswordId = useId();
@@ -624,7 +626,10 @@ const Profile = () => {
 													)}
 												</div>
 												<div className="min-w-0">
-													<p className="text-sm font-medium text-secondary-900 dark:text-white truncate">
+													<p
+														id={themeLabelId}
+														className="text-sm font-medium text-secondary-900 dark:text-white truncate"
+													>
 														{isDark ? "Dark Mode" : "Light Mode"}
 													</p>
 													<p className="text-xs text-secondary-500 dark:text-white truncate">
@@ -634,22 +639,11 @@ const Profile = () => {
 													</p>
 												</div>
 											</div>
-											<button
-												type="button"
-												onClick={toggleTheme}
-												className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-													isDark ? "bg-primary-600" : "bg-secondary-200"
-												}`}
-												role="switch"
-												aria-checked={isDark}
-											>
-												<span
-													aria-hidden="true"
-													className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-														isDark ? "translate-x-5" : "translate-x-0"
-													}`}
-												/>
-											</button>
+											<Toggle
+												checked={isDark}
+												onChange={toggleTheme}
+												ariaLabelledby={themeLabelId}
+											/>
 										</div>
 									</div>
 
@@ -717,25 +711,11 @@ const Profile = () => {
 															</p>
 														</div>
 													</div>
-													<button
-														type="button"
-														onClick={() => setReduceMotion(!reduceMotion)}
-														className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-															reduceMotion
-																? "bg-primary-600"
-																: "bg-secondary-200"
-														}`}
-														role="switch"
-														aria-checked={reduceMotion}
-														aria-labelledby={reduceMotionLabelId}
-													>
-														<span
-															aria-hidden="true"
-															className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-																reduceMotion ? "translate-x-5" : "translate-x-0"
-															}`}
-														/>
-													</button>
+													<Toggle
+														checked={reduceMotion}
+														onChange={setReduceMotion}
+														ariaLabelledby={reduceMotionLabelId}
+													/>
 												</div>
 											</div>
 										)}

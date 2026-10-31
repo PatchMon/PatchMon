@@ -12,6 +12,7 @@ import {
 	Shield,
 } from "lucide-react";
 import { useState } from "react";
+import Toggle from "../../components/ui/Toggle";
 import { formatDate } from "../../utils/api";
 
 // These bypass the shared axios client, which rejects on non-2xx. Raw fetch
@@ -198,26 +199,13 @@ const SettingsMetrics = () => {
 							global adoption. Data is sent automatically every 24 hours.
 						</p>
 					</div>
-					<button
-						type="button"
-						onClick={() =>
-							toggleMetricsMutation.mutate(!metricsSettings?.metrics_enabled)
-						}
-						disabled={toggleMetricsMutation.isPending}
-						className={`ml-4 relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-							metricsSettings?.metrics_enabled
-								? "bg-primary-600"
-								: "bg-secondary-200 dark:bg-secondary-700"
-						} ${toggleMetricsMutation.isPending ? "opacity-50" : ""}`}
-					>
-						<span
-							className={`inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-								metricsSettings?.metrics_enabled
-									? "translate-x-5"
-									: "translate-x-0"
-							}`}
-						/>
-					</button>
+					<Toggle
+						checked={Boolean(metricsSettings?.metrics_enabled)}
+						onChange={(value) => toggleMetricsMutation.mutate(value)}
+						loading={toggleMetricsMutation.isPending}
+						ariaLabel="Enable Anonymous Metrics"
+						className="ml-4"
+					/>
 				</div>
 
 				{/* Status */}

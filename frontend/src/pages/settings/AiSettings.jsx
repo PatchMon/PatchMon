@@ -10,6 +10,7 @@ import {
 	X,
 } from "lucide-react";
 import { useState } from "react";
+import Toggle from "../../components/ui/Toggle";
 import { aiAPI } from "../../utils/api";
 
 const AiSettings = () => {
@@ -128,22 +129,12 @@ const AiSettings = () => {
 							Enable AI-powered terminal assistance in the SSH terminal
 						</p>
 					</div>
-					<button
-						type="button"
-						onClick={handleToggleEnabled}
-						disabled={updateMutation.isPending}
-						className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-							settings?.ai_enabled
-								? "bg-primary-600"
-								: "bg-secondary-300 dark:bg-secondary-600"
-						}`}
-					>
-						<span
-							className={`inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-								settings?.ai_enabled ? "translate-x-5" : "translate-x-0"
-							}`}
-						/>
-					</button>
+					<Toggle
+						checked={Boolean(settings?.ai_enabled)}
+						onChange={handleToggleEnabled}
+						loading={updateMutation.isPending}
+						ariaLabel="Enable AI Assistant"
+					/>
 				</div>
 			</div>
 

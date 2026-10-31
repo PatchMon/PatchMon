@@ -1,6 +1,6 @@
 import { ExternalLink, Link2, Star, X } from "lucide-react";
-import { useRef } from "react";
-import { ICON_COLORS, ICON_MAP, useCommunityLinks } from "./CommunityLinks";
+import { Fragment, useRef } from "react";
+import { ICON_MAP, useCommunityLinks } from "./CommunityLinks";
 import ModalPortal from "./ui/ModalPortal";
 import { useDialogFocus } from "./ui/useDialogFocus";
 
@@ -8,6 +8,7 @@ const RESOURCE_IDS = [
 	"docs",
 	"roadmap",
 	"github_issues",
+	"status",
 	"website",
 	"trust",
 	"billing",
@@ -21,10 +22,40 @@ const COMMUNITY_IDS = [
 	"buymeacoffee",
 ];
 
+const LINK_ICON_COLOURS = {
+	discord: "text-[#5865F2] dark:text-[#8b93f8]",
+	linkedin: "text-[#0A66C2] dark:text-[#4b9bef]",
+	youtube: "text-[#FF0000] dark:text-[#ff4d4d]",
+	github: "text-secondary-900 dark:text-white",
+	buymeacoffee: "text-amber-600 dark:text-amber-400",
+	docs: "text-green-600 dark:text-green-400",
+	roadmap: "text-amber-600 dark:text-amber-400",
+	github_issues: "text-red-600 dark:text-red-400",
+	website: "text-blue-600 dark:text-blue-400",
+	trust: "text-teal-600 dark:text-teal-400",
+	status: "text-emerald-600 dark:text-emerald-400",
+	email: "text-sky-600 dark:text-sky-400",
+	billing: "text-indigo-600 dark:text-indigo-400",
+};
+
 const displayUrl = (url = "") =>
 	url.startsWith("mailto:")
 		? url.slice("mailto:".length)
 		: url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+
+const UrlText = ({ text }) => {
+	let offset = 0;
+	return (text.match(/[^/.@]*[/.@]?/g) ?? []).filter(Boolean).map((part) => {
+		const key = offset;
+		offset += part.length;
+		return (
+			<Fragment key={key}>
+				{key > 0 && <wbr />}
+				{part}
+			</Fragment>
+		);
+	});
+};
 
 const statText = (link) => {
 	if (!link.stat || link.id === "email") return null;
@@ -52,15 +83,19 @@ const LinkRow = ({ link, onDonate }) => {
 			onClick={handleClick}
 			className="flex items-center gap-3 rounded-lg border border-secondary-200 bg-white px-3 py-2.5 min-h-[44px] transition-colors hover:bg-secondary-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-secondary-600 dark:bg-secondary-800 dark:hover:bg-secondary-700"
 		>
-			<Icon
-				className={`h-5 w-5 flex-shrink-0 text-secondary-600 dark:text-white ${ICON_COLORS[link.id] || ""}`}
-			/>
+			<span aria-hidden="true" className="flex flex-shrink-0">
+				<Icon
+					className={`h-5 w-5 flex-shrink-0 ${
+						LINK_ICON_COLOURS[link.id] ?? "text-secondary-600 dark:text-white"
+					}`}
+				/>
+			</span>
 			<span className="flex-1 min-w-0">
-				<span className="block text-sm font-medium text-secondary-900 dark:text-white truncate">
+				<span className="block text-sm font-medium text-secondary-900 dark:text-white break-words">
 					{link.label}
 				</span>
-				<span className="block text-xs text-secondary-500 dark:text-white/70 truncate">
-					{displayUrl(link.url)}
+				<span className="block text-xs text-secondary-500 dark:text-white/70 break-words">
+					<UrlText text={displayUrl(link.url)} />
 				</span>
 			</span>
 			{stat && (
@@ -124,7 +159,7 @@ const LinksModal = ({ isOpen, onClose, onDonate }) => {
 						<button
 							type="button"
 							onClick={onClose}
-							className="rounded p-1 text-secondary-400 hover:bg-secondary-100 hover:text-secondary-600 dark:hover:bg-secondary-700 min-h-[44px] min-w-[44px] flex items-center justify-center"
+							className="rounded p-1 text-secondary-500 dark:text-secondary-400 hover:bg-secondary-100 hover:text-secondary-600 dark:hover:bg-secondary-700 min-h-[44px] min-w-[44px] flex items-center justify-center"
 							aria-label="Close"
 						>
 							<X className="h-5 w-5" />

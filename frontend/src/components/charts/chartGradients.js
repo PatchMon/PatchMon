@@ -65,8 +65,33 @@ export const cacheSize = (chart) => cache.get(chart)?.size ?? 0;
 
 const pick = (value, index) => (Array.isArray(value) ? value[index] : value);
 
+export const FALLBACK_PALETTE = [
+	"#6B7280",
+	"#3B82F6",
+	"#8B5CF6",
+	"#06B6D4",
+	"#EC4899",
+	"#84CC16",
+];
+
+// A missing or scriptable colour would otherwise paint black until hover.
+export const colourAt = (colors, index) => {
+	const c = pick(colors, index);
+	if (typeof c === "string" && c.trim()) return c;
+	const used = new Set(
+		(Array.isArray(colors) ? colors : [colors]).filter(
+			(x) => typeof x === "string",
+		),
+	);
+	const free = FALLBACK_PALETTE.filter((p) => !used.has(p));
+	const list = free.length ? free : FALLBACK_PALETTE;
+	return list[index % list.length];
+};
+
+const solidAt = (colors) => (ctx) => colourAt(colors, ctx?.dataIndex ?? 0);
+
 export const arcGradient = (colors) => (ctx) => {
-	const base = pick(colors, ctx.dataIndex);
+	const base = colourAt(colors, ctx?.dataIndex ?? 0);
 	const el = ctx.element;
 	const area = ctx.chart?.chartArea;
 	if (!el || !area || !parseColor(base)) return base;
@@ -92,7 +117,7 @@ export const arcGradient = (colors) => (ctx) => {
 };
 
 export const barGradient = (colors, horizontal) => (ctx) => {
-	const base = pick(colors, ctx.dataIndex);
+	const base = colourAt(colors, ctx?.dataIndex ?? 0);
 	const area = ctx.chart?.chartArea;
 	if (!area || !parseColor(base)) return base;
 	const geometry = `${Math.round(area.left)},${Math.round(area.top)},${Math.round(area.right)},${Math.round(area.bottom)}`;
@@ -135,7 +160,8 @@ export const decorateArcDatasets = (datasets) =>
 		return {
 			...d,
 			backgroundColor: arcGradient(d.backgroundColor),
-			hoverBackgroundColor: d.hoverBackgroundColor ?? d.backgroundColor,
+			hoverBackgroundColor:
+				d.hoverBackgroundColor ?? solidAt(d.backgroundColor),
 			...(single ? { borderWidth: 0, borderRadius: 0, spacing: 0 } : {}),
 		};
 	});
@@ -147,7 +173,8 @@ export const decorateBarDatasets = (datasets, horizontal) =>
 			: {
 					...d,
 					backgroundColor: barGradient(d.backgroundColor, horizontal),
-					hoverBackgroundColor: d.hoverBackgroundColor ?? d.backgroundColor,
+					hoverBackgroundColor:
+						d.hoverBackgroundColor ?? solidAt(d.backgroundColor),
 				},
 	);
 

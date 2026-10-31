@@ -1,5 +1,9 @@
 import { Chart } from "chart.js";
-import { decorateArcDatasets, decorateBarDatasets } from "./chartGradients";
+import {
+	colourAt,
+	decorateArcDatasets,
+	decorateBarDatasets,
+} from "./chartGradients";
 
 let measureCtx;
 
@@ -297,23 +301,9 @@ const ARC_LEGEND_MIN = 110;
 const ARC_WRAP_SLACK = 1.6;
 const ARC_MIN_RATIO = 0.7;
 
-const FALLBACK_COLOURS = [
-	"#3B82F6",
-	"#10B981",
-	"#F59E0B",
-	"#EF4444",
-	"#8B5CF6",
-	"#6B7280",
-];
-
 export const arcColours = (data) => {
 	const bg = data?.datasets?.[0]?.backgroundColor;
-	return (data?.labels ?? []).map((_, i) => {
-		const c = Array.isArray(bg) ? bg[i] : bg;
-		return typeof c === "string" && c
-			? c
-			: FALLBACK_COLOURS[i % FALLBACK_COLOURS.length];
-	});
+	return (data?.labels ?? []).map((_, i) => colourAt(bg, i));
 };
 
 const fitArc = (options, data, size, measure) => {

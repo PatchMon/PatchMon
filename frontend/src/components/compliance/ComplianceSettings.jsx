@@ -1,5 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Clock, Info, Save, Shield } from "lucide-react";
+import {
+	ChevronDown,
+	Clock,
+	Info,
+	RefreshCw,
+	Save,
+	Shield,
+} from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
 import { settingsAPI } from "../../utils/api";
@@ -327,7 +334,7 @@ const ComplianceSettings = () => {
 				>
 					{updateMutation.isPending ? (
 						<>
-							<div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2" />
+							<RefreshCw className="h-4 w-4 mr-2 animate-spin" />
 							Saving...
 						</>
 					) : (

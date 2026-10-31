@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { arcColours } from "../../components/charts/chartFit";
 import {
+	arcGradient,
 	barGradient,
 	cacheSize,
+	colourAt,
 	decorateArcDatasets,
 	lighten,
 	parseColor,
@@ -61,5 +63,28 @@ describe("chartGradients", () => {
 		expect(colours[0]).toMatch(/^#/);
 		expect(typeof colours[0]).toBe("string");
 		expect(colours[1]).toBe("#10B981");
+	});
+
+	it("returns the solid base colour before the chart area exists", () => {
+		const chart = { ctx: {}, chartArea: undefined };
+		expect(arcGradient(["#10B981"])({ chart, dataIndex: 0 })).toBe("#10B981");
+		expect(barGradient(["#3B82F6"], false)({ chart, dataIndex: 0 })).toBe(
+			"#3B82F6",
+		);
+	});
+
+	it("never returns a missing colour for a slice beyond the colour list", () => {
+		const colors = ["#10B981", "#F59E0B", "#EF4444"];
+		const fill = arcGradient(colors)({
+			chart: { ctx: {}, chartArea: undefined },
+			dataIndex: 3,
+		});
+		expect(typeof fill).toBe("string");
+		expect(colors).not.toContain(fill);
+		expect(colourAt(colors, 3)).toBe(fill);
+		const [decorated] = decorateArcDatasets([
+			{ data: [4, 1, 0, 1], backgroundColor: colors },
+		]);
+		expect(decorated.hoverBackgroundColor({ dataIndex: 3 })).toBe(fill);
 	});
 });

@@ -13,6 +13,7 @@ import {
 import { invalidateHostScope } from "../utils/queryScopes";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import ModalPortal from "./ui/ModalPortal";
+import Toggle from "./ui/Toggle";
 
 const STEPS = [
 	{ key: 1, label: "Choose OS" },
@@ -470,62 +471,34 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							</p>
 							<ul className="space-y-0 border border-secondary-200 dark:border-secondary-600 rounded-lg divide-y divide-secondary-200 dark:divide-secondary-600 overflow-hidden">
 								<li className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white dark:bg-secondary-700/50">
-									<span className="text-sm font-medium text-secondary-900 dark:text-white">
-										Docker
-									</span>
-									<button
-										type="button"
-										role="switch"
-										aria-checked={formData.docker_enabled}
-										onClick={() =>
-											setFormData({
-												...formData,
-												docker_enabled: !formData.docker_enabled,
-											})
+									<Toggle
+										size="sm"
+										label={
+											<span className="text-sm font-medium text-secondary-900 dark:text-white">
+												Docker
+											</span>
 										}
-										className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-											formData.docker_enabled
-												? "bg-primary-600 dark:bg-primary-500"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										}`}
-									>
-										<span
-											className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-												formData.docker_enabled
-													? "translate-x-5"
-													: "translate-x-1"
-											}`}
-										/>
-									</button>
+										checked={formData.docker_enabled}
+										onChange={(v) =>
+											setFormData({ ...formData, docker_enabled: v })
+										}
+										className="w-full"
+									/>
 								</li>
 								<li className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white dark:bg-secondary-700/50">
-									<span className="text-sm font-medium text-secondary-900 dark:text-white">
-										Compliance
-									</span>
-									<button
-										type="button"
-										role="switch"
-										aria-checked={formData.compliance_enabled}
-										onClick={() =>
-											setFormData({
-												...formData,
-												compliance_enabled: !formData.compliance_enabled,
-											})
+									<Toggle
+										size="sm"
+										label={
+											<span className="text-sm font-medium text-secondary-900 dark:text-white">
+												Compliance
+											</span>
 										}
-										className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-											formData.compliance_enabled
-												? "bg-primary-600 dark:bg-primary-500"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										}`}
-									>
-										<span
-											className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-												formData.compliance_enabled
-													? "translate-x-5"
-													: "translate-x-1"
-											}`}
-										/>
-									</button>
+										checked={formData.compliance_enabled}
+										onChange={(v) =>
+											setFormData({ ...formData, compliance_enabled: v })
+										}
+										className="w-full"
+									/>
 								</li>
 							</ul>
 						</div>
@@ -574,28 +547,18 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 						<ServerUrlCorsWarning enabled={isOpen} />
 						{platform === "windows" && (
 							<div className="flex flex-wrap items-center gap-4">
-								<label className="flex items-center gap-2 cursor-pointer">
-									<input
-										type="checkbox"
-										checked={windowsIgnoreSsl}
-										onChange={(e) => setWindowsIgnoreSsl(e.target.checked)}
-										className="rounded border-secondary-400 text-primary-600 focus:ring-primary-500"
-									/>
-									<span className="text-sm text-secondary-600 dark:text-white">
-										Self-signed certificate (SSL bypass)
-									</span>
-								</label>
-								<label className="flex items-center gap-2 cursor-pointer">
-									<input
-										type="checkbox"
-										checked={windowsUseCurl}
-										onChange={(e) => setWindowsUseCurl(e.target.checked)}
-										className="rounded border-secondary-400 text-primary-600 focus:ring-primary-500"
-									/>
-									<span className="text-sm text-secondary-600 dark:text-white">
-										Use curl instead of Invoke-WebRequest (if download fails)
-									</span>
-								</label>
+								<Toggle
+									size="sm"
+									checked={windowsIgnoreSsl}
+									onChange={setWindowsIgnoreSsl}
+									label="Self-signed certificate (SSL bypass)"
+								/>
+								<Toggle
+									size="sm"
+									checked={windowsUseCurl}
+									onChange={setWindowsUseCurl}
+									label="Use curl instead of Invoke-WebRequest (if download fails)"
+								/>
 							</div>
 						)}
 						<div className="flex flex-col gap-2">

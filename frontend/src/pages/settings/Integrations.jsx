@@ -18,6 +18,7 @@ import { useEffect, useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
+import Toggle from "../../components/ui/Toggle";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
@@ -1585,34 +1586,13 @@ const Integrations = () => {
 										? "Full set of Checkmk import attributes (Host name, Alias, Monitored on site, IPv4, IPv6, SNMP community, Tag: Criticality, Tag: Networking Segment, Tag: Checkmk agent / API integrations, Tag: Piggyback, Tag: SNMP, Tag: IP address family). Empty columns can be filled in Checkmk or in the CSV before import."
 										: "Columns: hostname, IPv4 address, alias, and Checkmk agent tag (cmk-agent). Hostnames are limited to 240 characters per Checkmk."}
 								</p>
-								<div className="flex items-center gap-3 mb-4">
-									<button
-										id="checkmk-additional-fields"
-										type="button"
-										role="switch"
-										aria-checked={checkmk_additional_fields}
-										onClick={() => setCheckmkAdditionalFields((prev) => !prev)}
-										className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-secondary-900 ${
-											checkmk_additional_fields
-												? "bg-primary-600"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										}`}
-									>
-										<span
-											className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-												checkmk_additional_fields
-													? "translate-x-5"
-													: "translate-x-1"
-											}`}
-										/>
-									</button>
-									<label
-										htmlFor="checkmk-additional-fields"
-										className="text-sm font-medium text-secondary-700 dark:text-white cursor-pointer"
-									>
-										Add additional fields
-									</label>
-								</div>
+								<Toggle
+									id="checkmk-additional-fields"
+									checked={checkmk_additional_fields}
+									onChange={setCheckmkAdditionalFields}
+									label="Add additional fields"
+									className="mb-4 max-w-md"
+								/>
 								<p className="text-xs text-secondary-500 dark:text-white mb-4">
 									When enabled, the CSV includes all attributes from the Checkmk
 									import docs (section 6.1). PatchMon only fills hostname,
@@ -2117,23 +2097,12 @@ const Integrations = () => {
 
 											{/* Force Install Toggle */}
 											<div className="mb-3">
-												<label className="flex items-center gap-2 text-sm">
-													<input
-														type="checkbox"
-														checked={force_proxmox_install}
-														onChange={(e) =>
-															setForceProxmoxInstall(e.target.checked)
-														}
-														className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400 dark:bg-secondary-700"
-													/>
-													<span className="text-secondary-800 dark:text-secondary-200">
-														Force install (bypass broken packages)
-													</span>
-												</label>
-												<p className="text-xs text-secondary-600 dark:text-white mt-1">
-													Enable this if hosts have broken packages (CloudPanel,
-													WHM, etc.) that block apt-get operations
-												</p>
+												<Toggle
+													checked={force_proxmox_install}
+													onChange={setForceProxmoxInstall}
+													label="Force install (bypass broken packages)"
+													description="Enable this if hosts have broken packages (CloudPanel, WHM, etc.) that block apt-get operations"
+												/>
 											</div>
 
 											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -2183,23 +2152,12 @@ const Integrations = () => {
 
 											{/* Force Install Toggle */}
 											<div className="mb-3">
-												<label className="flex items-center gap-2 text-sm">
-													<input
-														type="checkbox"
-														checked={force_proxmox_install}
-														onChange={(e) =>
-															setForceProxmoxInstall(e.target.checked)
-														}
-														className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400 dark:bg-secondary-700"
-													/>
-													<span className="text-secondary-800 dark:text-secondary-200">
-														Force install (bypass broken packages)
-													</span>
-												</label>
-												<p className="text-xs text-secondary-600 dark:text-white mt-1">
-													Enable this if hosts have broken packages (CloudPanel,
-													WHM, etc.) that block apt-get operations
-												</p>
+												<Toggle
+													checked={force_proxmox_install}
+													onChange={setForceProxmoxInstall}
+													label="Force install (bypass broken packages)"
+													description="Enable this if hosts have broken packages (CloudPanel, WHM, etc.) that block apt-get operations"
+												/>
 											</div>
 
 											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">

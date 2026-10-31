@@ -29,7 +29,9 @@ import {
 	Tooltip,
 } from "chart.js";
 import {
+	Activity,
 	AlertTriangle,
+	BarChart3,
 	CheckCircle,
 	ChevronRight,
 	Eye,
@@ -48,13 +50,7 @@ import {
 	WifiOff,
 	X,
 } from "lucide-react";
-import {
-	useCallback,
-	useEffect,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Bar, Doughnut, Line, Pie } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import {
@@ -91,9 +87,7 @@ import {
 	PatchRunStatusBoxes,
 	PatchRunsByType,
 } from "../components/patching/widgets";
-import FitText from "../components/ui/FitText";
-import { measureInElement } from "../components/ui/measureDom";
-import StatCardBody from "../components/ui/StatCardBody";
+import StatPill from "../components/ui/StatPill";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
@@ -142,73 +136,6 @@ const DASHBOARD_REFRESH_KEYS = [
 	["alerts"],
 	["alert-stats"],
 ];
-
-const QuickStatsCard = ({ items }) => {
-	const gridRef = useRef(null);
-	const [compact, setCompact] = useState(false);
-	const valueKey = items.map((i) => i.value).join("|");
-
-	useLayoutEffect(() => {
-		const grid = gridRef.current;
-		if (!grid) return undefined;
-		const values = valueKey.split("|");
-		const measure = () => {
-			const card = grid.parentElement;
-			if (!card || card.clientWidth === 0) return;
-			const wide = window.matchMedia("(min-width: 640px)").matches;
-			const padding = wide ? 16 : 12;
-			const gap = wide ? 12 : 8;
-			const column = (card.clientWidth - padding * 2 - gap * 3) / 4;
-			const widest = Math.max(
-				...values.map((v) =>
-					measureInElement(grid, v, {
-						fontSize: wide ? "20px" : "18px",
-						fontWeight: "700",
-					}),
-				),
-			);
-			setCompact(widest > column - 1);
-		};
-		measure();
-		document.fonts?.ready?.then(measure);
-		if (typeof ResizeObserver === "undefined") return undefined;
-		const observer = new ResizeObserver(measure);
-		observer.observe(grid.parentElement);
-		return () => observer.disconnect();
-	}, [valueKey]);
-
-	return (
-		<div
-			className={`card ${compact ? "p-3" : "p-3 sm:p-4"} w-full h-full flex flex-col min-h-0`}
-		>
-			<div
-				ref={gridRef}
-				className={`grid ${compact ? "grid-cols-2 gap-x-3 gap-y-2" : "grid-cols-4 gap-2 sm:gap-3"} flex-1 min-h-0 items-center content-center`}
-			>
-				{items.map((item) => (
-					<div key={item.label[0]} className="text-center min-w-0">
-						<div
-							className={`${compact ? "text-base" : "text-lg sm:text-xl"} font-bold whitespace-nowrap ${item.valueClass}`}
-							title={item.value}
-						>
-							{item.display}
-						</div>
-						<FitText
-							text={item.label}
-							className="text-xs text-secondary-500 dark:text-white/70"
-						/>
-						{!compact && (
-							<FitText
-								text={item.sub}
-								className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60"
-							/>
-						)}
-					</div>
-				))}
-			</div>
-		</div>
-	);
-};
 
 // Drag-to-resize handle on the right edge of a card in edit mode
 const CARD_RESIZE_PIXELS_PER_COLUMN = 40;
@@ -320,6 +247,13 @@ const SortableDashboardCard = ({ card_id, render_card }) => {
 			<div className="min-h-0 flex-1 overflow-auto">{render_card(card_id)}</div>
 		</div>
 	);
+};
+
+const UPDATE_STATUS_COLOURS = {
+	upToDate: "#10B981",
+	needsUpdates: "#F59E0B",
+	inactive: "#EF4444",
+	awaitingData: "#6B7280",
 };
 
 const decoratePackageTrends = (d) =>
@@ -959,8 +893,14 @@ const Dashboard = () => {
 		6: "lg:grid-cols-6",
 	};
 
+	const STATS_GRID_COLS = {
+		2: "grid-cols-2",
+		3: "grid-cols-2 md:grid-cols-3",
+		4: "grid-cols-2 md:grid-cols-3 lg:grid-cols-4",
+		5: "grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5",
+		6: "grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6",
+	};
 	// Fixed row heights so card heights match between edit mode and normal view (no dynamic jump when reordering)
-	const STATS_ROW_HEIGHT = "grid-auto-rows-[8rem]";
 	const CHARTS_ROW_HEIGHT = "grid-auto-rows-[320px]";
 	const FULLWIDTH_ROW_HEIGHT = "grid-auto-rows-[300px]";
 
@@ -968,11 +908,10 @@ const Dashboard = () => {
 	const getGroupClassNameForLayout = (cardType, layout) => {
 		const stats_cols = layout?.stats_columns ?? 6;
 		const charts_cols = layout?.charts_columns ?? 4;
-		const stats_lg = GRID_COLS_CLASS[stats_cols] ?? "lg:grid-cols-6";
 		const charts_lg = GRID_COLS_CLASS[charts_cols] ?? "lg:grid-cols-4";
 		switch (cardType) {
 			case "stats":
-				return `grid grid-cols-2 sm:grid-cols-3 ${stats_lg} gap-3 sm:gap-4 ${STATS_ROW_HEIGHT}`;
+				return `grid ${STATS_GRID_COLS[stats_cols] ?? STATS_GRID_COLS[6]} gap-2 sm:gap-3`;
 			case "charts":
 				return `grid grid-cols-1 ${charts_lg} gap-4 sm:gap-6 ${CHARTS_ROW_HEIGHT}`;
 			case "widecharts":
@@ -1002,205 +941,122 @@ const Dashboard = () => {
 		return COL_SPAN_CLASS[span] ?? "";
 	};
 
+	const statPillEditClass = dashboard_edit_mode ? "pl-11 pr-11" : "";
+
 	// Helper function to render a card by ID
 	const renderCard = (cardId) => {
 		switch (cardId) {
 			case "hostsNeedingReboot":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={RotateCcw}
+						iconClass="text-orange-600"
+						label="Needs Reboots"
+						short="Reboots"
+						value={<CountUp value={stats.cards.hostsNeedingReboot} />}
 						onClick={handleNeedsRebootClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleNeedsRebootClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={RotateCcw}
-							iconClass="text-orange-600"
-							label="Needs Reboots"
-							value={<CountUp value={stats.cards.hostsNeedingReboot} />}
-						/>
-					</button>
+					/>
 				);
 			case "totalHosts":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={Server}
+						iconClass="text-primary-600"
+						label="Total Hosts"
+						value={<CountUp value={stats.cards.totalHosts} />}
 						onClick={handleTotalHostsClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleTotalHostsClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={Server}
-							iconClass="text-primary-600"
-							label="Total Hosts"
-							value={<CountUp value={stats.cards.totalHosts} />}
-						/>
-					</button>
+					/>
 				);
 
 			case "hostsNeedingUpdates":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={AlertTriangle}
+						iconClass="text-warning-600"
+						label="Needs Updating"
+						short="Updating"
+						value={<CountUp value={stats.cards.hostsNeedingUpdates} />}
 						onClick={handleHostsNeedingUpdatesClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleHostsNeedingUpdatesClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={AlertTriangle}
-							iconClass="text-warning-600"
-							label="Needs Updating"
-							value={<CountUp value={stats.cards.hostsNeedingUpdates} />}
-						/>
-					</button>
+					/>
 				);
 
 			case "upToDateHosts":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={CheckCircle}
+						iconClass="text-success-600"
+						label="Up to date"
+						value={<CountUp value={stats.cards.upToDateHosts} />}
 						onClick={handleUpToDateClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleUpToDateClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={CheckCircle}
-							iconClass="text-success-600"
-							label="Up to date"
-							value={<CountUp value={stats.cards.upToDateHosts} />}
-						/>
-					</button>
+					/>
 				);
 
 			case "totalOutdatedPackages":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={Package}
+						iconClass="text-secondary-600"
+						label="Outdated Packages"
+						short="Outdated"
+						value={<CountUp value={stats.cards.totalOutdatedPackages} />}
 						onClick={handleOutdatedPackagesClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleOutdatedPackagesClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={Package}
-							iconClass="text-secondary-600"
-							label="Outdated Packages"
-							value={<CountUp value={stats.cards.totalOutdatedPackages} />}
-						/>
-					</button>
+					/>
 				);
 
 			case "securityUpdates":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={Shield}
+						iconClass="text-danger-600"
+						label="Security Updates"
+						short="Sec. Updates"
+						value={<CountUp value={stats.cards.securityUpdates} />}
 						onClick={handleSecurityUpdatesClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleSecurityUpdatesClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={Shield}
-							iconClass="text-danger-600"
-							label="Security Updates"
-							value={<CountUp value={stats.cards.securityUpdates} />}
-						/>
-					</button>
+					/>
 				);
 
 			case "totalHostGroups":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={Folder}
+						iconClass="text-primary-600"
+						label="Host Groups"
+						short="Groups"
+						value={<CountUp value={stats.cards.totalHostGroups} />}
 						onClick={handleHostGroupsClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleHostGroupsClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={Folder}
-							iconClass="text-primary-600"
-							label="Host Groups"
-							value={<CountUp value={stats.cards.totalHostGroups} />}
-						/>
-					</button>
+					/>
 				);
 
 			case "totalUsers":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={Users}
+						iconClass="text-success-600"
+						label="Users"
+						value={<CountUp value={stats.cards.totalUsers} />}
 						onClick={handleUsersClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleUsersClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={Users}
-							iconClass="text-success-600"
-							label="Users"
-							value={<CountUp value={stats.cards.totalUsers} />}
-						/>
-					</button>
+					/>
 				);
 
 			case "totalRepos":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={GitBranch}
+						iconClass="text-warning-600"
+						label="Repositories"
+						short="Repos"
+						value={<CountUp value={stats.cards.totalRepos} />}
 						onClick={handleRepositoriesClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleRepositoriesClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={GitBranch}
-							iconClass="text-warning-600"
-							label="Repositories"
-							short="Repos"
-							value={<CountUp value={stats.cards.totalRepos} />}
-						/>
-					</button>
+					/>
 				);
 
 			case "complianceStats": {
@@ -1209,28 +1065,17 @@ const Dashboard = () => {
 				const compliance_total =
 					compliance_dashboard?.summary?.hosts_with_compliance_enabled ?? 0;
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						className={statPillEditClass}
+						icon={Shield}
+						iconClass="text-primary-600"
+						label="Compliance"
+						value={
+							<CountUp value={`${compliance_compliant}/${compliance_total}`} />
+						}
+						suffix={compliance_total === 1 ? "host" : "hosts"}
 						onClick={handleComplianceClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleComplianceClick();
-							}
-						}}
-					>
-						<StatCardBody
-							icon={Shield}
-							iconClass="text-primary-600"
-							label="Compliance"
-							value={
-								<CountUp
-									value={`${compliance_compliant}/${compliance_total} ${compliance_total === 1 ? "host" : "hosts"}`}
-								/>
-							}
-						/>
-					</button>
+					/>
 				);
 			}
 
@@ -1746,39 +1591,55 @@ const Dashboard = () => {
 							)
 						: 0;
 
-				return (
-					<QuickStatsCard
-						items={[
-							{
-								value: `${updatePercentage}%`,
-								display: <CountUp value={`${updatePercentage}%`} />,
-								valueClass: "text-primary-600",
-								label: ["Need Updates", "Updates"],
-								sub: `${stats.cards.hostsNeedingUpdates}/${stats.cards.totalHosts}`,
-							},
-							{
-								value: String(stats.cards.securityUpdates),
-								display: <CountUp value={stats.cards.securityUpdates} />,
-								valueClass: "text-danger-600",
-								label: ["Security"],
-								sub: `${securityPercentage}%`,
-							},
-							{
-								value: `${onlinePercentage}%`,
-								display: <CountUp value={`${onlinePercentage}%`} />,
-								valueClass: "text-success-600",
-								label: ["Reporting"],
-								sub: `${onlineHosts}/${stats.cards.totalHosts}`,
-							},
-							{
-								value: String(avgPackagesPerHost),
-								display: <CountUp value={avgPackagesPerHost} />,
-								valueClass: "text-secondary-600",
-								label: ["Avg/Host", "Avg"],
-								sub: "outdated",
-							},
-						]}
-					/>
+				const quickPills = [
+					{
+						key: "updates",
+						icon: Package,
+						iconClass: "text-primary-600",
+						label: "Need Updates",
+						short: "Updates",
+						value: <CountUp value={`${updatePercentage}%`} />,
+						valueClass: "text-primary-600 dark:text-primary-400",
+						suffix: `${stats.cards.hostsNeedingUpdates}/${stats.cards.totalHosts}`,
+						onClick: handleHostsNeedingUpdatesClick,
+					},
+					{
+						key: "security",
+						icon: Shield,
+						iconClass: "text-danger-600",
+						label: "Security",
+						value: <CountUp value={stats.cards.securityUpdates} />,
+						valueClass: "text-danger-600 dark:text-danger-400",
+						suffix: `${securityPercentage}%`,
+						onClick: handleSecurityUpdatesClick,
+					},
+					{
+						key: "reporting",
+						icon: Activity,
+						iconClass: "text-success-600",
+						label: "Reporting",
+						value: <CountUp value={`${onlinePercentage}%`} />,
+						valueClass: "text-success-600 dark:text-success-400",
+						suffix: `${onlineHosts}/${stats.cards.totalHosts}`,
+						onClick: handleTotalHostsClick,
+					},
+					{
+						key: "avg",
+						icon: BarChart3,
+						iconClass: "text-secondary-500",
+						label: "Avg outdated per host",
+						short: "Avg/Host",
+						value: <CountUp value={avgPackagesPerHost} />,
+						onClick: handleOutdatedPackagesClick,
+					},
+				];
+				const pills = quickPills.map(({ key, ...pill }) => (
+					<StatPill key={key} {...pill} />
+				));
+				return dashboard_edit_mode ? (
+					<div className="grid grid-cols-2 gap-2 pt-10">{pills}</div>
+				) : (
+					pills
 				);
 			}
 
@@ -2361,11 +2222,9 @@ const Dashboard = () => {
 		datasets: [
 			{
 				data: stats.charts.updateStatusDistribution.map((item) => item.count),
-				backgroundColor: [
-					"#10B981", // Green - Up to date
-					"#F59E0B", // Yellow - Needs updates
-					"#EF4444", // Red - Not reporting
-				],
+				backgroundColor: stats.charts.updateStatusDistribution.map(
+					(item) => UPDATE_STATUS_COLOURS[item.filter],
+				),
 				borderWidth: 0,
 			},
 		],
@@ -2640,21 +2499,23 @@ const Dashboard = () => {
 																	card_id={card.cardId}
 																	render_card={renderCard}
 																/>
-																<CardResizeHandle
-																	card_id={card.cardId}
-																	col_span={card.col_span ?? 1}
-																	on_resize={(id, new_span) => {
-																		set_edit_mode_order((prev) =>
-																			prev
-																				? prev.map((c) =>
-																						c.cardId === id
-																							? { ...c, col_span: new_span }
-																							: c,
-																					)
-																				: prev,
-																		);
-																	}}
-																/>
+																{card.cardId !== "quickStats" && (
+																	<CardResizeHandle
+																		card_id={card.cardId}
+																		col_span={card.col_span ?? 1}
+																		on_resize={(id, new_span) => {
+																			set_edit_mode_order((prev) =>
+																				prev
+																					? prev.map((c) =>
+																							c.cardId === id
+																								? { ...c, col_span: new_span }
+																								: c,
+																						)
+																					: prev,
+																			);
+																		}}
+																	/>
+																)}
 																<button
 																	type="button"
 																	onClick={() =>
@@ -2773,7 +2634,11 @@ const Dashboard = () => {
 									{group.cards.map((card) => (
 										<div
 											key={`card-${card.cardId}`}
-											className={`h-full ${get_card_col_span_class(card)}`}
+											className={
+												card.cardId === "quickStats"
+													? "contents"
+													: `h-full ${get_card_col_span_class(card)}`
+											}
 										>
 											{renderCard(card.cardId)}
 										</div>

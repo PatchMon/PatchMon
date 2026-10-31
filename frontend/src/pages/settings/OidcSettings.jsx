@@ -11,6 +11,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import Toggle from "../../components/ui/Toggle";
 import { useToast } from "../../contexts/ToastContext";
 import { oidcAPI, permissionsAPI } from "../../utils/api";
 
@@ -46,20 +47,12 @@ const ToggleCard = ({ label, description, checked, onChange, disabled }) => (
 				{description}
 			</p>
 		</div>
-		<button
-			type="button"
-			onClick={onChange}
+		<Toggle
+			checked={Boolean(checked)}
+			onChange={onChange}
 			disabled={disabled}
-			className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors ${
-				checked ? "bg-primary-600" : "bg-secondary-300 dark:bg-secondary-600"
-			} disabled:opacity-50 disabled:cursor-not-allowed`}
-		>
-			<span
-				className={`inline-block h-5 w-5 transform rounded-md bg-white shadow transition ${
-					checked ? "translate-x-5" : "translate-x-0"
-				}`}
-			/>
-		</button>
+			ariaLabel={label}
+		/>
 	</div>
 );
 

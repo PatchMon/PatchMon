@@ -88,6 +88,7 @@ PatchMon uses a lightweight agent model:
 - [Metrics and Telemetry](#metrics-and-telemetry)
 - [Feature Roadmap](https://feedback.patchmon.net/roadmap) (request and vote on features)
 - [Report a Bug](https://github.com/PatchMon/PatchMon/issues) (bugs are tracked in GitHub, not the feedback portal)
+- [System Status](https://feedback.patchmon.net/status) (status of patchmon.net, PatchMon Cloud and the update check)
 - [YouTube](https://www.youtube.com/@patchmonTV)
 - [Discord Community](https://patchmon.net/discord)
 - [GitHub Repository](https://github.com/PatchMon/PatchMon)
@@ -169,7 +170,7 @@ This page is the map of the Settings area: what each page does, which permission
 
 Click **Settings** in the **System** section of the left sidebar, or go directly to `/settings`. The `/settings` address takes you to the first settings page you can use: **Server URL** if you have `can_manage_settings`, **Users** if you can view users, **Host Groups** if you can manage hosts, and **My Profile** otherwise.
 
-While you are in Settings, the left sidebar shows the settings menu in place of the main menu, and settings pages use the full width of the screen. To leave Settings, click **Main Menu** at the top of the sidebar: it takes you back to the page you were on before you opened Settings, or to the Dashboard. Each section of the settings menu opens and closes with its heading; the section holding the page you are on starts open, and PatchMon remembers which sections you open or close in this browser. A closed section that contains the current page stays highlighted. When the sidebar is collapsed to icons, each section shows as one icon: it opens the page you are on if you are already in that section, and otherwise the section's first page. On a phone, the settings menu is in the slide-out sidebar (open it with the menu button at the top left). Search stays available from anywhere with **Cmd+K** or **Ctrl+K**.
+While you are in Settings, the left sidebar shows the settings menu in place of the main menu, and settings pages use the full width of the screen. To leave Settings, click **Main Menu** at the top of the sidebar: it takes you back to the page you were on before you opened Settings, or to the Dashboard. Each section of the settings menu opens and closes with its heading; the section holding the page you are on starts open, and PatchMon remembers which sections you open or close in this browser. The heading of the section that contains the current page is highlighted, whether the section is open or closed. When the sidebar is collapsed to icons, each section shows as one icon: it opens the page you are on if you are already in that section, and otherwise the section's first page. On a phone, the settings menu is in the slide-out sidebar (open it with the menu button at the top left). Search stays available from anywhere with **Cmd+K** or **Ctrl+K**.
 
 The settings menu groups pages into four sections, and only shows the pages your role can use:
 

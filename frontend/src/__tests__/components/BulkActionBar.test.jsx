@@ -1,8 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import BulkActionBar from "../../components/BulkActionBar";
-import { tilesFitTwoColumns } from "../../components/compliance/widgets/StatTileGrid";
-import { pickStatLayout } from "../../components/ui/StatCardBody";
+import { pickTileMode } from "../../components/compliance/widgets/StatTileGrid";
 
 describe("BulkActionBar", () => {
 	it("renders nothing when closed", () => {
@@ -78,32 +77,24 @@ describe("BulkActionBar", () => {
 });
 
 describe("tile label fitting", () => {
-	it("switches the tile grid to one column when a label word cannot fit", () => {
+	it("puts the icon beside the label until the shortest labels no longer fit", () => {
 		expect(
-			tilesFitTwoColumns({ width: 300, labelWidths: [60], valueWidths: [10] }),
+			pickTileMode({ width: 300, valueWidths: [20], shortLabelWidths: [80] }),
+		).toBe("inline");
+		expect(
+			pickTileMode({ width: 140, valueWidths: [20], shortLabelWidths: [80] }),
+		).toBe("stacked");
+	});
+});
+
+describe("StatPill suffix", () => {
+	it("drops the suffix before the label has to shrink", async () => {
+		const { suffixFits } = await import("../../components/ui/StatPill");
+		expect(
+			suffixFits({ width: 216, shortLabel: 70, value: 40, suffix: 24 }),
 		).toBe(true);
 		expect(
-			tilesFitTwoColumns({ width: 182, labelWidths: [68], valueWidths: [10] }),
+			suffixFits({ width: 146, shortLabel: 70, value: 40, suffix: 24 }),
 		).toBe(false);
-	});
-
-	it("stacks the icon, then shortens, then hides a stat label", () => {
-		const measure = (t) => t.length * 7;
-		expect(
-			pickStatLayout({
-				width: 120,
-				labels: ["Repositories", "Repos"],
-				measure,
-			}),
-		).toEqual({ stacked: false, label: "Repositories" });
-		expect(
-			pickStatLayout({ width: 90, labels: ["Repositories", "Repos"], measure }),
-		).toEqual({ stacked: true, label: "Repositories" });
-		expect(
-			pickStatLayout({ width: 60, labels: ["Repositories", "Repos"], measure }),
-		).toEqual({ stacked: true, label: "Repos" });
-		expect(
-			pickStatLayout({ width: 30, labels: ["Repositories", "Repos"], measure }),
-		).toEqual({ stacked: true, label: null });
 	});
 });

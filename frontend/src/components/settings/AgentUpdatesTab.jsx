@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle, Save, Shield, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { settingsAPI } from "../../utils/api";
+import Toggle from "../ui/Toggle";
 
 const AgentUpdatesTab = () => {
 	const updateIntervalId = useId();
@@ -399,24 +400,11 @@ const AgentUpdatesTab = () => {
 							automatically enable this master switch.
 						</p>
 					</div>
-					<button
-						type="button"
+					<Toggle
 						id={autoUpdateId}
-						onClick={() =>
-							handleInputChange("autoUpdate", !formData.autoUpdate)
-						}
-						className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-							formData.autoUpdate
-								? "bg-primary-600 dark:bg-primary-500"
-								: "bg-secondary-200 dark:bg-secondary-600"
-						}`}
-					>
-						<span
-							className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-								formData.autoUpdate ? "translate-x-5" : "translate-x-0"
-							}`}
-						/>
-					</button>
+						checked={Boolean(formData.autoUpdate)}
+						onChange={(value) => handleInputChange("autoUpdate", value)}
+					/>
 				</div>
 
 				{/* Host Package Cache Refresh */}

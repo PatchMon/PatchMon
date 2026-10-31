@@ -11,6 +11,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { authAPI, settingsAPI } from "../utils/api";
 import { WizardCommunityLinks } from "./CommunityLinks";
 import FormInput, { FORM_INPUT_CLASS } from "./FormInput";
+import Toggle from "./ui/Toggle";
 import WizardTfaSetup from "./WizardTfaSetup";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -952,28 +953,13 @@ const FirstTimeWizard = () => {
 										later in Settings.
 									</p>
 								</div>
-								<button
-									type="button"
+								<Toggle
 									id={ignoreSslId}
-									onClick={() =>
-										updateWizardData({
-											ignoreSslSelfSigned: !wizardData.ignoreSslSelfSigned,
-										})
+									checked={wizardData.ignoreSslSelfSigned}
+									onChange={(next) =>
+										updateWizardData({ ignoreSslSelfSigned: next })
 									}
-									className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-										wizardData.ignoreSslSelfSigned
-											? "bg-primary-600 dark:bg-primary-500"
-											: "bg-secondary-200 dark:bg-secondary-600"
-									}`}
-								>
-									<span
-										className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-											wizardData.ignoreSslSelfSigned
-												? "translate-x-5"
-												: "translate-x-0"
-										}`}
-									/>
-								</button>
+								/>
 							</div>
 						</>
 					)}
@@ -1013,30 +999,13 @@ const FirstTimeWizard = () => {
 										</div>
 									)}
 								</div>
-								<button
-									type="button"
-									role="switch"
-									aria-checked={wizardData.newsletterSubscribed}
-									aria-labelledby={stayUpdatedId}
-									onClick={() =>
-										updateWizardData({
-											newsletterSubscribed: !wizardData.newsletterSubscribed,
-										})
+								<Toggle
+									checked={wizardData.newsletterSubscribed}
+									onChange={(next) =>
+										updateWizardData({ newsletterSubscribed: next })
 									}
-									className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-										wizardData.newsletterSubscribed
-											? "bg-primary-600 dark:bg-primary-500"
-											: "bg-secondary-200 dark:bg-secondary-600"
-									}`}
-								>
-									<span
-										className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-											wizardData.newsletterSubscribed
-												? "translate-x-5"
-												: "translate-x-0"
-										}`}
-									/>
-								</button>
+									ariaLabelledby={stayUpdatedId}
+								/>
 							</div>
 							{/* Honeypot - hidden */}
 							<input

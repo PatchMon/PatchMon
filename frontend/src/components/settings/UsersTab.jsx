@@ -35,6 +35,7 @@ import {
 } from "../../utils/api";
 import { isRenderableAvatarSrc } from "../../utils/avatar";
 import ModalPortal from "../ui/ModalPortal";
+import Toggle from "../ui/Toggle";
 import Tooltip from "../ui/Tooltip";
 import { useDialogFocus } from "../ui/useDialogFocus";
 
@@ -328,28 +329,6 @@ const fieldProps = (id, error, hint) => ({
 	}`,
 });
 
-const Switch = ({ checked, onChange, labelledBy, describedBy, disabled }) => (
-	<button
-		type="button"
-		role="switch"
-		aria-checked={checked}
-		aria-labelledby={labelledBy}
-		aria-describedby={describedBy}
-		onClick={() => onChange(!checked)}
-		disabled={disabled}
-		className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed ${
-			checked ? "bg-primary-600" : "bg-secondary-200"
-		}`}
-	>
-		<span
-			aria-hidden="true"
-			className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-				checked ? "translate-x-5" : "translate-x-0"
-			}`}
-		/>
-	</button>
-);
-
 const RoleOptions = ({ roles }) =>
 	roles && Array.isArray(roles) && roles.length > 0 ? (
 		roles.map((role) => (
@@ -399,8 +378,6 @@ const UsersTab = () => {
 	const { user: currentUser } = useAuth();
 	const { settings: publicSettings } = useSettings();
 	const isAdminMode = publicSettings?.admin_mode;
-	const signupLabelId = useId();
-	const signupDescId = useId();
 	const defaultRoleId = useId();
 	const [signupFormData, setSignupFormData] = useState({
 		signupEnabled: false,
@@ -1032,33 +1009,14 @@ const UsersTab = () => {
 						</h3>
 					</div>
 					<div className="px-6 py-4 space-y-4">
-						<div className="flex items-start justify-between gap-4 min-h-[44px]">
-							<div className="min-w-0">
-								<p
-									id={signupLabelId}
-									className="text-sm font-medium text-secondary-900 dark:text-white"
-								>
-									Enable user self-registration
-								</p>
-								<p
-									id={signupDescId}
-									className="mt-1 text-sm text-secondary-500 dark:text-secondary-400"
-								>
-									When enabled, users can create their own accounts through the
-									signup page. When disabled, only administrators can create
-									user accounts.
-								</p>
-							</div>
-							<Switch
-								checked={signupFormData.signupEnabled}
-								onChange={(value) => saveSignup({ signupEnabled: value })}
-								labelledBy={signupLabelId}
-								describedBy={signupDescId}
-								disabled={
-									settingsLoading || updateSignupSettingsMutation.isPending
-								}
-							/>
-						</div>
+						<Toggle
+							checked={signupFormData.signupEnabled}
+							onChange={(value) => saveSignup({ signupEnabled: value })}
+							disabled={settingsLoading}
+							loading={updateSignupSettingsMutation.isPending}
+							label="Enable user self-registration"
+							description="When enabled, users can create their own accounts through the signup page. When disabled, only administrators can create user accounts."
+						/>
 
 						{signupFormData.signupEnabled && (
 							<div>
@@ -1427,8 +1385,6 @@ const EditUserModal = ({
 	const editFirstNameId = useId();
 	const editLastNameId = useId();
 	const editRoleId = useId();
-	const activeLabelId = useId();
-	const activeDescId = useId();
 
 	const [formData, setFormData] = useState({
 		username: user?.username || "",
@@ -1592,30 +1548,14 @@ const EditUserModal = ({
 				</select>
 			</Field>
 
-			<div className="flex items-start justify-between gap-4 min-h-[44px]">
-				<div className="min-w-0">
-					<p
-						id={activeLabelId}
-						className="text-sm font-medium text-secondary-900 dark:text-white"
-					>
-						Account active
-					</p>
-					<p
-						id={activeDescId}
-						className="mt-0.5 text-xs text-secondary-500 dark:text-secondary-400"
-					>
-						Inactive users cannot sign in.
-					</p>
-				</div>
-				<Switch
-					checked={formData.is_active}
-					onChange={(value) =>
-						setFormData((prev) => ({ ...prev, is_active: value }))
-					}
-					labelledBy={activeLabelId}
-					describedBy={activeDescId}
-				/>
-			</div>
+			<Toggle
+				checked={formData.is_active}
+				onChange={(value) =>
+					setFormData((prev) => ({ ...prev, is_active: value }))
+				}
+				label="Account active"
+				description="Inactive users cannot sign in."
+			/>
 
 			{user.oidc_linked && (
 				<div className="border-t border-secondary-200 dark:border-secondary-600 pt-4">

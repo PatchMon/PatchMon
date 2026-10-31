@@ -11,6 +11,7 @@ import {
 import { useEffect, useId, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import ModalPortal from "../../components/ui/ModalPortal";
+import Toggle from "../../components/ui/Toggle";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
 import WaitingForConnection from "./WaitingForConnection";
 
@@ -283,49 +284,31 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 							{/* Force Install Toggle (Linux/FreeBSD only) */}
 							{!isWindowsHost && (
 								<div className="mb-3">
-									<label className="flex items-center gap-2 text-xs md:text-sm">
-										<input
-											type="checkbox"
-											checked={forceInstall}
-											onChange={(e) => setForceInstall(e.target.checked)}
-											className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400 dark:bg-secondary-700"
-										/>
-										<span className="text-primary-800 dark:text-primary-200">
-											Force install (bypass broken packages)
-										</span>
-									</label>
-									<p className="text-xs text-primary-600 dark:text-primary-400 mt-1">
-										Enable this if the target host has broken packages
-										(CloudPanel, WHM, etc.) that block apt-get operations
-									</p>
+									<Toggle
+										size="sm"
+										checked={forceInstall}
+										onChange={setForceInstall}
+										label="Force install (bypass broken packages)"
+										description="Enable this if the target host has broken packages (CloudPanel, WHM, etc.) that block apt-get operations"
+									/>
 								</div>
 							)}
 
 							{/* Windows options: SSL bypass and curl alternative */}
 							{isWindowsHost && (
 								<div className="mb-3 flex flex-wrap items-center gap-4">
-									<label className="flex items-center gap-2 cursor-pointer">
-										<input
-											type="checkbox"
-											checked={windowsIgnoreSsl}
-											onChange={(e) => setWindowsIgnoreSsl(e.target.checked)}
-											className="rounded border-secondary-400 text-primary-600 focus:ring-primary-500"
-										/>
-										<span className="text-xs md:text-sm text-primary-800 dark:text-primary-200">
-											Self-signed certificate (SSL bypass)
-										</span>
-									</label>
-									<label className="flex items-center gap-2 cursor-pointer">
-										<input
-											type="checkbox"
-											checked={windowsUseCurl}
-											onChange={(e) => setWindowsUseCurl(e.target.checked)}
-											className="rounded border-secondary-400 text-primary-600 focus:ring-primary-500"
-										/>
-										<span className="text-xs md:text-sm text-primary-800 dark:text-primary-200">
-											Use curl instead of Invoke-WebRequest
-										</span>
-									</label>
+									<Toggle
+										size="sm"
+										checked={windowsIgnoreSsl}
+										onChange={setWindowsIgnoreSsl}
+										label="Self-signed certificate (SSL bypass)"
+									/>
+									<Toggle
+										size="sm"
+										checked={windowsUseCurl}
+										onChange={setWindowsUseCurl}
+										label="Use curl instead of Invoke-WebRequest"
+									/>
 								</div>
 							)}
 
