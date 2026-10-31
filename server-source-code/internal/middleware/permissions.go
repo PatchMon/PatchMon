@@ -43,6 +43,11 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
+// HasPermission reports whether p grants the named permission.
+func HasPermission(p *models.RolePermission, perm string) bool {
+	return hasPermission(p, perm)
+}
+
 func hasPermission(p *models.RolePermission, perm string) bool {
 	switch perm {
 	case "can_view_dashboard":

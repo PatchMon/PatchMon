@@ -506,8 +506,7 @@ SELECT id, username, email, first_name, last_name, role, last_login, created_at,
 FROM users WHERE last_login IS NOT NULL ORDER BY last_login DESC LIMIT $1;
 
 -- name: GetRecentHosts :many
-SELECT id, friendly_name, hostname, last_update, status
-FROM hosts ORDER BY last_update DESC LIMIT $1;
+SELECT * FROM hosts ORDER BY last_update DESC LIMIT $1;
 
 -- name: GetUpdateTrends :many
 SELECT DATE(timestamp) as ts, COUNT(*)::int as cnt,

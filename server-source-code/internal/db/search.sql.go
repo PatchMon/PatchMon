@@ -13,121 +13,175 @@ const globalSearch = `-- name: GlobalSearch :many
 WITH host_results AS (
     SELECT
         id,
-        COALESCE(friendly_name, hostname, '') AS name,
+        COALESCE(friendly_name, hostname, '')::text AS name,
         'host'::text AS type,
-        COALESCE(os_type || ' ' || os_version, '') AS description
-    FROM hosts
-    WHERE friendly_name ILIKE '%' || $1::text || '%'
-       OR hostname ILIKE '%' || $1::text || '%'
-       OR ip ILIKE '%' || $1::text || '%'
-       OR notes ILIKE '%' || $1::text || '%'
-    ORDER BY last_update DESC NULLS LAST
-    LIMIT 5
+        COALESCE(os_type || ' ' || os_version, '')::text AS description,
+        1 AS cat,
+        ROW_NUMBER() OVER (ORDER BY last_update DESC NULLS LAST, id) AS rn
+    FROM (
+        SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id FROM hosts
+        WHERE $1::bool
+          AND (friendly_name ILIKE $2::text ESCAPE '\'
+            OR hostname ILIKE $2::text ESCAPE '\'
+            OR ip ILIKE $2::text ESCAPE '\'
+            OR notes ILIKE $2::text ESCAPE '\')
+        ORDER BY last_update DESC NULLS LAST, id
+        LIMIT $3::int
+    ) t
 ),
 package_results AS (
     SELECT
         id,
-        name,
+        name::text AS name,
         'package'::text AS type,
-        COALESCE(description, category, '') AS description
-    FROM packages
-    WHERE name ILIKE '%' || $1::text || '%'
-    ORDER BY name ASC
-    LIMIT 5
+        COALESCE(description, category, '')::text AS description,
+        2 AS cat,
+        ROW_NUMBER() OVER (ORDER BY name ASC, id) AS rn
+    FROM (
+        SELECT id, name, description, category, latest_version, created_at, updated_at FROM packages
+        WHERE $4::bool
+          AND name ILIKE $2::text ESCAPE '\'
+        ORDER BY name ASC, id
+        LIMIT $3::int
+    ) t
 ),
 repository_results AS (
     SELECT
         id,
-        name,
+        name::text AS name,
         'repository'::text AS type,
-        COALESCE(url, '') AS description
-    FROM repositories
-    WHERE name ILIKE '%' || $1::text || '%'
-       OR url ILIKE '%' || $1::text || '%'
-       OR description ILIKE '%' || $1::text || '%'
-    ORDER BY name ASC
-    LIMIT 5
+        COALESCE(url, '')::text AS description,
+        3 AS cat,
+        ROW_NUMBER() OVER (ORDER BY name ASC, id) AS rn
+    FROM (
+        SELECT id, name, url, distribution, components, repo_type, is_active, is_secure, priority, description, created_at, updated_at FROM repositories
+        WHERE $1::bool
+          AND (name ILIKE $2::text ESCAPE '\'
+            OR url ILIKE $2::text ESCAPE '\'
+            OR description ILIKE $2::text ESCAPE '\')
+        ORDER BY name ASC, id
+        LIMIT $3::int
+    ) t
 ),
 host_group_results AS (
     SELECT
         id,
-        name,
+        name::text AS name,
         'host_group'::text AS type,
-        COALESCE(description, '') AS description
-    FROM host_groups
-    WHERE name ILIKE '%' || $1::text || '%'
-       OR description ILIKE '%' || $1::text || '%'
-    ORDER BY name ASC
-    LIMIT 5
+        COALESCE(description, '')::text AS description,
+        4 AS cat,
+        ROW_NUMBER() OVER (ORDER BY name ASC, id) AS rn
+    FROM (
+        SELECT id, name, description, color, created_at, updated_at FROM host_groups
+        WHERE $1::bool
+          AND (name ILIKE $2::text ESCAPE '\'
+            OR description ILIKE $2::text ESCAPE '\')
+        ORDER BY name ASC, id
+        LIMIT $3::int
+    ) t
 ),
 user_results AS (
     SELECT
         id,
-        username AS name,
+        username::text AS name,
         'user'::text AS type,
-        COALESCE(email, '') || CASE WHEN first_name IS NOT NULL OR last_name IS NOT NULL
+        (COALESCE(email, '') || CASE WHEN first_name IS NOT NULL OR last_name IS NOT NULL
             THEN ' - ' || COALESCE(first_name, '') || ' ' || COALESCE(last_name, '')
-            ELSE '' END AS description
-    FROM users
-    WHERE username ILIKE '%' || $1::text || '%'
-       OR email ILIKE '%' || $1::text || '%'
-       OR first_name ILIKE '%' || $1::text || '%'
-       OR last_name ILIKE '%' || $1::text || '%'
-    ORDER BY username ASC
-    LIMIT 5
+            ELSE '' END)::text AS description,
+        5 AS cat,
+        ROW_NUMBER() OVER (ORDER BY username ASC, id) AS rn
+    FROM (
+        SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users
+        WHERE $5::bool
+          AND (username ILIKE $2::text ESCAPE '\'
+            OR email ILIKE $2::text ESCAPE '\'
+            OR first_name ILIKE $2::text ESCAPE '\'
+            OR last_name ILIKE $2::text ESCAPE '\')
+        ORDER BY username ASC, id
+        LIMIT $3::int
+    ) t
 ),
 docker_container_results AS (
     SELECT
         id,
-        name,
+        name::text AS name,
         'docker_container'::text AS type,
-        image_name || ':' || image_tag || ' (' || status || ')' AS description
-    FROM docker_containers
-    WHERE name ILIKE '%' || $1::text || '%'
-       OR image_name ILIKE '%' || $1::text || '%'
-       OR container_id ILIKE '%' || $1::text || '%'
-    ORDER BY name ASC
-    LIMIT 5
+        COALESCE(image_name || ':' || image_tag || ' (' || status || ')', '')::text AS description,
+        6 AS cat,
+        ROW_NUMBER() OVER (ORDER BY name ASC, id) AS rn
+    FROM (
+        SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, ports, labels, created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest FROM docker_containers
+        WHERE $6::bool
+          AND (name ILIKE $2::text ESCAPE '\'
+            OR image_name ILIKE $2::text ESCAPE '\'
+            OR container_id ILIKE $2::text ESCAPE '\')
+        ORDER BY name ASC, id
+        LIMIT $3::int
+    ) t
 ),
 docker_image_results AS (
     SELECT
         id,
-        repository || ':' || tag AS name,
+        COALESCE(repository || ':' || tag, '')::text AS name,
         'docker_image'::text AS type,
-        COALESCE(source, '') AS description
-    FROM docker_images
-    WHERE (repository ILIKE '%' || $1::text || '%'
-       OR tag ILIKE '%' || $1::text || '%'
-       OR image_id ILIKE '%' || $1::text || '%')
-      AND (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = docker_images.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = docker_images.id))
-    ORDER BY repository ASC
-    LIMIT 5
+        COALESCE(source, '')::text AS description,
+        7 AS cat,
+        ROW_NUMBER() OVER (ORDER BY repository ASC, id) AS rn
+    FROM (
+        SELECT id, repository, tag, image_id, digest, size_bytes, source, created_at, last_pulled, last_checked, updated_at FROM docker_images
+        WHERE $6::bool
+          AND (repository ILIKE $2::text ESCAPE '\'
+            OR tag ILIKE $2::text ESCAPE '\'
+            OR image_id ILIKE $2::text ESCAPE '\')
+          AND (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = docker_images.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = docker_images.id))
+        ORDER BY repository ASC, id
+        LIMIT $3::int
+    ) t
 )
-SELECT id, name, type, description FROM host_results
-UNION ALL
-SELECT id, name, type, description FROM package_results
-UNION ALL
-SELECT id, name, type, description FROM repository_results
-UNION ALL
-SELECT id, name, type, description FROM host_group_results
-UNION ALL
-SELECT id, name, type, description FROM user_results
-UNION ALL
-SELECT id, name, type, description FROM docker_container_results
-UNION ALL
-SELECT id, name, type, description FROM docker_image_results
-LIMIT 30
+SELECT r.id, r.name, r.type, r.description
+FROM (
+    SELECT id, name, type, description, cat, rn FROM host_results
+    UNION ALL
+    SELECT id, name, type, description, cat, rn FROM package_results
+    UNION ALL
+    SELECT id, name, type, description, cat, rn FROM repository_results
+    UNION ALL
+    SELECT id, name, type, description, cat, rn FROM host_group_results
+    UNION ALL
+    SELECT id, name, type, description, cat, rn FROM user_results
+    UNION ALL
+    SELECT id, name, type, description, cat, rn FROM docker_container_results
+    UNION ALL
+    SELECT id, name, type, description, cat, rn FROM docker_image_results
+) AS r
+ORDER BY r.cat, r.rn
 `
 
-type GlobalSearchRow struct {
-	ID          string      `json:"id"`
-	Name        string      `json:"name"`
-	Type        string      `json:"type"`
-	Description interface{} `json:"description"`
+type GlobalSearchParams struct {
+	IncludeHosts    bool   `json:"include_hosts"`
+	Pattern         string `json:"pattern"`
+	PerCategory     int32  `json:"per_category"`
+	IncludePackages bool   `json:"include_packages"`
+	IncludeUsers    bool   `json:"include_users"`
+	IncludeDocker   bool   `json:"include_docker"`
 }
 
-func (q *Queries) GlobalSearch(ctx context.Context, search string) ([]GlobalSearchRow, error) {
-	rows, err := q.db.Query(ctx, globalSearch, search)
+type GlobalSearchRow struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Description string `json:"description"`
+}
+
+func (q *Queries) GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error) {
+	rows, err := q.db.Query(ctx, globalSearch,
+		arg.IncludeHosts,
+		arg.Pattern,
+		arg.PerCategory,
+		arg.IncludePackages,
+		arg.IncludeUsers,
+		arg.IncludeDocker,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -149,4 +203,75 @@ func (q *Queries) GlobalSearch(ctx context.Context, search string) ([]GlobalSear
 		return nil, err
 	}
 	return items, nil
+}
+
+const globalSearchCounts = `-- name: GlobalSearchCounts :one
+SELECT
+    (CASE WHEN $1::bool THEN (SELECT COUNT(*) FROM hosts
+        WHERE friendly_name ILIKE $2::text ESCAPE '\'
+           OR hostname ILIKE $2::text ESCAPE '\'
+           OR ip ILIKE $2::text ESCAPE '\'
+           OR notes ILIKE $2::text ESCAPE '\') ELSE 0 END)::bigint AS hosts,
+    (CASE WHEN $3::bool THEN (SELECT COUNT(*) FROM packages
+        WHERE name ILIKE $2::text ESCAPE '\') ELSE 0 END)::bigint AS packages,
+    (CASE WHEN $1::bool THEN (SELECT COUNT(*) FROM repositories
+        WHERE name ILIKE $2::text ESCAPE '\'
+           OR url ILIKE $2::text ESCAPE '\'
+           OR description ILIKE $2::text ESCAPE '\') ELSE 0 END)::bigint AS repositories,
+    (CASE WHEN $1::bool THEN (SELECT COUNT(*) FROM host_groups
+        WHERE name ILIKE $2::text ESCAPE '\'
+           OR description ILIKE $2::text ESCAPE '\') ELSE 0 END)::bigint AS host_groups,
+    (CASE WHEN $4::bool THEN (SELECT COUNT(*) FROM users
+        WHERE username ILIKE $2::text ESCAPE '\'
+           OR email ILIKE $2::text ESCAPE '\'
+           OR first_name ILIKE $2::text ESCAPE '\'
+           OR last_name ILIKE $2::text ESCAPE '\') ELSE 0 END)::bigint AS users,
+    (CASE WHEN $5::bool THEN (SELECT COUNT(*) FROM docker_containers
+        WHERE name ILIKE $2::text ESCAPE '\'
+           OR image_name ILIKE $2::text ESCAPE '\'
+           OR container_id ILIKE $2::text ESCAPE '\') ELSE 0 END)::bigint AS docker_containers,
+    (CASE WHEN $5::bool THEN (SELECT COUNT(*) FROM docker_images
+        WHERE (repository ILIKE $2::text ESCAPE '\'
+           OR tag ILIKE $2::text ESCAPE '\'
+           OR image_id ILIKE $2::text ESCAPE '\')
+          AND (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = docker_images.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = docker_images.id))) ELSE 0 END)::bigint AS docker_images
+`
+
+type GlobalSearchCountsParams struct {
+	IncludeHosts    bool   `json:"include_hosts"`
+	Pattern         string `json:"pattern"`
+	IncludePackages bool   `json:"include_packages"`
+	IncludeUsers    bool   `json:"include_users"`
+	IncludeDocker   bool   `json:"include_docker"`
+}
+
+type GlobalSearchCountsRow struct {
+	Hosts            int64 `json:"hosts"`
+	Packages         int64 `json:"packages"`
+	Repositories     int64 `json:"repositories"`
+	HostGroups       int64 `json:"host_groups"`
+	Users            int64 `json:"users"`
+	DockerContainers int64 `json:"docker_containers"`
+	DockerImages     int64 `json:"docker_images"`
+}
+
+func (q *Queries) GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error) {
+	row := q.db.QueryRow(ctx, globalSearchCounts,
+		arg.IncludeHosts,
+		arg.Pattern,
+		arg.IncludePackages,
+		arg.IncludeUsers,
+		arg.IncludeDocker,
+	)
+	var i GlobalSearchCountsRow
+	err := row.Scan(
+		&i.Hosts,
+		&i.Packages,
+		&i.Repositories,
+		&i.HostGroups,
+		&i.Users,
+		&i.DockerContainers,
+		&i.DockerImages,
+	)
+	return i, err
 }

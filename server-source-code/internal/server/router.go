@@ -288,7 +288,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	releaseNotesAcceptanceHandler := handler.NewReleaseNotesAcceptanceHandler(releaseNotesAcceptanceStore, log)
 	marketingHandler := handler.NewMarketingHandler()
 	searchStore := store.NewSearchStore(dbProvider)
-	searchHandler := handler.NewSearchHandler(searchStore)
+	searchHandler := handler.NewSearchHandler(searchStore, permissionsStore)
 	communityHandler := handler.NewCommunityHandler(cfg)
 
 	r.Get("/health", healthHandler(db, rdb))

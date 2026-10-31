@@ -9,6 +9,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
@@ -348,7 +349,23 @@ func (h *DockerHandler) GetHostDockerDetail(w http.ResponseWriter, r *http.Reque
 		Error(w, http.StatusInternalServerError, "Failed to fetch host Docker detail")
 		return
 	}
-	JSON(w, http.StatusOK, detail)
+	JSON(w, http.StatusOK, hostDockerDetailResponse{
+		Host:       store.NewHostSummary(&detail.Host),
+		Containers: detail.Containers,
+		Images:     detail.Images,
+		Volumes:    detail.Volumes,
+		Networks:   detail.Networks,
+		Stats:      detail.Stats,
+	})
+}
+
+type hostDockerDetailResponse struct {
+	Host       store.HostSummary        `json:"host"`
+	Containers []models.DockerContainer `json:"containers"`
+	Images     []models.DockerImage     `json:"images"`
+	Volumes    []models.DockerVolume    `json:"volumes"`
+	Networks   []models.DockerNetwork   `json:"networks"`
+	Stats      map[string]interface{}   `json:"stats"`
 }
 
 // ListVolumes handles GET /docker/volumes.

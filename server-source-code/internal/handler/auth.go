@@ -2076,10 +2076,13 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 }
 
 func userToResponse(u *models.User, acceptedVersions []string) map[string]interface{} {
+	uiPrefs := parseUIPreferences(u.UIPreferences)
 	res := map[string]interface{}{
 		"id": u.ID, "username": u.Username, "email": u.Email, "role": u.Role,
 		"is_active": u.IsActive, "theme_preference": strVal(u.ThemePreference, "dark"),
 		"color_theme":              strVal(u.ColorTheme, "cyber_blue"),
+		"ui_style":                 uiStyleFrom(uiPrefs),
+		"reduce_motion":            reduceMotionFrom(uiPrefs),
 		"updated_at":               u.UpdatedAt,
 		"has_password":             u.PasswordHash != nil && *u.PasswordHash != "",
 		"tfa_enrolment_required":   u.TfaEnrolmentPending(),

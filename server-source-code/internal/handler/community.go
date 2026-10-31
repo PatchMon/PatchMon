@@ -24,11 +24,11 @@ type CommunityLinksResponse struct {
 // Default community links and stats. The counts below are the last known good
 // values and are only used when the build injected nothing; see internal/social.
 var defaultCommunityLinks = []CommunityLink{
-	{ID: "discord", URL: "https://patchmon.net/discord", Label: "Discord", Stat: "811", StatLabel: "members"},
-	{ID: "github", URL: "https://github.com/PatchMon/PatchMon", Label: "GitHub", Stat: "3.2K", StatLabel: "stars"},
+	{ID: "discord", URL: "https://patchmon.net/discord", Label: "Discord", Stat: "879", StatLabel: "members"},
+	{ID: "github", URL: "https://github.com/PatchMon/PatchMon", Label: "GitHub", Stat: "3.6K", StatLabel: "stars"},
 	{ID: "email", URL: "mailto:support@patchmon.net", Label: "Email", Stat: "support@patchmon.net"},
-	{ID: "linkedin", URL: "https://linkedin.com/company/patchmon", Label: "LinkedIn", Stat: "803"},
-	{ID: "youtube", URL: "https://www.youtube.com/@PatchMonTV", Label: "YouTube", Stat: "194"},
+	{ID: "linkedin", URL: "https://linkedin.com/company/patchmon", Label: "LinkedIn", Stat: "1.1K"},
+	{ID: "youtube", URL: "https://www.youtube.com/@PatchMonTV", Label: "YouTube", Stat: "225"},
 	{ID: "buymeacoffee", URL: "https://buymeacoffee.com/iby___", Label: "Buy Me a Coffee"},
 	// Feature requests and bugs are tracked in two separate places: the feedback
 	// portal owns the feature roadmap, GitHub Issues owns bugs. Bugs never enter

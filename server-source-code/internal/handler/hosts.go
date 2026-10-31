@@ -59,7 +59,7 @@ func (h *HostsHandler) List(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	JSON(w, http.StatusOK, hosts)
+	JSON(w, http.StatusOK, store.NewHostSummaries(hosts))
 }
 
 // Options handles GET /hosts/options.

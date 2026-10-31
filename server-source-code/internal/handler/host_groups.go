@@ -158,19 +158,13 @@ func (h *HostGroupsHandler) GetHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(hostIDs) == 0 {
-		JSON(w, http.StatusOK, []map[string]interface{}{})
+		JSON(w, http.StatusOK, []store.HostSummary{})
 		return
 	}
-	hostsList, _ := h.hosts.GetByIDs(r.Context(), hostIDs)
-	groupsByHost, _ := h.hosts.GetHostGroupsForHosts(r.Context(), hostIDs)
-	staleCutoff := h.hosts.StaleCutoff(r.Context())
-	hosts := make([]map[string]interface{}, 0, len(hostsList))
-	for _, host := range hostsList {
-		groups := groupsByHost[host.ID]
-		if groups == nil {
-			groups = []models.HostGroup{}
-		}
-		hosts = append(hosts, hostToResponse(&host, groups, staleCutoff))
+	hostsList, err := h.hosts.GetByIDs(r.Context(), hostIDs)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to load hosts")
+		return
 	}
-	JSON(w, http.StatusOK, hosts)
+	JSON(w, http.StatusOK, store.NewHostSummaries(hostsList))
 }

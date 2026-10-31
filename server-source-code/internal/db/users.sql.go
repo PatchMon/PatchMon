@@ -995,7 +995,11 @@ const updateUserPreferences = `-- name: UpdateUserPreferences :exec
 UPDATE users SET
     theme_preference = COALESCE($1::text, theme_preference),
     color_theme = COALESCE($2::text, color_theme),
-    ui_preferences = COALESCE($3::jsonb, ui_preferences),
+    ui_preferences = CASE
+        WHEN $3::jsonb IS NULL THEN ui_preferences
+        WHEN jsonb_typeof(ui_preferences) = 'object' THEN ui_preferences || $3::jsonb
+        ELSE $3::jsonb
+    END,
     updated_at = NOW()
 WHERE id = $4
 `

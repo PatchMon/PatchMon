@@ -124,7 +124,11 @@ WHERE id = $6;
 UPDATE users SET
     theme_preference = COALESCE(sqlc.narg('theme_preference')::text, theme_preference),
     color_theme = COALESCE(sqlc.narg('color_theme')::text, color_theme),
-    ui_preferences = COALESCE(sqlc.narg('ui_preferences')::jsonb, ui_preferences),
+    ui_preferences = CASE
+        WHEN sqlc.narg('ui_preferences')::jsonb IS NULL THEN ui_preferences
+        WHEN jsonb_typeof(ui_preferences) = 'object' THEN ui_preferences || sqlc.narg('ui_preferences')::jsonb
+        ELSE sqlc.narg('ui_preferences')::jsonb
+    END,
     updated_at = NOW()
 WHERE id = sqlc.arg('id');
 

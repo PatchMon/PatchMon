@@ -600,7 +600,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			hostGroups = []map[string]interface{}{}
 		}
 		result[i] = map[string]interface{}{
-			"id": h.ID, "machine_id": h.MachineID, "friendly_name": h.FriendlyName, "hostname": h.Hostname,
+			"id": h.ID, "friendly_name": h.FriendlyName, "hostname": h.Hostname,
 			"ip": h.IP, "os_type": h.OSType, "os_version": h.OSVersion,
 			"status": h.Status, "agent_version": h.AgentVersion, "auto_update": h.AutoUpdate,
 			"notes": h.Notes, "api_id": h.ApiID, "needs_reboot": h.NeedsReboot, "reboot_reason": h.RebootReason,
@@ -905,24 +905,17 @@ func (s *DashboardStore) GetJobHistoryByApiID(ctx context.Context, apiID string,
 }
 
 // GetRecentCollection returns recent hosts by last_update.
-func (s *DashboardStore) GetRecentCollection(ctx context.Context, limit int) ([]map[string]interface{}, error) {
+func (s *DashboardStore) GetRecentCollection(ctx context.Context, limit int) ([]HostSummary, error) {
 	d := s.db.DB(ctx)
 	rows, err := d.Queries.GetRecentHosts(ctx, safeconv.ClampToInt32(limit))
 	if err != nil {
 		return nil, err
 	}
-	result := make([]map[string]interface{}, len(rows))
-	for i, h := range rows {
-		var lastUpdate interface{}
-		if h.LastUpdate.Valid {
-			lastUpdate = h.LastUpdate.Time
-		}
-		result[i] = map[string]interface{}{
-			"id": h.ID, "friendly_name": h.FriendlyName, "hostname": h.Hostname,
-			"last_update": lastUpdate, "status": h.Status,
-		}
+	out := make([]HostSummary, len(rows))
+	for i := range rows {
+		out[i] = NewHostSummary(dbHostToModel(rows[i]))
 	}
-	return result, nil
+	return out, nil
 }
 
 // packageTrendPoint holds one data point for the package trends chart.
