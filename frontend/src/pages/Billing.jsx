@@ -18,6 +18,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import {
 	getNextTier,
@@ -338,27 +339,15 @@ const Billing = () => {
 
 	return (
 		<div className="px-4 sm:px-6 lg:px-8 py-4">
-			{/* Page header */}
-			<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-6 gap-3">
-				<div>
-					<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-						Billing
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white/80 mt-1">
-						Your plan, usage, and invoices for this workspace.
-					</p>
-				</div>
-				<div className="flex items-center gap-2">
-					<button
-						type="button"
-						className="btn-outline min-h-[44px] flex items-center gap-2"
+			<PageHeader
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh billing data"
 						onClick={() => refetch()}
-					>
-						<RefreshCw className="h-4 w-4" />
-						<span className="hidden sm:inline">Refresh</span>
-					</button>
-				</div>
-			</div>
+					/>
+				}
+			/>
 
 			{/* Top card: Current plan */}
 			<div className="card p-4 sm:p-6 mb-6">

@@ -133,7 +133,7 @@ Get-Content "C:\\ProgramData\\PatchMon\\patchmon-agent.log" -Tail 200`,
 	agent_rdp_disabled: {
 		title: "RDP proxy is disabled in the agent config",
 		body: [
-			"The agent rejected the request because the RDP proxy integration is not enabled. This must be enabled manually on the host — it cannot be pushed from the server.",
+			"The agent rejected the request because the RDP proxy integration is not enabled. This must be enabled manually on the host; it cannot be pushed from the server.",
 			"Edit the agent config and restart the service:",
 		],
 		code: `# C:\\ProgramData\\PatchMon\\config.yml
@@ -175,7 +175,7 @@ Set-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Serv
 	agent_invalid_host: {
 		title: "The agent rejected the proxy host",
 		body: [
-			"The server requested a proxy target that the agent refused to dial. This is typically a version mismatch — update the PatchMon agent on the host to the latest release.",
+			"The server requested a proxy target that the agent refused to dial. This is typically a version mismatch: update the PatchMon agent on the host to the latest release.",
 		],
 	},
 	agent_error: {
@@ -234,7 +234,7 @@ Set-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Serv
 		body: [
 			"The Windows host accepted the connection but refused the credentials.",
 			"Confirm the username and password are correct. If the host requires Network Level Authentication (NLA), the credentials must belong to a user permitted by the host's Remote Desktop settings.",
-			"If you left credentials blank, try providing them explicitly — some hosts do not allow NLA with empty credentials.",
+			"If you left credentials blank, try providing them explicitly, as some hosts do not allow NLA with empty credentials.",
 		],
 	},
 	rdp_security_negotiation_failed: {
@@ -420,7 +420,7 @@ const RequirementsChecklist = ({ open, onToggle }) => (
 						<strong className="text-white">Agent config:</strong>{" "}
 						<code>integrations: rdp-proxy-enabled: true</code> in{" "}
 						<code>config.yml</code>, then restart the agent service. This is
-						opt-in per host — the server cannot enable it remotely.
+						opt-in per host; the server cannot enable it remotely.
 					</Requirement>
 					<Requirement>
 						<strong className="text-white">PatchMon server:</strong>{" "}
@@ -1104,6 +1104,7 @@ const RdpViewer = ({ host, isOpen }) => {
 
 				<div
 					ref={displayRef}
+					data-shortcuts="off"
 					// biome-ignore lint/a11y/noNoninteractiveTabindex: RDP display container needs focus for keyboard input capture
 					tabIndex={0}
 					className="flex-1 min-h-0 bg-black overflow-hidden outline-none"

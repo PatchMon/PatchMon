@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import UpdateStatusBadge from "../../components/docker/UpdateStatusBadge";
+import PageHeader from "../../components/layout/PageHeader";
 import api, { formatRelativeTime } from "../../utils/api";
 import { getSourceDisplayName, shortImageId } from "../../utils/docker";
 
@@ -87,33 +88,32 @@ const ContainerDetail = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div>
+			<PageHeader title={container.name} />
+
+			<div className="flex items-start gap-3 min-w-0">
 				<Link
 					to="/docker"
-					className="inline-flex items-center text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 mb-4"
+					className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-0.5 flex-shrink-0"
+					aria-label="Back to Docker"
 				>
-					<ArrowLeft className="h-4 w-4 mr-2" />
-					Back to Docker
+					<ArrowLeft className="h-5 w-5" />
 				</Link>
-				<div className="flex items-center">
-					<Container className="h-8 w-8 text-secondary-400 mr-3" />
-					<div>
-						<div className="flex items-center gap-3">
-							<h1 className="text-2xl font-bold text-secondary-900 dark:text-white">
-								{container.name}
-							</h1>
-							{getStatusBadge(container.status)}
-						</div>
-						<p className="mt-1 text-sm text-secondary-600 dark:text-white">
+				<Container className="h-5 w-5 text-secondary-400 mt-0.5 flex-shrink-0" />
+				<div className="min-w-0">
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+						<h1 className="text-lg font-semibold text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
+							{container.name}
+						</h1>
+						{getStatusBadge(container.status)}
+						<span className="text-sm text-secondary-600 dark:text-white">
 							Container ID: {container.container_id.substring(0, 12)}
-						</p>
+						</span>
 					</div>
 				</div>
 			</div>
 
 			{/* Overview Cards */}
-			<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+			<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4 motion-stagger">
 				<div className="card p-4">
 					<div className="flex items-center">
 						<div className="flex-shrink-0">

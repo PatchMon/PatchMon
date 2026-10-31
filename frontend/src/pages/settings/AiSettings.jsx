@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
-	Bot,
 	Check,
 	Eye,
 	EyeOff,
@@ -93,21 +92,6 @@ const AiSettings = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex items-center gap-3">
-				<div className="p-2 bg-primary-100 dark:bg-primary-900/30 rounded-lg">
-					<Bot className="h-6 w-6 text-primary-600 dark:text-primary-400" />
-				</div>
-				<div>
-					<h1 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						AI Terminal Assistant
-					</h1>
-					<p className="text-sm text-secondary-500 dark:text-white">
-						Configure AI-powered terminal assistance and command completion
-					</p>
-				</div>
-			</div>
-
 			{/* API Key Invalid Warning */}
 			{settings?.ai_api_key_invalid && (
 				<div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">

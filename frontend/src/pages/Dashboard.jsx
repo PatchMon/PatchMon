@@ -48,7 +48,13 @@ import {
 	WifiOff,
 	X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { Bar, Doughnut, Line, Pie } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import {
@@ -61,6 +67,8 @@ import {
 	DeliveryByDestination,
 	RecentAlerts,
 } from "../components/alerting/widgets";
+import { measureText } from "../components/charts/chartFit";
+import FitChart from "../components/charts/FitChart";
 import {
 	ActiveBenchmarkScans,
 	COMPLIANCE_WIDGET_CARD_IDS,
@@ -71,6 +79,9 @@ import {
 	LastScanAgeBar,
 	OpenSCAPDistributionDoughnut,
 } from "../components/compliance/widgets";
+import { chartGridColor } from "../components/compliance/widgets/chartOptions";
+import CountUp from "../components/glass/CountUp";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import {
 	PATCHING_WIDGET_CARD_IDS,
 	PatchingActivePolicies,
@@ -80,6 +91,7 @@ import {
 	PatchRunStatusBoxes,
 	PatchRunsByType,
 } from "../components/patching/widgets";
+import FitText from "../components/ui/FitText";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
@@ -128,6 +140,66 @@ const DASHBOARD_REFRESH_KEYS = [
 	["alerts"],
 	["alert-stats"],
 ];
+
+const QuickStatsCard = ({ items }) => {
+	const gridRef = useRef(null);
+	const [compact, setCompact] = useState(false);
+	const valueKey = items.map((i) => i.value).join("|");
+
+	useLayoutEffect(() => {
+		const grid = gridRef.current;
+		if (!grid) return undefined;
+		const values = valueKey.split("|");
+		const measure = () => {
+			const valueEl = grid.querySelector("[data-qs-value]");
+			const width = grid.clientWidth;
+			if (!valueEl || width === 0) return;
+			const cs = getComputedStyle(valueEl);
+			const size = window.matchMedia("(min-width: 640px)").matches ? 20 : 18;
+			const font = `${cs.fontWeight} ${size}px ${cs.fontFamily}`;
+			const gap = size === 20 ? 12 : 8;
+			const widest = Math.max(...values.map((v) => measureText(v, font)));
+			setCompact(widest > (width - gap * 3) / 4);
+		};
+		measure();
+		if (typeof ResizeObserver === "undefined") return undefined;
+		const observer = new ResizeObserver(measure);
+		observer.observe(grid);
+		return () => observer.disconnect();
+	}, [valueKey]);
+
+	return (
+		<div
+			className={`card ${compact ? "p-3" : "p-3 sm:p-4"} w-full h-full flex flex-col min-h-0`}
+		>
+			<div
+				ref={gridRef}
+				className={`grid ${compact ? "grid-cols-2 gap-x-3 gap-y-2" : "grid-cols-4 gap-2 sm:gap-3"} flex-1 min-h-0 items-center content-center`}
+			>
+				{items.map((item) => (
+					<div key={item.label[0]} className="text-center min-w-0">
+						<FitText
+							text={item.value}
+							className={`${compact ? "text-base" : "text-lg sm:text-xl"} font-bold ${item.valueClass}`}
+						>
+							<span data-qs-value>{item.display}</span>
+						</FitText>
+						<FitText
+							text={item.label}
+							className="text-xs text-secondary-500 dark:text-white/70"
+						/>
+						{!compact && (
+							<FitText
+								text={item.sub}
+								className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60"
+							/>
+						)}
+					</div>
+				))}
+			</div>
+		</div>
+	);
+};
 
 // Drag-to-resize handle on the right edge of a card in edit mode
 const CARD_RESIZE_PIXELS_PER_COLUMN = 40;
@@ -257,8 +329,8 @@ const Dashboard = () => {
 	const navigate = useNavigate();
 	const query_client = useQueryClient();
 	const toast = useToast();
-	const { isDark } = useTheme();
-	const { user, permissions, hasModule } = useAuth();
+	const { isDark, isGlass } = useTheme();
+	const { permissions, hasModule } = useAuth();
 
 	// First-time setup celebration
 	useEffect(() => {
@@ -935,7 +1007,7 @@ const Dashboard = () => {
 									Needs Reboots
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.hostsNeedingReboot}
+									<CountUp value={stats.cards.hostsNeedingReboot} />
 								</p>
 							</div>
 						</div>
@@ -963,7 +1035,7 @@ const Dashboard = () => {
 									Total Hosts
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalHosts}
+									<CountUp value={stats.cards.totalHosts} />
 								</p>
 							</div>
 						</div>
@@ -992,7 +1064,7 @@ const Dashboard = () => {
 									Needs Updating
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.hostsNeedingUpdates}
+									<CountUp value={stats.cards.hostsNeedingUpdates} />
 								</p>
 							</div>
 						</div>
@@ -1021,7 +1093,7 @@ const Dashboard = () => {
 									Up to date
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.upToDateHosts}
+									<CountUp value={stats.cards.upToDateHosts} />
 								</p>
 							</div>
 						</div>
@@ -1050,7 +1122,7 @@ const Dashboard = () => {
 									Outdated Packages
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalOutdatedPackages}
+									<CountUp value={stats.cards.totalOutdatedPackages} />
 								</p>
 							</div>
 						</div>
@@ -1079,7 +1151,7 @@ const Dashboard = () => {
 									Security Updates
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.securityUpdates}
+									<CountUp value={stats.cards.securityUpdates} />
 								</p>
 							</div>
 						</div>
@@ -1108,7 +1180,7 @@ const Dashboard = () => {
 									Host Groups
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalHostGroups}
+									<CountUp value={stats.cards.totalHostGroups} />
 								</p>
 							</div>
 						</div>
@@ -1137,7 +1209,7 @@ const Dashboard = () => {
 									Users
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalUsers}
+									<CountUp value={stats.cards.totalUsers} />
 								</p>
 							</div>
 						</div>
@@ -1166,7 +1238,7 @@ const Dashboard = () => {
 									Repositories
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalRepos}
+									<CountUp value={stats.cards.totalRepos} />
 								</p>
 							</div>
 						</div>
@@ -1199,7 +1271,9 @@ const Dashboard = () => {
 									Compliance
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{compliance_compliant}/{compliance_total} hosts
+									<CountUp
+										value={`${compliance_compliant}/${compliance_total} ${compliance_total === 1 ? "host" : "hosts"}`}
+									/>
 								</p>
 							</div>
 						</div>
@@ -1321,7 +1395,12 @@ const Dashboard = () => {
 						</h3>
 						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
 							<div className="w-full h-full max-w-sm">
-								<Pie data={osChartData} options={chartOptions} />
+								<FitChart
+									chart={Pie}
+									data={osChartData}
+									options={chartOptions}
+									className="w-full h-full"
+								/>
 							</div>
 						</div>
 					</div>
@@ -1335,7 +1414,12 @@ const Dashboard = () => {
 						</h3>
 						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
 							<div className="w-full h-full max-w-sm">
-								<Doughnut data={osChartData} options={doughnutChartOptions} />
+								<FitChart
+									chart={Doughnut}
+									data={osChartData}
+									options={doughnutChartOptions}
+									className="w-full h-full"
+								/>
 							</div>
 						</div>
 					</div>
@@ -1348,7 +1432,12 @@ const Dashboard = () => {
 							OS Distribution
 						</h3>
 						<div className="h-64 flex-1 min-h-0">
-							<Bar data={osBarChartData} options={barChartOptions} />
+							<FitChart
+								chart={Bar}
+								data={osBarChartData}
+								options={barChartOptions}
+								className="w-full h-full"
+							/>
 						</div>
 					</div>
 				);
@@ -1361,9 +1450,11 @@ const Dashboard = () => {
 						</h3>
 						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
 							<div className="w-full h-full max-w-sm">
-								<Pie
+								<FitChart
+									chart={Pie}
 									data={updateStatusChartData}
 									options={updateStatusChartOptions}
+									className="w-full h-full"
 								/>
 							</div>
 						</div>
@@ -1386,9 +1477,11 @@ const Dashboard = () => {
 						</h3>
 						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
 							<div className="w-full h-full max-w-sm">
-								<Pie
+								<FitChart
+									chart={Pie}
 									data={packagePriorityChartData}
 									options={packagePriorityChartOptions}
+									className="w-full h-full"
 								/>
 							</div>
 						</div>
@@ -1520,12 +1613,12 @@ const Dashboard = () => {
 			case "packageTrends":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4 flex-shrink-0">
-							<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+						<div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-4 mb-4 flex-shrink-0">
+							<h3 className="text-lg font-medium text-secondary-900 dark:text-white sm:whitespace-nowrap">
 								Package Trends Over Time
 							</h3>
 							<div className="flex flex-col gap-2">
-								<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3">
+								<div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-3">
 									{/* Refresh Button */}
 									<button
 										type="button"
@@ -1679,69 +1772,38 @@ const Dashboard = () => {
 						: 0;
 
 				return (
-					<div className="card p-3 sm:p-4 w-full h-full flex flex-col min-h-0">
-						<div className="grid grid-cols-4 gap-2 sm:gap-3 flex-1 min-h-0 items-center">
-							<div className="text-center min-w-0">
-								<div
-									className="text-lg sm:text-xl font-bold text-primary-600 truncate"
-									title={`${updatePercentage}%`}
-								>
-									{updatePercentage}%
-								</div>
-								<div
-									className="text-xs text-secondary-500 dark:text-white/70 truncate"
-									title="Need Updates"
-								>
-									Need Updates
-								</div>
-								<div className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60 truncate">
-									{stats.cards.hostsNeedingUpdates}/{stats.cards.totalHosts}
-								</div>
-							</div>
-							<div className="text-center min-w-0">
-								<div className="text-lg sm:text-xl font-bold text-danger-600 truncate">
-									{stats.cards.securityUpdates}
-								</div>
-								<div
-									className="text-xs text-secondary-500 dark:text-white/70 truncate"
-									title="Security Issues"
-								>
-									Security
-								</div>
-								<div className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60 truncate">
-									{securityPercentage}%
-								</div>
-							</div>
-							<div className="text-center min-w-0">
-								<div className="text-lg sm:text-xl font-bold text-success-600 truncate">
-									{onlinePercentage}%
-								</div>
-								<div
-									className="text-xs text-secondary-500 dark:text-white/70 truncate"
-									title="Reporting"
-								>
-									Reporting
-								</div>
-								<div className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60 truncate">
-									{onlineHosts}/{stats.cards.totalHosts}
-								</div>
-							</div>
-							<div className="text-center min-w-0">
-								<div className="text-lg sm:text-xl font-bold text-secondary-600 truncate">
-									{avgPackagesPerHost}
-								</div>
-								<div
-									className="text-xs text-secondary-500 dark:text-white/70 truncate"
-									title="Avg per Host"
-								>
-									Avg/Host
-								</div>
-								<div className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60 truncate">
-									outdated
-								</div>
-							</div>
-						</div>
-					</div>
+					<QuickStatsCard
+						items={[
+							{
+								value: `${updatePercentage}%`,
+								display: <CountUp value={`${updatePercentage}%`} />,
+								valueClass: "text-primary-600",
+								label: ["Need Updates", "Updates"],
+								sub: `${stats.cards.hostsNeedingUpdates}/${stats.cards.totalHosts}`,
+							},
+							{
+								value: String(stats.cards.securityUpdates),
+								display: <CountUp value={stats.cards.securityUpdates} />,
+								valueClass: "text-danger-600",
+								label: ["Security"],
+								sub: `${securityPercentage}%`,
+							},
+							{
+								value: `${onlinePercentage}%`,
+								display: <CountUp value={`${onlinePercentage}%`} />,
+								valueClass: "text-success-600",
+								label: ["Reporting"],
+								sub: `${onlineHosts}/${stats.cards.totalHosts}`,
+							},
+							{
+								value: String(avgPackagesPerHost),
+								display: <CountUp value={avgPackagesPerHost} />,
+								valueClass: "text-secondary-600",
+								label: ["Avg/Host", "Avg"],
+								sub: "outdated",
+							},
+						]}
+					/>
 				);
 			}
 
@@ -1755,7 +1817,8 @@ const Dashboard = () => {
 							{recentUsers?.length > 0 && (
 								<span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
 									<Users className="h-3 w-3" />
-									{recentUsers.length} users
+									{recentUsers.length}{" "}
+									{recentUsers.length === 1 ? "user" : "users"}
 								</span>
 							)}
 						</div>
@@ -1812,7 +1875,8 @@ const Dashboard = () => {
 							{recentCollection?.length > 0 && (
 								<span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
 									<Server className="h-3 w-3" />
-									{recentCollection.length} hosts
+									{recentCollection.length}{" "}
+									{recentCollection.length === 1 ? "host" : "hosts"}
 								</span>
 							)}
 						</div>
@@ -2214,7 +2278,7 @@ const Dashboard = () => {
 					},
 				},
 				grid: {
-					color: isDark ? "#374151" : "#E5E7EB",
+					color: chartGridColor(isDark, isGlass),
 				},
 			},
 			y: {
@@ -2232,7 +2296,7 @@ const Dashboard = () => {
 					beginAtZero: true,
 				},
 				grid: {
-					color: isDark ? "#374151" : "#E5E7EB",
+					color: chartGridColor(isDark, isGlass),
 				},
 			},
 		},
@@ -2260,7 +2324,7 @@ const Dashboard = () => {
 					},
 				},
 				grid: {
-					color: isDark ? "#374151" : "#e5e7eb",
+					color: chartGridColor(isDark, isGlass),
 				},
 			},
 			y: {
@@ -2271,7 +2335,7 @@ const Dashboard = () => {
 					},
 				},
 				grid: {
-					color: isDark ? "#374151" : "#e5e7eb",
+					color: chartGridColor(isDark, isGlass),
 				},
 			},
 		},
@@ -2348,39 +2412,28 @@ const Dashboard = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Page Header */}
-			<div className="flex items-center justify-between">
-				<div>
-					<h1 className="text-xl sm:text-2xl font-semibold text-secondary-900 dark:text-white">
-						Welcome back, {user?.first_name || user?.username || "User"} 👋
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white/80 mt-1">
-						Overview of your PatchMon infrastructure
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
-						onClick={handle_enter_edit_mode}
-						className="hidden md:flex btn-outline items-center gap-2 min-h-[44px] px-3 justify-center"
-						title="Customize dashboard layout"
-					>
-						<Settings className="h-4 w-4" />
-						<span>Edit dashboard</span>
-					</button>
-					<button
-						type="button"
-						onClick={() => refreshDashboard()}
-						disabled={isRefreshing}
-						className="btn-outline flex items-center gap-2 min-h-[44px] min-w-[44px] justify-center"
-						title="Refresh dashboard data"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
+			<PageHeader
+				title="Dashboard"
+				actions={
+					<>
+						<button
+							type="button"
+							onClick={handle_enter_edit_mode}
+							className="hidden md:inline-flex btn-outline items-center gap-2"
+						>
+							<Settings className="h-4 w-4" />
+							<span>Edit dashboard</span>
+						</button>
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh dashboard data"
+							onClick={() => refreshDashboard()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
 						/>
-					</button>
-				</div>
-			</div>
+					</>
+				}
+			/>
 
 			{/* Edit mode bar: row layout, drag to reorder, Save order, Cancel */}
 			{dashboard_edit_mode && (
@@ -2740,7 +2793,7 @@ const Dashboard = () => {
 							{cardGroups.map((group) => (
 								<div
 									key={`group-${group.type}`}
-									className={getGroupClassName(group.type)}
+									className={`${getGroupClassName(group.type)} motion-stagger`}
 								>
 									{group.cards.map((card) => (
 										<div

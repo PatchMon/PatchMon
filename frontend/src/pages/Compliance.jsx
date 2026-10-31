@@ -45,6 +45,8 @@ import {
 	OpenSCAPDistributionDoughnut,
 } from "../components/compliance/widgets";
 import { getDoughnutOptions } from "../components/compliance/widgets/chartOptions";
+import CountUp from "../components/glass/CountUp";
+import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
@@ -588,16 +590,18 @@ const Compliance = () => {
 
 	return (
 		<div className="space-y-6">
-			<div>
-				<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-					Security Compliance
-				</h1>
-				<p className="text-sm text-secondary-600 dark:text-white mt-1">
-					Monitor and manage compliance across your hosts
-				</p>
-			</div>
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={COMPLIANCE_TABS}
+						active={activeTab}
+						onChange={setActiveTab}
+						label="Compliance sections"
+					/>
+				}
+			/>
 
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 motion-stagger">
 				<div className="card p-4 cursor-default text-left w-full">
 					<div className="flex items-center">
 						<Server className="h-5 w-5 text-primary-600 mr-2" />
@@ -606,7 +610,11 @@ const Compliance = () => {
 								Total hosts
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{(summary?.total_hosts ?? 0) + (summary?.unscanned ?? 0) || 0}
+								<CountUp
+									value={
+										(summary?.total_hosts ?? 0) + (summary?.unscanned ?? 0) || 0
+									}
+								/>
 							</p>
 						</div>
 					</div>
@@ -619,7 +627,7 @@ const Compliance = () => {
 								Compliant
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{summary?.hosts_compliant ?? 0}
+								<CountUp value={summary?.hosts_compliant ?? 0} />
 							</p>
 						</div>
 					</div>
@@ -632,7 +640,7 @@ const Compliance = () => {
 								Warning
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{summary?.hosts_warning ?? 0}
+								<CountUp value={summary?.hosts_warning ?? 0} />
 							</p>
 						</div>
 					</div>
@@ -645,7 +653,7 @@ const Compliance = () => {
 								Critical
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{summary?.hosts_critical ?? 0}
+								<CountUp value={summary?.hosts_critical ?? 0} />
 							</p>
 						</div>
 					</div>
@@ -671,7 +679,7 @@ const Compliance = () => {
 								Never scanned
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{summary?.unscanned ?? 0}
+								<CountUp value={summary?.unscanned ?? 0} />
 							</p>
 							{tableFilter === "never-scanned" && (
 								<p className="text-xs text-primary-600 dark:text-primary-400 mt-1">
@@ -681,33 +689,6 @@ const Compliance = () => {
 						</div>
 					</div>
 				</button>
-			</div>
-
-			{/* Tab Navigation - same pattern as Docker page */}
-			<div className="border-b border-secondary-200 dark:border-secondary-600 overflow-x-auto scrollbar-hide">
-				<nav
-					className="-mb-px flex space-x-4 sm:space-x-8 px-4"
-					aria-label="Tabs"
-				>
-					{COMPLIANCE_TABS.map((tab) => {
-						const Icon = tab.icon;
-						return (
-							<button
-								key={tab.id}
-								type="button"
-								onClick={() => setActiveTab(tab.id)}
-								className={`${
-									activeTab === tab.id
-										? "border-primary-500 text-primary-600 dark:text-primary-400"
-										: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-								} whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm flex items-center`}
-							>
-								<Icon className="h-4 w-4 mr-2" />
-								{tab.label}
-							</button>
-						);
-					})}
-				</nav>
 			</div>
 
 			{/* ==================== HOSTS TAB ==================== */}
@@ -1234,7 +1215,7 @@ const Compliance = () => {
 			{activeTab === "overview" && (
 				<>
 					{/* Compliance dashboard widgets, mirroring the main Dashboard */}
-					<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 mb-6">
+					<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 mb-6 motion-stagger">
 						<FailuresBySeverityDoughnut
 							data={dashboard}
 							onTabChange={(tab, filters) => {

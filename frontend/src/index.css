@@ -17,7 +17,7 @@
 	/* Vertical padding of <main> in Layout.jsx. Pages that clamp themselves to
 	   the viewport subtract --app-main-inset, so the two cannot drift apart. */
 	:root {
-		--app-main-pt: 6rem;
+		--app-main-pt: calc(var(--app-header-h, 3.5rem) + 1.25rem);
 		--app-main-pb: 1.5rem;
 		--app-main-inset: calc(var(--app-main-pt) + var(--app-main-pb));
 	}
@@ -253,3 +253,661 @@ html:not(.dark) .patchmon-mesh-bg {
 	background-position: 0 0, center center, center center;
 }
 
+
+[data-ui-style="glass"] {
+	--glass-highlight: rgba(255, 255, 255, 0.9);
+	--glass-hairline: rgba(255, 255, 255, 0.7);
+	--glass-edge: rgba(15, 23, 42, 0.06);
+	--glass-card-blur: blur(24px) saturate(180%);
+	--glass-shadow:
+		0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 30px -12px rgba(15, 23, 42, 0.18);
+	--glass-shadow-raised:
+		0 2px 4px rgba(15, 23, 42, 0.05), 0 18px 40px -14px rgba(15, 23, 42, 0.26);
+	--glass-shadow-overlay: 0 24px 64px -16px rgba(15, 23, 42, 0.35);
+	--glass-surface-strong: rgba(255, 255, 255, 0.94);
+	--glass-surface-solid: #ffffff;
+	--glass-subtle: rgba(241, 245, 249, 0.6);
+	--glass-control-bg: rgba(255, 255, 255, 0.7);
+	--glass-control-border: rgba(15, 23, 42, 0.16);
+	--glass-blur: blur(20px) saturate(160%);
+	--glass-glow: rgba(37, 99, 235, 0.45);
+	--glass-indicator-bg: rgba(37, 99, 235, 0.12);
+	--glass-indicator-ring: rgba(37, 99, 235, 0.22);
+	--glass-blob-opacity: 0.62;
+	--glass-ease: cubic-bezier(0.22, 1, 0.36, 1);
+	--glass-segment-surface: rgba(255, 255, 255, 0.92);
+	--glass-segment-text: #0f172a;
+	--glass-segment-track: rgba(15, 23, 42, 0.05);
+	--glass-underline: #2563eb;
+}
+
+[data-ui-style="glass"].dark {
+	--glass-highlight: rgba(255, 255, 255, 0.08);
+	--glass-hairline: rgba(255, 255, 255, 0.12);
+	--glass-edge: rgba(0, 0, 0, 0.25);
+	--glass-card-blur: blur(20px) saturate(140%);
+	--glass-shadow:
+		0 1px 2px rgba(0, 0, 0, 0.2), 0 12px 32px -12px rgba(0, 0, 0, 0.5);
+	--glass-shadow-raised:
+		0 2px 4px rgba(0, 0, 0, 0.25), 0 20px 44px -14px rgba(0, 0, 0, 0.6);
+	--glass-shadow-overlay: 0 28px 72px -16px rgba(0, 0, 0, 0.65);
+	--glass-surface-strong: rgba(15, 23, 42, 0.94);
+	--glass-surface-solid: #1e293b;
+	--glass-subtle: rgba(255, 255, 255, 0.04);
+	--glass-control-bg: rgba(255, 255, 255, 0.05);
+	--glass-control-border: rgba(255, 255, 255, 0.16);
+	--glass-glow: rgba(59, 130, 246, 0.5);
+	--glass-indicator-bg: rgba(37, 99, 235, 0.85);
+	--glass-indicator-ring: rgba(147, 197, 253, 0.3);
+	--glass-blob-opacity: 0.65;
+	--glass-segment-surface: rgba(255, 255, 255, 0.14);
+	--glass-segment-text: #ffffff;
+	--glass-segment-track: rgba(255, 255, 255, 0.05);
+	--glass-underline: #60a5fa;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+	[data-ui-style="glass"] {
+		--glass-surface-strong: rgba(255, 255, 255, 0.98);
+	}
+	[data-ui-style="glass"].dark {
+		--glass-surface-strong: rgba(15, 23, 42, 0.98);
+	}
+}
+
+@layer components {
+	:where([data-ui-style="glass"]) .card {
+		position: relative;
+		background-color: var(--card-bg, rgba(255, 255, 255, 0.58));
+		border-radius: 1rem;
+		box-shadow:
+			0 0 0 1px var(--glass-hairline),
+			0 0 0 2px var(--glass-edge),
+			inset 0 1px 0 var(--glass-highlight),
+			var(--glass-shadow);
+	}
+
+	:where([data-ui-style="glass"]).dark .card {
+		background-color: var(--card-bg, rgba(30, 41, 59, 0.64));
+		box-shadow:
+			0 0 0 1px var(--glass-hairline),
+			0 0 0 2px var(--glass-edge),
+			inset 0 1px 0 var(--glass-highlight),
+			var(--glass-shadow);
+	}
+
+	:where([data-ui-style="glass"]) .card::before {
+		content: "";
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		border-radius: inherit;
+		pointer-events: none;
+		-webkit-backdrop-filter: var(--glass-card-blur);
+		backdrop-filter: var(--glass-card-blur);
+	}
+
+	:where([data-ui-style="glass"]) .card .card::before {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+
+	:where([data-ui-style="glass"]) .btn {
+		border-radius: 0.5rem;
+		transition-property: color, background-color, border-color, box-shadow,
+			translate;
+		transition-duration: 200ms;
+		transition-timing-function: var(--glass-ease);
+	}
+
+	:where([data-ui-style="glass"]) .btn-primary {
+		background-image: linear-gradient(
+			180deg,
+			rgba(255, 255, 255, 0.08),
+			rgba(255, 255, 255, 0)
+		);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.22),
+			0 6px 18px -6px var(--glass-glow);
+	}
+
+	:where([data-ui-style="glass"]) .btn-primary:hover:not(:disabled) {
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.22),
+			0 10px 26px -6px var(--glass-glow);
+		translate: 0 -1px;
+	}
+
+	:where([data-ui-style="glass"]) .btn-outline {
+		background-color: var(--theme-button-bg, rgba(255, 255, 255, 0.6));
+		border-color: var(--glass-control-border);
+	}
+
+	:where([data-ui-style="glass"]) .btn-outline:hover {
+		background-color: var(--theme-button-hover, rgba(255, 255, 255, 0.85));
+	}
+
+	:where([data-ui-style="glass"]) .input {
+		background-color: var(--glass-control-bg);
+		border-color: var(--glass-control-border);
+		border-radius: 0.625rem;
+	}
+
+	:where([data-ui-style="glass"]).dark .input {
+		background-color: var(--glass-control-bg);
+		border-color: var(--glass-control-border);
+	}
+
+	:where([data-ui-style="glass"]) .badge {
+		border-radius: 0.375rem;
+	}
+}
+
+[data-ui-style="glass"] .app-main {
+	background-color: transparent;
+}
+
+[data-ui-style="glass"] .app-topbar {
+	border-color: var(--card-border);
+	box-shadow: inset 0 -1px 0 var(--glass-highlight);
+}
+
+[data-ui-style="glass"] .app-sidebar-shell {
+	background-color: transparent;
+}
+
+[data-ui-style="glass"] .app-sidebar {
+	border-color: var(--card-border);
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="bg-white"]:where([class~="rounded-lg"], [class~="rounded-xl"], [class~="rounded-2xl"]) {
+	background-color: var(--card-bg, rgba(255, 255, 255, 0.92));
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-secondary-500"] {
+	color: #475569;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-primary-600"] {
+	color: #1d4ed8;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-danger-600"] {
+	color: #b91c1c;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-success-600"] {
+	color: #15803d;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-warning-600"] {
+	color: #b45309;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-green-600"] {
+	color: #15803d;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-orange-600"] {
+	color: #c2410c;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-red-600"] {
+	color: #b91c1c;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-blue-600"] {
+	color: #1d4ed8;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-yellow-600"] {
+	color: #a16207;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-amber-600"] {
+	color: #b45309;
+}
+
+:where([data-ui-style="glass"].dark) [class~="text-green-600"] {
+	color: #4ade80;
+}
+
+:where([data-ui-style="glass"].dark) [class~="text-orange-600"] {
+	color: #fb923c;
+}
+
+:where([data-ui-style="glass"].dark) [class~="text-red-600"] {
+	color: #f87171;
+}
+
+:where([data-ui-style="glass"].dark) [class~="text-blue-600"] {
+	color: #60a5fa;
+}
+
+:where([data-ui-style="glass"].dark) [class~="text-yellow-600"] {
+	color: #facc15;
+}
+
+:where([data-ui-style="glass"].dark) [class~="text-amber-600"] {
+	color: #fbbf24;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-secondary-600"] {
+	color: #334155;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="text-secondary-400"] {
+	color: #64748b;
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:text-primary-400"] {
+	color: #93c5fd;
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:text-secondary-500"] {
+	color: #94a3b8;
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:text-secondary-400"] {
+	color: #cbd5e1;
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:text-danger-400"] {
+	color: #fca5a5;
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:text-success-400"] {
+	color: #86efac;
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:text-warning-400"] {
+	color: #fcd34d;
+}
+
+:where([data-ui-style="glass"]:not(.dark)) [class~="bg-secondary-50"] {
+	background-color: var(--glass-subtle);
+}
+
+:where([data-ui-style="glass"]) [class~="border-secondary-200"] {
+	border-color: var(--card-border);
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:bg-secondary-800"] {
+	background-color: var(--card-bg, rgba(30, 41, 59, 0.64));
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:bg-secondary-700"] {
+	background-color: var(--theme-button-bg, rgba(255, 255, 255, 0.07));
+}
+
+:where([data-ui-style="glass"]).dark [class][class~="dark:hover:bg-secondary-700"]:hover {
+	background-color: var(--theme-button-hover);
+}
+
+:where([data-ui-style="glass"]).dark [class]:is([class~="dark:border-secondary-600"], [class~="dark:border-secondary-700"]) {
+	border-color: var(--card-border);
+}
+
+:where([data-ui-style="glass"]).dark :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea)[class]:is([class~="dark:bg-secondary-700"], [class~="dark:bg-secondary-800"]) {
+	background-color: var(--glass-control-bg) !important;
+}
+
+:where([data-ui-style="glass"]).dark :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea)[class]:is([class~="dark:bg-secondary-700"], [class~="dark:bg-secondary-800"]):not(:focus) {
+	border-color: var(--glass-control-border) !important;
+}
+
+:where([data-ui-style="glass"]).dark :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea)[class]:is([class~="dark:bg-secondary-700"], [class~="dark:bg-secondary-800"]):not([class~="border"], [class*="border-2"], :focus) {
+	box-shadow: inset 0 0 0 1px var(--glass-control-border);
+}
+
+:where([data-ui-style="glass"]:not(.dark)) :is(table, thead, tbody, tr)[class~="bg-white"],
+:where([data-ui-style="glass"]).dark :is(table, thead, tbody, tr)[class][class~="dark:bg-secondary-800"] {
+	background-color: transparent;
+}
+
+[data-ui-style="glass"] :is(td, th, [data-glass-table]) :is(button, a, span, label):is([class~="btn"], [class*="btn-"], [class~="badge"], [class*="badge-"], [class~="rounded"], [class~="rounded-md"], [class~="rounded-lg"], [class~="rounded-xl"], [class~="rounded-2xl"]):not([role="switch"]) {
+	border-radius: 0.375rem;
+}
+
+[data-ui-style="glass"] [class~="sticky"]:is([class~="bg-white"], [class~="bg-secondary-50"], [class~="dark:bg-secondary-800"], [class~="dark:bg-secondary-700"]) {
+	background-color: var(--glass-surface-strong) !important;
+}
+
+[data-ui-style="glass"] :is([class~="absolute"], [class~="fixed"]:not([class~="inset-0"])):is([class~="shadow-lg"], [class~="shadow-xl"], [class~="shadow-2xl"]):is([class~="bg-white"], [class~="dark:bg-secondary-800"], [class~="bg-secondary-800"]) {
+	background-color: var(--glass-surface-strong) !important;
+	border-radius: 0.75rem;
+	box-shadow:
+		0 0 0 1px var(--card-border),
+		inset 0 1px 0 var(--glass-highlight),
+		var(--glass-shadow-raised);
+	animation: glass-pop-in 180ms var(--glass-ease) backwards;
+	transform-origin: top;
+}
+
+[data-ui-style="glass"] :is([class~="absolute"], [class~="fixed"]:not([class~="inset-0"])):is([class~="shadow-lg"], [class~="shadow-xl"], [class~="shadow-2xl"]):is([class~="bg-white"], [class~="dark:bg-secondary-800"], [class~="bg-secondary-800"]):not(:is(.app-topbar, .app-sidebar, [class~="z-[120]"], [class~="z-[125]"]) *) {
+	-webkit-backdrop-filter: var(--glass-blur);
+	backdrop-filter: var(--glass-blur);
+}
+
+[data-ui-style="glass"] :is(.app-topbar, .app-sidebar) :is([class~="absolute"], [class~="fixed"]:not([class~="inset-0"])):is([class~="shadow-lg"], [class~="shadow-xl"], [class~="shadow-2xl"]):is([class~="bg-white"], [class~="dark:bg-secondary-800"], [class~="bg-secondary-800"]) {
+	background-color: var(--glass-surface-solid) !important;
+}
+
+[data-ui-style="glass"] [class~="fixed"][class~="inset-0"]:is([class~="z-[120]"], [class~="z-[125]"]) {
+	-webkit-backdrop-filter: blur(6px);
+	backdrop-filter: blur(6px);
+	animation: glass-fade-in 160ms ease-out backwards;
+}
+
+[data-ui-style="glass"] :is([class~="z-[120]"], [class~="z-[125]"]) :is([class~="bg-white"], [class~="dark:bg-secondary-800"], [class~="bg-secondary-800"]):not(:is([class~="bg-white"], [class~="dark:bg-secondary-800"], [class~="bg-secondary-800"]) *) {
+	background-color: var(--glass-surface-strong) !important;
+	border-radius: 1rem;
+	box-shadow:
+		0 0 0 1px var(--card-border),
+		inset 0 1px 0 var(--glass-highlight),
+		var(--glass-shadow-overlay);
+	animation: glass-pop-in 220ms var(--glass-ease) backwards;
+}
+
+[data-ui-style="glass"] :is(a, button)[class~="card"],
+[data-ui-style="glass"] [class~="card-hover"],
+[data-ui-style="glass"] .motion-lift {
+	transition-property: translate, box-shadow, background-color;
+	transition-duration: 220ms;
+	transition-timing-function: var(--glass-ease);
+}
+
+[data-ui-style="glass"] :is(a, button:not(:disabled))[class~="card"]:hover,
+[data-ui-style="glass"] [class~="card-hover"]:hover,
+[data-ui-style="glass"] .motion-lift:hover {
+	translate: 0 -2px;
+	box-shadow:
+		0 0 0 1px var(--glass-hairline),
+		0 0 0 2px var(--glass-edge),
+		inset 0 1px 0 var(--glass-highlight),
+		var(--glass-shadow-raised);
+}
+
+[data-ui-style="glass"] .glass-nav a {
+	position: relative;
+	z-index: 1;
+	border-radius: 0.75rem;
+}
+
+[data-ui-style="glass"] .glass-nav [data-nav-active="true"] {
+	background-color: transparent !important;
+}
+
+.glass-nav-indicator {
+	position: absolute;
+	top: 0;
+	left: 0;
+	z-index: 0;
+	pointer-events: none;
+	border-radius: 0.5rem;
+	background-color: var(--glass-indicator-bg);
+	box-shadow:
+		inset 0 0 0 1px var(--glass-indicator-ring),
+		0 6px 18px -8px var(--glass-glow);
+	transition:
+		transform 380ms var(--glass-ease),
+		width 380ms var(--glass-ease),
+		height 380ms var(--glass-ease),
+		opacity 200ms ease;
+}
+
+[data-ui-style="glass"] .glass-segmented {
+	position: relative;
+	isolation: isolate;
+}
+
+[data-ui-style="glass"] .glass-segmented > :not(.glass-segmented-indicator) {
+	position: relative;
+	z-index: 1;
+}
+
+[data-ui-style="glass"] .glass-segmented[data-track] {
+	padding: 0.25rem;
+	border-radius: 0.625rem;
+	background-color: var(--glass-segment-track);
+	box-shadow:
+		inset 0 0 0 1px var(--glass-hairline),
+		inset 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+[data-ui-style="glass"] .glass-segmented :is([data-active="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"]) {
+	background-color: transparent !important;
+	background-image: none !important;
+}
+
+[data-ui-style="glass"] .glass-segmented :is([data-active="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"]):not(:focus-visible) {
+	box-shadow: none !important;
+}
+
+[data-ui-style="glass"] .glass-segmented:not([data-tone]):not([data-variant="underline"]) :is([data-active="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"]) {
+	color: var(--glass-segment-text) !important;
+}
+
+[data-ui-style="glass"] .glass-segmented[data-variant="underline"] :is([data-active="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current="page"]) {
+	border-color: transparent !important;
+}
+
+[data-ui-style="glass"] .glass-segmented[class*="space-x-"] > .glass-segmented-indicator + * {
+	margin-left: 0 !important;
+	margin-right: 0 !important;
+}
+
+[data-ui-style="glass"] .glass-segmented[class*="space-y-"] > .glass-segmented-indicator + * {
+	margin-top: 0 !important;
+	margin-bottom: 0 !important;
+}
+
+.glass-segmented-indicator {
+	position: absolute;
+	top: 0;
+	left: 0;
+	z-index: 0;
+	pointer-events: none;
+	border-radius: 0.4375rem;
+	background-color: var(--glass-segment-surface);
+	box-shadow:
+		inset 0 0 0 1px var(--glass-hairline),
+		inset 0 1px 0 var(--glass-highlight),
+		0 4px 14px -6px rgba(15, 23, 42, 0.3);
+	transition:
+		transform 340ms var(--glass-ease),
+		width 340ms var(--glass-ease),
+		height 340ms var(--glass-ease),
+		opacity 200ms ease;
+}
+
+.glass-segmented[data-tone="primary"] > .glass-segmented-indicator {
+	background-color: #2563eb;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.22),
+		0 6px 18px -6px var(--glass-glow);
+}
+
+.glass-segmented[data-tone="soft"] > .glass-segmented-indicator {
+	background-color: var(--glass-indicator-bg);
+	box-shadow:
+		inset 0 0 0 1px var(--glass-indicator-ring),
+		0 6px 18px -8px var(--glass-glow);
+}
+
+.glass-segmented[data-variant="underline"] > .glass-segmented-indicator {
+	border-radius: 0;
+	background-color: transparent;
+	box-shadow: inset 0 -2px 0 var(--glass-underline);
+}
+
+[data-ui-style="glass"] [role="tooltip"][class~="bg-secondary-900"] {
+	background-color: #0f172a !important;
+}
+
+.glass-ambient {
+	position: fixed;
+	inset: 0;
+	z-index: 1;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.glass-ambient-blob {
+	position: absolute;
+	width: 60vmax;
+	height: 60vmax;
+	border-radius: 9999px;
+	background: radial-gradient(closest-side, var(--blob-colour), transparent);
+	opacity: var(--glass-blob-opacity);
+	will-change: transform;
+	animation: glass-drift-1 48s ease-in-out infinite alternate;
+}
+
+.glass-ambient-blob-1 {
+	top: -22vmax;
+	left: -14vmax;
+}
+
+.glass-ambient-blob-2 {
+	top: -12vmax;
+	right: -20vmax;
+	width: 54vmax;
+	height: 54vmax;
+	animation-name: glass-drift-2;
+	animation-duration: 56s;
+}
+
+.glass-ambient-blob-3 {
+	bottom: -28vmax;
+	left: 18vmax;
+	width: 66vmax;
+	height: 66vmax;
+	animation-name: glass-drift-3;
+	animation-duration: 62s;
+}
+
+.glass-ambient-blob-4 {
+	bottom: -18vmax;
+	right: -12vmax;
+	width: 44vmax;
+	height: 44vmax;
+	opacity: calc(var(--glass-blob-opacity) * 0.6);
+	animation-name: glass-drift-4;
+	animation-duration: 44s;
+}
+
+[data-ui-style="glass"] .page-transition-enter {
+	animation: glass-page-in 280ms var(--glass-ease) backwards;
+}
+
+[data-ui-style="glass"] .motion-rise,
+[data-ui-style="glass"] .motion-stagger > * {
+	animation: glass-rise 420ms var(--glass-ease) backwards;
+}
+
+[data-ui-style="glass"] .motion-pop {
+	animation: glass-pop-in 200ms var(--glass-ease) backwards;
+}
+
+[data-ui-style="glass"] .motion-stagger > :nth-child(2) { animation-delay: 40ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(3) { animation-delay: 80ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(4) { animation-delay: 120ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(5) { animation-delay: 160ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(6) { animation-delay: 200ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(7) { animation-delay: 240ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(8) { animation-delay: 280ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(9) { animation-delay: 320ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(10) { animation-delay: 360ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(11) { animation-delay: 400ms; }
+[data-ui-style="glass"] .motion-stagger > :nth-child(n + 12) { animation-delay: 440ms; }
+
+@keyframes glass-page-in {
+	from {
+		opacity: 0;
+		translate: 0 6px;
+	}
+}
+
+@keyframes glass-rise {
+	from {
+		opacity: 0;
+		translate: 0 10px;
+	}
+}
+
+@keyframes glass-pop-in {
+	from {
+		opacity: 0;
+		scale: 0.97;
+	}
+}
+
+@keyframes glass-fade-in {
+	from {
+		opacity: 0;
+	}
+}
+
+@keyframes glass-drift-1 {
+	to {
+		transform: translate3d(9vmax, 7vmax, 0) scale(1.12);
+	}
+}
+
+@keyframes glass-drift-2 {
+	to {
+		transform: translate3d(-10vmax, 9vmax, 0) scale(0.92);
+	}
+}
+
+@keyframes glass-drift-3 {
+	to {
+		transform: translate3d(7vmax, -9vmax, 0) scale(1.08);
+	}
+}
+
+@keyframes glass-drift-4 {
+	to {
+		transform: translate3d(-8vmax, -6vmax, 0) scale(1.15);
+	}
+}
+
+[data-ui-style="glass"][data-reduce-motion="true"] *:not(.animate-spin),
+[data-ui-style="glass"][data-reduce-motion="true"] *::before,
+[data-ui-style="glass"][data-reduce-motion="true"] *::after {
+	animation-duration: 0.01ms !important;
+	animation-delay: 0s !important;
+	animation-iteration-count: 1 !important;
+	transition-duration: 0.01ms !important;
+	transition-delay: 0s !important;
+	scroll-behavior: auto !important;
+}
+
+[data-ui-style="glass"][data-reduce-motion="true"] .glass-ambient-blob {
+	animation: none !important;
+}
+
+[data-ui-style="glass"][data-reduce-motion="true"] *:hover {
+	translate: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	[data-ui-style="glass"] *:not(.animate-spin),
+	[data-ui-style="glass"] *::before,
+	[data-ui-style="glass"] *::after {
+		animation-duration: 0.01ms !important;
+		animation-delay: 0s !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		transition-delay: 0s !important;
+	}
+
+	[data-ui-style="glass"] .glass-ambient-blob {
+		animation: none !important;
+	}
+
+	[data-ui-style="glass"] *:hover {
+		translate: none !important;
+	}
+}

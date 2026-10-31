@@ -39,6 +39,7 @@ import {
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
+import CountUp from "../components/glass/CountUp";
 import HostStatusPills from "../components/HostStatusPills";
 import {
 	AgentVersionIndicators,
@@ -47,6 +48,7 @@ import {
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import InlineToggle from "../components/InlineToggle";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import Tooltip from "../components/ui/Tooltip";
 import {
@@ -168,6 +170,67 @@ const Hosts = () => {
 		updateFilters,
 	} = useHostsUrlFilters();
 	const [showFilters, setShowFilters] = useState(false);
+	const filtersRef = useRef(null);
+	const filtersButtonRef = useRef(null);
+	const filtersPanelRef = useRef(null);
+	const chipRowRef = useRef(null);
+	const pendingChipFocus = useRef(null);
+
+	const closeFilters = (returnFocus = true) => {
+		setShowFilters(false);
+		if (returnFocus) filtersButtonRef.current?.focus();
+	};
+
+	useEffect(() => {
+		if (!showFilters) return undefined;
+		filtersPanelRef.current?.querySelector("select, button")?.focus();
+		const onPointer = (e) => {
+			if (filtersRef.current && !filtersRef.current.contains(e.target)) {
+				setShowFilters(false);
+				if (
+					!e.target.closest?.("a, button, input, select, textarea, [tabindex]")
+				) {
+					setTimeout(() => filtersButtonRef.current?.focus(), 0);
+				}
+			}
+		};
+		const onKey = (e) => {
+			if (e.key === "Escape") {
+				setShowFilters(false);
+				filtersButtonRef.current?.focus();
+			}
+		};
+		document.addEventListener("mousedown", onPointer);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("mousedown", onPointer);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [showFilters]);
+
+	useEffect(() => {
+		const pending = pendingChipFocus.current;
+		if (!pending) return;
+		const chips = [
+			...(chipRowRef.current?.querySelectorAll("[data-filter-chip]") ?? []),
+		];
+		const stillThere =
+			pending.key === "*"
+				? chips.length > 0
+				: chips.some((c) => c.dataset.filterChip === pending.key);
+		if (stillThere) return;
+		pendingChipFocus.current = null;
+		(
+			chips[Math.min(pending.index, chips.length - 1)] ??
+			filtersButtonRef.current
+		)?.focus();
+	});
+
+	const removeChip = (chip, index) => {
+		pendingChipFocus.current = { key: chip.key, index };
+		chip.clear();
+	};
+
 	const [showColumnSettings, setShowColumnSettings] = useState(false);
 	const page = Math.max(1, Number.parseInt(searchParams.get("page"), 10) || 1);
 	const pageSize = normalisePageSize(
@@ -196,29 +259,7 @@ const Hosts = () => {
 		const changed = (key) =>
 			previous === null || previous[key] !== current[key];
 
-		if (
-			changed("filter") &&
-			[
-				"needsUpdates",
-				"selected",
-				"inactive",
-				"stale",
-				"upToDate",
-				"awaitingData",
-			].includes(current.filter)
-		) {
-			setShowFilters(true);
-		}
-
 		if (changed("showFilters") && current.showFilters === "true") {
-			setShowFilters(true);
-		}
-
-		if (
-			["status", "connection", "osFilter", "osVersionFilter", "group"].some(
-				(key) => changed(key) && current[key],
-			)
-		) {
 			setShowFilters(true);
 		}
 
@@ -1695,12 +1736,10 @@ const Hosts = () => {
 	};
 
 	const handleNeedsUpdatesClick = () => {
-		setShowFilters(true);
 		updateFilters({ filter: "needsUpdates", status: "", reboot: "" });
 	};
 
 	const handleConnectionFilterClick = (value) => {
-		setShowFilters(true);
 		resetFilters({ connection: value });
 	};
 
@@ -1737,43 +1776,222 @@ const Hosts = () => {
 		);
 	}
 
+	const STATUS_LABELS = {
+		reporting: "Reporting",
+		overdue: "Overdue",
+		stale: "Stale",
+		awaiting: "Awaiting report",
+	};
+	const activeFilterChips = [
+		groupFilter &&
+			groupFilter !== "all" && {
+				key: "group",
+				label: `Group: ${
+					groupFilter === "ungrouped"
+						? "Ungrouped"
+						: (hostGroups?.find((g) => g.id === groupFilter)?.name ??
+							groupFilter)
+				}`,
+				clear: () => updateFilters({ group: "" }),
+			},
+		statusFilter &&
+			statusFilter !== "all" && {
+				key: "status",
+				label: `Reporting: ${STATUS_LABELS[statusFilter] ?? statusFilter}`,
+				clear: () => updateFilters({ status: "", filter: "" }),
+			},
+		connectionFilter &&
+			connectionFilter !== "all" && {
+				key: "connection",
+				label: `Connection: ${connectionFilter === "connected" ? "Connected" : "Offline"}`,
+				clear: () => updateFilters({ connection: "" }),
+			},
+		osFilter &&
+			osFilter !== "all" && {
+				key: "os",
+				label: `OS: ${
+					uniqueOsTypes.find((t) => t.toLowerCase() === osFilter) ??
+					`${osFilter.charAt(0).toUpperCase()}${osFilter.slice(1)}`
+				}`,
+				clear: () => updateFilters({ osFilter: "", osVersionFilter: "" }),
+			},
+		osVersionFilter &&
+			osVersionFilter !== "all" && {
+				key: "osVersion",
+				label: `Version: ${osVersionFilter}`,
+				clear: () => updateFilters({ osVersionFilter: "" }),
+			},
+	].filter(Boolean);
+
+	const filtersPanel = (
+		<>
+			<div className="space-y-3">
+				<div>
+					<label
+						htmlFor={hostGroupFilterId}
+						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+					>
+						Host Group
+					</label>
+					<select
+						id={hostGroupFilterId}
+						value={groupFilter}
+						onChange={(e) => updateFilters({ group: e.target.value })}
+						className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+					>
+						<option value="all">All Groups</option>
+						<option value="ungrouped">Ungrouped</option>
+						{hostGroups?.map((group) => (
+							<option key={group.id} value={group.id}>
+								{group.name}
+							</option>
+						))}
+					</select>
+				</div>
+				<div>
+					<label
+						htmlFor={statusFilterId}
+						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+					>
+						Reporting
+					</label>
+					<select
+						id={statusFilterId}
+						value={statusFilter}
+						onChange={(e) => updateFilters({ status: e.target.value })}
+						className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+					>
+						<option value="all">All</option>
+						<option value="reporting">Reporting</option>
+						<option value="overdue">Overdue</option>
+						<option value="stale">Stale</option>
+						<option value="awaiting">Awaiting report</option>
+					</select>
+				</div>
+				<div>
+					<label
+						htmlFor={connectionFilterId}
+						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+					>
+						Connection
+					</label>
+					<select
+						id={connectionFilterId}
+						value={connectionFilter}
+						onChange={(e) => updateFilters({ connection: e.target.value })}
+						className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+					>
+						<option value="all">All</option>
+						<option value="connected">Connected</option>
+						<option value="offline">Offline</option>
+					</select>
+				</div>
+				<div>
+					<label
+						htmlFor={osFilterId}
+						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+					>
+						Operating System
+					</label>
+					<select
+						id={osFilterId}
+						value={osFilter}
+						onChange={(e) =>
+							updateFilters({
+								osFilter: e.target.value,
+								osVersionFilter: "",
+							})
+						}
+						className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+					>
+						<option value="all">All OS</option>
+						{uniqueOsTypes.map((osType) => (
+							<option key={osType} value={osType.toLowerCase()}>
+								{osType}
+							</option>
+						))}
+					</select>
+				</div>
+				{osFilter &&
+					osFilter !== "all" &&
+					(uniqueOsVersionsForFilter.length > 0 ||
+						(osVersionFilter && osVersionFilter !== "all")) && (
+						<div>
+							<label
+								htmlFor={osVersionFilterId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								OS Version
+							</label>
+							<select
+								id={osVersionFilterId}
+								value={osVersionFilter}
+								onChange={(e) =>
+									updateFilters({ osVersionFilter: e.target.value })
+								}
+								className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+							>
+								<option value="all">All Versions</option>
+								{(osVersionFilter &&
+								osVersionFilter !== "all" &&
+								!uniqueOsVersionsForFilter.includes(osVersionFilter)
+									? [osVersionFilter, ...uniqueOsVersionsForFilter]
+									: uniqueOsVersionsForFilter
+								).map((ver) => (
+									<option key={ver} value={ver}>
+										{ver}
+									</option>
+								))}
+							</select>
+						</div>
+					)}
+			</div>
+			<div className="flex items-center justify-between gap-2 pt-1">
+				<button
+					type="button"
+					onClick={() => resetFilters()}
+					className="btn-outline min-h-[44px] sm:min-h-0"
+				>
+					Clear filters
+				</button>
+				<button
+					type="button"
+					onClick={() => closeFilters()}
+					className="btn-primary min-h-[44px] sm:min-h-0"
+				>
+					Done
+				</button>
+			</div>
+		</>
+	);
+
 	return (
 		<div className="min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden">
-			{/* Page Header */}
-			<div className="flex items-center justify-between mb-6">
-				<div>
-					<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-						Hosts
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white/80 mt-1">
-						Manage and monitor your connected hosts
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
-						onClick={() => refreshHosts()}
-						disabled={isRefreshing}
-						className="btn-outline flex items-center justify-center p-2"
-						title="Refresh hosts data"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
+			<PageHeader
+				title="Hosts"
+				actions={
+					<>
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh hosts data"
+							onClick={() => refreshHosts()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
 						/>
-					</button>
-					<button
-						type="button"
-						onClick={() => setShowAddModal(true)}
-						className="btn-primary flex items-center gap-2"
-					>
-						<Plus className="h-4 w-4" />
-						Add Host
-					</button>
-				</div>
-			</div>
+						<button
+							type="button"
+							onClick={() => setShowAddModal(true)}
+							className="btn-primary flex items-center gap-2 whitespace-nowrap"
+						>
+							<Plus className="h-4 w-4" />
+							Add Host
+						</button>
+					</>
+				}
+			/>
 
 			{/* Stats Summary */}
-			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6">
+			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6 motion-stagger">
 				<button
 					type="button"
 					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
@@ -1786,7 +2004,7 @@ const Hosts = () => {
 								Total Hosts
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{hostCounts?.total ?? totalHosts}
+								<CountUp value={hostCounts?.total ?? totalHosts} />
 							</p>
 						</div>
 					</div>
@@ -1803,8 +2021,12 @@ const Hosts = () => {
 								Needs Updates
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{hostCounts?.needsUpdates ??
-									hosts.filter((h) => h.updatesCount > 0).length}
+								<CountUp
+									value={
+										hostCounts?.needsUpdates ??
+										hosts.filter((h) => h.updatesCount > 0).length
+									}
+								/>
 							</p>
 						</div>
 					</div>
@@ -1824,8 +2046,12 @@ const Hosts = () => {
 								Needs Reboots
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{hostCounts?.needsReboot ??
-									hosts.filter((h) => h.needs_reboot === true).length}
+								<CountUp
+									value={
+										hostCounts?.needsReboot ??
+										hosts.filter((h) => h.needs_reboot === true).length
+									}
+								/>
 							</p>
 						</div>
 					</div>
@@ -1834,6 +2060,9 @@ const Hosts = () => {
 					<div className="flex items-center">
 						<Wifi className="h-5 w-5 text-primary-600 mr-2 shrink-0" />
 						<div className="flex-1 min-w-0">
+							<p className="text-sm text-secondary-500 dark:text-white truncate">
+								Connection<span className="hidden sm:inline"> status</span>
+							</p>
 							{(() => {
 								const totalForStatus = hostCounts?.total ?? 0;
 								const connectedCount = wsStatusSummary?.connected ?? 0;
@@ -1841,33 +2070,31 @@ const Hosts = () => {
 									totalForStatus - connectedCount,
 									0,
 								);
+								const chip =
+									"relative inline-flex items-center justify-center gap-1.5 h-7 min-w-[44px] px-2 rounded-md text-base font-semibold leading-none transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-['']";
 								return (
-									<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+									<div className="flex items-center gap-2">
 										<button
 											type="button"
 											onClick={() => handleConnectionFilterClick("connected")}
-											title="Click to filter hosts that are connected"
-											className="flex items-center gap-1.5 rounded-md px-2 py-1 -ml-2 min-h-[44px] cursor-pointer hover:bg-secondary-100 dark:hover:bg-secondary-700 transition-colors"
+											title="Filter hosts that are connected"
+											className={`${chip} bg-success-100 text-success-800 hover:bg-success-200 dark:bg-success-900/40 dark:text-success-200 dark:hover:bg-success-900/60`}
 										>
-											<div className="w-2 h-2 bg-green-500 rounded-full shrink-0"></div>
-											<span className="text-xl font-semibold text-secondary-900 dark:text-white">
-												{connectedCount}
-											</span>
-											<span className="text-sm text-secondary-500 dark:text-white">
-												Connected
+											<span className="w-2 h-2 bg-success-500 rounded-full shrink-0" />
+											<CountUp value={connectedCount} />
+											<span className="sr-only sm:not-sr-only text-xs font-medium">
+												Online
 											</span>
 										</button>
 										<button
 											type="button"
 											onClick={() => handleConnectionFilterClick("offline")}
-											title="Click to filter hosts that are offline"
-											className="flex items-center gap-1.5 rounded-md px-2 py-1 min-h-[44px] cursor-pointer hover:bg-secondary-100 dark:hover:bg-secondary-700 transition-colors"
+											title="Filter hosts that are offline"
+											className={`${chip} bg-danger-100 text-danger-800 hover:bg-danger-200 dark:bg-danger-900/40 dark:text-danger-200 dark:hover:bg-danger-900/60`}
 										>
-											<div className="w-2 h-2 bg-red-500 rounded-full shrink-0"></div>
-											<span className="text-xl font-semibold text-secondary-900 dark:text-white">
-												{offlineCount}
-											</span>
-											<span className="text-sm text-secondary-500 dark:text-white">
+											<span className="w-2 h-2 bg-danger-500 rounded-full shrink-0" />
+											<CountUp value={offlineCount} />
+											<span className="sr-only sm:not-sr-only text-xs font-medium">
 												Offline
 											</span>
 										</button>
@@ -1900,7 +2127,7 @@ const Hosts = () => {
 							</div>
 						)}
 						{selectedHosts.length > 0 && (
-							<div className="flex flex-wrap items-center gap-2 sm:gap-3">
+							<div className="flex flex-wrap items-center gap-2 sm:gap-3 motion-pop">
 								<span className="text-sm text-secondary-600 dark:text-white/80 flex-shrink-0">
 									{selectedHosts.length} host
 									{selectedHosts.length !== 1 ? "s" : ""} selected
@@ -1966,17 +2193,43 @@ const Hosts = () => {
 								</div>
 							</div>
 							<div className="flex flex-wrap gap-2">
-								<button
-									type="button"
-									onClick={() => setShowFilters(!showFilters)}
-									className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
-								>
-									<Filter className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">Filters</span>
-								</button>
+								<div ref={filtersRef} className="relative">
+									<button
+										ref={filtersButtonRef}
+										type="button"
+										onClick={() => setShowFilters(!showFilters)}
+										aria-label={
+											activeFilterChips.length > 0
+												? `Filters (${activeFilterChips.length} active)`
+												: "Filters"
+										}
+										aria-expanded={showFilters}
+										aria-haspopup="dialog"
+										className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
+									>
+										<Filter className="h-4 w-4 flex-shrink-0" />
+										<span className="hidden sm:inline">Filters</span>
+										{activeFilterChips.length > 0 && (
+											<span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-md bg-primary-600 text-white text-xs font-semibold">
+												{activeFilterChips.length}
+											</span>
+										)}
+									</button>
+									{showFilters && (
+										<div
+											ref={filtersPanelRef}
+											role="dialog"
+											aria-label="Host filters"
+											className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-4 space-y-3"
+										>
+											{filtersPanel}
+										</div>
+									)}
+								</div>
 								<button
 									type="button"
 									onClick={() => setShowColumnSettings(true)}
+									aria-label="Columns"
 									className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
 								>
 									<Columns className="h-4 w-4 flex-shrink-0" />
@@ -1998,6 +2251,8 @@ const Hosts = () => {
 								<button
 									type="button"
 									onClick={() => updateFilters({ hideStale: !hideStale })}
+									aria-label="Hide Stale"
+									aria-pressed={hideStale}
 									className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm ${hideStale ? "bg-primary-50 border-primary-300" : ""}`}
 								>
 									<AlertTriangle className="h-4 w-4 flex-shrink-0" />
@@ -2006,143 +2261,34 @@ const Hosts = () => {
 							</div>
 						</div>
 
-						{/* Advanced Filters */}
-						{showFilters && (
-							<div className="bg-secondary-50 dark:bg-secondary-700 p-3 sm:p-4 rounded-lg border dark:border-secondary-600">
-								<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-									<div>
-										<label
-											htmlFor={hostGroupFilterId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-										>
-											Host Group
-										</label>
-										<select
-											id={hostGroupFilterId}
-											value={groupFilter}
-											onChange={(e) => updateFilters({ group: e.target.value })}
-											className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-										>
-											<option value="all">All Groups</option>
-											<option value="ungrouped">Ungrouped</option>
-											{hostGroups?.map((group) => (
-												<option key={group.id} value={group.id}>
-													{group.name}
-												</option>
-											))}
-										</select>
-									</div>
-									<div>
-										<label
-											htmlFor={statusFilterId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-										>
-											Reporting
-										</label>
-										<select
-											id={statusFilterId}
-											value={statusFilter}
-											onChange={(e) =>
-												updateFilters({ status: e.target.value })
-											}
-											className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-										>
-											<option value="all">All</option>
-											<option value="reporting">Reporting</option>
-											<option value="overdue">Overdue</option>
-											<option value="stale">Stale</option>
-											<option value="awaiting">Awaiting report</option>
-										</select>
-									</div>
-									<div>
-										<label
-											htmlFor={connectionFilterId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-										>
-											Connection
-										</label>
-										<select
-											id={connectionFilterId}
-											value={connectionFilter}
-											onChange={(e) =>
-												updateFilters({ connection: e.target.value })
-											}
-											className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-										>
-											<option value="all">All</option>
-											<option value="connected">Connected</option>
-											<option value="offline">Offline</option>
-										</select>
-									</div>
-									<div>
-										<label
-											htmlFor={osFilterId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-										>
-											Operating System
-										</label>
-										<select
-											id={osFilterId}
-											value={osFilter}
-											onChange={(e) =>
-												updateFilters({
-													osFilter: e.target.value,
-													osVersionFilter: "",
-												})
-											}
-											className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-										>
-											<option value="all">All OS</option>
-											{uniqueOsTypes.map((osType) => (
-												<option key={osType} value={osType.toLowerCase()}>
-													{osType}
-												</option>
-											))}
-										</select>
-									</div>
-									{osFilter &&
-										osFilter !== "all" &&
-										(uniqueOsVersionsForFilter.length > 0 ||
-											(osVersionFilter && osVersionFilter !== "all")) && (
-											<div>
-												<label
-													htmlFor={osVersionFilterId}
-													className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-												>
-													OS Version
-												</label>
-												<select
-													id={osVersionFilterId}
-													value={osVersionFilter}
-													onChange={(e) =>
-														updateFilters({ osVersionFilter: e.target.value })
-													}
-													className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-												>
-													<option value="all">All Versions</option>
-													{(osVersionFilter &&
-													osVersionFilter !== "all" &&
-													!uniqueOsVersionsForFilter.includes(osVersionFilter)
-														? [osVersionFilter, ...uniqueOsVersionsForFilter]
-														: uniqueOsVersionsForFilter
-													).map((ver) => (
-														<option key={ver} value={ver}>
-															{ver}
-														</option>
-													))}
-												</select>
-											</div>
-										)}
-									<div className="flex items-end">
-										<button
-											type="button"
-											onClick={() => resetFilters()}
-											className="btn-outline w-full min-h-[44px]"
-										>
-											Clear Filters
-										</button>
-									</div>
-								</div>
+						{activeFilterChips.length > 0 && (
+							<div
+								ref={chipRowRef}
+								className="flex flex-wrap items-center gap-2"
+							>
+								{activeFilterChips.map((chip, index) => (
+									<button
+										key={chip.key}
+										type="button"
+										data-filter-chip={chip.key}
+										onClick={() => removeChip(chip, index)}
+										aria-label={`Remove filter ${chip.label}`}
+										className="relative inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-200 dark:hover:bg-primary-900/50 transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] sm:before:hidden"
+									>
+										{chip.label}
+										<X className="h-3.5 w-3.5" />
+									</button>
+								))}
+								<button
+									type="button"
+									onClick={() => {
+										pendingChipFocus.current = { key: "*", index: 0 };
+										resetFilters();
+									}}
+									className="text-xs font-medium text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white min-h-[44px] sm:min-h-0 px-1"
+								>
+									Clear all
+								</button>
 							</div>
 						)}
 					</div>
@@ -2195,7 +2341,10 @@ const Hosts = () => {
 												)}
 
 												{/* Mobile Card Layout */}
-												<div className="md:hidden space-y-3">
+												<div
+													className="md:hidden space-y-3 motion-stagger"
+													data-glass-table
+												>
 													{groupHosts.map((host) => {
 														const isInactive =
 															(host.effectiveStatus || host.status) ===
@@ -2233,6 +2382,8 @@ const Hosts = () => {
 																				onClick={() =>
 																					handleSelectHost(host.id)
 																				}
+																				aria-label={`Select ${host.friendly_name}`}
+																				aria-pressed={isSelected}
 																				className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center"
 																			>
 																				{isSelected ? (

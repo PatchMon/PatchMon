@@ -105,7 +105,7 @@ export function CompactPackageSummary({ run, className = "" }) {
 				className={`inline-flex items-center gap-1.5 text-sm text-secondary-500 dark:text-secondary-400 min-w-0 ${className}`}
 			>
 				<Package className="h-4 w-4 shrink-0" />
-				<span className="truncate">—</span>
+				<span className="truncate">-</span>
 			</span>
 		);
 	}

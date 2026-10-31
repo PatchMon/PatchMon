@@ -46,6 +46,8 @@ import React, {
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import UpdateStatusBadge from "../components/docker/UpdateStatusBadge";
+import CountUp from "../components/glass/CountUp";
+import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import HostStatusPills from "../components/HostStatusPills";
 import {
 	AgentVersionIndicators,
@@ -54,6 +56,10 @@ import {
 } from "../components/host/HostIdentity";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
 import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
@@ -125,6 +131,22 @@ const INSTALL_CHECKLIST_STEPS = [
 	{ id: "complete", label: "Complete" },
 ];
 
+const useMinWidth = (px) => {
+	const query = `(min-width: ${px}px)`;
+	const [matches, setMatches] = useState(
+		() => typeof window !== "undefined" && window.matchMedia?.(query).matches,
+	);
+	useEffect(() => {
+		const mql = window.matchMedia?.(query);
+		if (!mql) return undefined;
+		const onChange = () => setMatches(mql.matches);
+		onChange();
+		mql.addEventListener?.("change", onChange);
+		return () => mql.removeEventListener?.("change", onChange);
+	}, [query]);
+	return Boolean(matches);
+};
+
 const HostDetail = () => {
 	const { hostId } = useParams();
 	const navigate = useNavigate();
@@ -138,6 +160,7 @@ const HostDetail = () => {
 	const plaintextApiKey = location.state?.apiKey;
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [activeTab, handleTabChange] = useHostDetailTab();
+	const isDesktop = useMinWidth(768);
 	const [dockerSubTab, setDockerSubTab] = useState("containers");
 	const [patchingRunsSortField, setPatchingRunsSortField] =
 		useState("created_at");
@@ -859,6 +882,8 @@ const HostDetail = () => {
 			!!hostId &&
 			(activeTab === "docker" || integrationsData?.data?.integrations?.docker),
 	});
+	const { ref: dockerSubTabRef, indicator: dockerSubTabIndicator } =
+		useGlassSegmented([dockerSubTab, activeTab, !!dockerData]);
 
 	// Fetch patch runs for this host (Patching tab)
 	const { data: patchingRunsData } = useQuery({
@@ -1867,151 +1892,190 @@ const HostDetail = () => {
 	// Prefer live uptime computed from host.boot_time (ticks every 60s); fall
 	// back to the agent-formatted host.system_uptime string for older agents
 	// that haven't reported boot_time yet.
+	const tierLabel = (label, moduleKey) =>
+		hasModule(moduleKey) ? (
+			label
+		) : (
+			<span className="inline-flex items-center gap-1.5">
+				{label}
+				<TierBadge tier={getRequiredTier(moduleKey)} />
+			</span>
+		);
+	const hostTabs = [
+		{ id: "host", label: "Host Info" },
+		{ id: "network", label: "Network" },
+		{ id: "system", label: "System" },
+		{ id: "activity", label: "Agent Activity" },
+		{ id: "notes", label: "Notes" },
+		{ id: "integrations", label: "Integrations" },
+		settings?.alerts_enabled !== false && {
+			id: "reporting",
+			label: "Reporting",
+		},
+		integrationsData?.data?.integrations?.docker && {
+			id: "docker",
+			label: tierLabel("Docker", "docker"),
+		},
+		{ id: "patching", label: tierLabel("Patching", "patching") },
+		integrationsData?.data?.integrations?.compliance && {
+			id: "compliance",
+			label: tierLabel("Compliance", "compliance"),
+		},
+		remoteAccessTabs.terminal && {
+			id: "terminal",
+			label: tierLabel("Terminal", "ssh_terminal"),
+		},
+		remoteAccessTabs.rdp && { id: "rdp", label: tierLabel("RDP", "rdp") },
+	].filter(Boolean);
+
+	const credentialsAction = host?.machine_id ? (
+		<HeaderIconButton
+			icon={Key}
+			label="View host credentials"
+			onClick={() => setShowCredentialsModal(true)}
+		/>
+	) : (
+		<button
+			type="button"
+			onClick={() => setShowCredentialsModal(true)}
+			aria-label="Deploy agent"
+			className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0"
+		>
+			<Key className="h-4 w-4" />
+			<span className="hidden lg:inline">Deploy Agent</span>
+		</button>
+	);
+	const deleteAction = (
+		<HeaderIconButton
+			icon={Trash2}
+			label="Delete host"
+			onClick={() => setShowDeleteModal(true)}
+			className="text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300"
+		/>
+	);
+
 	const liveUptime = formatLiveUptime(host.boot_time, tickNow);
 	const displayUptime = liveUptime || host.system_uptime || null;
 
 	return (
 		<div className="min-h-[calc(100vh-var(--app-main-inset))] flex flex-col">
-			{/* Header */}
-			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 mb-4 pb-4 border-b border-secondary-200 dark:border-secondary-600">
-				<div className="flex items-start gap-3">
-					<Link
-						to="/hosts"
-						className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-1"
-					>
-						<ArrowLeft className="h-5 w-5" />
-					</Link>
-					<div className="flex flex-col gap-2">
-						{/* Title row with friendly name + tri-state status pills */}
-						<div className="flex items-center gap-3 flex-wrap">
-							<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-								{host.friendly_name}
-							</h1>
-							<HostStatusPills
-								host={hostForPills}
-								wsStatus={wsStatus}
-								hostDownThresholdSeconds={hostDownThresholdSeconds}
-								updateIntervalMinutes={updateIntervalMinutes}
-							/>
-							{host.awaiting_post_patch_report_run_id && (
-								<Link
-									to={`/patching/runs/${host.awaiting_post_patch_report_run_id}`}
-									className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 hover:bg-blue-200 dark:hover:bg-blue-800 transition-colors"
-									title="Patches were applied — awaiting a fresh inventory report from the agent"
-								>
-									<RefreshCw className="h-3 w-3 animate-spin" />
-									Awaiting inventory report
-								</Link>
-							)}
-						</div>
-						{/* Info row with uptime and last updated */}
-						{displayUptime && (
-							<div className="flex items-center gap-4 text-sm text-secondary-600 dark:text-white">
-								<div className="flex items-center gap-1">
-									<Clock className="h-3.5 w-3.5" />
-									<span className="text-xs font-medium">Uptime:</span>
-									<span className="text-xs">{displayUptime}</span>
-								</div>
-							</div>
-						)}
-					</div>
-				</div>
-				<div className="flex items-center gap-2 flex-wrap w-full md:w-auto">
-					{integrationsData?.pending_config_exists && (
-						<button
-							type="button"
-							onClick={() => setShowApplyConfigModal(true)}
-							disabled={!wsStatus?.connected}
-							className="btn-outline flex items-center gap-2 text-sm whitespace-nowrap border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20"
-							title={
-								!wsStatus?.connected
-									? "Agent must be connected to apply changes"
-									: "Apply pending configuration to agent"
-							}
-						>
-							<Send className="h-4 w-4" />
-							<span className="hidden sm:inline">Apply</span>
-						</button>
-					)}
-					<div className="flex-1 min-w-0 flex items-center gap-2 flex-wrap">
-						<button
-							type="button"
-							onClick={() => fetchReportMutation.mutate()}
-							disabled={fetchReportMutation.isPending || !wsStatus?.connected}
-							className="btn-outline flex items-center gap-2 text-sm whitespace-nowrap"
-							title={
-								!wsStatus?.connected
-									? "Agent is not connected"
-									: "Fetch package data from agent"
-							}
-						>
-							<Download
-								className={`h-4 w-4 ${
-									fetchReportMutation.isPending ? "animate-spin" : ""
-								}`}
-							/>
-							<span className="hidden sm:inline">Fetch Report</span>
-							<span className="sm:hidden">Fetch</span>
-						</button>
-						{canManageHosts() && (
+			<PageHeader
+				title={host.friendly_name}
+				tabs={
+					isDesktop ? (
+						<HeaderTabs
+							tabs={hostTabs}
+							active={activeTab}
+							onChange={handleTabChange}
+							label="Host sections"
+						/>
+					) : null
+				}
+				actions={
+					<>
+						{integrationsData?.pending_config_exists && (
 							<button
 								type="button"
-								onClick={() => setShowPatchConfirmModal(true)}
+								onClick={() => setShowApplyConfigModal(true)}
 								disabled={!wsStatus?.connected}
-								className="btn-outline flex items-center gap-2 text-sm whitespace-nowrap"
-								title={patchAllTitle}
+								aria-label="Apply pending configuration to agent"
+								className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20 disabled:opacity-50 disabled:cursor-not-allowed"
+								title={
+									!wsStatus?.connected
+										? "Agent must be connected to apply changes"
+										: "Apply pending configuration to agent"
+								}
 							>
-								<Wrench className="h-4 w-4" />
-								<span className="hidden sm:inline">Patch all</span>
-								<span className="sm:hidden">Patch</span>
+								<Send className="h-4 w-4" />
+								<span className="hidden lg:inline">Apply</span>
 							</button>
 						)}
-						{reportMessage.text && (
-							<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
-								{reportMessage.text}
-								{reportMessage.jobId && (
-									<span className="ml-1 font-mono text-secondary-500">
-										(Job #{reportMessage.jobId})
-									</span>
-								)}
-							</p>
+						<HeaderIconButton
+							icon={Download}
+							label={
+								wsStatus?.connected
+									? "Fetch report from agent"
+									: "Fetch report (agent not connected)"
+							}
+							onClick={() => fetchReportMutation.mutate()}
+							disabled={fetchReportMutation.isPending || !wsStatus?.connected}
+							spinning={fetchReportMutation.isPending}
+						/>
+						{canManageHosts() && (
+							<HeaderIconButton
+								icon={Wrench}
+								label={
+									wsStatus?.connected
+										? `Patch all: ${patchAllTitle}`
+										: patchAllTitle
+								}
+								onClick={() => setShowPatchConfirmModal(true)}
+								disabled={!wsStatus?.connected}
+							/>
 						)}
-					</div>
-					<div className="flex items-center gap-2 flex-shrink-0">
-						<button
-							type="button"
-							onClick={() => setShowCredentialsModal(true)}
-							className={`btn-outline flex items-center text-sm whitespace-nowrap ${
-								host?.machine_id ? "justify-center p-2" : "gap-2"
-							}`}
-							title="View credentials"
-						>
-							<Key className="h-4 w-4" />
-							{!host?.machine_id && (
-								<span className="hidden sm:inline">Deploy Agent</span>
-							)}
-						</button>
-						<button
-							type="button"
+						{isDesktop && credentialsAction}
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh host data"
 							onClick={() => refreshHost()}
 							disabled={isRefreshing}
-							className="btn-outline flex items-center justify-center p-2 text-sm"
-							title="Refresh host data"
-						>
-							<RefreshCw
-								className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-							/>
-						</button>
-						<button
-							type="button"
-							onClick={() => setShowDeleteModal(true)}
-							className="btn-danger flex items-center justify-center p-2 text-sm"
-							title="Delete host"
-						>
-							<Trash2 className="h-4 w-4" />
-						</button>
+							spinning={isRefreshing}
+						/>
+						{isDesktop && deleteAction}
+					</>
+				}
+			/>
+
+			<div className="flex items-center gap-x-3 gap-y-2 flex-wrap mb-4">
+				<Link
+					to="/hosts"
+					aria-label="Back to hosts"
+					className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				<h1 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					{host.friendly_name}
+				</h1>
+				<HostStatusPills
+					host={hostForPills}
+					wsStatus={wsStatus}
+					hostDownThresholdSeconds={hostDownThresholdSeconds}
+					updateIntervalMinutes={updateIntervalMinutes}
+				/>
+				{host.awaiting_post_patch_report_run_id && (
+					<Link
+						to={`/patching/runs/${host.awaiting_post_patch_report_run_id}`}
+						className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 hover:bg-blue-200 dark:hover:bg-blue-800 transition-colors"
+						title="Patches were applied, awaiting a fresh inventory report from the agent"
+					>
+						<RefreshCw className="h-3 w-3 animate-spin" />
+						Awaiting inventory report
+					</Link>
+				)}
+				{displayUptime && (
+					<span className="inline-flex items-center gap-1 text-xs text-secondary-600 dark:text-white">
+						<Clock className="h-3.5 w-3.5" />
+						<span className="font-medium">Uptime:</span>
+						{displayUptime}
+					</span>
+				)}
+				{!isDesktop && (
+					<div className="ml-auto flex items-center gap-2">
+						{credentialsAction}
+						{deleteAction}
 					</div>
-				</div>
+				)}
+				{reportMessage.text && (
+					<span className="text-xs text-secondary-600 dark:text-white">
+						{reportMessage.text}
+						{reportMessage.jobId && (
+							<span className="ml-1 font-mono text-secondary-500">
+								(Job #{reportMessage.jobId})
+							</span>
+						)}
+					</span>
+				)}
 			</div>
 
 			<HostIdentityBanners
@@ -2021,7 +2085,7 @@ const HostDetail = () => {
 			/>
 
 			{/* Package Statistics Cards */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6 motion-stagger">
 				<button
 					type="button"
 					onClick={() => navigate(`/packages?host=${hostId}`)}
@@ -2035,7 +2099,7 @@ const HostDetail = () => {
 								Total Installed
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{host.stats.total_packages}
+								<CountUp value={host.stats.total_packages} />
 							</p>
 						</div>
 					</div>
@@ -2054,7 +2118,7 @@ const HostDetail = () => {
 								Outdated Packages
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{host.stats.outdated_packages}
+								<CountUp value={host.stats.outdated_packages} />
 							</p>
 						</div>
 					</div>
@@ -2073,7 +2137,7 @@ const HostDetail = () => {
 								Security Updates
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{host.stats.security_updates}
+								<CountUp value={host.stats.security_updates} />
 							</p>
 						</div>
 					</div>
@@ -2092,7 +2156,9 @@ const HostDetail = () => {
 								Repos
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{isLoadingRepos ? "..." : repositories?.length || 0}
+								<CountUp
+									value={isLoadingRepos ? "..." : repositories?.length || 0}
+								/>
 							</p>
 						</div>
 					</div>
@@ -2654,9 +2720,10 @@ const HostDetail = () => {
 													</p>
 													<p className="font-medium text-secondary-900 dark:text-white text-sm">
 														{host.load_average
-															.filter((load) => load != null)
-															.map((load, index) => (
-																<span key={`load-${load}`}>
+															.map((load, slot) => ({ load, slot }))
+															.filter(({ load }) => load != null)
+															.map(({ load, slot }, index) => (
+																<span key={`load-${slot}`}>
 																	{typeof load === "number"
 																		? load.toFixed(2)
 																		: String(load)}
@@ -2967,171 +3034,6 @@ const HostDetail = () => {
 
 				{/* Desktop View - Tab Interface */}
 				<div className="hidden md:block card">
-					<div className="flex border-b border-secondary-200 dark:border-secondary-600">
-						<button
-							type="button"
-							onClick={() => handleTabChange("host")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "host"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Host Info
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("network")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "network"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Network
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("system")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "system"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							System
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("activity")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "activity"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Agent Activity
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("notes")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "notes"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Notes
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("integrations")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "integrations"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Integrations
-						</button>
-						{settings?.alerts_enabled !== false && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("reporting")}
-								className={`px-4 py-2 text-sm font-medium ${
-									activeTab === "reporting"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								Reporting
-							</button>
-						)}
-						{/* Docker tab — only surfaced when the host has Docker installed.
-						    Tier-locked display (PLUS badge) kicks in if the tenant's
-						    plan doesn't include the docker module. */}
-						{integrationsData?.data?.integrations?.docker && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("docker")}
-								className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-									activeTab === "docker"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								Docker
-								{!hasModule("docker") && (
-									<TierBadge tier={getRequiredTier("docker")} />
-								)}
-							</button>
-						)}
-						<button
-							type="button"
-							onClick={() => handleTabChange("patching")}
-							className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-								activeTab === "patching"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Patching
-							{!hasModule("patching") && (
-								<TierBadge tier={getRequiredTier("patching")} />
-							)}
-						</button>
-						{/* Compliance tab — only surfaced when the host has OpenSCAP
-						    installed. MAX badge shown when module is absent. */}
-						{integrationsData?.data?.integrations?.compliance && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("compliance")}
-								className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-									activeTab === "compliance"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								Compliance
-								{!hasModule("compliance") && (
-									<TierBadge tier={getRequiredTier("compliance")} />
-								)}
-							</button>
-						)}
-						{remoteAccessTabs.terminal && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("terminal")}
-								className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-									activeTab === "terminal"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								Terminal
-								{!hasModule("ssh_terminal") && (
-									<TierBadge tier={getRequiredTier("ssh_terminal")} />
-								)}
-							</button>
-						)}
-						{remoteAccessTabs.rdp && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("rdp")}
-								className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-									activeTab === "rdp"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								RDP
-								{!hasModule("rdp") && (
-									<TierBadge tier={getRequiredTier("rdp")} />
-								)}
-							</button>
-						)}
-					</div>
-
 					<div className="p-4">
 						{/* Host Information */}
 						{activeTab === "host" && (
@@ -3760,9 +3662,10 @@ const HostDetail = () => {
 														</div>
 														<p className="font-medium text-secondary-900 dark:text-white text-sm">
 															{host.load_average
-																.filter((load) => load != null)
-																.map((load, index) => (
-																	<span key={`load-${load}`}>
+																.map((load, slot) => ({ load, slot }))
+																.filter(({ load }) => load != null)
+																.map(({ load, slot }, index) => (
+																	<span key={`load-${slot}`}>
 																		{typeof load === "number"
 																			? load.toFixed(2)
 																			: String(load)}
@@ -4031,10 +3934,16 @@ const HostDetail = () => {
 
 											return (
 												<div className="flex items-center justify-between gap-2 border-b border-secondary-200 dark:border-secondary-600 pb-2 flex-wrap">
-													<div className="flex gap-2 flex-wrap">
+													<div
+														ref={dockerSubTabRef}
+														className="flex gap-2 flex-wrap glass-segmented"
+														data-tone="soft"
+													>
+														{dockerSubTabIndicator}
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("stacks")}
+															data-active={dockerSubTab === "stacks"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "stacks"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4049,6 +3958,7 @@ const HostDetail = () => {
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("containers")}
+															data-active={dockerSubTab === "containers"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "containers"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4063,6 +3973,7 @@ const HostDetail = () => {
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("images")}
+															data-active={dockerSubTab === "images"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "images"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4077,6 +3988,7 @@ const HostDetail = () => {
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("volumes")}
+															data-active={dockerSubTab === "volumes"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "volumes"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4091,6 +4003,7 @@ const HostDetail = () => {
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("networks")}
+															data-active={dockerSubTab === "networks"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "networks"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"

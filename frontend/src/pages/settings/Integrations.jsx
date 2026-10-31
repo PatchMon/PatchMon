@@ -15,7 +15,8 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
@@ -146,6 +147,15 @@ function CheckmkExportButton({ include_additional_fields }) {
 	);
 }
 
+const INTEGRATION_TABS = [
+	{ id: "proxmox", label: "Proxmox" },
+	{ id: "auto-enrollment-direct", label: "Auto-enrolment (direct)" },
+	{ id: "scoped-credentials", label: "Scoped credentials" },
+	{ id: "gethomepage", label: "GetHomepage" },
+	{ id: "docker", label: "Docker" },
+	{ id: "checkmk", label: "Checkmk" },
+];
+
 const Integrations = () => {
 	const confirm = useConfirm();
 	const toast = useToast();
@@ -156,7 +166,11 @@ const Integrations = () => {
 	const token_base64_id = useId();
 	const gethomepage_config_id = useId();
 
-	const [activeTab, setActiveTab] = useState("proxmox");
+	const [searchParams, setSearchParams] = useSearchParams();
+	const [activeTab, setActiveTab] = useState(() => {
+		const tab = searchParams.get("tab");
+		return INTEGRATION_TABS.some((t) => t.id === tab) ? tab : "proxmox";
+	});
 	const [tokens, setTokens] = useState([]);
 	const [host_groups, setHostGroups] = useState([]);
 	const [loading, setLoading] = useState(true);
@@ -196,6 +210,15 @@ const Integrations = () => {
 
 	const handleTabChange = (tabName) => {
 		setActiveTab(tabName);
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				if (tabName === "proxmox") next.delete("tab");
+				else next.set("tab", tabName);
+				return next;
+			},
+			{ replace: true },
+		);
 	};
 
 	const toggle_scope_action = (resource, action) => {
@@ -473,180 +496,18 @@ const Integrations = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={INTEGRATION_TABS}
+						active={activeTab}
+						onChange={handleTabChange}
+						label="Integration sections"
+					/>
+				}
+			/>
 			<div>
-				<h1 className="text-xl md:text-2xl font-bold text-secondary-900 dark:text-white">
-					API integrations
-				</h1>
-				<p className="mt-1 text-xs md:text-sm text-secondary-600 dark:text-white">
-					Manage auto-enrollment tokens for Proxmox and other integrations
-				</p>
-			</div>
-
-			{/* Tabs Navigation */}
-			<div className="bg-white dark:bg-secondary-800 border border-secondary-200 dark:border-secondary-600 rounded-lg overflow-hidden">
-				{/* Mobile Button Navigation */}
-				<div className="md:hidden space-y-2 p-4">
-					<button
-						type="button"
-						onClick={() => handleTabChange("proxmox")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "proxmox"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Proxmox</span>
-						{activeTab === "proxmox" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("auto-enrollment-direct")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "auto-enrollment-direct"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Auto-Enrollment (Direct)</span>
-						{activeTab === "auto-enrollment-direct" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("scoped-credentials")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "scoped-credentials"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Scoped Credentials</span>
-						{activeTab === "scoped-credentials" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("gethomepage")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "gethomepage"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>GetHomepage</span>
-						{activeTab === "gethomepage" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("docker")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "docker"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Docker</span>
-						{activeTab === "docker" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("checkmk")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "checkmk"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Checkmk</span>
-						{activeTab === "checkmk" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-				</div>
-
-				{/* Desktop Tab Navigation */}
-				<div className="hidden md:block border-b border-secondary-200 dark:border-secondary-600">
-					<div className="flex">
-						<button
-							type="button"
-							onClick={() => handleTabChange("proxmox")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "proxmox"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Proxmox
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("auto-enrollment-direct")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "auto-enrollment-direct"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Auto-Enrollment (Direct)
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("scoped-credentials")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "scoped-credentials"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Scoped Credentials
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("gethomepage")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "gethomepage"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							GetHomepage
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("docker")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "docker"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Docker
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("checkmk")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "checkmk"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Checkmk
-						</button>
-					</div>
-				</div>
-
-				{/* Tab Content */}
-				<div className="p-4 md:p-6">
+				<div>
 					{/* Proxmox Tab */}
 					{activeTab === "proxmox" && (
 						<div className="space-y-6">

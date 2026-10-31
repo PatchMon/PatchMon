@@ -249,21 +249,6 @@ const OidcSettings = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex items-center gap-3">
-				<div className="p-2 rounded-lg bg-primary-600">
-					<KeyRound className="h-6 w-6 text-white" />
-				</div>
-				<div>
-					<h1 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						OIDC / SSO
-					</h1>
-					<p className="text-sm text-secondary-500 dark:text-white">
-						Allow users to sign in with OpenID Connect (SSO)
-					</p>
-				</div>
-			</div>
-
 			{/* Import banner when configured via .env */}
 			{settings?.configured_via_env && (
 				<div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">

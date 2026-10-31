@@ -29,6 +29,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useThemeOptional } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
 import { formatDate, packagesAPI } from "../utils/api";
 import {
@@ -186,6 +187,7 @@ export default function PatchWizard({
 }) {
 	const queryClient = useQueryClient();
 	const { warning: toastWarning } = useToast();
+	const isGlass = Boolean(useThemeOptional()?.isGlass);
 	const isApprove = mode === "approve";
 	const isPatchAll = patchType === "patch_all";
 	// "Packages are fixed" means the Select Packages step has no useful
@@ -1423,9 +1425,7 @@ export default function PatchWizard({
 									<div
 										key={s.id}
 										className="flex items-center gap-1"
-										title={
-											isHidden ? `${s.label} — not required here` : s.label
-										}
+										title={isHidden ? `${s.label}: not required here` : s.label}
 									>
 										<div
 											className={`flex items-center gap-1 px-2 py-0.5 rounded font-medium ${cls}`}
@@ -1448,7 +1448,10 @@ export default function PatchWizard({
 				</div>
 
 				{/* Body */}
-				<div className="px-6 py-4 overflow-y-auto flex-1 min-h-0">
+				<div
+					key={isGlass ? currentStepId : undefined}
+					className="px-6 py-4 overflow-y-auto flex-1 min-h-0 motion-rise"
+				>
 					{/* Mode banner. A tiny, persistent hint so the user never loses
 					    track of what "kind" of wizard they're in — especially in
 					    approve mode, which reuses almost all the same chrome as a
@@ -2037,7 +2040,7 @@ export default function PatchWizard({
 											? formatDate(preview.run_at_iso)
 											: preview
 												? "Immediately"
-												: "\u2014";
+												: "-";
 								const hostLabel =
 									target.friendly_name || target.hostname || target.hostId;
 								return (
@@ -2134,10 +2137,10 @@ export default function PatchWizard({
 							{!isPatchAll && selectedTargetIds.size > 0 && (
 								<div className="text-xs text-secondary-500 dark:text-secondary-400">
 									{approvableRunCount === selectedTargetIds.size
-										? "All selected hosts have a pending validation run — submit will reuse them."
+										? "All selected hosts have a pending validation run, so submit will reuse them."
 										: approvableRunCount > 0
 											? `${approvableRunCount} of ${selectedTargetIds.size} selected hosts already validated; the remaining ${selectedTargetIds.size - approvableRunCount} will be queued as pending approval.`
-											: "No validation was run — submit will create pending approval runs directly."}
+											: "No validation was run, so submit will create pending approval runs directly."}
 								</div>
 							)}
 							{isPatchAll && !windowsPatchAll && (
@@ -2412,7 +2415,7 @@ export default function PatchWizard({
 											? formatDate(preview.run_at_iso)
 											: preview
 												? "Immediately"
-												: "\u2014";
+												: "-";
 
 								const hostLabel =
 									target.friendly_name || target.hostname || target.hostId;
@@ -2447,7 +2450,7 @@ export default function PatchWizard({
 											{!isApprove && !validationDone && !hostIsPatchAll && (
 												<span
 													className="text-xs text-secondary-400 dark:text-secondary-300"
-													title="Validation was skipped — dependency preview unavailable"
+													title="Validation was skipped, so no dependency preview is available"
 												>
 													Validation skipped
 												</span>
@@ -2583,8 +2586,8 @@ export default function PatchWizard({
 																	colSpan={2}
 																	className="px-4 py-2 text-sm text-secondary-500 dark:text-secondary-400"
 																>
-																	Validation was skipped — dependencies will be
-																	resolved at run time.
+																	Validation was skipped, so dependencies will
+																	be resolved at run time.
 																</td>
 															</tr>
 														)}

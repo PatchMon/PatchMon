@@ -14,6 +14,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { formatDate } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import CountUp from "../glass/CountUp";
 
 const SEVERITY_COLORS = {
 	critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
@@ -125,7 +126,7 @@ const HostComplianceDetail = ({ hostId }) => {
 	return (
 		<div className="space-y-6">
 			{/* 5 summary cards - click to filter the rule results table below */}
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
+			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6 motion-stagger">
 				<button
 					type="button"
 					onClick={() => {
@@ -144,7 +145,7 @@ const HostComplianceDetail = ({ hostId }) => {
 								Passed rules
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{passed}
+								<CountUp value={passed} />
 							</p>
 						</div>
 					</div>
@@ -167,7 +168,7 @@ const HostComplianceDetail = ({ hostId }) => {
 								Failed
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{failed}
+								<CountUp value={failed} />
 							</p>
 						</div>
 					</div>
@@ -190,7 +191,7 @@ const HostComplianceDetail = ({ hostId }) => {
 								Warning
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{warnings_count}
+								<CountUp value={warnings_count} />
 							</p>
 						</div>
 					</div>
@@ -211,7 +212,7 @@ const HostComplianceDetail = ({ hostId }) => {
 						<div className="w-0 flex-1">
 							<p className="text-sm text-secondary-500 dark:text-white">N/A</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{na_count}
+								<CountUp value={na_count} />
 							</p>
 						</div>
 					</div>

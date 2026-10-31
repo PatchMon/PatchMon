@@ -31,6 +31,8 @@ import {
 	useNavigate,
 	useSearchParams,
 } from "react-router-dom";
+import CountUp from "../components/glass/CountUp";
+import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
@@ -348,16 +350,32 @@ const Patching = () => {
 
 	return (
 		<div className="space-y-6">
-			<div>
-				<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-					Patching
-				</h1>
-				<p className="text-sm text-secondary-600 dark:text-white mt-1">
-					View and manage patch runs across hosts
-				</p>
-			</div>
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={PATCHING_TABS.map((tab) =>
+							tab.id === "policies" && policiesLocked
+								? {
+										...tab,
+										label: (
+											<>
+												{tab.label}
+												<TierBadge
+													tier={getRequiredTier("patching_policies")}
+												/>
+											</>
+										),
+									}
+								: tab,
+						)}
+						active={activeTab}
+						onChange={setActiveTab}
+						label="Patching sections"
+					/>
+				}
+			/>
 
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 motion-stagger">
 				<button
 					type="button"
 					onClick={() => navigate("/patching?tab=runs")}
@@ -371,7 +389,7 @@ const Patching = () => {
 								Total runs
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{summary.total_runs ?? 0}
+								<CountUp value={summary.total_runs ?? 0} />
 							</p>
 						</div>
 					</div>
@@ -389,9 +407,13 @@ const Patching = () => {
 								Active
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{(summary.queued ?? 0) +
-									(summary.pending_validation ?? 0) +
-									(summary.running ?? 0)}
+								<CountUp
+									value={
+										(summary.queued ?? 0) +
+										(summary.pending_validation ?? 0) +
+										(summary.running ?? 0)
+									}
+								/>
 							</p>
 						</div>
 					</div>
@@ -409,7 +431,7 @@ const Patching = () => {
 								Completed
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{summary.completed ?? 0}
+								<CountUp value={summary.completed ?? 0} />
 							</p>
 						</div>
 					</div>
@@ -427,7 +449,7 @@ const Patching = () => {
 								Failed
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{summary.failed ?? 0}
+								<CountUp value={summary.failed ?? 0} />
 							</p>
 						</div>
 					</div>
@@ -451,39 +473,8 @@ const Patching = () => {
 				</button>
 			</div>
 
-			{/* Tabs */}
-			<div className="border-b border-secondary-200 dark:border-secondary-600 overflow-x-auto scrollbar-hide">
-				<nav
-					className="-mb-px flex space-x-4 sm:space-x-8 px-4"
-					aria-label="Tabs"
-				>
-					{PATCHING_TABS.map((tab) => {
-						const Icon = tab.icon;
-						const isPoliciesLocked = tab.id === "policies" && policiesLocked;
-						return (
-							<button
-								key={tab.id}
-								type="button"
-								onClick={() => setActiveTab(tab.id)}
-								className={`${
-									activeTab === tab.id
-										? "border-primary-500 text-primary-600 dark:text-primary-400"
-										: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-								} whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm flex items-center gap-2`}
-							>
-								<Icon className="h-4 w-4" />
-								<span>{tab.label}</span>
-								{isPoliciesLocked && (
-									<TierBadge tier={getRequiredTier("patching_policies")} />
-								)}
-							</button>
-						);
-					})}
-				</nav>
-			</div>
-
 			{activeTab === "overview" && (
-				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 mt-6">
+				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 motion-stagger">
 					<PatchRunStatusBoxes data={dashboard} />
 					<PatchRunOutcomesDoughnut data={dashboard} />
 					<PatchingRecentRuns data={dashboard} />
@@ -1032,7 +1023,7 @@ function RunsTab({
 															</span>
 														</>
 													) : (
-														<span>—</span>
+														<span>-</span>
 													)}
 												</div>
 											</div>
@@ -1242,7 +1233,7 @@ function RunsTab({
 															{run.triggered_by_username}
 														</span>
 													) : (
-														"—"
+														"-"
 													)}
 												</td>
 												<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400">
@@ -1251,7 +1242,7 @@ function RunsTab({
 												<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400">
 													{run.completed_at
 														? formatDate(run.completed_at)
-														: "—"}
+														: "-"}
 												</td>
 												<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-right">
 													<div className="flex items-center justify-end gap-2">

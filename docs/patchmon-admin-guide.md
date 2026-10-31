@@ -93,6 +93,14 @@ PatchMon uses a lightweight agent model:
 - [GitHub Repository](https://github.com/PatchMon/PatchMon)
 - [Trust Centre](https://trust.patchmon.net) (security and compliance documentation)
 
+The same links, plus the community channels, support email and Buy Me a Coffee, are one click away inside the app: click the **Links** button (chain icon) at the right of the top header.
+
+### Finding Your Way Around
+
+- **Sidebar**: the left sidebar lists every module. Collapse it with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
+- **Top header**: shows the sections (tabs) of the page you are on, the page's actions (for example **Refresh** and **Add Host**) and the **Links** button. Hover an icon-only button to see what it does.
+- **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, packages need permission to view packages, and Docker results appear only when the Docker module is enabled. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
+
 ---
 
 ### Architecture
@@ -234,6 +242,7 @@ Your own account settings. Every authenticated user has access. Covers:
 - **Two-Factor Authentication**: enable or disable TOTP, regenerate backup codes
 - **Trusted Devices**: list and revoke "remember this device" exemptions from MFA challenges
 - **Dashboard preferences**: light/dark mode, card layout, default landing tab
+- **Appearance**: interface style (**Classic**, the original look, or **Glass**, with frosted panels, a softly moving colour backdrop tinted by your colour theme, and gentle motion) and, in Glass, a **Reduce motion** switch that turns off its animations. Glass also respects your operating system's reduced-motion setting. Both are saved to your account, so they follow you between browsers
 
 Password policy rules are live: you cannot save a password that fails the server's policy. Spaces at the start or end of a password are ignored, both when it is set and when you sign in, and the policy is checked on the password without them. See PatchMon Environment Variables Reference: Password Policy.
 
@@ -437,7 +446,7 @@ You will need:
 ### Opening the Add Host Wizard
 
 1. In the left navigation, click **Hosts**. The Hosts page loads with the **Total Hosts**, **Needs Updates**, **Needs Reboots**, and **Connection Status** summary cards at the top.
-2. In the page header, click the blue **Add Host** button (icon: `+`). A modal titled **Add New Host** opens.
+2. In the top header, click the blue **Add Host** button (icon: `+`). A modal titled **Add New Host** opens.
 
 The wizard has four steps:
 

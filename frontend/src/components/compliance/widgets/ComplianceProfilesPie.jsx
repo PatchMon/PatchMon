@@ -2,6 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { Bar } from "react-chartjs-2";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import FitChart from "../../charts/FitChart";
 import { getBarOptions } from "./chartOptions";
 
 const PROFILE_COLORS = [
@@ -14,7 +15,7 @@ const PROFILE_COLORS = [
 ];
 
 const ComplianceProfilesPie = ({ data, onTabChange }) => {
-	const { isDark } = useTheme();
+	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 
 	const profile_distribution = data?.profile_distribution || [];
@@ -39,7 +40,7 @@ const ComplianceProfilesPie = ({ data, onTabChange }) => {
 		],
 	};
 
-	const base_options = getBarOptions(isDark, "y");
+	const base_options = getBarOptions(isDark, "y", isGlass);
 	const options = {
 		...base_options,
 		plugins: { ...base_options.plugins },
@@ -66,7 +67,12 @@ const ComplianceProfilesPie = ({ data, onTabChange }) => {
 			</h3>
 			<div className="h-56 flex-1 min-h-0">
 				{has_data ? (
-					<Bar data={chart_data} options={options} />
+					<FitChart
+						chart={Bar}
+						data={chart_data}
+						options={options}
+						className="w-full h-full"
+					/>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No profile data yet

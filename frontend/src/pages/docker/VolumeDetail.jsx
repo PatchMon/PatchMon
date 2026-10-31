@@ -9,6 +9,8 @@ import {
 	Tag,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
+import CountUp from "../../components/glass/CountUp";
+import PageHeader from "../../components/layout/PageHeader";
 import api, { formatRelativeTime } from "../../utils/api";
 
 const VolumeDetail = () => {
@@ -71,30 +73,29 @@ const VolumeDetail = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div>
+			<PageHeader title={volume.name} />
+
+			<div className="flex items-start gap-3 min-w-0">
 				<Link
 					to="/docker"
-					className="inline-flex items-center text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 mb-4"
+					className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-0.5 flex-shrink-0"
+					aria-label="Back to Docker"
 				>
-					<ArrowLeft className="h-4 w-4 mr-2" />
-					Back to Docker
+					<ArrowLeft className="h-5 w-5" />
 				</Link>
-				<div className="flex items-center">
-					<HardDrive className="h-8 w-8 text-secondary-400 mr-3" />
-					<div>
-						<h1 className="text-2xl font-bold text-secondary-900 dark:text-white">
-							{volume.name}
-						</h1>
-						<p className="mt-1 text-sm text-secondary-600 dark:text-white">
-							Volume ID: {volume.volume_id}
-						</p>
-					</div>
+				<HardDrive className="h-5 w-5 text-secondary-400 mt-0.5 flex-shrink-0" />
+				<div className="min-w-0">
+					<h1 className="text-lg font-semibold text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
+						{volume.name}
+					</h1>
+					<p className="mt-1 text-sm text-secondary-600 dark:text-white [overflow-wrap:anywhere]">
+						Volume ID: {volume.volume_id}
+					</p>
 				</div>
 			</div>
 
 			{/* Overview Cards */}
-			<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+			<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4 motion-stagger">
 				<div className="card p-4">
 					<div className="flex items-center">
 						<div className="flex-shrink-0">
@@ -135,7 +136,7 @@ const VolumeDetail = () => {
 								Containers
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{volume.ref_count || 0}
+								<CountUp value={volume.ref_count || 0} />
 							</p>
 						</div>
 					</div>

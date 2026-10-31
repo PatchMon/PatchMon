@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import CountUp from "../components/glass/CountUp";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
 import Tooltip from "../components/ui/Tooltip";
@@ -67,7 +69,7 @@ const PACKAGES_SORTABLE_COLUMNS = new Set([
 ]);
 
 function formatRepoName(name) {
-	if (!name) return "\u2014";
+	if (!name) return "-";
 	if (name.startsWith("deb-src-")) return name.slice(8);
 	if (name.startsWith("deb-")) return name.slice(4);
 	return name;
@@ -112,7 +114,9 @@ const Packages = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const { canManageHosts } = useAuth();
-	const [searchTerm, setSearchTerm] = useState("");
+	const [searchParams, setSearchParams] = useSearchParams();
+	const searchParam = searchParams.get("search");
+	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
 	const [categoryFilter, setCategoryFilter] = useState("all");
 	const [updateStatusFilter, setUpdateStatusFilter] = useState("all-packages");
 	const [hostFilter, setHostFilter] = useState("all");
@@ -137,10 +141,14 @@ const Packages = () => {
 		}
 		return 25; // Default fallback
 	});
-	const [searchParams, setSearchParams] = useSearchParams();
+	useEffect(() => {
+		if (searchParam !== null) setSearchTerm(searchParam);
+	}, [searchParam]);
 
 	// Debounce search for backend (avoid refetch on every keystroke)
-	const [debouncedSearch, setDebouncedSearch] = useState("");
+	const [debouncedSearch, setDebouncedSearch] = useState(() =>
+		(searchParam || "").trim(),
+	);
 	const searchDebounceRef = useRef(null);
 	useEffect(() => {
 		if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -685,7 +693,7 @@ const Packages = () => {
 				if (repos.length === 0)
 					return (
 						<span className="text-xs text-secondary-400 dark:text-secondary-500">
-							&mdash;
+							-
 						</span>
 					);
 				return (
@@ -774,108 +782,103 @@ const Packages = () => {
 
 	return (
 		<div className="min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden">
-			{/* Page Header */}
-			<div className="flex items-center justify-between mb-6">
-				<div>
-					<div className="flex flex-wrap items-center gap-2 sm:gap-3">
-						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-							{isHostScoped
-								? `Packages for ${patchModalHostName || "this"} Host`
-								: "Packages on all Hosts"}
-						</h1>
-						{isHostScoped && (
-							<button
-								type="button"
-								onClick={clearHostFilter}
-								className="btn-outline flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-xs sm:text-sm"
-								title="Show packages across every host"
-							>
-								<X className="h-3.5 w-3.5" />
-								Clear filter
-							</button>
-						)}
-					</div>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						{isHostScoped
-							? "Every figure below counts this host only"
-							: "Manage package updates and security patches"}
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					{selectedPackages.length > 0 &&
-						canManageHosts() &&
-						isPacmanHostFilter && (
-							<Tooltip content={PACMAN_SELECTED_PATCH_UNSUPPORTED}>
-								<span
-									// biome-ignore lint/a11y/noNoninteractiveTabindex: a disabled button cannot take focus, so the wrapper carries the explanation
-									tabIndex={0}
-									className="inline-flex"
-								>
-									<button
-										type="button"
-										disabled
-										className="btn-primary flex items-center gap-2 pointer-events-none disabled:opacity-50 disabled:cursor-not-allowed"
+			<PageHeader
+				actions={
+					<>
+						{selectedPackages.length > 0 &&
+							canManageHosts() &&
+							isPacmanHostFilter && (
+								<Tooltip content={PACMAN_SELECTED_PATCH_UNSUPPORTED}>
+									<span
+										// biome-ignore lint/a11y/noNoninteractiveTabindex: a disabled button cannot take focus, so the wrapper carries the explanation
+										tabIndex={0}
+										className="inline-flex"
 									>
-										<Wrench className="h-4 w-4" />
-										Patch selected ({selectedPackages.length})
-									</button>
-								</span>
-							</Tooltip>
-						)}
-					{selectedPackages.length > 0 &&
-						canManageHosts() &&
-						!isPacmanHostFilter && (
+										<button
+											type="button"
+											disabled
+											className="btn-primary flex items-center gap-2 pointer-events-none disabled:opacity-50 disabled:cursor-not-allowed"
+										>
+											<Wrench className="h-4 w-4" />
+											<span className="hidden sm:inline">Patch selected</span>
+											{`(${selectedPackages.length})`}
+										</button>
+									</span>
+								</Tooltip>
+							)}
+						{selectedPackages.length > 0 &&
+							canManageHosts() &&
+							!isPacmanHostFilter && (
+								<button
+									type="button"
+									onClick={() => setShowPatchPackageMultiHostModal(true)}
+									className="btn-primary flex items-center gap-2 min-h-[44px] md:min-h-0"
+									title={
+										hostFilter && hostFilter !== "all"
+											? `Patch ${selectedPackages.length} selected package(s) on ${
+													patchModalHostName || "this host"
+												}`
+											: `Patch ${selectedPackages.length} selected package(s) on chosen hosts`
+									}
+								>
+									<Wrench className="h-4 w-4" />
+									<span className="hidden sm:inline">Patch selected</span>
+									{`(${selectedPackages.length})`}
+								</button>
+							)}
+						{hostFilter && hostFilter !== "all" && canManageHosts() && (
 							<button
 								type="button"
-								onClick={() => setShowPatchPackageMultiHostModal(true)}
-								className="btn-primary flex items-center gap-2"
+								onClick={() => setShowPatchConfirmModal(true)}
+								aria-label="Patch all packages on this host"
+								className="btn-primary flex items-center gap-2 min-h-[44px] md:min-h-0"
 								title={
-									hostFilter && hostFilter !== "all"
-										? `Patch ${selectedPackages.length} selected package(s) on ${
-												patchModalHostName || "this host"
-											}`
-										: `Patch ${selectedPackages.length} selected package(s) on chosen hosts`
+									isWindowsHostFilter
+										? "Install pending Windows updates and winget app upgrades on this host"
+										: "Run system package updates on this host"
 								}
 							>
 								<Wrench className="h-4 w-4" />
-								Patch selected ({selectedPackages.length})
+								<span className="hidden sm:inline">Patch all</span>
 							</button>
 						)}
-					{hostFilter && hostFilter !== "all" && canManageHosts() && (
-						<button
-							type="button"
-							onClick={() => setShowPatchConfirmModal(true)}
-							className="btn-primary flex items-center gap-2"
-							title={
-								isWindowsHostFilter
-									? "Install pending Windows updates and winget app upgrades on this host"
-									: "Run system package updates on this host"
-							}
-						>
-							<Wrench className="h-4 w-4" />
-							Patch all
-						</button>
-					)}
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh packages data"
+							onClick={() => handleRefresh()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
+						/>
+					</>
+				}
+			/>
+
+			{isHostScoped && (
+				<div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-4 text-sm text-secondary-700 dark:text-secondary-200">
+					<span>
+						Packages on{" "}
+						<span className="font-semibold text-secondary-900 dark:text-white">
+							{patchModalHostName || "this host"}
+						</span>
+						. Every figure below counts this host only.
+					</span>
 					<button
 						type="button"
-						onClick={() => handleRefresh()}
-						disabled={isRefreshing}
-						className="btn-outline flex items-center gap-2"
-						title="Refresh packages and statistics data"
+						onClick={clearHostFilter}
+						className="btn-outline flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-xs sm:text-sm"
+						title="Show packages across every host"
 					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-						/>
-						{isRefreshing ? "Refreshing..." : "Refresh"}
+						<X className="h-3.5 w-3.5" />
+						Clear filter
 					</button>
 				</div>
-			</div>
+			)}
 
 			{/* Summary Stats. Host-scoped drops Installations (one host installs
 			    each package once, so it duplicates Packages) and Outdated Hosts
 			    (a single host is not a fleet figure). */}
 			<div
-				className={`grid grid-cols-2 gap-3 sm:gap-4 mb-6 ${
+				className={`motion-stagger grid grid-cols-2 gap-3 sm:gap-4 mb-6 ${
 					isHostScoped ? "sm:grid-cols-3" : "sm:grid-cols-4 lg:grid-cols-5"
 				}`}
 			>
@@ -903,7 +906,7 @@ const Packages = () => {
 								Packages
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{totalPackagesCount}
+								<CountUp value={totalPackagesCount} />
 							</p>
 						</div>
 					</div>
@@ -918,7 +921,7 @@ const Packages = () => {
 									Installations
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{totalInstallationsCount}
+									<CountUp value={totalInstallationsCount} />
 								</p>
 							</div>
 						</div>
@@ -946,7 +949,7 @@ const Packages = () => {
 								Outdated Packages
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{outdatedPackagesCount}
+								<CountUp value={outdatedPackagesCount} />
 							</p>
 						</div>
 					</div>
@@ -973,7 +976,7 @@ const Packages = () => {
 								Security Packages
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{securityUpdatesCount}
+								<CountUp value={securityUpdatesCount} />
 							</p>
 						</div>
 					</div>
@@ -993,7 +996,9 @@ const Packages = () => {
 									Outdated Hosts
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{dashboardStats?.cards?.hostsNeedingUpdates ?? 0}
+									<CountUp
+										value={dashboardStats?.cards?.hostsNeedingUpdates ?? 0}
+									/>
 								</p>
 							</div>
 						</div>

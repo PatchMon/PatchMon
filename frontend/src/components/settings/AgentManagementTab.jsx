@@ -233,16 +233,6 @@ const AgentManagementTab = () => {
 				))}
 			</div>
 
-			{/* Header */}
-			<div className="mb-4 md:mb-6">
-				<h2 className="text-xl md:text-2xl font-bold text-secondary-900 dark:text-white mb-2">
-					Agent Version Management
-				</h2>
-				<p className="text-sm md:text-base text-secondary-600 dark:text-white">
-					Monitor and manage agent versions across your infrastructure
-				</p>
-			</div>
-
 			{/* Status Banner */}
 			<div
 				className={`rounded-xl shadow-sm p-4 md:p-6 border-2 ${

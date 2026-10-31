@@ -17,6 +17,7 @@ import {
 
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import PageHeader from "../../components/layout/PageHeader";
 import {
 	PackageListDisplay,
 	PackageNameList,
@@ -468,7 +469,7 @@ const RunDetail = () => {
 						type="button"
 						onClick={handleRetryValidation}
 						disabled={retryingId === id}
-						className="btn-outline inline-flex items-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						className="btn-outline inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						<RefreshCw
 							className={`h-4 w-4 ${retryingId === id ? "animate-spin" : ""}`}
@@ -479,7 +480,7 @@ const RunDetail = () => {
 						type="button"
 						onClick={handleApprove}
 						disabled={approvingId === id}
-						className="btn-warning inline-flex items-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						className="btn-warning inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						{approvingId === id ? (
 							<RefreshCw className="h-4 w-4 animate-spin" />
@@ -495,7 +496,7 @@ const RunDetail = () => {
 					type="button"
 					onClick={handleApprove}
 					disabled={approvingId === id}
-					className="btn-primary inline-flex items-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+					className="btn-primary inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 				>
 					{approvingId === id ? (
 						<RefreshCw className="h-4 w-4 animate-spin" />
@@ -516,7 +517,7 @@ const RunDetail = () => {
 						setStopError(null);
 						setStopConfirmOpen(true);
 					}}
-					className="btn-danger inline-flex items-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+					className="btn-danger inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 				>
 					<Square className="h-4 w-4" />
 					Stop Run
@@ -527,30 +528,26 @@ const RunDetail = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Detail Page Header (§2.5) */}
-			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 mb-4 pb-4 border-b border-secondary-200 dark:border-secondary-600">
-				<div className="flex items-start gap-3 min-w-0">
-					<Link
-						to="/patching?tab=runs"
-						className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-1 flex-shrink-0"
-						aria-label="Back to Patching"
-					>
-						<ArrowLeft className="h-5 w-5" />
-					</Link>
-					<div className="min-w-0">
-						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white truncate">
-							Run on {hostName}
-						</h1>
-						{headerSubtitle}
-					</div>
-				</div>
-				<div className="flex items-center flex-wrap gap-3 md:flex-shrink-0">
-					{headerActions}
+			<PageHeader title={`Run on ${hostName}`} actions={headerActions} />
+
+			<div className="flex items-start gap-3 min-w-0">
+				<Link
+					to="/patching?tab=runs"
+					className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-0.5 flex-shrink-0"
+					aria-label="Back to Patching"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				<div className="min-w-0">
+					<h1 className="text-lg font-semibold text-secondary-900 dark:text-white truncate">
+						Run on {hostName}
+					</h1>
+					{headerSubtitle}
 				</div>
 			</div>
 
 			{/* Two-pane layout: summary sidebar (left) + primary content (right) */}
-			<div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+			<div className="grid grid-cols-1 lg:grid-cols-3 gap-6 motion-stagger">
 				{/* Summary sidebar */}
 				<aside className="lg:col-span-1 lg:self-start">
 					<div className="card p-4 sm:p-6 flex flex-col">
@@ -582,12 +579,12 @@ const RunDetail = () => {
 							<div className="grid grid-cols-2 gap-4">
 								<SummaryRow label="Initiated by" icon={User}>
 									<span className="break-words">
-										{run.triggered_by_username || "—"}
+										{run.triggered_by_username || "-"}
 									</span>
 								</SummaryRow>
 								<SummaryRow label="Approved by" icon={User}>
 									<span className="break-words">
-										{run.approved_by_username || "—"}
+										{run.approved_by_username || "-"}
 									</span>
 								</SummaryRow>
 							</div>
@@ -602,12 +599,12 @@ const RunDetail = () => {
 											? formatDate(run.started_at)
 											: run.created_at
 												? formatDate(run.created_at)
-												: "—"}
+												: "-"}
 									</span>
 								</SummaryRow>
 								<SummaryRow label="Completed">
 									<span className="break-words">
-										{run.completed_at ? formatDate(run.completed_at) : "—"}
+										{run.completed_at ? formatDate(run.completed_at) : "-"}
 									</span>
 								</SummaryRow>
 							</div>
@@ -694,7 +691,7 @@ const RunDetail = () => {
 							<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 mt-0.5 flex-shrink-0" />
 							<div className="min-w-0">
 								<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
-									Validation pending — host may be offline
+									Validation pending: host may be offline
 								</p>
 								<p className="text-xs text-warning-700 dark:text-warning-300 mt-0.5">
 									The dry-run has not completed. You can retry when the host is
@@ -725,7 +722,7 @@ const RunDetail = () => {
 							<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 mt-0.5 flex-shrink-0" />
 							<div className="min-w-0">
 								<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
-									Validation complete — approval required
+									Validation complete: approval required
 								</p>
 								<p className="text-xs text-warning-700 dark:text-warning-300 mt-0.5">
 									{hasExtraDeps

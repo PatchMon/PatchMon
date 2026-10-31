@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Edit2, Lock, RefreshCw, Variable } from "lucide-react";
+import { AlertTriangle, Edit2, Lock, RefreshCw } from "lucide-react";
 import { Fragment, useState } from "react";
 import { TimezoneSelect } from "../../components/TimezoneSelect";
 import InfoTooltip from "../../components/ui/InfoTooltip";
@@ -355,13 +355,9 @@ const EnvironmentSettings = () => {
 
 	return (
 		<div className="space-y-6">
-			<div className="flex items-center mb-6">
-				<Variable className="h-6 w-6 flex-shrink-0 text-primary-600 mr-3" />
+			<div>
 				<div>
-					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-						Environment Variables
-					</h2>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
+					<p className="text-sm text-secondary-500 dark:text-secondary-400">
 						<strong>Priority 1</strong> - .env file •{" "}
 						<strong>Priority 2</strong> - Database settings (configurable below){" "}
 						• <strong>Priority 3</strong> - Coded defaults

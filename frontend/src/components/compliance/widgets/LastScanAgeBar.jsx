@@ -2,6 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { Doughnut } from "react-chartjs-2";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import FitChart from "../../charts/FitChart";
 import { getDoughnutOptions } from "./chartOptions";
 
 const LABELS = ["Today", "This week", "This month", "Older"];
@@ -60,7 +61,12 @@ const LastScanAgeBar = ({ data, onTabChange }) => {
 			<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
 				<div className="w-full h-full max-w-sm">
 					{has_data ? (
-						<Doughnut data={chart_data} options={options} />
+						<FitChart
+							chart={Doughnut}
+							data={chart_data}
+							options={options}
+							className="w-full h-full"
+						/>
 					) : (
 						<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 							No scan data yet

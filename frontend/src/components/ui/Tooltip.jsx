@@ -23,10 +23,17 @@ import { createPortal } from "react-dom";
  * Props:
  *   content   string | ReactNode — body of the tooltip
  *   side      "top" | "bottom" | "left" | "right" (default "top")
+ *   variant   "explainer" (default, wrapping 8-16rem) | "label" (single line, sized to the text)
  *   className optional extra classes for the bubble
  *   children  the trigger element (must be a single React element)
  */
-const Tooltip = ({ content, side = "top", className = "", children }) => {
+const Tooltip = ({
+	content,
+	side = "top",
+	variant = "explainer",
+	className = "",
+	children,
+}) => {
 	const [open, setOpen] = useState(false);
 	const [resolvedSide, setResolvedSide] = useState(side);
 	const [coords, setCoords] = useState(null);
@@ -214,7 +221,11 @@ const Tooltip = ({ content, side = "top", className = "", children }) => {
 					className={`pointer-events-none z-[200] whitespace-normal rounded-md bg-secondary-900 px-2 py-1 text-xs font-medium text-white shadow-lg ${className}`}
 				>
 					<span
-						style={{ minWidth: "8rem", maxWidth: "16rem", display: "block" }}
+						style={
+							variant === "label"
+								? { display: "block", whiteSpace: "nowrap" }
+								: { minWidth: "8rem", maxWidth: "16rem", display: "block" }
+						}
 					>
 						{content}
 					</span>

@@ -21,7 +21,7 @@ import { communityAPI } from "../utils/api";
 import BuyMeACoffeeIcon from "./BuyMeACoffeeIcon";
 import DiscordIcon from "./DiscordIcon";
 
-const ICON_MAP = {
+export const ICON_MAP = {
 	discord: DiscordIcon,
 	github: Github,
 	// Bug, not Github: this sits next to the repo link in the login footer and
@@ -38,7 +38,7 @@ const ICON_MAP = {
 	billing: CreditCard,
 };
 
-const ICON_COLORS = {
+export const ICON_COLORS = {
 	discord: "text-[#5865F2]",
 	github: "",
 	github_issues: "",

@@ -17,7 +17,6 @@ import {
 	Unlock,
 	X,
 } from "lucide-react";
-
 import {
 	useCallback,
 	useEffect,
@@ -26,8 +25,8 @@ import {
 	useRef,
 	useState,
 } from "react";
-
 import { Link, useNavigate, useParams } from "react-router-dom";
+import PageHeader from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import {
 	formatDateOnly,
@@ -301,7 +300,7 @@ const RepositoryDetail = () => {
 	}
 
 	return (
-		<div className="space-y-4 sm:space-y-6">
+		<div className="motion-stagger space-y-4 sm:space-y-6">
 			{/* Delete Confirmation Modal */}
 			{showDeleteModal && (
 				<ModalPortal>
@@ -380,37 +379,10 @@ const RepositoryDetail = () => {
 				</ModalPortal>
 			)}
 
-			{/* Header */}
-			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 pb-4 border-b border-secondary-200 dark:border-secondary-600">
-				<div className="flex items-start gap-3 min-w-0">
-					<Link
-						to="/repositories"
-						className="inline-flex items-center justify-center -ml-2 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:ml-0 md:mt-1 flex-shrink-0 text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
-						aria-label="Back to repositories"
-						title="Back to Repositories"
-					>
-						<ArrowLeft className="h-5 w-5" />
-					</Link>
-					<div className="flex items-center gap-3 flex-wrap min-w-0">
-						{repository.isSecure ? (
-							<Lock className="h-6 w-6 text-success-600 flex-shrink-0" />
-						) : (
-							<Unlock className="h-6 w-6 text-warning-600 flex-shrink-0" />
-						)}
-						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white truncate">
-							{repository.name}
-						</h1>
-						<span
-							className={
-								repository.is_active ? "badge-success" : "badge-danger"
-							}
-						>
-							{repository.is_active ? "Active" : "Inactive"}
-						</span>
-					</div>
-				</div>
-				<div className="flex items-center gap-2 flex-wrap w-full md:w-auto md:flex-shrink-0">
-					{editMode ? (
+			<PageHeader
+				title={repository.name}
+				actions={
+					editMode ? (
 						<>
 							<button
 								type="button"
@@ -426,9 +398,7 @@ const RepositoryDetail = () => {
 								className="btn-primary min-h-[44px] md:min-h-0 whitespace-nowrap"
 								disabled={updateRepositoryMutation.isPending}
 							>
-								{updateRepositoryMutation.isPending
-									? "Saving..."
-									: "Save Changes"}
+								{updateRepositoryMutation.isPending ? "Saving..." : "Save"}
 							</button>
 						</>
 					) : (
@@ -436,11 +406,16 @@ const RepositoryDetail = () => {
 							<button
 								type="button"
 								onClick={handleDelete}
+								aria-label="Delete repository"
 								className="btn-outline border-danger-200 text-danger-600 hover:bg-danger-50 hover:border-danger-300 dark:border-danger-800 dark:text-danger-400 dark:hover:bg-danger-900/20 dark:hover:border-danger-700 flex items-center gap-2 min-h-[44px] md:min-h-0 whitespace-nowrap"
 								disabled={deleteRepositoryMutation.isPending}
 							>
 								<Trash2 className="h-4 w-4" />
-								{deleteRepositoryMutation.isPending ? "Deleting..." : "Delete"}
+								<span className="hidden sm:inline">
+									{deleteRepositoryMutation.isPending
+										? "Deleting..."
+										: "Delete"}
+								</span>
 							</button>
 							<button
 								type="button"
@@ -451,8 +426,32 @@ const RepositoryDetail = () => {
 								<span className="sm:hidden">Edit</span>
 							</button>
 						</>
-					)}
-				</div>
+					)
+				}
+			/>
+
+			<div className="flex items-center gap-2 sm:gap-3 min-w-0">
+				<Link
+					to="/repositories"
+					className="inline-flex items-center justify-center -ml-2 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:ml-0 flex-shrink-0 text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+					aria-label="Back to repositories"
+					title="Back to Repositories"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				{repository.isSecure ? (
+					<Lock className="h-5 w-5 text-success-600 flex-shrink-0" />
+				) : (
+					<Unlock className="h-5 w-5 text-warning-600 flex-shrink-0" />
+				)}
+				<h1 className="text-lg sm:text-xl font-semibold text-secondary-900 dark:text-white truncate">
+					{repository.name}
+				</h1>
+				<span
+					className={repository.is_active ? "badge-success" : "badge-danger"}
+				>
+					{repository.is_active ? "Active" : "Inactive"}
+				</span>
 			</div>
 
 			{/* Repository Information */}
@@ -944,7 +943,7 @@ const RepositoryDetail = () => {
 													)}
 												</td>
 												<td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
-													{pkg.latest_version || "—"}
+													{pkg.latest_version || "-"}
 												</td>
 												<td className="px-6 py-4 whitespace-nowrap">
 													{getPackageStatusBadge(pkg.stats)}
@@ -977,7 +976,7 @@ const RepositoryDetail = () => {
 											{getPackageStatusBadge(pkg.stats)}
 										</div>
 										<div className="flex items-center justify-between text-xs text-secondary-500 dark:text-secondary-400">
-											<span>{pkg.latest_version || "—"}</span>
+											<span>{pkg.latest_version || "-"}</span>
 											<span>
 												{pkg.stats?.totalInstalls || 0}{" "}
 												{(pkg.stats?.totalInstalls || 0) === 1

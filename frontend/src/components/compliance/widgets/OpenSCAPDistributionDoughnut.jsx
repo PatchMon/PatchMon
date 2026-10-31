@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Bar } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import FitChart from "../../charts/FitChart";
 import { getBarOptions } from "./chartOptions";
 
 const ROW_LABELS = ["OpenSCAP", "Docker Bench"];
@@ -20,7 +21,7 @@ function getSegmentValues(stats) {
 }
 
 const OpenSCAPDistributionDoughnut = ({ data }) => {
-	const { isDark } = useTheme();
+	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 	const [show_skipped, set_show_skipped] = useState(false);
 
@@ -78,7 +79,7 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 		datasets,
 	};
 
-	const base_options = getBarOptions(isDark, "y");
+	const base_options = getBarOptions(isDark, "y", isGlass);
 	const options = {
 		...base_options,
 		plugins: { ...base_options.plugins },
@@ -116,7 +117,12 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 			</div>
 			<div className="h-48 sm:h-56 w-full flex-1 min-h-0">
 				{has_data ? (
-					<Bar data={chart_data} options={options} />
+					<FitChart
+						chart={Bar}
+						data={chart_data}
+						options={options}
+						className="w-full h-full"
+					/>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No benchmark data yet

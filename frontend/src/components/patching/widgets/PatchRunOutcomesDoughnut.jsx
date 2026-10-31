@@ -3,6 +3,7 @@ import { useRef } from "react";
 import { Doughnut } from "react-chartjs-2";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import FitChart from "../../charts/FitChart";
 import { getDoughnutOptions } from "../../compliance/widgets/chartOptions";
 
 const STATUS_LINKS = [
@@ -74,7 +75,13 @@ const PatchRunOutcomesDoughnut = ({ data }) => {
 			<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
 				<div className="w-full h-full max-w-sm">
 					{has_data ? (
-						<Doughnut ref={chart_ref} data={chart_data} options={options} />
+						<FitChart
+							chart={Doughnut}
+							ref={chart_ref}
+							data={chart_data}
+							options={options}
+							className="w-full h-full"
+						/>
 					) : (
 						<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 							No completed runs yet

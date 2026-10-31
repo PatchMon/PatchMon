@@ -10,7 +10,6 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import DiscordIcon from "../../components/DiscordIcon";
 import { discordAPI } from "../../utils/api";
 
 const DiscordSettings = () => {
@@ -93,21 +92,6 @@ const DiscordSettings = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex items-center gap-3">
-				<div className="p-2 rounded-lg" style={{ backgroundColor: "#5865F2" }}>
-					<DiscordIcon className="h-6 w-6 text-white" />
-				</div>
-				<div>
-					<h1 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						Discord Authentication
-					</h1>
-					<p className="text-sm text-secondary-500 dark:text-white">
-						Allow users to sign in with their Discord account
-					</p>
-				</div>
-			</div>
-
 			{/* Enable/Disable Toggle */}
 			<div className="bg-secondary-50 dark:bg-secondary-900/50 rounded-lg p-4 border border-secondary-200 dark:border-secondary-700">
 				<div className="flex items-center justify-between">

@@ -1,0 +1,332 @@
+import { Chart } from "chart.js";
+
+let measureCtx;
+
+export const measureText = (text, font) => {
+	if (measureCtx === undefined) {
+		measureCtx =
+			typeof document === "undefined"
+				? null
+				: document.createElement("canvas").getContext("2d");
+	}
+	if (!measureCtx) return 0;
+	measureCtx.font = font;
+	return measureCtx.measureText(String(text ?? "")).width;
+};
+
+export const chartFont = (size, weight) => {
+	const d = Chart.defaults.font;
+	return [
+		d.style ?? "normal",
+		weight ?? d.weight ?? "normal",
+		`${size}px`,
+		d.family,
+	]
+		.filter(Boolean)
+		.join(" ");
+};
+
+export const normalisePadding = (padding) => {
+	if (typeof padding === "number") {
+		return { top: padding, right: padding, bottom: padding, left: padding };
+	}
+	return {
+		top: padding?.top ?? 0,
+		right: padding?.right ?? 0,
+		bottom: padding?.bottom ?? 0,
+		left: padding?.left ?? 0,
+	};
+};
+
+const legendBox = (labelOpts, fontSize) => {
+	const boxWidth = labelOpts.boxWidth ?? 40;
+	const boxHeight = labelOpts.boxHeight ?? fontSize;
+	if (labelOpts.usePointStyle) {
+		return {
+			boxWidth: labelOpts.pointStyleWidth || Math.min(boxWidth, fontSize),
+			itemHeight: Math.max(fontSize, Math.min(boxHeight, fontSize)),
+		};
+	}
+	return { boxWidth, itemHeight: Math.max(fontSize, boxHeight) };
+};
+
+// Mirrors Chart.js 4 Legend#_fitCols / #_fitRows and the layout box limits
+// (vertical boxes get half the width, horizontal boxes half the height).
+export const legendFits = ({
+	position,
+	textWidths,
+	fontSize,
+	labelOpts = {},
+	availWidth,
+	availHeight,
+	verticalBoxes = 1,
+}) => {
+	const padding = labelOpts.padding ?? 10;
+	const { boxWidth, itemHeight } = legendBox(labelOpts, fontSize);
+	const itemWidths = textWidths.map((w) => boxWidth + fontSize / 2 + w);
+
+	if (position === "left" || position === "right") {
+		let total = padding;
+		let colWidth = 0;
+		let colHeight = 0;
+		itemWidths.forEach((w, i) => {
+			if (i > 0 && colHeight + itemHeight + 2 * padding > availHeight) {
+				total += colWidth + padding;
+				colWidth = 0;
+				colHeight = 0;
+			}
+			colWidth = Math.max(colWidth, w);
+			colHeight += itemHeight + padding;
+		});
+		return total + colWidth + 10 <= availWidth / 2 / verticalBoxes;
+	}
+
+	if (itemWidths.some((w) => w + 2 * padding > availWidth)) return false;
+	let rows = 0;
+	let line = 0;
+	itemWidths.forEach((w, i) => {
+		if (i === 0 || line + w + 2 * padding > availWidth) {
+			rows += 1;
+			line = 0;
+		}
+		line += w + padding;
+	});
+	return rows * (itemHeight + padding) + 10 <= availHeight / 2;
+};
+
+export const pickLegendPosition = (preferred, args) => {
+	const candidates =
+		preferred === "left" || preferred === "right"
+			? [preferred, "bottom"]
+			: [preferred];
+	return (
+		candidates.find((position) => legendFits({ ...args, position })) ?? null
+	);
+};
+
+export const axisLabelsFit = ({
+	textWidths,
+	availWidth,
+	tickPadding = 3,
+	tickLength = 8,
+	verticalBoxes = 1,
+}) =>
+	Math.max(0, ...textWidths) + tickPadding + tickLength + 8 <=
+	availWidth / 2 / verticalBoxes;
+
+const legendLabels = (data, options) =>
+	options?.scales
+		? (data?.datasets ?? []).map((d) => d.label).filter(Boolean)
+		: (data?.labels ?? []);
+
+const ABOVE_GAP = 6;
+const MIN_BAR = 16;
+
+const withPaddingTop = (padding, extra) => {
+	const p = normalisePadding(padding);
+	return { ...p, top: p.top + extra };
+};
+
+const labelsAbove = ({
+	categories,
+	options,
+	data,
+	availWidth,
+	availHeight,
+	width,
+}) => {
+	const y = options.scales?.y;
+	const x = options.scales?.x;
+	const size = [12, 11].find(
+		(s) =>
+			Math.max(0, ...categories.map((c) => measureText(c, chartFont(s)))) <=
+			availWidth - 4,
+	);
+	if (size === undefined || categories.length === 0) return null;
+	const labelSpace = Math.ceil(size * 1.2) + ABOVE_GAP;
+	const xAxisHeight =
+		x?.ticks?.display === false ? 0 : (x?.ticks?.font?.size ?? 12) * 1.2 + 16;
+	const legend = options.plugins?.legend;
+	const legendHeight =
+		legend?.display !== false &&
+		["top", "bottom"].includes(legend?.position ?? "top")
+			? 34
+			: 0;
+	const fixed = labelSpace + xAxisHeight + legendHeight;
+	const preferred = (data?.datasets ?? []).reduce(
+		(t, d) =>
+			typeof d.barThickness === "number" ? Math.max(t, d.barThickness) : t,
+		MIN_BAR,
+	);
+	const chartHeight = Math.max(
+		availHeight,
+		fixed + categories.length * (labelSpace + preferred),
+	);
+	const thickness = Math.floor(
+		(chartHeight - fixed) / categories.length - labelSpace,
+	);
+	return {
+		options: {
+			...options,
+			maintainAspectRatio: true,
+			aspectRatio: width / chartHeight,
+			layout: {
+				...options.layout,
+				padding: withPaddingTop(options.layout?.padding, labelSpace),
+			},
+			plugins: {
+				...options.plugins,
+				barLabelsAbove: { display: true, size, color: y?.ticks?.color },
+			},
+			scales: {
+				...options.scales,
+				y: { ...y, ticks: { ...y?.ticks, display: false } },
+			},
+		},
+		data: {
+			...data,
+			datasets: (data?.datasets ?? []).map((d) =>
+				typeof d.barThickness === "number"
+					? { ...d, barThickness: Math.min(d.barThickness, thickness) }
+					: {
+							...d,
+							maxBarThickness: Math.min(
+								d.maxBarThickness ?? thickness,
+								thickness,
+							),
+						},
+			),
+		},
+	};
+};
+
+export const fitChart = (options, data, size) => {
+	if (!size || !options) return { options, data };
+	const pad = normalisePadding(options.layout?.padding);
+	const availWidth = size.width - pad.left - pad.right;
+	const availHeight = size.height - pad.top - pad.bottom;
+	let next = options;
+
+	const legend = options.plugins?.legend;
+	const labels = legendLabels(data, options);
+	if (legend?.display !== false && labels.length > 0) {
+		const labelOpts = legend?.labels ?? {};
+		const fontSize = labelOpts.font?.size ?? Chart.defaults.font.size;
+		const font = chartFont(fontSize, labelOpts.font?.weight);
+		const position = pickLegendPosition(legend?.position ?? "top", {
+			textWidths: labels.map((l) => measureText(l, font)),
+			fontSize,
+			labelOpts,
+			availWidth,
+			availHeight,
+		});
+		next = {
+			...next,
+			plugins: {
+				...next.plugins,
+				legend: {
+					...legend,
+					display: position !== null,
+					position: position ?? legend?.position,
+				},
+			},
+		};
+	}
+
+	const y = options.scales?.y;
+	if (options.indexAxis === "y" && y?.ticks?.display !== false) {
+		const categories = (data?.labels ?? []).map(String);
+		const baseSize = y?.ticks?.font?.size ?? Chart.defaults.font.size;
+		const verticalBoxes =
+			next.plugins?.legend?.display !== false &&
+			["left", "right"].includes(next.plugins?.legend?.position)
+				? 2
+				: 1;
+		const fitSize = [baseSize, Math.min(baseSize, 10)].find((s) =>
+			axisLabelsFit({
+				textWidths: categories.map((c) => measureText(c, chartFont(s))),
+				availWidth,
+				tickPadding: y?.ticks?.padding ?? 3,
+				tickLength:
+					y?.grid?.display === false || y?.grid?.drawTicks === false
+						? 0
+						: (y?.grid?.tickLength ?? 8),
+				verticalBoxes,
+			}),
+		);
+		if (fitSize !== undefined) {
+			next = {
+				...next,
+				scales: {
+					...next.scales,
+					y: {
+						...y,
+						ticks: { ...y?.ticks, font: { ...y?.ticks?.font, size: fitSize } },
+					},
+				},
+			};
+		} else {
+			const above = labelsAbove({
+				categories,
+				options: next,
+				data,
+				availWidth,
+				availHeight,
+				width: size.width,
+			});
+			if (above) return above;
+			next = {
+				...next,
+				scales: {
+					...next.scales,
+					y: { ...y, ticks: { ...y?.ticks, display: false } },
+				},
+			};
+		}
+	}
+
+	return { options: next, data };
+};
+
+export const fitChartOptions = (options, data, size) =>
+	fitChart(options, data, size).options;
+
+export const barLabelsAbovePlugin = {
+	id: "barLabelsAbove",
+	afterDatasetsDraw(chart, _args, opts) {
+		if (!opts?.display) return;
+		const labels = chart.data.labels ?? [];
+		const tops = labels.map(() => Number.POSITIVE_INFINITY);
+		const bottoms = labels.map(() => Number.NEGATIVE_INFINITY);
+		chart.data.datasets.forEach((_d, di) => {
+			if (!chart.isDatasetVisible(di)) return;
+			chart.getDatasetMeta(di).data.forEach((bar, i) => {
+				const { y, height } = bar.getProps(["y", "height"], true);
+				tops[i] = Math.min(tops[i], y - height / 2);
+				bottoms[i] = Math.max(bottoms[i], y + height / 2);
+			});
+		});
+		const lineHeight = Math.ceil(opts.size * 1.2);
+		const clear = tops.every(
+			(top, i) =>
+				!Number.isFinite(top) ||
+				top - lineHeight - 2 >=
+					(i === 0
+						? chart.chartArea.top - lineHeight - ABOVE_GAP
+						: bottoms[i - 1]),
+		);
+		if (!clear) return;
+		const { ctx } = chart;
+		ctx.save();
+		ctx.font = chartFont(opts.size);
+		ctx.fillStyle = opts.color ?? Chart.defaults.color;
+		ctx.textAlign = "left";
+		ctx.textBaseline = "bottom";
+		labels.forEach((label, i) => {
+			if (Number.isFinite(tops[i])) {
+				ctx.fillText(String(label), chart.chartArea.left, tops[i] - 2);
+			}
+		});
+		ctx.restore();
+	},
+};

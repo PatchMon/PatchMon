@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Image, RotateCcw, Upload, X } from "lucide-react";
 import { useState } from "react";
+import { useTheme } from "../../contexts/ThemeContext";
 import { settingsAPI } from "../../utils/api";
 import { isLegacyDefaultPath, resolveLogoPath } from "../../utils/logoPaths";
 import ModalPortal from "../ui/ModalPortal";
 
 const BrandingTab = () => {
+	const { isGlass } = useTheme();
 	// Logo management state
 	const [logoUploadState, setLogoUploadState] = useState({
 		dark: { uploading: false, error: null },
@@ -170,20 +172,6 @@ const BrandingTab = () => {
 
 	return (
 		<div className="space-y-8">
-			{/* Header */}
-			<div>
-				<div className="flex items-center mb-6">
-					<Image className="h-6 w-6 text-primary-600 mr-3" />
-					<h2 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						Logo & Branding
-					</h2>
-				</div>
-				<p className="text-sm text-secondary-500 dark:text-white mb-6">
-					Customize your PatchMon installation with custom logos and favicon.
-					These will be displayed throughout the application.
-				</p>
-			</div>
-
 			{/* Logo Section Header */}
 			<div className="flex items-center mb-4">
 				<Image className="h-5 w-5 text-primary-600 mr-2" />
@@ -198,7 +186,13 @@ const BrandingTab = () => {
 					<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-4">
 						Dark Logo
 					</h4>
-					<div className="flex items-center justify-center p-4 bg-secondary-50 dark:bg-secondary-700 rounded-lg mb-4">
+					<div
+						className={`flex items-center justify-center p-4 rounded-lg mb-4 ${
+							isGlass
+								? "bg-secondary-900"
+								: "bg-secondary-50 dark:bg-secondary-700"
+						}`}
+					>
 						<img
 							key={`dark-${settings?.logo_dark}-${settings?.updated_at}`}
 							src={`${encodeLogoPath(resolveLogoPath(settings?.logo_dark, "logo_dark"))}?v=${
@@ -265,7 +259,13 @@ const BrandingTab = () => {
 					<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-4">
 						Light Logo
 					</h4>
-					<div className="flex items-center justify-center p-4 bg-secondary-50 dark:bg-secondary-700 rounded-lg mb-4">
+					<div
+						className={`flex items-center justify-center p-4 rounded-lg mb-4 ${
+							isGlass
+								? "bg-secondary-100"
+								: "bg-secondary-50 dark:bg-secondary-700"
+						}`}
+					>
 						<img
 							key={`light-${settings?.logo_light}-${settings?.updated_at}`}
 							src={`${encodeLogoPath(resolveLogoPath(settings?.logo_light, "logo_light"))}?v=${

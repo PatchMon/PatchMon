@@ -24,6 +24,9 @@ import {
 import { useMemo, useState } from "react";
 import { SiDiscord, SiNtfy } from "react-icons/si";
 import { Link } from "react-router-dom";
+import PageHeader, {
+	HeaderIconButton,
+} from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -1715,32 +1718,22 @@ export const NotificationPanel = ({ panel }) => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header - only shown on standalone page */}
 			{showAll && (
-				<div className="flex items-center justify-between">
-					<div>
-						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-							Notifications
-						</h1>
-						<p className="text-sm text-secondary-600 dark:text-white mt-1">
-							Manage destinations, routing rules, scheduled reports, and
-							delivery history
-						</p>
-					</div>
-					{canLog && (
-						<button
-							type="button"
-							onClick={() =>
-								queryClient.invalidateQueries({
-									queryKey: ["notifications", "delivery-log"],
-								})
-							}
-							className="btn-outline flex items-center gap-2"
-						>
-							<RefreshCw className="h-4 w-4" /> Refresh log
-						</button>
-					)}
-				</div>
+				<PageHeader
+					actions={
+						canLog ? (
+							<HeaderIconButton
+								icon={RefreshCw}
+								label="Refresh delivery log"
+								onClick={() =>
+									queryClient.invalidateQueries({
+										queryKey: ["notifications", "delivery-log"],
+									})
+								}
+							/>
+						) : null
+					}
+				/>
 			)}
 
 			{/* ── Destinations ── */}

@@ -380,7 +380,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 								<div className="space-y-5">
 									<p className="text-sm text-secondary-600 dark:text-white leading-relaxed">
 										Get security advisories and heads-up emails when important
-										updates or releases affect how you run PatchMon. Optional —
+										updates or releases affect how you run PatchMon. Optional:
 										you can turn this on below.
 									</p>
 

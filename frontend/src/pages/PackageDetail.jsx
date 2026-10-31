@@ -23,6 +23,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import CountUp from "../components/glass/CountUp";
+import { useGlassSegmented } from "../components/glass/useGlassSegmented";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PatchWizard from "../components/PatchWizard";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
@@ -45,7 +48,7 @@ import {
 } from "../utils/windowsPatching";
 
 function formatRepoName(name) {
-	if (!name) return "\u2014";
+	if (!name) return "-";
 	if (name.startsWith("deb-src-")) return name.slice(8);
 	if (name.startsWith("deb-")) return name.slice(4);
 	return name;
@@ -158,6 +161,7 @@ const PackageDetail = () => {
 	const toast = useToast();
 	const { canManageHosts } = useAuth();
 	const [activeTab, setActiveTab] = useState("hosts");
+	const tabSegment = useGlassSegmented([activeTab]);
 	const [searchTerm, setSearchTerm] = useState("");
 	const [currentPage, setCurrentPage] = useState(1);
 	const [pageSize, setPageSize] = useState(25);
@@ -376,57 +380,56 @@ const PackageDetail = () => {
 
 	return (
 		<div className="space-y-4 sm:space-y-6">
-			{/* Header */}
-			<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
-				<div className="flex items-center gap-2 sm:gap-4 flex-wrap">
-					<button
-						type="button"
-						onClick={() => navigate("/packages")}
-						className="flex items-center gap-2 text-secondary-600 hover:text-secondary-900 dark:text-white dark:hover:text-white transition-colors text-sm sm:text-base"
-					>
-						<ArrowLeft className="h-4 w-4" />
-						<span className="hidden sm:inline">Back to Packages</span>
-						<span className="sm:hidden">Back</span>
-					</button>
-					<ChevronRight className="h-4 w-4 text-secondary-400 hidden sm:block" />
-					<h1 className="text-xl sm:text-2xl font-semibold text-secondary-900 dark:text-white truncate">
-						{pkg.name}
-					</h1>
-					{stats.updatesNeeded > 0 ? (
-						stats.securityUpdates > 0 ? (
-							<span className="badge-danger flex items-center gap-1">
-								<Shield className="h-3 w-3" />
-								Security Update Available
-							</span>
-						) : (
-							<span className="badge-warning">Update Available</span>
-						)
-					) : (packageData.host_packages || []).some(isPendingRestart) ? (
-						<span
-							className={RESTART_REQUIRED_BADGE.className}
-							title={RESTART_REQUIRED_BADGE.title}
-						>
-							{RESTART_REQUIRED_BADGE.label}
-						</span>
-					) : (
-						<span className="badge-success">Up to Date</span>
-					)}
-				</div>
+			<PageHeader
+				title={pkg.name}
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh package data"
+						onClick={() => handleRefresh()}
+						disabled={isRefreshing}
+						spinning={isRefreshing}
+					/>
+				}
+			/>
+
+			<div className="flex items-center gap-2 sm:gap-3 flex-wrap">
 				<button
 					type="button"
-					onClick={() => handleRefresh()}
-					disabled={isRefreshing}
-					className="btn-outline flex items-center gap-2 text-sm sm:text-base self-start sm:self-auto"
+					onClick={() => navigate("/packages")}
+					className="flex items-center gap-2 text-secondary-600 hover:text-secondary-900 dark:text-white dark:hover:text-white transition-colors text-sm sm:text-base"
 				>
-					<RefreshCw
-						className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-					/>
-					Refresh
+					<ArrowLeft className="h-4 w-4" />
+					<span className="hidden sm:inline">Back to Packages</span>
+					<span className="sm:hidden">Back</span>
 				</button>
+				<ChevronRight className="h-4 w-4 text-secondary-400 hidden sm:block" />
+				<h1 className="text-lg sm:text-xl font-semibold text-secondary-900 dark:text-white truncate">
+					{pkg.name}
+				</h1>
+				{stats.updatesNeeded > 0 ? (
+					stats.securityUpdates > 0 ? (
+						<span className="badge-danger flex items-center gap-1">
+							<Shield className="h-3 w-3" />
+							Security Update Available
+						</span>
+					) : (
+						<span className="badge-warning">Update Available</span>
+					)
+				) : (packageData.host_packages || []).some(isPendingRestart) ? (
+					<span
+						className={RESTART_REQUIRED_BADGE.className}
+						title={RESTART_REQUIRED_BADGE.title}
+					>
+						{RESTART_REQUIRED_BADGE.label}
+					</span>
+				) : (
+					<span className="badge-success">Up to Date</span>
+				)}
 			</div>
 
 			{/* Package Stats Cards */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+			<div className="motion-stagger grid grid-cols-2 lg:grid-cols-4 gap-4">
 				{/* Latest Version */}
 				<div className="card p-4">
 					<div className="flex items-center">
@@ -466,7 +469,7 @@ const PackageDetail = () => {
 								Hosts with Package
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats.totalInstalls || 0}
+								<CountUp value={stats.totalInstalls || 0} />
 							</p>
 						</div>
 					</div>
@@ -481,7 +484,11 @@ const PackageDetail = () => {
 								Up to Date
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{(stats.totalInstalls || 0) - (stats.updatesNeeded || 0)}
+								<CountUp
+									value={
+										(stats.totalInstalls || 0) - (stats.updatesNeeded || 0)
+									}
+								/>
 							</p>
 						</div>
 					</div>
@@ -529,10 +536,17 @@ const PackageDetail = () => {
 			{/* Hosts / Activity Tabs */}
 			<div className="card">
 				<div className="border-b border-secondary-200 dark:border-secondary-600">
-					<nav className="-mb-px flex" aria-label="Tabs">
+					<nav
+						ref={tabSegment.ref}
+						className="glass-segmented -mb-px flex"
+						data-variant="underline"
+						aria-label="Tabs"
+					>
+						{tabSegment.indicator}
 						<button
 							type="button"
 							onClick={() => setActiveTab("hosts")}
+							data-active={activeTab === "hosts"}
 							className={`flex items-center gap-2 py-4 px-6 border-b-2 font-medium text-sm transition-colors ${
 								activeTab === "hosts"
 									? "border-primary-500 text-primary-600 dark:text-primary-400"
@@ -545,6 +559,7 @@ const PackageDetail = () => {
 						<button
 							type="button"
 							onClick={() => setActiveTab("activity")}
+							data-active={activeTab === "activity"}
 							className={`flex items-center gap-2 py-4 px-6 border-b-2 font-medium text-sm transition-colors ${
 								activeTab === "activity"
 									? "border-primary-500 text-primary-600 dark:text-primary-400"
@@ -898,7 +913,7 @@ const PackageDetail = () => {
 																<SourceCell host={host} />
 															) : (
 																<span className="text-xs text-secondary-400 dark:text-secondary-400">
-																	&mdash;
+																	-
 																</span>
 															)}
 														</td>

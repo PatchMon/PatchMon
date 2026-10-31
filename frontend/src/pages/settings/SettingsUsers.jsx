@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Plus, Shield, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import RolesTab from "../../components/settings/RolesTab";
 import UsersTab from "../../components/settings/UsersTab";
 
@@ -58,66 +59,51 @@ const SettingsUsers = () => {
 		}
 	};
 
+	const handleTabChange = (id) => {
+		const tab = tabs.find((t) => t.id === id);
+		setActiveTab(id);
+		if (tab) navigate(tab.href);
+	};
+
 	return (
-		<div className="space-y-6">
-			{/* Tab Navigation */}
-			<div className="border-b border-secondary-200 dark:border-secondary-600">
-				<nav className="-mb-px flex items-center justify-between">
-					<div className="flex space-x-8">
-						{tabs.map((tab) => {
-							const Icon = tab.icon;
-							return (
-								<button
-									type="button"
-									key={tab.id}
-									onClick={() => {
-										setActiveTab(tab.id);
-										navigate(tab.href);
-									}}
-									className={`py-4 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
-										activeTab === tab.id
-											? "border-primary-500 text-primary-600 dark:text-primary-400"
-											: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-									}`}
-								>
-									<Icon className="h-4 w-4" />
-									{tab.name}
-								</button>
-							);
-						})}
-					</div>
-					{activeTab === "users" && !isOIDCSyncRoles && (
+		<>
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={tabs.map((t) => ({ id: t.id, label: t.name, icon: t.icon }))}
+						active={activeTab}
+						onChange={handleTabChange}
+						label="User management sections"
+					/>
+				}
+				actions={
+					isOIDCSyncRoles ? null : activeTab === "users" ? (
 						<button
 							type="button"
 							onClick={() =>
 								window.dispatchEvent(new Event("openAddUserModal"))
 							}
 							className="btn-primary flex items-center gap-2"
-							title="Add user"
 						>
 							<Plus className="h-4 w-4" />
 							Add User
 						</button>
-					)}
-					{activeTab === "roles" && !isOIDCSyncRoles && (
+					) : (
 						<button
 							type="button"
 							onClick={() =>
 								window.dispatchEvent(new Event("openAddRoleModal"))
 							}
 							className="btn-primary flex items-center gap-2"
-							title="Add role"
 						>
 							<Plus className="h-4 w-4" />
 							Add Role
 						</button>
-					)}
-				</nav>
-			</div>
-
-			{/* Tab Content */}
-			<div className="mt-6">{renderTabContent()}</div>
-		</div>
+					)
+				}
+			/>
+			{renderTabContent()}
+		</>
 	);
 };
 

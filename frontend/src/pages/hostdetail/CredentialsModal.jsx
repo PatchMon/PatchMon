@@ -9,6 +9,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
 import WaitingForConnection from "./WaitingForConnection";
@@ -16,6 +17,10 @@ import WaitingForConnection from "./WaitingForConnection";
 const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	const [showApiKey, setShowApiKey] = useState(false);
 	const [activeTab, setActiveTab] = useState("quick-install");
+	const { ref: tabNavRef, indicator: tabIndicator } = useGlassSegmented([
+		activeTab,
+		isOpen,
+	]);
 	const [forceInstall, setForceInstall] = useState(false);
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
@@ -230,10 +235,16 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 
 				{/* Desktop Tab Navigation */}
 				<div className="hidden md:block border-b border-secondary-200 dark:border-secondary-600 mb-4 md:mb-6">
-					<nav className="-mb-px flex space-x-8">
+					<nav
+						ref={tabNavRef}
+						className="-mb-px flex gap-8 glass-segmented"
+						data-variant="underline"
+					>
+						{tabIndicator}
 						<button
 							type="button"
 							onClick={() => setActiveTab("quick-install")}
+							data-active={activeTab === "quick-install"}
 							className={`py-2 px-1 border-b-2 font-medium text-sm ${
 								activeTab === "quick-install"
 									? "border-primary-500 text-primary-600 dark:text-primary-400"
@@ -245,6 +256,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 						<button
 							type="button"
 							onClick={() => setActiveTab("credentials")}
+							data-active={activeTab === "credentials"}
 							className={`py-2 px-1 border-b-2 font-medium text-sm ${
 								activeTab === "credentials"
 									? "border-primary-500 text-primary-600 dark:text-primary-400"

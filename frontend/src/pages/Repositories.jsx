@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import CountUp from "../components/glass/CountUp";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, repositoryAPI } from "../utils/api";
@@ -53,7 +55,8 @@ const Repositories = () => {
 	const queryClient = useQueryClient();
 	const navigate = useNavigate();
 	const [searchParams] = useSearchParams();
-	const [searchTerm, setSearchTerm] = useState("");
+	const searchParam = searchParams.get("search");
+	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
 	const [filterType, setFilterType] = useState("all"); // all, secure, insecure
 	const [filterStatus, setFilterStatus] = useState("all"); // all, active, inactive
 	const [hostFilter, setHostFilter] = useState("");
@@ -70,8 +73,14 @@ const Repositories = () => {
 			: REPOSITORIES_DEFAULT_PAGE_SIZE;
 	});
 
+	useEffect(() => {
+		if (searchParam !== null) setSearchTerm(searchParam);
+	}, [searchParam]);
+
 	// Debounce search for backend
-	const [debouncedSearch, setDebouncedSearch] = useState("");
+	const [debouncedSearch, setDebouncedSearch] = useState(() =>
+		(searchParam || "").trim(),
+	);
 	const searchDebounceRef = useRef(null);
 	useEffect(() => {
 		if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -422,34 +431,20 @@ const Repositories = () => {
 				</ModalPortal>
 			)}
 
-			{/* Page Header */}
-			<div className="flex items-center justify-between mb-6">
-				<div>
-					<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-						Repositories
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						Manage and monitor your package repositories
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
+			<PageHeader
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh repositories data"
 						onClick={() => refreshRepositories()}
 						disabled={isRefreshing}
-						className="btn-outline flex items-center gap-2"
-						title="Refresh repositories data"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-						/>
-						{isRefreshing ? "Refreshing..." : "Refresh"}
-					</button>
-				</div>
-			</div>
+						spinning={isRefreshing}
+					/>
+				}
+			/>
 
 			{/* Summary Stats */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6 flex-shrink-0">
+			<div className="motion-stagger grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6 flex-shrink-0">
 				<button
 					type="button"
 					onClick={() => {
@@ -467,7 +462,7 @@ const Repositories = () => {
 								Total Repositories
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.totalRepositories || 0}
+								<CountUp value={stats?.totalRepositories || 0} />
 							</p>
 						</div>
 					</div>
@@ -490,7 +485,7 @@ const Repositories = () => {
 								Active Repositories
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.activeRepositories || 0}
+								<CountUp value={stats?.activeRepositories || 0} />
 							</p>
 						</div>
 					</div>
@@ -513,7 +508,7 @@ const Repositories = () => {
 								Secure (HTTPS)
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.secureRepositories || 0}
+								<CountUp value={stats?.secureRepositories || 0} />
 							</p>
 						</div>
 					</div>
@@ -527,7 +522,7 @@ const Repositories = () => {
 								Security Score
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.securityPercentage || 0}%
+								<CountUp value={`${stats?.securityPercentage || 0}%`} />
 							</p>
 						</div>
 					</div>

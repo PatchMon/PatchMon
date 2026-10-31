@@ -259,9 +259,9 @@ describe("existing deep links into /hosts still apply", () => {
 		["/hosts?filter=upToDate", "reporting"],
 		["/hosts?filter=needsUpdates", "all"],
 		["/hosts?filter=inactive", "all"],
-	])("%s opens the filters with Reporting = %s", async (entry, status) => {
+	])("%s applies Reporting = %s", async (entry, status) => {
 		renderAt(entry);
-		await screen.findByText("Total Hosts");
+		await openFilters();
 		expect(screen.getByLabelText("Reporting")).toHaveValue(status);
 		await waitFor(() =>
 			expect(lastHostsQuery().filter).toBe(
@@ -272,7 +272,7 @@ describe("existing deep links into /hosts still apply", () => {
 
 	it("rewrites the legacy offline link to stale", async () => {
 		renderAt("/hosts?filter=offline");
-		await screen.findByText("Total Hosts");
+		await openFilters();
 		await waitFor(() => expect(params().get("filter")).toBe("stale"));
 		expect(screen.getByLabelText("Reporting")).toHaveValue("stale");
 	});
@@ -292,9 +292,65 @@ describe("existing deep links into /hosts still apply", () => {
 
 	it("applies the host group link from settings", async () => {
 		renderAt("/hosts?group=g1");
+		await openFilters();
 		await screen.findByRole("option", { name: "Web" });
 		expect(screen.getByLabelText("Host Group")).toHaveValue("g1");
 		await waitFor(() => expect(lastHostsQuery().group).toBe("g1"));
+	});
+
+	it("shows active filters as chips that remove themselves", async () => {
+		renderAt("/hosts?connection=offline&filter=stale");
+		fireEvent.click(
+			await screen.findByRole("button", {
+				name: "Remove filter Connection: Offline",
+			}),
+		);
+		expect(params().has("connection")).toBe(false);
+		fireEvent.click(
+			screen.getByRole("button", { name: "Remove filter Reporting: Stale" }),
+		);
+		expect(params().has("filter")).toBe(false);
+		expect(
+			screen.queryByRole("button", { name: /^Remove filter/ }),
+		).not.toBeInTheDocument();
+	});
+
+	it("moves focus to the next chip, then to the Filters button", async () => {
+		renderAt("/hosts?connection=offline&filter=stale");
+		const connection = await screen.findByRole("button", {
+			name: "Remove filter Connection: Offline",
+		});
+		connection.focus();
+		fireEvent.click(connection);
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				screen.getByRole("button", { name: "Remove filter Reporting: Stale" }),
+			),
+		);
+		fireEvent.click(document.activeElement);
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				screen.getByRole("button", { name: /^Filters/ }),
+			),
+		);
+	});
+
+	it("moves focus into the filters dialog and back to its button", async () => {
+		renderAt("/hosts");
+		await screen.findByText("Total Hosts");
+		const button = screen.getByRole("button", { name: /^Filters/ });
+		fireEvent.click(button);
+		const dialog = await screen.findByRole("dialog", { name: "Host filters" });
+		await waitFor(() =>
+			expect(dialog.contains(document.activeElement)).toBe(true),
+		);
+		fireEvent.keyDown(document, { key: "Escape" });
+		expect(screen.queryByRole("dialog", { name: "Host filters" })).toBeNull();
+		expect(document.activeElement).toBe(button);
+
+		fireEvent.click(button);
+		fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+		expect(document.activeElement).toBe(button);
 	});
 
 	it("applies the reboot and selected-hosts links", async () => {
@@ -316,7 +372,7 @@ describe("existing deep links into /hosts still apply", () => {
 
 	it("a later filter change keeps the deep link and does not re-impose it", async () => {
 		renderAt("/hosts?filter=stale");
-		await screen.findByText("Total Hosts");
+		await openFilters();
 		fireEvent.change(screen.getByLabelText("Reporting"), {
 			target: { value: "overdue" },
 		});

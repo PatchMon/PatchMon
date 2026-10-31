@@ -12,7 +12,9 @@ import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { LoginCommunityLinks } from "../components/CommunityLinks";
 import DiscordIcon from "../components/DiscordIcon";
+import AmbientBackground from "../components/glass/AmbientBackground";
 import { useAuth } from "../contexts/AuthContext";
+import { useTheme } from "../contexts/ThemeContext";
 import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
 import { resolveLogoPath } from "../utils/logoPaths";
 import { compareVersions, isUpdateAvailable } from "../utils/version";
@@ -26,6 +28,7 @@ const Login = () => {
 	const tokenId = useId();
 	const rememberMeId = useId();
 	const { login, setAuthState } = useAuth();
+	const { isGlass } = useTheme();
 	const [isSignupMode, setIsSignupMode] = useState(false);
 	const [formData, setFormData] = useState({
 		username: "",
@@ -474,15 +477,21 @@ const Login = () => {
 
 	return (
 		<div className="min-h-screen relative flex bg-secondary-900 overflow-hidden">
-			{/* Static triangle mesh background */}
-			<div
-				aria-hidden="true"
-				className="patchmon-mesh-bg absolute inset-0 w-full h-full"
-			/>
-			<div
-				aria-hidden="true"
-				className="absolute inset-0 bg-gradient-to-br from-black/30 to-black/50 pointer-events-none"
-			/>
+			{isGlass ? (
+				<AmbientBackground />
+			) : (
+				<>
+					{/* Static triangle mesh background */}
+					<div
+						aria-hidden="true"
+						className="patchmon-mesh-bg absolute inset-0 w-full h-full"
+					/>
+					<div
+						aria-hidden="true"
+						className="absolute inset-0 bg-gradient-to-br from-black/30 to-black/50 pointer-events-none"
+					/>
+				</>
+			)}
 
 			{/* Left side - Info Panel (hidden on mobile or when GitHub version is disabled) */}
 			{showGithubVersionOnLogin && (
@@ -640,7 +649,13 @@ const Login = () => {
 			<div
 				className={`${showGithubVersionOnLogin ? "flex-1" : "w-full"} flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative z-10`}
 			>
-				<div className="max-w-md w-full space-y-8 bg-white dark:bg-secondary-900 rounded-2xl shadow-2xl p-8 lg:p-10">
+				<div
+					className={`max-w-md w-full space-y-8 rounded-2xl shadow-2xl p-8 lg:p-10 ${
+						isGlass
+							? "bg-white/85 dark:bg-secondary-900/65 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/50 dark:ring-white/10 motion-pop"
+							: "bg-white dark:bg-secondary-900"
+					}`}
+				>
 					<div>
 						<div className="mx-auto h-16 w-16 flex items-center justify-center">
 							<img
@@ -862,18 +877,25 @@ const Login = () => {
 							{/* SSO Login Button */}
 							{oidcConfig.enabled && (
 								<div className={oidcConfig.disableLocalAuth ? "" : "mt-4"}>
-									{!oidcConfig.disableLocalAuth && (
-										<div className="relative">
-											<div className="absolute inset-0 flex items-center">
-												<div className="w-full border-t border-secondary-300 dark:border-secondary-600"></div>
+									{!oidcConfig.disableLocalAuth &&
+										(isGlass ? (
+											<div className="flex items-center gap-3 text-sm text-secondary-500 dark:text-secondary-300">
+												<div className="flex-1 border-t border-secondary-300 dark:border-white/15" />
+												or
+												<div className="flex-1 border-t border-secondary-300 dark:border-white/15" />
 											</div>
-											<div className="relative flex justify-center text-sm">
-												<span className="px-2 bg-white dark:bg-secondary-900 text-secondary-500">
-													or
-												</span>
+										) : (
+											<div className="relative">
+												<div className="absolute inset-0 flex items-center">
+													<div className="w-full border-t border-secondary-300 dark:border-secondary-600"></div>
+												</div>
+												<div className="relative flex justify-center text-sm">
+													<span className="px-2 bg-white dark:bg-secondary-900 text-secondary-500">
+														or
+													</span>
+												</div>
 											</div>
-										</div>
-									)}
+										))}
 
 									<button
 										onClick={() => {

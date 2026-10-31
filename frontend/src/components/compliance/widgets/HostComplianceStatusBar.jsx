@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { Fragment } from "react";
 import { Link } from "react-router-dom";
+import CountUp from "../../glass/CountUp";
 
 const HostComplianceStatusBar = ({ data, onTabChange }) => {
 	const summary = data?.summary || {};
@@ -63,7 +64,7 @@ const HostComplianceStatusBar = ({ data, onTabChange }) => {
 									{box.label}
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{box.value}
+									<CountUp value={box.value} />
 								</p>
 							</div>
 						</div>

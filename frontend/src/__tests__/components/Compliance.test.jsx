@@ -11,11 +11,11 @@ import { ToastProvider } from "../../contexts/ToastContext";
 import Compliance from "../../pages/Compliance";
 
 // Mock ResizeObserver for recharts
-global.ResizeObserver = vi.fn().mockImplementation(() => ({
-	observe: vi.fn(),
-	unobserve: vi.fn(),
-	disconnect: vi.fn(),
-}));
+global.ResizeObserver = class {
+	observe() {}
+	unobserve() {}
+	disconnect() {}
+};
 
 // Mock the complianceAPI
 vi.mock("../../utils/complianceApi", () => ({
@@ -160,13 +160,15 @@ describe("Compliance Dashboard", () => {
 	});
 
 	describe("Success State", () => {
-		it("should render the compliance dashboard header", async () => {
+		it("should render the compliance section tabs", async () => {
 			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
 
 			renderComponent();
 
 			await waitFor(() => {
-				expect(screen.getByText(/Security Compliance/i)).toBeInTheDocument();
+				expect(
+					screen.getByRole("navigation", { name: "Compliance sections" }),
+				).toBeInTheDocument();
 			});
 		});
 
@@ -188,7 +190,9 @@ describe("Compliance Dashboard", () => {
 
 			await waitFor(() => {
 				// Dashboard loads with summary; average may be in charts or we at least have summary cards
-				expect(screen.getByText(/Security Compliance/i)).toBeInTheDocument();
+				expect(
+					screen.getByRole("navigation", { name: "Compliance sections" }),
+				).toBeInTheDocument();
 				expect(screen.getAllByText("6").length).toBeGreaterThan(0);
 			});
 		});
@@ -261,7 +265,9 @@ describe("Compliance Dashboard", () => {
 			renderComponent();
 
 			await waitFor(() => {
-				expect(screen.getByText(/Security Compliance/i)).toBeInTheDocument();
+				expect(
+					screen.getByRole("navigation", { name: "Compliance sections" }),
+				).toBeInTheDocument();
 				expect(screen.getByText("14")).toBeInTheDocument();
 			});
 		});
@@ -288,7 +294,9 @@ describe("Compliance Dashboard", () => {
 			renderComponent();
 
 			await waitFor(() => {
-				expect(screen.getByText("Security Compliance")).toBeInTheDocument();
+				expect(
+					screen.getByRole("navigation", { name: "Compliance sections" }),
+				).toBeInTheDocument();
 			});
 			// Total hosts card shows 0 when total_hosts + unscanned = 0
 			expect(screen.getAllByText("0").length).toBeGreaterThan(0);
@@ -307,7 +315,9 @@ describe("Compliance Dashboard", () => {
 			renderComponent();
 
 			await waitFor(() => {
-				expect(screen.getByText(/Security Compliance/i)).toBeInTheDocument();
+				expect(
+					screen.getByRole("navigation", { name: "Compliance sections" }),
+				).toBeInTheDocument();
 				expect(screen.getAllByText("6").length).toBeGreaterThan(0);
 			});
 		});
@@ -336,7 +346,9 @@ describe("Compliance Dashboard", () => {
 			renderComponent();
 
 			await waitFor(() => {
-				expect(screen.getByText("Security Compliance")).toBeInTheDocument();
+				expect(
+					screen.getByRole("navigation", { name: "Compliance sections" }),
+				).toBeInTheDocument();
 				expect(screen.getByText("Hosts")).toBeInTheDocument();
 			});
 		});

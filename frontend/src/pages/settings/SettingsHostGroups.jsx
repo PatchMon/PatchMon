@@ -1,7 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Edit, Plus, Server, Trash2 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import {
+	AlertTriangle,
+	Edit,
+	Plus,
+	Search,
+	Server,
+	Trash2,
+} from "lucide-react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import PageHeader from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { hostGroupsAPI } from "../../utils/api";
 
@@ -14,6 +22,35 @@ const SettingsHostGroups = () => {
 
 	const queryClient = useQueryClient();
 	const navigate = useNavigate();
+	const [searchParams, setSearchParams] = useSearchParams();
+	const searchParam = searchParams.get("search");
+	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
+	const [debouncedSearch, setDebouncedSearch] = useState(() =>
+		(searchParam || "").trim(),
+	);
+
+	useEffect(() => {
+		if (searchParam === null) return;
+		setSearchTerm((prev) => (prev.trim() === searchParam ? prev : searchParam));
+	}, [searchParam]);
+
+	useEffect(() => {
+		const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 400);
+		return () => clearTimeout(timer);
+	}, [searchTerm]);
+
+	useEffect(() => {
+		if ((searchParam || "") === debouncedSearch) return;
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				if (debouncedSearch) next.set("search", debouncedSearch);
+				else next.delete("search");
+				return next;
+			},
+			{ replace: true },
+		);
+	}, [debouncedSearch, searchParam, setSearchParams]);
 
 	// Fetch host groups
 	const {
@@ -63,6 +100,17 @@ const SettingsHostGroups = () => {
 		},
 	});
 
+	const visibleGroups = useMemo(() => {
+		if (!hostGroups) return hostGroups;
+		const q = debouncedSearch.toLowerCase();
+		if (!q) return hostGroups;
+		return hostGroups.filter(
+			(g) =>
+				g.name?.toLowerCase().includes(q) ||
+				g.description?.toLowerCase().includes(q),
+		);
+	}, [hostGroups, debouncedSearch]);
+
 	const handleCreate = (data) => {
 		createMutation.mutate(data);
 	};
@@ -101,26 +149,40 @@ const SettingsHostGroups = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex justify-end items-center">
-				<button
-					type="button"
-					onClick={() => setShowCreateModal(true)}
-					className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-end"
-					title="Create host group"
-				>
-					<Plus className="h-4 w-4" />
-					Create Group
-				</button>
-			</div>
+			<PageHeader
+				actions={
+					<button
+						type="button"
+						onClick={() => setShowCreateModal(true)}
+						className="btn-primary flex items-center gap-2"
+					>
+						<Plus className="h-4 w-4" />
+						Create Group
+					</button>
+				}
+			/>
+
+			{hostGroups?.length > 0 && (
+				<div className="relative">
+					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
+					<input
+						type="text"
+						value={searchTerm}
+						onChange={(e) => setSearchTerm(e.target.value)}
+						placeholder="Search host groups..."
+						aria-label="Search host groups"
+						className="pl-10 pr-4 py-2 w-full min-h-[44px] md:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+					/>
+				</div>
+			)}
 
 			{/* Host Groups Table */}
 			<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
-				{hostGroups && hostGroups.length > 0 ? (
+				{visibleGroups && visibleGroups.length > 0 ? (
 					<>
 						{/* Mobile Card Layout */}
 						<div className="md:hidden space-y-3 p-4">
-							{hostGroups.map((group) => (
+							{visibleGroups.map((group) => (
 								<div key={group.id} className="card p-4 space-y-3">
 									{/* Group Name and Color */}
 									<div className="flex items-center gap-3">
@@ -199,7 +261,7 @@ const SettingsHostGroups = () => {
 									</tr>
 								</thead>
 								<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-									{hostGroups.map((group) => (
+									{visibleGroups.map((group) => (
 										<tr
 											key={group.id}
 											className="hover:bg-secondary-50 dark:hover:bg-secondary-700"
@@ -287,13 +349,27 @@ const SettingsHostGroups = () => {
 					</div>
 				) : (
 					<div className="p-12 text-center">
-						<Server className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
-						<p className="text-secondary-500 dark:text-white">
-							No host groups found
-						</p>
-						<p className="text-sm text-secondary-400 dark:text-white mt-2">
-							Click "Create Group" to create the first host group
-						</p>
+						{hostGroups?.length > 0 ? (
+							<>
+								<Search className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+								<p className="text-secondary-500 dark:text-white">
+									No host groups match your search
+								</p>
+								<p className="text-sm text-secondary-400 dark:text-white mt-2">
+									Try adjusting your search terms
+								</p>
+							</>
+						) : (
+							<>
+								<Server className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+								<p className="text-secondary-500 dark:text-white">
+									No host groups found
+								</p>
+								<p className="text-sm text-secondary-400 dark:text-white mt-2">
+									Click "Create Group" to create the first host group
+								</p>
+							</>
+						)}
 					</div>
 				)}
 			</div>

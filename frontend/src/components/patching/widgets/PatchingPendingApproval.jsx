@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckSquare, Clock, Play } from "lucide-react";
 import { Link } from "react-router-dom";
+import CountUp from "../../glass/CountUp";
 
 const PatchingPendingApproval = ({ data }) => {
 	const summary = data?.summary || {};
@@ -57,7 +58,7 @@ const PatchingPendingApproval = ({ data }) => {
 				{needs_action > 0 && (
 					<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
 						<AlertTriangle className="h-3 w-3" />
-						{needs_action} need action
+						{needs_action} {needs_action === 1 ? "needs" : "need"} action
 					</span>
 				)}
 			</div>
@@ -83,7 +84,7 @@ const PatchingPendingApproval = ({ data }) => {
 										{box.label}
 									</p>
 									<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-										{box.value}
+										<CountUp value={box.value} />
 									</p>
 								</div>
 							</div>

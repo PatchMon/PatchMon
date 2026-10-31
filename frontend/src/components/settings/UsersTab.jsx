@@ -9,6 +9,7 @@ import {
 	Mail,
 	RefreshCw,
 	Save,
+	Search,
 	Shield,
 	ShieldOff,
 	Square,
@@ -17,7 +18,8 @@ import {
 	X,
 	XCircle,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -109,6 +111,47 @@ const UsersTab = () => {
 		queryKey: ["users"],
 		queryFn: () => adminUsersAPI.list().then((res) => res.data.data),
 	});
+
+	const [searchParams, setSearchParams] = useSearchParams();
+	const searchParam = searchParams.get("search");
+	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
+	const [debouncedSearch, setDebouncedSearch] = useState(() =>
+		(searchParam || "").trim(),
+	);
+
+	useEffect(() => {
+		if (searchParam === null) return;
+		setSearchTerm((prev) => (prev.trim() === searchParam ? prev : searchParam));
+	}, [searchParam]);
+
+	useEffect(() => {
+		const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 400);
+		return () => clearTimeout(timer);
+	}, [searchTerm]);
+
+	useEffect(() => {
+		if ((searchParam || "") === debouncedSearch) return;
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				if (debouncedSearch) next.set("search", debouncedSearch);
+				else next.delete("search");
+				return next;
+			},
+			{ replace: true },
+		);
+	}, [debouncedSearch, searchParam, setSearchParams]);
+
+	const visibleUsers = useMemo(() => {
+		if (!Array.isArray(users)) return [];
+		const q = debouncedSearch.toLowerCase();
+		if (!q) return users;
+		return users.filter((u) =>
+			[u.username, u.email, u.first_name, u.last_name]
+				.filter(Boolean)
+				.some((v) => v.toLowerCase().includes(q)),
+		);
+	}, [users, debouncedSearch]);
 
 	// Fetch available roles
 	const { data: roles, isLoading: rolesLoading } = useQuery({
@@ -291,13 +334,27 @@ const UsersTab = () => {
 
 	return (
 		<div className="space-y-6">
+			{Array.isArray(users) && users.length > 0 && (
+				<div className="relative">
+					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
+					<input
+						type="text"
+						value={searchTerm}
+						onChange={(e) => setSearchTerm(e.target.value)}
+						placeholder="Search users..."
+						aria-label="Search users"
+						className="pl-10 pr-4 py-2 w-full min-h-[44px] md:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+					/>
+				</div>
+			)}
+
 			{/* Users Table */}
 			<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
-				{users && Array.isArray(users) && users.length > 0 ? (
+				{visibleUsers.length > 0 ? (
 					<>
 						{/* Mobile Card Layout */}
 						<div className="md:hidden space-y-3 p-4">
-							{users.map((user) => (
+							{visibleUsers.map((user) => (
 								<div key={user.id} className="card p-4 space-y-3">
 									{/* User Name and Avatar */}
 									<div className="flex items-center gap-3">
@@ -487,7 +544,7 @@ const UsersTab = () => {
 									</tr>
 								</thead>
 								<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-									{users.map((user) => (
+									{visibleUsers.map((user) => (
 										<tr
 											key={user.id}
 											className="hover:bg-secondary-50 dark:hover:bg-secondary-700"
@@ -643,11 +700,27 @@ const UsersTab = () => {
 					</>
 				) : (
 					<div className="p-12 text-center">
-						<User className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
-						<p className="text-secondary-500 dark:text-white">No users found</p>
-						<p className="text-sm text-secondary-400 dark:text-white mt-2">
-							Click "Add User" to create the first user
-						</p>
+						{Array.isArray(users) && users.length > 0 ? (
+							<>
+								<Search className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+								<p className="text-secondary-500 dark:text-white">
+									No users match your search
+								</p>
+								<p className="text-sm text-secondary-400 dark:text-white mt-2">
+									Try adjusting your search terms
+								</p>
+							</>
+						) : (
+							<>
+								<User className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+								<p className="text-secondary-500 dark:text-white">
+									No users found
+								</p>
+								<p className="text-sm text-secondary-400 dark:text-white mt-2">
+									Click "Add User" to create the first user
+								</p>
+							</>
+						)}
 					</div>
 				)}
 			</div>

@@ -22,6 +22,11 @@ import { Link, useSearchParams } from "react-router-dom";
 import UpdateStatusBadge, {
 	RecreateNeededBadge,
 } from "../components/docker/UpdateStatusBadge";
+import CountUp from "../components/glass/CountUp";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -49,12 +54,24 @@ const VALID_DOCKER_TABS = [
 	"hosts",
 ];
 
+const DOCKER_TABS = [
+	{ id: "stacks", label: "Stacks", icon: Layers },
+	{ id: "containers", label: "Containers", icon: Container },
+	{ id: "images", label: "Images", icon: Package },
+	{ id: "volumes", label: "Volumes", icon: HardDrive },
+	{ id: "networks", label: "Networks", icon: Network },
+	{ id: "hosts", label: "Hosts", icon: Server },
+];
+
+const DEFAULT_SORT_FIELD = { containers: "status", images: "repository" };
+
 const Docker = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const { canManageDocker } = useAuth();
 	const [searchParams, setSearchParams] = useSearchParams();
-	const [searchTerm, setSearchTerm] = useState("");
+	const urlSearch = searchParams.get("search");
+	const [searchTerm, setSearchTerm] = useState(() => urlSearch || "");
 	const urlTab = searchParams.get("tab");
 	const [activeTab, setActiveTab] = useState(
 		VALID_DOCKER_TABS.includes(urlTab) ? urlTab : "stacks",
@@ -69,6 +86,10 @@ const Docker = () => {
 			setActiveTab(urlTab);
 		}
 	}, [urlTab]);
+
+	useEffect(() => {
+		if (urlSearch !== null) setSearchTerm(urlSearch);
+	}, [urlSearch]);
 	const [sortField, setSortField] = useState("status");
 	const [sortDirection, setSortDirection] = useState("asc");
 	const [statusFilter, setStatusFilter] = useState("all");
@@ -82,6 +103,26 @@ const Docker = () => {
 	const [deleteImageModal, setDeleteImageModal] = useState(null);
 	const [deleteVolumeModal, setDeleteVolumeModal] = useState(null);
 	const [deleteNetworkModal, setDeleteNetworkModal] = useState(null);
+
+	const handleTabChange = (tabId) => {
+		setActiveTab(tabId);
+		setSearchTerm("");
+		if (urlSearch !== null) {
+			setSearchParams(
+				(prev) => {
+					const next = new URLSearchParams(prev);
+					next.set("tab", tabId);
+					next.delete("search");
+					return next;
+				},
+				{ replace: true },
+			);
+		}
+		setUpdatesFilter("all");
+		setStatusFilter("all");
+		setSortField(DEFAULT_SORT_FIELD[tabId] || "name");
+		setSortDirection("asc");
+	};
 
 	useEffect(() => {
 		setSearchParams(
@@ -635,49 +676,47 @@ const Docker = () => {
 
 	return (
 		<div className="space-y-6 md:h-[calc(100vh-var(--app-main-inset))] md:flex md:flex-col md:overflow-hidden">
-			<div className="flex items-center justify-between">
-				<div>
-					<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-						Docker Inventory
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						Monitor containers, images, and updates across your infrastructure
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					{canManageDocker() && (
-						<button
-							type="button"
-							onClick={() => runImageChecksMutation.mutate()}
-							disabled={runImageChecksMutation.isPending}
-							className="btn-outline flex items-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
-							title="Ask every connected Docker host to check its images against their registries"
-						>
-							{runImageChecksMutation.isPending ? (
-								<RefreshCw className="h-4 w-4 animate-spin" />
-							) : (
-								<Search className="h-4 w-4" />
-							)}
-							<span className="hidden sm:inline">Check for updates</span>
-							<span className="sm:hidden">Check</span>
-						</button>
-					)}
-					<button
-						type="button"
-						onClick={() => refreshDocker()}
-						disabled={isRefreshing}
-						className="btn-outline flex items-center justify-center p-2"
-						title="Refresh data"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={DOCKER_TABS}
+						active={activeTab}
+						onChange={handleTabChange}
+						label="Docker sections"
+					/>
+				}
+				actions={
+					<>
+						{canManageDocker() && (
+							<button
+								type="button"
+								onClick={() => runImageChecksMutation.mutate()}
+								disabled={runImageChecksMutation.isPending}
+								className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 md:h-[38px] disabled:opacity-50 disabled:cursor-not-allowed"
+								title="Ask every connected Docker host to check its images against their registries"
+							>
+								{runImageChecksMutation.isPending ? (
+									<RefreshCw className="h-4 w-4 animate-spin" />
+								) : (
+									<Search className="h-4 w-4" />
+								)}
+								<span className="hidden md:inline">Check for updates</span>
+								<span className="md:hidden">Check</span>
+							</button>
+						)}
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh Docker data"
+							onClick={() => refreshDocker()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
 						/>
-					</button>
-				</div>
-			</div>
+					</>
+				}
+			/>
 
 			{/* Stats Summary */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4 motion-stagger">
 				<div className="card p-4">
 					<div className="flex items-center">
 						<div className="flex-shrink-0">
@@ -691,7 +730,9 @@ const Docker = () => {
 								{dashboardLoading ? (
 									<span className="animate-pulse">-</span>
 								) : (
-									dashboard?.stats?.totalHostsWithDocker || 0
+									<CountUp
+										value={dashboard?.stats?.totalHostsWithDocker || 0}
+									/>
 								)}
 							</p>
 						</div>
@@ -712,7 +753,7 @@ const Docker = () => {
 									<span className="animate-pulse">-</span>
 								) : (
 									<>
-										{dashboard?.stats?.runningContainers || 0}
+										<CountUp value={dashboard?.stats?.runningContainers || 0} />
 										<span className="ml-2 text-sm text-secondary-500 dark:text-white font-normal">
 											/ {dashboard?.stats?.totalContainers || 0} total
 										</span>
@@ -736,7 +777,7 @@ const Docker = () => {
 								{dashboardLoading ? (
 									<span className="animate-pulse">-</span>
 								) : (
-									dashboard?.stats?.totalImages || 0
+									<CountUp value={dashboard?.stats?.totalImages || 0} />
 								)}
 							</p>
 						</div>
@@ -776,7 +817,7 @@ const Docker = () => {
 								{dashboardLoading ? (
 									<span className="animate-pulse">-</span>
 								) : (
-									dashboard?.stats?.availableUpdates || 0
+									<CountUp value={dashboard?.stats?.availableUpdates || 0} />
 								)}
 							</p>
 							{!dashboardLoading && (
@@ -792,57 +833,6 @@ const Docker = () => {
 						</div>
 					</div>
 				</button>
-			</div>
-
-			{/* Tab Navigation */}
-			<div className="border-b border-secondary-200 dark:border-secondary-600 overflow-x-auto scrollbar-hide">
-				<nav
-					className="-mb-px flex space-x-4 sm:space-x-8 px-4"
-					aria-label="Tabs"
-				>
-					{[
-						{ id: "stacks", label: "Stacks", icon: Layers },
-						{ id: "containers", label: "Containers", icon: Container },
-						{ id: "images", label: "Images", icon: Package },
-						{ id: "volumes", label: "Volumes", icon: HardDrive },
-						{ id: "networks", label: "Networks", icon: Network },
-						{ id: "hosts", label: "Hosts", icon: Server },
-					].map((tab) => {
-						const Icon = tab.icon;
-						return (
-							<button
-								key={tab.id}
-								type="button"
-								onClick={() => {
-									setActiveTab(tab.id);
-									setSearchTerm("");
-									setUpdatesFilter("all"); // Reset updates filter when switching tabs
-									setStatusFilter("all");
-									setSortField(
-										tab.id === "containers"
-											? "status"
-											: tab.id === "images"
-												? "repository"
-												: tab.id === "volumes"
-													? "name"
-													: tab.id === "networks"
-														? "name"
-														: "name",
-									);
-									setSortDirection("asc");
-								}}
-								className={`${
-									activeTab === tab.id
-										? "border-primary-500 text-primary-600 dark:text-primary-400"
-										: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-								} whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm flex items-center`}
-							>
-								<Icon className="h-4 w-4 mr-2" />
-								{tab.label}
-							</button>
-						);
-					})}
-				</nav>
 			</div>
 
 			{/* Docker List */}

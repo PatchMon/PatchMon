@@ -1,6 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
-import { createContext, useContext, useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	createContext,
+	useContext,
+	useEffect,
+	useLayoutEffect,
+	useState,
+} from "react";
 import { userPreferencesAPI } from "../utils/api";
+import { normaliseUiStyle, UI_STYLES } from "../utils/glassStyle";
 import { useAuth } from "./AuthContext";
 
 const ThemeContext = createContext();
@@ -13,7 +20,24 @@ export const useTheme = () => {
 	return context;
 };
 
+const readStorage = (key) => {
+	try {
+		return localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+};
+
+const writeStorage = (key, value) => {
+	try {
+		localStorage.setItem(key, value);
+	} catch {}
+};
+
+export const useThemeOptional = () => useContext(ThemeContext);
+
 export const ThemeProvider = ({ children }) => {
+	const queryClient = useQueryClient();
 	const [theme, setTheme] = useState(() => {
 		// Check localStorage first for immediate render
 		const savedTheme = localStorage.getItem("theme");
@@ -26,6 +50,12 @@ export const ThemeProvider = ({ children }) => {
 		}
 		return "light";
 	});
+	const [uiStyle, setUiStyleState] = useState(() =>
+		normaliseUiStyle(readStorage("uiStyle")),
+	);
+	const [reduceMotion, setReduceMotionState] = useState(
+		() => readStorage("reduceMotion") === "true",
+	);
 
 	// Use reactive authentication state from AuthContext
 	// This ensures the query re-enables when user logs in
@@ -52,6 +82,20 @@ export const ThemeProvider = ({ children }) => {
 	}, [userPreferences, user?.theme_preference]);
 
 	useEffect(() => {
+		const preferred = userPreferences?.ui_style ?? user?.ui_style;
+		if (UI_STYLES.includes(preferred)) {
+			setUiStyleState(preferred);
+		}
+	}, [userPreferences?.ui_style, user?.ui_style]);
+
+	useEffect(() => {
+		const preferred = userPreferences?.reduce_motion ?? user?.reduce_motion;
+		if (typeof preferred === "boolean") {
+			setReduceMotionState(preferred);
+		}
+	}, [userPreferences?.reduce_motion, user?.reduce_motion]);
+
+	useEffect(() => {
 		// Apply theme to document
 		if (theme === "dark") {
 			document.documentElement.classList.add("dark");
@@ -62,6 +106,32 @@ export const ThemeProvider = ({ children }) => {
 		// Save to localStorage
 		localStorage.setItem("theme", theme);
 	}, [theme]);
+
+	useLayoutEffect(() => {
+		document.documentElement.dataset.uiStyle = uiStyle;
+		writeStorage("uiStyle", uiStyle);
+	}, [uiStyle]);
+
+	useLayoutEffect(() => {
+		const root = document.documentElement;
+		if (reduceMotion) {
+			root.dataset.reduceMotion = "true";
+		} else {
+			delete root.dataset.reduceMotion;
+		}
+		writeStorage("reduceMotion", String(reduceMotion));
+	}, [reduceMotion]);
+
+	const savePreference = async (patch) => {
+		try {
+			await userPreferencesAPI.update(patch);
+			queryClient.setQueryData(["userPreferences"], (prev) =>
+				prev ? { ...prev, ...patch } : prev,
+			);
+		} catch (error) {
+			console.error("Failed to save appearance preference:", error);
+		}
+	};
 
 	const toggleTheme = async () => {
 		const newTheme = theme === "light" ? "dark" : "light";
@@ -76,10 +146,27 @@ export const ThemeProvider = ({ children }) => {
 		}
 	};
 
+	const setUiStyle = async (next) => {
+		const value = normaliseUiStyle(next);
+		setUiStyleState(value);
+		await savePreference({ ui_style: value });
+	};
+
+	const setReduceMotion = async (next) => {
+		const value = Boolean(next);
+		setReduceMotionState(value);
+		await savePreference({ reduce_motion: value });
+	};
+
 	const value = {
 		theme,
 		toggleTheme,
 		isDark: theme === "dark",
+		uiStyle,
+		setUiStyle,
+		isGlass: uiStyle === "glass",
+		reduceMotion,
+		setReduceMotion,
 	};
 
 	return (

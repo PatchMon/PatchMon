@@ -11,6 +11,8 @@ import { Bar } from "react-chartjs-2";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { formatAlertType } from "../../../utils/alertLabels";
+import FitChart from "../../charts/FitChart";
+import { chartGridColor } from "../../compliance/widgets/chartOptions";
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip);
 
@@ -21,7 +23,7 @@ const TYPE_COLORS = {
 };
 
 const AlertsByType = ({ alerts }) => {
-	const { isDark } = useTheme();
+	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 	const chart_ref = useRef(null);
 
@@ -75,7 +77,7 @@ const AlertsByType = ({ alerts }) => {
 					font: { size: 12 },
 					precision: 0,
 				},
-				grid: { color: isDark ? "#374151" : "#e5e7eb" },
+				grid: { color: chartGridColor(isDark, isGlass) },
 			},
 			y: {
 				ticks: {
@@ -106,7 +108,13 @@ const AlertsByType = ({ alerts }) => {
 			</h3>
 			<div className="flex-1 min-h-0">
 				{has_data ? (
-					<Bar ref={chart_ref} data={chart_data} options={options} />
+					<FitChart
+						chart={Bar}
+						ref={chart_ref}
+						data={chart_data}
+						options={options}
+						className="w-full h-full"
+					/>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No active alerts

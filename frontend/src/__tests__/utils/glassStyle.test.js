@@ -1,0 +1,82 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+	ambientColours,
+	glassShellVars,
+	hexToRgba,
+	normaliseUiStyle,
+	tuneAmbientColour,
+} from "../../utils/glassStyle";
+
+describe("hexToRgba", () => {
+	it.each([
+		["#1a1f3a", 0.6, "rgba(26, 31, 58, 0.6)"],
+		["fff", 1, "rgba(255, 255, 255, 1)"],
+		["#ABCDEF", 0.5, "rgba(171, 205, 239, 0.5)"],
+	])("converts %s", (hex, alpha, expected) => {
+		expect(hexToRgba(hex, alpha)).toBe(expected);
+	});
+
+	it.each([[undefined], [""], ["#12"], ["#zzzzzz"], ["rgb(0,0,0)"]])(
+		"rejects %s",
+		(hex) => {
+			expect(hexToRgba(hex, 1)).toBeNull();
+		},
+	);
+});
+
+describe("normaliseUiStyle", () => {
+	it("keeps known styles and falls back to classic", () => {
+		expect(normaliseUiStyle("glass")).toBe("glass");
+		expect(normaliseUiStyle("classic")).toBe("classic");
+		expect(normaliseUiStyle("neon")).toBe("classic");
+		expect(normaliseUiStyle(null)).toBe("classic");
+	});
+});
+
+describe("ambientColours", () => {
+	it("always returns four colours", () => {
+		expect(ambientColours(undefined)).toHaveLength(4);
+		expect(ambientColours(undefined, false)).toHaveLength(4);
+	});
+
+	it("keeps the preset hue and lifts lightness in light mode", () => {
+		expect(tuneAmbientColour("#00b300", false)).toMatch(/^hsl\(120 /);
+		const lightness = (c) => Number(c.match(/(\d+)%\)$/)[1]);
+		expect(
+			lightness(tuneAmbientColour("#001a00", false)),
+		).toBeGreaterThanOrEqual(56);
+		expect(lightness(tuneAmbientColour("#00b4d8", true))).toBeLessThanOrEqual(
+			50,
+		);
+	});
+
+	it("falls back to blue for unparseable input", () => {
+		expect(tuneAmbientColour("nope", true)).toBe("#3b82f6");
+	});
+});
+
+describe("glassShellVars", () => {
+	it("tints dark surfaces from the preset", () => {
+		const vars = glassShellVars(true, {
+			cardBg: "#1a1f3a",
+			bgPrimary: "#0a0820",
+		});
+		expect(vars["--card-bg"]).toBe("rgba(26, 31, 58, 0.64)");
+		expect(vars["--app-bg-primary"]).toBe("#0a0820");
+	});
+
+	it("uses translucent white in light mode when blur is supported", () => {
+		vi.stubGlobal("CSS", { supports: () => true });
+		expect(glassShellVars(false)["--card-bg"]).toBe(
+			"rgba(255, 255, 255, 0.58)",
+		);
+		vi.unstubAllGlobals();
+	});
+
+	it("falls back to near-opaque surfaces without backdrop-filter", () => {
+		vi.stubGlobal("CSS", { supports: () => false });
+		expect(glassShellVars(false)["--card-bg"]).toBe("rgba(255, 255, 255, 0.9)");
+		expect(glassShellVars(false)["--sidebar-blur"]).toBe("none");
+		vi.unstubAllGlobals();
+	});
+});

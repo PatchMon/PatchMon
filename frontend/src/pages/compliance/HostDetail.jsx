@@ -10,6 +10,7 @@ import {
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import HostComplianceDetail from "../../components/compliance/HostComplianceDetail";
+import PageHeader from "../../components/layout/PageHeader";
 import { useToast } from "../../contexts/ToastContext";
 import { dashboardAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
@@ -147,76 +148,79 @@ const ComplianceHostDetail = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div>
-				<Link
-					to="/compliance"
-					className="inline-flex items-center text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 mb-4"
-				>
-					<ArrowLeft className="h-4 w-4 mr-2" />
-					Back to Security Compliance
-				</Link>
-				<div className="flex items-start justify-between">
-					<div className="flex items-center">
-						<Shield className="h-8 w-8 text-primary-500 mr-3" />
-						<div>
-							<div className="flex items-center gap-3">
-								<h1 className="text-2xl font-bold text-secondary-900 dark:text-white">
-									{host.friendly_name || host.hostname}
-								</h1>
-								<button
-									type="button"
-									onClick={() => triggerScanMutation.mutate()}
-									disabled={scanInFlight || !ws_status?.connected}
-									className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-sm font-medium text-white bg-green-600 hover:bg-green-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-									title={
-										!ws_status?.connected
-											? "Host is disconnected"
-											: hasRunningScan
-												? "A compliance scan is already running on this host. Cancel it from Security Compliance."
-												: scanInFlight
-													? "A scan has just been queued for this host"
-													: "Run compliance scan now"
-									}
-								>
-									{scanInFlight ? (
-										<RefreshCw className="h-4 w-4 animate-spin" />
-									) : (
-										<Play className="h-4 w-4" />
-									)}
-									{scanInFlight ? "Scanning…" : "Run Scan"}
-								</button>
-							</div>
-							<p className="mt-1 text-sm text-secondary-600 dark:text-white">
-								{host.ip} &middot; Compliance Overview
-							</p>
-						</div>
-					</div>
-					<div className="flex items-center gap-3">
-						{/* Connection Status */}
-						<span
-							className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded ${
-								ws_status?.connected
-									? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
-									: "bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-white"
-							}`}
-						>
-							<span
-								className={`h-2 w-2 rounded-full ${
-									ws_status?.connected ? "bg-green-500" : "bg-secondary-400"
-								}`}
-							/>
-							{ws_status?.connected ? "Connected" : "Disconnected"}
-						</span>
+			<PageHeader
+				title={host.friendly_name || host.hostname}
+				actions={
+					<>
 						<Link
 							to={`/hosts/${id}`}
-							className="inline-flex items-center text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+							className="btn-outline hidden md:inline-flex items-center gap-2 whitespace-nowrap"
 						>
-							View Full Host Details
-							<ExternalLink className="ml-2 h-4 w-4" />
+							<ExternalLink className="h-4 w-4" />
+							View host
 						</Link>
-					</div>
-				</div>
+						<button
+							type="button"
+							onClick={() => triggerScanMutation.mutate()}
+							disabled={scanInFlight || !ws_status?.connected}
+							className="btn-success inline-flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+							title={
+								!ws_status?.connected
+									? "Host is disconnected"
+									: hasRunningScan
+										? "A compliance scan is already running on this host. Cancel it from Security Compliance."
+										: scanInFlight
+											? "A scan has just been queued for this host"
+											: "Run compliance scan now"
+							}
+						>
+							{scanInFlight ? (
+								<RefreshCw className="h-4 w-4 animate-spin" />
+							) : (
+								<Play className="h-4 w-4" />
+							)}
+							{scanInFlight ? "Scanning…" : "Run Scan"}
+						</button>
+					</>
+				}
+			/>
+
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+				<Link
+					to="/compliance"
+					className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 flex-shrink-0"
+					aria-label="Back to Security Compliance"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				<Shield className="h-5 w-5 text-primary-500 flex-shrink-0" />
+				<h1 className="text-lg font-semibold text-secondary-900 dark:text-white truncate">
+					{host.friendly_name || host.hostname}
+				</h1>
+				<span className="text-sm text-secondary-600 dark:text-white">
+					{host.ip}
+				</span>
+				<span
+					className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded ${
+						ws_status?.connected
+							? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
+							: "bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-white"
+					}`}
+				>
+					<span
+						className={`h-2 w-2 rounded-full ${
+							ws_status?.connected ? "bg-green-500" : "bg-secondary-400"
+						}`}
+					/>
+					{ws_status?.connected ? "Connected" : "Disconnected"}
+				</span>
+				<Link
+					to={`/hosts/${id}`}
+					className="md:hidden inline-flex items-center gap-1 text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 min-h-[44px]"
+				>
+					View host
+					<ExternalLink className="h-4 w-4" />
+				</Link>
 			</div>
 
 			{/* Compliance Content */}

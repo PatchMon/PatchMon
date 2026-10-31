@@ -12,6 +12,8 @@ import { useMemo, useState } from "react";
 import { Line } from "react-chartjs-2";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { chartGridColor } from "../../compliance/widgets/chartOptions";
+import { useGlassSegmented } from "../../glass/useGlassSegmented";
 
 ChartJS.register(
 	CategoryScale,
@@ -30,7 +32,7 @@ const SEVERITY_COLORS = {
 };
 
 const AlertVolumeTrend = ({ alerts }) => {
-	const { isDark } = useTheme();
+	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 	const [period, setPeriod] = useState("7d");
 	const [view, setView] = useState("volume");
@@ -172,7 +174,7 @@ const AlertVolumeTrend = ({ alerts }) => {
 					color: isDark ? "#ffffff" : "#374151",
 					font: { size: 11 },
 				},
-				grid: { color: isDark ? "#374151" : "#e5e7eb" },
+				grid: { color: chartGridColor(isDark, isGlass) },
 			},
 			y: {
 				beginAtZero: true,
@@ -181,10 +183,15 @@ const AlertVolumeTrend = ({ alerts }) => {
 					font: { size: 11 },
 					precision: 0,
 				},
-				grid: { color: isDark ? "#374151" : "#e5e7eb" },
+				grid: { color: chartGridColor(isDark, isGlass) },
 			},
 		},
 	};
+
+	const { ref: viewRef, indicator: viewIndicator } = useGlassSegmented([view]);
+	const { ref: periodRef, indicator: periodIndicator } = useGlassSegmented([
+		period,
+	]);
 
 	const pill_base =
 		"text-xs font-medium px-2.5 py-1 rounded-full cursor-pointer transition-colors";
@@ -200,35 +207,53 @@ const AlertVolumeTrend = ({ alerts }) => {
 					Alert Volume Trend
 				</h3>
 				<div className="flex gap-1">
-					<button
-						type="button"
-						onClick={() => setView("volume")}
-						className={`${pill_base} ${view === "volume" ? pill_active : pill_inactive}`}
+					<div
+						ref={viewRef}
+						className="flex gap-1 glass-segmented"
+						data-tone="soft"
 					>
-						Volume
-					</button>
-					<button
-						type="button"
-						onClick={() => setView("severity")}
-						className={`${pill_base} ${view === "severity" ? pill_active : pill_inactive}`}
-					>
-						Severity
-					</button>
+						{viewIndicator}
+						<button
+							type="button"
+							onClick={() => setView("volume")}
+							data-active={view === "volume"}
+							className={`${pill_base} ${view === "volume" ? pill_active : pill_inactive}`}
+						>
+							Volume
+						</button>
+						<button
+							type="button"
+							onClick={() => setView("severity")}
+							data-active={view === "severity"}
+							className={`${pill_base} ${view === "severity" ? pill_active : pill_inactive}`}
+						>
+							Severity
+						</button>
+					</div>
 					<span className="mx-1 border-l border-secondary-300 dark:border-secondary-600" />
-					<button
-						type="button"
-						onClick={() => setPeriod("7d")}
-						className={`${pill_base} ${period === "7d" ? pill_active : pill_inactive}`}
+					<div
+						ref={periodRef}
+						className="flex gap-1 glass-segmented"
+						data-tone="soft"
 					>
-						7d
-					</button>
-					<button
-						type="button"
-						onClick={() => setPeriod("30d")}
-						className={`${pill_base} ${period === "30d" ? pill_active : pill_inactive}`}
-					>
-						30d
-					</button>
+						{periodIndicator}
+						<button
+							type="button"
+							onClick={() => setPeriod("7d")}
+							data-active={period === "7d"}
+							className={`${pill_base} ${period === "7d" ? pill_active : pill_inactive}`}
+						>
+							7d
+						</button>
+						<button
+							type="button"
+							onClick={() => setPeriod("30d")}
+							data-active={period === "30d"}
+							className={`${pill_base} ${period === "30d" ? pill_active : pill_inactive}`}
+						>
+							30d
+						</button>
+					</div>
 				</div>
 			</div>
 			<div className="flex-1 min-h-0">

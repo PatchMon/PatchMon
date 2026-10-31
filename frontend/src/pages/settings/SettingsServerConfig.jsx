@@ -1,6 +1,7 @@
 import { Code, Image, Server } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import BrandingTab from "../../components/settings/BrandingTab";
 import ProtocolUrlTab from "../../components/settings/ProtocolUrlTab";
 import VersionUpdateTab from "../../components/settings/VersionUpdateTab";
@@ -82,39 +83,32 @@ const SettingsServerConfig = () => {
 		}
 	};
 
-	return (
-		<div className="space-y-6">
-			{/* Tab Navigation */}
-			<div className="border-b border-secondary-200 dark:border-secondary-600">
-				<nav className="-mb-px flex space-x-8">
-					{allTabs.map((tab) => {
-						const Icon = tab.icon;
-						return (
-							<button
-								type="button"
-								key={tab.id}
-								onClick={() => {
-									setActiveTab(tab.id);
-									navigate(tab.href);
-								}}
-								className={`py-4 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
-									activeTab === tab.id
-										? "border-primary-500 text-primary-600 dark:text-primary-400"
-										: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-								}`}
-								title={tab.name}
-							>
-								<Icon className="h-4 w-4" />
-								{tab.name}
-							</button>
-						);
-					})}
-				</nav>
-			</div>
+	const handleTabChange = (id) => {
+		const tab = allTabs.find((t) => t.id === id);
+		setActiveTab(id);
+		if (tab) navigate(tab.href);
+	};
 
-			{/* Tab Content */}
-			<div className="mt-6">{renderTabContent()}</div>
-		</div>
+	return (
+		<>
+			<PageHeader
+				tabs={
+					allTabs.length > 1 ? (
+						<HeaderTabs
+							tabs={allTabs.map((t) => ({
+								id: t.id,
+								label: t.name,
+								icon: t.icon,
+							}))}
+							active={activeTab}
+							onChange={handleTabChange}
+							label="Server sections"
+						/>
+					) : null
+				}
+			/>
+			{renderTabContent()}
+		</>
 	);
 };
 

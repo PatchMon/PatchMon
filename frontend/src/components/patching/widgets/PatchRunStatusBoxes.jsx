@@ -1,5 +1,6 @@
 import { CheckCircle, Clock, ListChecks, XCircle } from "lucide-react";
 import { Link } from "react-router-dom";
+import CountUp from "../../glass/CountUp";
 
 const PatchRunStatusBoxes = ({ data }) => {
 	const summary = data?.summary || {};
@@ -65,7 +66,7 @@ const PatchRunStatusBoxes = ({ data }) => {
 										{box.label}
 									</p>
 									<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-										{box.value}
+										<CountUp value={box.value} />
 									</p>
 								</div>
 							</div>

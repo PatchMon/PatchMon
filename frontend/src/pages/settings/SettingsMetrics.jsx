@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertCircle,
-	BarChart3,
 	BookOpen,
 	CheckCircle,
 	Eye,
@@ -132,19 +131,6 @@ const SettingsMetrics = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex items-center mb-6">
-				<BarChart3 className="h-6 w-6 text-primary-600 mr-3" />
-				<div>
-					<h2 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						Anonymous Metrics & Telemetry
-					</h2>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						Help us understand PatchMon's global usage (100% anonymous)
-					</p>
-				</div>
-			</div>
-
 			{/* Privacy Information */}
 			<div className="bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-700 rounded-lg p-6">
 				<div className="flex">

@@ -102,13 +102,6 @@ const VersionUpdateTab = () => {
 
 	return (
 		<div className="space-y-6">
-			<div className="flex items-center mb-6">
-				<Code className="h-6 w-6 text-primary-600 mr-3" />
-				<h2 className="text-xl font-semibold text-secondary-900 dark:text-white">
-					Server Version Information
-				</h2>
-			</div>
-
 			<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-6">
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
 					Version Information

@@ -36,10 +36,14 @@ import {
 	DeliveryByDestination,
 	RecentAlerts,
 } from "../components/alerting/widgets";
-import TierBadge from "../components/TierBadge";
+import CountUp from "../components/glass/CountUp";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
-import { getRequiredTier } from "../constants/tiers";
+import { getRequiredTier, TIERS } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
@@ -768,31 +772,35 @@ const Reporting = () => {
 
 	return (
 		<div className="space-y-6">
-			<div className="flex items-center justify-between">
-				<div>
-					<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-						Reporting
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						View and manage system alerts and notifications
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={tabs.map((tab) => ({
+							id: tab.id,
+							label: tab.name,
+							icon: tab.icon,
+							badge:
+								tab.id === "alert-settings" && alertLifecycleLocked
+									? TIERS[getRequiredTier("alerts_advanced")]?.name
+									: null,
+						}))}
+						active={activeTab}
+						onChange={setActiveTab}
+						label="Reporting sections"
+					/>
+				}
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh reporting data"
 						onClick={handleRefresh}
 						disabled={isRefreshing}
-						className="btn-outline flex items-center justify-center p-2"
-						title="Refresh alerts"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-						/>
-					</button>
-				</div>
-			</div>
+						spinning={isRefreshing}
+					/>
+				}
+			/>
 
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+			<div className="motion-stagger grid grid-cols-2 lg:grid-cols-5 gap-4">
 				{[
 					{
 						label: "Informational",
@@ -853,7 +861,7 @@ const Reporting = () => {
 									{card.label}
 								</p>
 								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{statsLoading ? "..." : card.value}
+									{statsLoading ? "..." : <CountUp value={card.value} />}
 								</p>
 							</div>
 						</div>
@@ -861,40 +869,9 @@ const Reporting = () => {
 				))}
 			</div>
 
-			{/* Tabs */}
-			<div className="border-b border-secondary-200 dark:border-secondary-600 overflow-x-auto scrollbar-hide">
-				<nav
-					className="-mb-px flex space-x-4 sm:space-x-8 px-4"
-					aria-label="Tabs"
-				>
-					{tabs.map((tab) => {
-						const isAlertLifecycleLocked =
-							tab.id === "alert-settings" && alertLifecycleLocked;
-						return (
-							<button
-								type="button"
-								key={tab.id}
-								onClick={() => setActiveTab(tab.id)}
-								className={`py-2 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
-									activeTab === tab.id
-										? "border-blue-500 text-blue-600 dark:text-blue-400"
-										: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-								}`}
-							>
-								<tab.icon className="h-4 w-4" />
-								<span>{tab.name}</span>
-								{isAlertLifecycleLocked && (
-									<TierBadge tier={getRequiredTier("alerts_advanced")} />
-								)}
-							</button>
-						);
-					})}
-				</nav>
-			</div>
-
 			{/* Overview Tab */}
 			{activeTab === "overview" && (
-				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 auto-rows-[320px]">
+				<div className="motion-stagger grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 auto-rows-[320px]">
 					<DeliveryByDestination />
 					<AlertSeverityDoughnut stats={stats} />
 					<AlertVolumeTrend alerts={allAlerts} />

@@ -9,12 +9,14 @@ import {
 	Eye,
 	EyeOff,
 	Key,
+	Layers,
 	Link2,
 	LogOut,
 	Mail,
 	MapPin,
 	Monitor,
 	Moon,
+	PanelsTopLeft,
 	RefreshCw,
 	Save,
 	Shield,
@@ -24,11 +26,14 @@ import {
 	Trash2,
 	Unlink,
 	User,
+	Wind,
 } from "lucide-react";
 
 import { useEffect, useId, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
 import { FORM_INPUT_CLASS } from "../components/FormInput";
+import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { useAuth } from "../contexts/AuthContext";
 import { THEME_PRESETS, useColorTheme } from "../contexts/ColorThemeContext";
 import { useConfirm } from "../contexts/ConfirmContext";
@@ -44,21 +49,98 @@ import {
 	trustedDevicesAPI,
 } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
+import { ambientColours } from "../utils/glassStyle";
+
+const UI_STYLE_OPTIONS = [
+	{
+		value: "classic",
+		label: "Classic",
+		description: "The original PatchMon look",
+		icon: PanelsTopLeft,
+	},
+	{
+		value: "glass",
+		label: "Glass",
+		description: "Frosted panels and gentle motion",
+		icon: Layers,
+	},
+];
+
+const UiStylePreview = ({ variant, isDark, themeConfig }) => {
+	if (variant === "glass") {
+		const [a, b, c] = ambientColours(themeConfig, isDark).map((colour) =>
+			colour.replace(")", ` / ${isDark ? 0.7 : 0.5})`),
+		);
+		const panel = {
+			backgroundColor: isDark
+				? "rgba(255, 255, 255, 0.1)"
+				: "rgba(255, 255, 255, 0.6)",
+			boxShadow: isDark
+				? "0 0 0 1px rgba(255, 255, 255, 0.14)"
+				: "0 0 0 1px rgba(255, 255, 255, 0.8)",
+			borderRadius: 6,
+		};
+		return (
+			<div
+				aria-hidden="true"
+				className="h-20 rounded-md mb-3 overflow-hidden flex gap-1.5 p-2"
+				style={{
+					backgroundColor: isDark ? "#0f172a" : "#eef2f7",
+					backgroundImage: `radial-gradient(circle at 15% 20%, ${a}, transparent 55%), radial-gradient(circle at 85% 30%, ${b}, transparent 55%), radial-gradient(circle at 50% 100%, ${c}, transparent 60%)`,
+				}}
+			>
+				<div className="w-5" style={panel} />
+				<div className="flex-1 flex flex-col gap-1.5">
+					<div className="h-1/3" style={panel} />
+					<div className="flex-1" style={panel} />
+				</div>
+			</div>
+		);
+	}
+	const panel = {
+		backgroundColor: isDark ? "#1e293b" : "#ffffff",
+		borderRadius: 3,
+	};
+	return (
+		<div
+			aria-hidden="true"
+			className="h-20 rounded-md mb-3 overflow-hidden flex gap-1.5 p-2"
+			style={{ backgroundColor: isDark ? "#0f172a" : "#e2e8f0" }}
+		>
+			<div className="w-5" style={panel} />
+			<div className="flex-1 flex flex-col gap-1.5">
+				<div className="h-1/3" style={panel} />
+				<div className="flex-1" style={panel} />
+			</div>
+		</div>
+	);
+};
 
 const Profile = () => {
 	const usernameId = useId();
 	const emailId = useId();
 	const firstNameId = useId();
+	const reduceMotionLabelId = useId();
 	const lastNameId = useId();
 	const currentPasswordId = useId();
 	const newPasswordId = useId();
 	const confirmPasswordId = useId();
 	const { user, updateProfile, changePassword, refetchUser } = useAuth();
-	const { toggleTheme, isDark } = useTheme();
-	const { colorTheme, setColorTheme } = useColorTheme();
+	const {
+		toggleTheme,
+		isDark,
+		uiStyle,
+		setUiStyle,
+		reduceMotion,
+		setReduceMotion,
+	} = useTheme();
+	const { colorTheme, setColorTheme, themeConfig } = useColorTheme();
 	const { settings: publicSettings } = useSettings();
 	const { success: toastSuccess, error: toastError } = useToast();
-	const [activeTab, setActiveTab] = useState("profile");
+	const [searchParams, setSearchParams] = useSearchParams();
+	const [activeTab, setActiveTab] = useState(
+		() => searchParams.get("tab") || "profile",
+	);
 	const [isLoading, setIsLoading] = useState(false);
 	const [message, setMessage] = useState({ type: "", text: "" });
 	const [newsletterLoading, setNewsletterLoading] = useState(false);
@@ -240,32 +322,77 @@ const Profile = () => {
 	};
 
 	const tabs = [
-		{ id: "profile", name: "Profile Information", icon: User },
-		{ id: "password", name: "Change Password", icon: Key },
+		{
+			id: "profile",
+			name: "Profile Information",
+			short: "Profile",
+			icon: User,
+		},
+		{ id: "password", name: "Change Password", short: "Password", icon: Key },
 		...(isOIDCUser
 			? []
-			: [{ id: "tfa", name: "Multi-Factor Authentication", icon: Smartphone }]), // Hide TFA tab for OIDC users
-		{ id: "sessions", name: "Active Sessions", icon: Monitor },
+			: [
+					{
+						id: "tfa",
+						name: "Multi-Factor Authentication",
+						short: "Multi-factor",
+						icon: Smartphone,
+					},
+				]), // Hide TFA tab for OIDC users
+		{
+			id: "sessions",
+			name: "Active Sessions",
+			short: "Sessions",
+			icon: Monitor,
+		},
 		...(isOIDCUser
 			? []
 			: [
 					{
 						id: "trusted-devices",
 						name: "Trusted Devices",
+						short: "Trusted devices",
 						icon: ShieldCheck,
 					},
 				]),
-		{ id: "connections", name: "Connected Accounts", icon: Link2 },
+		{
+			id: "connections",
+			name: "Connected Accounts",
+			short: "Connected accounts",
+			icon: Link2,
+		},
 	];
+
+	const tabIds = tabs.map((t) => t.id).join(",");
+	useEffect(() => {
+		if (!tabIds.split(",").includes(activeTab)) setActiveTab("profile");
+	}, [tabIds, activeTab]);
+
+	const handleTabChange = (id) => {
+		setActiveTab(id);
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				if (id === "profile") next.delete("tab");
+				else next.set("tab", id);
+				return next;
+			},
+			{ replace: true },
+		);
+	};
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div>
-				<p className="text-sm text-secondary-600 dark:text-white">
-					Manage your account information and security settings
-				</p>
-			</div>
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={tabs.map((t) => ({ id: t.id, label: t.short, icon: t.icon }))}
+						active={activeTab}
+						onChange={handleTabChange}
+						label="Profile sections"
+					/>
+				}
+			/>
 
 			{/* User Info Card */}
 			<div className="bg-white dark:bg-secondary-800 shadow rounded-lg p-4 md:p-6">
@@ -319,57 +446,6 @@ const Profile = () => {
 
 			{/* Tabs */}
 			<div className="bg-white dark:bg-secondary-800 shadow rounded-lg">
-				{/* Mobile Button Navigation */}
-				<div className="md:hidden p-4 space-y-2 border-b border-secondary-200 dark:border-secondary-600">
-					{tabs.map((tab) => {
-						const Icon = tab.icon;
-						return (
-							<button
-								type="button"
-								key={tab.id}
-								onClick={() => setActiveTab(tab.id)}
-								className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-									activeTab === tab.id
-										? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-										: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-								}`}
-							>
-								<div className="flex items-center space-x-3">
-									<Icon className="h-5 w-5" />
-									<span>{tab.name}</span>
-								</div>
-								{activeTab === tab.id && (
-									<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-								)}
-							</button>
-						);
-					})}
-				</div>
-
-				{/* Desktop Tab Navigation */}
-				<div className="hidden md:block border-b border-secondary-200 dark:border-secondary-600">
-					<nav className="-mb-px flex space-x-8 px-6">
-						{tabs.map((tab) => {
-							const Icon = tab.icon;
-							return (
-								<button
-									type="button"
-									key={tab.id}
-									onClick={() => setActiveTab(tab.id)}
-									className={`py-4 px-1 border-b-2 font-medium text-sm flex items-center ${
-										activeTab === tab.id
-											? "border-primary-500 text-primary-600 dark:text-primary-400"
-											: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-									}`}
-								>
-									<Icon className="h-4 w-4 mr-2" />
-									{tab.name}
-								</button>
-							);
-						})}
-					</nav>
-				</div>
-
 				<div className="p-4 md:p-6">
 					{/* Success/Error Message */}
 					{message.text && (
@@ -575,6 +651,94 @@ const Profile = () => {
 												/>
 											</button>
 										</div>
+									</div>
+
+									<div className="mt-4 md:mt-6 pt-4 md:pt-6 border-t border-secondary-200 dark:border-secondary-600">
+										<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-2">
+											Interface style
+										</h4>
+										<p className="text-xs text-secondary-500 dark:text-white mb-4">
+											Choose how panels, navigation and motion look across the
+											application
+										</p>
+										<div className="grid grid-cols-2 gap-3 md:gap-4 max-w-md">
+											{UI_STYLE_OPTIONS.map((option) => {
+												const isSelected = uiStyle === option.value;
+												return (
+													<button
+														key={option.value}
+														type="button"
+														onClick={() => setUiStyle(option.value)}
+														aria-pressed={isSelected}
+														className={`relative p-3 md:p-4 rounded-lg border-2 text-left transition-all min-h-[44px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
+															isSelected
+																? "border-primary-500 ring-2 ring-primary-200 dark:ring-primary-800"
+																: "border-secondary-200 dark:border-secondary-600 hover:border-primary-300"
+														}`}
+													>
+														<UiStylePreview
+															variant={option.value}
+															isDark={isDark}
+															themeConfig={themeConfig}
+														/>
+														<div className="flex items-center gap-2 text-sm font-medium text-secondary-900 dark:text-white">
+															<option.icon className="h-4 w-4 flex-shrink-0" />
+															{option.label}
+														</div>
+														<p className="mt-1 text-xs text-secondary-500 dark:text-white/80">
+															{option.description}
+														</p>
+														{isSelected && (
+															<div className="absolute top-2 right-2 bg-primary-500 text-white rounded-full p-1">
+																<CheckCircle className="w-4 h-4" />
+															</div>
+														)}
+													</button>
+												);
+											})}
+										</div>
+
+										{uiStyle === "glass" && (
+											<div className="max-w-md mt-4 md:mt-6">
+												<div className="flex items-center justify-between gap-3 min-h-[44px]">
+													<div className="flex items-center space-x-2 md:space-x-3 flex-1 min-w-0">
+														<div className="flex-shrink-0">
+															<Wind className="h-5 w-5 text-secondary-600 dark:text-white" />
+														</div>
+														<div className="min-w-0">
+															<p
+																id={reduceMotionLabelId}
+																className="text-sm font-medium text-secondary-900 dark:text-white"
+															>
+																Reduce motion
+															</p>
+															<p className="text-xs text-secondary-500 dark:text-white">
+																Turn off animations and the moving backdrop
+															</p>
+														</div>
+													</div>
+													<button
+														type="button"
+														onClick={() => setReduceMotion(!reduceMotion)}
+														className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
+															reduceMotion
+																? "bg-primary-600"
+																: "bg-secondary-200"
+														}`}
+														role="switch"
+														aria-checked={reduceMotion}
+														aria-labelledby={reduceMotionLabelId}
+													>
+														<span
+															aria-hidden="true"
+															className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
+																reduceMotion ? "translate-x-5" : "translate-x-0"
+															}`}
+														/>
+													</button>
+												</div>
+											</div>
+										)}
 									</div>
 
 									{/* Color Theme Settings */}

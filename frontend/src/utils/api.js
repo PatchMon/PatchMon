@@ -726,6 +726,11 @@ export const formatLiveUptime = (bootTimeIso, nowMs = Date.now()) => {
 export const searchAPI = {
 	global: (query, config = {}) =>
 		api.get("/search", { params: { q: query }, ...config }),
+	withTotals: (query, { limit = 10, signal } = {}) =>
+		api.get("/search", {
+			params: { q: query, limit, include_totals: true },
+			signal,
+		}),
 };
 
 // AI Terminal Assistant API

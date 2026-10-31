@@ -18,6 +18,10 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import CountUp from "../../components/glass/CountUp";
+import PageHeader, {
+	HeaderIconButton,
+} from "../../components/layout/PageHeader";
 import { complianceAPI } from "../../utils/complianceApi";
 
 const SEVERITY_COLORS = {
@@ -119,7 +123,7 @@ function get_what_fix_does(remediation, title) {
 export default function RuleDetail() {
 	const { id: ruleId } = useParams();
 	const [remediation_copied, set_remediation_copied] = useState(false);
-	const { data, isLoading, isError, error, refetch } = useQuery({
+	const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
 		queryKey: ["compliance-rule-detail", ruleId],
 		queryFn: () => complianceAPI.getRuleDetail(ruleId),
 		enabled: !!ruleId,
@@ -181,19 +185,29 @@ export default function RuleDetail() {
 
 	return (
 		<div className="space-y-6">
-			{/* Back link */}
-			<Link
-				to="/compliance"
-				className="inline-flex items-center gap-2 text-sm text-secondary-600 dark:text-white hover:text-primary-600 dark:hover:text-primary-400"
-			>
-				<ArrowLeft className="h-4 w-4" />
-				Back to Compliance
-			</Link>
+			<PageHeader
+				title={rule.title}
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh rule data"
+						onClick={() => refetch()}
+						disabled={isFetching}
+						spinning={isFetching}
+					/>
+				}
+			/>
 
-			{/* Header */}
-			<div className="flex flex-wrap items-start justify-between gap-4">
-				<div>
-					<h1 className="text-xl font-semibold text-secondary-900 dark:text-white">
+			<div className="flex items-start gap-3 min-w-0">
+				<Link
+					to="/compliance"
+					className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-0.5 flex-shrink-0"
+					aria-label="Back to Compliance"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				<div className="min-w-0">
+					<h1 className="text-lg font-semibold text-secondary-900 dark:text-white">
 						{rule.title}
 					</h1>
 					<div className="flex flex-wrap items-center gap-2 mt-2">
@@ -229,18 +243,10 @@ export default function RuleDetail() {
 						</span>
 					</div>
 				</div>
-				<button
-					type="button"
-					onClick={() => refetch()}
-					className="p-2 rounded-lg border border-secondary-200 dark:border-secondary-600 text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700"
-					title="Refresh"
-				>
-					<RefreshCw className="h-4 w-4" />
-				</button>
 			</div>
 
 			{/* Summary Cards */}
-			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 motion-stagger">
 				<div className="card p-4 text-left w-full">
 					<div className="flex items-center">
 						<Users className="h-5 w-5 text-primary-600 mr-2" />
@@ -249,7 +255,7 @@ export default function RuleDetail() {
 								Affected Hosts
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{affected_hosts.length}
+								<CountUp value={affected_hosts.length} />
 							</p>
 						</div>
 					</div>
@@ -262,7 +268,7 @@ export default function RuleDetail() {
 								Passing
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{counts.pass || 0}
+								<CountUp value={counts.pass || 0} />
 							</p>
 						</div>
 					</div>
@@ -275,7 +281,7 @@ export default function RuleDetail() {
 								Failing
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{counts.fail || 0}
+								<CountUp value={counts.fail || 0} />
 							</p>
 						</div>
 					</div>
@@ -288,7 +294,7 @@ export default function RuleDetail() {
 								Warnings
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{counts.warn || 0}
+								<CountUp value={counts.warn || 0} />
 							</p>
 						</div>
 					</div>
