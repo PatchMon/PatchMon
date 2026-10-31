@@ -22,6 +22,7 @@ import CountUp from "../../components/glass/CountUp";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
+import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import { complianceAPI } from "../../utils/complianceApi";
 
 const SEVERITY_COLORS = {
@@ -245,60 +246,32 @@ export default function RuleDetail() {
 				</div>
 			</div>
 
-			{/* Summary Cards */}
-			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 motion-stagger">
-				<div className="card p-4 text-left w-full">
-					<div className="flex items-center">
-						<Users className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Affected Hosts
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={affected_hosts.length} />
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 text-left w-full">
-					<div className="flex items-center">
-						<ShieldCheck className="h-5 w-5 text-green-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Passing
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={counts.pass || 0} />
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 text-left w-full">
-					<div className="flex items-center">
-						<ShieldX className="h-5 w-5 text-red-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Failing
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={counts.fail || 0} />
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 text-left w-full">
-					<div className="flex items-center">
-						<AlertTriangle className="h-5 w-5 text-yellow-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Warnings
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={counts.warn || 0} />
-							</p>
-						</div>
-					</div>
-				</div>
+			<div className={`motion-stagger ${statPillGridClass(4)}`}>
+				<StatPill
+					icon={Users}
+					iconClass="text-primary-600"
+					label="Affected Hosts"
+					short="Hosts"
+					value={<CountUp value={affected_hosts.length} />}
+				/>
+				<StatPill
+					icon={ShieldCheck}
+					iconClass="text-green-600"
+					label="Passing"
+					value={<CountUp value={counts.pass || 0} />}
+				/>
+				<StatPill
+					icon={ShieldX}
+					iconClass="text-red-600"
+					label="Failing"
+					value={<CountUp value={counts.fail || 0} />}
+				/>
+				<StatPill
+					icon={AlertTriangle}
+					iconClass="text-yellow-600"
+					label="Warnings"
+					value={<CountUp value={counts.warn || 0} />}
+				/>
 			</div>
 
 			{/* Rule Details: Description (left 1/2) + Remediation (right 1/2), Why under Description */}

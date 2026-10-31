@@ -125,6 +125,33 @@ const legendLabels = (data, options) =>
 		: (data?.labels ?? []);
 
 const ABOVE_GAP = 6;
+
+export const wrapText = (text, width, font, measure = measureText) => {
+	const fits = (t) => measure(t, font) <= width;
+	const lines = [];
+	let line = "";
+	const pushWord = (word) => {
+		let rest = word;
+		while (rest && !fits(rest)) {
+			let cut = Math.max(1, rest.length - 1);
+			while (cut > 1 && !fits(rest.slice(0, cut))) cut -= 1;
+			lines.push(rest.slice(0, cut));
+			rest = rest.slice(cut);
+		}
+		return rest;
+	};
+	for (const word of String(text).split(/\s+/).filter(Boolean)) {
+		const candidate = line ? `${line} ${word}` : word;
+		if (fits(candidate)) {
+			line = candidate;
+		} else {
+			if (line) lines.push(line);
+			line = pushWord(word);
+		}
+	}
+	if (line) lines.push(line);
+	return lines.length ? lines : [""];
+};
 const MIN_BAR = 16;
 
 const withPaddingTop = (padding, extra) => {
@@ -142,13 +169,18 @@ const labelsAbove = ({
 }) => {
 	const y = options.scales?.y;
 	const x = options.scales?.x;
-	const size = [12, 11].find(
-		(s) =>
-			Math.max(0, ...categories.map((c) => measureText(c, chartFont(s)))) <=
-			availWidth - 4,
+	if (categories.length === 0 || availWidth < 24) return null;
+	const size =
+		[12, 11].find(
+			(s) =>
+				Math.max(0, ...categories.map((c) => measureText(c, chartFont(s)))) <=
+				availWidth - 4,
+		) ?? 11;
+	const lines = categories.map((c) =>
+		wrapText(c, availWidth - 4, chartFont(size)),
 	);
-	if (size === undefined || categories.length === 0) return null;
-	const labelSpace = Math.ceil(size * 1.2) + ABOVE_GAP;
+	const lineCount = Math.max(1, ...lines.map((l) => l.length));
+	const labelSpace = Math.ceil(size * 1.2) * lineCount + ABOVE_GAP;
 	const xAxisHeight =
 		x?.ticks?.display === false ? 0 : (x?.ticks?.font?.size ?? 12) * 1.2 + 16;
 	const legend = options.plugins?.legend;
@@ -179,7 +211,12 @@ const labelsAbove = ({
 			},
 			plugins: {
 				...options.plugins,
-				barLabelsAbove: { display: true, size, color: y?.ticks?.color },
+				barLabelsAbove: {
+					display: true,
+					size,
+					lines,
+					color: y?.ticks?.color,
+				},
 			},
 			scales: {
 				...options.scales,
@@ -294,12 +331,14 @@ const ARC_MAX_DIAMETER = 200;
 const ARC_LEGEND_GAP = 16;
 
 const ARC_LEGEND_ROW = 20;
+const ARC_LEGEND_GAP_Y = 4;
 const ARC_LEGEND_ROWS = 2;
 const ARC_LEGEND_FONT = 12;
 const ARC_LEGEND_DOT = 16;
 const ARC_LEGEND_MIN = 110;
 const ARC_WRAP_SLACK = 1.6;
 const ARC_MIN_RATIO = 0.7;
+const ARC_MIN_DIAMETER = 96;
 
 export const arcColours = (data) => {
 	const bg = data?.datasets?.[0]?.backgroundColor;
@@ -346,12 +385,6 @@ const fitArc = (options, data, size, measure) => {
 				items,
 			};
 		} else {
-			const legendHeight = ARC_LEGEND_ROWS * ARC_LEGEND_ROW + 4;
-			diameter = Math.min(
-				availWidth,
-				availHeight - legendHeight - 8,
-				ARC_MAX_DIAMETER,
-			);
 			const textRoom = availWidth - ARC_LEGEND_DOT;
 			const item = (w) => ({
 				width: Math.min(availWidth, ARC_LEGEND_DOT + w + 12),
@@ -374,19 +407,39 @@ const fitArc = (options, data, size, measure) => {
 				return rows;
 			};
 			const all = widths.map(item);
+			const maxRows = Math.max(
+				ARC_LEGEND_ROWS,
+				Math.floor(
+					(availHeight - ARC_MIN_DIAMETER - 12) /
+						(ARC_LEGEND_ROW + ARC_LEGEND_GAP_Y),
+				),
+			);
 			const moreItem = (n) => item(textWidth(`+${n} more`));
 			let visible = labels.length;
-			if (rowsFor(all) > ARC_LEGEND_ROWS) {
+			if (rowsFor(all) > maxRows) {
 				while (
 					visible > 0 &&
 					rowsFor([
 						...all.slice(0, visible),
 						moreItem(labels.length - visible),
-					]) > ARC_LEGEND_ROWS
+					]) > maxRows
 				) {
 					visible -= 1;
 				}
 			}
+			const usedRows = rowsFor(
+				visible < labels.length
+					? [...all.slice(0, visible), moreItem(labels.length - visible)]
+					: all,
+			);
+			const rows = Math.max(1, usedRows);
+			const legendHeight =
+				rows * ARC_LEGEND_ROW + (rows - 1) * ARC_LEGEND_GAP_Y + 4;
+			diameter = Math.min(
+				availWidth,
+				availHeight - legendHeight - 8,
+				ARC_MAX_DIAMETER,
+			);
 			layout = {
 				position: "bottom",
 				diameter,
@@ -423,6 +476,7 @@ export const fitChart = (options, data, size, measure) => {
 	const fitted = fitScaled(options, data, size);
 	return {
 		...fitted,
+		options: { ...fitted.options, maintainAspectRatio: false },
 		data: {
 			...fitted.data,
 			datasets: decorateBarDatasets(
@@ -452,12 +506,14 @@ export const barLabelsAbovePlugin = {
 			});
 		});
 		const lineHeight = Math.ceil(opts.size * 1.2);
+		const lines = labels.map((l, i) => opts.lines?.[i] ?? [String(l)]);
+		const block = (i) => lineHeight * lines[i].length;
 		const clear = tops.every(
 			(top, i) =>
 				!Number.isFinite(top) ||
-				top - lineHeight - 2 >=
+				top - block(i) - 2 >=
 					(i === 0
-						? chart.chartArea.top - lineHeight - ABOVE_GAP
+						? chart.chartArea.top - block(i) - ABOVE_GAP
 						: bottoms[i - 1]),
 		);
 		if (!clear) return;
@@ -467,10 +523,16 @@ export const barLabelsAbovePlugin = {
 		ctx.fillStyle = opts.color ?? Chart.defaults.color;
 		ctx.textAlign = "left";
 		ctx.textBaseline = "bottom";
-		labels.forEach((label, i) => {
-			if (Number.isFinite(tops[i])) {
-				ctx.fillText(String(label), chart.chartArea.left, tops[i] - 2);
-			}
+		labels.forEach((_label, i) => {
+			if (!Number.isFinite(tops[i])) return;
+			const n = lines[i].length;
+			lines[i].forEach((text, j) => {
+				ctx.fillText(
+					text,
+					chart.chartArea.left,
+					tops[i] - 2 - (n - 1 - j) * lineHeight,
+				);
+			});
 		});
 		ctx.restore();
 	},

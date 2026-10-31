@@ -32,6 +32,7 @@ import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -834,16 +835,15 @@ const Packages = () => {
 				</div>
 			)}
 
-			{/* Summary Stats. Host-scoped drops Installations (one host installs
-			    each package once, so it duplicates Packages) and Outdated Hosts
-			    (a single host is not a fleet figure). */}
 			<div
-				className={`motion-stagger grid grid-cols-2 gap-3 sm:gap-4 mb-6 ${
-					isHostScoped ? "sm:grid-cols-3" : "sm:grid-cols-4 lg:grid-cols-5"
-				}`}
+				className={`motion-stagger mb-6 ${statPillGridClass(isHostScoped ? 3 : 5)}`}
 			>
-				<button
-					type="button"
+				<StatPill
+					icon={Package}
+					iconClass="text-primary-600"
+					label="Packages"
+					short="All"
+					value={<CountUp value={totalPackagesCount} />}
 					onClick={() => {
 						setUpdateStatusFilter("all-packages");
 						setCategoryFilter("all");
@@ -852,117 +852,73 @@ const Packages = () => {
 						next.delete("filter");
 						setSearchParams(next, { replace: true });
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full min-h-[44px]"
 					title={
 						isHostScoped
 							? "Click to show all of this host's packages"
 							: "Click to show all packages"
 					}
-				>
-					<div className="flex items-center">
-						<Package className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Packages
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={totalPackagesCount} />
-							</p>
-						</div>
-					</div>
-				</button>
+				/>
 
 				{!isHostScoped && (
-					<div className="card p-4">
-						<div className="flex items-center">
-							<Package className="h-5 w-5 text-blue-600 mr-2" />
-							<div>
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Installations
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp value={totalInstallationsCount} />
-								</p>
-							</div>
-						</div>
-					</div>
+					<StatPill
+						icon={Package}
+						iconClass="text-blue-600"
+						label="Installations"
+						short="Installs"
+						value={<CountUp value={totalInstallationsCount} />}
+					/>
 				)}
 
-				<button
-					type="button"
+				<StatPill
+					icon={Package}
+					iconClass="text-warning-600"
+					label="Outdated Packages"
+					short="Outdated"
+					value={<CountUp value={outdatedPackagesCount} />}
 					onClick={() => {
 						setUpdateStatusFilter("needs-updates");
 						setCategoryFilter("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 					title={
 						isHostScoped
 							? "Click to filter this host's packages that need updates"
 							: "Click to filter packages that need updates"
 					}
-				>
-					<div className="flex items-center">
-						<Package className="h-5 w-5 text-warning-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Outdated Packages
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={outdatedPackagesCount} />
-							</p>
-						</div>
-					</div>
-				</button>
+				/>
 
-				<button
-					type="button"
+				<StatPill
+					icon={Shield}
+					iconClass="text-danger-600"
+					label="Security Packages"
+					short="Security"
+					value={<CountUp value={securityUpdatesCount} />}
 					onClick={() => {
 						setUpdateStatusFilter("security-updates");
 						setCategoryFilter("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 					title={
 						isHostScoped
 							? "Click to filter this host's packages with security updates"
 							: "Click to filter packages with security updates"
 					}
-				>
-					<div className="flex items-center">
-						<Shield className="h-5 w-5 text-danger-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Security Packages
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={securityUpdatesCount} />
-							</p>
-						</div>
-					</div>
-				</button>
+				/>
 
 				{!isHostScoped && (
-					<button
-						type="button"
+					<StatPill
+						icon={Server}
+						iconClass="text-warning-600"
+						label="Outdated Hosts"
+						short="Hosts"
+						value={
+							<CountUp
+								value={dashboardStats?.cards?.hostsNeedingUpdates ?? 0}
+							/>
+						}
 						onClick={() => navigate("/hosts?filter=needsUpdates")}
-						className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 						title="Click to view hosts that need updates"
-					>
-						<div className="flex items-center">
-							<Server className="h-5 w-5 text-warning-600 mr-2" />
-							<div>
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Outdated Hosts
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									<CountUp
-										value={dashboardStats?.cards?.hostsNeedingUpdates ?? 0}
-									/>
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				)}
 			</div>
 

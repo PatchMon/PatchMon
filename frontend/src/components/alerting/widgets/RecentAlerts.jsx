@@ -1,6 +1,7 @@
 import { formatDistanceToNow } from "date-fns";
 import { BellOff, ChevronRight } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
+import WidgetList from "../../ui/WidgetList";
 
 const DISPLAY_LIMIT = 5;
 
@@ -54,73 +55,49 @@ const RecentAlerts = ({ alerts }) => {
 				</div>
 			) : (
 				<div className="flex flex-col flex-1 min-h-0">
-					<div className="overflow-hidden rounded-lg border border-secondary-200 dark:border-secondary-700 flex-1 min-h-0">
-						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700 text-sm">
-							<thead className="bg-secondary-50 dark:bg-secondary-700/50">
-								<tr>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-										Severity
-									</th>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-										Alert
-									</th>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-										Time
-									</th>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-										Status
-									</th>
-								</tr>
-							</thead>
-							<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-700">
-								{recent.map((alert) => {
-									const severity_lower =
-										alert.severity?.toLowerCase() || "informational";
-									const status = getStatus(alert);
-									return (
-										<tr
-											key={alert.id}
-											className="hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors cursor-pointer"
-											onClick={() => navigate("/reporting?tab=alerts")}
+					<WidgetList
+						rows={recent.map((alert) => {
+							const severity_lower =
+								alert.severity?.toLowerCase() || "informational";
+							const status = getStatus(alert);
+							return {
+								key: alert.id,
+								onClick: () => navigate("/reporting?tab=alerts"),
+								primary: (
+									<span className="font-medium text-secondary-900 dark:text-white">
+										{alert.title}
+									</span>
+								),
+								meta: (
+									<>
+										<span
+											className={`font-medium px-2 py-0.5 rounded ${
+												SEVERITY_COLORS[severity_lower] ||
+												SEVERITY_COLORS.informational
+											}`}
 										>
-											<td className="px-3 py-1.5 whitespace-nowrap">
-												<span
-													className={`text-xs font-medium px-2 py-0.5 rounded ${
-														SEVERITY_COLORS[severity_lower] ||
-														SEVERITY_COLORS.informational
-													}`}
-												>
-													{alert.severity}
-												</span>
-											</td>
-											<td className="px-3 py-1.5">
-												<p className="font-medium text-secondary-900 dark:text-white truncate max-w-[12rem]">
-													{alert.title}
-												</p>
-											</td>
-											<td className="px-3 py-1.5 whitespace-nowrap text-secondary-500 dark:text-white text-xs">
-												{formatDistanceToNow(new Date(alert.created_at), {
-													addSuffix: true,
-												})}
-											</td>
-											<td className="px-3 py-1.5 whitespace-nowrap">
-												<div className="flex items-center gap-1.5">
-													<span
-														className={`h-2 w-2 rounded-full ${status.color} ${
-															status.pulse ? "animate-pulse" : ""
-														}`}
-													/>
-													<span className="text-xs text-secondary-600 dark:text-secondary-300">
-														{status.label}
-													</span>
-												</div>
-											</td>
-										</tr>
-									);
-								})}
-							</tbody>
-						</table>
-					</div>
+											{alert.severity}
+										</span>
+										<span className="flex items-center gap-1.5">
+											<span
+												className={`h-2 w-2 rounded-full ${status.color} ${
+													status.pulse ? "animate-pulse" : ""
+												}`}
+											/>
+											<span className="text-secondary-600 dark:text-secondary-300">
+												{status.label}
+											</span>
+										</span>
+										<span className="whitespace-nowrap">
+											{formatDistanceToNow(new Date(alert.created_at), {
+												addSuffix: true,
+											})}
+										</span>
+									</>
+								),
+							};
+						})}
+					/>
 					<Link
 						to="/reporting?tab=alerts"
 						className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"

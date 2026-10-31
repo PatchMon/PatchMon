@@ -36,14 +36,7 @@ import {
 	WifiOff,
 	X,
 } from "lucide-react";
-import {
-	useEffect,
-	useId,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
 import BulkActionBar from "../components/BulkActionBar";
@@ -57,9 +50,8 @@ import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import InlineToggle from "../components/InlineToggle";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
-import FitText from "../components/ui/FitText";
 import ModalPortal from "../components/ui/ModalPortal";
-import { measureInElement } from "../components/ui/measureDom";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import Tooltip from "../components/ui/Tooltip";
 import {
 	HOSTS_SORT_FIELDS,
@@ -181,35 +173,6 @@ const Hosts = () => {
 	} = useHostsUrlFilters();
 	const [showFilters, setShowFilters] = useState(false);
 	const filtersRef = useRef(null);
-	const [connectionRow, setConnectionRow] = useState(null);
-	const [connectionWords, setConnectionWords] = useState(true);
-
-	useLayoutEffect(() => {
-		const row = connectionRow;
-		if (!row) return undefined;
-		const measure = () => {
-			const words = ["Online", "Offline"].reduce(
-				(sum, w) =>
-					sum +
-					measureInElement(row, w, { fontSize: "12px", fontWeight: "500" }) +
-					6,
-				0,
-			);
-			const shown = row.dataset.words === "true";
-			setConnectionWords(
-				shown
-					? row.scrollWidth <= row.clientWidth
-					: row.scrollWidth + words + 4 <= row.clientWidth,
-			);
-		};
-		measure();
-		document.fonts?.ready?.then(measure);
-		if (typeof ResizeObserver === "undefined") return undefined;
-		const observer = new ResizeObserver(measure);
-		observer.observe(row);
-		for (const chip of row.children) observer.observe(chip);
-		return () => observer.disconnect();
-	}, [connectionRow]);
 	const filtersButtonRef = useRef(null);
 	const filtersPanelRef = useRef(null);
 	const chipRowRef = useRef(null);
@@ -2138,134 +2101,73 @@ const Hosts = () => {
 				}
 			/>
 
-			{/* Stats Summary */}
-			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6 motion-stagger">
-				<button
-					type="button"
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
+			<div className={`${statPillGridClass(5)} mb-6 motion-stagger`}>
+				<StatPill
+					icon={Server}
+					iconClass="text-primary-600"
+					label="Total Hosts"
+					short="Hosts"
+					value={<CountUp value={hostCounts?.total ?? totalHosts} />}
 					onClick={handleTotalHostsClick}
-				>
-					<div className="flex items-center">
-						<Server className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Hosts
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={hostCounts?.total ?? totalHosts} />
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
+				/>
+				<StatPill
+					icon={Clock}
+					iconClass="text-warning-600"
+					label="Needs Updates"
+					short="Updates"
+					value={
+						<CountUp
+							value={
+								hostCounts?.needsUpdates ??
+								hosts.filter((h) => h.updatesCount > 0).length
+							}
+						/>
+					}
 					onClick={handleNeedsUpdatesClick}
-				>
-					<div className="flex items-center">
-						<Clock className="h-5 w-5 text-warning-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Needs Updates
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp
-									value={
-										hostCounts?.needsUpdates ??
-										hosts.filter((h) => h.updatesCount > 0).length
-									}
-								/>
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
+				/>
+				<StatPill
+					icon={RotateCcw}
+					iconClass="text-orange-600"
+					label="Needs Reboots"
+					short="Reboots"
+					value={
+						<CountUp
+							value={
+								hostCounts?.needsReboot ??
+								hosts.filter((h) => h.needs_reboot === true).length
+							}
+						/>
+					}
 					onClick={() => {
 						setSearchTerm("");
 						navigate("/hosts?reboot=true", { replace: true });
 					}}
-				>
-					<div className="flex items-center">
-						<RotateCcw className="h-5 w-5 text-orange-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Needs Reboots
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp
-									value={
-										hostCounts?.needsReboot ??
-										hosts.filter((h) => h.needs_reboot === true).length
-									}
-								/>
-							</p>
-						</div>
-					</div>
-				</button>
-				<div className="card p-4">
-					<div className="flex items-center">
-						<Wifi className="h-5 w-5 text-primary-600 mr-2 shrink-0" />
-						<div className="flex-1 min-w-0">
-							<FitText
-								as="p"
-								text={["Connection status", "Connection"]}
-								className="text-sm text-secondary-500 dark:text-white"
-							/>
-							{(() => {
-								const totalForStatus = hostCounts?.total ?? 0;
-								const connectedCount = wsStatusSummary?.connected ?? 0;
-								const offlineCount = Math.max(
-									totalForStatus - connectedCount,
-									0,
-								);
-								const chip =
-									"relative inline-flex items-center justify-center gap-1.5 h-7 min-w-[44px] px-2 rounded-md text-base font-semibold leading-none transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-['']";
-								return (
-									<div
-										ref={setConnectionRow}
-										data-words={connectionWords}
-										className="flex items-center gap-2 min-w-0"
-									>
-										<button
-											type="button"
-											onClick={() => handleConnectionFilterClick("connected")}
-											title="Filter hosts that are connected"
-											className={`${chip} bg-success-100 text-success-800 hover:bg-success-200 dark:bg-success-900/40 dark:text-success-200 dark:hover:bg-success-900/60`}
-										>
-											<span className="w-2 h-2 bg-success-500 rounded-full shrink-0" />
-											<CountUp value={connectedCount} />
-											<span
-												className={
-													connectionWords ? "text-xs font-medium" : "sr-only"
-												}
-											>
-												Online
-											</span>
-										</button>
-										<button
-											type="button"
-											onClick={() => handleConnectionFilterClick("offline")}
-											title="Filter hosts that are offline"
-											className={`${chip} bg-danger-100 text-danger-800 hover:bg-danger-200 dark:bg-danger-900/40 dark:text-danger-200 dark:hover:bg-danger-900/60`}
-										>
-											<span className="w-2 h-2 bg-danger-500 rounded-full shrink-0" />
-											<CountUp value={offlineCount} />
-											<span
-												className={
-													connectionWords ? "text-xs font-medium" : "sr-only"
-												}
-											>
-												Offline
-											</span>
-										</button>
-									</div>
-								);
-							})()}
-						</div>
-					</div>
-				</div>
+				/>
+				<StatPill
+					icon={Wifi}
+					iconClass="text-success-600"
+					label="Online"
+					value={<CountUp value={wsStatusSummary?.connected ?? 0} />}
+					valueClass="text-success-700 dark:text-success-300"
+					onClick={() => handleConnectionFilterClick("connected")}
+					title="Filter hosts that are connected"
+				/>
+				<StatPill
+					icon={WifiOff}
+					iconClass="text-danger-600"
+					label="Offline"
+					value={
+						<CountUp
+							value={Math.max(
+								(hostCounts?.total ?? 0) - (wsStatusSummary?.connected ?? 0),
+								0,
+							)}
+						/>
+					}
+					valueClass="text-danger-700 dark:text-danger-300"
+					onClick={() => handleConnectionFilterClick("offline")}
+					title="Filter hosts that are offline"
+				/>
 			</div>
 
 			{/* Hosts List */}

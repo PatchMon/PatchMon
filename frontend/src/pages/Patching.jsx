@@ -48,6 +48,7 @@ import {
 import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
@@ -376,102 +377,59 @@ const Patching = () => {
 				}
 			/>
 
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 motion-stagger">
-				<button
-					type="button"
+			<div className={`motion-stagger ${statPillGridClass(5)}`}>
+				<StatPill
+					icon={ListChecks}
+					iconClass="text-primary-600"
+					label="Total runs"
+					short="Runs"
+					value={<CountUp value={summary.total_runs ?? 0} />}
 					onClick={() => navigate("/patching?tab=runs")}
-					className="card p-4 hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow text-left"
 					title="View all runs"
-				>
-					<div className="flex items-center">
-						<ListChecks className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total runs
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={summary.total_runs ?? 0} />
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Clock}
+					iconClass="text-blue-600"
+					label="Active"
+					value={
+						<CountUp
+							value={
+								(summary.queued ?? 0) +
+								(summary.pending_validation ?? 0) +
+								(summary.running ?? 0)
+							}
+						/>
+					}
 					onClick={() => navigate("/patching?tab=runs&status=active")}
-					className="card p-4 hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow text-left"
 					title="View queued, validating and running runs"
-				>
-					<div className="flex items-center">
-						<Clock className="h-5 w-5 text-blue-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Active
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp
-									value={
-										(summary.queued ?? 0) +
-										(summary.pending_validation ?? 0) +
-										(summary.running ?? 0)
-									}
-								/>
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={CheckCircle}
+					iconClass="text-green-600"
+					label="Completed"
+					short="Done"
+					value={<CountUp value={summary.completed ?? 0} />}
 					onClick={() => navigate("/patching?tab=runs&status=completed")}
-					className="card p-4 hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow text-left"
 					title="View completed runs"
-				>
-					<div className="flex items-center">
-						<CheckCircle className="h-5 w-5 text-green-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Completed
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={summary.completed ?? 0} />
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={XCircle}
+					iconClass="text-red-600"
+					label="Failed"
+					value={<CountUp value={summary.failed ?? 0} />}
 					onClick={() => navigate("/patching?tab=runs&status=failed")}
-					className="card p-4 hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow text-left"
 					title="View failed runs"
-				>
-					<div className="flex items-center">
-						<XCircle className="h-5 w-5 text-red-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Failed
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={summary.failed ?? 0} />
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Shield}
+					iconClass="text-secondary-600"
+					label="Patch policies"
+					short="Policies"
+					value={<ChevronRight className="h-5 w-5" />}
+					valueClass="text-primary-600 dark:text-primary-400"
 					onClick={() => setActiveTab("policies")}
-					className="card p-4 hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow text-left"
-				>
-					<div className="flex items-center">
-						<Shield className="h-5 w-5 text-secondary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Patch policies
-							</p>
-							<p className="text-sm font-medium text-primary-600 dark:text-primary-400">
-								Manage policies
-							</p>
-						</div>
-					</div>
-				</button>
+					title="Manage policies"
+				/>
 			</div>
 
 			{activeTab === "overview" && (

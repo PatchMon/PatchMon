@@ -2,6 +2,7 @@ import { formatDistanceToNow } from "date-fns";
 import { ChevronRight, History } from "lucide-react";
 import { Link } from "react-router-dom";
 import { PatchRunStatusBadge } from "../../PatchRunStatusBadge";
+import WidgetList from "../../ui/WidgetList";
 
 const DISPLAY_LIMIT = 5;
 
@@ -23,50 +24,31 @@ const PatchingRecentRuns = ({ data }) => {
 				</div>
 			) : (
 				<div className="flex flex-col flex-1 min-h-0">
-					<div className="overflow-hidden rounded-lg border border-secondary-200 dark:border-secondary-700 flex-1 min-h-0">
-						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700 text-sm">
-							<thead className="bg-secondary-50 dark:bg-secondary-700/50">
-								<tr>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-										Host
-									</th>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-										Status
-									</th>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-										When
-									</th>
-								</tr>
-							</thead>
-							<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-700">
-								{recent_runs.map((run) => (
-									<tr
-										key={run.id}
-										className="hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
-									>
-										<td className="px-3 py-1.5 whitespace-nowrap">
-											<Link
-												to={`/patching/runs/${run.id}`}
-												className="font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 hover:underline truncate max-w-[8rem] block"
-											>
-												{run.hosts?.friendly_name ||
-													run.hosts?.hostname ||
-													run.host_id}
-											</Link>
-										</td>
-										<td className="px-3 py-1.5 whitespace-nowrap">
-											<PatchRunStatusBadge run={run} />
-										</td>
-										<td className="px-3 py-1.5 whitespace-nowrap text-secondary-500 dark:text-white text-xs">
-											{formatDistanceToNow(new Date(run.created_at), {
-												addSuffix: true,
-											})}
-										</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
-					</div>
+					<WidgetList
+						rows={recent_runs.map((run) => ({
+							key: run.id,
+							primary: (
+								<Link
+									to={`/patching/runs/${run.id}`}
+									className="font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 hover:underline break-words"
+								>
+									{run.hosts?.friendly_name ||
+										run.hosts?.hostname ||
+										run.host_id}
+								</Link>
+							),
+							meta: (
+								<>
+									<PatchRunStatusBadge run={run} />
+									<span className="whitespace-nowrap">
+										{formatDistanceToNow(new Date(run.created_at), {
+											addSuffix: true,
+										})}
+									</span>
+								</>
+							),
+						}))}
+					/>
 					<Link
 						to="/patching?tab=runs"
 						className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"

@@ -88,6 +88,7 @@ import {
 	PatchRunsByType,
 } from "../components/patching/widgets";
 import StatPill from "../components/ui/StatPill";
+import WidgetList from "../components/ui/WidgetList";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
@@ -1646,12 +1647,12 @@ const Dashboard = () => {
 			case "recentUsers":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<div className="flex items-center justify-between mb-4 flex-shrink-0">
+						<div className="flex flex-wrap items-center justify-between gap-2 mb-4 flex-shrink-0">
 							<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 								Recent Users Logged in
 							</h3>
 							{recentUsers?.length > 0 && (
-								<span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
+								<span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
 									<Users className="h-3 w-3" />
 									{recentUsers.length}{" "}
 									{recentUsers.length === 1 ? "user" : "users"}
@@ -1664,39 +1665,23 @@ const Dashboard = () => {
 								<p className="text-sm">No users found</p>
 							</div>
 						) : (
-							<div className="overflow-hidden rounded-lg border border-secondary-200 dark:border-secondary-700 flex-1 min-h-0 flex flex-col">
-								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700 text-sm">
-									<thead className="bg-secondary-50 dark:bg-secondary-700/50">
-										<tr>
-											<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-												Username
-											</th>
-											<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-												Last Login
-											</th>
-										</tr>
-									</thead>
-									<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-700">
-										{recentUsers.slice(0, 5).map((u) => (
-											<tr
-												key={u.id}
-												className="hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
-											>
-												<td className="px-3 py-1.5 whitespace-nowrap">
-													<span className="font-medium text-secondary-900 dark:text-white">
-														{u.username}
-													</span>
-												</td>
-												<td className="px-3 py-1.5 whitespace-nowrap text-secondary-500 dark:text-white text-xs">
-													{u.last_login
-														? formatRelativeTime(u.last_login)
-														: "Never"}
-												</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
-							</div>
+							<WidgetList
+								rows={recentUsers.slice(0, 5).map((u) => ({
+									key: u.id,
+									primary: (
+										<span className="font-medium text-secondary-900 dark:text-white">
+											{u.username}
+										</span>
+									),
+									meta: (
+										<span className="whitespace-nowrap">
+											{u.last_login
+												? formatRelativeTime(u.last_login)
+												: "Never"}
+										</span>
+									),
+								}))}
+							/>
 						)}
 					</div>
 				);
@@ -1704,12 +1689,12 @@ const Dashboard = () => {
 			case "recentCollection":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<div className="flex items-center justify-between mb-4 flex-shrink-0">
+						<div className="flex flex-wrap items-center justify-between gap-2 mb-4 flex-shrink-0">
 							<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 								Recent Collection
 							</h3>
 							{recentCollection?.length > 0 && (
-								<span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
+								<span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
 									<Server className="h-3 w-3" />
 									{recentCollection.length}{" "}
 									{recentCollection.length === 1 ? "host" : "hosts"}
@@ -1722,43 +1707,27 @@ const Dashboard = () => {
 								<p className="text-sm">No hosts found</p>
 							</div>
 						) : (
-							<div className="overflow-hidden rounded-lg border border-secondary-200 dark:border-secondary-700 flex-1 min-h-0 flex flex-col">
-								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700 text-sm">
-									<thead className="bg-secondary-50 dark:bg-secondary-700/50">
-										<tr>
-											<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-												Host
-											</th>
-											<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-												Last Update
-											</th>
-										</tr>
-									</thead>
-									<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-700">
-										{recentCollection.slice(0, 5).map((host) => (
-											<tr
-												key={host.id}
-												className="hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
-											>
-												<td className="px-3 py-1.5 whitespace-nowrap">
-													<button
-														type="button"
-														onClick={() => navigate(`/hosts/${host.id}`)}
-														className="font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 hover:underline"
-													>
-														{host.friendly_name || host.hostname}
-													</button>
-												</td>
-												<td className="px-3 py-1.5 whitespace-nowrap text-secondary-500 dark:text-white text-xs">
-													{host.last_update
-														? formatRelativeTime(host.last_update)
-														: "Never"}
-												</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
-							</div>
+							<WidgetList
+								rows={recentCollection.slice(0, 5).map((host) => ({
+									key: host.id,
+									primary: (
+										<button
+											type="button"
+											onClick={() => navigate(`/hosts/${host.id}`)}
+											className="font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 hover:underline break-words text-left"
+										>
+											{host.friendly_name || host.hostname}
+										</button>
+									),
+									meta: (
+										<span className="whitespace-nowrap">
+											{host.last_update
+												? formatRelativeTime(host.last_update)
+												: "Never"}
+										</span>
+									),
+								}))}
+							/>
 						)}
 					</div>
 				);

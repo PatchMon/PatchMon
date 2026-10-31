@@ -28,6 +28,7 @@ import PageHeader, {
 	HeaderTabs,
 } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
@@ -715,77 +716,72 @@ const Docker = () => {
 				}
 			/>
 
-			{/* Stats Summary */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4 motion-stagger">
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Server className="h-5 w-5 text-primary-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Hosts with Docker
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{dashboardLoading ? (
-									<span className="animate-pulse">-</span>
-								) : (
-									<CountUp
-										value={dashboard?.stats?.totalHostsWithDocker || 0}
-									/>
-								)}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Container className="h-5 w-5 text-green-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Running Containers
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{dashboardLoading ? (
-									<span className="animate-pulse">-</span>
-								) : (
-									<>
-										<CountUp value={dashboard?.stats?.runningContainers || 0} />
-										<span className="ml-2 text-sm text-secondary-500 dark:text-white font-normal">
-											/ {dashboard?.stats?.totalContainers || 0} total
-										</span>
-									</>
-								)}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Package className="h-5 w-5 text-blue-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Images
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{dashboardLoading ? (
-									<span className="animate-pulse">-</span>
-								) : (
-									<CountUp value={dashboard?.stats?.totalImages || 0} />
-								)}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<button
-					type="button"
+			<div className={`motion-stagger ${statPillGridClass(4)}`}>
+				<StatPill
+					icon={Server}
+					iconClass="text-primary-600"
+					label="Hosts with Docker"
+					short="Hosts"
+					value={
+						dashboardLoading ? (
+							<span className="animate-pulse">-</span>
+						) : (
+							<CountUp value={dashboard?.stats?.totalHostsWithDocker || 0} />
+						)
+					}
+				/>
+				<StatPill
+					icon={Container}
+					iconClass="text-green-600"
+					label="Running Containers"
+					short="Running"
+					value={
+						dashboardLoading ? (
+							<span className="animate-pulse">-</span>
+						) : (
+							<CountUp value={dashboard?.stats?.runningContainers || 0} />
+						)
+					}
+					suffix={
+						dashboardLoading
+							? undefined
+							: `/ ${dashboard?.stats?.totalContainers || 0} total`
+					}
+				/>
+				<StatPill
+					icon={Package}
+					iconClass="text-blue-600"
+					label="Total Images"
+					short="Images"
+					value={
+						dashboardLoading ? (
+							<span className="animate-pulse">-</span>
+						) : (
+							<CountUp value={dashboard?.stats?.totalImages || 0} />
+						)
+					}
+				/>
+				<StatPill
+					icon={AlertTriangle}
+					iconClass="text-warning-600"
+					label="Updates Available"
+					short="Updates"
+					value={
+						dashboardLoading ? (
+							<span className="animate-pulse">-</span>
+						) : (
+							<CountUp value={dashboard?.stats?.availableUpdates || 0} />
+						)
+					}
+					title={
+						dashboardLoading
+							? "Updates Available"
+							: `Updates Available: ${dashboard?.stats?.containersNeedingRecreate || 0} container${dashboard?.stats?.containersNeedingRecreate === 1 ? "" : "s"} to recreate${
+									dashboard?.stats?.lastImageCheckAt
+										? `, checked ${formatRelativeTime(dashboard.stats.lastImageCheckAt)}`
+										: ", never checked"
+								}`
+					}
 					onClick={() => {
 						setActiveTab("images");
 						setUpdatesFilter(
@@ -793,46 +789,17 @@ const Docker = () => {
 								? "update_available"
 								: "recreate_needed",
 						);
-						setSourceFilter("all"); // Reset source filter
-						setSearchTerm(""); // Clear search
+						setSourceFilter("all");
+						setSearchTerm("");
 						setSortField("repository");
 						setSortDirection("asc");
 					}}
-					className="card p-4 hover:shadow-lg transition-shadow cursor-pointer text-left w-full disabled:opacity-50 disabled:cursor-not-allowed"
 					disabled={
 						dashboardLoading ||
 						(!dashboard?.stats?.availableUpdates &&
 							!dashboard?.stats?.containersNeedingRecreate)
 					}
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<AlertTriangle className="h-5 w-5 text-warning-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Updates Available
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{dashboardLoading ? (
-									<span className="animate-pulse">-</span>
-								) : (
-									<CountUp value={dashboard?.stats?.availableUpdates || 0} />
-								)}
-							</p>
-							{!dashboardLoading && (
-								<p className="text-xs text-secondary-500 dark:text-white">
-									{dashboard?.stats?.containersNeedingRecreate || 0} container
-									{dashboard?.stats?.containersNeedingRecreate === 1 ? "" : "s"}{" "}
-									to recreate
-									{dashboard?.stats?.lastImageCheckAt
-										? `, checked ${formatRelativeTime(dashboard.stats.lastImageCheckAt)}`
-										: ", never checked"}
-								</p>
-							)}
-						</div>
-					</div>
-				</button>
+				/>
 			</div>
 
 			{/* Docker List */}

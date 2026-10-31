@@ -1,9 +1,22 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import FitText from "./FitText";
 import { measureInElement } from "./measureDom";
 
 const ICON = 20;
 const GAP = 8;
+
+const GRID_COLUMNS = {
+	1: "grid-cols-1",
+	2: "grid-cols-2",
+	3: "grid-cols-2 md:grid-cols-3",
+	4: "grid-cols-2 lg:grid-cols-4",
+	5: "grid-cols-2 md:grid-cols-3 lg:grid-cols-5",
+	6: "grid-cols-2 md:grid-cols-3 xl:grid-cols-6",
+};
+
+export const statPillGridClass = (count) =>
+	`grid gap-2 sm:gap-3 ${count >= 3 ? "max-md:[&>*:last-child:nth-child(odd)]:col-span-2 " : ""}${GRID_COLUMNS[count] ?? GRID_COLUMNS[4]}`;
 
 export const suffixFits = ({ width, shortLabel, value, suffix }) =>
 	shortLabel + value + suffix + 4 + GAP * 2 + ICON <= width;
@@ -17,8 +30,11 @@ const StatPill = ({
 	valueClass = "text-secondary-900 dark:text-white",
 	suffix,
 	onClick,
+	to,
+	state,
 	title,
 	className = "",
+	...rest
 }) => {
 	const ref = useRef(null);
 	const valueRef = useRef(null);
@@ -56,13 +72,23 @@ const StatPill = ({
 		return () => observer.disconnect();
 	}, [label, short, suffix]);
 
+	const Tag = to ? Link : onClick ? "button" : "div";
+	const interactive =
+		to || onClick
+			? "motion-lift transition-shadow duration-200 hover:shadow-card-hover dark:hover:shadow-card-hover-dark disabled:cursor-not-allowed disabled:opacity-50"
+			: "";
+	const tagProps = to
+		? { to, state }
+		: { type: onClick ? "button" : undefined };
+
 	return (
-		<button
+		<Tag
 			ref={ref}
-			type="button"
+			{...tagProps}
 			onClick={onClick}
 			title={title ?? description}
-			className={`card motion-lift flex h-12 w-full min-w-0 items-center gap-2 px-3 text-left transition-shadow duration-200 hover:shadow-card-hover dark:hover:shadow-card-hover-dark ${className}`}
+			className={`card flex h-12 w-full min-w-0 items-center gap-2 px-3 text-left ${interactive} ${className}`}
+			{...rest}
 		>
 			{Icon && <Icon className={`h-5 w-5 flex-shrink-0 ${iconClass}`} />}
 			<FitText
@@ -90,7 +116,7 @@ const StatPill = ({
 					</span>
 				)}
 			</span>
-		</button>
+		</Tag>
 	);
 };
 

@@ -30,6 +30,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, repositoryAPI } from "../utils/api";
 
@@ -443,90 +444,55 @@ const Repositories = () => {
 				}
 			/>
 
-			{/* Summary Stats */}
-			<div className="motion-stagger grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6 flex-shrink-0">
-				<button
-					type="button"
+			<div
+				className={`motion-stagger mb-6 flex-shrink-0 ${statPillGridClass(4)}`}
+			>
+				<StatPill
+					icon={Database}
+					iconClass="text-primary-600"
+					label="Total Repositories"
+					short="Total"
+					value={<CountUp value={stats?.totalRepositories || 0} />}
 					onClick={() => {
 						setFilterType("all");
 						setFilterStatus("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full min-h-[44px]"
 					title="Click to clear all repository filters"
-				>
-					<div className="flex items-center">
-						<Database className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Repositories
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={stats?.totalRepositories || 0} />
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Server}
+					iconClass="text-success-600"
+					label="Active Repositories"
+					short="Active"
+					value={<CountUp value={stats?.activeRepositories || 0} />}
 					onClick={() => {
 						setFilterStatus("active");
 						setFilterType("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full min-h-[44px]"
 					title="Click to filter active repositories only"
-				>
-					<div className="flex items-center">
-						<Server className="h-5 w-5 text-success-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Active Repositories
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={stats?.activeRepositories || 0} />
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Shield}
+					iconClass="text-warning-600"
+					label="Secure (HTTPS)"
+					short="HTTPS"
+					value={<CountUp value={stats?.secureRepositories || 0} />}
 					onClick={() => {
 						setFilterType("secure");
 						setFilterStatus("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full min-h-[44px]"
 					title="Click to filter HTTPS repositories only"
-				>
-					<div className="flex items-center">
-						<Shield className="h-5 w-5 text-warning-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Secure (HTTPS)
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={stats?.secureRepositories || 0} />
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<ShieldCheck className="h-5 w-5 text-danger-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Security Score
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={`${stats?.securityPercentage || 0}%`} />
-							</p>
-						</div>
-					</div>
-				</div>
+				/>
+				<StatPill
+					icon={ShieldCheck}
+					iconClass="text-danger-600"
+					label="Security Score"
+					short="Score"
+					value={<CountUp value={`${stats?.securityPercentage || 0}%`} />}
+				/>
 			</div>
 
 			{/* Repositories List */}

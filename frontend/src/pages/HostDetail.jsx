@@ -69,8 +69,8 @@ import SshTerminal from "../components/SshTerminal";
 import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import EmphasisFrame from "../components/ui/EmphasisFrame";
-import FitText from "../components/ui/FitText";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { getRequiredTier } from "../constants/tiers";
@@ -2068,85 +2068,46 @@ const HostDetail = () => {
 				onRegenerateCredentials={() => setShowCredentialsModal(true)}
 			/>
 
-			{/* Package Statistics Cards */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6 motion-stagger">
-				<button
-					type="button"
+			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
+				<StatPill
+					icon={Package}
+					iconClass="text-primary-600"
+					label="Total Installed"
+					short="Installed"
+					value={<CountUp value={host.stats.total_packages} />}
 					onClick={() => navigate(`/packages?host=${hostId}`)}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 					title="View all packages for this host"
-				>
-					<div className="flex items-center">
-						<Package className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Installed
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={host.stats.total_packages} />
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Clock}
+					iconClass="text-warning-600"
+					label="Outdated Packages"
+					short="Outdated"
+					value={<CountUp value={host.stats.outdated_packages} />}
 					onClick={() => navigate(`/packages?host=${hostId}&filter=outdated`)}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 					title="View outdated packages for this host"
-				>
-					<div className="flex items-center">
-						<Clock className="h-5 w-5 text-warning-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Outdated Packages
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={host.stats.outdated_packages} />
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Shield}
+					iconClass="text-danger-600"
+					label="Security Updates"
+					short="Security"
+					value={<CountUp value={host.stats.security_updates} />}
 					onClick={() => navigate(`/packages?host=${hostId}&filter=security`)}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 					title="View security packages for this host"
-				>
-					<div className="flex items-center">
-						<Shield className="h-5 w-5 text-danger-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Security Updates
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={host.stats.security_updates} />
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Database}
+					iconClass="text-blue-600"
+					label="Repos"
+					value={
+						<CountUp
+							value={isLoadingRepos ? "..." : repositories?.length || 0}
+						/>
+					}
 					onClick={() => navigate(`/repositories?host=${hostId}`)}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 					title="View repositories for this host"
-				>
-					<div className="flex items-center">
-						<Database className="h-5 w-5 text-blue-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Repos
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp
-									value={isLoadingRepos ? "..." : repositories?.length || 0}
-								/>
-							</p>
-						</div>
-					</div>
-				</button>
+				/>
 			</div>
 
 			{/* Main Content - Full Width */}
@@ -4768,10 +4729,13 @@ const HostDetail = () => {
 									</h3>
 								</div>
 
-								{/* Summary stats - clickable to scan results filtered by status + host */}
 								{complianceLatest && (
-									<div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-										<Link
+									<div className={statPillGridClass(4)}>
+										<StatPill
+											icon={CheckCircle2}
+											iconClass="text-green-600 dark:text-green-400"
+											label="Passed"
+											value={complianceLatest.passed ?? " -"}
 											to="/compliance"
 											state={{
 												complianceTab: "scan-results",
@@ -4782,22 +4746,13 @@ const HostDetail = () => {
 														complianceLatest.compliance_profiles?.type || "",
 												},
 											}}
-											className="card p-4 hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
 											title="View passing rules for this host"
-										>
-											<div className="flex items-center">
-												<CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400 mr-2" />
-												<div>
-													<p className="text-sm text-secondary-500 dark:text-white">
-														Passed
-													</p>
-													<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-														{complianceLatest.passed ?? " -"}
-													</p>
-												</div>
-											</div>
-										</Link>
-										<Link
+										/>
+										<StatPill
+											icon={AlertCircle}
+											iconClass="text-red-600 dark:text-red-400"
+											label="Failed"
+											value={complianceLatest.failed ?? " -"}
 											to="/compliance"
 											state={{
 												complianceTab: "scan-results",
@@ -4808,22 +4763,16 @@ const HostDetail = () => {
 														complianceLatest.compliance_profiles?.type || "",
 												},
 											}}
-											className="card p-4 hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
 											title="View failing rules for this host"
-										>
-											<div className="flex items-center">
-												<AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400 mr-2" />
-												<div>
-													<p className="text-sm text-secondary-500 dark:text-white">
-														Failed
-													</p>
-													<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-														{complianceLatest.failed ?? " -"}
-													</p>
-												</div>
-											</div>
-										</Link>
-										<Link
+										/>
+										<StatPill
+											icon={MinusCircle}
+											iconClass="text-secondary-600 dark:text-white"
+											label="Skipped"
+											value={
+												(complianceLatest.skipped ?? 0) +
+													(complianceLatest.not_applicable ?? 0) || " -"
+											}
 											to="/compliance"
 											state={{
 												complianceTab: "scan-results",
@@ -4834,46 +4783,24 @@ const HostDetail = () => {
 														complianceLatest.compliance_profiles?.type || "",
 												},
 											}}
-											className="card p-4 hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
 											title="View skipped/N/A rules for this host"
-										>
-											<div className="flex items-center">
-												<MinusCircle className="h-5 w-5 text-secondary-600 dark:text-white mr-2" />
-												<div>
-													<p className="text-sm text-secondary-500 dark:text-white">
-														Skipped
-													</p>
-													<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-														{(complianceLatest.skipped ?? 0) +
-															(complianceLatest.not_applicable ?? 0) || " -"}
-													</p>
-												</div>
-											</div>
-										</Link>
-										<div className="card p-4 min-w-0">
-											<div className="flex items-center">
-												<Calendar className="h-5 w-5 text-primary-600 dark:text-primary-400 mr-2 flex-shrink-0" />
-												<div className="w-0 flex-1">
-													<p className="text-sm text-secondary-500 dark:text-white">
-														Last Scan
-													</p>
-													{complianceLatest.completed_at ? (
-														<FitText
-															as="p"
-															text={compactScanTime(
-																complianceLatest.completed_at,
-															)}
-															title={formatDate(complianceLatest.completed_at)}
-															className="text-xl font-semibold text-secondary-900 dark:text-white"
-														/>
-													) : (
-														<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-															-
-														</p>
-													)}
-												</div>
-											</div>
-										</div>
+										/>
+										<StatPill
+											icon={Calendar}
+											iconClass="text-primary-600 dark:text-primary-400"
+											label="Last Scan"
+											short="Scan"
+											value={
+												complianceLatest.completed_at
+													? compactScanTime(complianceLatest.completed_at)[1]
+													: "-"
+											}
+											title={
+												complianceLatest.completed_at
+													? formatDate(complianceLatest.completed_at)
+													: "Last Scan"
+											}
+										/>
 									</div>
 								)}
 

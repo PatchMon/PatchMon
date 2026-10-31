@@ -14,8 +14,8 @@ import { Link } from "react-router-dom";
 import { formatDate } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 import CountUp from "../glass/CountUp";
-import FitText from "../ui/FitText";
-import { compactScanTime, relativeScanTime } from "./scanTime";
+import StatPill, { statPillGridClass } from "../ui/StatPill";
+import { relativeScanTime } from "./scanTime";
 
 const SEVERITY_COLORS = {
 	critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
@@ -126,130 +126,72 @@ const HostComplianceDetail = ({ hostId }) => {
 
 	return (
 		<div className="space-y-6">
-			{/* 5 summary cards - click to filter the rule results table below */}
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6 motion-stagger [&>*]:min-w-0">
-				<button
-					type="button"
+			<div className={`motion-stagger mb-6 ${statPillGridClass(5)}`}>
+				<StatPill
+					icon={ShieldCheck}
+					iconClass="text-green-600"
+					label="Passed rules"
+					short="Passed"
+					value={<CountUp value={passed} />}
+					aria-pressed={status_filter === "pass"}
+					className={status_filter === "pass" ? "ring-2 ring-green-500" : ""}
 					onClick={() => {
 						set_status_filter(status_filter === "pass" ? "" : "pass");
 						set_page(0);
 					}}
-					className={`card p-4 text-left transition-colors ${status_filter === "pass" ? "ring-2 ring-green-500" : "hover:bg-secondary-50 dark:hover:bg-secondary-700/50"}`}
 					title="Filter to passing rules"
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<ShieldCheck className="h-5 w-5 text-green-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Passed rules
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={passed} />
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={ShieldX}
+					iconClass="text-red-600"
+					label="Failed"
+					value={<CountUp value={failed} />}
+					aria-pressed={status_filter === "fail"}
+					className={status_filter === "fail" ? "ring-2 ring-red-500" : ""}
 					onClick={() => {
 						set_status_filter(status_filter === "fail" ? "" : "fail");
 						set_page(0);
 					}}
-					className={`card p-4 text-left transition-colors ${status_filter === "fail" ? "ring-2 ring-red-500" : "hover:bg-secondary-50 dark:hover:bg-secondary-700/50"}`}
 					title="Filter to failing rules"
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<ShieldX className="h-5 w-5 text-red-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Failed
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={failed} />
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={ShieldAlert}
+					iconClass="text-yellow-600"
+					label="Warning"
+					value={<CountUp value={warnings_count} />}
+					aria-pressed={status_filter === "warn"}
+					className={status_filter === "warn" ? "ring-2 ring-yellow-500" : ""}
 					onClick={() => {
 						set_status_filter(status_filter === "warn" ? "" : "warn");
 						set_page(0);
 					}}
-					className={`card p-4 text-left transition-colors ${status_filter === "warn" ? "ring-2 ring-yellow-500" : "hover:bg-secondary-50 dark:hover:bg-secondary-700/50"}`}
 					title="Filter to warning rules"
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<ShieldAlert className="h-5 w-5 text-yellow-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Warning
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={warnings_count} />
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Shield}
+					iconClass="text-secondary-500 dark:text-white"
+					label="N/A"
+					value={<CountUp value={na_count} />}
+					aria-pressed={status_filter === "skipped"}
+					className={
+						status_filter === "skipped" ? "ring-2 ring-secondary-500" : ""
+					}
 					onClick={() => {
 						set_status_filter(status_filter === "skipped" ? "" : "skipped");
 						set_page(0);
 					}}
-					className={`card p-4 text-left transition-colors ${status_filter === "skipped" ? "ring-2 ring-secondary-500" : "hover:bg-secondary-50 dark:hover:bg-secondary-700/50"}`}
 					title="Filter to skipped/N/A rules"
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Shield className="h-5 w-5 text-secondary-500 dark:text-white mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">N/A</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={na_count} />
-							</p>
-						</div>
-					</div>
-				</button>
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Calendar className="h-5 w-5 text-primary-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Last scan
-							</p>
-							{completed_at ? (
-								<>
-									<FitText
-										as="p"
-										text={relativeScanTime(completed_at)}
-										title={formatDate(completed_at)}
-										className="text-xl font-semibold text-secondary-900 dark:text-white"
-									/>
-									<p
-										className="mt-0.5 text-xs text-secondary-500 dark:text-white font-normal truncate"
-										title={formatDate(completed_at)}
-									>
-										{compactScanTime(completed_at)[0]}
-									</p>
-								</>
-							) : (
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									No scan yet
-								</p>
-							)}
-						</div>
-					</div>
-				</div>
+				/>
+				<StatPill
+					icon={Calendar}
+					iconClass="text-primary-600"
+					label="Last scan"
+					short="Scan"
+					value={
+						completed_at ? relativeScanTime(completed_at)[1] : "No scan yet"
+					}
+					title={completed_at ? formatDate(completed_at) : "Last scan"}
+				/>
 			</div>
 
 			{/* Rule results - card and table match /hosts and /docker */}

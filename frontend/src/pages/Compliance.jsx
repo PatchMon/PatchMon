@@ -48,6 +48,7 @@ import { getDoughnutOptions } from "../components/compliance/widgets/chartOption
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import Toggle from "../components/ui/Toggle";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
@@ -602,94 +603,58 @@ const Compliance = () => {
 				}
 			/>
 
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 motion-stagger">
-				<div className="card p-4 cursor-default text-left w-full">
-					<div className="flex items-center">
-						<Server className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total hosts
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp
-									value={
-										(summary?.total_hosts ?? 0) + (summary?.unscanned ?? 0) || 0
-									}
-								/>
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 cursor-default text-left w-full">
-					<div className="flex items-center">
-						<ShieldCheck className="h-5 w-5 text-green-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Compliant
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={summary?.hosts_compliant ?? 0} />
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 cursor-default text-left w-full">
-					<div className="flex items-center">
-						<AlertTriangle className="h-5 w-5 text-yellow-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Warning
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={summary?.hosts_warning ?? 0} />
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 cursor-default text-left w-full">
-					<div className="flex items-center">
-						<ShieldAlert className="h-5 w-5 text-red-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Critical
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={summary?.hosts_critical ?? 0} />
-							</p>
-						</div>
-					</div>
-				</div>
-				<button
-					type="button"
+			<div className={`motion-stagger ${statPillGridClass(5)}`}>
+				<StatPill
+					icon={Server}
+					iconClass="text-primary-600"
+					label="Total hosts"
+					short="Hosts"
+					value={
+						<CountUp
+							value={
+								(summary?.total_hosts ?? 0) + (summary?.unscanned ?? 0) || 0
+							}
+						/>
+					}
+				/>
+				<StatPill
+					icon={ShieldCheck}
+					iconClass="text-green-600"
+					label="Compliant"
+					value={<CountUp value={summary?.hosts_compliant ?? 0} />}
+				/>
+				<StatPill
+					icon={AlertTriangle}
+					iconClass="text-yellow-600"
+					label="Warning"
+					value={<CountUp value={summary?.hosts_warning ?? 0} />}
+				/>
+				<StatPill
+					icon={ShieldAlert}
+					iconClass="text-red-600"
+					label="Critical"
+					value={<CountUp value={summary?.hosts_critical ?? 0} />}
+				/>
+				<StatPill
+					icon={ShieldOff}
+					iconClass="text-secondary-600"
+					label="Never scanned"
+					short="Unscanned"
+					value={<CountUp value={summary?.unscanned ?? 0} />}
+					suffix={tableFilter === "never-scanned" ? "Filtered" : undefined}
+					aria-pressed={tableFilter === "never-scanned"}
+					className={
+						tableFilter === "never-scanned"
+							? "ring-2 ring-primary-500 dark:ring-primary-400 bg-primary-50 dark:bg-primary-900/20"
+							: ""
+					}
 					onClick={() => {
 						setTableFilter((prev) =>
 							prev === "never-scanned" ? null : "never-scanned",
 						);
 						setActiveTab("hosts");
 					}}
-					className={`card p-4 text-left w-full transition-colors ${
-						tableFilter === "never-scanned"
-							? "ring-2 ring-primary-500 dark:ring-primary-400 bg-primary-50 dark:bg-primary-900/20"
-							: "cursor-pointer hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-					}`}
-				>
-					<div className="flex items-center">
-						<ShieldOff className="h-5 w-5 text-secondary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Never scanned
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={summary?.unscanned ?? 0} />
-							</p>
-							{tableFilter === "never-scanned" && (
-								<p className="text-xs text-primary-600 dark:text-primary-400 mt-1">
-									Filtered in Hosts tab
-								</p>
-							)}
-						</div>
-					</div>
-				</button>
+				/>
 			</div>
 
 			{/* ==================== HOSTS TAB ==================== */}

@@ -45,6 +45,7 @@ import PageHeader, {
 } from "../components/layout/PageHeader";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import { getRequiredTier, TIERS } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
@@ -802,10 +803,11 @@ const Reporting = () => {
 				}
 			/>
 
-			<div className="motion-stagger grid grid-cols-2 lg:grid-cols-5 gap-4">
+			<div className={`motion-stagger ${statPillGridClass(5)}`}>
 				{[
 					{
 						label: "Informational",
+						short: "Info",
 						icon: Info,
 						color: "text-blue-600",
 						value: stats.informational || 0,
@@ -834,6 +836,7 @@ const Reporting = () => {
 					},
 					{
 						label: "Total Active",
+						short: "Total",
 						icon: CheckCircle,
 						color: "text-secondary-600",
 						value:
@@ -843,32 +846,27 @@ const Reporting = () => {
 							(stats.critical || 0),
 						filter: "all",
 					},
-				].map((card) => (
-					<button
-						key={card.label}
-						type="button"
-						className={`card card-hover p-4 text-left ${activeTab === "alerts" && severityFilter === card.filter ? "ring-2 ring-primary-500" : ""}`}
-						onClick={() => {
-							setActiveTab("alerts");
-							setSeverityFilter(card.filter);
-							setStatusFilter("open");
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<card.icon className={`h-5 w-5 ${card.color} mr-2`} />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									{card.label}
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{statsLoading ? "..." : <CountUp value={card.value} />}
-								</p>
-							</div>
-						</div>
-					</button>
-				))}
+				].map((card) => {
+					const selected =
+						activeTab === "alerts" && severityFilter === card.filter;
+					return (
+						<StatPill
+							key={card.label}
+							icon={card.icon}
+							iconClass={card.color}
+							label={card.label}
+							short={card.short}
+							value={statsLoading ? "..." : <CountUp value={card.value} />}
+							aria-pressed={selected}
+							className={selected ? "ring-2 ring-primary-500" : ""}
+							onClick={() => {
+								setActiveTab("alerts");
+								setSeverityFilter(card.filter);
+								setStatusFilter("open");
+							}}
+						/>
+					);
+				})}
 			</div>
 
 			{/* Overview Tab */}

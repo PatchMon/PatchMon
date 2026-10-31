@@ -12,6 +12,7 @@ import {
 import { useState } from "react";
 import CountUp from "../components/glass/CountUp";
 import InfoTooltip from "../components/ui/InfoTooltip";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import { useToast } from "../contexts/ToastContext";
 import api, { getGlobalTimezone } from "../utils/api";
 
@@ -522,91 +523,59 @@ const Automation = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Stats Cards */}
-			<div className="motion-stagger grid grid-cols-2 lg:grid-cols-4 gap-4">
-				{/* Scheduled Tasks Card */}
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Clock className="h-5 w-5 text-warning-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Scheduled Tasks
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{overviewLoading ? (
-									"..."
-								) : (
-									<CountUp value={overview?.scheduledTasks || 0} />
-								)}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				{/* Running Tasks Card */}
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Play className="h-5 w-5 text-success-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Running Tasks
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{overviewLoading ? (
-									"..."
-								) : (
-									<CountUp value={overview?.runningTasks || 0} />
-								)}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				{/* Failed Tasks Card */}
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<XCircle className="h-5 w-5 text-red-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Failed Tasks
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{overviewLoading ? (
-									"..."
-								) : (
-									<CountUp value={overview?.failedTasks || 0} />
-								)}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				{/* Total Task Runs Card */}
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Zap className="h-5 w-5 text-secondary-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Task Runs
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{overviewLoading ? (
-									"..."
-								) : (
-									<CountUp value={overview?.totalAutomations || 0} />
-								)}
-							</p>
-						</div>
-					</div>
-				</div>
+			<div className={`motion-stagger ${statPillGridClass(4)}`}>
+				<StatPill
+					icon={Clock}
+					iconClass="text-warning-600"
+					label="Scheduled Tasks"
+					short="Scheduled"
+					value={
+						overviewLoading ? (
+							"..."
+						) : (
+							<CountUp value={overview?.scheduledTasks || 0} />
+						)
+					}
+				/>
+				<StatPill
+					icon={Play}
+					iconClass="text-success-600"
+					label="Running Tasks"
+					short="Running"
+					value={
+						overviewLoading ? (
+							"..."
+						) : (
+							<CountUp value={overview?.runningTasks || 0} />
+						)
+					}
+				/>
+				<StatPill
+					icon={XCircle}
+					iconClass="text-red-600"
+					label="Failed Tasks"
+					short="Failed"
+					value={
+						overviewLoading ? (
+							"..."
+						) : (
+							<CountUp value={overview?.failedTasks || 0} />
+						)
+					}
+				/>
+				<StatPill
+					icon={Zap}
+					iconClass="text-secondary-600"
+					label="Total Task Runs"
+					short="Runs"
+					value={
+						overviewLoading ? (
+							"..."
+						) : (
+							<CountUp value={overview?.totalAutomations || 0} />
+						)
+					}
+				/>
 			</div>
 
 			<div className="card p-4 md:p-6">

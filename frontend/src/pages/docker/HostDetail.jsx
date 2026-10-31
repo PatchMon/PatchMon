@@ -13,6 +13,7 @@ import { Link, useParams } from "react-router-dom";
 import UpdateStatusBadge from "../../components/docker/UpdateStatusBadge";
 import CountUp from "../../components/glass/CountUp";
 import PageHeader from "../../components/layout/PageHeader";
+import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import api, { adminHostsAPI, formatError } from "../../utils/api";
@@ -149,71 +150,32 @@ const HostDetail = () => {
 				</div>
 			</div>
 
-			{/* Overview Cards */}
-			<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4 motion-stagger">
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Container className="h-5 w-5 text-blue-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Containers
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={stats?.totalContainers || 0} />
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Container className="h-5 w-5 text-green-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Running
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={stats?.runningContainers || 0} />
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Container className="h-5 w-5 text-danger-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Stopped
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={stats?.stoppedContainers || 0} />
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Package className="h-5 w-5 text-purple-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Images
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								<CountUp value={stats?.totalImages || images.length} />
-							</p>
-						</div>
-					</div>
-				</div>
+			<div className={`motion-stagger ${statPillGridClass(4)}`}>
+				<StatPill
+					icon={Container}
+					iconClass="text-blue-600"
+					label="Total Containers"
+					short="Containers"
+					value={<CountUp value={stats?.totalContainers || 0} />}
+				/>
+				<StatPill
+					icon={Container}
+					iconClass="text-green-600"
+					label="Running"
+					value={<CountUp value={stats?.runningContainers || 0} />}
+				/>
+				<StatPill
+					icon={Container}
+					iconClass="text-danger-600"
+					label="Stopped"
+					value={<CountUp value={stats?.stoppedContainers || 0} />}
+				/>
+				<StatPill
+					icon={Package}
+					iconClass="text-purple-600"
+					label="Images"
+					value={<CountUp value={stats?.totalImages || images.length} />}
+				/>
 			</div>
 
 			{/* Host Information */}

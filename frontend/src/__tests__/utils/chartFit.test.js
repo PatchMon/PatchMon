@@ -4,6 +4,7 @@ import {
 	fitChartOptions,
 	legendFits,
 	pickLegendPosition,
+	wrapText,
 } from "../../components/charts/chartFit";
 import { pickFittingText } from "../../components/ui/FitText";
 
@@ -111,5 +112,28 @@ describe("pickFittingText", () => {
 		expect(
 			pickFittingText(["Need Updates", "Updates"], 40, measure),
 		).toBeNull();
+	});
+});
+
+describe("wrapText", () => {
+	const measure = (t) => t.length * 10;
+
+	it("wraps on words and splits words wider than the line", () => {
+		expect(wrapText("hello world foo", 50, "", measure)).toEqual([
+			"hello",
+			"world",
+			"foo",
+		]);
+		expect(wrapText("abcdefghij", 35, "", measure)).toEqual([
+			"abc",
+			"def",
+			"ghi",
+			"j",
+		]);
+	});
+
+	it("terminates when a single character is wider than the line", () => {
+		expect(wrapText("ab", 5, "", measure)).toEqual(["a", "b"]);
+		expect(wrapText("", 50, "", measure)).toEqual([""]);
 	});
 });
