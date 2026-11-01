@@ -430,7 +430,7 @@ html:not(.dark) .patchmon-mesh-bg {
 	--glass-highlight: rgba(255, 255, 255, 0.9);
 	--glass-hairline: rgba(255, 255, 255, 0.7);
 	--glass-edge: rgba(15, 23, 42, 0.06);
-	--glass-card-blur: blur(24px) saturate(180%);
+	--glass-card-blur: blur(16px) saturate(180%);
 	--glass-shadow:
 		0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 30px -12px rgba(15, 23, 42, 0.18);
 	--glass-shadow-raised:
@@ -457,7 +457,7 @@ html:not(.dark) .patchmon-mesh-bg {
 	--glass-highlight: rgba(255, 255, 255, 0.08);
 	--glass-hairline: rgba(255, 255, 255, 0.12);
 	--glass-edge: rgba(0, 0, 0, 0.25);
-	--glass-card-blur: blur(20px) saturate(140%);
+	--glass-card-blur: blur(16px) saturate(140%);
 	--glass-shadow:
 		0 1px 2px rgba(0, 0, 0, 0.2), 0 12px 32px -12px rgba(0, 0, 0, 0.5);
 	--glass-shadow-raised:
@@ -484,6 +484,50 @@ html:not(.dark) .patchmon-mesh-bg {
 	}
 	[data-ui-style="glass"].dark {
 		--glass-surface-strong: rgba(15, 23, 42, 0.98);
+	}
+}
+
+@media (hover: none) and (pointer: coarse) {
+	[data-ui-style="glass"],
+	[data-ui-style="glass"].dark {
+		--glass-card-blur: blur(10px) saturate(150%);
+	}
+}
+
+@media (prefers-contrast: more) {
+	[data-ui-style="glass"] {
+		--card-bg: var(--glass-surface-strong) !important;
+		--card-bg-hover: var(--glass-surface-strong) !important;
+		--sidebar-bg: var(--glass-surface-strong) !important;
+		--topbar-bg: var(--glass-surface-strong) !important;
+		--card-border: rgba(15, 23, 42, 0.35) !important;
+		--glass-hairline: rgba(15, 23, 42, 0.3);
+		--glass-control-border: rgba(15, 23, 42, 0.45);
+	}
+	[data-ui-style="glass"].dark {
+		--card-border: rgba(255, 255, 255, 0.35) !important;
+		--glass-hairline: rgba(255, 255, 255, 0.35);
+		--glass-control-border: rgba(255, 255, 255, 0.45);
+	}
+}
+
+@media (prefers-reduced-transparency: reduce) {
+	[data-ui-style="glass"],
+	[data-ui-style="glass"].dark {
+		--card-bg: var(--glass-surface-solid) !important;
+		--card-bg-hover: var(--glass-surface-solid) !important;
+		--sidebar-bg: var(--glass-surface-solid) !important;
+		--topbar-bg: var(--glass-surface-solid) !important;
+		--glass-surface-strong: var(--glass-surface-solid) !important;
+		--sidebar-blur: none !important;
+		--topbar-blur: none !important;
+		--button-blur: none !important;
+		--glass-card-blur: none;
+		--glass-blur: none;
+	}
+	[data-ui-style="glass"] [class~="fixed"][class~="inset-0"]:is([class~="z-[120]"], [class~="z-[125]"]) {
+		-webkit-backdrop-filter: none !important;
+		backdrop-filter: none !important;
 	}
 }
 
@@ -994,16 +1038,15 @@ html:not(.dark) .patchmon-mesh-bg {
 [data-ui-style="glass"] .motion-stagger > :nth-child(11) { animation-delay: 400ms; }
 [data-ui-style="glass"] .motion-stagger > :nth-child(n + 12) { animation-delay: 440ms; }
 
+/* No opacity: it makes the card a backdrop root and drops the frost mid-animation. */
 @keyframes glass-page-in {
 	from {
-		opacity: 0;
 		translate: 0 6px;
 	}
 }
 
 @keyframes glass-rise {
 	from {
-		opacity: 0;
 		translate: 0 10px;
 	}
 }
@@ -1058,6 +1101,7 @@ html:not(.dark) .patchmon-mesh-bg {
 
 [data-ui-style="glass"][data-reduce-motion="true"] .glass-ambient-blob {
 	animation: none !important;
+	will-change: auto;
 }
 
 [data-ui-style="glass"][data-reduce-motion="true"] *:hover {
@@ -1077,6 +1121,7 @@ html:not(.dark) .patchmon-mesh-bg {
 
 	[data-ui-style="glass"] .glass-ambient-blob {
 		animation: none !important;
+		will-change: auto;
 	}
 
 	[data-ui-style="glass"] *:hover {
