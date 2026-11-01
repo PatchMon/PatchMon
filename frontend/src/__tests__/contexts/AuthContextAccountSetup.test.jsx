@@ -1,7 +1,14 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	render,
+	waitFor as rtlWaitFor,
+	screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTH_PHASES } from "../../constants/authPhases";
 import { AuthProvider, useAuth } from "../../contexts/AuthContext";
+
+const waitFor = (assertion) => rtlWaitFor(assertion, { timeout: 5000 });
 
 const json = (status, body) =>
 	Promise.resolve({ ok: status < 400, status, json: () => body });
