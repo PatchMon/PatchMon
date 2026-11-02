@@ -1042,6 +1042,45 @@ html:not(.dark) .patchmon-mesh-bg {
 [data-ui-style="glass"] .motion-stagger > :nth-child(11) { animation-delay: 400ms; }
 [data-ui-style="glass"] .motion-stagger > :nth-child(n + 12) { animation-delay: 440ms; }
 
+[data-login-leaving] .login-exit {
+	animation: login-exit 220ms var(--glass-ease) forwards;
+}
+
+[data-login-leaving] .login-exit > * {
+	animation: login-exit-content 160ms ease-in forwards;
+}
+
+[data-shell-enter] .app-sidebar-shell {
+	animation: shell-sidebar-in 420ms var(--glass-ease) backwards;
+}
+
+@keyframes login-exit {
+	to {
+		translate: 0 -10px;
+		scale: 0.985;
+	}
+}
+
+@keyframes login-exit-content {
+	to {
+		opacity: 0;
+	}
+}
+
+@keyframes shell-sidebar-in {
+	from {
+		translate: -14px 0;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	[data-login-leaving] .login-exit,
+	[data-login-leaving] .login-exit > *,
+	[data-shell-enter] .app-sidebar-shell {
+		animation: none;
+	}
+}
+
 /* No opacity: it makes the card a backdrop root and drops the frost mid-animation. */
 @keyframes glass-page-in {
 	from {

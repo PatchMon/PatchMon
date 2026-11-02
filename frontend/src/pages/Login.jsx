@@ -7,17 +7,20 @@ import {
 	Mail,
 	User,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { useNavigate } from "react-router-dom";
 import { LoginCommunityLinks } from "../components/CommunityLinks";
 import DiscordIcon from "../components/DiscordIcon";
 import AmbientBackground from "../components/glass/AmbientBackground";
+import { useMotionAllowed } from "../components/glass/useMotionAllowed";
 import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
+import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
+import { prefetchRoute } from "../utils/routePrefetch";
 import { compareVersions, isUpdateAvailable } from "../utils/version";
 
 const Login = () => {
@@ -30,6 +33,11 @@ const Login = () => {
 	const rememberMeId = useId();
 	const { login, setAuthState } = useAuth();
 	const { isGlass } = useTheme();
+	const motionAllowed = useMotionAllowed();
+	const [leaving, setLeaving] = useState(false);
+	const exitTimer = useRef(null);
+
+	useEffect(() => () => window.clearTimeout(exitTimer.current), []);
 	const [isSignupMode, setIsSignupMode] = useState(false);
 	const [formData, setFormData] = useState({
 		username: "",
@@ -284,8 +292,20 @@ const Login = () => {
 		};
 	}, [showGithubVersionOnLogin]); // Run once on mount
 
+	const finishLogin = () => {
+		prefetchRoute("/");
+		markShellEntrance();
+		if (!motionAllowed) {
+			navigate("/");
+			return;
+		}
+		setLeaving(true);
+		exitTimer.current = window.setTimeout(() => navigate("/"), LOGIN_EXIT_MS);
+	};
+
 	const handleSubmit = async (e) => {
 		e.preventDefault();
+		if (leaving) return;
 		setIsLoading(true);
 		setError("");
 
@@ -299,7 +319,7 @@ const Login = () => {
 				setTfaTicket(result.tfaTicket || "");
 				setError("");
 			} else if (result.success) {
-				navigate("/");
+				finishLogin();
 			} else {
 				setError(result.error || "Login failed");
 			}
@@ -326,6 +346,7 @@ const Login = () => {
 
 	const handleSignupSubmit = async (e) => {
 		e.preventDefault();
+		if (leaving) return;
 		setIsLoading(true);
 		setError("");
 
@@ -342,7 +363,7 @@ const Login = () => {
 				setAuthState(response.data.token, response.data.user);
 
 				// Redirect to dashboard
-				navigate("/");
+				finishLogin();
 			} else {
 				setError("Signup failed - invalid response");
 			}
@@ -374,6 +395,7 @@ const Login = () => {
 
 	const handleTfaSubmit = async (e) => {
 		e.preventDefault();
+		if (leaving) return;
 		setIsLoading(true);
 		setError("");
 
@@ -390,7 +412,7 @@ const Login = () => {
 				setAuthState(response.data.token, response.data.user);
 
 				// Redirect to dashboard
-				navigate("/");
+				finishLogin();
 			} else {
 				setError("TFA verification failed - invalid response");
 			}
@@ -477,7 +499,10 @@ const Login = () => {
 	};
 
 	return (
-		<div className="min-h-screen relative flex bg-secondary-900 overflow-hidden">
+		<div
+			className="min-h-screen relative flex bg-secondary-900 overflow-hidden"
+			data-login-leaving={leaving || undefined}
+		>
 			{isGlass ? (
 				<AmbientBackground />
 			) : (
@@ -496,7 +521,7 @@ const Login = () => {
 
 			{/* Left side - Info Panel (hidden on mobile or when GitHub version is disabled) */}
 			{showGithubVersionOnLogin && (
-				<div className="hidden lg:flex lg:w-1/2 xl:w-3/5 relative z-10">
+				<div className="login-exit hidden lg:flex lg:w-1/2 xl:w-3/5 relative z-10">
 					<div className="flex flex-col justify-between text-white p-12 h-full w-full">
 						<div className="flex-1 flex flex-col justify-center items-start max-w-xl mx-auto">
 							<div className="space-y-6">
@@ -651,7 +676,7 @@ const Login = () => {
 				className={`${showGithubVersionOnLogin ? "flex-1" : "w-full"} flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative z-10`}
 			>
 				<div
-					className={`max-w-md w-full space-y-8 rounded-2xl shadow-2xl p-8 lg:p-10 ${
+					className={`login-exit max-w-md w-full space-y-8 rounded-2xl shadow-2xl p-8 lg:p-10 ${
 						isGlass
 							? "bg-white/85 dark:bg-secondary-900/65 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/50 dark:ring-white/10 motion-pop"
 							: "bg-white dark:bg-secondary-900"
@@ -858,7 +883,7 @@ const Login = () => {
 								<div>
 									<button
 										type="submit"
-										disabled={isLoading}
+										disabled={isLoading || leaving}
 										className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										{isLoading ? (
@@ -1023,7 +1048,7 @@ const Login = () => {
 							<div className="space-y-3">
 								<button
 									type="submit"
-									disabled={isLoading || tfaData.token.length !== 6}
+									disabled={isLoading || leaving || tfaData.token.length !== 6}
 									className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{isLoading ? (

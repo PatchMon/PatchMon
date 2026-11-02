@@ -49,11 +49,16 @@ import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
 import { alertsAPI, dashboardAPI, settingsAPI, versionAPI } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
 import { GLASS_ONLY_VARS, glassShellVars } from "../utils/glassStyle";
+import {
+	clearShellEntrance,
+	consumeShellEntrance,
+} from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
 import { isNavChildActive } from "../utils/navActive";
 import { prefetchRoute, warmPages } from "../utils/routePrefetch";
 import DonateModal from "./DonateModal";
 import AmbientBackground from "./glass/AmbientBackground";
+import { useMotionAllowed } from "./glass/useMotionAllowed";
 import LinksModal from "./LinksModal";
 import Logo from "./Logo";
 import MenuSwap, { MENU_SWAP_MS } from "./layout/MenuSwap";
@@ -145,8 +150,11 @@ const HostsNavBadge = ({ total, connected }) => {
 };
 
 const Layout = ({ children }) => {
+	const motionAllowed = useMotionAllowed();
+	const [entering] = useState(consumeShellEntrance);
 	useEffect(() => {
 		warmPages();
+		clearShellEntrance();
 	}, []);
 	// When used as a layout route, render Outlet; otherwise render children (backwards compat)
 	const content = children ?? <Outlet />;
@@ -1675,6 +1683,7 @@ const Layout = ({ children }) => {
 			<PageHeaderContext.Provider value={pageHeaderSlots}>
 				<div
 					className="min-h-screen relative overflow-hidden"
+					data-shell-enter={entering && motionAllowed ? "" : undefined}
 					style={{ backgroundColor: "var(--app-bg-primary)" }}
 				>
 					{isGlass ? (
