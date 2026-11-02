@@ -7,7 +7,11 @@ import {
 	useState,
 } from "react";
 import { userPreferencesAPI } from "../utils/api";
-import { normaliseUiStyle, UI_STYLES } from "../utils/glassStyle";
+import {
+	clearShellVars,
+	normaliseUiStyle,
+	UI_STYLES,
+} from "../utils/glassStyle";
 import { useAuth } from "./AuthContext";
 
 const ThemeContext = createContext();
@@ -111,6 +115,10 @@ export const ThemeProvider = ({ children }) => {
 		document.documentElement.dataset.uiStyle = uiStyle;
 		writeStorage("uiStyle", uiStyle);
 	}, [uiStyle]);
+
+	useLayoutEffect(() => {
+		if (!isAuthenticated) clearShellVars(document.documentElement);
+	}, [isAuthenticated]);
 
 	useLayoutEffect(() => {
 		const root = document.documentElement;

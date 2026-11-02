@@ -135,3 +135,9 @@ export const GLASS_ONLY_VARS = [
 	"--glass-surface-strong",
 	"--glass-surface-solid",
 ];
+
+export const clearShellVars = (root) => {
+	for (const name of Object.keys(glassShellVars(true, null))) {
+		root.style.removeProperty(name);
+	}
+};

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	ambientColours,
+	clearShellVars,
 	glassShellVars,
 	hexToRgba,
 	normaliseUiStyle,
@@ -78,5 +79,19 @@ describe("glassShellVars", () => {
 		expect(glassShellVars(false)["--card-bg"]).toBe("rgba(255, 255, 255, 0.9)");
 		expect(glassShellVars(false)["--sidebar-blur"]).toBe("none");
 		vi.unstubAllGlobals();
+	});
+});
+
+describe("clearShellVars", () => {
+	it("removes every variable the shell sets on the root element", () => {
+		const root = document.createElement("div");
+		for (const [name, value] of Object.entries(glassShellVars(true, null))) {
+			root.style.setProperty(name, value);
+		}
+		root.style.setProperty("--app-header-h", "56px");
+		clearShellVars(root);
+		expect(root.style.getPropertyValue("--theme-button-bg")).toBe("");
+		expect(root.style.getPropertyValue("--glass-surface-solid")).toBe("");
+		expect(root.style.getPropertyValue("--app-header-h")).toBe("56px");
 	});
 });
