@@ -61,6 +61,7 @@ func (h *RepositoriesHandler) List(w http.ResponseWriter, r *http.Request) {
 		Search: search,
 		Status: q.Get("status"),
 		Type:   q.Get("type"),
+		Stale:  parseBoolQuery(q.Get("stale")),
 		Limit:  parseIntQuery(r, "limit", 50),
 		Offset: parseIntQuery(r, "offset", 0),
 		Sort:   q.Get("sort"),

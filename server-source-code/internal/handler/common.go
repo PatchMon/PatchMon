@@ -124,3 +124,8 @@ func clampPageForLimit(page, limit int) int {
 	}
 	return page
 }
+
+func parseBoolQuery(s string) bool {
+	b, err := strconv.ParseBool(s)
+	return err == nil && b
+}
