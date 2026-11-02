@@ -26,7 +26,6 @@ export const buildAssetNavItems = ({
 			href: "/hosts",
 			icon: Server,
 			hostsBadge: true,
-			addHost: canManageHosts(),
 		});
 		inventoryChildren.push({
 			name: "Repos",
@@ -49,6 +48,7 @@ export const buildAssetNavItems = ({
 			href: inventoryChildren[0].href,
 			icon: Boxes,
 			hostsBadge: canViewHosts(),
+			addHost: canViewHosts() && canManageHosts(),
 			matchPaths: inventoryChildren.map((child) => child.href),
 			children: inventoryChildren,
 		});
