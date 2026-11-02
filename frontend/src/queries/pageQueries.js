@@ -15,3 +15,46 @@ export const hostCountsQuery = {
 	queryKey: ["hostCounts"],
 	queryFn: () => dashboardAPI.getHostCounts().then((res) => res.data),
 };
+
+export const HOSTS_CHUNK_SIZE = 500;
+
+export const HOSTS_ALL_STALE_TIME = 5 * 60 * 1000;
+
+export const flattenHostChunks = (pages) => {
+	const seen = new Set();
+	const items = [];
+	for (const page of pages || []) {
+		for (const item of page?.items || []) {
+			if (seen.has(item.id)) continue;
+			seen.add(item.id);
+			items.push(item);
+		}
+	}
+	return items;
+};
+
+export const nextHostChunkOffset = (lastPage, allPages) => {
+	const received = allPages.reduce(
+		(sum, page) => sum + (page?.items?.length || 0),
+		0,
+	);
+	const total = lastPage?.total ?? 0;
+	if (!lastPage?.items?.length || received >= total) return undefined;
+	return received;
+};
+
+export const hostsAllQuery = (params) => ({
+	queryKey: ["hosts", "all", params],
+	queryFn: ({ pageParam, signal }) =>
+		dashboardAPI
+			.getHosts(
+				{ ...params, limit: HOSTS_CHUNK_SIZE, offset: pageParam },
+				{ signal },
+			)
+			.then((res) => res.data),
+	initialPageParam: 0,
+	getNextPageParam: nextHostChunkOffset,
+	staleTime: HOSTS_ALL_STALE_TIME,
+	refetchOnWindowFocus: false,
+	refetchOnReconnect: false,
+});

@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Hosts from "../../pages/Hosts";
 import { dashboardAPI, userPreferencesAPI } from "../../utils/api";
+import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
 const { HOSTS } = vi.hoisted(() => {
 	const host = (overrides) => ({
@@ -107,6 +108,7 @@ const desktopRow = (name) =>
 		.find(Boolean);
 
 beforeEach(() => {
+	setViewport(DESKTOP_WIDTH);
 	localStorage.clear();
 	userPreferencesAPI.get.mockImplementation(() =>
 		Promise.resolve({ data: {} }),

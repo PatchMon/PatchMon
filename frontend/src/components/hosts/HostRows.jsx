@@ -1,0 +1,652 @@
+import {
+	AlertTriangle,
+	CheckCircle,
+	CheckSquare,
+	Container,
+	ExternalLink,
+	RotateCcw,
+	Shield,
+	Square,
+} from "lucide-react";
+import { memo } from "react";
+import { Link } from "react-router-dom";
+import { formatLiveUptime, formatRelativeTime } from "../../utils/api";
+import {
+	hasConfigVersionMismatch,
+	hasHostIdMismatch,
+	hasIdentityConflict,
+} from "../../utils/hostIdentity";
+import { deriveReportingState } from "../../utils/hostStatus";
+import { getOSDisplayName, OSIcon } from "../../utils/osIcons.jsx";
+import HostStatusPills from "../HostStatusPills";
+import {
+	AgentVersionIndicators,
+	ConfigVersionValue,
+} from "../host/HostIdentity";
+import InlineEdit from "../InlineEdit";
+import InlineMultiGroupEdit from "../InlineMultiGroupEdit";
+import InlineToggle from "../InlineToggle";
+import Tooltip from "../ui/Tooltip";
+
+export const CENTRED_COLUMNS = new Set([
+	"select",
+	"auto_update",
+	"ws_status",
+	"integrations",
+	"status",
+	"needs_reboot",
+	"updates",
+	"security_updates",
+	"actions",
+]);
+
+export const getColumnAlignment = (columnId) =>
+	CENTRED_COLUMNS.has(columnId)
+		? { text: "text-center", justify: "justify-center" }
+		: { text: "text-left", justify: "justify-start" };
+
+export const COLUMN_SORT_KEYS = {
+	host: "friendlyName",
+	hostname: "hostname",
+	ip: "ip",
+	group: "group",
+	os: "os",
+	os_version: "os_version",
+	agent_version: "agent_version",
+	config_version: "config_version",
+	integrations: "integrations",
+	status: "status",
+	needs_reboot: "needs_reboot",
+	uptime: "uptime",
+	updates: "updates",
+	security_updates: "security_updates",
+	last_update: "last_update",
+};
+
+export const COLUMN_TITLES = {
+	host: "Friendly name",
+	hostname: "System hostname",
+	ip: "IP address",
+	agent_version: "Agent version",
+	config_version: "Agent config version",
+	auto_update: "Agent auto-update",
+	ws_status: "WebSocket connection status",
+	status: "Reporting status",
+	needs_reboot: "Reboot required",
+	security_updates: "Security updates",
+	ssg_version: "SCAP Security Guide content version",
+	last_update: "Last report received",
+};
+
+export const CELL_DIVIDER =
+	"border-l border-secondary-200/60 dark:border-white/5";
+
+const shallowEqual = (a, b) => {
+	if (Object.is(a, b)) return true;
+	if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+	const keysA = Object.keys(a);
+	if (keysA.length !== Object.keys(b).length) return false;
+	return keysA.every((key) => Object.is(a[key], b[key]));
+};
+
+export const rowPropsEqual = (prev, next) => {
+	const keys = Object.keys(next);
+	if (keys.length !== Object.keys(prev).length) return false;
+	return keys.every((key) =>
+		key === "wsStatus"
+			? shallowEqual(prev.wsStatus, next.wsStatus)
+			: Object.is(prev[key], next[key]),
+	);
+};
+
+const renderHostCell = (column, host, p) => {
+	const {
+		isSelected,
+		wsStatus: wsEntry,
+		tickNow,
+		globalAutoUpdate,
+		hostGroups,
+		hostDownThresholdSeconds,
+		updateIntervalMinutes,
+		onSelect,
+		onRename,
+		onGroupsChange,
+		onAutoUpdateToggle,
+		onNavigate,
+	} = p;
+	switch (column.id) {
+		case "select":
+			return (
+				<button
+					type="button"
+					onClick={() => onSelect(host.id)}
+					aria-label={`Select ${host.friendly_name}`}
+					aria-pressed={isSelected}
+					className="inline-flex items-center gap-2 hover:text-secondary-700"
+				>
+					{isSelected ? (
+						<CheckSquare className="h-4 w-4 text-primary-600" />
+					) : (
+						<Square className="h-4 w-4 text-secondary-400" />
+					)}
+				</button>
+			);
+		case "host":
+			return (
+				<InlineEdit
+					value={host.friendly_name}
+					onSave={(newName) => onRename(host.id, newName)}
+					placeholder="Enter friendly name..."
+					maxLength={100}
+					linkTo={`/hosts/${host.id}`}
+					validate={(value) => {
+						if (!value.trim()) return "Friendly name is required";
+						if (value.trim().length < 1)
+							return "Friendly name must be at least 1 character";
+						if (value.trim().length > 100)
+							return "Friendly name must be less than 100 characters";
+						return null;
+					}}
+					className="w-full"
+				/>
+			);
+		case "hostname":
+			return (
+				<div className="text-sm font-mono">
+					{host.hostname ? (
+						<Link
+							to={`/hosts/${host.id}`}
+							className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 hover:underline cursor-pointer transition-colors"
+							title="View details"
+						>
+							{host.hostname}
+						</Link>
+					) : (
+						<span className="text-secondary-900 dark:text-white">N/A</span>
+					)}
+				</div>
+			);
+		case "ip":
+			return (
+				<div className="text-sm text-secondary-900 dark:text-white">
+					{host.ip || "N/A"}
+				</div>
+			);
+		case "group": {
+			const groupIds =
+				host.host_group_memberships?.map(
+					(membership) => membership.host_groups.id,
+				) || [];
+			return (
+				<InlineMultiGroupEdit
+					key={`${host.id}-${groupIds.join(",")}`}
+					value={groupIds}
+					onSave={(newGroupIds) => onGroupsChange(host.id, newGroupIds)}
+					options={hostGroups || []}
+					placeholder="Select groups..."
+					className="w-full"
+					compactWhenCrowded
+				/>
+			);
+		}
+		case "os":
+			return (
+				<div className="flex items-center gap-2 text-sm text-secondary-900 dark:text-white">
+					<OSIcon osType={host.os_type} className="h-4 w-4" />
+					<span>{getOSDisplayName(host.os_type)}</span>
+				</div>
+			);
+		case "os_version":
+			return (
+				<div className="text-sm text-secondary-900 dark:text-white">
+					{host.os_version || "N/A"}
+				</div>
+			);
+		case "agent_version":
+			return (
+				<div className="flex items-center gap-1.5 text-sm text-secondary-900 dark:text-white">
+					<span>{host.agent_version || "N/A"}</span>
+					<AgentVersionIndicators host={host} />
+				</div>
+			);
+		case "config_version":
+			return (
+				<div className="text-sm text-secondary-900 dark:text-white">
+					<ConfigVersionValue host={host} emptyLabel="N/A" />
+				</div>
+			);
+		case "auto_update":
+			return (
+				<div className="flex items-center justify-center gap-1">
+					<InlineToggle
+						value={host.auto_update}
+						onSave={(autoUpdate) => onAutoUpdateToggle(host, autoUpdate)}
+						showLabel={false}
+						ariaLabel={`Agent auto-update for ${host.friendly_name}`}
+					/>
+					{!globalAutoUpdate && host.auto_update && (
+						<span
+							className="text-amber-500 dark:text-amber-400"
+							title="Global auto-updates disabled in Settings > Agent Updates"
+						>
+							<AlertTriangle className="h-4 w-4" />
+						</span>
+					)}
+				</div>
+			);
+		case "ws_status": {
+			const wsStatus = wsEntry;
+			if (!wsStatus) {
+				return (
+					<span className="badge badge-secondary">
+						<span className="w-2 h-2 bg-secondary-400 rounded-full mr-1.5" />
+						Unknown
+					</span>
+				);
+			}
+			const seconds = wsStatus.disconnected_seconds_ago;
+			const withinGrace =
+				typeof seconds === "number" && seconds <= hostDownThresholdSeconds;
+			const protocol = wsStatus.secure ? "WSS" : "WS";
+			const security = wsStatus.secure ? "secure" : "not secure";
+			let badgeClass;
+			let ariaLabel;
+			let tooltipText;
+			if (wsStatus.connected) {
+				badgeClass =
+					"badge bg-success-100 text-success-800 dark:bg-success-900 dark:text-success-200";
+				ariaLabel = `WebSocket connected, ${security}`;
+				tooltipText = `WebSocket connected${
+					wsStatus.secure ? " (secure)" : ""
+				}. Real-time control channel is active.`;
+			} else if (withinGrace) {
+				badgeClass =
+					"badge bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200";
+				ariaLabel = `WebSocket disconnected, ${security}, within grace window`;
+				tooltipText = `WebSocket disconnected (${Math.round(seconds)}s). Within the ${hostDownThresholdSeconds}s grace window, the agent may be reconnecting.`;
+			} else {
+				badgeClass =
+					"badge bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200";
+				ariaLabel = `WebSocket disconnected, ${security}`;
+				tooltipText =
+					typeof seconds === "number"
+						? `WebSocket has been disconnected for ${Math.round(seconds)}s (threshold: ${hostDownThresholdSeconds}s).`
+						: `WebSocket disconnected, duration unknown (likely past the ${hostDownThresholdSeconds}s threshold). The server may have restarted while the agent was already offline.`;
+			}
+			return (
+				<Tooltip content={tooltipText}>
+					<button
+						type="button"
+						aria-label={ariaLabel}
+						data-ws-state={wsStatus.connected ? "connected" : "disconnected"}
+						className={`${badgeClass} font-semibold cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
+						onClick={(e) => e.preventDefault()}
+					>
+						{protocol}
+					</button>
+				</Tooltip>
+			);
+		}
+		case "integrations":
+			return (
+				<div className="flex items-center justify-center gap-1">
+					{host.docker_enabled && (
+						<span
+							className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
+							title="Docker monitoring enabled"
+						>
+							<Container className="h-3 w-3" />
+						</span>
+					)}
+					{host.compliance_enabled && (
+						<span
+							className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200"
+							title="Compliance scanning enabled"
+						>
+							<Shield className="h-3 w-3" />
+						</span>
+					)}
+					{!host.docker_enabled && !host.compliance_enabled && (
+						<span className="text-xs text-secondary-400 dark:text-white">
+							-
+						</span>
+					)}
+				</div>
+			);
+		case "status": {
+			const wsConnectedOrUnknown =
+				wsEntry === undefined || wsEntry?.connected === true;
+			const reportingState = deriveReportingState(
+				host,
+				wsConnectedOrUnknown,
+				updateIntervalMinutes,
+			);
+			const lastUpdateRel = formatRelativeTime(host.last_update);
+			let badgeClass;
+			let label;
+			let tooltipText;
+			if (reportingState === "awaiting") {
+				badgeClass =
+					"badge bg-secondary-100 text-secondary-700 dark:bg-secondary-700 dark:text-secondary-200";
+				label = "Awaiting report";
+				tooltipText =
+					"This host has been added but its agent has not sent a report yet. Install and start the agent on the host to begin monitoring.";
+			} else if (reportingState === "reporting") {
+				badgeClass =
+					"badge bg-success-100 text-success-800 dark:bg-success-900 dark:text-success-200";
+				label = "Reporting";
+				tooltipText = `Agent reported recently. Last update: ${lastUpdateRel}.`;
+			} else if (reportingState === "overdue") {
+				badgeClass =
+					"badge bg-warning-100 text-warning-800 dark:bg-warning-900 dark:text-warning-200";
+				label = "Overdue";
+				tooltipText = `Agent has not pushed a report yet but the WebSocket is still connected, so this is likely transient. Last update: ${lastUpdateRel}.`;
+			} else {
+				badgeClass =
+					"badge bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200";
+				label = "Stale";
+				tooltipText = `Agent has not reported and the WebSocket is disconnected. Last update: ${lastUpdateRel}.`;
+			}
+			return (
+				<Tooltip content={tooltipText}>
+					<button
+						type="button"
+						className={`${badgeClass} cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
+						onClick={(e) => e.preventDefault()}
+					>
+						{label}
+					</button>
+				</Tooltip>
+			);
+		}
+		case "needs_reboot":
+			return (
+				<div className="flex justify-center">
+					{host.needs_reboot ? (
+						<Tooltip content={host.reboot_reason || "Reboot required"}>
+							<button
+								type="button"
+								className="badge bg-warning-100 text-warning-800 dark:bg-warning-900 dark:text-warning-200 gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
+								onClick={(e) => e.preventDefault()}
+							>
+								<RotateCcw className="h-3 w-3" />
+								Required
+							</button>
+						</Tooltip>
+					) : (
+						<span className="badge bg-success-100 text-success-800 dark:bg-success-900 dark:text-success-200 gap-1">
+							<CheckCircle className="h-3 w-3" />
+							No
+						</span>
+					)}
+				</div>
+			);
+		case "uptime": {
+			const live = formatLiveUptime(host.boot_time, tickNow);
+			return (
+				<div className="text-sm text-secondary-900 dark:text-white">
+					{live || host.system_uptime || "N/A"}
+				</div>
+			);
+		}
+		case "updates":
+			return (
+				<button
+					type="button"
+					onClick={() =>
+						onNavigate(`/packages?host=${host.id}&filter=outdated`)
+					}
+					className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 font-medium hover:underline"
+					title="View outdated packages for this host"
+				>
+					{host.updatesCount || 0}
+				</button>
+			);
+		case "security_updates":
+			return (
+				<button
+					type="button"
+					onClick={() =>
+						onNavigate(`/packages?host=${host.id}&filter=security-updates`)
+					}
+					className="text-sm text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 font-medium hover:underline"
+					title="View security updates for this host"
+				>
+					{host.securityUpdatesCount || 0}
+				</button>
+			);
+		case "last_update":
+			return (
+				<div className="text-sm text-secondary-500 dark:text-white">
+					{formatRelativeTime(host.last_update)}
+				</div>
+			);
+		case "ssg_version":
+			return (
+				<div className="text-sm text-secondary-500 dark:text-white">
+					{host.ssg_version || " -"}
+				</div>
+			);
+		case "notes":
+			return (
+				<div className="text-sm text-secondary-900 dark:text-white max-w-xs">
+					{host.notes ? (
+						<div className="truncate" title={host.notes}>
+							{host.notes}
+						</div>
+					) : (
+						<span className="text-secondary-400 dark:text-white italic">
+							No notes
+						</span>
+					)}
+				</div>
+			);
+		case "actions":
+			return (
+				<Link
+					to={`/hosts/${host.id}`}
+					className="text-primary-600 hover:text-primary-900 flex items-center justify-center gap-1"
+				>
+					View
+					<ExternalLink className="h-3 w-3" />
+				</Link>
+			);
+		default:
+			return null;
+	}
+};
+
+const HostTableRowImpl = (props) => {
+	const { host, columns, isSelected } = props;
+	const isInactive = (host.effectiveStatus || host.status) === "inactive";
+	let rowClasses = "row-hover";
+	if (isSelected) {
+		rowClasses = "row-selected";
+	} else if (isInactive) {
+		rowClasses += " bg-red-50 dark:bg-red-900/20";
+	}
+	rowClasses += " group-data-[selecting=true]/hosts:cursor-pointer";
+	return (
+		<tr
+			data-host-row={host.id}
+			aria-rowindex={props.rowIndex}
+			className={rowClasses}
+		>
+			{columns.map((column, columnIndex) => (
+				<td
+					key={column.id}
+					className={`px-3 sm:px-4 py-2 whitespace-nowrap ${getColumnAlignment(column.id).text} ${columnIndex > 0 ? CELL_DIVIDER : ""}`}
+				>
+					{renderHostCell(column, host, props)}
+				</td>
+			))}
+		</tr>
+	);
+};
+
+export const HostTableRow = memo(HostTableRowImpl, rowPropsEqual);
+
+const HostMobileCardImpl = ({
+	host,
+	columns: visibleColumns,
+	isSelected,
+	wsStatus,
+	hostGroups,
+	hostDownThresholdSeconds,
+	updateIntervalMinutes,
+	onSelect,
+	onNavigate,
+}) => {
+	const has = (id) => visibleColumns.some((col) => col.id === id);
+	const isInactive = (host.effectiveStatus || host.status) === "inactive";
+	const groupIds =
+		host.host_group_memberships?.map(
+			(membership) => membership.host_groups.id,
+		) || [];
+	const groups = hostGroups?.filter((g) => groupIds.includes(g.id)) || [];
+	return (
+		<div
+			data-host-row={host.id}
+			className={`card p-4 space-y-3 group-data-[selecting=true]/hosts:cursor-pointer ${
+				isSelected
+					? "ring-2 ring-primary-500 !bg-primary-50 dark:!bg-primary-900/30"
+					: isInactive
+						? "bg-red-50 dark:bg-red-900/20"
+						: ""
+			}`}
+		>
+			<div className="flex items-start justify-between gap-3">
+				<div className="flex items-center gap-2 flex-1 min-w-0">
+					{has("select") && (
+						<button
+							type="button"
+							onClick={() => onSelect(host.id)}
+							aria-label={`Select ${host.friendly_name}`}
+							aria-pressed={isSelected}
+							className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center"
+						>
+							{isSelected ? (
+								<CheckSquare className="h-5 w-5 text-primary-600" />
+							) : (
+								<Square className="h-5 w-5 text-secondary-400" />
+							)}
+						</button>
+					)}
+					<div className="flex-1 min-w-0">
+						{has("host") && (
+							<Link
+								to={`/hosts/${host.id}`}
+								className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 block truncate"
+							>
+								{host.friendly_name || "Unnamed Host"}
+							</Link>
+						)}
+						{has("hostname") && host.hostname && (
+							<div className="text-sm text-secondary-500 dark:text-white font-mono truncate">
+								{host.hostname}
+							</div>
+						)}
+					</div>
+				</div>
+				{has("actions") && (
+					<Link
+						to={`/hosts/${host.id}`}
+						className="btn-primary text-sm px-3 py-2 min-h-[44px] flex items-center gap-1 flex-shrink-0"
+					>
+						View
+						<ExternalLink className="h-4 w-4" />
+					</Link>
+				)}
+			</div>
+
+			<div className="flex items-center justify-between gap-2 flex-wrap">
+				{has("os") && (
+					<div className="flex items-center gap-2 text-sm">
+						<OSIcon osType={host.os_type} className="h-4 w-4" />
+						<span className="text-secondary-700 dark:text-white">
+							{getOSDisplayName(host.os_type)}
+						</span>
+					</div>
+				)}
+				<HostStatusPills
+					host={host}
+					wsStatus={wsStatus}
+					hostDownThresholdSeconds={hostDownThresholdSeconds}
+					updateIntervalMinutes={updateIntervalMinutes}
+					compact
+				/>
+			</div>
+
+			{(has("config_version") ||
+				hasConfigVersionMismatch(host) ||
+				hasHostIdMismatch(host) ||
+				hasIdentityConflict(host)) && (
+				<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+					<div className="flex items-center gap-1.5">
+						<span className="text-secondary-500 dark:text-white">Agent:</span>
+						<span className="text-secondary-700 dark:text-white">
+							{host.agent_version || "N/A"}
+						</span>
+						<AgentVersionIndicators host={host} />
+					</div>
+					{has("config_version") && (
+						<div className="flex items-center gap-1.5">
+							<span className="text-secondary-500 dark:text-white">
+								Config:
+							</span>
+							<span className="text-secondary-700 dark:text-white">
+								<ConfigVersionValue host={host} emptyLabel="N/A" />
+							</span>
+						</div>
+					)}
+				</div>
+			)}
+
+			<div className="flex flex-wrap items-center gap-3 text-sm">
+				{has("group") && groups.length > 0 && (
+					<div className="flex items-center gap-1 flex-wrap">
+						<span className="text-secondary-500 dark:text-white">Groups:</span>
+						{groups.map((g, idx) => (
+							<span key={g.id} className="text-secondary-700 dark:text-white">
+								{g.name}
+								{idx < groups.length - 1 ? "," : ""}
+							</span>
+						))}
+					</div>
+				)}
+			</div>
+
+			<div className="flex items-center gap-4 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+				{has("updates") && (
+					<button
+						type="button"
+						onClick={() =>
+							onNavigate(`/packages?host=${host.id}&filter=outdated`)
+						}
+						className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 font-medium min-h-[44px] flex items-center"
+					>
+						{host.updatesCount || 0} Updates
+					</button>
+				)}
+				{has("security_updates") && (
+					<button
+						type="button"
+						onClick={() =>
+							onNavigate(`/packages?host=${host.id}&filter=security-updates`)
+						}
+						className="text-sm text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300 font-medium min-h-[44px] flex items-center"
+					>
+						{host.securityUpdatesCount || 0} Security
+					</button>
+				)}
+				{has("last_update") && (
+					<div className="text-xs text-secondary-500 dark:text-white ml-auto">
+						Updated {formatRelativeTime(host.last_update)}
+					</div>
+				)}
+			</div>
+		</div>
+	);
+};
+
+export const HostMobileCard = memo(HostMobileCardImpl, rowPropsEqual);

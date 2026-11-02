@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Hosts from "../../pages/Hosts";
+import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
@@ -80,6 +81,7 @@ const isOpen = () =>
 const searchInput = () => screen.getByPlaceholderText(/search hosts, ip/i);
 
 beforeEach(() => {
+	setViewport(DESKTOP_WIDTH);
 	localStorage.clear();
 	vi.stubGlobal(
 		"fetch",

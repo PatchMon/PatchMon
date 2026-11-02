@@ -10,6 +10,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Hosts from "../../pages/Hosts";
 import { dashboardAPI } from "../../utils/api";
+import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
@@ -100,6 +101,7 @@ const openFilters = async () => {
 };
 
 beforeEach(() => {
+	setViewport(DESKTOP_WIDTH);
 	dashboardAPI.getHosts.mockClear();
 	localStorage.clear();
 	vi.stubGlobal(

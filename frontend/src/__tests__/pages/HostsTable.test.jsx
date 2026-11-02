@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Hosts from "../../pages/Hosts";
 import { userPreferencesAPI } from "../../utils/api";
+import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
@@ -92,6 +93,7 @@ const stubWsStatus = (data) => {
 const isSelected = (row) => row.classList.contains("row-selected");
 
 beforeEach(() => {
+	setViewport(DESKTOP_WIDTH);
 	localStorage.clear();
 	vi.stubGlobal(
 		"fetch",
@@ -112,7 +114,10 @@ describe("Hosts table row selection", () => {
 		const [first] = rows(container);
 		fireEvent.click(within(first).getAllByRole("cell")[3]);
 		expect(isSelected(first)).toBe(false);
-		expect(first.className).not.toContain("cursor-pointer");
+		expect(first.closest("[data-selecting]")).toHaveAttribute(
+			"data-selecting",
+			"false",
+		);
 	});
 
 	it("toggles a row from its whitespace once selection mode is on", async () => {
@@ -123,6 +128,10 @@ describe("Hosts table row selection", () => {
 			within(first).getByRole("button", { name: "Select alpha" }),
 		);
 		expect(isSelected(first)).toBe(true);
+		expect(second.closest("[data-selecting]")).toHaveAttribute(
+			"data-selecting",
+			"true",
+		);
 		expect(second.className).toContain("cursor-pointer");
 
 		fireEvent.click(within(second).getAllByRole("cell")[3]);

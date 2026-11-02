@@ -114,9 +114,12 @@ api.interceptors.response.use(
 export const dashboardAPI = {
 	getStats: () => api.get("/dashboard/stats"),
 	getNavigationStats: () => api.get("/dashboard/navigation-stats"),
-	getHosts: (params = {}) => {
+	getHosts: (params = {}, config) => {
 		const queryString = new URLSearchParams(params).toString();
-		return api.get(`/dashboard/hosts${queryString ? `?${queryString}` : ""}`);
+		return api.get(
+			`/dashboard/hosts${queryString ? `?${queryString}` : ""}`,
+			config,
+		);
 	},
 	getHostOptions: (params = {}) => api.get("/hosts/options", { params }),
 	// Cheap host counts for the sidebar / navbar widgets — runs as a single
