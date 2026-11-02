@@ -10,23 +10,17 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	Clock,
-	Container,
 	CreditCard,
 	GitBranch,
-	HardDrive,
 	History,
-	Layers,
 	LayoutDashboard,
 	Link2,
 	ListChecks,
 	LogOut,
 	Menu,
-	Network,
-	Package,
 	Plus,
 	RefreshCw,
 	Search,
-	Server,
 	Settings,
 	Shield,
 	UserCircle,
@@ -54,7 +48,12 @@ import {
 	consumeShellEntrance,
 } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
-import { isNavChildActive } from "../utils/navActive";
+import {
+	findActiveExpandable,
+	isNavChildActive,
+	isNavItemActive,
+} from "../utils/navActive";
+import { buildAssetNavItems } from "../utils/navAssets";
 import { prefetchRoute, warmPages } from "../utils/routePrefetch";
 import DonateModal from "./DonateModal";
 import AmbientBackground from "./glass/AmbientBackground";
@@ -343,32 +342,19 @@ const Layout = ({ children }) => {
 		}
 
 		// Assets section
-		if (canViewHosts() || canViewPackages()) {
-			const assetItems = [];
-
-			if (canViewHosts()) {
-				assetItems.push({ name: "Hosts", href: "/hosts", icon: Server });
-				assetItems.push({
-					name: "Repos",
-					href: "/repositories",
-					icon: GitBranch,
-				});
-			}
-
-			if (canViewPackages()) {
-				assetItems.push({
-					name: "Packages",
-					href: "/packages",
-					icon: Package,
-				});
-			}
-
-			if (assetItems.length > 0) {
-				nav.push({
-					section: "ASSETS",
-					items: assetItems,
-				});
-			}
+		const assetItems = buildAssetNavItems({
+			canViewHosts,
+			canViewPackages,
+			canViewReports,
+			canManageHosts,
+			hasModule,
+			getRequiredTier,
+		});
+		if (assetItems.length > 0) {
+			nav.push({
+				section: "ASSETS",
+				items: assetItems,
+			});
 		}
 
 		// Operations section
@@ -489,31 +475,6 @@ const Layout = ({ children }) => {
 				});
 			}
 
-			// Docker container monitoring is a Plus-tier feature (module key: "docker").
-			if (canViewReports()) {
-				const dockerLocked = !hasModule("docker");
-				opsItems.push({
-					name: "Docker",
-					href: "/docker",
-					icon: Container,
-					new: !dockerLocked,
-					lockedModule: dockerLocked ? "docker" : null,
-					lockedTier: dockerLocked ? getRequiredTier("docker") : null,
-					children: [
-						{ name: "Stacks", href: "/docker?tab=stacks", icon: Layers },
-						{
-							name: "Containers",
-							href: "/docker?tab=containers",
-							icon: Container,
-						},
-						{ name: "Images", href: "/docker?tab=images", icon: Package },
-						{ name: "Volumes", href: "/docker?tab=volumes", icon: HardDrive },
-						{ name: "Networks", href: "/docker?tab=networks", icon: Network },
-						{ name: "Hosts", href: "/docker?tab=hosts", icon: Server },
-					],
-				});
-			}
-
 			if (opsItems.length > 0) {
 				nav.push({
 					section: "OPERATIONS",
@@ -580,37 +541,18 @@ const Layout = ({ children }) => {
 	const isActive = (path) =>
 		location.pathname === path ||
 		(path !== "/" && location.pathname.startsWith(`${path}/`));
+	const isItemActive = (item) => isNavItemActive(location.pathname, item);
 
-	// Auto-expand the nav item matching the current path on navigation
-	const prevPathnameRef = useRef(location.pathname);
+	const prevPathnameRef = useRef(null);
 	useEffect(() => {
 		const path = location.pathname;
-		const prevPath = prevPathnameRef.current;
-		prevPathnameRef.current = path;
-
-		// Only auto-expand when navigating to a different base path
-		if (path === prevPath) return;
-
-		// Find which expandable item matches the new path
-		let matched = null;
-		for (const item of navigation) {
-			if (item.items) {
-				for (const sub of item.items) {
-					if (
-						sub.children &&
-						(path === sub.href ||
-							(sub.href !== "/" && path.startsWith(`${sub.href}/`)))
-					) {
-						matched = sub.name;
-						break;
-					}
-				}
-			}
-			if (matched) break;
+		if (prevPathnameRef.current === null) {
+			if (!navigation.some((item) => item.items)) return;
+		} else if (prevPathnameRef.current === path) {
+			return;
 		}
-
-		// Expand the matched item, or collapse if navigating to an unrelated page
-		setExpandedNav(matched);
+		prevPathnameRef.current = path;
+		setExpandedNav(findActiveExpandable(navigation, path));
 	}, [location.pathname, navigation]);
 
 	// Get page title based on current route
@@ -1195,231 +1137,183 @@ const Layout = ({ children }) => {
 								{item.items.map((subItem) => {
 									return (
 										<li key={subItem.name}>
-											{subItem.name === "Hosts" && canManageHosts() ? (
-												// Special handling for Hosts item with integrated + button
-												<div className="flex items-center gap-1">
-													<Link
-														to={subItem.href}
-														data-nav-active={
-															isActive(subItem.href) || undefined
+											<Link
+												to={subItem.href}
+												data-nav-active={isItemActive(subItem) || undefined}
+												className={`group flex items-center gap-x-2.5 rounded-lg text-sm leading-6 font-medium transition-all duration-200 min-h-[36px] ${
+													isItemActive(subItem)
+														? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
+														: "text-secondary-700 dark:text-secondary-200 hover:text-primary-700 dark:hover:text-primary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700"
+												} ${sidebarCollapsed ? "justify-center px-2 py-1.5 relative" : "px-2 py-2"} ${
+													subItem.comingSoon
+														? "opacity-50 cursor-not-allowed"
+														: ""
+												}`}
+												title={sidebarCollapsed ? subItem.name : ""}
+												onMouseEnter={() =>
+													!subItem.comingSoon && prefetchRoute(subItem.href)
+												}
+												onClick={(e) => {
+													if (subItem.comingSoon) {
+														e.preventDefault();
+														return;
+													}
+													if (subItem.children) {
+														if (subItem.href.startsWith("#")) {
+															e.preventDefault();
 														}
-														className={`group flex items-center gap-x-2.5 rounded-lg text-sm leading-6 font-medium transition-all duration-200 flex-1 min-h-[36px] ${
-															isActive(subItem.href)
-																? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
-																: "text-secondary-700 dark:text-secondary-200 hover:text-primary-700 dark:hover:text-primary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700"
-														} ${sidebarCollapsed ? "justify-center px-2 py-1.5" : "px-2 py-2"}`}
-														onMouseEnter={() => prefetchRoute(subItem.href)}
-														title={sidebarCollapsed ? subItem.name : ""}
-													>
-														<subItem.icon
-															className={`h-5 w-5 shrink-0 ${sidebarCollapsed ? "mx-auto" : ""}`}
-														/>
-														{!sidebarCollapsed && (
-															<span className="truncate flex items-center gap-2 flex-1">
-																{subItem.name}
-																{subItem.name === "Hosts" && (
-																	<HostsNavBadge
-																		total={hostsBadgeTotal}
-																		connected={hostsConnected}
-																	/>
-																)}
-																{/* {subItem.name === "Packages" &&
-																				stats?.cards?.totalOutdatedPackages !==
-																					undefined && (
-																					<span className="ml-2 inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-secondary-100 text-secondary-700">
-																						{stats.cards.totalOutdatedPackages}
-																					</span>
-																				)} */}
-																{/* {subItem.name === "Repos" &&
-																				stats?.cards?.totalRepos !==
-																					undefined && (
-																					<span className="ml-2 inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-secondary-100 text-secondary-700">
-																						{stats.cards.totalRepos}
-																					</span>
-																				)} */}
-															</span>
-														)}
-														{!sidebarCollapsed && (
-															<button
-																type="button"
-																onClick={(e) => {
-																	e.preventDefault();
-																	handleAddHost();
-																}}
-																className="ml-auto flex items-center justify-center w-5 h-5 rounded-full border-2 border-current opacity-60 hover:opacity-100 transition-all duration-200 self-center"
-																title="Add Host"
-															>
-																<Plus className="h-3 w-3" />
-															</button>
-														)}
-													</Link>
+														setExpandedNav(
+															expandedNav === subItem.name
+																? null
+																: subItem.name,
+														);
+													}
+												}}
+											>
+												<div
+													className={`flex items-center ${sidebarCollapsed ? "justify-center" : ""}`}
+												>
+													<subItem.icon
+														className={`h-5 w-5 shrink-0 ${sidebarCollapsed ? "mx-auto" : ""}`}
+													/>
+													{sidebarCollapsed && subItem.showUpgradeIcon && (
+														<UpgradeNotificationIcon className="h-3 w-3 absolute -top-1 -right-1" />
+													)}
 												</div>
-											) : (
-												// Standard navigation item
-												<>
-													<Link
-														to={subItem.href}
-														data-nav-active={
-															isActive(subItem.href) || undefined
-														}
-														className={`group flex items-center gap-x-2.5 rounded-lg text-sm leading-6 font-medium transition-all duration-200 min-h-[36px] ${
-															isActive(subItem.href)
-																? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
-																: "text-secondary-700 dark:text-secondary-200 hover:text-primary-700 dark:hover:text-primary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700"
-														} ${sidebarCollapsed ? "justify-center px-2 py-1.5 relative" : "px-2 py-2"} ${
-															subItem.comingSoon
-																? "opacity-50 cursor-not-allowed"
-																: ""
-														}`}
-														title={sidebarCollapsed ? subItem.name : ""}
-														onMouseEnter={() =>
-															!subItem.comingSoon && prefetchRoute(subItem.href)
-														}
-														onClick={(e) => {
-															if (subItem.comingSoon) {
-																e.preventDefault();
-																return;
-															}
-															if (subItem.children) {
-																if (subItem.href.startsWith("#")) {
-																	e.preventDefault();
-																}
-																setExpandedNav(
-																	expandedNav === subItem.name
-																		? null
-																		: subItem.name,
-																);
-															}
-														}}
-													>
-														<div
-															className={`flex items-center ${sidebarCollapsed ? "justify-center" : ""}`}
-														>
-															<subItem.icon
-																className={`h-5 w-5 shrink-0 ${sidebarCollapsed ? "mx-auto" : ""}`}
-															/>
-															{sidebarCollapsed && subItem.showUpgradeIcon && (
-																<UpgradeNotificationIcon className="h-3 w-3 absolute -top-1 -right-1" />
+												{!sidebarCollapsed && (
+													<span className="truncate flex items-center gap-2 flex-1">
+														{subItem.name}
+														{subItem.hostsBadge &&
+															expandedNav !== subItem.name && (
+																<HostsNavBadge
+																	total={hostsBadgeTotal}
+																	connected={hostsConnected}
+																/>
 															)}
-														</div>
-														{!sidebarCollapsed && (
-															<span className="truncate flex items-center gap-2 flex-1">
-																{subItem.name}
-																{subItem.name === "Hosts" && (
-																	<HostsNavBadge
-																		total={hostsBadgeTotal}
-																		connected={hostsConnected}
-																	/>
-																)}
-																{subItem.name === "Reporting" && alertStats && (
-																	<div className="ml-2 flex items-center gap-0.5">
-																		{(alertStats.informational || 0) > 0 && (
-																			<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200">
-																				{alertStats.informational}
-																			</span>
-																		)}
-																		{(alertStats.warning || 0) > 0 && (
-																			<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-200">
-																				{alertStats.warning}
-																			</span>
-																		)}
-																		{(alertStats.error || 0) > 0 && (
-																			<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-200">
-																				{alertStats.error}
-																			</span>
-																		)}
-																		{(alertStats.critical || 0) > 0 && (
-																			<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200">
-																				{alertStats.critical}
-																			</span>
-																		)}
-																	</div>
-																)}
-																{subItem.comingSoon && (
-																	<span className="text-xs bg-secondary-100 text-secondary-600 px-1.5 py-0.5 rounded">
-																		Soon
+														{subItem.name === "Reporting" && alertStats && (
+															<div className="ml-2 flex items-center gap-0.5">
+																{(alertStats.informational || 0) > 0 && (
+																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200">
+																		{alertStats.informational}
 																	</span>
 																)}
-																{subItem.alpha && (
-																	<span className="text-[10px] bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded font-medium leading-tight">
-																		Alpha
+																{(alertStats.warning || 0) > 0 && (
+																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-200">
+																		{alertStats.warning}
 																	</span>
 																)}
-																{subItem.beta && (
-																	<span className="text-[10px] bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 px-1 py-px rounded font-medium leading-tight">
-																		Beta
+																{(alertStats.error || 0) > 0 && (
+																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-200">
+																		{alertStats.error}
 																	</span>
 																)}
-																{subItem.new && (
-																	<span className="text-[10px] bg-green-50 dark:bg-green-900/50 text-green-600 dark:text-green-300 px-1 py-px rounded font-medium leading-tight">
-																		New
+																{(alertStats.critical || 0) > 0 && (
+																	<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200">
+																		{alertStats.critical}
 																	</span>
 																)}
-																{subItem.lockedTier && (
-																	<TierBadge tier={subItem.lockedTier} />
-																)}
-																{subItem.showUpgradeIcon && (
-																	<UpgradeNotificationIcon className="h-3 w-3" />
-																)}
-																{subItem.children && !sidebarCollapsed && (
-																	<ChevronDown
-																		className={`ml-auto h-4 w-4 shrink-0 text-secondary-400 transition-transform duration-200 ${
-																			expandedNav === subItem.name
-																				? "rotate-180"
-																				: ""
-																		}`}
-																	/>
-																)}
+															</div>
+														)}
+														{subItem.comingSoon && (
+															<span className="text-xs bg-secondary-100 text-secondary-600 px-1.5 py-0.5 rounded">
+																Soon
 															</span>
 														)}
-													</Link>
-													{/* Expandable children */}
-													{subItem.children &&
-														!sidebarCollapsed &&
-														expandedNav === subItem.name && (
-															<ul className="ml-7 mt-0.5 space-y-0.5 border-l border-secondary-200 dark:border-secondary-700 pl-2">
-																{subItem.children.map((child) => (
-																	<li key={child.name}>
-																		{child.external ? (
-																			<a
-																				href={child.href}
-																				target={
-																					child.href.startsWith("mailto:")
-																						? undefined
-																						: "_blank"
-																				}
-																				rel="noopener noreferrer"
-																				className="block text-[13px] py-1 px-2 rounded transition-colors text-secondary-500 dark:text-white hover:text-secondary-900 dark:hover:text-primary-400"
-																			>
-																				{child.name}
-																			</a>
-																		) : (
-																			<Link
-																				to={child.href}
-																				className={navChildClass(
-																					isNavChildActive(
-																						location,
-																						subItem,
-																						child,
-																					),
-																					false,
-																				)}
-																			>
-																				{child.icon && (
-																					<child.icon className="h-4 w-4 shrink-0" />
-																				)}
-																				<span>{child.name}</span>
-																				{child.lockedTier && (
-																					<TierBadge tier={child.lockedTier} />
-																				)}
-																			</Link>
-																		)}
-																	</li>
-																))}
-															</ul>
+														{subItem.alpha && (
+															<span className="text-[10px] bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded font-medium leading-tight">
+																Alpha
+															</span>
 														)}
-												</>
-											)}
+														{subItem.beta && (
+															<span className="text-[10px] bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 px-1 py-px rounded font-medium leading-tight">
+																Beta
+															</span>
+														)}
+														{subItem.lockedTier && (
+															<TierBadge tier={subItem.lockedTier} />
+														)}
+														{subItem.showUpgradeIcon && (
+															<UpgradeNotificationIcon className="h-3 w-3" />
+														)}
+														{subItem.children && !sidebarCollapsed && (
+															<ChevronDown
+																className={`ml-auto h-4 w-4 shrink-0 text-secondary-400 transition-transform duration-200 ${
+																	expandedNav === subItem.name
+																		? "rotate-180"
+																		: ""
+																}`}
+															/>
+														)}
+													</span>
+												)}
+											</Link>
+											{/* Expandable children */}
+											{subItem.children &&
+												!sidebarCollapsed &&
+												expandedNav === subItem.name && (
+													<ul className="ml-7 mt-0.5 space-y-0.5 border-l border-secondary-200 dark:border-secondary-700 pl-2">
+														{subItem.children.map((child) => (
+															<li key={child.name}>
+																{child.external ? (
+																	<a
+																		href={child.href}
+																		target={
+																			child.href.startsWith("mailto:")
+																				? undefined
+																				: "_blank"
+																		}
+																		rel="noopener noreferrer"
+																		className="block text-[13px] py-1 px-2 rounded transition-colors text-secondary-500 dark:text-white hover:text-secondary-900 dark:hover:text-primary-400"
+																	>
+																		{child.name}
+																	</a>
+																) : (
+																	<Link
+																		to={child.href}
+																		onMouseEnter={() =>
+																			prefetchRoute(child.href)
+																		}
+																		className={navChildClass(
+																			isNavChildActive(
+																				location,
+																				subItem,
+																				child,
+																			),
+																			false,
+																		)}
+																	>
+																		{child.icon && (
+																			<child.icon className="h-4 w-4 shrink-0" />
+																		)}
+																		<span>{child.name}</span>
+																		{child.hostsBadge && (
+																			<HostsNavBadge
+																				total={hostsBadgeTotal}
+																				connected={hostsConnected}
+																			/>
+																		)}
+																		{child.addHost && (
+																			<button
+																				type="button"
+																				onClick={(e) => {
+																					e.preventDefault();
+																					handleAddHost();
+																				}}
+																				className="ml-auto flex items-center justify-center w-4 h-4 rounded-full border-2 border-current opacity-60 hover:opacity-100 transition-all duration-200"
+																				title="Add Host"
+																			>
+																				<Plus className="h-2.5 w-2.5" />
+																			</button>
+																		)}
+																		{child.lockedTier && (
+																			<TierBadge tier={child.lockedTier} />
+																		)}
+																	</Link>
+																)}
+															</li>
+														))}
+													</ul>
+												)}
 										</li>
 									);
 								})}
@@ -1478,188 +1372,157 @@ const Layout = ({ children }) => {
 									.filter((subItem) => !subItem.comingSoon)
 									.map((subItem) => (
 										<div key={subItem.name}>
-											{subItem.name === "Hosts" && canManageHosts() ? (
-												// Special handling for Hosts item with integrated + button (mobile)
-												<Link
-													to={subItem.href}
-													className={`group flex items-center px-2 py-3 text-sm font-medium rounded-md min-h-[44px] ${
-														isActive(subItem.href)
-															? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
-															: "text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 hover:text-secondary-900 dark:hover:text-white"
-													}`}
-													onMouseEnter={() => prefetchRoute(subItem.href)}
-													onClick={() => setSidebarOpen(false)}
-												>
-													<subItem.icon className="mr-3 h-5 w-5" />
-													<span className="flex items-center gap-2 flex-1">
-														{subItem.name}
-														{subItem.name === "Hosts" && (
+											<Link
+												to={subItem.href}
+												className={`group flex items-center px-2 py-2 text-sm font-medium rounded-md ${
+													isItemActive(subItem)
+														? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
+														: "text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 hover:text-secondary-900 dark:hover:text-white"
+												} ${subItem.comingSoon ? "opacity-50 cursor-not-allowed" : ""}`}
+												onMouseEnter={() =>
+													!subItem.comingSoon && prefetchRoute(subItem.href)
+												}
+												onClick={(e) => {
+													if (subItem.comingSoon) {
+														e.preventDefault();
+														return;
+													}
+													if (subItem.children) {
+														if (subItem.href.startsWith("#")) {
+															e.preventDefault();
+														}
+														setExpandedNav(
+															expandedNav === subItem.name
+																? null
+																: subItem.name,
+														);
+													} else if (!subItem.href.startsWith("/settings")) {
+														setSidebarOpen(false);
+													}
+												}}
+											>
+												<subItem.icon className="mr-3 h-5 w-5" />
+												<span className="flex items-center gap-2 flex-1">
+													{subItem.name}
+													{subItem.hostsBadge &&
+														expandedNav !== subItem.name && (
 															<HostsNavBadge
 																total={hostsBadgeTotal}
 																connected={hostsConnected}
 															/>
 														)}
-													</span>
-													<button
-														type="button"
-														onClick={(e) => {
-															e.preventDefault();
-															setSidebarOpen(false);
-															handleAddHost();
-														}}
-														className="ml-auto flex items-center justify-center w-5 h-5 rounded-full border-2 border-current opacity-60 hover:opacity-100 transition-all duration-200 self-center"
-														title="Add Host"
-													>
-														<Plus className="h-3 w-3" />
-													</button>
-												</Link>
-											) : (
-												// Standard navigation item (mobile)
-												<>
-													<Link
-														to={subItem.href}
-														className={`group flex items-center px-2 py-2 text-sm font-medium rounded-md ${
-															isActive(subItem.href)
-																? "bg-primary-100 dark:bg-primary-600 text-primary-900 dark:text-white"
-																: "text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 hover:text-secondary-900 dark:hover:text-white"
-														} ${subItem.comingSoon ? "opacity-50 cursor-not-allowed" : ""}`}
-														onMouseEnter={() =>
-															!subItem.comingSoon && prefetchRoute(subItem.href)
-														}
-														onClick={(e) => {
-															if (subItem.comingSoon) {
-																e.preventDefault();
-																return;
-															}
-															if (subItem.children) {
-																if (subItem.href.startsWith("#")) {
-																	e.preventDefault();
-																}
-																setExpandedNav(
-																	expandedNav === subItem.name
-																		? null
-																		: subItem.name,
-																);
-															} else if (
-																!subItem.href.startsWith("/settings")
-															) {
-																setSidebarOpen(false);
-															}
-														}}
-													>
-														<subItem.icon className="mr-3 h-5 w-5" />
-														<span className="flex items-center gap-2 flex-1">
-															{subItem.name}
-															{subItem.name === "Hosts" && (
-																<HostsNavBadge
-																	total={hostsBadgeTotal}
-																	connected={hostsConnected}
-																/>
-															)}
-															{subItem.name === "Reporting" && alertStats && (
-																<div className="ml-2 flex items-center gap-0.5">
-																	{(alertStats.informational || 0) > 0 && (
-																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200">
-																			{alertStats.informational}
-																		</span>
-																	)}
-																	{(alertStats.warning || 0) > 0 && (
-																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-200">
-																			{alertStats.warning}
-																		</span>
-																	)}
-																	{(alertStats.error || 0) > 0 && (
-																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-200">
-																			{alertStats.error}
-																		</span>
-																	)}
-																	{(alertStats.critical || 0) > 0 && (
-																		<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200">
-																			{alertStats.critical}
-																		</span>
-																	)}
-																</div>
-															)}
-															{subItem.comingSoon && (
-																<span className="text-xs bg-secondary-100 dark:bg-secondary-600 text-secondary-600 dark:text-secondary-200 px-1.5 py-0.5 rounded">
-																	Soon
+													{subItem.name === "Reporting" && alertStats && (
+														<div className="ml-2 flex items-center gap-0.5">
+															{(alertStats.informational || 0) > 0 && (
+																<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-200">
+																	{alertStats.informational}
 																</span>
 															)}
-															{subItem.alpha && (
-																<span className="text-[10px] bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded font-medium leading-tight">
-																	Alpha
+															{(alertStats.warning || 0) > 0 && (
+																<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-200">
+																	{alertStats.warning}
 																</span>
 															)}
-															{subItem.beta && (
-																<span className="text-[10px] bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 px-1 py-px rounded font-medium leading-tight">
-																	Beta
+															{(alertStats.error || 0) > 0 && (
+																<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-orange-100 text-orange-700 dark:bg-orange-900 dark:text-orange-200">
+																	{alertStats.error}
 																</span>
 															)}
-															{subItem.new && (
-																<span className="text-[10px] bg-green-50 dark:bg-green-900/50 text-green-600 dark:text-green-300 px-1 py-px rounded font-medium leading-tight">
-																	New
+															{(alertStats.critical || 0) > 0 && (
+																<span className="inline-flex items-center justify-center px-1.5 py-0.5 text-xs rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-200">
+																	{alertStats.critical}
 																</span>
 															)}
-															{subItem.lockedTier && (
-																<TierBadge tier={subItem.lockedTier} />
-															)}
-															{subItem.children && (
-																<ChevronDown
-																	className={`ml-auto h-4 w-4 shrink-0 text-secondary-400 transition-transform duration-200 ${
-																		expandedNav === subItem.name
-																			? "rotate-180"
-																			: ""
-																	}`}
-																/>
-															)}
-														</span>
-													</Link>
-													{/* Expandable children (mobile) */}
-													{subItem.children && expandedNav === subItem.name && (
-														<ul className="ml-8 mt-0.5 space-y-0.5 border-l border-secondary-200 dark:border-secondary-700 pl-2">
-															{subItem.children.map((child) => (
-																<li key={child.name}>
-																	{child.external ? (
-																		<a
-																			href={child.href}
-																			target={
-																				child.href.startsWith("mailto:")
-																					? undefined
-																					: "_blank"
-																			}
-																			rel="noopener noreferrer"
-																			className="block text-sm py-2 px-2 rounded transition-colors min-h-[44px] flex items-center text-secondary-500 dark:text-white hover:text-secondary-900 dark:hover:text-primary-400"
-																			onClick={() => setSidebarOpen(false)}
-																		>
-																			{child.name}
-																		</a>
-																	) : (
-																		<Link
-																			to={child.href}
-																			className={navChildClass(
-																				isNavChildActive(
-																					location,
-																					subItem,
-																					child,
-																				),
-																				true,
-																			)}
-																			onClick={() => setSidebarOpen(false)}
-																		>
-																			{child.icon && (
-																				<child.icon className="h-4 w-4 shrink-0" />
-																			)}
-																			<span>{child.name}</span>
-																			{child.lockedTier && (
-																				<TierBadge tier={child.lockedTier} />
-																			)}
-																		</Link>
-																	)}
-																</li>
-															))}
-														</ul>
+														</div>
 													)}
-												</>
+													{subItem.comingSoon && (
+														<span className="text-xs bg-secondary-100 dark:bg-secondary-600 text-secondary-600 dark:text-secondary-200 px-1.5 py-0.5 rounded">
+															Soon
+														</span>
+													)}
+													{subItem.alpha && (
+														<span className="text-[10px] bg-purple-50 dark:bg-purple-900/50 text-purple-600 dark:text-purple-300 px-1 py-px rounded font-medium leading-tight">
+															Alpha
+														</span>
+													)}
+													{subItem.beta && (
+														<span className="text-[10px] bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 px-1 py-px rounded font-medium leading-tight">
+															Beta
+														</span>
+													)}
+													{subItem.lockedTier && (
+														<TierBadge tier={subItem.lockedTier} />
+													)}
+													{subItem.children && (
+														<ChevronDown
+															className={`ml-auto h-4 w-4 shrink-0 text-secondary-400 transition-transform duration-200 ${
+																expandedNav === subItem.name ? "rotate-180" : ""
+															}`}
+														/>
+													)}
+												</span>
+											</Link>
+											{/* Expandable children (mobile) */}
+											{subItem.children && expandedNav === subItem.name && (
+												<ul className="ml-8 mt-0.5 space-y-0.5 border-l border-secondary-200 dark:border-secondary-700 pl-2">
+													{subItem.children.map((child) => (
+														<li key={child.name}>
+															{child.external ? (
+																<a
+																	href={child.href}
+																	target={
+																		child.href.startsWith("mailto:")
+																			? undefined
+																			: "_blank"
+																	}
+																	rel="noopener noreferrer"
+																	className="block text-sm py-2 px-2 rounded transition-colors min-h-[44px] flex items-center text-secondary-500 dark:text-white hover:text-secondary-900 dark:hover:text-primary-400"
+																	onClick={() => setSidebarOpen(false)}
+																>
+																	{child.name}
+																</a>
+															) : (
+																<Link
+																	to={child.href}
+																	onMouseEnter={() => prefetchRoute(child.href)}
+																	className={navChildClass(
+																		isNavChildActive(location, subItem, child),
+																		true,
+																	)}
+																	onClick={() => setSidebarOpen(false)}
+																>
+																	{child.icon && (
+																		<child.icon className="h-4 w-4 shrink-0" />
+																	)}
+																	<span>{child.name}</span>
+																	{child.hostsBadge && (
+																		<HostsNavBadge
+																			total={hostsBadgeTotal}
+																			connected={hostsConnected}
+																		/>
+																	)}
+																	{child.addHost && (
+																		<button
+																			type="button"
+																			onClick={(e) => {
+																				e.preventDefault();
+																				setSidebarOpen(false);
+																				handleAddHost();
+																			}}
+																			className="ml-auto flex items-center justify-center w-5 h-5 rounded-full border-2 border-current opacity-60 hover:opacity-100 transition-all duration-200"
+																			title="Add Host"
+																		>
+																			<Plus className="h-3 w-3" />
+																		</button>
+																	)}
+																	{child.lockedTier && (
+																		<TierBadge tier={child.lockedTier} />
+																	)}
+																</Link>
+															)}
+														</li>
+													))}
+												</ul>
 											)}
 										</div>
 									))}
