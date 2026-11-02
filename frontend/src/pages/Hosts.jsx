@@ -37,7 +37,6 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
 import BulkActionBar from "../components/BulkActionBar";
@@ -50,6 +49,7 @@ import {
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import InlineToggle from "../components/InlineToggle";
+import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import InventoryTabs from "../components/layout/InventoryTabs";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
@@ -107,6 +107,61 @@ const WS_STATUS_BATCH_SIZE = 200;
 // fetch; when the fleet exceeds it the UI says so rather than quietly showing a
 // partial list.
 const LIVE_FILTER_FETCH_LIMIT = 1000;
+
+const CENTRED_COLUMNS = new Set([
+	"select",
+	"auto_update",
+	"ws_status",
+	"integrations",
+	"status",
+	"needs_reboot",
+	"updates",
+	"security_updates",
+	"actions",
+]);
+
+const getColumnAlignment = (columnId) =>
+	CENTRED_COLUMNS.has(columnId)
+		? { text: "text-center", justify: "justify-center" }
+		: { text: "text-left", justify: "justify-start" };
+
+const COLUMN_SORT_KEYS = {
+	host: "friendlyName",
+	hostname: "hostname",
+	ip: "ip",
+	group: "group",
+	os: "os",
+	os_version: "os_version",
+	agent_version: "agent_version",
+	config_version: "config_version",
+	integrations: "integrations",
+	status: "status",
+	needs_reboot: "needs_reboot",
+	uptime: "uptime",
+	updates: "updates",
+	security_updates: "security_updates",
+	last_update: "last_update",
+};
+
+const COLUMN_TITLES = {
+	host: "Friendly name",
+	hostname: "System hostname",
+	ip: "IP address",
+	agent_version: "Agent version",
+	config_version: "Agent config version",
+	auto_update: "Agent auto-update",
+	ws_status: "WebSocket connection",
+	status: "Reporting status",
+	needs_reboot: "Reboot required",
+	security_updates: "Security updates",
+	ssg_version: "SCAP Security Guide content version",
+	last_update: "Last report received",
+};
+
+const CELL_DIVIDER = "border-l border-secondary-200/60 dark:border-white/5";
+
+const ROW_INTERACTIVE_SELECTOR =
+	'a, button, input, select, textarea, label, summary, [role="switch"], [role="button"], [role="menuitem"], [role="option"], [role="tooltip"], [contenteditable="true"]';
 
 export const normalisePageSize = (value) => {
 	const parsed = Number.parseInt(value, 10);
@@ -179,38 +234,6 @@ const Hosts = () => {
 		updateFilters,
 	} = useHostsUrlFilters();
 	const [showFilters, setShowFilters] = useState(false);
-	const [searchExpanded, setSearchExpanded] = useState(Boolean(searchTerm));
-	const searchInputRef = useRef(null);
-	const searchButtonRef = useRef(null);
-	const pointerDownRef = useRef(false);
-	const deferredCollapseRef = useRef(null);
-	const cancelDeferredCollapse = () => {
-		deferredCollapseRef.current?.();
-		deferredCollapseRef.current = null;
-	};
-	useEffect(() => {
-		const down = () => {
-			pointerDownRef.current = true;
-		};
-		const up = () => {
-			pointerDownRef.current = false;
-		};
-		document.addEventListener("pointerdown", down, true);
-		document.addEventListener("pointerup", up, true);
-		document.addEventListener("pointercancel", up, true);
-		document.addEventListener("contextmenu", up, true);
-		window.addEventListener("blur", up);
-		return () => {
-			document.removeEventListener("pointerdown", down, true);
-			document.removeEventListener("pointerup", up, true);
-			document.removeEventListener("pointercancel", up, true);
-			document.removeEventListener("contextmenu", up, true);
-			window.removeEventListener("blur", up);
-			deferredCollapseRef.current?.();
-			deferredCollapseRef.current = null;
-		};
-	}, []);
-	const searchOpen = searchExpanded || searchTerm !== "";
 	const filtersRef = useRef(null);
 	const filtersButtonRef = useRef(null);
 	const filtersPanelRef = useRef(null);
@@ -333,22 +356,22 @@ const Hosts = () => {
 	const default_column_config = useMemo(
 		() => [
 			{ id: "select", label: "Select", visible: true, order: 0 },
-			{ id: "host", label: "Friendly Name", visible: true, order: 1 },
-			{ id: "hostname", label: "System Hostname", visible: true, order: 2 },
-			{ id: "ip", label: "IP Address", visible: false, order: 3 },
+			{ id: "host", label: "Name", visible: true, order: 1 },
+			{ id: "hostname", label: "Hostname", visible: true, order: 2 },
+			{ id: "ip", label: "IP address", visible: false, order: 3 },
 			{ id: "group", label: "Group", visible: true, order: 4 },
 			{ id: "os", label: "OS", visible: true, order: 5 },
-			{ id: "os_version", label: "OS Version", visible: false, order: 6 },
-			{ id: "agent_version", label: "Agent Version", visible: true, order: 7 },
+			{ id: "os_version", label: "OS version", visible: false, order: 6 },
+			{ id: "agent_version", label: "Agent", visible: true, order: 7 },
 			{
 				id: "config_version",
-				label: "Config Version",
+				label: "Config version",
 				visible: false,
 				order: 8,
 			},
 			{
 				id: "auto_update",
-				label: "Agent Auto-Update",
+				label: "Auto-update",
 				visible: true,
 				order: 9,
 			},
@@ -360,13 +383,13 @@ const Hosts = () => {
 			{ id: "updates", label: "Updates", visible: true, order: 15 },
 			{
 				id: "security_updates",
-				label: "Security Updates",
+				label: "Security",
 				visible: true,
 				order: 16,
 			},
-			{ id: "ssg_version", label: "SSG Version", visible: false, order: 17 },
+			{ id: "ssg_version", label: "SSG version", visible: false, order: 17 },
 			{ id: "notes", label: "Notes", visible: false, order: 18 },
-			{ id: "last_update", label: "Last Update", visible: true, order: 19 },
+			{ id: "last_update", label: "Last update", visible: true, order: 19 },
 			{ id: "actions", label: "Actions", visible: true, order: 20 },
 		],
 		[],
@@ -878,6 +901,18 @@ const Hosts = () => {
 				? prev.filter((id) => id !== hostId)
 				: [...prev, hostId],
 		);
+	};
+
+	const handleRowClick = (event) => {
+		const row = event.target.closest("[data-host-row]");
+		if (!row) return;
+		if (event.shiftKey || event.altKey) return;
+		const toggleModifier = event.ctrlKey || event.metaKey;
+		if (!toggleModifier && selectedHosts.length === 0) return;
+		if (event.target.closest(ROW_INTERACTIVE_SELECTOR)) return;
+		if (event.target.closest("[data-row-ignore]")) return;
+		if (window.getSelection?.()?.toString()) return;
+		handleSelectHost(row.dataset.hostRow);
 	};
 
 	const handleSelectAll = (hostsToSelect) => {
@@ -1404,7 +1439,9 @@ const Hosts = () => {
 					<button
 						type="button"
 						onClick={() => handleSelectHost(host.id)}
-						className="flex items-center gap-2 hover:text-secondary-700"
+						aria-label={`Select ${host.friendly_name}`}
+						aria-pressed={selectedHostsSet.has(host.id)}
+						className="inline-flex items-center gap-2 hover:text-secondary-700"
 					>
 						{selectedHostsSet.has(host.id) ? (
 							<CheckSquare className="h-4 w-4 text-primary-600" />
@@ -1499,12 +1536,11 @@ const Hosts = () => {
 				);
 			case "auto_update":
 				return (
-					<div className="flex items-center gap-1">
+					<div className="flex items-center justify-center gap-1">
 						<InlineToggle
 							value={host.auto_update}
 							onSave={(autoUpdate) => handleAutoUpdateToggle(host, autoUpdate)}
-							trueLabel="Yes"
-							falseLabel="No"
+							showLabel={false}
 							ariaLabel={`Agent auto-update for ${host.friendly_name}`}
 						/>
 						{/* Warning badge when global auto-update is disabled */}
@@ -1588,7 +1624,7 @@ const Hosts = () => {
 			}
 			case "integrations":
 				return (
-					<div className="flex items-center gap-1">
+					<div className="flex items-center justify-center gap-1">
 						{host.docker_enabled && (
 							<span
 								className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
@@ -1748,7 +1784,7 @@ const Hosts = () => {
 				return (
 					<Link
 						to={`/hosts/${host.id}`}
-						className="text-primary-600 hover:text-primary-900 flex items-center gap-1"
+						className="text-primary-600 hover:text-primary-900 flex items-center justify-center gap-1"
 					>
 						View
 						<ExternalLink className="h-3 w-3" />
@@ -2023,67 +2059,12 @@ const Hosts = () => {
 
 	const hostsToolbar = (
 		<div className="flex w-full min-w-0 flex-wrap md:flex-nowrap items-center gap-2">
-			<div
-				className={`w-full md:w-auto md:min-w-0 md:basis-[11rem] md:transition-[flex-grow] md:duration-[260ms] md:ease-[var(--glass-ease)] motion-reduce:transition-none ${searchOpen ? "md:grow" : "md:grow-0"}`}
-			>
-				<button
-					ref={searchButtonRef}
-					type="button"
-					onClick={() => {
-						flushSync(() => setSearchExpanded(true));
-						searchInputRef.current?.focus();
-					}}
-					aria-label="Search hosts"
-					className={`btn-outline items-center gap-2 px-3 w-full whitespace-nowrap md:h-[38px] min-h-[44px] md:min-h-0 text-sm ${searchOpen ? "hidden" : "hidden md:flex"}`}
-				>
-					<Search className="h-4 w-4 flex-shrink-0" />
-					<span>Search hosts</span>
-				</button>
-				<div className={`relative ${searchOpen ? "" : "md:hidden"}`}>
-					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-					<input
-						ref={searchInputRef}
-						type="text"
-						aria-label="Search hosts"
-						placeholder="Search hosts, IP addresses, or OS..."
-						value={searchTerm}
-						onChange={(e) => {
-							cancelDeferredCollapse();
-							setSearchTerm(e.target.value);
-						}}
-						onFocus={() => {
-							cancelDeferredCollapse();
-							setSearchExpanded(true);
-						}}
-						onBlur={() => {
-							cancelDeferredCollapse();
-							if (!pointerDownRef.current) {
-								setSearchExpanded(false);
-								return;
-							}
-							const collapse = () => {
-								cancelDeferredCollapse();
-								setSearchExpanded(false);
-							};
-							document.addEventListener("pointerup", collapse, true);
-							document.addEventListener("pointercancel", collapse, true);
-							deferredCollapseRef.current = () => {
-								document.removeEventListener("pointerup", collapse, true);
-								document.removeEventListener("pointercancel", collapse, true);
-							};
-						}}
-						onKeyDown={(e) => {
-							if (e.key === "Escape") {
-								cancelDeferredCollapse();
-								setSearchTerm("");
-								flushSync(() => setSearchExpanded(false));
-								searchButtonRef.current?.focus();
-							}
-						}}
-						className="pl-10 pr-4 py-2 md:py-0 md:h-[38px] min-h-[44px] md:min-h-0 w-full min-w-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
-					/>
-				</div>
-			</div>
+			<CollapsibleSearch
+				value={searchTerm}
+				onChange={setSearchTerm}
+				placeholder="Search hosts, IP addresses, or OS..."
+				label="Search hosts"
+			/>
 			<div className="flex flex-shrink-0 items-center gap-2">
 				<div ref={filtersRef} className="relative">
 					<button
@@ -2381,7 +2362,13 @@ const Hosts = () => {
 														return (
 															<div
 																key={host.id}
+																data-host-row={host.id}
+																onClick={handleRowClick}
 																className={`card p-4 space-y-3 ${
+																	selectedHosts.length > 0
+																		? "cursor-pointer "
+																		: ""
+																}${
 																	isSelected
 																		? "ring-2 ring-primary-500 !bg-primary-50 dark:!bg-primary-900/30"
 																		: isInactive
@@ -2577,194 +2564,71 @@ const Hosts = () => {
 												</div>
 
 												{/* Desktop Table Layout */}
-												<div className="hidden md:block overflow-x-auto rounded-xl">
+												<div className="hidden md:block table-shell border border-secondary-200/70 dark:border-white/10">
 													<table className="w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 														<thead className="bg-secondary-50 dark:bg-secondary-700">
 															<tr>
-																{visibleColumns.map((column) => (
-																	<th
-																		key={column.id}
-																		className="px-3 sm:px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
-																	>
-																		{column.id === "select" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSelectAll(groupHosts)
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{groupHosts.every((host) =>
-																					selectedHostsSet.has(host.id),
-																				) ? (
-																					<CheckSquare className="h-4 w-4" />
-																				) : (
-																					<Square className="h-4 w-4" />
-																				)}
-																			</button>
-																		) : column.id === "host" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("friendlyName")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("friendlyName")}
-																			</button>
-																		) : column.id === "hostname" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("hostname")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("hostname")}
-																			</button>
-																		) : column.id === "ip" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("ip")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("ip")}
-																			</button>
-																		) : column.id === "group" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("group")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("group")}
-																			</button>
-																		) : column.id === "os" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("os")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("os")}
-																			</button>
-																		) : column.id === "os_version" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("os_version")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("os_version")}
-																			</button>
-																		) : column.id === "agent_version" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("agent_version")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("agent_version")}
-																			</button>
-																		) : column.id === "config_version" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("config_version")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("config_version")}
-																			</button>
-																		) : column.id === "auto_update" ? (
-																			<div className="flex items-center gap-2 font-normal text-xs text-secondary-500 dark:text-white normal-case tracking-wider">
-																				{column.label}
-																			</div>
-																		) : column.id === "ws_status" ? (
-																			<div className="flex items-center gap-2 font-normal text-xs text-secondary-500 dark:text-white normal-case tracking-wider">
-																				<Wifi className="h-3 w-3" />
-																				{column.label}
-																			</div>
-																		) : column.id === "integrations" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("integrations")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700 font-normal text-xs text-secondary-500 dark:text-white normal-case tracking-wider"
-																			>
-																				{column.label}
-																				{getSortIcon("integrations")}
-																			</button>
-																		) : column.id === "status" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("status")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("status")}
-																			</button>
-																		) : column.id === "updates" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("updates")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("updates")}
-																			</button>
-																		) : column.id === "security_updates" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("security_updates")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("security_updates")}
-																			</button>
-																		) : column.id === "needs_reboot" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("needs_reboot")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("needs_reboot")}
-																			</button>
-																		) : column.id === "uptime" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("uptime")}
-																				className="flex items-center gap-2 hover:text-secondary-700 normal-case"
-																			>
-																				{column.label}
-																				{getSortIcon("uptime")}
-																			</button>
-																		) : column.id === "last_update" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("last_update")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("last_update")}
-																			</button>
-																		) : (
-																			column.label
-																		)}
-																	</th>
-																))}
+																{visibleColumns.map((column, columnIndex) => {
+																	const sortKey = COLUMN_SORT_KEYS[column.id];
+																	const fullName = COLUMN_TITLES[column.id] ? (
+																		<span className="sr-only">{`, ${COLUMN_TITLES[column.id]}`}</span>
+																	) : null;
+																	const alignment = getColumnAlignment(
+																		column.id,
+																	);
+																	return (
+																		<th
+																			key={column.id}
+																			scope="col"
+																			title={COLUMN_TITLES[column.id]}
+																			className={`px-3 sm:px-4 py-2 ${alignment.text} text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap ${columnIndex > 0 ? CELL_DIVIDER : ""}`}
+																		>
+																			{column.id === "select" ? (
+																				<button
+																					type="button"
+																					aria-label="Select all hosts in this group"
+																					onClick={() =>
+																						handleSelectAll(groupHosts)
+																					}
+																					className="inline-flex items-center gap-2 hover:text-secondary-700"
+																				>
+																					{groupHosts.every((host) =>
+																						selectedHostsSet.has(host.id),
+																					) ? (
+																						<CheckSquare className="h-4 w-4" />
+																					) : (
+																						<Square className="h-4 w-4" />
+																					)}
+																				</button>
+																			) : sortKey ? (
+																				<button
+																					type="button"
+																					onClick={() => handleSort(sortKey)}
+																					className="inline-flex items-center gap-2 hover:text-secondary-700"
+																				>
+																					{column.id === "ws_status" && (
+																						<Wifi className="h-3 w-3" />
+																					)}
+																					{column.label}
+																					{fullName}
+																					{getSortIcon(sortKey)}
+																				</button>
+																			) : column.id === "ws_status" ? (
+																				<span className="inline-flex items-center gap-2">
+																					<Wifi className="h-3 w-3" />
+																					{column.label}
+																					<Wifi className="h-3 w-3" />
+																					{fullName}
+																				</span>
+																			) : (
+																				<>
+																					{column.label}
+																					{fullName}
+																				</>
+																			)}
+																		</th>
+																	);
+																})}
 															</tr>
 														</thead>
 														<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
@@ -2783,17 +2647,27 @@ const Hosts = () => {
 																} else if (isInactive) {
 																	rowClasses += " bg-red-50 dark:bg-red-900/20";
 																}
+																if (selectedHosts.length > 0) {
+																	rowClasses += " cursor-pointer";
+																}
 
 																return (
-																	<tr key={host.id} className={rowClasses}>
-																		{visibleColumns.map((column) => (
-																			<td
-																				key={column.id}
-																				className="px-3 sm:px-4 py-2 whitespace-nowrap text-center"
-																			>
-																				{renderCellContent(column, host)}
-																			</td>
-																		))}
+																	<tr
+																		key={host.id}
+																		data-host-row={host.id}
+																		onClick={handleRowClick}
+																		className={rowClasses}
+																	>
+																		{visibleColumns.map(
+																			(column, columnIndex) => (
+																				<td
+																					key={column.id}
+																					className={`px-3 sm:px-4 py-2 whitespace-nowrap ${getColumnAlignment(column.id).text} ${columnIndex > 0 ? CELL_DIVIDER : ""}`}
+																				>
+																					{renderCellContent(column, host)}
+																				</td>
+																			),
+																		)}
 																	</tr>
 																);
 															})}

@@ -128,7 +128,7 @@ describe("Hosts table config version", () => {
 		renderHosts();
 		await screen.findAllByText("stale-config");
 		expect(
-			screen.getAllByRole("columnheader", { name: /agent version/i }).length,
+			screen.getAllByRole("columnheader", { name: /^agent\s*,/i }).length,
 		).toBeGreaterThan(0);
 		expect(
 			screen.queryByRole("columnheader", { name: /config version/i }),

@@ -1,0 +1,297 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Hosts from "../../pages/Hosts";
+import { userPreferencesAPI } from "../../utils/api";
+
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isGlass: false }),
+	useThemeOptional: () => ({ isGlass: false }),
+}));
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ canViewHosts: () => true, canViewPackages: () => true }),
+}));
+
+vi.mock("../../utils/api", async (importOriginal) => {
+	const actual = await importOriginal();
+	const ok = (data) => vi.fn(() => Promise.resolve({ data }));
+	const host = (id, name, autoUpdate) => ({
+		id,
+		api_id: `api-${id}`,
+		hostname: `${name}.example.com`,
+		friendly_name: name,
+		os_type: "Ubuntu",
+		os_version: "22.04",
+		status: "active",
+		auto_update: autoUpdate,
+		agent_version: "2.1.4",
+		host_group_memberships: [],
+		updatesCount: 3,
+		securityUpdatesCount: 1,
+		last_update: new Date().toISOString(),
+	});
+	return {
+		...actual,
+		dashboardAPI: {
+			getHosts: ok({
+				items: [host("h1", "alpha", true), host("h2", "bravo", false)],
+				total: 2,
+				limit: 50,
+				offset: 0,
+			}),
+			getHostFilterOptions: ok({ osDistribution: [] }),
+			getHostCounts: ok({ total: 2 }),
+			getWsStatusSummary: ok({}),
+		},
+		hostGroupsAPI: { list: ok([]) },
+		settingsAPI: { getPublic: ok({}), get: ok({}), update: ok({}) },
+		userPreferencesAPI: { get: ok({}), update: ok({}) },
+		alertsAPI: { getAlertConfigByType: ok({ data: {} }) },
+		adminHostsAPI: {},
+	};
+});
+
+const renderHosts = () => {
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	return render(
+		<QueryClientProvider client={queryClient}>
+			<MemoryRouter initialEntries={["/hosts"]}>
+				<Hosts />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+};
+
+const rows = (container) =>
+	Array.from(container.querySelectorAll("tr[data-host-row]"));
+
+const headerLabel = (th) => {
+	const clone = th.cloneNode(true);
+	for (const node of clone.querySelectorAll(".sr-only")) node.remove();
+	return clone.textContent.trim();
+};
+
+const isSelected = (row) => row.classList.contains("row-selected");
+
+beforeEach(() => {
+	localStorage.clear();
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(() =>
+			Promise.resolve({ ok: true, json: () => Promise.resolve({ data: {} }) }),
+		),
+	);
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
+
+describe("Hosts table row selection", () => {
+	it("ignores plain row clicks until something is selected", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first] = rows(container);
+		fireEvent.click(within(first).getAllByRole("cell")[3]);
+		expect(isSelected(first)).toBe(false);
+		expect(first.className).not.toContain("cursor-pointer");
+	});
+
+	it("toggles a row from its whitespace once selection mode is on", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		fireEvent.click(
+			within(first).getByRole("button", { name: "Select alpha" }),
+		);
+		expect(isSelected(first)).toBe(true);
+		expect(second.className).toContain("cursor-pointer");
+
+		fireEvent.click(within(second).getAllByRole("cell")[3]);
+		expect(isSelected(second)).toBe(true);
+
+		fireEvent.click(within(second).getAllByRole("cell")[3]);
+		expect(isSelected(second)).toBe(false);
+	});
+
+	it("does not toggle when the click lands on a link, button or switch", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		fireEvent.click(
+			within(first).getByRole("button", { name: "Select alpha" }),
+		);
+
+		fireEvent.click(within(second).getByRole("link", { name: "bravo" }));
+		fireEvent.click(within(second).getByRole("button", { name: /^3$/ }));
+		fireEvent.click(within(second).getByRole("switch"));
+		expect(isSelected(second)).toBe(false);
+	});
+
+	it("does not toggle while text is selected", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		fireEvent.click(
+			within(first).getByRole("button", { name: "Select alpha" }),
+		);
+		const spy = vi
+			.spyOn(window, "getSelection")
+			.mockReturnValue({ toString: () => "bravo" });
+		fireEvent.click(within(second).getAllByRole("cell")[3]);
+		spy.mockRestore();
+		expect(isSelected(second)).toBe(false);
+	});
+
+	it("ctrl and cmd click select a row when nothing is selected", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		fireEvent.click(within(first).getAllByRole("cell")[3], { ctrlKey: true });
+		expect(isSelected(first)).toBe(true);
+		fireEvent.click(within(second).getAllByRole("cell")[3], { metaKey: true });
+		expect(isSelected(second)).toBe(true);
+	});
+
+	it("ignores alt clicks", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		fireEvent.click(first, { ctrlKey: true });
+		fireEvent.click(within(second).getAllByRole("cell")[3], { altKey: true });
+		expect(isSelected(second)).toBe(false);
+	});
+
+	it("does not toggle from inside an open group dropdown", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		fireEvent.click(first, { ctrlKey: true });
+		fireEvent.click(
+			within(second).getByRole("button", { name: "Edit groups" }),
+		);
+		fireEvent.click(within(second).getByRole("button", { name: /ungrouped/i }));
+		const panel = second.querySelector(".fixed");
+		expect(panel).not.toBeNull();
+		fireEvent.click(panel);
+		expect(isSelected(second)).toBe(false);
+	});
+
+	it("ignores shift clicks", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		fireEvent.click(first, { ctrlKey: true });
+		fireEvent.click(within(second).getAllByRole("cell")[3], {
+			shiftKey: true,
+		});
+		expect(isSelected(second)).toBe(false);
+	});
+});
+
+describe("Hosts table presentation", () => {
+	it("shows only the switch for agent auto-update, with an accessible name", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		const cellText = (row) =>
+			within(row).getByRole("switch").closest("td").textContent.trim();
+		expect(cellText(first)).toBe("");
+		expect(cellText(second)).toBe("");
+		expect(
+			within(first).getByRole("switch", {
+				name: "Agent auto-update for alpha",
+			}),
+		).toBeInTheDocument();
+		expect(
+			within(second).getByRole("switch", {
+				name: "Agent auto-update for bravo",
+			}),
+		).toBeInTheDocument();
+	});
+
+	it("left-aligns text columns and centres switch, badge and number columns", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const headers = Array.from(container.querySelectorAll("thead th"));
+		const byText = (text) => headers.find((th) => headerLabel(th) === text);
+		for (const text of ["Name", "Hostname", "Group", "OS", "Agent"]) {
+			expect(byText(text), text).toHaveClass("text-left");
+		}
+		for (const text of ["Auto-update", "Connection", "Updates", "Security"]) {
+			expect(byText(text), text).toHaveClass("text-center");
+		}
+		const [first] = rows(container);
+		const cells = within(first).getAllByRole("cell");
+		expect(cells[1]).toHaveClass("text-left");
+		expect(cells[0]).toHaveClass("text-center");
+	});
+
+	it("adds hairline dividers after the first column and a shell outline", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const ths = container.querySelectorAll("thead th");
+		expect(ths[0].className).not.toContain("border-l");
+		expect(ths[1].className).toContain("border-l");
+		expect(container.querySelector(".table-shell").className).toContain(
+			"border-secondary-200/70",
+		);
+	});
+
+	it("exposes the full name of shortened headers to assistive tech", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const sr = container.querySelector('th[title="Agent version"] .sr-only');
+		expect(sr).toHaveTextContent("Agent version");
+		expect(
+			container.querySelector('th[title="Agent auto-update"] .sr-only'),
+		).not.toBeNull();
+	});
+
+	it("gives shortened headers a full-name tooltip", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		expect(
+			container.querySelector('th[title="System hostname"]'),
+		).toHaveTextContent("Hostname");
+		expect(
+			container.querySelector('th[title="Agent auto-update"]'),
+		).toHaveTextContent("Auto-update");
+	});
+
+	it("renders current default labels even when a saved config holds old ones", async () => {
+		userPreferencesAPI.get.mockImplementation(() =>
+			Promise.resolve({
+				data: {
+					hosts_column_config: [
+						{
+							id: "hostname",
+							label: "System Hostname",
+							visible: true,
+							order: 2,
+						},
+						{
+							id: "auto_update",
+							label: "Agent Auto-Update",
+							visible: true,
+							order: 9,
+						},
+					],
+				},
+			}),
+		);
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const texts = Array.from(container.querySelectorAll("thead th")).map(
+			headerLabel,
+		);
+		expect(texts).toContain("Hostname");
+		expect(texts).toContain("Auto-update");
+		expect(texts).not.toContain("System Hostname");
+		expect(texts).not.toContain("Agent Auto-Update");
+	});
+});

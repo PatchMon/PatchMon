@@ -87,7 +87,7 @@ const InlineEdit = ({
 
 	if (isEditing) {
 		return (
-			<div className={`flex items-center gap-2 ${className}`}>
+			<div data-row-ignore className={`flex items-center gap-2 ${className}`}>
 				<input
 					ref={inputRef}
 					type="text"

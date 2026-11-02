@@ -168,12 +168,12 @@ describe("Hosts filters are written to the URL", () => {
 		expect(params().get("hideStale")).toBe("true");
 
 		fireEvent.click(
-			screen.getAllByRole("button", { name: /system hostname/i })[0],
+			screen.getAllByRole("button", { name: /^hostname\s*,/i })[0],
 		);
 		expect(params().get("order")).toBe("desc");
 		expect(params().has("sort")).toBe(false);
 		fireEvent.click(
-			screen.getAllByRole("button", { name: /system hostname/i })[0],
+			screen.getAllByRole("button", { name: /^hostname\s*,/i })[0],
 		);
 		expect(params().has("order")).toBe(false);
 	});

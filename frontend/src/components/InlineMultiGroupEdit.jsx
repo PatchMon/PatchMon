@@ -159,7 +159,11 @@ const InlineMultiGroupEdit = ({
 
 	if (isEditing) {
 		return (
-			<div className={`relative ${className}`} ref={dropdownRef}>
+			<div
+				data-row-ignore
+				className={`relative ${className}`}
+				ref={dropdownRef}
+			>
 				<div className="flex items-center gap-2">
 					<div className="relative flex-1">
 						<button
@@ -185,6 +189,7 @@ const InlineMultiGroupEdit = ({
 
 						{isOpen && (
 							<div
+								data-row-ignore
 								className="fixed z-50 bg-white dark:bg-secondary-800 border border-secondary-300 dark:border-secondary-600 rounded-md shadow-lg overflow-auto"
 								style={{
 									top: `${dropdownPosition.top}px`,

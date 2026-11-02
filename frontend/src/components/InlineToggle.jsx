@@ -9,6 +9,7 @@ const InlineToggle = ({
 	trueLabel = "Yes",
 	falseLabel = "No",
 	ariaLabel = "Toggle",
+	showLabel = true,
 }) => {
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
@@ -47,7 +48,7 @@ const InlineToggle = ({
 
 	return (
 		<div className={`flex items-center gap-2 group ${className}`}>
-			{displayValue}
+			{showLabel && displayValue}
 			{!disabled && (
 				<Toggle
 					size="sm"
