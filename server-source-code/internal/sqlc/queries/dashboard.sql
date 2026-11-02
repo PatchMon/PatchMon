@@ -322,15 +322,6 @@ ordered_page AS (
         id ASC
     LIMIT  sqlc.arg('row_limit')::int
     OFFSET sqlc.arg('row_offset')::int
-),
-page_counts AS (
-    SELECT hp.host_id,
-           COUNT(*) FILTER (WHERE hp.needs_update)::int                          AS updates_count,
-           COUNT(*) FILTER (WHERE hp.needs_update AND hp.is_security_update)::int AS security_count,
-           COUNT(*)::int                                                         AS total_count
-    FROM host_packages hp
-    JOIN ordered_page op ON op.id = hp.host_id
-    GROUP BY hp.host_id
 )
 SELECT op.id, op.machine_id, op.friendly_name, op.hostname, op.ip, op.os_type, op.os_version,
     op.status, op.agent_version, op.auto_update, op.notes, op.api_id,
@@ -347,7 +338,13 @@ SELECT op.id, op.machine_id, op.friendly_name, op.hostname, op.ip, op.os_type, o
         ELSE 'up_to_date'
     END AS update_state
 FROM ordered_page op
-LEFT JOIN page_counts pc ON pc.host_id = op.id
+LEFT JOIN LATERAL (
+    SELECT COUNT(*) FILTER (WHERE hp.needs_update)::int                          AS updates_count,
+           COUNT(*) FILTER (WHERE hp.needs_update AND hp.is_security_update)::int AS security_count,
+           COUNT(*)::int                                                         AS total_count
+    FROM host_packages hp
+    WHERE hp.host_id = op.id
+) pc ON true
 ORDER BY
     CASE WHEN sqlc.arg('sort_key')::text = 'friendly_name'    AND sqlc.arg('sort_dir')::text = 'asc'  THEN op.friendly_name END ASC,
     CASE WHEN sqlc.arg('sort_key')::text = 'friendly_name'    AND sqlc.arg('sort_dir')::text = 'desc' THEN op.friendly_name END DESC,

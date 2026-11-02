@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -28,6 +30,19 @@ func NewDashboardStore(db database.DBProvider) *DashboardStore {
 // dashboard call sites (s.withWorkMem(...)) keep compiling.
 func (s *DashboardStore) withWorkMem(ctx context.Context, fn func(q *db.Queries) error) error {
 	return withWorkMemTx(ctx, s.db, fn)
+}
+
+func setCustomPlans(ctx context.Context, tx pgx.Tx) {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return
+	}
+	if _, err := sp.Exec(ctx, "SET LOCAL plan_cache_mode = force_custom_plan"); err != nil {
+		slog.Warn("store: SET LOCAL plan_cache_mode failed", "error", err)
+		_ = sp.Rollback(ctx)
+		return
+	}
+	_ = sp.Commit(ctx)
 }
 
 // updateStatusSegments builds the update-status chart's segments.
@@ -506,7 +521,8 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		total     int32
 		groupsMap = make(map[string][]map[string]interface{})
 	)
-	if err := s.withWorkMem(ctx, func(q *db.Queries) error {
+	if err := withWorkMemTxRaw(ctx, s.db, func(q *db.Queries, tx pgx.Tx) error {
+		setCustomPlans(ctx, tx)
 		var err error
 		if sortKey == "updates" || sortKey == "security_updates" {
 			fullRows, fullErr := q.GetHostsWithCounts(ctx, arg)
