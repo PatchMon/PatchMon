@@ -11,8 +11,9 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import CountUp from "../components/glass/CountUp";
+import PageStats from "../components/layout/PageStats";
 import InfoTooltip from "../components/ui/InfoTooltip";
-import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import StatPill from "../components/ui/StatPill";
 import { useToast } from "../contexts/ToastContext";
 import api, { getGlobalTimezone } from "../utils/api";
 
@@ -523,7 +524,7 @@ const Automation = () => {
 
 	return (
 		<div className="space-y-6">
-			<div className={`motion-stagger ${statPillGridClass(4)}`}>
+			<PageStats count={4}>
 				<StatPill
 					icon={Clock}
 					iconClass="text-warning-600"
@@ -576,7 +577,7 @@ const Automation = () => {
 						)
 					}
 				/>
-			</div>
+			</PageStats>
 
 			<div className="card p-4 md:p-6">
 				{overviewLoading ? (

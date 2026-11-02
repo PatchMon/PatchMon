@@ -29,8 +29,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
-import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import StatPill from "../components/ui/StatPill";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, repositoryAPI } from "../utils/api";
 
@@ -444,9 +445,7 @@ const Repositories = () => {
 				}
 			/>
 
-			<div
-				className={`motion-stagger mb-6 flex-shrink-0 ${statPillGridClass(4)}`}
-			>
+			<PageStats count={4}>
 				<StatPill
 					icon={Database}
 					iconClass="text-primary-600"
@@ -493,7 +492,7 @@ const Repositories = () => {
 					short="Score"
 					value={<CountUp value={`${stats?.securityPercentage || 0}%`} />}
 				/>
-			</div>
+			</PageStats>
 
 			{/* Repositories List */}
 			<div className="card flex-1 flex flex-col md:overflow-hidden min-h-0">

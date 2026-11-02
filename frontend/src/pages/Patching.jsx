@@ -34,6 +34,7 @@ import {
 import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
@@ -48,7 +49,7 @@ import {
 import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
-import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import StatPill from "../components/ui/StatPill";
 import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
@@ -377,7 +378,7 @@ const Patching = () => {
 				}
 			/>
 
-			<div className={`motion-stagger ${statPillGridClass(5)}`}>
+			<PageStats count={5}>
 				<StatPill
 					icon={ListChecks}
 					iconClass="text-primary-600"
@@ -430,7 +431,7 @@ const Patching = () => {
 					onClick={() => setActiveTab("policies")}
 					title="Manage policies"
 				/>
-			</div>
+			</PageStats>
 
 			{activeTab === "overview" && (
 				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 motion-stagger">

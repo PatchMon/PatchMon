@@ -30,9 +30,10 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
 import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
-import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import StatPill from "../components/ui/StatPill";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -835,9 +836,7 @@ const Packages = () => {
 				</div>
 			)}
 
-			<div
-				className={`motion-stagger mb-6 ${statPillGridClass(isHostScoped ? 3 : 5)}`}
-			>
+			<PageStats count={isHostScoped ? 3 : 5}>
 				<StatPill
 					icon={Package}
 					iconClass="text-primary-600"
@@ -920,7 +919,7 @@ const Packages = () => {
 						title="Click to view hosts that need updates"
 					/>
 				)}
-			</div>
+			</PageStats>
 
 			{/* Packages List */}
 			<div className="card flex-1 flex flex-col md:overflow-hidden min-h-0">

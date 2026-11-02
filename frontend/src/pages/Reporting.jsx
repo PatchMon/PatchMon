@@ -43,9 +43,10 @@ import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
-import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import StatPill from "../components/ui/StatPill";
 import { getRequiredTier, TIERS } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
@@ -803,7 +804,7 @@ const Reporting = () => {
 				}
 			/>
 
-			<div className={`motion-stagger ${statPillGridClass(5)}`}>
+			<PageStats count={5}>
 				{[
 					{
 						label: "Informational",
@@ -867,7 +868,7 @@ const Reporting = () => {
 						/>
 					);
 				})}
-			</div>
+			</PageStats>
 
 			{/* Overview Tab */}
 			{activeTab === "overview" && (

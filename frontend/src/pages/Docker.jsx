@@ -27,8 +27,9 @@ import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
-import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import StatPill from "../components/ui/StatPill";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
@@ -716,7 +717,7 @@ const Docker = () => {
 				}
 			/>
 
-			<div className={`motion-stagger ${statPillGridClass(4)}`}>
+			<PageStats count={4}>
 				<StatPill
 					icon={Server}
 					iconClass="text-primary-600"
@@ -800,7 +801,7 @@ const Docker = () => {
 							!dashboard?.stats?.containersNeedingRecreate)
 					}
 				/>
-			</div>
+			</PageStats>
 
 			{/* Docker List */}
 			<div className="card flex-1 flex flex-col overflow-hidden min-h-0">

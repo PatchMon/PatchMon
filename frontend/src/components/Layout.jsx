@@ -175,7 +175,9 @@ const Layout = ({ children }) => {
 	const [linksOpen, setLinksOpen] = useState(false);
 	const [searchOpen, setSearchOpen] = useState(false);
 	const [titleOverride, setTitleOverride] = useState(null);
+	const [headerStatsEl, setHeaderStatsEl] = useState(null);
 	const [headerTabsEl, setHeaderTabsEl] = useState(null);
+	const [subheaderEl, setSubheaderEl] = useState(null);
 	const [headerActionsEl, setHeaderActionsEl] = useState(null);
 	const [headerToolbarEl, setHeaderToolbarEl] = useState(null);
 	const [settingsGroupPrefs, setSettingsGroupPrefs] = useState(() => {
@@ -650,12 +652,13 @@ const Layout = ({ children }) => {
 
 	const pageHeaderSlots = useMemo(
 		() => ({
+			statsEl: headerStatsEl,
 			tabsEl: headerTabsEl,
 			toolbarEl: headerToolbarEl,
 			actionsEl: headerActionsEl,
 			setTitle: setTitleOverride,
 		}),
-		[headerTabsEl, headerToolbarEl, headerActionsEl],
+		[headerStatsEl, headerTabsEl, headerToolbarEl, headerActionsEl],
 	);
 
 	const searchShortcut = isMacPlatform() ? "⌘K" : "Ctrl+K";
@@ -708,27 +711,23 @@ const Layout = ({ children }) => {
 	}, [canSearch]);
 
 	useEffect(() => {
-		const el = headerTabsEl;
+		const el = subheaderEl;
 		if (!el || typeof ResizeObserver === "undefined") return undefined;
 		const root = document.documentElement;
 		const update = () => {
-			const h = el.offsetHeight;
-			const gap = h
-				? Number.parseFloat(getComputedStyle(el).marginBottom) || 0
-				: 0;
-			root.style.setProperty("--app-tabs-h", `${h + gap}px`);
+			root.style.setProperty("--app-subheader-h", `${el.offsetHeight}px`);
 		};
 		update();
 		const observer = new ResizeObserver(update);
 		observer.observe(el);
 		const mutations = new MutationObserver(update);
-		mutations.observe(el, { childList: true });
+		mutations.observe(el, { childList: true, subtree: true });
 		return () => {
 			observer.disconnect();
 			mutations.disconnect();
-			root.style.removeProperty("--app-tabs-h");
+			root.style.removeProperty("--app-subheader-h");
 		};
-	}, [headerTabsEl]);
+	}, [subheaderEl]);
 
 	useEffect(() => {
 		const el = headerRef.current;
@@ -2092,10 +2091,13 @@ const Layout = ({ children }) => {
 							className="app-main flex-1 pt-[var(--app-main-pt)] pb-[var(--app-main-pb)] bg-secondary-50 dark:bg-transparent"
 						>
 							<div className="px-4 sm:px-6 lg:px-8">
-								<div
-									ref={setHeaderTabsEl}
-									className="mb-4 flex min-w-0 items-center empty:hidden"
-								/>
+								<div ref={setSubheaderEl} className="flow-root">
+									<div ref={setHeaderStatsEl} className="mb-4 empty:hidden" />
+									<div
+										ref={setHeaderTabsEl}
+										className="mb-4 flex min-w-0 items-center empty:hidden"
+									/>
+								</div>
 								{content}
 							</div>
 						</main>

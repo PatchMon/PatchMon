@@ -50,8 +50,9 @@ import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import InlineToggle from "../components/InlineToggle";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
-import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import StatPill from "../components/ui/StatPill";
 import Tooltip from "../components/ui/Tooltip";
 import {
 	HOSTS_SORT_FIELDS,
@@ -2098,7 +2099,7 @@ const Hosts = () => {
 				}
 			/>
 
-			<div className={`${statPillGridClass(5)} mb-6 motion-stagger`}>
+			<PageStats count={5}>
 				<StatPill
 					icon={Server}
 					iconClass="text-primary-600"
@@ -2165,7 +2166,7 @@ const Hosts = () => {
 					onClick={() => handleConnectionFilterClick("offline")}
 					title="Filter hosts that are offline"
 				/>
-			</div>
+			</PageStats>
 
 			{/* Hosts List */}
 			<div className="card flex-1 flex flex-col md:overflow-hidden min-h-0">
