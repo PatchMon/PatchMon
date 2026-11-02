@@ -101,7 +101,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 - **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages** (the same three sections also appear as tabs under the summary cards on each of those pages), and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
-- **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection.
+- **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, packages need permission to view packages, and Docker results appear only when the Docker module is enabled. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
 
 ---
@@ -1127,7 +1127,7 @@ This page walks through the Packages list, the filters, the per-package detail p
 
 ### Getting There
 
-Open **Inventory** in the left navigation and click **Packages** (or use the **Packages** tab on the Hosts page). The page shows a summary row, a filter toolbar, and a paginated table.
+Open **Inventory** in the left navigation and click **Packages** (or use the **Packages** tab on the Hosts page). The page shows a summary row and a paginated table; the search, **Filters** and **Columns** controls sit in the top header, as on Hosts, with a row of removable chips above the table for every active filter.
 
 You can also deep-link:
 
@@ -1320,11 +1320,12 @@ Key fields on a repository entry:
 Open **Inventory** in the left navigation and click **Repos** (or use the **Repos** tab on the Hosts page). You can also deep-link:
 
 - `/repositories?host=<hostId>`: pre-filter to a single host's repositories.
+- `/repositories?stale=true`: only repositories assigned to no host.
 - The **Repos** card on the Host Detail page and the source-repo chips on the Packages page both use these query-string shortcuts.
 
 ### Summary Cards
 
-Four cards at the top:
+Five cards at the top:
 
 | Card | Meaning |
 |------|---------|
@@ -1332,15 +1333,17 @@ Four cards at the top:
 | **Active Repositories** | Repositories currently enabled on at least one host |
 | **Secure (HTTPS)** | Count of repositories whose URL uses HTTPS |
 | **Security Score** | `secure ÷ total` as a percentage |
+| **Stale Repositories** | Repositories assigned to no host (the same set the orphaned-repository cleanup job on the **Automation** page removes). Click to list only those |
 
 A low Security Score is a quick signal that you still have HTTP-only repositories in the fleet, which is a good target for remediation.
 
-### Filter Toolbar
+### Search and Filters
 
-- **Search**: free-text search across the repository name and URL (debounced, matched server-side).
-- **Host filter indicator**: when `?host=<id>` is set, a pill shows *Filtered by: <friendly name>* with an `X` to clear.
-- **Security**: **All Security Types** / **HTTPS Only** / **HTTP Only**.
-- **Status**: **All Statuses** / **Active Only** / **Inactive Only**.
+These controls sit in the top header. Every active filter also shows as a removable chip above the table, with **Clear all**.
+
+- **Search**: a compact **Search repositories** button that expands into the search box; free-text search across the repository name and URL (debounced, matched server-side). It stays open while a search is active.
+- **Filters**: a panel with **Security** (**All Security Types** / **HTTPS Only** / **HTTP Only**), **Status** (**All Statuses** / **Active Only** / **Inactive Only**) and a **Stale (no hosts)** switch for repositories assigned to no host.
+- **Host filter**: when `?host=<id>` is set, a chip shows *Host: <friendly name>* with an `X` to clear.
 - **Columns**: customise visible columns and their order.
 
 ### Reading the Table
@@ -1354,7 +1357,7 @@ Default columns:
 | **Distribution** | Distribution / codename / release. |
 | **Security** | **Secure** (HTTPS) with a lock icon, or **Insecure** (HTTP) with an open-lock icon. |
 | **Status** | Active or Inactive. |
-| **Hosts** | Count of hosts currently configured with this repo. Click to filter the Hosts page by hosts using this repo. |
+| **Hosts** | Count of hosts currently configured with this repo. |
 | **Actions** | Delete icon (requires `can_manage_hosts`). |
 
 Column visibility and order are persisted per browser.
