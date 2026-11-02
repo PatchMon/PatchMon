@@ -6,7 +6,6 @@ const build = (flags = {}, modules = ["docker"]) =>
 		canViewHosts: () => !!flags.hosts,
 		canViewPackages: () => !!flags.packages,
 		canViewReports: () => !!flags.reports,
-		canManageHosts: () => !!flags.manage,
 		hasModule: (name) => modules.includes(name),
 		getRequiredTier: (name) => `tier-${name}`,
 	});
@@ -69,18 +68,5 @@ describe("buildAssetNavItems", () => {
 				expect("new" in child).toBe(false);
 			}
 		}
-	});
-
-	it("puts addHost on the Inventory parent following canManageHosts", () => {
-		const managed = build({ hosts: true, manage: true });
-		expect(managed[0].addHost).toBe(true);
-		expect(managed[0].children.some((child) => "addHost" in child)).toBe(false);
-		const readOnly = build({ hosts: true });
-		expect(readOnly[0].addHost).toBe(false);
-	});
-
-	it("never offers addHost for a packages-only user", () => {
-		const [packages] = build({ packages: true, manage: true });
-		expect(packages.addHost).toBeUndefined();
 	});
 });

@@ -13,7 +13,6 @@ export const buildAssetNavItems = ({
 	canViewHosts,
 	canViewPackages,
 	canViewReports,
-	canManageHosts,
 	hasModule,
 	getRequiredTier,
 }) => {
@@ -48,7 +47,6 @@ export const buildAssetNavItems = ({
 			href: inventoryChildren[0].href,
 			icon: Boxes,
 			hostsBadge: canViewHosts(),
-			addHost: canViewHosts() && canManageHosts(),
 			matchPaths: inventoryChildren.map((child) => child.href),
 			children: inventoryChildren,
 		});

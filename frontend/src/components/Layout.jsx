@@ -18,7 +18,6 @@ import {
 	ListChecks,
 	LogOut,
 	Menu,
-	Plus,
 	RefreshCw,
 	Search,
 	Settings,
@@ -355,7 +354,6 @@ const Layout = ({ children }) => {
 			canViewHosts,
 			canViewPackages,
 			canViewReports,
-			canManageHosts,
 			hasModule,
 			getRequiredTier,
 		});
@@ -737,24 +735,6 @@ const Layout = ({ children }) => {
 		</button>
 	);
 
-	const renderAddHostButton = (mobile) => (
-		<Tooltip content="Add host" side="right" variant="label">
-			<button
-				type="button"
-				onClick={() => {
-					if (mobile) setSidebarOpen(false);
-					handleAddHost();
-				}}
-				aria-label="Add host"
-				className={`flex shrink-0 items-center justify-center rounded-lg text-secondary-600 hover:text-primary-700 hover:bg-secondary-50 dark:text-secondary-200 dark:hover:text-primary-300 dark:hover:bg-secondary-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
-					mobile ? "h-11 w-11" : "h-9 w-9"
-				}`}
-			>
-				<Plus className={mobile ? "h-5 w-5" : "h-[18px] w-[18px]"} />
-			</button>
-		</Tooltip>
-	);
-
 	const settingsRailLinkClass = (active) =>
 		`group flex items-center justify-center gap-x-2.5 rounded-lg px-2 py-1.5 text-sm leading-6 font-medium transition-all duration-200 min-h-[36px] ${
 			active
@@ -946,11 +926,6 @@ const Layout = ({ children }) => {
 
 	const handleLogout = async () => {
 		await logout();
-	};
-
-	const handleAddHost = () => {
-		// Navigate to hosts page with add modal parameter
-		navigate("/hosts?action=add");
 	};
 
 	// Short format for navigation area
@@ -1275,9 +1250,6 @@ const Layout = ({ children }) => {
 														</span>
 													)}
 												</Link>
-												{subItem.addHost &&
-													!sidebarCollapsed &&
-													renderAddHostButton(false)}
 											</div>
 											{/* Expandable children */}
 											{subItem.children &&
@@ -1481,7 +1453,6 @@ const Layout = ({ children }) => {
 														)}
 													</span>
 												</Link>
-												{subItem.addHost && renderAddHostButton(true)}
 											</div>
 											{/* Expandable children (mobile) */}
 											{subItem.children && expandedNav === subItem.name && (
