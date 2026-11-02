@@ -40,7 +40,7 @@ import {
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Bar, Doughnut, Line, Pie } from "react-chartjs-2";
+import { Doughnut, Line, Pie } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import {
 	ALERTING_WIDGET_CARD_IDS,
@@ -65,6 +65,7 @@ import {
 	OpenSCAPDistributionDoughnut,
 } from "../components/compliance/widgets";
 import { chartGridColor } from "../components/compliance/widgets/chartOptions";
+import OsDistributionChart from "../components/dashboard/OsDistributionChart";
 import SortableDashboardCard, {
 	EDIT_CONTROL_BUTTON,
 	EDIT_CONTROLS_POSITION,
@@ -1174,16 +1175,11 @@ const Dashboard = () => {
 			case "osDistributionBar":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
+						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							OS Distribution
 						</h3>
-						<div className="h-64 flex-1 min-h-0">
-							<FitChart
-								chart={Bar}
-								data={osBarChartData}
-								options={barChartOptions}
-								className="w-full h-full"
-							/>
+						<div className="flex-1 min-h-0">
+							<OsDistributionChart distribution={stats.charts.osDistribution} />
 						</div>
 					</div>
 				);
@@ -2048,41 +2044,6 @@ const Dashboard = () => {
 		},
 	};
 
-	const barChartOptions = {
-		responsive: true,
-		indexAxis: "y", // Make the chart horizontal
-		plugins: {
-			legend: {
-				display: false,
-			},
-		},
-		scales: {
-			x: {
-				ticks: {
-					color: isDark ? "#ffffff" : "#374151",
-					font: {
-						size: 12,
-					},
-				},
-				grid: {
-					color: chartGridColor(isDark, isGlass),
-				},
-			},
-			y: {
-				ticks: {
-					color: isDark ? "#ffffff" : "#374151",
-					font: {
-						size: 12,
-					},
-				},
-				grid: {
-					color: chartGridColor(isDark, isGlass),
-				},
-			},
-		},
-		onClick: handleOSChartClick,
-	};
-
 	const osChartData = {
 		labels: stats.charts.osDistribution.map((item) => item.name),
 		datasets: [
@@ -2097,27 +2058,6 @@ const Dashboard = () => {
 					"#06B6D4", // Cyan
 				],
 				borderWidth: 0,
-			},
-		],
-	};
-
-	const osBarChartData = {
-		labels: stats.charts.osDistribution.map((item) => item.name),
-		datasets: [
-			{
-				label: "Hosts",
-				data: stats.charts.osDistribution.map((item) => item.count),
-				backgroundColor: [
-					"#3B82F6", // Blue
-					"#10B981", // Green
-					"#F59E0B", // Yellow
-					"#EF4444", // Red
-					"#8B5CF6", // Purple
-					"#06B6D4", // Cyan
-				],
-				borderWidth: 0,
-				borderRadius: 4,
-				borderSkipped: false,
 			},
 		],
 	};
