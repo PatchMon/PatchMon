@@ -67,6 +67,7 @@ import { isMacPlatform } from "./search/searchConfig";
 import { useSettingsNavigation } from "./settings/settingsNav";
 import TierBadge from "./TierBadge";
 import UpgradeNotificationIcon from "./UpgradeNotificationIcon";
+import ProBadge from "./ui/ProBadge";
 import Tooltip from "./ui/Tooltip";
 
 const SHORTCUT_PASSTHROUGH = '[data-shortcuts="off"], .xterm';
@@ -1596,8 +1597,9 @@ const Layout = ({ children }) => {
 								</button>
 							</div>
 							<div className="flex flex-shrink-0 items-center justify-center px-4">
-								<Link to="/" className="flex items-center">
+								<Link to="/" className="flex items-center gap-2">
 									<Logo className="h-10 w-auto" alt="PatchMon Logo" />
+									<ProBadge />
 								</Link>
 							</div>
 							<nav
@@ -1732,8 +1734,9 @@ const Layout = ({ children }) => {
 										/>
 									</Link>
 								) : (
-									<Link to="/" className="flex items-center">
+									<Link to="/" className="flex items-center gap-2">
 										<Logo className="h-10 w-auto" alt="PatchMon Logo" />
+										<ProBadge />
 									</Link>
 								)}
 							</div>
