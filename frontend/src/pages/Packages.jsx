@@ -612,7 +612,6 @@ const Packages = () => {
 							onClick={() => navigate(`/packages/${pkg.id}`)}
 							className="flex items-center text-left hover:bg-secondary-100 dark:hover:bg-secondary-700 rounded p-2 -m-2 transition-colors group flex-1 min-w-0"
 						>
-							<Package className="h-5 w-5 text-secondary-400 mr-3 flex-shrink-0" />
 							<div className="flex-1 min-w-0">
 								<div
 									className="text-sm font-medium text-secondary-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-2 [overflow-wrap:anywhere]"
@@ -1278,7 +1277,6 @@ const Packages = () => {
 														className="text-left flex-1 min-w-0"
 													>
 														<div className="flex items-center gap-3">
-															<Package className="h-5 w-5 text-secondary-400 flex-shrink-0" />
 															<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 min-w-0">
 																<span
 																	className="line-clamp-2 [overflow-wrap:anywhere]"
