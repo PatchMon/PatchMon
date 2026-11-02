@@ -81,10 +81,10 @@ function formatRepoName(name) {
 }
 
 const PACKAGE_COLUMN_WIDTH = {
-	packageHosts: "w-28",
+	name: "w-[26rem]",
+	packageHosts: "w-32",
 	status: "w-56",
 	latestVersion: "w-40",
-	sourceRepos: "w-48",
 };
 
 const WindowsPackageTags = ({ info }) => {
@@ -182,7 +182,6 @@ const Packages = () => {
 			{ id: "status", label: "Status", visible: true, order: 2 },
 			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
 			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
-			{ id: "category", label: "Category", visible: false, order: 5 },
 		];
 
 		const saved = localStorage.getItem("packages-column-config");
@@ -596,7 +595,6 @@ const Packages = () => {
 			{ id: "status", label: "Status", visible: true, order: 2 },
 			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
 			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
-			{ id: "category", label: "Category", visible: false, order: 5 },
 		];
 		updateColumnConfig(defaultConfig);
 	};
@@ -613,12 +611,11 @@ const Packages = () => {
 							className="flex items-center text-left hover:bg-secondary-100 dark:hover:bg-secondary-700 rounded p-2 -m-2 transition-colors group flex-1 min-w-0"
 						>
 							<div className="flex-1 min-w-0">
-								<div
-									className="text-sm font-medium text-secondary-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-2 [overflow-wrap:anywhere]"
-									title={pkg.name}
-								>
-									{pkg.name}
-								</div>
+								<Tooltip content={pkg.name} variant="label">
+									<div className="text-sm font-medium text-secondary-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 truncate">
+										{pkg.name}
+									</div>
+								</Tooltip>
 								{isWindowsHostFilter && (
 									<WindowsPackageTags info={windowsInfoFor(pkg)} />
 								)}
@@ -710,17 +707,14 @@ const Packages = () => {
 						{pkg.latestVersion || "N/A"}
 					</div>
 				);
-			case "category":
-				return (
-					<div
-						className="text-sm text-secondary-900 dark:text-white max-w-[10rem] mx-auto truncate"
-						title={pkg.category || "N/A"}
-					>
-						{pkg.category || "N/A"}
-					</div>
-				);
 			case "sourceRepos": {
 				const repos = pkg.sourceRepos || [];
+				if (repos.length === 0 && pkg.category)
+					return (
+						<span className="badge-secondary text-xs" title={pkg.category}>
+							{pkg.category}
+						</span>
+					);
 				if (repos.length === 0)
 					return (
 						<span className="text-xs text-secondary-400 dark:text-secondary-500">
@@ -1421,7 +1415,7 @@ const Packages = () => {
 
 								{/* Desktop Table Layout */}
 								<div className="table-shell hidden md:block h-full overflow-auto">
-									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+									<table className="w-full min-w-[60rem] table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 											<tr>
 												<th className="w-12 px-2 py-2">
