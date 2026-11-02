@@ -249,7 +249,7 @@ const AgentActivityTable = ({ items = [] }) => {
 			</div>
 
 			{/* Desktop table */}
-			<div className="hidden md:block h-full overflow-auto">
+			<div className="hidden md:block h-full overflow-auto rounded-xl">
 				<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 						<tr>

@@ -68,7 +68,7 @@ describe("RunItemsCard", () => {
 		render(<RunItemsCard items={ITEMS} />);
 		const table = screen.getAllByTestId("run-item-row")[0].closest("table");
 		expect(table).toHaveClass("table-fixed");
-		expect(table.parentElement).toHaveClass("overflow-x-auto");
+		expect(table.parentElement).toHaveClass("table-shell");
 		const name = within(screen.getAllByTestId("run-item-row")[0]).getByTitle(
 			ITEMS[0].title,
 		);

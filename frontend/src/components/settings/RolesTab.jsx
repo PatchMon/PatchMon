@@ -218,7 +218,7 @@ const RolesTab = () => {
 
 			{/* Roles Matrix Table */}
 			<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
-				<div className="overflow-x-auto">
+				<div className="table-shell">
 					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr>

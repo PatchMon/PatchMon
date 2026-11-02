@@ -1005,7 +1005,7 @@ const Docker = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block overflow-x-auto">
+								<div className="hidden md:block table-shell">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
@@ -1215,7 +1215,7 @@ const Docker = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block overflow-x-auto">
+								<div className="hidden md:block table-shell">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
@@ -1431,7 +1431,7 @@ const Docker = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block overflow-x-auto">
+								<div className="hidden md:block table-shell">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
@@ -1647,7 +1647,7 @@ const Docker = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block overflow-x-auto">
+								<div className="hidden md:block table-shell">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
@@ -1928,7 +1928,7 @@ const Docker = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block overflow-x-auto">
+								<div className="hidden md:block table-shell">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
@@ -2442,7 +2442,7 @@ function StacksView({ containers, getStatusBadge }) {
 			</div>
 
 			{/* Desktop table */}
-			<div className="hidden md:block overflow-x-auto">
+			<div className="hidden md:block table-shell">
 				<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
@@ -2527,7 +2527,7 @@ function StacksView({ containers, getStatusBadge }) {
 									{isExpanded && (
 										<tr>
 											<td colSpan={5} className="p-0">
-												<div className="bg-secondary-50 dark:bg-secondary-700/30 border-t border-secondary-200 dark:border-secondary-600">
+												<div className="table-shell bg-secondary-50 dark:bg-secondary-700/30 border-t border-secondary-200 dark:border-secondary-600">
 													<table className="min-w-full">
 														<tbody className="divide-y divide-secondary-100 dark:divide-secondary-700">
 															{stackContainers.map((container) => (

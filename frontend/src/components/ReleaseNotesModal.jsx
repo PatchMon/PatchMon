@@ -372,7 +372,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 										// Wide tables scroll inside their own container
 										// rather than stretching the modal.
 										table: ({ node, ...props }) => (
-											<div className="overflow-x-auto mb-4 rounded-md border border-secondary-200 dark:border-secondary-600">
+											<div className="overflow-x-auto mb-4 rounded-xl border border-secondary-200 dark:border-secondary-600">
 												<table
 													className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600"
 													{...props}

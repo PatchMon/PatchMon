@@ -1035,7 +1035,7 @@ const Reporting = () => {
 								</p>
 							</div>
 						) : (
-							<div className="overflow-x-auto">
+							<div className="table-shell">
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700">
 									<thead className="bg-secondary-50 dark:bg-secondary-800">
 										<tr>

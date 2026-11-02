@@ -1751,7 +1751,7 @@ export const NotificationPanel = ({ panel }) => {
 					)}
 
 					{destinations.length > 0 && (
-						<div className="overflow-x-auto">
+						<div className="table-shell">
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -1873,7 +1873,7 @@ export const NotificationPanel = ({ panel }) => {
 					)}
 
 					{routes.length > 0 && (
-						<div className="overflow-x-auto">
+						<div className="table-shell">
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -2000,7 +2000,7 @@ export const NotificationPanel = ({ panel }) => {
 					)}
 
 					{scheduledReports.length > 0 && (
-						<div className="overflow-x-auto">
+						<div className="table-shell">
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -2102,7 +2102,7 @@ export const NotificationPanel = ({ panel }) => {
 						</p>
 					) : (
 						<>
-							<div className="overflow-x-auto">
+							<div className="table-shell">
 								<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 									<thead className="bg-secondary-50 dark:bg-secondary-700">
 										<tr>

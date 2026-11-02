@@ -312,7 +312,7 @@ const ScanResultsTab = ({
 							</div>
 						</div>
 					)}
-					<div className="overflow-x-auto">
+					<div className="table-shell">
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>

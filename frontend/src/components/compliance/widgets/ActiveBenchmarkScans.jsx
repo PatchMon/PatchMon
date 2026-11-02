@@ -43,7 +43,7 @@ const ActiveBenchmarkScans = () => {
 				</div>
 			) : (
 				<div className="flex flex-col flex-1 min-h-0">
-					<div className="overflow-hidden rounded-lg border border-secondary-200 dark:border-secondary-700 flex-1 min-h-0">
+					<div className="overflow-hidden rounded-xl border border-secondary-200 dark:border-secondary-700 flex-1 min-h-0">
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700 text-sm">
 							<thead className="bg-secondary-50 dark:bg-secondary-700/50">
 								<tr>

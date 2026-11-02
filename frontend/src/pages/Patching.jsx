@@ -944,7 +944,7 @@ function RunsTab({
 						</div>
 
 						{/* Desktop table (§4.1) */}
-						<div className="hidden md:block overflow-x-auto">
+						<div className="hidden md:block table-shell">
 							<table className="min-w-full w-full divide-y divide-secondary-200 dark:divide-secondary-600 table-auto">
 								<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 									<tr>
@@ -1410,7 +1410,7 @@ function PoliciesTab() {
 						No policies yet. Create one to control when patches run.
 					</div>
 				) : (
-					<div className="overflow-x-auto">
+					<div className="table-shell">
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>

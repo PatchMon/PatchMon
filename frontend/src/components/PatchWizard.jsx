@@ -1519,7 +1519,7 @@ export default function PatchWizard({
 										{selectedTargetIds.size} of {targets.length} selected
 									</span>
 								</div>
-								<div className="border border-secondary-200 dark:border-secondary-600 rounded-lg overflow-hidden max-h-64 overflow-y-auto mb-4">
+								<div className="border border-secondary-200 dark:border-secondary-600 rounded-xl overflow-hidden max-h-64 overflow-y-auto mb-4">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0">
 											<tr>
@@ -1938,7 +1938,7 @@ export default function PatchWizard({
 									selected
 								</span>
 							</div>
-							<div className="border border-secondary-200 dark:border-secondary-600 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
+							<div className="border border-secondary-200 dark:border-secondary-600 rounded-xl overflow-hidden max-h-64 overflow-y-auto">
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 									<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-100 dark:divide-secondary-700">
 										{(packageNames || []).map((name) => {
@@ -2488,111 +2488,113 @@ export default function PatchWizard({
 													: "All pending system package updates on this host will be installed."}
 											</div>
 										) : (
-											<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-												<thead className="bg-secondary-50/50 dark:bg-secondary-700/50">
-													<tr>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider w-1/2">
-															Package
-														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider">
-															Type
-														</th>
-													</tr>
-												</thead>
-												<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-100 dark:divide-secondary-700">
-													{packageGroups.map((group) => (
-														<Fragment key={group.key}>
-															{group.label && (
-																<tr className="bg-secondary-50 dark:bg-secondary-700/60">
-																	<td
-																		colSpan={2}
-																		className="px-4 py-1.5 text-xs font-medium text-secondary-600 dark:text-secondary-300"
-																	>
-																		{group.label} ({group.names.length})
-																	</td>
-																</tr>
-															)}
-															{group.names.map((pkg) => (
-																<tr key={pkg}>
-																	<td className="px-4 py-1.5 text-sm font-mono text-secondary-800 dark:text-secondary-200">
-																		{pkg}
-																	</td>
-																	<td className="px-4 py-1.5">
-																		{effectivePackageMeta[pkg]
-																			?.featureUpgrade ? (
-																			<span className="badge-warning whitespace-nowrap">
-																				Feature upgrade
-																			</span>
-																		) : (
-																			<span className="text-xs text-secondary-500 dark:text-secondary-400">
-																				Requested
-																			</span>
-																		)}
-																	</td>
-																</tr>
-															))}
-														</Fragment>
-													))}
-													{/* Dependencies: expandable when many */}
-													{extraDeps.length > 0 && (
-														<>
-															<tr className="bg-amber-50/40 dark:bg-amber-900/10">
-																<td colSpan={2} className="px-4 py-0">
-																	<button
-																		type="button"
-																		onClick={() =>
-																			setExpandedDepsByTarget((prev) => ({
-																				...prev,
-																				[target.id]: !prev[target.id],
-																			}))
-																		}
-																		className="w-full flex items-center gap-2 py-2 text-left text-sm text-amber-700 dark:text-amber-300 hover:bg-amber-100/50 dark:hover:bg-amber-900/20 transition-colors"
-																	>
-																		{expandedDepsByTarget[target.id] ? (
-																			<ChevronUp className="h-4 w-4 shrink-0" />
-																		) : (
-																			<ChevronDown className="h-4 w-4 shrink-0" />
-																		)}
-																		<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-																		{extraDeps.length} additional dependenc
-																		{extraDeps.length !== 1 ? "ies" : "y"}
-																	</button>
-																</td>
-															</tr>
-															{expandedDepsByTarget[target.id] &&
-																extraDeps.map((pkg) => (
-																	<tr
-																		key={pkg}
-																		className="bg-amber-50/40 dark:bg-amber-900/10"
-																	>
-																		<td className="px-4 py-1.5 pl-8 text-sm font-mono text-amber-700 dark:text-amber-300">
+											<div className="table-shell">
+												<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+													<thead className="bg-secondary-50/50 dark:bg-secondary-700/50">
+														<tr>
+															<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider w-1/2">
+																Package
+															</th>
+															<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider">
+																Type
+															</th>
+														</tr>
+													</thead>
+													<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-100 dark:divide-secondary-700">
+														{packageGroups.map((group) => (
+															<Fragment key={group.key}>
+																{group.label && (
+																	<tr className="bg-secondary-50 dark:bg-secondary-700/60">
+																		<td
+																			colSpan={2}
+																			className="px-4 py-1.5 text-xs font-medium text-secondary-600 dark:text-secondary-300"
+																		>
+																			{group.label} ({group.names.length})
+																		</td>
+																	</tr>
+																)}
+																{group.names.map((pkg) => (
+																	<tr key={pkg}>
+																		<td className="px-4 py-1.5 text-sm font-mono text-secondary-800 dark:text-secondary-200">
 																			{pkg}
 																		</td>
 																		<td className="px-4 py-1.5">
-																			<span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-																				<AlertTriangle className="h-3 w-3" />
-																				Dependency
-																			</span>
+																			{effectivePackageMeta[pkg]
+																				?.featureUpgrade ? (
+																				<span className="badge-warning whitespace-nowrap">
+																					Feature upgrade
+																				</span>
+																			) : (
+																				<span className="text-xs text-secondary-500 dark:text-secondary-400">
+																					Requested
+																				</span>
+																			)}
 																		</td>
 																	</tr>
 																))}
-														</>
-													)}
-													{/* No validation: show requested only */}
-													{!validationDone &&
-														requestedPackages.length === 0 && (
-															<tr>
-																<td
-																	colSpan={2}
-																	className="px-4 py-2 text-sm text-secondary-500 dark:text-secondary-400"
-																>
-																	Validation was skipped, so dependencies will
-																	be resolved at run time.
-																</td>
-															</tr>
+															</Fragment>
+														))}
+														{/* Dependencies: expandable when many */}
+														{extraDeps.length > 0 && (
+															<>
+																<tr className="bg-amber-50/40 dark:bg-amber-900/10">
+																	<td colSpan={2} className="px-4 py-0">
+																		<button
+																			type="button"
+																			onClick={() =>
+																				setExpandedDepsByTarget((prev) => ({
+																					...prev,
+																					[target.id]: !prev[target.id],
+																				}))
+																			}
+																			className="w-full flex items-center gap-2 py-2 text-left text-sm text-amber-700 dark:text-amber-300 hover:bg-amber-100/50 dark:hover:bg-amber-900/20 transition-colors"
+																		>
+																			{expandedDepsByTarget[target.id] ? (
+																				<ChevronUp className="h-4 w-4 shrink-0" />
+																			) : (
+																				<ChevronDown className="h-4 w-4 shrink-0" />
+																			)}
+																			<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+																			{extraDeps.length} additional dependenc
+																			{extraDeps.length !== 1 ? "ies" : "y"}
+																		</button>
+																	</td>
+																</tr>
+																{expandedDepsByTarget[target.id] &&
+																	extraDeps.map((pkg) => (
+																		<tr
+																			key={pkg}
+																			className="bg-amber-50/40 dark:bg-amber-900/10"
+																		>
+																			<td className="px-4 py-1.5 pl-8 text-sm font-mono text-amber-700 dark:text-amber-300">
+																				{pkg}
+																			</td>
+																			<td className="px-4 py-1.5">
+																				<span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+																					<AlertTriangle className="h-3 w-3" />
+																					Dependency
+																				</span>
+																			</td>
+																		</tr>
+																	))}
+															</>
 														)}
-												</tbody>
-											</table>
+														{/* No validation: show requested only */}
+														{!validationDone &&
+															requestedPackages.length === 0 && (
+																<tr>
+																	<td
+																		colSpan={2}
+																		className="px-4 py-2 text-sm text-secondary-500 dark:text-secondary-400"
+																	>
+																		Validation was skipped, so dependencies will
+																		be resolved at run time.
+																	</td>
+																</tr>
+															)}
+													</tbody>
+												</table>
+											</div>
 										)}
 
 										{/* Policy & schedule row. Read-only in the Submit step -

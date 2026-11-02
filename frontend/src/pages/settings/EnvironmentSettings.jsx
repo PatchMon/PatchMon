@@ -432,7 +432,7 @@ const EnvironmentSettings = () => {
 				))}
 			</div>
 
-			<div className="hidden md:block card overflow-x-auto">
+			<div className="hidden md:block card table-shell">
 				<table className="w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>

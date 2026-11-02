@@ -294,7 +294,7 @@ const ComplianceSettings = () => {
 						<h4 className="text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider mb-2">
 							Supported OS & Profiles
 						</h4>
-						<div className="overflow-x-auto">
+						<div className="table-shell">
 							<table className="min-w-full text-xs">
 								<thead>
 									<tr className="border-b border-secondary-200 dark:border-secondary-700">

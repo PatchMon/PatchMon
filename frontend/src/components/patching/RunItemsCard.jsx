@@ -90,7 +90,7 @@ const RunItemsCard = ({ items }) => {
 				))}
 			</div>
 
-			<div className="hidden md:block overflow-x-auto">
+			<div className="hidden md:block table-shell">
 				<table className="w-full min-w-[40rem] table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 					<colgroup>
 						<col />
