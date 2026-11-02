@@ -182,6 +182,7 @@ const Packages = () => {
 			{ id: "status", label: "Status", visible: true, order: 2 },
 			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
 			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
+			{ id: "category", label: "Category", visible: false, order: 5 },
 		];
 
 		const saved = localStorage.getItem("packages-column-config");
@@ -595,6 +596,7 @@ const Packages = () => {
 			{ id: "status", label: "Status", visible: true, order: 2 },
 			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
 			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
+			{ id: "category", label: "Category", visible: false, order: 5 },
 		];
 		updateColumnConfig(defaultConfig);
 	};
@@ -618,11 +620,6 @@ const Packages = () => {
 								>
 									{pkg.name}
 								</div>
-								{pkg.category && (
-									<div className="text-xs text-secondary-400 dark:text-white">
-										Category: {pkg.category}
-									</div>
-								)}
 								{isWindowsHostFilter && (
 									<WindowsPackageTags info={windowsInfoFor(pkg)} />
 								)}
@@ -712,6 +709,15 @@ const Packages = () => {
 						title={pkg.latestVersion || "N/A"}
 					>
 						{pkg.latestVersion || "N/A"}
+					</div>
+				);
+			case "category":
+				return (
+					<div
+						className="text-sm text-secondary-900 dark:text-white max-w-[10rem] mx-auto truncate"
+						title={pkg.category || "N/A"}
+					>
+						{pkg.category || "N/A"}
 					</div>
 				);
 			case "sourceRepos": {
