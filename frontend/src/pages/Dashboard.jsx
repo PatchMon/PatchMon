@@ -1,18 +1,8 @@
-import {
-	closestCenter,
-	DndContext,
-	DragOverlay,
-	KeyboardSensor,
-	PointerSensor,
-	useSensor,
-	useSensors,
-} from "@dnd-kit/core";
+import { closestCenter, DndContext, DragOverlay } from "@dnd-kit/core";
 import {
 	arrayMove,
 	rectSortingStrategy,
 	SortableContext,
-	sortableKeyboardCoordinates,
-	useSortable,
 } from "@dnd-kit/sortable";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import confetti from "canvas-confetti";
@@ -38,7 +28,6 @@ import {
 	EyeOff,
 	Folder,
 	GitBranch,
-	GripVertical,
 	Package,
 	RefreshCw,
 	RotateCcw,
@@ -76,6 +65,11 @@ import {
 	OpenSCAPDistributionDoughnut,
 } from "../components/compliance/widgets";
 import { chartGridColor } from "../components/compliance/widgets/chartOptions";
+import SortableDashboardCard, {
+	EDIT_CONTROL_BUTTON,
+	EDIT_CONTROLS_POSITION,
+	useEditModeSensors,
+} from "../components/dashboard/SortableDashboardCard";
 import CountUp from "../components/glass/CountUp";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import {
@@ -200,61 +194,6 @@ const CardResizeHandle = ({ card_id, col_span, on_resize }) => {
 						: "bg-secondary-400 group-hover:bg-primary-500"
 				}`}
 			/>
-		</div>
-	);
-};
-
-const EDIT_CONTROLS_POSITION =
-	"absolute -top-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-4";
-const EDIT_CONTROL_BUTTON =
-	"relative p-1.5 rounded shadow-sm before:absolute before:-inset-2 before:content-['']";
-
-// Wrapper for a dashboard card in edit mode: draggable with handle
-const SortableDashboardCard = ({ card_id, render_card, extra_control }) => {
-	const {
-		attributes,
-		listeners,
-		setNodeRef,
-		transform,
-		transition,
-		isDragging,
-	} = useSortable({
-		id: card_id,
-	});
-
-	// Dragged card: hide in place (overlay shows the moving copy). Others: slide with translate-only and rounded pixels to avoid distortion.
-	const x = transform?.x ?? 0;
-	const y = transform?.y ?? 0;
-	const translateOnly = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-	const style = isDragging
-		? { opacity: 0 }
-		: {
-				transform: translateOnly,
-				transition,
-				opacity: 1,
-				willChange: transform ? "transform" : undefined,
-				backfaceVisibility: "hidden",
-			};
-
-	return (
-		<div
-			ref={setNodeRef}
-			style={style}
-			className="relative flex h-full min-h-0 flex-col"
-		>
-			<div className={EDIT_CONTROLS_POSITION}>
-				{extra_control}
-				<button
-					type="button"
-					{...attributes}
-					{...listeners}
-					className={`${EDIT_CONTROL_BUTTON} bg-secondary-100 dark:bg-secondary-700 text-secondary-500 hover:text-secondary-700 dark:hover:text-secondary-300 cursor-grab active:cursor-grabbing`}
-					aria-label="Drag to reorder"
-				>
-					<GripVertical className="h-4 w-4" />
-				</button>
-			</div>
-			<div className="min-h-0 flex-1 overflow-auto">{render_card(card_id)}</div>
 		</div>
 	);
 };
@@ -691,12 +630,7 @@ const Dashboard = () => {
 	}, [dashboard_edit_mode, edit_mode_order]);
 
 	// DnD sensors for edit mode
-	const edit_mode_sensors = useSensors(
-		useSensor(PointerSensor),
-		useSensor(KeyboardSensor, {
-			coordinateGetter: sortableKeyboardCoordinates,
-		}),
-	);
+	const edit_mode_sensors = useEditModeSensors();
 
 	const handle_edit_mode_drag_end = useCallback((event) => {
 		set_active_drag_id(null);
@@ -955,15 +889,12 @@ const Dashboard = () => {
 		return COL_SPAN_CLASS[span] ?? "";
 	};
 
-	const statPillEditClass = dashboard_edit_mode ? "pl-11 pr-11" : "";
-
 	// Helper function to render a card by ID
 	const renderCard = (cardId) => {
 		switch (cardId) {
 			case "hostsNeedingReboot":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={RotateCcw}
 						iconClass="text-orange-600"
 						label="Needs Reboots"
@@ -975,7 +906,6 @@ const Dashboard = () => {
 			case "totalHosts":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={Server}
 						iconClass="text-primary-600"
 						label="Total Hosts"
@@ -987,7 +917,6 @@ const Dashboard = () => {
 			case "hostsNeedingUpdates":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={AlertTriangle}
 						iconClass="text-warning-600"
 						label="Needs Updating"
@@ -1000,7 +929,6 @@ const Dashboard = () => {
 			case "upToDateHosts":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={CheckCircle}
 						iconClass="text-success-600"
 						label="Up to date"
@@ -1012,7 +940,6 @@ const Dashboard = () => {
 			case "totalOutdatedPackages":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={Package}
 						iconClass="text-secondary-600"
 						label="Outdated Packages"
@@ -1025,7 +952,6 @@ const Dashboard = () => {
 			case "securityUpdates":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={Shield}
 						iconClass="text-danger-600"
 						label="Security Updates"
@@ -1038,7 +964,6 @@ const Dashboard = () => {
 			case "totalHostGroups":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={Folder}
 						iconClass="text-primary-600"
 						label="Host Groups"
@@ -1051,7 +976,6 @@ const Dashboard = () => {
 			case "totalUsers":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={Users}
 						iconClass="text-success-600"
 						label="Users"
@@ -1063,7 +987,6 @@ const Dashboard = () => {
 			case "totalRepos":
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={GitBranch}
 						iconClass="text-warning-600"
 						label="Repositories"
@@ -1080,7 +1003,6 @@ const Dashboard = () => {
 					compliance_dashboard?.summary?.hosts_with_compliance_enabled ?? 0;
 				return (
 					<StatPill
-						className={statPillEditClass}
 						icon={Shield}
 						iconClass="text-primary-600"
 						label="Compliance"
@@ -2469,9 +2391,7 @@ const Dashboard = () => {
 													<div
 														key={`card-${card.cardId}`}
 														className={
-															(group.type === "stats"
-																? "relative self-start "
-																: "relative h-full min-h-0 ") +
+															"relative min-h-0 " +
 															get_card_col_span_class(card) +
 															(is_drop_target
 																? " ring-2 ring-primary-500 ring-offset-2 ring-offset-white dark:ring-offset-secondary-900 rounded-lg"
@@ -2517,7 +2437,10 @@ const Dashboard = () => {
 															</>
 														) : (
 															<>
-																<div className="h-full opacity-50 pointer-events-none">
+																<div
+																	inert=""
+																	className="h-full opacity-50 pointer-events-none"
+																>
 																	{renderCard(card.cardId)}
 																</div>
 																<div className={EDIT_CONTROLS_POSITION}>
