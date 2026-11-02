@@ -1,11 +1,16 @@
 import { useLocation } from "react-router-dom";
 
+const INVENTORY_SEGMENTS = new Set(["hosts", "packages", "repositories"]);
+
+export const getSectionKey = (pathname) => {
+	const first = pathname.split("/").filter(Boolean)[0];
+	if (!first) return "home";
+	return INVENTORY_SEGMENTS.has(first) ? "inventory" : first;
+};
+
 const PageTransition = ({ children }) => {
 	const location = useLocation();
-	// Use top-level path segment as key so nested routes (e.g. /settings/users -> /settings/branding)
-	// don't remount the layout; only remount when switching sections (e.g. /hosts -> /settings)
-	const pathSegments = location.pathname.split("/").filter(Boolean);
-	const sectionKey = pathSegments[0] ?? "home";
+	const sectionKey = getSectionKey(location.pathname);
 
 	return (
 		<div key={sectionKey} className="page-transition-enter">
