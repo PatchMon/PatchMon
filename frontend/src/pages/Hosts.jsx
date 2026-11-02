@@ -149,7 +149,7 @@ const COLUMN_TITLES = {
 	agent_version: "Agent version",
 	config_version: "Agent config version",
 	auto_update: "Agent auto-update",
-	ws_status: "WebSocket connection",
+	ws_status: "WebSocket connection status",
 	status: "Reporting status",
 	needs_reboot: "Reboot required",
 	security_updates: "Security updates",
@@ -374,7 +374,7 @@ const Hosts = () => {
 				visible: true,
 				order: 9,
 			},
-			{ id: "ws_status", label: "Connection", visible: true, order: 10 },
+			{ id: "ws_status", label: "WebSocket", visible: true, order: 10 },
 			{ id: "integrations", label: "Integrations", visible: true, order: 11 },
 			{ id: "status", label: "Reporting", visible: true, order: 12 },
 			{ id: "needs_reboot", label: "Reboot", visible: true, order: 13 },
@@ -1475,8 +1475,18 @@ const Hosts = () => {
 				);
 			case "hostname":
 				return (
-					<div className="text-sm text-secondary-900 dark:text-white font-mono">
-						{host.hostname || "N/A"}
+					<div className="text-sm font-mono">
+						{host.hostname ? (
+							<Link
+								to={`/hosts/${host.id}`}
+								className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 hover:underline cursor-pointer transition-colors"
+								title="View details"
+							>
+								{host.hostname}
+							</Link>
+						) : (
+							<span className="text-secondary-900 dark:text-white">N/A</span>
+						)}
 					</div>
 				);
 			case "ip":
@@ -1565,44 +1575,29 @@ const Hosts = () => {
 					);
 				}
 				const seconds = wsStatus.disconnected_seconds_ago;
-				// When duration is unknown (server cold-start with the agent
-				// already disconnected, so the registry never recorded a
-				// DisconnectedAt), treat it as past-threshold rather than
-				// within-grace. Otherwise the pill is stuck on amber forever.
 				const withinGrace =
 					typeof seconds === "number" && seconds <= hostDownThresholdSeconds;
-				// `secure` is preserved by registry.Unregister across disconnects,
-				// so the protocol label stays meaningful even when offline.
 				const protocol = wsStatus.secure ? "WSS" : "WS";
+				const security = wsStatus.secure ? "secure" : "not secure";
 				let badgeClass;
-				let label;
 				let ariaLabel;
 				let tooltipText;
-				// Connection state must not be carried by colour alone (WCAG
-				// 1.4.1): the icon and the label both change with the state.
-				let StateIcon;
 				if (wsStatus.connected) {
 					badgeClass =
 						"badge bg-success-100 text-success-800 dark:bg-success-900 dark:text-success-200";
-					label = protocol;
-					ariaLabel = "WebSocket connected";
-					StateIcon = Wifi;
+					ariaLabel = `WebSocket connected, ${security}`;
 					tooltipText = `WebSocket connected${
 						wsStatus.secure ? " (secure)" : ""
 					}. Real-time control channel is active.`;
 				} else if (withinGrace) {
 					badgeClass =
-						"badge bg-warning-100 text-warning-800 dark:bg-warning-900 dark:text-warning-200";
-					label = `${protocol} reconnecting`;
-					ariaLabel = "WebSocket disconnected, within grace window";
-					StateIcon = WifiOff;
+						"badge bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200";
+					ariaLabel = `WebSocket disconnected, ${security}, within grace window`;
 					tooltipText = `WebSocket disconnected (${Math.round(seconds)}s). Within the ${hostDownThresholdSeconds}s grace window, the agent may be reconnecting.`;
 				} else {
 					badgeClass =
 						"badge bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200";
-					label = `${protocol} offline`;
-					ariaLabel = "WebSocket disconnected";
-					StateIcon = WifiOff;
+					ariaLabel = `WebSocket disconnected, ${security}`;
 					tooltipText =
 						typeof seconds === "number"
 							? `WebSocket has been disconnected for ${Math.round(seconds)}s (threshold: ${hostDownThresholdSeconds}s).`
@@ -1613,11 +1608,11 @@ const Hosts = () => {
 						<button
 							type="button"
 							aria-label={ariaLabel}
-							className={`${badgeClass} gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
+							data-ws-state={wsStatus.connected ? "connected" : "disconnected"}
+							className={`${badgeClass} font-semibold cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
 							onClick={(e) => e.preventDefault()}
 						>
-							<StateIcon className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
-							<span>{label}</span>
+							{protocol}
 						</button>
 					</Tooltip>
 				);
@@ -2580,7 +2575,7 @@ const Hosts = () => {
 																			key={column.id}
 																			scope="col"
 																			title={COLUMN_TITLES[column.id]}
-																			className={`px-3 sm:px-4 py-2 ${alignment.text} text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap ${columnIndex > 0 ? CELL_DIVIDER : ""}`}
+																			className={`px-3 sm:px-4 py-2 ${alignment.text} text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${columnIndex > 0 ? CELL_DIVIDER : ""}`}
 																		>
 																			{column.id === "select" ? (
 																				<button
@@ -2605,20 +2600,10 @@ const Hosts = () => {
 																					onClick={() => handleSort(sortKey)}
 																					className="inline-flex items-center gap-2 hover:text-secondary-700"
 																				>
-																					{column.id === "ws_status" && (
-																						<Wifi className="h-3 w-3" />
-																					)}
 																					{column.label}
 																					{fullName}
 																					{getSortIcon(sortKey)}
 																				</button>
-																			) : column.id === "ws_status" ? (
-																				<span className="inline-flex items-center gap-2">
-																					<Wifi className="h-3 w-3" />
-																					{column.label}
-																					<Wifi className="h-3 w-3" />
-																					{fullName}
-																				</span>
 																			) : (
 																				<>
 																					{column.label}

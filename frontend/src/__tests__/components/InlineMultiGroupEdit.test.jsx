@@ -109,7 +109,7 @@ describe("InlineMultiGroupEdit compactWhenCrowded", () => {
 		expect(screen.queryByRole("img")).toBeNull();
 	});
 
-	it("switches to colour-only pills with accessible names when they do not fit", () => {
+	it("switches to labelled pills with accessible names when they do not fit", () => {
 		areaWidth = 120;
 		const { container } = renderEdit(["a", "b"], {
 			compactWhenCrowded: true,
@@ -118,12 +118,51 @@ describe("InlineMultiGroupEdit compactWhenCrowded", () => {
 		const dot = screen.getByRole("img", { name: "Production" });
 		expect(dot).not.toHaveAttribute("title");
 		expect(dot).toHaveStyle({ backgroundColor: "#ef4444" });
+		expect(dot).toHaveTextContent("PRO");
+		expect(screen.getByRole("img", { name: "Staging" })).toHaveTextContent(
+			"STA",
+		);
 		expect(screen.getByRole("img", { name: "Staging" })).toBeInTheDocument();
 		expect(screen.queryByText("+1")).toBeNull();
 	});
 
+	it("labels multi-word names with initials and disambiguates collisions", () => {
+		areaWidth = 120;
+		const named = [
+			{ id: "a", name: "Prod Web", color: "#ef4444" },
+			{ id: "b", name: "Pre Web", color: "#22c55e" },
+			{ id: "c", name: "DMZ", color: "#3b82f6" },
+		];
+		renderEdit(["a", "b", "c"], {
+			compactWhenCrowded: true,
+			options: named,
+		});
+		expect(screen.getByRole("img", { name: "Prod Web" })).toHaveTextContent(
+			"PW",
+		);
+		expect(screen.getByRole("img", { name: "Pre Web" })).toHaveTextContent(
+			"PRE",
+		);
+		expect(screen.getByRole("img", { name: "DMZ" })).toHaveTextContent("DMZ");
+	});
+
+	it("picks black or white label text for contrast", () => {
+		areaWidth = 90;
+		const named = [
+			{ id: "a", name: "Dark", color: "#1e3a8a" },
+			{ id: "b", name: "Light", color: "#facc15" },
+		];
+		renderEdit(["a", "b"], { compactWhenCrowded: true, options: named });
+		expect(screen.getByRole("img", { name: "Dark" })).toHaveStyle({
+			color: "#ffffff",
+		});
+		expect(screen.getByRole("img", { name: "Light" })).toHaveStyle({
+			color: "#0f172a",
+		});
+	});
+
 	it("shows a +N chip listing the hidden group names", () => {
-		areaWidth = 50;
+		areaWidth = 70;
 		const { container } = renderEdit(["a", "b", "c", "d"], {
 			compactWhenCrowded: true,
 		});

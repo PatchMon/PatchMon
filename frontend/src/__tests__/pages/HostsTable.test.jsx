@@ -75,6 +75,20 @@ const headerLabel = (th) => {
 	return clone.textContent.trim();
 };
 
+const wsPayload = {
+	"api-h1": { connected: true, secure: true },
+	"api-h2": { connected: false, secure: false, disconnected_seconds_ago: 900 },
+};
+
+const stubWsStatus = (data) => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(() =>
+			Promise.resolve({ ok: true, json: () => Promise.resolve({ data }) }),
+		),
+	);
+};
+
 const isSelected = (row) => row.classList.contains("row-selected");
 
 beforeEach(() => {
@@ -222,7 +236,7 @@ describe("Hosts table presentation", () => {
 		for (const text of ["Name", "Hostname", "Group", "OS", "Agent"]) {
 			expect(byText(text), text).toHaveClass("text-left");
 		}
-		for (const text of ["Auto-update", "Connection", "Updates", "Security"]) {
+		for (const text of ["Auto-update", "WebSocket", "Updates", "Security"]) {
 			expect(byText(text), text).toHaveClass("text-center");
 		}
 		const [first] = rows(container);
@@ -293,5 +307,88 @@ describe("Hosts table presentation", () => {
 		expect(texts).toContain("Auto-update");
 		expect(texts).not.toContain("System Hostname");
 		expect(texts).not.toContain("Agent Auto-Update");
+	});
+});
+
+describe("Hosts table WebSocket column and links", () => {
+	it("labels the header WebSocket without icons", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const th = container.querySelector(
+			'th[title="WebSocket connection status"]',
+		);
+		expect(headerLabel(th)).toBe("WebSocket");
+		expect(th.querySelector("svg")).toBeNull();
+	});
+
+	it("shows a green WSS pill when connected securely and a red WS pill when not", async () => {
+		stubWsStatus(wsPayload);
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		const on = await within(first).findByRole("button", {
+			name: "WebSocket connected, secure",
+		});
+		expect(on).toHaveTextContent(/^WSS$/);
+		expect(on.className).toContain("bg-success-100");
+		expect(on).toHaveAttribute("data-ws-state", "connected");
+		const off = await within(second).findByRole("button", {
+			name: "WebSocket disconnected, not secure",
+		});
+		expect(off).toHaveTextContent(/^WS$/);
+		expect(off.className).toContain("bg-danger-100");
+		expect(off).toHaveAttribute("data-ws-state", "disconnected");
+	});
+
+	it("keeps the last known protocol when offline", async () => {
+		stubWsStatus({
+			"api-h1": {
+				connected: false,
+				secure: true,
+				disconnected_seconds_ago: 900,
+			},
+		});
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const pill = await within(rows(container)[0]).findByRole("button", {
+			name: "WebSocket disconnected, secure",
+		});
+		expect(pill).toHaveTextContent(/^WSS$/);
+		expect(pill.className).toContain("bg-danger-100");
+	});
+
+	it("links the hostname to the host detail page like the name", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first] = rows(container);
+		const name = within(first).getByRole("link", { name: "alpha" });
+		const hostname = within(first).getByRole("link", {
+			name: "alpha.example.com",
+		});
+		expect(hostname).toHaveAttribute("href", name.getAttribute("href"));
+		expect(hostname.getAttribute("href")).toBe("/hosts/h1");
+		expect(hostname.className).toContain("hover:underline");
+	});
+
+	it("does not toggle selection when the hostname link is clicked", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		const [first, second] = rows(container);
+		fireEvent.click(
+			within(first).getByRole("button", { name: "Select alpha" }),
+		);
+		fireEvent.click(
+			within(second).getByRole("link", { name: "bravo.example.com" }),
+		);
+		expect(isSelected(second)).toBe(false);
+	});
+
+	it("renders headers in normal case", async () => {
+		const { container } = renderHosts();
+		await screen.findAllByText("alpha");
+		for (const th of container.querySelectorAll("thead th")) {
+			expect(th.className).not.toContain("uppercase");
+			expect(th.className).not.toContain("tracking-wider");
+		}
 	});
 });

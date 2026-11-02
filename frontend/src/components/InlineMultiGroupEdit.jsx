@@ -8,7 +8,13 @@ import {
 	useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { naturalRowWidth, resolveVisibleDots } from "../utils/groupPills";
+import {
+	buildGroupLabels,
+	contrastTextColor,
+	labelPillWidth,
+	naturalRowWidth,
+	resolveVisiblePills,
+} from "../utils/groupPills";
 import { anchorVertically, clampHorizontally } from "../utils/popoverPosition";
 import Tooltip from "./ui/Tooltip";
 
@@ -195,6 +201,10 @@ const InlineMultiGroupEdit = ({
 	const compactEnabled =
 		compactWhenCrowded && !isEditing && displayGroups.length >= 2;
 	const groupsKey = displayGroups.map((g) => `${g.id}:${g.name}`).join("|");
+	const groupLabels = useMemo(
+		() => buildGroupLabels(displayGroups.map((g) => g.name)),
+		[displayGroups],
+	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: groupsKey re-measures when names change
 	useLayoutEffect(() => {
@@ -205,8 +215,8 @@ const InlineMultiGroupEdit = ({
 		const measure = () => {
 			if (cancelled) return;
 			setVisibleDots(
-				resolveVisibleDots({
-					count: row.children.length,
+				resolveVisiblePills({
+					widths: groupLabels.map(labelPillWidth),
 					natural: naturalRowWidth(row),
 					width: area.clientWidth,
 				}),
@@ -219,7 +229,7 @@ const InlineMultiGroupEdit = ({
 			cancelled = true;
 			stop();
 		};
-	}, [compactEnabled, groupsKey]);
+	}, [compactEnabled, groupsKey, groupLabels]);
 
 	if (isEditing) {
 		return (
@@ -363,14 +373,21 @@ const InlineMultiGroupEdit = ({
 					</div>
 					{dots !== null && (
 						<div className="flex w-0 min-w-full items-center gap-1 overflow-hidden">
-							{displayGroups.slice(0, dots).map((group) => (
+							{displayGroups.slice(0, dots).map((group, index) => (
 								<Tooltip key={group.id} content={group.name} variant="label">
 									<span
 										role="img"
 										aria-label={group.name}
-										className="block h-3.5 w-[18px] shrink-0 rounded-full ring-1 ring-inset ring-black/20 dark:ring-white/30"
-										style={{ backgroundColor: group.color }}
-									/>
+										data-group-label
+										className="inline-flex h-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold leading-none ring-1 ring-inset ring-black/20 dark:ring-white/30"
+										style={{
+											backgroundColor: group.color,
+											color: contrastTextColor(group.color),
+											width: `${labelPillWidth(groupLabels[index])}px`,
+										}}
+									>
+										{groupLabels[index]}
+									</span>
 								</Tooltip>
 							))}
 							{dots < displayGroups.length && (
@@ -378,7 +395,7 @@ const InlineMultiGroupEdit = ({
 									<span
 										role="img"
 										aria-label={hiddenLabel}
-										className="inline-flex h-3.5 w-[26px] shrink-0 items-center justify-center rounded-full bg-secondary-200 text-[10px] font-semibold leading-none text-secondary-700 ring-1 ring-inset ring-black/10 dark:bg-secondary-600 dark:text-white dark:ring-white/20"
+										className="inline-flex h-5 w-[26px] shrink-0 items-center justify-center rounded-md bg-secondary-200 text-[10px] font-semibold leading-none text-secondary-700 ring-1 ring-inset ring-black/10 dark:bg-secondary-600 dark:text-white dark:ring-white/20"
 									>
 										+{displayGroups.length - dots}
 									</span>
