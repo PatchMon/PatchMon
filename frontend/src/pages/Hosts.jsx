@@ -37,6 +37,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
 import BulkActionBar from "../components/BulkActionBar";
@@ -177,6 +178,38 @@ const Hosts = () => {
 		updateFilters,
 	} = useHostsUrlFilters();
 	const [showFilters, setShowFilters] = useState(false);
+	const [searchExpanded, setSearchExpanded] = useState(Boolean(searchTerm));
+	const searchInputRef = useRef(null);
+	const searchButtonRef = useRef(null);
+	const pointerDownRef = useRef(false);
+	const deferredCollapseRef = useRef(null);
+	const cancelDeferredCollapse = () => {
+		deferredCollapseRef.current?.();
+		deferredCollapseRef.current = null;
+	};
+	useEffect(() => {
+		const down = () => {
+			pointerDownRef.current = true;
+		};
+		const up = () => {
+			pointerDownRef.current = false;
+		};
+		document.addEventListener("pointerdown", down, true);
+		document.addEventListener("pointerup", up, true);
+		document.addEventListener("pointercancel", up, true);
+		document.addEventListener("contextmenu", up, true);
+		window.addEventListener("blur", up);
+		return () => {
+			document.removeEventListener("pointerdown", down, true);
+			document.removeEventListener("pointerup", up, true);
+			document.removeEventListener("pointercancel", up, true);
+			document.removeEventListener("contextmenu", up, true);
+			window.removeEventListener("blur", up);
+			deferredCollapseRef.current?.();
+			deferredCollapseRef.current = null;
+		};
+	}, []);
+	const searchOpen = searchExpanded || searchTerm !== "";
 	const filtersRef = useRef(null);
 	const filtersButtonRef = useRef(null);
 	const filtersPanelRef = useRef(null);
@@ -1989,15 +2022,64 @@ const Hosts = () => {
 
 	const hostsToolbar = (
 		<div className="flex w-full min-w-0 flex-wrap md:flex-nowrap items-center gap-2">
-			<div className="w-full md:w-auto md:flex-1 min-w-0">
-				<div className="relative">
+			<div
+				className={`w-full md:w-auto md:min-w-0 md:basis-[11rem] md:transition-[flex-grow] md:duration-[260ms] md:ease-[var(--glass-ease)] motion-reduce:transition-none ${searchOpen ? "md:grow" : "md:grow-0"}`}
+			>
+				<button
+					ref={searchButtonRef}
+					type="button"
+					onClick={() => {
+						flushSync(() => setSearchExpanded(true));
+						searchInputRef.current?.focus();
+					}}
+					aria-label="Search hosts"
+					className={`btn-outline items-center gap-2 px-3 w-full whitespace-nowrap md:h-[38px] min-h-[44px] md:min-h-0 text-sm ${searchOpen ? "hidden" : "hidden md:flex"}`}
+				>
+					<Search className="h-4 w-4 flex-shrink-0" />
+					<span>Search hosts</span>
+				</button>
+				<div className={`relative ${searchOpen ? "" : "md:hidden"}`}>
 					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
 					<input
+						ref={searchInputRef}
 						type="text"
+						aria-label="Search hosts"
 						placeholder="Search hosts, IP addresses, or OS..."
 						value={searchTerm}
-						onChange={(e) => setSearchTerm(e.target.value)}
-						className="pl-10 pr-4 py-2 md:py-0 md:h-[38px] min-h-[44px] md:min-h-0 w-full border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+						onChange={(e) => {
+							cancelDeferredCollapse();
+							setSearchTerm(e.target.value);
+						}}
+						onFocus={() => {
+							cancelDeferredCollapse();
+							setSearchExpanded(true);
+						}}
+						onBlur={() => {
+							cancelDeferredCollapse();
+							if (!pointerDownRef.current) {
+								setSearchExpanded(false);
+								return;
+							}
+							const collapse = () => {
+								cancelDeferredCollapse();
+								setSearchExpanded(false);
+							};
+							document.addEventListener("pointerup", collapse, true);
+							document.addEventListener("pointercancel", collapse, true);
+							deferredCollapseRef.current = () => {
+								document.removeEventListener("pointerup", collapse, true);
+								document.removeEventListener("pointercancel", collapse, true);
+							};
+						}}
+						onKeyDown={(e) => {
+							if (e.key === "Escape") {
+								cancelDeferredCollapse();
+								setSearchTerm("");
+								flushSync(() => setSearchExpanded(false));
+								searchButtonRef.current?.focus();
+							}
+						}}
+						className="pl-10 pr-4 py-2 md:py-0 md:h-[38px] min-h-[44px] md:min-h-0 w-full min-w-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
 					/>
 				</div>
 			</div>
@@ -2080,13 +2162,6 @@ const Hosts = () => {
 				toolbar={hostsToolbar}
 				actions={
 					<>
-						<HeaderIconButton
-							icon={RefreshCw}
-							label="Refresh hosts data"
-							onClick={() => refreshHosts()}
-							disabled={isRefreshing}
-							spinning={isRefreshing}
-						/>
 						<button
 							type="button"
 							onClick={() => setShowAddModal(true)}
@@ -2095,6 +2170,13 @@ const Hosts = () => {
 							<Plus className="h-4 w-4" />
 							Add Host
 						</button>
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh hosts data"
+							onClick={() => refreshHosts()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
+						/>
 					</>
 				}
 			/>
