@@ -1293,7 +1293,7 @@ const TierMatrix = ({ currentTierId }) => {
 				<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
-							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 								Feature
 							</th>
 							{TIER_ORDER.map((tid) => {
@@ -1302,7 +1302,7 @@ const TierMatrix = ({ currentTierId }) => {
 								return (
 									<th
 										key={tid}
-										className={`px-3 sm:px-4 py-2 text-center text-xs font-medium uppercase tracking-wider whitespace-nowrap ${
+										className={`px-3 sm:px-4 py-2 text-center text-xs font-medium whitespace-nowrap ${
 											isCurrent
 												? "text-primary-700 dark:text-primary-300"
 												: "text-secondary-500 dark:text-white"

@@ -103,7 +103,7 @@ const RunItemsCard = ({ items }) => {
 							{["Name", "Status", "Result", "Restart"].map((label) => (
 								<th
 									key={label}
-									className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+									className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 								>
 									{label}
 								</th>

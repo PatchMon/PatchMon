@@ -950,7 +950,7 @@ function RunsTab({
 									<tr>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-10"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-10"
 										>
 											{deletableRuns.length > 0 ? (
 												<button
@@ -970,7 +970,7 @@ function RunsTab({
 										</th>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-10"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-10"
 										>
 											{approvableRuns.length > 0 ? (
 												<button
@@ -990,43 +990,43 @@ function RunsTab({
 										</th>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											Host
 										</th>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											Type
 										</th>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 										>
 											Status
 										</th>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 										>
 											Initiated by
 										</th>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 										>
 											Started
 										</th>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 										>
 											Completed
 										</th>
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+											className="px-3 sm:px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 										>
 											Actions
 										</th>
@@ -1416,31 +1416,31 @@ function PoliciesTab() {
 								<tr>
 									<th
 										scope="col"
-										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
 									>
 										Name
 									</th>
 									<th
 										scope="col"
-										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
 									>
 										Description
 									</th>
 									<th
 										scope="col"
-										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
 									>
 										Schedule
 									</th>
 									<th
 										scope="col"
-										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
 									>
 										Assignments
 									</th>
 									<th
 										scope="col"
-										className="px-4 py-3 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										className="px-4 py-3 text-right text-xs font-medium text-secondary-500 dark:text-white"
 									>
 										Actions
 									</th>

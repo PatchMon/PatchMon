@@ -24,7 +24,7 @@ import {
 } from "../../utils/api";
 
 const TH =
-	"px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider";
+	"px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white";
 const TD =
 	"px-4 py-2 text-sm text-secondary-900 dark:text-white whitespace-nowrap";
 

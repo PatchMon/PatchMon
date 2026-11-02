@@ -403,7 +403,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 										),
 										th: ({ node, ...props }) => (
 											<th
-												className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 												{...props}
 											/>
 										),

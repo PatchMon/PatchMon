@@ -47,13 +47,13 @@ const ActiveBenchmarkScans = () => {
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700 text-sm">
 							<thead className="bg-secondary-50 dark:bg-secondary-700/50">
 								<tr>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
+									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white">
 										Host
 									</th>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
+									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white">
 										Profile
 									</th>
-									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
+									<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white">
 										Started
 									</th>
 								</tr>

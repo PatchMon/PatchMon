@@ -1524,7 +1524,7 @@ export default function PatchWizard({
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0">
 											<tr>
 												<th className="w-10 px-3 py-2" />
-												<th className="px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													Host
 												</th>
 											</tr>
@@ -2492,10 +2492,10 @@ export default function PatchWizard({
 												<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 													<thead className="bg-secondary-50/50 dark:bg-secondary-700/50">
 														<tr>
-															<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider w-1/2">
+															<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 w-1/2">
 																Package
 															</th>
-															<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider">
+															<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400">
 																Type
 															</th>
 														</tr>

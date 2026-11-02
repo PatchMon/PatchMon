@@ -4528,10 +4528,10 @@ const HostDetail = () => {
 											<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 												<thead className="bg-secondary-50 dark:bg-secondary-700">
 													<tr>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															Type
 														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															<button
 																type="button"
 																onClick={() => {
@@ -4554,7 +4554,7 @@ const HostDetail = () => {
 																)}
 															</button>
 														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															<button
 																type="button"
 																onClick={() => {
@@ -4577,7 +4577,7 @@ const HostDetail = () => {
 																)}
 															</button>
 														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															<button
 																type="button"
 																onClick={() => {
@@ -4600,7 +4600,7 @@ const HostDetail = () => {
 																)}
 															</button>
 														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															Actions
 														</th>
 													</tr>

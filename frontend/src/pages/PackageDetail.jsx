@@ -818,26 +818,26 @@ const PackageDetail = () => {
 															</button>
 														</th>
 													)}
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Host
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Current Version
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Status
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Source Repo
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Last Updated
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Reboot Required
 													</th>
 													{canManageHosts() && (
-														<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															Actions
 														</th>
 													)}

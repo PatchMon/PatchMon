@@ -951,7 +951,7 @@ const Repositories = () => {
 												{visibleColumns.map((column) => (
 													<th
 														key={column.id}
-														className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+														className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 													>
 														{SORTABLE_COLUMN_IDS.has(column.id) ? (
 															<button

@@ -1009,7 +1009,7 @@ const Docker = () => {
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("name")}
@@ -1019,7 +1019,7 @@ const Docker = () => {
 														{getSortIcon("name")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("image")}
@@ -1029,7 +1029,7 @@ const Docker = () => {
 														{getSortIcon("image")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("status")}
@@ -1039,7 +1039,7 @@ const Docker = () => {
 														{getSortIcon("status")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("host")}
@@ -1049,7 +1049,7 @@ const Docker = () => {
 														{getSortIcon("host")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													Actions
 												</th>
 											</tr>
@@ -1219,7 +1219,7 @@ const Docker = () => {
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 													<button
 														type="button"
 														onClick={() => handleSort("repository")}
@@ -1229,7 +1229,7 @@ const Docker = () => {
 														{getSortIcon("repository")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 													<button
 														type="button"
 														onClick={() => handleSort("tag")}
@@ -1239,10 +1239,10 @@ const Docker = () => {
 														{getSortIcon("tag")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 													Source
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 													<button
 														type="button"
 														onClick={() => handleSort("containers")}
@@ -1252,10 +1252,10 @@ const Docker = () => {
 														{getSortIcon("containers")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 													Updates
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 													Actions
 												</th>
 											</tr>
@@ -1435,7 +1435,7 @@ const Docker = () => {
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("name")}
@@ -1445,7 +1445,7 @@ const Docker = () => {
 														{getSortIcon("name")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("containers")}
@@ -1455,10 +1455,10 @@ const Docker = () => {
 														{getSortIcon("containers")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													Running
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("images")}
@@ -1468,7 +1468,7 @@ const Docker = () => {
 														{getSortIcon("images")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													Actions
 												</th>
 											</tr>
@@ -1651,7 +1651,7 @@ const Docker = () => {
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("name")}
@@ -1661,7 +1661,7 @@ const Docker = () => {
 														{getSortIcon("name")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("driver")}
@@ -1671,7 +1671,7 @@ const Docker = () => {
 														{getSortIcon("driver")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("size")}
@@ -1681,7 +1681,7 @@ const Docker = () => {
 														{getSortIcon("size")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("ref_count")}
@@ -1691,7 +1691,7 @@ const Docker = () => {
 														{getSortIcon("ref_count")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("host")}
@@ -1701,7 +1701,7 @@ const Docker = () => {
 														{getSortIcon("host")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													Actions
 												</th>
 											</tr>
@@ -1932,7 +1932,7 @@ const Docker = () => {
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("name")}
@@ -1942,7 +1942,7 @@ const Docker = () => {
 														{getSortIcon("name")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("driver")}
@@ -1952,10 +1952,10 @@ const Docker = () => {
 														{getSortIcon("driver")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													Scope
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("containers")}
@@ -1965,10 +1965,10 @@ const Docker = () => {
 														{getSortIcon("containers")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													Flags
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													<button
 														type="button"
 														onClick={() => handleSort("host")}
@@ -1978,7 +1978,7 @@ const Docker = () => {
 														{getSortIcon("host")}
 													</button>
 												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 													Actions
 												</th>
 											</tr>
@@ -2446,17 +2446,17 @@ function StacksView({ containers, getStatusBadge }) {
 				<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
-							<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-8" />
-							<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-8" />
+							<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Stack Name
 							</th>
-							<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Host
 							</th>
-							<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 								Services
 							</th>
-							<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
 								Status
 							</th>
 						</tr>

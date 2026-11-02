@@ -674,19 +674,19 @@ const RepositoryDetail = () => {
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 									<thead className="bg-secondary-50 dark:bg-secondary-700">
 										<tr>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Host
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Operating System
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Last Checked
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Last Update
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Reboot Required
 											</th>
 										</tr>
@@ -906,16 +906,16 @@ const RepositoryDetail = () => {
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 									<thead className="bg-secondary-50 dark:bg-secondary-700">
 										<tr>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Package Name
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Latest Version
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Status
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Installed On
 											</th>
 										</tr>

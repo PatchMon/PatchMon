@@ -354,7 +354,7 @@ const ImageDetail = () => {
 											<th
 												key={label}
 												scope="col"
-												className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+												className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 											>
 												{label}
 											</th>
@@ -450,7 +450,7 @@ const ImageDetail = () => {
 												<th
 													key={label}
 													scope="col"
-													className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+													className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 												>
 													{label}
 												</th>
@@ -458,7 +458,7 @@ const ImageDetail = () => {
 										)}
 										<th
 											scope="col"
-											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											Actions
 										</th>
@@ -543,7 +543,7 @@ const ImageDetail = () => {
 									<th
 										key={label}
 										scope="col"
-										className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+										className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 									>
 										{label}
 									</th>

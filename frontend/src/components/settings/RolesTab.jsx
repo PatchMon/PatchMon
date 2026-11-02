@@ -222,7 +222,7 @@ const RolesTab = () => {
 					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr>
-								<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider sticky left-0 z-10 bg-secondary-50 dark:bg-secondary-700 border-r border-secondary-200 dark:border-secondary-700">
+								<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white sticky left-0 z-10 bg-secondary-50 dark:bg-secondary-700 border-r border-secondary-200 dark:border-secondary-700">
 									Permission
 								</th>
 								{roles &&
@@ -232,7 +232,7 @@ const RolesTab = () => {
 										return (
 											<th
 												key={r.role}
-												className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
 											>
 												<div className="flex items-center gap-2">
 													<div>

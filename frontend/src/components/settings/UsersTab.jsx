@@ -784,37 +784,37 @@ const UsersTab = () => {
 									<tr>
 										<th
 											scope="col"
-											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											User
 										</th>
 										<th
 											scope="col"
-											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											Role
 										</th>
 										<th
 											scope="col"
-											className="w-px px-3 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="w-px px-3 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											Status
 										</th>
 										<th
 											scope="col"
-											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											Created
 										</th>
 										<th
 											scope="col"
-											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											Last login
 										</th>
 										<th
 											scope="col"
-											className="px-4 py-2.5 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+											className="px-4 py-2.5 text-right text-xs font-medium text-secondary-500 dark:text-white"
 										>
 											Actions
 										</th>

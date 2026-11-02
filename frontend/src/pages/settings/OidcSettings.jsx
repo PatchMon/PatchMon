@@ -676,10 +676,10 @@ const OidcSettings = () => {
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
-										<th className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-secondary-300 uppercase tracking-wider">
+										<th className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-secondary-300">
 											PatchMon Role
 										</th>
-										<th className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-secondary-300 uppercase tracking-wider">
+										<th className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-secondary-300">
 											OIDC Mapped Role (IdP Group Name)
 										</th>
 									</tr>

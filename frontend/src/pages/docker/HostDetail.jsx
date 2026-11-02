@@ -20,7 +20,7 @@ import api, { adminHostsAPI, formatError } from "../../utils/api";
 import { getSourceDisplayName, shortImageId } from "../../utils/docker";
 
 const thClass =
-	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap";
+	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
 const tdClass = "px-3 sm:px-4 py-2 whitespace-nowrap text-sm";
 const linkClass =
 	"font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300";

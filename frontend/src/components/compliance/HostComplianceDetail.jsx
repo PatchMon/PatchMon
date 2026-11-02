@@ -289,16 +289,16 @@ const HostComplianceDetail = ({ hostId }) => {
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-28">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-28">
 													Status
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													Rule
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-24">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-24">
 													Severity
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-28">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-28">
 													Profile
 												</th>
 											</tr>

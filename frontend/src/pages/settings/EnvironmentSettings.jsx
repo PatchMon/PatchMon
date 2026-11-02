@@ -436,16 +436,16 @@ const EnvironmentSettings = () => {
 				<table className="w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
-							<th className="w-1/3 px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="w-1/3 px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Variable
 							</th>
-							<th className="px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Value
 							</th>
-							<th className="w-px px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="w-px px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Source
 							</th>
-							<th className="w-px px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="w-px px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Action
 							</th>
 						</tr>

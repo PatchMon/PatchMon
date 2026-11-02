@@ -668,18 +668,18 @@ const Automation = () => {
 							<table className="w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
-										<th className="w-12 px-3 2xl:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th className="w-12 px-3 2xl:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Run
 										</th>
 										{sortableColumns.map((col) => (
 											<th
 												key={col.field}
-												className="px-3 2xl:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+												className="px-3 2xl:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 											>
 												<button
 													type="button"
 													onClick={() => handleSort(col.field)}
-													className="flex items-center gap-1 uppercase tracking-wider hover:text-secondary-700 dark:hover:text-secondary-200"
+													className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
 												>
 													{col.label}
 													{getSortIcon(col.field)}

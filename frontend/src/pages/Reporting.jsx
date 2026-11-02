@@ -1041,7 +1041,7 @@ const Reporting = () => {
 										<tr>
 											<th
 												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 												onClick={(e) => e.stopPropagation()}
 											>
 												<button
@@ -1072,7 +1072,7 @@ const Reporting = () => {
 											</th>
 											<th
 												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider cursor-pointer"
+												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white cursor-pointer"
 												onClick={() => handleSort("severity")}
 											>
 												<div className="flex items-center gap-2">
@@ -1082,7 +1082,7 @@ const Reporting = () => {
 											</th>
 											<th
 												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider cursor-pointer"
+												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white cursor-pointer"
 												onClick={() => handleSort("type")}
 											>
 												<div className="flex items-center gap-2">
@@ -1092,31 +1092,31 @@ const Reporting = () => {
 											</th>
 											<th
 												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 											>
 												Title
 											</th>
 											<th
 												scope="col"
-												className="hidden md:table-cell px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="hidden md:table-cell px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 											>
 												Message
 											</th>
 											<th
 												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 											>
 												Assigned To
 											</th>
 											<th
 												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 											>
 												Status
 											</th>
 											<th
 												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider cursor-pointer"
+												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white cursor-pointer"
 												onClick={() => handleSort("created_at")}
 											>
 												<div className="flex items-center gap-2">
@@ -1126,7 +1126,7 @@ const Reporting = () => {
 											</th>
 											<th
 												scope="col"
-												className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white"
 											>
 												Actions
 											</th>

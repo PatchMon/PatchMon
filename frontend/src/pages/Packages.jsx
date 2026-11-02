@@ -1419,7 +1419,7 @@ const Packages = () => {
 												{visibleColumns.map((column) => (
 													<th
 														key={column.id}
-														className={`px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap ${
+														className={`px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${
 															PACKAGE_COLUMN_WIDTH[column.id] || ""
 														}`}
 													>
