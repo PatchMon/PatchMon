@@ -116,17 +116,25 @@ describe("ReleaseNotesModal", () => {
 
 	it("enters via translate and scale when motion is allowed", async () => {
 		state.motion = true;
-		await setup();
-		const dialog = screen.getByRole("dialog");
-		expect(dialog.style.scale).toBe("0.96");
-		await act(async () => {
-			await new Promise((r) =>
-				requestAnimationFrame(() => requestAnimationFrame(r)),
-			);
+		const frames = [];
+		vi.stubGlobal("requestAnimationFrame", (cb) => {
+			frames.push(cb);
+			return frames.length;
 		});
-		expect(dialog.style.scale).toBe("1");
-		expect(screen.getByLabelText("Close modal").className).toContain(
-			"bg-secondary-900/40",
-		);
+		vi.stubGlobal("cancelAnimationFrame", () => {});
+		try {
+			await setup();
+			const dialog = screen.getByRole("dialog");
+			expect(dialog.style.scale).toBe("0.96");
+			await act(async () => {
+				while (frames.length) frames.shift()(0);
+			});
+			expect(dialog.style.scale).toBe("1");
+			expect(screen.getByLabelText("Close modal").className).toContain(
+				"bg-secondary-900/40",
+			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });
