@@ -4,6 +4,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import "./index.css";
+import { registerPrefetchClient } from "./utils/routePrefetch";
 
 // Create a client for React Query
 //
@@ -34,6 +35,8 @@ const queryClient = new QueryClient({
 		},
 	},
 });
+
+registerPrefetchClient(queryClient);
 
 ReactDOM.createRoot(document.getElementById("root")).render(
 	<StrictMode>

@@ -93,6 +93,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { dashboardStatsQuery } from "../queries/pageQueries";
 import {
 	adminUsersAPI,
 	alertsAPI,
@@ -442,10 +443,7 @@ const Dashboard = () => {
 		isLoading,
 		error,
 		refetch,
-	} = useQuery({
-		queryKey: ["dashboardStats"],
-		queryFn: () => dashboardAPI.getStats().then((res) => res.data),
-	});
+	} = useQuery(dashboardStatsQuery);
 
 	// The header button refreshes the whole screen, not just this query.
 	const { refresh: refreshDashboard, isRefreshing } = usePageRefresh(

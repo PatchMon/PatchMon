@@ -60,6 +60,10 @@ import {
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useTick } from "../hooks/useTick";
 import {
+	hostCountsQuery,
+	hostFilterOptionsQuery,
+} from "../queries/pageQueries";
+import {
 	adminHostsAPI,
 	alertsAPI,
 	dashboardAPI,
@@ -583,16 +587,9 @@ const Hosts = () => {
 		},
 	});
 
-	const { data: hostFilterOptions } = useQuery({
-		queryKey: ["hostFilterOptions"],
-		queryFn: () => dashboardAPI.getHostFilterOptions().then((res) => res.data),
-		staleTime: 5 * 60 * 1000,
-	});
+	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
 
-	const { data: hostCounts } = useQuery({
-		queryKey: ["hostCounts"],
-		queryFn: () => dashboardAPI.getHostCounts().then((res) => res.data),
-	});
+	const { data: hostCounts } = useQuery(hostCountsQuery);
 
 	const { data: wsStatusSummary } = useQuery({
 		queryKey: ["wsStatusSummary"],

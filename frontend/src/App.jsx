@@ -31,47 +31,32 @@ import Patching from "./pages/Patching";
 import Reporting from "./pages/Reporting";
 import Repositories from "./pages/Repositories";
 import SettingsUsers from "./pages/settings/SettingsUsers";
+import { pageLoaders } from "./utils/routePrefetch";
 
 // Lazy load detail/settings pages (less frequently navigated)
-const HostDetail = lazy(() => import("./pages/HostDetail"));
-const PackageDetail = lazy(() => import("./pages/PackageDetail"));
-const PatchingRunDetail = lazy(() => import("./pages/patching/RunDetail"));
-const Profile = lazy(() => import("./pages/Profile"));
-const RepositoryDetail = lazy(() => import("./pages/RepositoryDetail"));
-const ComplianceHostDetail = lazy(
-	() => import("./pages/compliance/HostDetail"),
-);
-const ComplianceRuleDetail = lazy(
-	() => import("./pages/compliance/RuleDetail"),
-);
-const DockerContainerDetail = lazy(
-	() => import("./pages/docker/ContainerDetail"),
-);
-const DockerImageDetail = lazy(() => import("./pages/docker/ImageDetail"));
-const DockerHostDetail = lazy(() => import("./pages/docker/HostDetail"));
-const DockerVolumeDetail = lazy(() => import("./pages/docker/VolumeDetail"));
-const DockerNetworkDetail = lazy(() => import("./pages/docker/NetworkDetail"));
-const SettingsHomeRedirect = lazy(
-	() => import("./pages/settings/SettingsHomeRedirect"),
-);
-const Integrations = lazy(() => import("./pages/settings/Integrations"));
-const SettingsAgentConfig = lazy(
-	() => import("./pages/settings/SettingsAgentConfig"),
-);
-const SettingsHostGroups = lazy(
-	() => import("./pages/settings/SettingsHostGroups"),
-);
-const SettingsServerConfig = lazy(
-	() => import("./pages/settings/SettingsServerConfig"),
-);
-const SettingsMetrics = lazy(() => import("./pages/settings/SettingsMetrics"));
-const EnvironmentSettings = lazy(
-	() => import("./pages/settings/EnvironmentSettings"),
-);
-const AiSettings = lazy(() => import("./pages/settings/AiSettings"));
-const DiscordSettings = lazy(() => import("./pages/settings/DiscordSettings"));
-const OidcSettings = lazy(() => import("./pages/settings/OidcSettings"));
-const Billing = lazy(() => import("./pages/Billing"));
+const HostDetail = lazy(pageLoaders.HostDetail);
+const PackageDetail = lazy(pageLoaders.PackageDetail);
+const PatchingRunDetail = lazy(pageLoaders.PatchingRunDetail);
+const Profile = lazy(pageLoaders.Profile);
+const RepositoryDetail = lazy(pageLoaders.RepositoryDetail);
+const ComplianceHostDetail = lazy(pageLoaders.ComplianceHostDetail);
+const ComplianceRuleDetail = lazy(pageLoaders.ComplianceRuleDetail);
+const DockerContainerDetail = lazy(pageLoaders.DockerContainerDetail);
+const DockerImageDetail = lazy(pageLoaders.DockerImageDetail);
+const DockerHostDetail = lazy(pageLoaders.DockerHostDetail);
+const DockerVolumeDetail = lazy(pageLoaders.DockerVolumeDetail);
+const DockerNetworkDetail = lazy(pageLoaders.DockerNetworkDetail);
+const SettingsHomeRedirect = lazy(pageLoaders.SettingsHomeRedirect);
+const Integrations = lazy(pageLoaders.Integrations);
+const SettingsAgentConfig = lazy(pageLoaders.SettingsAgentConfig);
+const SettingsHostGroups = lazy(pageLoaders.SettingsHostGroups);
+const SettingsServerConfig = lazy(pageLoaders.SettingsServerConfig);
+const SettingsMetrics = lazy(pageLoaders.SettingsMetrics);
+const EnvironmentSettings = lazy(pageLoaders.EnvironmentSettings);
+const AiSettings = lazy(pageLoaders.AiSettings);
+const DiscordSettings = lazy(pageLoaders.DiscordSettings);
+const OidcSettings = lazy(pageLoaders.OidcSettings);
+const Billing = lazy(pageLoaders.Billing);
 
 // Full-screen loading fallback (for initial app load / auth check)
 const LoadingFallback = () => (

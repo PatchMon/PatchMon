@@ -51,7 +51,7 @@ import { isRenderableAvatarSrc } from "../utils/avatar";
 import { GLASS_ONLY_VARS, glassShellVars } from "../utils/glassStyle";
 import { resolveLogoPath } from "../utils/logoPaths";
 import { isNavChildActive } from "../utils/navActive";
-import { prefetchRoute } from "../utils/routePrefetch";
+import { prefetchRoute, warmPages } from "../utils/routePrefetch";
 import DonateModal from "./DonateModal";
 import AmbientBackground from "./glass/AmbientBackground";
 import LinksModal from "./LinksModal";
@@ -145,6 +145,9 @@ const HostsNavBadge = ({ total, connected }) => {
 };
 
 const Layout = ({ children }) => {
+	useEffect(() => {
+		warmPages();
+	}, []);
 	// When used as a layout route, render Outlet; otherwise render children (backwards compat)
 	const content = children ?? <Outlet />;
 	const [sidebarOpen, setSidebarOpen] = useState(false);
