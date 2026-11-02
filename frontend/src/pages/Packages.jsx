@@ -14,21 +14,22 @@ import {
 	Columns,
 	Eye as EyeIcon,
 	EyeOff as EyeOffIcon,
+	Filter,
 	GripVertical,
 	Info,
 	Package,
 	RefreshCw,
-	Search,
 	Server,
 	Shield,
 	Square,
 	Wrench,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
+import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import InventoryTabs from "../components/layout/InventoryTabs";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
@@ -749,6 +750,239 @@ const Packages = () => {
 		? (scopedHost?.stats?.security_updates ?? 0)
 		: (dashboardStats?.cards?.securityUpdates ?? 0);
 
+	const [showFilters, setShowFilters] = useState(false);
+	const filtersRef = useRef(null);
+	const filtersButtonRef = useRef(null);
+	const filtersPanelRef = useRef(null);
+	const chipRowRef = useRef(null);
+	const pendingChipFocus = useRef(null);
+	const categoryFilterId = useId();
+	const updateStatusFilterId = useId();
+	const hostFilterId = useId();
+
+	useEffect(() => {
+		if (!showFilters) return undefined;
+		filtersPanelRef.current?.querySelector("select, button")?.focus();
+		const onPointer = (e) => {
+			if (filtersRef.current && !filtersRef.current.contains(e.target)) {
+				setShowFilters(false);
+				if (
+					!e.target.closest?.("a, button, input, select, textarea, [tabindex]")
+				) {
+					setTimeout(() => filtersButtonRef.current?.focus(), 0);
+				}
+			}
+		};
+		const onKey = (e) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				setShowFilters(false);
+				filtersButtonRef.current?.focus();
+			}
+		};
+		document.addEventListener("mousedown", onPointer);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("mousedown", onPointer);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [showFilters]);
+
+	useEffect(() => {
+		const pending = pendingChipFocus.current;
+		if (!pending) return;
+		const chips = [
+			...(chipRowRef.current?.querySelectorAll("[data-filter-chip]") ?? []),
+		];
+		const stillThere =
+			pending.key === "*"
+				? chips.length > 0
+				: chips.some((c) => c.dataset.filterChip === pending.key);
+		if (stillThere) return;
+		pendingChipFocus.current = null;
+		(
+			chips[Math.min(pending.index, chips.length - 1)] ??
+			filtersButtonRef.current
+		)?.focus();
+	});
+
+	const closeFilters = () => {
+		setShowFilters(false);
+		filtersButtonRef.current?.focus();
+	};
+
+	const UPDATE_STATUS_LABELS = {
+		"needs-updates": "Needing updates",
+		"security-updates": "Security updates",
+		"regular-updates": "Regular updates",
+	};
+	const activeFilterChips = [
+		updateStatusFilter !== "all-packages" && {
+			key: "status",
+			label: `Showing: ${UPDATE_STATUS_LABELS[updateStatusFilter] ?? updateStatusFilter}`,
+			clear: () => setUpdateStatusFilter("all-packages"),
+		},
+		categoryFilter !== "all" && {
+			key: "category",
+			label: `Category: ${categoryFilter}`,
+			clear: () => setCategoryFilter("all"),
+		},
+		isHostScoped && {
+			key: "host",
+			label: `Host: ${patchModalHostName || "Selected host"}`,
+			clear: () => selectHostFilter("all"),
+		},
+	].filter(Boolean);
+
+	const removeChip = (chip, index) => {
+		pendingChipFocus.current = { key: chip.key, index };
+		chip.clear();
+	};
+
+	const resetFilters = () => {
+		setUpdateStatusFilter("all-packages");
+		setCategoryFilter("all");
+		const next = new URLSearchParams(searchParams);
+		next.delete("host");
+		next.delete("filter");
+		setSearchParams(next, { replace: true });
+	};
+
+	const selectClass =
+		"w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0";
+	const labelClass =
+		"block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1";
+
+	const packagesToolbar = (
+		<div className="flex w-full min-w-0 flex-wrap md:flex-nowrap items-center gap-2">
+			<CollapsibleSearch
+				value={searchTerm}
+				onChange={setSearchTerm}
+				placeholder="Search packages..."
+				label="Search packages"
+			/>
+			<div className="flex flex-shrink-0 items-center gap-2">
+				<div ref={filtersRef} className="relative">
+					<button
+						ref={filtersButtonRef}
+						type="button"
+						onClick={() => setShowFilters(!showFilters)}
+						aria-label={
+							activeFilterChips.length > 0
+								? `Filters (${activeFilterChips.length} active)`
+								: "Filters"
+						}
+						aria-expanded={showFilters}
+						aria-haspopup="dialog"
+						className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
+					>
+						<Filter className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden xl:inline">Filters</span>
+						{activeFilterChips.length > 0 && (
+							<span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-md bg-primary-600 text-white text-xs font-semibold">
+								{activeFilterChips.length}
+							</span>
+						)}
+					</button>
+					{showFilters && (
+						<div
+							ref={filtersPanelRef}
+							role="dialog"
+							aria-label="Package filters"
+							className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-4 space-y-3"
+						>
+							<div className="space-y-3">
+								<div>
+									<label htmlFor={categoryFilterId} className={labelClass}>
+										Category
+									</label>
+									<select
+										id={categoryFilterId}
+										value={categoryFilter}
+										onChange={(e) => setCategoryFilter(e.target.value)}
+										className={selectClass}
+									>
+										<option value="all">All Categories</option>
+										{categories.map((category) => (
+											<option key={category} value={category}>
+												{category}
+											</option>
+										))}
+									</select>
+								</div>
+								<div>
+									<label htmlFor={updateStatusFilterId} className={labelClass}>
+										Update status
+									</label>
+									<select
+										id={updateStatusFilterId}
+										value={updateStatusFilter}
+										onChange={(e) => setUpdateStatusFilter(e.target.value)}
+										className={selectClass}
+									>
+										<option value="all-packages">All Packages</option>
+										<option value="needs-updates">
+											Packages Needing Updates
+										</option>
+										<option value="security-updates">
+											Security Updates Only
+										</option>
+										<option value="regular-updates">
+											Regular Updates Only
+										</option>
+									</select>
+								</div>
+								<div>
+									<label htmlFor={hostFilterId} className={labelClass}>
+										Host
+									</label>
+									<select
+										id={hostFilterId}
+										value={hostFilter}
+										onChange={(e) => selectHostFilter(e.target.value)}
+										className={selectClass}
+									>
+										<option value="all">All Hosts</option>
+										{hosts?.map((host) => (
+											<option key={host.id} value={host.id}>
+												{host.friendly_name}
+											</option>
+										))}
+									</select>
+								</div>
+							</div>
+							<div className="flex items-center justify-between gap-2 pt-1">
+								<button
+									type="button"
+									onClick={() => resetFilters()}
+									className="btn-outline min-h-[44px] sm:min-h-0"
+								>
+									Clear filters
+								</button>
+								<button
+									type="button"
+									onClick={() => closeFilters()}
+									className="btn-primary min-h-[44px] sm:min-h-0"
+								>
+									Done
+								</button>
+							</div>
+						</div>
+					)}
+				</div>
+				<button
+					type="button"
+					onClick={() => setShowColumnSettings(true)}
+					aria-label="Columns"
+					className="btn-outline hidden md:flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 md:h-[38px] text-xs sm:text-sm"
+				>
+					<Columns className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden xl:inline">Columns</span>
+				</button>
+			</div>
+		</div>
+	);
+
 	if (isLoading) {
 		return (
 			<div className="flex items-center justify-center h-64">
@@ -788,6 +1022,7 @@ const Packages = () => {
 		<div className="min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden">
 			<PageHeader
 				tabs={<InventoryTabs active="packages" />}
+				toolbar={packagesToolbar}
 				actions={
 					<>
 						{hostFilter && hostFilter !== "all" && canManageHosts() && (
@@ -926,86 +1161,38 @@ const Packages = () => {
 			{/* Packages List */}
 			<div className="card flex-1 flex flex-col md:overflow-hidden min-h-0">
 				<div className="px-4 py-4 sm:p-4 flex-1 flex flex-col md:overflow-hidden min-h-0">
-					{/* Table Controls */}
-					<div className="mb-4 space-y-4">
-						<div className="flex flex-col sm:flex-row gap-4">
-							{/* Search */}
-							<div className="flex flex-1">
-								<div className="relative w-full">
-									<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-									<input
-										type="text"
-										placeholder="Search packages..."
-										value={searchTerm}
-										onChange={(e) => setSearchTerm(e.target.value)}
-										className="w-full pl-10 pr-4 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
-									/>
-								</div>
-							</div>
-
-							{/* Category Filter */}
-							<div className="sm:w-48">
-								<select
-									value={categoryFilter}
-									onChange={(e) => setCategoryFilter(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									<option value="all">All Categories</option>
-									{categories.map((category) => (
-										<option key={category} value={category}>
-											{category}
-										</option>
-									))}
-								</select>
-							</div>
-
-							{/* Update Status Filter */}
-							<div className="sm:w-48">
-								<select
-									value={updateStatusFilter}
-									onChange={(e) => setUpdateStatusFilter(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									<option value="all-packages">All Packages</option>
-									<option value="needs-updates">
-										Packages Needing Updates
-									</option>
-									<option value="security-updates">
-										Security Updates Only
-									</option>
-									<option value="regular-updates">Regular Updates Only</option>
-								</select>
-							</div>
-
-							{/* Host Filter */}
-							<div className="sm:w-48">
-								<select
-									value={hostFilter}
-									onChange={(e) => selectHostFilter(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									<option value="all">All Hosts</option>
-									{hosts?.map((host) => (
-										<option key={host.id} value={host.id}>
-											{host.friendly_name}
-										</option>
-									))}
-								</select>
-							</div>
-
-							{/* Columns Button */}
-							<div className="hidden md:flex items-center">
+					{activeFilterChips.length > 0 && (
+						<div className="mb-4">
+							<div
+								ref={chipRowRef}
+								className="flex flex-wrap items-center gap-2"
+							>
+								{activeFilterChips.map((chip, index) => (
+									<button
+										key={chip.key}
+										type="button"
+										data-filter-chip={chip.key}
+										onClick={() => removeChip(chip, index)}
+										aria-label={`Remove filter ${chip.label}`}
+										className="relative inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-200 dark:hover:bg-primary-900/50 transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] sm:before:hidden"
+									>
+										{chip.label}
+										<X className="h-3.5 w-3.5" />
+									</button>
+								))}
 								<button
 									type="button"
-									onClick={() => setShowColumnSettings(true)}
-									className="btn-outline gap-2 px-3"
+									onClick={() => {
+										pendingChipFocus.current = { key: "*", index: 0 };
+										resetFilters();
+									}}
+									className="text-xs font-medium text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white min-h-[44px] sm:min-h-0 px-1"
 								>
-									<Columns className="h-4 w-4" />
-									Columns
+									Clear all
 								</button>
 							</div>
 						</div>
-					</div>
+					)}
 
 					<div className="flex-1 md:overflow-hidden">
 						{filteredAndSortedPackages.length === 0 ? (
@@ -1208,7 +1395,7 @@ const Packages = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block h-full overflow-auto">
+								<div className="table-shell hidden md:block h-full overflow-auto">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 											<tr>
