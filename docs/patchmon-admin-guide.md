@@ -94,13 +94,13 @@ PatchMon uses a lightweight agent model:
 - [GitHub Repository](https://github.com/PatchMon/PatchMon)
 - [Trust Centre](https://trust.patchmon.net) (security and compliance documentation)
 
-The same links, plus the community channels, support email and Buy Me a Coffee, are one click away inside the app: click the **Links** button (chain icon) at the right of the top header.
+The same links, plus the community channels, support email and Buy Me a Coffee, are one click away inside the app: click **Links** in the left sidebar, just above your username (in the mobile menu it is above your profile as well).
 
 ### Finding Your Way Around
 
 - **Sidebar**: the left sidebar lists every module. Collapse it with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
-- **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), the page's actions (for example **Refresh** and **Add Host**) and the **Links** button. Hover an icon-only button to see what it does. On a phone, the header also shows the name of the page you are on.
-- **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit just below the header, at the top of the page. The selected tab is kept in the address, so a link or bookmark opens the same section.
+- **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
+- **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, packages need permission to view packages, and Docker results appear only when the Docker module is enabled. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
 
@@ -1047,7 +1047,7 @@ Once the group is empty, return to **Settings → Host Groups** and delete it.
 
 #### On the Hosts page
 
-The Hosts search box and its **Filters**, **Columns**, grouping and **Hide Stale** controls sit in the top header (on a phone, in a row under the page name).
+The Hosts search and its **Filters**, **Columns**, grouping and **Hide Stale** controls sit in the top header (on a phone, in a row under the page name). On a wider screen the search starts as a compact **Search hosts** button: click it to expand the box, which pushes the other controls to the right. It stays open while a search is active and closes again when you click away with the box empty or press Escape.
 
 1. Click **Filters** in the header. A filters popover opens under the button.
 2. Open the **Host Group** dropdown. It lists every group plus an **Ungrouped** option.
