@@ -483,6 +483,13 @@ const Dashboard = () => {
 		staleTime: 5 * 60 * 1000,
 	});
 
+	const trendsHost = packageTrendsData?.hosts?.find(
+		(h) => h.id === packageTrendsHost,
+	);
+	const packageTrendsHostName = trendsHost
+		? trendsHost.friendly_name || trendsHost.hostname
+		: undefined;
+
 	// Fetch user's dashboard preferences (must be fetched before recentUsers query)
 	const { data: preferences } = useQuery({
 		queryKey: ["dashboardPreferences"],
@@ -1518,7 +1525,8 @@ const Dashboard = () => {
 											// Clear job ID message when host selection changes
 											setSystemStatsJobId(null);
 										}}
-										className="px-3 py-2.5 sm:py-1.5 text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-h-[44px]"
+										title={packageTrendsHostName}
+										className="px-3 py-2.5 sm:py-1.5 text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-h-[44px] w-full sm:w-44 min-w-0 truncate"
 									>
 										<option value="all">All Hosts</option>
 										{packageTrendsData?.hosts?.length > 0 ? (
