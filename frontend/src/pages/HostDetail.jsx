@@ -1307,12 +1307,12 @@ const HostDetail = () => {
 							)}
 						</div>
 					)}
-					<div className="grid grid-cols-1 gap-4">
+					<div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
 						{/* Docker Integration */}
 						<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
 							<div className="flex items-start justify-between gap-4">
-								<div className="flex-1">
-									<div className="flex items-center gap-3 mb-2">
+								<div className="min-w-0 flex-1">
+									<div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2">
 										<Database className="h-5 w-5 text-primary-600 dark:text-primary-400" />
 										<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
 											Docker
@@ -1365,9 +1365,9 @@ const HostDetail = () => {
 
 						{/* Compliance Integration */}
 						<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
-							<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
-								<div className="flex-1">
-									<div className="flex items-center gap-3 mb-2">
+							<div className="flex flex-col gap-4">
+								<div className="min-w-0 flex-1">
+									<div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2">
 										<Shield className="h-5 w-5 text-primary-600 dark:text-primary-400" />
 										<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
 											Compliance Scanning
@@ -1481,7 +1481,7 @@ const HostDetail = () => {
 
 												{/* Ready State */}
 												{complianceSetupStatus?.status?.status === "ready" && (
-													<div className="flex items-center gap-2">
+													<div className="flex flex-wrap items-center gap-2">
 														<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
 														<span className="text-sm font-medium text-green-700 dark:text-green-300">
 															Compliance Tools Ready
@@ -1609,7 +1609,7 @@ const HostDetail = () => {
 											</div>
 										)}
 								</div>
-								<div className="flex-shrink-0">
+								<div className="w-full">
 									{/* Three-state compliance mode selector - small inline */}
 									{(() => {
 										const currentMode =
@@ -1627,7 +1627,7 @@ const HostDetail = () => {
 											complianceSetupStatus?.status?.status === "removing";
 
 										return (
-											<div className="flex md:flex-col gap-0.5 bg-secondary-100 dark:bg-secondary-800 rounded-md p-0.5">
+											<div className="flex gap-0.5 bg-secondary-100 dark:bg-secondary-800 rounded-md p-0.5">
 												<button
 													type="button"
 													onClick={() =>
@@ -1639,7 +1639,7 @@ const HostDetail = () => {
 															? "Agent is not connected or operation in progress"
 															: "Disable compliance scanning"
 													}
-													className={`flex-1 md:flex-none w-full min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
+													className={`flex-1 min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
 														currentMode === "disabled"
 															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
 															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
@@ -1662,7 +1662,7 @@ const HostDetail = () => {
 															? "Agent is not connected or operation in progress"
 															: "Enable compliance scanning (on-demand only - runs when triggered from UI)"
 													}
-													className={`flex-1 md:flex-none w-full min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
+													className={`flex-1 min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
 														currentMode === "on-demand"
 															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
 															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
@@ -1685,7 +1685,7 @@ const HostDetail = () => {
 															? "Agent is not connected or operation in progress"
 															: "Enable compliance scanning with automatic scheduled scans"
 													}
-													className={`flex-1 md:flex-none w-full min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
+													className={`flex-1 min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
 														currentMode === "enabled"
 															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
 															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
@@ -4181,7 +4181,7 @@ const HostDetail = () => {
 														No containers found
 													</p>
 												) : (
-													<div className="overflow-x-auto">
+													<div className="table-shell">
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4300,7 +4300,7 @@ const HostDetail = () => {
 														No images found
 													</p>
 												) : (
-													<div className="overflow-x-auto">
+													<div className="table-shell">
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4375,7 +4375,7 @@ const HostDetail = () => {
 														No volumes found
 													</p>
 												) : (
-													<div className="overflow-x-auto">
+													<div className="table-shell">
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4431,7 +4431,7 @@ const HostDetail = () => {
 														No networks found
 													</p>
 												) : (
-													<div className="overflow-x-auto">
+													<div className="table-shell">
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4524,7 +4524,7 @@ const HostDetail = () => {
 								)}
 								{(patchingRunsData?.runs?.length ?? 0) > 0 && (
 									<div className="card overflow-hidden">
-										<div className="overflow-x-auto">
+										<div className="table-shell">
 											<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 												<thead className="bg-secondary-50 dark:bg-secondary-700">
 													<tr>
