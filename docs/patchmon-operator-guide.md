@@ -3765,7 +3765,7 @@ Before you enrol a host, make sure:
 
 #### Step 1: Open the Add Host Wizard
 
-Navigate to **Hosts → Add Host** in the web UI. A four-step wizard appears:
+Navigate to **Inventory → Hosts** in the web UI and click **Add Host**. A four-step wizard appears:
 
 | Step | Label | What you do |
 |------|-------|-------------|
@@ -5650,7 +5650,7 @@ Test-Path 'C:\ProgramData\PatchMon'                             # should be Fals
 Removing the agent from the host does **not** delete the host record in PatchMon's database. The host will show as offline / stale. To fully decommission:
 
 1. Log in as a user with `can_manage_hosts`.
-2. Navigate to **Hosts**.
+2. Navigate to **Inventory → Hosts**.
 3. Find the host (or multi-select several) and click **Delete Host** (single) or the **Delete** bulk action (multi).
 4. Confirm in the modal. This removes:
    - The host row

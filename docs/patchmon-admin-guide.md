@@ -98,7 +98,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 
 ### Finding Your Way Around
 
-- **Sidebar**: the left sidebar lists every module. Collapse it with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
+- **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages** (the same three sections also appear as tabs under the summary cards on each of those pages), and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection.
@@ -452,7 +452,7 @@ You will need:
 
 ### Opening the Add Host Wizard
 
-1. In the left navigation, click **Hosts**. The Hosts page loads with the **Total Hosts**, **Needs Updates**, **Needs Reboots**, and **Connection Status** summary cards at the top.
+1. In the left navigation, open **Inventory** and click **Hosts**. The Hosts page loads with the **Total Hosts**, **Needs Updates**, **Needs Reboots**, and **Connection Status** summary cards at the top.
 2. In the top header, click the blue **Add Host** button (icon: `+`). A modal titled **Add New Host** opens.
 
 The wizard has four steps:
@@ -994,7 +994,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 #### Inline from the Hosts page
 
-1. Open **Hosts** from the left navigation.
+1. Open **Hosts** from **Inventory** in the left navigation.
 2. Find the row for the host you want to change.
 3. Click the value in the **Group** column. It becomes an editable multi-select with coloured group chips.
 4. Tick / untick groups, then click away (or press Enter) to save.
@@ -1127,7 +1127,7 @@ This page walks through the Packages list, the filters, the per-package detail p
 
 ### Getting There
 
-Click **Packages** in the left navigation. The page shows a summary row, a filter toolbar, and a paginated table.
+Open **Inventory** in the left navigation and click **Packages** (or use the **Packages** tab on the Hosts page). The page shows a summary row, a filter toolbar, and a paginated table.
 
 You can also deep-link:
 
@@ -1317,7 +1317,7 @@ Key fields on a repository entry:
 
 ### Getting to the Repositories Page
 
-Click **Repositories** in the left navigation. You can also deep-link:
+Open **Inventory** in the left navigation and click **Repos** (or use the **Repos** tab on the Hosts page). You can also deep-link:
 
 - `/repositories?host=<hostId>`: pre-filter to a single host's repositories.
 - The **Repos** card on the Host Detail page and the source-repo chips on the Packages page both use these query-string shortcuts.
@@ -2706,7 +2706,7 @@ Each Docker report from a host replaces that host's containers, volumes and netw
 
 ### Getting to the Docker Page
 
-Click **Docker** in the left navigation. You land on `/docker` with **Stacks** selected by default. The URL accepts a `?tab=` parameter (`stacks`, `containers`, `images`, `volumes`, `networks`, `hosts`) so you can deep-link to a specific tab.
+Click **Docker** under **Assets** in the left navigation. You land on `/docker` with **Stacks** selected by default. The URL accepts a `?tab=` parameter (`stacks`, `containers`, `images`, `volumes`, `networks`, `hosts`) so you can deep-link to a specific tab.
 
 If no hosts have the Docker integration enabled, the list sections are empty. See [Enabling Docker Integration](#enabling-docker-integration) to turn it on for a host.
 
