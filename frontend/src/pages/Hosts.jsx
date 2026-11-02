@@ -1504,6 +1504,7 @@ const Hosts = () => {
 						options={hostGroups || []}
 						placeholder="Select groups..."
 						className="w-full"
+						compactWhenCrowded
 					/>
 				);
 			}

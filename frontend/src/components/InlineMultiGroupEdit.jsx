@@ -1,12 +1,43 @@
 import { Check, ChevronDown, Edit2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { flushSync } from "react-dom";
+import { naturalRowWidth, resolveVisibleDots } from "../utils/groupPills";
 import { anchorVertically, clampHorizontally } from "../utils/popoverPosition";
+import Tooltip from "./ui/Tooltip";
 
 // Roughly one option row, used only to decide whether the list would rather
 // open upwards. The rendered height is capped by maxHeight either way.
 const OPTION_HEIGHT = 36;
 const LIST_PADDING = 8;
 const MIN_DROPDOWN_WIDTH = 200;
+
+const widthListeners = new WeakMap();
+let sharedObserver = null;
+
+const observeWidth = (el, callback) => {
+	if (typeof ResizeObserver === "undefined") return () => {};
+	if (!sharedObserver) {
+		sharedObserver = new ResizeObserver((entries) => {
+			flushSync(() => {
+				for (const entry of entries) widthListeners.get(entry.target)?.();
+			});
+		});
+	}
+	const observer = sharedObserver;
+	widthListeners.set(el, callback);
+	observer.observe(el);
+	return () => {
+		widthListeners.delete(el);
+		observer.unobserve(el);
+	};
+};
 
 const InlineMultiGroupEdit = ({
 	value = [], // Array of group IDs
@@ -15,6 +46,7 @@ const InlineMultiGroupEdit = ({
 	options = [],
 	className = "",
 	disabled = false,
+	compactWhenCrowded = false,
 }) => {
 	const [isEditing, setIsEditing] = useState(false);
 	const [selectedValues, setSelectedValues] = useState(value);
@@ -29,6 +61,9 @@ const InlineMultiGroupEdit = ({
 	});
 	const dropdownRef = useRef(null);
 	const buttonRef = useRef(null);
+	const areaRef = useRef(null);
+	const rowRef = useRef(null);
+	const [visibleDots, setVisibleDots] = useState(null);
 
 	useEffect(() => {
 		if (isEditing && dropdownRef.current) {
@@ -157,6 +192,35 @@ const InlineMultiGroupEdit = ({
 			.filter(Boolean);
 	}, [value, options]);
 
+	const compactEnabled =
+		compactWhenCrowded && !isEditing && displayGroups.length >= 2;
+	const groupsKey = displayGroups.map((g) => `${g.id}:${g.name}`).join("|");
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: groupsKey re-measures when names change
+	useLayoutEffect(() => {
+		const area = areaRef.current;
+		const row = rowRef.current;
+		if (!compactEnabled || !area || !row) return undefined;
+		let cancelled = false;
+		const measure = () => {
+			if (cancelled) return;
+			setVisibleDots(
+				resolveVisibleDots({
+					count: row.children.length,
+					natural: naturalRowWidth(row),
+					width: area.clientWidth,
+				}),
+			);
+		};
+		measure();
+		document.fonts?.ready?.then(measure);
+		const stop = observeWidth(area, measure);
+		return () => {
+			cancelled = true;
+			stop();
+		};
+	}, [compactEnabled, groupsKey]);
+
 	if (isEditing) {
 		return (
 			<div
@@ -255,12 +319,74 @@ const InlineMultiGroupEdit = ({
 		);
 	}
 
+	const dots = compactEnabled ? visibleDots : null;
+	const hiddenNames =
+		dots === null
+			? ""
+			: displayGroups
+					.slice(dots)
+					.map((g) => g.name)
+					.join(", ");
+	const hiddenLabel = `${displayGroups.length - (dots ?? 0)} more: ${hiddenNames}`;
+
 	return (
 		<div className={`flex items-center gap-1 group ${className}`}>
 			{displayGroups.length === 0 ? (
 				<span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium bg-secondary-100 text-secondary-800">
 					Ungrouped
 				</span>
+			) : compactEnabled ? (
+				<div
+					ref={areaRef}
+					data-group-layout={dots === null ? "text" : "dots"}
+					className="min-w-0"
+				>
+					<div
+						ref={rowRef}
+						aria-hidden={dots === null ? undefined : true}
+						className={
+							dots === null
+								? "flex items-center gap-1 flex-wrap"
+								: "flex flex-wrap gap-1 invisible h-0 overflow-hidden"
+						}
+					>
+						{displayGroups.map((group) => (
+							<span
+								key={group.id}
+								data-group-pill
+								className="inline-flex shrink-0 items-center whitespace-nowrap px-2.5 py-0.5 rounded-md text-xs font-medium text-white"
+								style={{ backgroundColor: group.color }}
+							>
+								{group.name}
+							</span>
+						))}
+					</div>
+					{dots !== null && (
+						<div className="flex w-0 min-w-full items-center gap-1 overflow-hidden">
+							{displayGroups.slice(0, dots).map((group) => (
+								<Tooltip key={group.id} content={group.name} variant="label">
+									<span
+										role="img"
+										aria-label={group.name}
+										className="block h-3.5 w-[18px] shrink-0 rounded-full ring-1 ring-inset ring-black/20 dark:ring-white/30"
+										style={{ backgroundColor: group.color }}
+									/>
+								</Tooltip>
+							))}
+							{dots < displayGroups.length && (
+								<Tooltip content={hiddenNames} variant="label">
+									<span
+										role="img"
+										aria-label={hiddenLabel}
+										className="inline-flex h-3.5 w-[26px] shrink-0 items-center justify-center rounded-full bg-secondary-200 text-[10px] font-semibold leading-none text-secondary-700 ring-1 ring-inset ring-black/10 dark:bg-secondary-600 dark:text-white dark:ring-white/20"
+									>
+										+{displayGroups.length - dots}
+									</span>
+								</Tooltip>
+							)}
+						</div>
+					)}
+				</div>
 			) : (
 				<div className="flex items-center gap-1 flex-wrap">
 					{displayGroups.map((group) => (
@@ -278,7 +404,7 @@ const InlineMultiGroupEdit = ({
 				<button
 					type="button"
 					onClick={handleEdit}
-					className="p-1 text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-300 hover:bg-secondary-100 dark:hover:bg-secondary-700 rounded transition-colors opacity-0 group-hover:opacity-100"
+					className="p-1 text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-300 hover:bg-secondary-100 dark:hover:bg-secondary-700 rounded transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
 					title="Edit groups"
 				>
 					<Edit2 className="h-3 w-3" />
