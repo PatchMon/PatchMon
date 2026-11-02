@@ -204,8 +204,13 @@ const CardResizeHandle = ({ card_id, col_span, on_resize }) => {
 	);
 };
 
+const EDIT_CONTROLS_POSITION =
+	"absolute -top-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-4";
+const EDIT_CONTROL_BUTTON =
+	"relative p-1.5 rounded shadow-sm before:absolute before:-inset-2 before:content-['']";
+
 // Wrapper for a dashboard card in edit mode: draggable with handle
-const SortableDashboardCard = ({ card_id, render_card }) => {
+const SortableDashboardCard = ({ card_id, render_card, extra_control }) => {
 	const {
 		attributes,
 		listeners,
@@ -235,17 +240,20 @@ const SortableDashboardCard = ({ card_id, render_card }) => {
 		<div
 			ref={setNodeRef}
 			style={style}
-			className="relative flex h-full min-h-0 flex-col overflow-hidden"
+			className="relative flex h-full min-h-0 flex-col"
 		>
-			<button
-				type="button"
-				{...attributes}
-				{...listeners}
-				className="absolute top-2 right-2 z-10 p-1.5 rounded bg-secondary-100 dark:bg-secondary-700 text-secondary-500 hover:text-secondary-700 dark:hover:text-secondary-300 cursor-grab active:cursor-grabbing"
-				aria-label="Drag to reorder"
-			>
-				<GripVertical className="h-4 w-4" />
-			</button>
+			<div className={EDIT_CONTROLS_POSITION}>
+				{extra_control}
+				<button
+					type="button"
+					{...attributes}
+					{...listeners}
+					className={`${EDIT_CONTROL_BUTTON} bg-secondary-100 dark:bg-secondary-700 text-secondary-500 hover:text-secondary-700 dark:hover:text-secondary-300 cursor-grab active:cursor-grabbing`}
+					aria-label="Drag to reorder"
+				>
+					<GripVertical className="h-4 w-4" />
+				</button>
+			</div>
 			<div className="min-h-0 flex-1 overflow-auto">{render_card(card_id)}</div>
 		</div>
 	);
@@ -2453,7 +2461,9 @@ const Dashboard = () => {
 													<div
 														key={`card-${card.cardId}`}
 														className={
-															"relative h-full min-h-0 " +
+															(group.type === "stats"
+																? "relative self-start "
+																: "relative h-full min-h-0 ") +
 															get_card_col_span_class(card) +
 															(is_drop_target
 																? " ring-2 ring-primary-500 ring-offset-2 ring-offset-white dark:ring-offset-secondary-900 rounded-lg"
@@ -2465,6 +2475,19 @@ const Dashboard = () => {
 																<SortableDashboardCard
 																	card_id={card.cardId}
 																	render_card={renderCard}
+																	extra_control={
+																		<button
+																			type="button"
+																			onClick={() =>
+																				handle_toggle_visibility(card.cardId)
+																			}
+																			className={`${EDIT_CONTROL_BUTTON} bg-green-100 dark:bg-green-900/80 text-green-800 dark:text-green-200 hover:bg-green-200 dark:hover:bg-green-800 cursor-pointer`}
+																			title="Hide card"
+																			aria-label="Hide card"
+																		>
+																			<Eye className="h-4 w-4" />
+																		</button>
+																	}
 																/>
 																{card.cardId !== "quickStats" && (
 																	<CardResizeHandle
@@ -2483,34 +2506,25 @@ const Dashboard = () => {
 																		}}
 																	/>
 																)}
-																<button
-																	type="button"
-																	onClick={() =>
-																		handle_toggle_visibility(card.cardId)
-																	}
-																	className="absolute top-2 left-2 z-10 p-1.5 rounded bg-green-100 dark:bg-green-900/80 text-green-800 dark:text-green-200 hover:bg-green-200 dark:hover:bg-green-800 cursor-pointer"
-																	title="Hide card"
-																	aria-label="Hide card"
-																>
-																	<Eye className="h-4 w-4" />
-																</button>
 															</>
 														) : (
 															<>
 																<div className="h-full opacity-50 pointer-events-none">
 																	{renderCard(card.cardId)}
 																</div>
-																<button
-																	type="button"
-																	onClick={() =>
-																		handle_toggle_visibility(card.cardId)
-																	}
-																	className="absolute top-2 left-2 z-10 p-1.5 rounded bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-secondary-200 hover:bg-secondary-300 dark:hover:bg-secondary-500 cursor-pointer"
-																	title="Show card"
-																	aria-label="Show card"
-																>
-																	<EyeOff className="h-4 w-4" />
-																</button>
+																<div className={EDIT_CONTROLS_POSITION}>
+																	<button
+																		type="button"
+																		onClick={() =>
+																			handle_toggle_visibility(card.cardId)
+																		}
+																		className={`${EDIT_CONTROL_BUTTON} bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-secondary-200 hover:bg-secondary-300 dark:hover:bg-secondary-500 cursor-pointer`}
+																		title="Show card"
+																		aria-label="Show card"
+																	>
+																		<EyeOff className="h-4 w-4" />
+																	</button>
+																</div>
 															</>
 														)}
 													</div>
