@@ -32,7 +32,6 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import CountUp from "../components/glass/CountUp";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
-import InventoryTabs from "../components/layout/InventoryTabs";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
@@ -692,7 +691,6 @@ const Repositories = () => {
 			)}
 
 			<PageHeader
-				tabs={<InventoryTabs active="repositories" />}
 				toolbar={repositoriesToolbar}
 				actions={
 					<HeaderIconButton

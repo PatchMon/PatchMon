@@ -98,7 +98,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 
 ### Finding Your Way Around
 
-- **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages** (the same three sections also appear as tabs under the summary cards on each of those pages), and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
+- **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages**, and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection.
@@ -1127,7 +1127,7 @@ This page walks through the Packages list, the filters, the per-package detail p
 
 ### Getting There
 
-Open **Inventory** in the left navigation and click **Packages** (or use the **Packages** tab on the Hosts page). The page shows a summary row and a paginated table; the search, **Filters** and **Columns** controls sit in the top header, as on Hosts, with a row of removable chips above the table for every active filter.
+Open **Inventory** in the left navigation and click **Packages**. The page shows a summary row and a paginated table; the search, **Filters** and **Columns** controls sit in the top header, as on Hosts, with a row of removable chips above the table for every active filter.
 
 You can also deep-link:
 
@@ -1317,7 +1317,7 @@ Key fields on a repository entry:
 
 ### Getting to the Repositories Page
 
-Open **Inventory** in the left navigation and click **Repos** (or use the **Repos** tab on the Hosts page). You can also deep-link:
+Open **Inventory** in the left navigation and click **Repos**. You can also deep-link:
 
 - `/repositories?host=<hostId>`: pre-filter to a single host's repositories.
 - `/repositories?stale=true`: only repositories assigned to no host.

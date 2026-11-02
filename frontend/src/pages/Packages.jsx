@@ -30,7 +30,6 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
-import InventoryTabs from "../components/layout/InventoryTabs";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
 import PatchWizard from "../components/PatchWizard";
@@ -1021,7 +1020,6 @@ const Packages = () => {
 	return (
 		<div className="min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden">
 			<PageHeader
-				tabs={<InventoryTabs active="packages" />}
 				toolbar={packagesToolbar}
 				actions={
 					<>

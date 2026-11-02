@@ -50,7 +50,6 @@ import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import InlineToggle from "../components/InlineToggle";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
-import InventoryTabs from "../components/layout/InventoryTabs";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
@@ -2141,7 +2140,6 @@ const Hosts = () => {
 		>
 			<PageHeader
 				title="Hosts"
-				tabs={<InventoryTabs active="hosts" />}
 				toolbar={hostsToolbar}
 				actions={
 					<>
