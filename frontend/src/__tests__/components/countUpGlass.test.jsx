@@ -7,12 +7,16 @@ vi.mock("../../contexts/ThemeContext", () => ({
 }));
 
 const { default: CountUp } = await import("../../components/glass/CountUp");
+const { resetCountUpHistory } = await import(
+	"../../components/glass/useCountUp"
+);
 
 describe("CountUp in glass", () => {
 	let frames;
 	let now;
 
 	beforeEach(() => {
+		resetCountUpHistory();
 		frames = [];
 		now = 0;
 		vi.stubGlobal("requestAnimationFrame", (cb) => frames.push(cb));
@@ -74,5 +78,47 @@ describe("CountUp in glass", () => {
 		);
 		expect(screen.getByTestId("n").textContent).toBe("141");
 		expect(frames).toHaveLength(0);
+	});
+
+	it("shows the value immediately when the page has already played its entrance", () => {
+		const first = render(
+			<span data-testid="n">
+				<CountUp value={42} duration={100} />
+			</span>,
+		);
+		step(120);
+		first.unmount();
+		frames = [];
+		render(
+			<span data-testid="n">
+				<CountUp value={42} duration={100} />
+			</span>,
+		);
+		expect(screen.getByTestId("n").textContent).toBe("42");
+		expect(frames).toHaveLength(0);
+	});
+
+	it("still animates a changed value after the entrance has played", () => {
+		const first = render(
+			<span data-testid="n">
+				<CountUp value={10} duration={100} />
+			</span>,
+		);
+		step(120);
+		first.unmount();
+		frames = [];
+		const { rerender } = render(
+			<span data-testid="n">
+				<CountUp value={10} duration={100} />
+			</span>,
+		);
+		rerender(
+			<span data-testid="n">
+				<CountUp value={20} duration={100} />
+			</span>,
+		);
+		expect(screen.getByTestId("n").textContent).toBe("10");
+		step(120);
+		expect(screen.getByTestId("n").textContent).toBe("20");
 	});
 });

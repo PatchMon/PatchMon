@@ -3,6 +3,13 @@ import { useMotionAllowed } from "./useMotionAllowed";
 
 export const easeOutCubic = (t) => 1 - (1 - t) ** 3;
 
+const played = new Set();
+
+export const resetCountUpHistory = () => played.clear();
+
+const pageKey = () =>
+	typeof window === "undefined" ? "" : window.location.pathname;
+
 export const parseCountTarget = (value) => {
 	if (typeof value === "number") {
 		if (!Number.isFinite(value)) return null;
@@ -25,8 +32,16 @@ export const useCountUp = (value, { duration = 900 } = {}) => {
 	const target = parseCountTarget(value);
 	const targetNumber = target?.number;
 	const animate = allowed && target !== null;
-	const [current, setCurrent] = useState(() => (animate ? 0 : targetNumber));
-	const currentRef = useRef(animate ? 0 : targetNumber);
+	const [entrance] = useState(() => !played.has(pageKey()));
+	const startFromZero = animate && entrance;
+	const [current, setCurrent] = useState(() =>
+		startFromZero ? 0 : targetNumber,
+	);
+	const currentRef = useRef(startFromZero ? 0 : targetNumber);
+
+	useEffect(() => {
+		played.add(pageKey());
+	}, []);
 
 	useEffect(() => {
 		if (!animate) {
