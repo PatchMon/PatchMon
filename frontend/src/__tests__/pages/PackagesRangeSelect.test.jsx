@@ -1,0 +1,213 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Packages from "../../pages/Packages";
+import { packagesAPI } from "../../utils/api";
+
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isGlass: false }),
+	useThemeOptional: () => ({ isGlass: false }),
+}));
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		canViewHosts: () => true,
+		canViewPackages: () => true,
+		canManageHosts: () => true,
+		hasPermission: () => true,
+	}),
+}));
+
+vi.mock("../../contexts/ToastContext", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }),
+}));
+
+vi.mock("../../components/PatchWizard", () => ({
+	default: ({ isOpen, packageMeta }) =>
+		isOpen ? (
+			<div data-testid="wizard">{JSON.stringify(packageMeta || {})}</div>
+		) : null,
+}));
+
+vi.mock("../../utils/api", async (importOriginal) => {
+	const actual = await importOriginal();
+	const ok = (data) => vi.fn(() => Promise.resolve({ data }));
+	return {
+		...actual,
+		packagesAPI: {
+			getAll: vi.fn(),
+			getCategories: ok([]),
+		},
+		dashboardAPI: {
+			getStats: ok({ cards: {} }),
+			getHostOptions: ok([
+				{ id: "h1", friendly_name: "win-01", os_type: "Windows Server 2022" },
+			]),
+			getHostDetail: ok({ stats: {} }),
+		},
+		settingsAPI: { getPublic: ok({}), get: ok({}) },
+		userPreferencesAPI: { get: ok({}), update: ok({}) },
+	};
+});
+
+const makePkg = (name, patchable = true) => ({
+	id: `id-${name}`,
+	name,
+	category: "libs",
+	stats: { totalInstalls: 1, updatesNeeded: patchable ? 1 : 0 },
+	packageHosts: [
+		{
+			hostId: "h1",
+			needsUpdate: patchable,
+			patchSource: patchable ? "winget" : null,
+		},
+	],
+});
+
+const NAMES = ["pkg-a", "pkg-b", "pkg-c", "pkg-d", "pkg-e"];
+
+const respond = (names, patchableMap = {}) => ({
+	data: {
+		packages: names.map((n) => makePkg(n, patchableMap[n] ?? true)),
+		pagination: { total: names.length, pages: 1 },
+		totalInstalls: names.length,
+	},
+});
+
+const renderPage = (entry = "/packages") => {
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	return render(
+		<QueryClientProvider client={queryClient}>
+			<MemoryRouter initialEntries={[entry]}>
+				<Packages />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+};
+
+const rowButtons = () =>
+	[...document.querySelectorAll("tbody tr")].map((tr) =>
+		tr.querySelector("td button"),
+	);
+
+const selectedCount = () =>
+	[...document.querySelectorAll("tbody tr")].filter((tr) =>
+		tr.classList.contains("row-selected"),
+	).length;
+
+const selectedFlags = () =>
+	[...document.querySelectorAll("tbody tr")].map((tr) =>
+		tr.classList.contains("row-selected"),
+	);
+
+const loaded = async (count = NAMES.length) => {
+	await waitFor(() => expect(rowButtons()).toHaveLength(count));
+};
+
+beforeEach(() => {
+	localStorage.clear();
+	packagesAPI.getAll.mockImplementation(() => Promise.resolve(respond(NAMES)));
+});
+
+afterEach(() => {
+	vi.clearAllMocks();
+});
+
+describe("Packages shift-click range selection", () => {
+	it("selects the rows between the anchor and a shift-clicked row", async () => {
+		renderPage("/packages?host=h1");
+		await loaded();
+		fireEvent.click(rowButtons()[1]);
+		fireEvent.click(rowButtons()[3], { shiftKey: true });
+		expect(selectedFlags()).toEqual([false, true, true, true, false]);
+		expect(
+			(await screen.findAllByText("3 packages selected")).length,
+		).toBeGreaterThan(0);
+	});
+
+	it("selects a range in reverse direction", async () => {
+		renderPage("/packages?host=h1");
+		await loaded();
+		fireEvent.click(rowButtons()[3]);
+		fireEvent.click(rowButtons()[0], { shiftKey: true });
+		expect(selectedFlags()).toEqual([true, true, true, true, false]);
+	});
+
+	it("deselects a range when the anchor action was a deselect", async () => {
+		renderPage("/packages?host=h1");
+		await loaded();
+		fireEvent.click(rowButtons()[0]);
+		fireEvent.click(rowButtons()[4], { shiftKey: true });
+		expect(selectedCount()).toBe(5);
+		fireEvent.click(rowButtons()[1]);
+		fireEvent.click(rowButtons()[3], { shiftKey: true });
+		expect(selectedFlags()).toEqual([true, false, false, false, true]);
+	});
+
+	it("keeps both the mobile cards and the table in step", async () => {
+		renderPage("/packages?host=h1");
+		await loaded();
+		const cards = () => [...document.querySelectorAll(".md\\:hidden .card")];
+		fireEvent.click(cards()[0].querySelector("button"));
+		fireEvent.click(cards()[2].querySelector("button"), { shiftKey: true });
+		expect(selectedFlags()).toEqual([true, true, true, false, false]);
+	});
+
+	it("skips rows that cannot be selected", async () => {
+		packagesAPI.getAll.mockImplementation(() =>
+			Promise.resolve(respond(NAMES, { "pkg-b": false, "pkg-c": false })),
+		);
+		renderPage("/packages?host=h1");
+		await loaded();
+		fireEvent.click(rowButtons()[0]);
+		fireEvent.click(rowButtons()[3], { shiftKey: true });
+		expect(selectedFlags()).toEqual([true, false, false, true, false]);
+		expect(
+			(await screen.findAllByText("2 packages selected")).length,
+		).toBeGreaterThan(0);
+	});
+
+	it("treats shift-click with no anchor as a normal toggle", async () => {
+		renderPage("/packages?host=h1");
+		await loaded();
+		fireEvent.click(rowButtons()[2], { shiftKey: true });
+		expect(selectedFlags()).toEqual([false, false, true, false, false]);
+	});
+
+	it("resets the anchor when the sort changes the order", async () => {
+		packagesAPI.getAll.mockImplementation((params) =>
+			Promise.resolve(
+				respond(params.order === "desc" ? [...NAMES].reverse() : NAMES),
+			),
+		);
+		renderPage("/packages?host=h1");
+		await loaded();
+		fireEvent.click(rowButtons()[0]);
+		fireEvent.click(screen.getAllByRole("button", { name: /^Status/ })[0]);
+		await waitFor(() =>
+			expect(
+				document.querySelector("tbody tr td:nth-child(2)")?.textContent,
+			).toContain("pkg-e"),
+		);
+		fireEvent.click(rowButtons()[3], { shiftKey: true });
+		expect(selectedFlags()).toEqual([false, false, false, true, true]);
+	});
+
+	it("remembers meta for every package in the range", async () => {
+		renderPage("/packages?host=h1");
+		await loaded();
+		await screen.findAllByText("win-01");
+		fireEvent.click(rowButtons()[0]);
+		fireEvent.click(rowButtons()[2], { shiftKey: true });
+		fireEvent.click(
+			await screen.findByRole("button", { name: /Patch selected/ }),
+		);
+		const wizard = await screen.findByTestId("wizard");
+		const meta = JSON.parse(wizard.textContent);
+		expect(Object.keys(meta).sort()).toEqual(["pkg-a", "pkg-b", "pkg-c"]);
+		expect(meta["pkg-b"].source).toBe("winget");
+	});
+});

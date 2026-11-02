@@ -39,6 +39,7 @@ import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useRangeSelect } from "../hooks/useRangeSelect";
 import { dashboardAPI, packagesAPI } from "../utils/api";
 import {
 	isPacmanHost,
@@ -490,6 +491,27 @@ const Packages = () => {
 	const allSelectableOnPageSelected =
 		selectableOnPage.length > 0 &&
 		selectableOnPage.every((p) => selectedPackages.includes(p.name));
+	const selectableNames = selectableOnPage.map((p) => p.name);
+	const {
+		handleToggle: handleRangeToggle,
+		handleMouseDown: handleRangeMouseDown,
+	} = useRangeSelect({
+		orderedIds: selectableNames,
+		isSelected: (name) => selectedPackages.includes(name),
+		toggle: (name) => {
+			const pkg = selectableOnPage.find((p) => p.name === name);
+			if (pkg) handleSelectPackage(pkg);
+		},
+		applyRange: (names, select) => {
+			const nameSet = new Set(names);
+			if (select) {
+				rememberMeta(selectableOnPage.filter((p) => nameSet.has(p.name)));
+				setSelectedPackages((prev) => [...new Set([...prev, ...names])]);
+			} else {
+				setSelectedPackages((prev) => prev.filter((n) => !nameSet.has(n)));
+			}
+		},
+	});
 
 	// Reset to first page when filters or page size change
 	// biome-ignore lint/correctness/useExhaustiveDependencies: We want this effect to run when filter values or page size change to reset pagination
@@ -1227,7 +1249,8 @@ const Packages = () => {
 												<div className="flex items-center gap-2">
 													<button
 														type="button"
-														onClick={() => handleSelectPackage(pkg)}
+														onClick={(e) => handleRangeToggle(pkg.name, e)}
+														onMouseDown={handleRangeMouseDown}
 														disabled={!isPackageSelectable(pkg)}
 														title={
 															isPackageSelectable(pkg)
@@ -1406,7 +1429,7 @@ const Packages = () => {
 														title={
 															allSelectableOnPageSelected
 																? "Deselect all on page"
-																: "Select all on page"
+																: "Select all on page (shift-click rows to select a range)"
 														}
 													>
 														{allSelectableOnPageSelected ? (
@@ -1454,7 +1477,8 @@ const Packages = () => {
 														<td className="w-12 px-2 py-2">
 															<button
 																type="button"
-																onClick={() => handleSelectPackage(pkg)}
+																onClick={(e) => handleRangeToggle(pkg.name, e)}
+																onMouseDown={handleRangeMouseDown}
 																disabled={!isPackageSelectable(pkg)}
 																title={
 																	isPackageSelectable(pkg)
