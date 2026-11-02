@@ -70,7 +70,7 @@ const LoadingFallback = () => (
 
 // Minimal in-content loading fallback (keeps sidebar visible during page transitions)
 const PageLoadingFallback = () => (
-	<div className="flex items-center justify-center py-24 min-h-[60vh]">
+	<div className="page-fallback-delayed flex items-center justify-center py-24 min-h-[60vh]">
 		<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 	</div>
 );

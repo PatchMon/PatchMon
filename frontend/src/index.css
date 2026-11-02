@@ -156,6 +156,10 @@
 		animation: page-fade-in 120ms ease-out;
 	}
 
+	.page-fallback-delayed {
+		animation: page-fade-in 150ms ease-out 100ms backwards;
+	}
+
 	/* Theme-aware backgrounds for general elements */
 	.dark .bg-secondary-800 {
 		background-color: var(--card-bg, #1e293b) !important;
