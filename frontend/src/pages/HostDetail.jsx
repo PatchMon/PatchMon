@@ -90,12 +90,17 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
+import {
+	MSCP_FALLBACK_PROFILES,
+	MSCP_SCANNER_LABEL,
+} from "../utils/complianceProfiles";
 import { shortImageId } from "../utils/docker";
 import {
 	hostIsFreeBSD,
 	hostIsWindows,
 	showsSELinuxStatus,
 } from "../utils/hostPlatform";
+import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
@@ -128,6 +133,27 @@ const compliance_tools_retained_text = (tools) => {
 };
 
 // Ordered steps for compliance scanner installation (match agent step ids)
+const DEFAULT_COMPLIANCE_PROFILES = [
+	{
+		id: "level1_server",
+		name: "CIS Level 1 Server",
+		type: "openscap",
+		xccdf_id: "xccdf_org.ssgproject.content_profile_cis_level1_server",
+	},
+	{
+		id: "level2_server",
+		name: "CIS Level 2 Server",
+		type: "openscap",
+		xccdf_id: "xccdf_org.ssgproject.content_profile_cis_level2_server",
+	},
+	{
+		id: "docker-bench",
+		name: "Docker Bench",
+		type: "docker-bench",
+		xccdf_id: "docker-bench",
+	},
+];
+
 const INSTALL_CHECKLIST_STEPS = [
 	{ id: "detect_os", label: "Detect operating system" },
 	{ id: "install_openscap", label: "Install OpenSCAP packages" },
@@ -385,7 +411,9 @@ const HostDetail = () => {
 			? "Install pending Windows updates and winget app upgrades on this host"
 			: isFreeBSDHost
 				? "Run FreeBSD base-system and pkg updates on this host"
-				: "Run system package updates on this host";
+				: isMacOSHost(host)
+					? MACOS_PATCH_ALL_TITLE
+					: "Run system package updates on this host";
 
 	const deleteHostMutation = useMutation({
 		mutationFn: (hostId) => adminHostsAPI.delete(hostId),
@@ -759,6 +787,13 @@ const HostDetail = () => {
 		const scannerInfo = complianceSetupStatus?.status?.scanner_info;
 		const components = complianceSetupStatus?.status?.components;
 		const tools = [];
+		if (
+			scannerInfo?.mscp_available ||
+			scannerInfo?.mscp_version ||
+			components?.mscp === "ready"
+		) {
+			tools.push("mSCP");
+		}
 		if (scannerInfo?.openscap_available || components?.openscap === "ready") {
 			tools.push("OpenSCAP");
 		}
@@ -874,23 +909,33 @@ const HostDetail = () => {
 		safeSetTimeout,
 	]);
 
-	// Sync compliance profile selection when agent profiles load
-	useEffect(() => {
+	const isMacHost = isMacOSHost(host);
+	const complianceProfiles = useMemo(() => {
 		const agentProfiles =
 			complianceSetupStatus?.status?.scanner_info?.available_profiles;
-		if (agentProfiles?.length > 0) {
-			const currentInList = agentProfiles.some(
-				(p) => (p.xccdf_id || p.id) === complianceProfileId,
-			);
-			if (!currentInList && complianceProfileId !== "all") {
-				const firstProfile = agentProfiles[0];
-				setComplianceProfileId(firstProfile.xccdf_id || firstProfile.id);
-			}
-		}
+		if (agentProfiles?.length > 0) return agentProfiles;
+		if (isMacHost)
+			return MSCP_FALLBACK_PROFILES.map((p) => ({
+				...p,
+				type: "mscp",
+				xccdf_id: p.id,
+			}));
+		return DEFAULT_COMPLIANCE_PROFILES;
 	}, [
 		complianceSetupStatus?.status?.scanner_info?.available_profiles,
-		complianceProfileId,
+		isMacHost,
 	]);
+
+	// Sync compliance profile selection when the profile list changes
+	useEffect(() => {
+		const currentInList = complianceProfiles.some(
+			(p) => (p.xccdf_id || p.id) === complianceProfileId,
+		);
+		if (!currentInList && complianceProfileId !== "all") {
+			const firstProfile = complianceProfiles[0];
+			setComplianceProfileId(firstProfile.xccdf_id || firstProfile.id);
+		}
+	}, [complianceProfiles, complianceProfileId]);
 
 	// Fetch Docker data for this host
 	const {
@@ -1307,6 +1352,14 @@ const HostDetail = () => {
 							)}
 						</div>
 					)}
+					{isMacHost && (
+						<p className="text-xs text-secondary-500 dark:text-secondary-300">
+							App Store update lookup is on by default. To turn it off, set{" "}
+							<code className="font-mono">lookup_enabled: false</code> under{" "}
+							<code className="font-mono">app_store:</code> in
+							/etc/patchmon/config.yml on the Mac.
+						</p>
+					)}
 					<div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
 						{/* Docker Integration */}
 						<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
@@ -1383,8 +1436,9 @@ const HostDetail = () => {
 										)}
 									</div>
 									<p className="text-xs text-secondary-600 dark:text-white mb-2">
-										Run CIS benchmark compliance scans using OpenSCAP. Provides
-										security posture assessment and remediation recommendations.
+										{isMacHost
+											? "Run macOS security benchmark scans using NIST mSCP (CIS Level 1 and 2, NIST 800-53 and more). Results are report-only."
+											: "Run CIS benchmark compliance scans using OpenSCAP. Provides security posture assessment and remediation recommendations."}
 									</p>
 
 									{/* Setup Status Display - hide when compliance is off or status is "disabled" */}
@@ -1756,7 +1810,11 @@ const HostDetail = () => {
 									</p>
 									<Toggle
 										size="sm"
-										label="OpenSCAP (CIS Benchmarks)"
+										label={
+											isMacHost
+												? MSCP_SCANNER_LABEL
+												: "OpenSCAP (CIS Benchmarks)"
+										}
 										checked={
 											integrationsData?.data?.compliance_openscap_enabled ??
 											integrationsData?.compliance_openscap_enabled ??
@@ -1771,29 +1829,32 @@ const HostDetail = () => {
 												.catch(() => {});
 										}}
 									/>
-									<Toggle
-										size="sm"
-										label="Docker Bench"
-										description={
-											integrationsData?.data?.integrations?.docker
-												? undefined
-												: "Docker integration not enabled"
-										}
-										checked={
-											integrationsData?.data?.compliance_docker_bench_enabled ??
-											integrationsData?.compliance_docker_bench_enabled ??
-											false
-										}
-										disabled={!integrationsData?.data?.integrations?.docker}
-										onChange={(checked) => {
-											adminHostsAPI
-												.setComplianceScanners(hostId, {
-													docker_bench_enabled: checked,
-												})
-												.then(() => refetchIntegrations())
-												.catch(() => {});
-										}}
-									/>
+									{!isMacHost && (
+										<Toggle
+											size="sm"
+											label="Docker Bench"
+											description={
+												integrationsData?.data?.integrations?.docker
+													? undefined
+													: "Docker integration not enabled"
+											}
+											checked={
+												integrationsData?.data
+													?.compliance_docker_bench_enabled ??
+												integrationsData?.compliance_docker_bench_enabled ??
+												false
+											}
+											disabled={!integrationsData?.data?.integrations?.docker}
+											onChange={(checked) => {
+												adminHostsAPI
+													.setComplianceScanners(hostId, {
+														docker_bench_enabled: checked,
+													})
+													.then(() => refetchIntegrations())
+													.catch(() => {});
+											}}
+										/>
+									)}
 								</div>
 							)}
 						</div>
@@ -4988,33 +5049,7 @@ const HostDetail = () => {
 														}
 													>
 														<option value="all">All Profiles</option>
-														{(complianceSetupStatus?.status?.scanner_info
-															?.available_profiles?.length > 0
-															? complianceSetupStatus.status.scanner_info
-																	.available_profiles
-															: [
-																	{
-																		id: "level1_server",
-																		name: "CIS Level 1 Server",
-																		type: "openscap",
-																		xccdf_id:
-																			"xccdf_org.ssgproject.content_profile_cis_level1_server",
-																	},
-																	{
-																		id: "level2_server",
-																		name: "CIS Level 2 Server",
-																		type: "openscap",
-																		xccdf_id:
-																			"xccdf_org.ssgproject.content_profile_cis_level2_server",
-																	},
-																	{
-																		id: "docker-bench",
-																		name: "Docker Bench",
-																		type: "docker-bench",
-																		xccdf_id: "docker-bench",
-																	},
-																]
-														).map((p) => (
+														{complianceProfiles.map((p) => (
 															<option
 																key={p.xccdf_id || p.id}
 																value={p.xccdf_id || p.id}
@@ -5029,30 +5064,7 @@ const HostDetail = () => {
 													<button
 														type="button"
 														onClick={() => {
-															const profiles =
-																complianceSetupStatus?.status?.scanner_info
-																	?.available_profiles?.length > 0
-																	? complianceSetupStatus.status.scanner_info
-																			.available_profiles
-																	: [
-																			{
-																				id: "level1_server",
-																				xccdf_id:
-																					"xccdf_org.ssgproject.content_profile_cis_level1_server",
-																				type: "openscap",
-																			},
-																			{
-																				id: "level2_server",
-																				xccdf_id:
-																					"xccdf_org.ssgproject.content_profile_cis_level2_server",
-																				type: "openscap",
-																			},
-																			{
-																				id: "docker-bench",
-																				xccdf_id: "docker-bench",
-																				type: "docker-bench",
-																			},
-																		];
+															const profiles = complianceProfiles;
 															const profile =
 																profiles.find(
 																	(p) =>
@@ -5106,6 +5118,10 @@ const HostDetail = () => {
 										{(() => {
 											const info = complianceSetupStatus?.status?.scanner_info;
 											const details = [
+												info?.mscp_version && {
+													label: "mSCP content",
+													value: info.mscp_version,
+												},
 												info?.openscap_version && {
 													label: "OpenSCAP",
 													value: info.openscap_version,

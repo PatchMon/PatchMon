@@ -24,6 +24,13 @@ import PageHeader, {
 } from "../../components/layout/PageHeader";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import { complianceAPI } from "../../utils/complianceApi";
+import {
+	isReportOnlyProfileType,
+	MSCP_REPORT_ONLY_NOTE,
+	MSCP_WARN_FINDING,
+	profileTypeBadgeClass,
+	profileTypeLabel,
+} from "../../utils/complianceProfiles";
 
 const SEVERITY_COLORS = {
 	critical:
@@ -232,15 +239,11 @@ export default function RuleDetail() {
 								(rule.severity || "unknown").slice(1)}
 						</span>
 						<span
-							className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-								rule.profile_type === "docker-bench"
-									? "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
-									: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
-							}`}
+							className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${profileTypeBadgeClass(
+								rule.profile_type,
+							)}`}
 						>
-							{rule.profile_type === "docker-bench"
-								? "Docker Bench"
-								: "OpenSCAP"}
+							{profileTypeLabel(rule.profile_type)}
 						</span>
 					</div>
 				</div>
@@ -353,6 +356,11 @@ export default function RuleDetail() {
 								</button>
 							)}
 						</div>
+						{isReportOnlyProfileType(rule.profile_type) && (
+							<p className="mb-3 text-xs text-secondary-600 dark:text-secondary-300">
+								{MSCP_REPORT_ONLY_NOTE}
+							</p>
+						)}
 						{rule.remediation ? (
 							<pre className="text-xs font-mono text-secondary-700 dark:text-white bg-secondary-100 dark:bg-secondary-700/50 border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 overflow-x-auto whitespace-pre-wrap leading-relaxed">
 								{rule.remediation}
@@ -398,6 +406,9 @@ export default function RuleDetail() {
 									const StatusIcon = config.icon;
 									const why_text =
 										host.finding ||
+										(rule.profile_type === "mscp" && host.status === "warn"
+											? MSCP_WARN_FINDING
+											: null) ||
 										(host.actual
 											? `Current: ${host.actual}${host.expected ? ` -> Required: ${host.expected}` : ""}`
 											: null);

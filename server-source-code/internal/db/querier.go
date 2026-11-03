@@ -133,6 +133,7 @@ type Querier interface {
 	CountComplianceScansHistory(ctx context.Context, arg CountComplianceScansHistoryParams) (int64, error)
 	CountContainers(ctx context.Context, arg CountContainersParams) (int32, error)
 	CountContainersByImageID(ctx context.Context, imageID *string) (int32, error)
+	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
 	CountDockerHosts(ctx context.Context) (int32, error)
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)

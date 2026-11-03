@@ -51,6 +51,7 @@ const EVENT_TYPES = [
 	{ value: "host_down", label: "Host Agent Down" },
 	{ value: "host_recovered", label: "Host Agent Recovered" },
 	{ value: "host_enrolled", label: "Host enrolled" },
+	{ value: "host_reenrolled", label: "Host re-enrolled" },
 	{ value: "host_deleted", label: "Host deleted" },
 	{ value: "server_update", label: "Server update" },
 	{ value: "agent_update", label: "Agent update" },

@@ -56,6 +56,13 @@ type PackageHashRow struct {
 	// omitempty on purpose: unpinned rows must encode exactly as before this field existed.
 	WingetPinned   bool `json:"wingetPinned,omitempty"`
 	WingetStoreApp bool `json:"wingetStoreApp,omitempty"`
+	// Homebrew metadata, omitempty so non-macOS rows hash as before.
+	Homepage           string `json:"homepage,omitempty"`
+	Deprecated         bool   `json:"deprecated,omitempty"`
+	Disabled           bool   `json:"disabled,omitempty"`
+	DeprecationReason  string `json:"deprecationReason,omitempty"`
+	AutoUpdates        bool   `json:"autoUpdates,omitempty"`
+	InstalledOnRequest *bool  `json:"installedOnRequest,omitempty"`
 }
 
 // PackagesHash hashes the agent's package list. Pre-sorts by name and dedupes
@@ -86,6 +93,13 @@ func PackagesHash(pkgs []models.Package) (string, error) {
 			WUARevisionNumber: p.WUARevisionNumber,
 			WingetPinned:      p.WingetPinned,
 			WingetStoreApp:    p.WingetStoreApp,
+
+			Homepage:           nfc(p.Homepage),
+			Deprecated:         p.Deprecated,
+			Disabled:           p.Disabled,
+			DeprecationReason:  nfc(p.DeprecationReason),
+			AutoUpdates:        p.AutoUpdates,
+			InstalledOnRequest: p.InstalledOnRequest,
 		})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })

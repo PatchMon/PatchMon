@@ -20,6 +20,7 @@ import {
 // Note: Auth is handled via httpOnly cookies - no need for useAuth token
 import { useSidebar } from "../contexts/SidebarContext";
 import { aiAPI, settingsAPI } from "../utils/api";
+import { isMacOSHost } from "../utils/macosAgent";
 import { isWindowsOs } from "../utils/windowsPatching";
 import ModalPortal from "./ui/ModalPortal";
 
@@ -82,7 +83,11 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 
 	const isWindows =
 		isWindowsOs(host?.os_type) || isWindowsOs(host?.expected_platform);
-	const defaultUsername = isWindows ? "Administrator" : "root";
+	const isMacHost = isMacOSHost(host);
+	const defaultUsername = isWindows ? "Administrator" : isMacHost ? "" : "root";
+	const usernamePlaceholder = isMacHost
+		? "Your macOS username"
+		: defaultUsername;
 
 	const [sshConfig, setSshConfig] = useState({
 		username: defaultUsername, // Will be updated in useEffect when host is available
@@ -254,6 +259,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 		const base = `${serverUrl}/api/v1/hosts/install`;
 		const params = new URLSearchParams();
 		if (host?.expected_platform === "freebsd") params.set("os", "freebsd");
+		if (isMacOSHost(host)) params.set("os", "darwin");
 		const installUrl = params.toString() ? `${base}?${params}` : base;
 		const shell_cmd = host?.expected_platform === "freebsd" ? "sh" : "sudo sh";
 		return `curl ${curlFlags} "${installUrl}" -H "X-API-ID: ${host.api_id}" -H "X-API-KEY: ${host.api_key}" | ${shell_cmd}`;
@@ -1029,6 +1035,33 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 							)}
 							{isWindows && <WindowsSshNote />}
 
+							{isMacHost && (
+								<div className="p-3 bg-secondary-700/50 border border-secondary-600 rounded text-xs text-secondary-200 space-y-1.5">
+									<p className="font-medium text-white">Connecting to a Mac</p>
+									<ol className="list-decimal list-inside space-y-1">
+										<li>
+											Turn on Remote Login in System Settings &gt; General &gt;
+											Sharing &gt; Remote Login.
+										</li>
+										<li>
+											To proxy through the agent, set{" "}
+											<code className="font-mono text-secondary-100">
+												ssh-proxy-enabled: true
+											</code>{" "}
+											in /etc/patchmon/config.yml, then restart the agent with{" "}
+											<code className="font-mono text-secondary-100">
+												sudo launchctl kickstart -k system/net.patchmon.agent
+											</code>
+											.
+										</li>
+										<li>
+											Sign in with your macOS username. Root login is disabled
+											on macOS.
+										</li>
+									</ol>
+								</div>
+							)}
+
 							{/* Connection Mode Toggle */}
 							<div className="flex gap-6 mb-1">
 								<label className="flex items-center gap-2 cursor-pointer group">
@@ -1170,7 +1203,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 											onBlur={(e) => saveUsername(e.target.value)}
 											autoComplete="username"
 											className="w-full px-3 py-2 text-sm bg-secondary-700 border border-secondary-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-											placeholder={defaultUsername}
+											placeholder={usernamePlaceholder}
 											tabIndex="0"
 										/>
 									</div>
@@ -1240,7 +1273,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 											onBlur={(e) => saveUsername(e.target.value)}
 											autoComplete="username"
 											className="w-full px-3 py-2 text-sm bg-secondary-700 border border-secondary-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-											placeholder={defaultUsername}
+											placeholder={usernamePlaceholder}
 											tabIndex="0"
 										/>
 									</div>
@@ -1603,7 +1636,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 										onBlur={(e) => saveUsername(e.target.value)}
 										autoComplete="username"
 										className="w-full px-3 py-2 bg-secondary-700 border border-secondary-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-										placeholder={defaultUsername}
+										placeholder={usernamePlaceholder}
 									/>
 								</div>
 								<div>

@@ -136,6 +136,8 @@ func sanitizeReportPayload(p *ReportPayload) {
 		sanitizeTextSlice(pkg.WUACategories)
 		pkg.WUAType = sanitizeText(pkg.WUAType)
 		pkg.WingetID = sanitizeText(pkg.WingetID)
+		pkg.Homepage = sanitizeText(pkg.Homepage)
+		pkg.DeprecationReason = sanitizeText(pkg.DeprecationReason)
 	}
 
 	for i := range p.Repositories {

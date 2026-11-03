@@ -21,6 +21,7 @@ import {
 	LayoutDashboard,
 	MoreVertical,
 	RefreshCw,
+	RotateCcw,
 	Search,
 	Settings,
 	Square,
@@ -52,6 +53,14 @@ import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
+import { formatAlertType } from "../utils/alertLabels";
+
+const FORMATTED_ALERT_TYPES = new Set(["host_reenrolled"]);
+const alertTypeLabel = (type) =>
+	FORMATTED_ALERT_TYPES.has(type)
+		? formatAlertType(type)
+		: type.replace("_", " ");
+
 import {
 	adminUsersAPI,
 	alertsAPI,
@@ -524,15 +533,22 @@ const Reporting = () => {
 			agent_update:
 				"bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200",
 			host_down: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
+			host_reenrolled:
+				"bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
 		};
+		const typeIcons = {
+			host_reenrolled: RotateCcw,
+		};
+		const TypeIcon = typeIcons[type];
 		return (
 			<span
-				className={`px-2 py-1 text-xs font-medium rounded ${
+				className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded ${
 					typeColors[type] ||
 					"bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
 				}`}
 			>
-				{type.replace("_", " ")}
+				{TypeIcon && <TypeIcon className="h-3 w-3" />}
+				{alertTypeLabel(type)}
 			</span>
 		);
 	};
@@ -924,7 +940,7 @@ const Reporting = () => {
 									<option value="all">All Types</option>
 									{(alertTypes || []).map((type) => (
 										<option key={type} value={type}>
-											{String(type).replace("_", " ")}
+											{alertTypeLabel(String(type))}
 										</option>
 									))}
 								</select>

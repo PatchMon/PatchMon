@@ -383,6 +383,13 @@ type HostPackage struct {
 	WingetStoreApp     *bool            `json:"winget_store_app"`
 	WuaBrowseOnly      *bool            `json:"wua_browse_only"`
 	WuaUpdateType      *string          `json:"wua_update_type"`
+	InstalledOnRequest *bool            `json:"installed_on_request"`
+	Homepage           *string          `json:"homepage"`
+	Deprecated         bool             `json:"deprecated"`
+	Disabled           bool             `json:"disabled"`
+	DeprecationReason  *string          `json:"deprecation_reason"`
+	AutoUpdates        bool             `json:"auto_updates"`
+	Category           *string          `json:"category"`
 }
 
 type HostPendingConfig struct {
@@ -530,6 +537,7 @@ type PatchRun struct {
 	RebootRequired        *bool            `json:"reboot_required"`
 	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
 	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
+	MacosScope            []byte           `json:"macos_scope"`
 }
 
 type PatchRunItem struct {

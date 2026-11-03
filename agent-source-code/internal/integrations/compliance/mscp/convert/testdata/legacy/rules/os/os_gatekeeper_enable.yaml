@@ -1,0 +1,23 @@
+id: os_gatekeeper_enable
+title: Enable Gatekeeper
+discussion: |
+  Apple-licensed text that must never be carried.
+check: |
+  /usr/sbin/spctl --status
+result:
+  string: 'true'
+fix: |
+  This is implemented by a Configuration Profile.
+references:
+  800-53r5:
+    - CM-14
+  disa_stig:
+    - APPL-26-002064
+  cis:
+    benchmark:
+      - 2.6.5 (level 1)
+tags:
+  - cis_lvl1
+  - arm64
+severity: high
+mobileconfig: true

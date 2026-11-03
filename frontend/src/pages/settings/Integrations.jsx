@@ -17,6 +17,8 @@ import {
 import { useEffect, useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
+import MacOSProfileDownload from "../../components/macos/MacOSProfileDownload";
+import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -172,6 +174,7 @@ const Integrations = () => {
 		const tab = searchParams.get("tab");
 		return INTEGRATION_TABS.some((t) => t.id === tab) ? tab : "proxmox";
 	});
+	const [macos_profile_token_id, setMacosProfileTokenId] = useState(null);
 	const [tokens, setTokens] = useState([]);
 	const [host_groups, setHostGroups] = useState([]);
 	const [loading, setLoading] = useState(true);
@@ -322,7 +325,10 @@ const Integrations = () => {
 			}
 
 			const response = await api.post("/auto-enrollment/tokens", data);
-			setNewToken(response.data.token);
+			setNewToken({
+				...response.data.token,
+				allowed_ip_ranges: data.allowed_ip_ranges,
+			});
 			setShowCreateModal(false);
 			load_tokens();
 			// Keep usage_type so the success modal can use it
@@ -904,6 +910,22 @@ const Integrations = () => {
 														<button
 															type="button"
 															onClick={() =>
+																setMacosProfileTokenId(
+																	macos_profile_token_id === token.id
+																		? null
+																		: token.id,
+																)
+															}
+															aria-expanded={
+																macos_profile_token_id === token.id
+															}
+															className="px-3 py-1 text-xs md:text-sm rounded bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
+														>
+															macOS profile
+														</button>
+														<button
+															type="button"
+															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
 															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
@@ -912,6 +934,22 @@ const Integrations = () => {
 														</button>
 													</div>
 												</div>
+												{macos_profile_token_id === token.id && (
+													<div className="mt-4 pt-4 border-t border-secondary-200 dark:border-secondary-600">
+														<div className="flex items-center gap-2 mb-2">
+															<h5 className="text-sm font-medium text-secondary-900 dark:text-white">
+																macOS configuration profile
+															</h5>
+															<AlphaBadge />
+														</div>
+														<MacOSProfileDownload
+															tokenId={token.id}
+															tokenName={token.token_name}
+															restrictions={token}
+															onEditToken={() => open_edit_modal(token)}
+														/>
+													</div>
+												)}
 											</div>
 										))}
 								</div>
@@ -2197,6 +2235,21 @@ const Integrations = () => {
 													FRIENDLY_NAME="My Server" sh
 												</code>
 											</p>
+
+											<div className="mt-6">
+												<div className="flex items-center gap-2 mb-2">
+													<span className="block text-sm font-medium text-secondary-700 dark:text-white">
+														macOS configuration profile
+													</span>
+													<AlphaBadge />
+												</div>
+												<MacOSProfileDownload
+													tokenId={new_token.id}
+													tokenName={new_token.token_name}
+													secret={new_token.token_secret}
+													restrictions={new_token}
+												/>
+											</div>
 										</div>
 									)}
 

@@ -4,7 +4,12 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import "./index.css";
+import { handlePreloadError } from "./utils/preloadErrorReload";
 import { registerPrefetchClient } from "./utils/routePrefetch";
+
+window.addEventListener("vite:preloadError", (event) =>
+	handlePreloadError(event),
+);
 
 // Create a client for React Query
 //

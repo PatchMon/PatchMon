@@ -47,6 +47,8 @@ func (h *PackagesHandler) List(w http.ResponseWriter, r *http.Request) {
 		Repository:       q.Get("repository"),
 		Sort:             q.Get("sort"),
 		Order:            q.Get("order"),
+		Deprecated:       q.Get("deprecated") == "true",
+		RequestedOnly:    q.Get("requested_only") == "true",
 	}
 	pkgs, total, totalInstalls, err := h.packages.List(r.Context(), params)
 	if err != nil {

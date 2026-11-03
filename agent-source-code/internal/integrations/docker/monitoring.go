@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"patchmon-agent/pkg/models"
@@ -341,7 +340,7 @@ func mapActionToStatus(action string) string {
 // Requires multiple consecutive successful pings to ensure Docker is stable
 func (d *Integration) waitForDockerReady(ctx context.Context) bool {
 	// Check if socket exists first (fast check)
-	if _, err := os.Stat(dockerSocketPath); os.IsNotExist(err) {
+	if _, found := resolveEndpoint(); !found {
 		d.logger.Debug("Docker socket not found, waiting...")
 		// Wait for socket to appear
 		ticker := time.NewTicker(dockerPingInterval)
@@ -351,7 +350,7 @@ func (d *Integration) waitForDockerReady(ctx context.Context) bool {
 			case <-ctx.Done():
 				return false
 			case <-ticker.C:
-				if _, err := os.Stat(dockerSocketPath); err == nil {
+				if _, found := resolveEndpoint(); found {
 					// Socket exists, break out of for loop to try ping
 					goto pingCheck
 				}
@@ -390,7 +389,11 @@ func (d *Integration) verifyDockerStable(ctx context.Context) bool {
 	if d.client != nil {
 		cli = d.client
 	} else {
-		cli, err = client.New(client.FromEnv)
+		ep, found := resolveEndpoint()
+		if !found {
+			return false
+		}
+		cli, err = newDockerClient(ep)
 		if err != nil {
 			return false
 		}

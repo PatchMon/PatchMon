@@ -202,6 +202,9 @@ func (d *Detector) DetectOS() (osType, osVersion string, err error) {
 		}
 		return "Windows", resolveWindowsOSVersion(info.PlatformVersion, windowsReleaseID(), info.KernelVersion), nil
 	}
+	if runtime.GOOS == "darwin" {
+		return d.getMacOSInfo()
+	}
 	// Check for FreeBSD first (doesn't have /etc/os-release)
 	if d.isFreeBSD() {
 		if d.isPfSense() {
@@ -380,8 +383,8 @@ func (d *Detector) GetKernelVersion() string {
 
 // getSELinuxStatus gets SELinux status using file reading
 func (d *Detector) getSELinuxStatus() string {
-	// Windows and FreeBSD don't use SELinux
-	if runtime.GOOS == "windows" || d.isFreeBSD() {
+	// Windows, macOS and FreeBSD don't use SELinux
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || d.isFreeBSD() {
 		return constants.SELinuxDisabled
 	}
 

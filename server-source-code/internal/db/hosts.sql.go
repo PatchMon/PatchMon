@@ -720,7 +720,7 @@ func (q *Queries) ListHosts(ctx context.Context) ([]Host, error) {
 
 const listHostsForComplianceDashboard = `-- name: ListHostsForComplianceDashboard :many
 SELECT id, hostname, friendly_name, compliance_enabled, compliance_on_demand_only, docker_enabled,
-       compliance_openscap_enabled, compliance_docker_bench_enabled
+       compliance_openscap_enabled, compliance_docker_bench_enabled, os_type, package_manager
 FROM hosts
 `
 
@@ -733,6 +733,8 @@ type ListHostsForComplianceDashboardRow struct {
 	DockerEnabled                bool    `json:"docker_enabled"`
 	ComplianceOpenscapEnabled    bool    `json:"compliance_openscap_enabled"`
 	ComplianceDockerBenchEnabled bool    `json:"compliance_docker_bench_enabled"`
+	OsType                       string  `json:"os_type"`
+	PackageManager               *string `json:"package_manager"`
 }
 
 func (q *Queries) ListHostsForComplianceDashboard(ctx context.Context) ([]ListHostsForComplianceDashboardRow, error) {
@@ -753,6 +755,8 @@ func (q *Queries) ListHostsForComplianceDashboard(ctx context.Context) ([]ListHo
 			&i.DockerEnabled,
 			&i.ComplianceOpenscapEnabled,
 			&i.ComplianceDockerBenchEnabled,
+			&i.OsType,
+			&i.PackageManager,
 		); err != nil {
 			return nil, err
 		}

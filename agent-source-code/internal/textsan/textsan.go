@@ -43,6 +43,8 @@ func CleanPackages(pkgs []models.Package) []models.Package {
 		p.CurrentVersion = Clean(p.CurrentVersion)
 		p.AvailableVersion = Clean(p.AvailableVersion)
 		p.SourceRepository = Clean(p.SourceRepository)
+		p.Homepage = Clean(p.Homepage)
+		p.DeprecationReason = Clean(p.DeprecationReason)
 		p.WUAGuid = Clean(p.WUAGuid)
 		p.WUAKb = Clean(p.WUAKb)
 		p.WUASeverity = Clean(p.WUASeverity)

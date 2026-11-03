@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 
+	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/pkgmgr"
 	"patchmon-agent/internal/textsan"
 	"patchmon-agent/pkg/models"
@@ -28,6 +29,7 @@ type Manager struct {
 	freebsdManager *FreeBSDManager
 	zypperManager  *ZypperManager
 	winManager     *WindowsManager
+	macosManager   *MacOSManager
 
 	windowsUpdatesOmitted bool
 }
@@ -50,6 +52,7 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 		freebsdManager: freebsdManager,
 		zypperManager:  NewZypperManager(logger),
 		winManager:     winManager,
+		macosManager:   NewMacOSManager(logger),
 	}
 }
 
@@ -78,6 +81,9 @@ func (m *Manager) GetPackages() ([]models.Package, error) {
 		pkgs, err = m.freebsdManager.GetPackages()
 	case "zypper":
 		pkgs, err = m.zypperManager.GetPackages()
+	case "macos":
+		pkgs, err = m.macosManager.GetPackages()
+		pkgs = dedupePackageNames(m.logger, textsan.CleanPackages(pkgs))
 	default:
 		return nil, fmt.Errorf("unsupported package manager: %s", packageManager)
 	}
@@ -89,6 +95,27 @@ func (m *Manager) GetPackages() ([]models.Package, error) {
 	return textsan.CleanPackages(pkgs), nil
 }
 
+// dedupePackageNames keeps the first package of each name: the server's bulk
+// upsert fails the whole report when one name appears twice.
+func dedupePackageNames(logger *logrus.Logger, pkgs []models.Package) []models.Package {
+	seen := make(map[string]bool, len(pkgs))
+	out := pkgs[:0]
+	for _, p := range pkgs {
+		if seen[p.Name] {
+			logger.WithFields(logrus.Fields{"package": logutil.Sanitize(p.Name), "category": logutil.Sanitize(p.Category)}).Warn("Dropping duplicate package name from report")
+			continue
+		}
+		seen[p.Name] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// SetAppStoreLookupEnabled controls the macOS App Store update lookup.
+func (m *Manager) SetAppStoreLookupEnabled(enabled bool) {
+	m.macosManager.SetAppStoreLookupEnabled(enabled)
+}
+
 // SetAPKSecDBEnabled controls whether Alpine hosts look up security fixes in secdb.
 func (m *Manager) SetAPKSecDBEnabled(enabled bool) { m.apkManager.SetSecDBEnabled(enabled) }
 
@@ -97,7 +124,7 @@ func (m *Manager) SetAPKSecDBEnabled(enabled bool) { m.apkManager.SetSecDBEnable
 func (m *Manager) WindowsUpdatesOmitted() bool { return m.windowsUpdatesOmitted }
 
 // DetectPackageManager detects which package manager is available on the system.
-// Returns one of: apt, dnf, yum, apk, pacman, zypper, pkg, windows, or unknown.
+// Returns one of: apt, dnf, yum, apk, pacman, zypper, pkg, windows, macos, or unknown.
 func (m *Manager) DetectPackageManager() string {
 	return pkgmgr.Detect()
 }

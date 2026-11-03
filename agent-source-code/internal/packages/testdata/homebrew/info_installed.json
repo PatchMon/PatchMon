@@ -1,0 +1,757 @@
+{
+	"formulae": [
+		{
+			"name": "actionlint",
+			"full_name": "actionlint",
+			"tap": "homebrew/core",
+			"oldnames": [],
+			"aliases": [],
+			"versioned_formulae": [],
+			"desc": "Static checker for GitHub Actions workflow files",
+			"license": "MIT",
+			"homepage": "https://rhysd.github.io/actionlint/",
+			"versions": {
+				"stable": "1.7.12",
+				"head": "HEAD",
+				"bottle": true
+			},
+			"urls": {
+				"stable": {
+					"url": "https://github.com/rhysd/actionlint/archive/refs/tags/v1.7.12.tar.gz",
+					"tag": null,
+					"revision": null,
+					"using": null,
+					"checksum": "454800bd4f854592bcfe79b161f71d56e35940eb7016e48a26dd356adc9d400a"
+				},
+				"head": {
+					"url": "https://github.com/rhysd/actionlint.git",
+					"branch": "main",
+					"using": null
+				}
+			},
+			"patches": [],
+			"revision": 0,
+			"version_scheme": 0,
+			"compatibility_version": null,
+			"autobump": true,
+			"no_autobump_message": null,
+			"skip_livecheck": false,
+			"bottle": {
+				"stable": {
+					"rebuild": 1,
+					"root_url": "https://ghcr.io/v2/homebrew/core",
+					"files": {
+						"arm64_tahoe": {
+							"cellar": ":any_skip_relocation",
+							"url": "https://ghcr.io/v2/homebrew/core/actionlint/blobs/sha256:cf32eeac6a6f6dcd816944d78ad0c1553952c3c2b5c72c71ea4fb71aa777ca75",
+							"sha256": "cf32eeac6a6f6dcd816944d78ad0c1553952c3c2b5c72c71ea4fb71aa777ca75"
+						}
+					}
+				}
+			},
+			"pour_bottle_only_if": null,
+			"keg_only": false,
+			"keg_only_reason": null,
+			"options": [],
+			"build_dependencies": ["go", "ronn"],
+			"dependencies": ["shellcheck"],
+			"test_dependencies": [],
+			"recommended_dependencies": [],
+			"optional_dependencies": [],
+			"uses_from_macos": [],
+			"uses_from_macos_bounds": [],
+			"requirements": [],
+			"conflicts_with": [],
+			"conflicts_with_reasons": [],
+			"link_overwrite": [],
+			"caveats": null,
+			"installed": [
+				{
+					"version": "1.7.12",
+					"used_options": [],
+					"built_as_bottle": true,
+					"poured_from_bottle": true,
+					"time": 1791731249,
+					"runtime_dependencies": [
+						{
+							"full_name": "gmp",
+							"version": "6.3.0",
+							"revision": 0,
+							"bottle_rebuild": 1,
+							"pkg_version": "6.3.0",
+							"declared_directly": false
+						},
+						{
+							"full_name": "shellcheck",
+							"version": "0.11.0",
+							"revision": 0,
+							"bottle_rebuild": 1,
+							"pkg_version": "0.11.0",
+							"declared_directly": true
+						}
+					],
+					"installed_on_request": true
+				}
+			],
+			"linked_keg": "1.7.12",
+			"pinned": false,
+			"outdated": false,
+			"deprecated": false,
+			"deprecation_date": null,
+			"deprecation_reason": null,
+			"deprecation_replacement_formula": null,
+			"deprecation_replacement_cask": null,
+			"deprecate_args": null,
+			"disabled": false,
+			"disable_date": null,
+			"disable_reason": null,
+			"disable_replacement_formula": null,
+			"disable_replacement_cask": null,
+			"disable_args": null,
+			"post_install_steps": [],
+			"post_install_defined": false,
+			"service": null,
+			"tap_git_head": "838baf7f923ffb881c08c60974b1e750e1e43598",
+			"ruby_source_path": "Formula/a/actionlint.rb",
+			"ruby_source_checksum": {
+				"sha256": "402a4f23ba2c8f06841d2e385f8b709b249456e23af0338dc7bf3c95f39fae72"
+			}
+		},
+		{
+			"name": "bash",
+			"full_name": "bash",
+			"tap": "homebrew/core",
+			"oldnames": [],
+			"aliases": [],
+			"versioned_formulae": [],
+			"desc": "Bourne-Again SHell, a UNIX command interpreter",
+			"license": "GPL-3.0-or-later",
+			"homepage": "https://www.gnu.org/software/bash/",
+			"versions": {
+				"stable": "5.3.20",
+				"head": "HEAD",
+				"bottle": true
+			},
+			"urls": {
+				"stable": {
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3.tar.gz",
+					"tag": null,
+					"revision": null,
+					"using": null,
+					"checksum": "0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba"
+				},
+				"head": {
+					"url": "https://git.savannah.gnu.org/git/bash.git",
+					"branch": "master",
+					"using": null
+				}
+			},
+			"patches": [
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-001",
+					"sha256": "1f608434364af86b9b45c8b0ea3fb3b165fb830d27697e6cdfc7ac17dee3287f"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-002",
+					"sha256": "e385548a00130765ec7938a56fbdca52447ab41fabc95a25f19ade527e282001"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-003",
+					"sha256": "f245d9c7dc3f5a20d84b53d249334747940936f09dc97e1dcb89fc3ab37d60ed"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-004",
+					"sha256": "9591d245045529f32f0812f94180b9d9ce9023f5a765c039b852e5dfc99747d0"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-005",
+					"sha256": "cca1ef52dbbf433bc98e33269b64b2c814028efe2538be1e2c9a377da90bc99d"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-006",
+					"sha256": "29119addefed8eff91ae37fd51822c31780ee30d4a28376e96002706c995ff10"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-007",
+					"sha256": "c0976bbfffa1453c7cfdd62058f206a318568ff2d690f5d4fa048793fa3eb299"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-008",
+					"sha256": "097cd723cbfb8907674ac32214063a3fd85282657ec5b4e544d2c0f719653fb4"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-009",
+					"sha256": "eee30fe78a4b0cb2fe20e010e00308899cfc613e0774ebb3c8557a1552f24f8c"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-010",
+					"sha256": "cf76f1cce2ea300c18bff9f002d21f280cc931acd17c28518110b93fe6e72569"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-011",
+					"sha256": "0298df8f5ea2a31d3be43ed7d269c5b3c7c342dd5b570bea7f64d66dcbbe7531"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-012",
+					"sha256": "d71379b39bebaedaf123414414e77fb458a0a43b9ad3116594c6df7ca6754573"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-013",
+					"sha256": "042f9cda967e24bf4211944697441e93d06ff42b4b998629a98a1b249279f200"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-014",
+					"sha256": "bd4360b401d38507e358783dcad8536a99c6789f0d3a5bd0cfb8c4a34144696c"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-015",
+					"sha256": "55b79ceee2fc27f6767eed697e939a7eb2fe2a28c01556bd75f18d581014f46e"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-016",
+					"sha256": "9ea29b266b7d24cb34d0ff3f1c4631e4d527bfe2d1ef15d17cdb924bf31ef767"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-017",
+					"sha256": "443b927b45c1558ca72052410f8b8f6e5152b617ed707061a2781d4375b0d1c3"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-018",
+					"sha256": "ae715d76c50341d7d7095e9a8d2eeed1ca9546152c2ac7289206f90cf30ac697"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-019",
+					"sha256": "a25c581e4d0057dea3833918438a930e2e86ee4c6dc17fe15267b7f04cbc4e3d"
+				},
+				{
+					"strip": "p0",
+					"url": "https://ftpmirror.gnu.org/bash/bash-5.3-patches/bash53-020",
+					"sha256": "df217ed3a9122aa2286d9b67bbe348661b6a9db262b580c29150dae55d532896"
+				}
+			],
+			"revision": 0,
+			"version_scheme": 0,
+			"compatibility_version": null,
+			"autobump": false,
+			"no_autobump_message": "incompatible_version_format",
+			"skip_livecheck": false,
+			"bottle": {
+				"stable": {
+					"rebuild": 0,
+					"root_url": "https://ghcr.io/v2/homebrew/core",
+					"files": {
+						"arm64_tahoe": {
+							"cellar": "/opt/homebrew/Cellar",
+							"url": "https://ghcr.io/v2/homebrew/core/bash/blobs/sha256:ac5b291d5571c2aaf30bd17e0df16f0a43723dad8aac2023b9c5904742fdd2da",
+							"sha256": "ac5b291d5571c2aaf30bd17e0df16f0a43723dad8aac2023b9c5904742fdd2da"
+						}
+					}
+				}
+			},
+			"pour_bottle_only_if": null,
+			"keg_only": false,
+			"keg_only_reason": null,
+			"options": [],
+			"build_dependencies": [],
+			"dependencies": ["ncurses", "readline", "gettext"],
+			"test_dependencies": [],
+			"recommended_dependencies": [],
+			"optional_dependencies": [],
+			"uses_from_macos": [],
+			"uses_from_macos_bounds": [],
+			"requirements": [],
+			"conflicts_with": [],
+			"conflicts_with_reasons": [],
+			"link_overwrite": [],
+			"caveats": "DEFAULT_LOADABLE_BUILTINS_PATH: $HOMEBREW_PREFIX/lib/bash:/usr/local/lib/bash:/usr/lib/bash:/opt/local/lib/bash:/usr/pkg/lib/bash:/opt/pkg/lib/bash:.",
+			"installed": [
+				{
+					"version": "5.3.15",
+					"used_options": [],
+					"built_as_bottle": true,
+					"poured_from_bottle": true,
+					"time": 1787359826,
+					"runtime_dependencies": [
+						{
+							"full_name": "ncurses",
+							"version": "6.6",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "6.6",
+							"declared_directly": true
+						},
+						{
+							"full_name": "readline",
+							"version": "8.3.3",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "8.3.3",
+							"declared_directly": true
+						},
+						{
+							"full_name": "json-c",
+							"version": "0.19",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "0.19",
+							"declared_directly": false
+						},
+						{
+							"full_name": "libunistring",
+							"version": "1.4.2",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "1.4.2",
+							"declared_directly": false
+						},
+						{
+							"full_name": "gettext",
+							"version": "1.0",
+							"revision": 0,
+							"bottle_rebuild": 1,
+							"pkg_version": "1.0",
+							"declared_directly": true
+						}
+					],
+					"installed_on_request": false
+				}
+			],
+			"linked_keg": "5.3.15",
+			"pinned": false,
+			"outdated": true,
+			"deprecated": false,
+			"deprecation_date": null,
+			"deprecation_reason": null,
+			"deprecation_replacement_formula": null,
+			"deprecation_replacement_cask": null,
+			"deprecate_args": null,
+			"disabled": false,
+			"disable_date": null,
+			"disable_reason": null,
+			"disable_replacement_formula": null,
+			"disable_replacement_cask": null,
+			"disable_args": null,
+			"post_install_steps": [],
+			"post_install_defined": false,
+			"service": null,
+			"tap_git_head": "838baf7f923ffb881c08c60974b1e750e1e43598",
+			"ruby_source_path": "Formula/b/bash.rb",
+			"ruby_source_checksum": {
+				"sha256": "93070d9d6d116ab23653adfd72ef6ab4d2b8bde0beac258cbc7f335876d807c4"
+			}
+		},
+		{
+			"name": "curl",
+			"full_name": "curl",
+			"tap": "homebrew/core",
+			"oldnames": ["wcurl"],
+			"aliases": [],
+			"versioned_formulae": [],
+			"desc": "Get a file from an HTTP, HTTPS or FTP server",
+			"license": "curl",
+			"homepage": "https://curl.se",
+			"versions": {
+				"stable": "8.23.0",
+				"head": "HEAD",
+				"bottle": true
+			},
+			"urls": {
+				"stable": {
+					"url": "https://curl.se/download/curl-8.23.0.tar.bz2",
+					"tag": null,
+					"revision": null,
+					"using": null,
+					"checksum": "95b22eb32bf6d1fa6e3e9463bdb61cece3efc56d86576a9b3cbd428246a6d854"
+				},
+				"head": {
+					"url": "https://github.com/curl/curl.git",
+					"branch": "master",
+					"using": null
+				}
+			},
+			"patches": [],
+			"revision": 0,
+			"version_scheme": 0,
+			"compatibility_version": null,
+			"autobump": true,
+			"no_autobump_message": null,
+			"skip_livecheck": false,
+			"bottle": {
+				"stable": {
+					"rebuild": 0,
+					"root_url": "https://ghcr.io/v2/homebrew/core",
+					"files": {
+						"arm64_tahoe": {
+							"cellar": ":any",
+							"url": "https://ghcr.io/v2/homebrew/core/curl/blobs/sha256:44771918de230a1767855f3e6623b280c4e1b238a431e997bec8fc53b8bd8f74",
+							"sha256": "44771918de230a1767855f3e6623b280c4e1b238a431e997bec8fc53b8bd8f74"
+						}
+					}
+				}
+			},
+			"pour_bottle_only_if": null,
+			"keg_only": true,
+			"keg_only_reason": {
+				"reason": ":provided_by_macos",
+				"explanation": ""
+			},
+			"options": [],
+			"build_dependencies": ["pkgconf"],
+			"dependencies": [
+				"brotli",
+				"libnghttp2",
+				"libnghttp3",
+				"libngtcp2",
+				"libpsl",
+				"libssh2",
+				"openssl@4",
+				"zstd"
+			],
+			"test_dependencies": ["pkgconf"],
+			"recommended_dependencies": [],
+			"optional_dependencies": [],
+			"uses_from_macos": ["krb5", "openldap"],
+			"uses_from_macos_bounds": [{}, {}],
+			"requirements": [],
+			"conflicts_with": [],
+			"conflicts_with_reasons": [],
+			"link_overwrite": [],
+			"caveats": null,
+			"installed": [
+				{
+					"version": "8.22.0_1",
+					"used_options": [],
+					"built_as_bottle": true,
+					"poured_from_bottle": true,
+					"time": 1791828617,
+					"runtime_dependencies": [
+						{
+							"full_name": "brotli",
+							"version": "1.2.0",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "1.2.0",
+							"declared_directly": true
+						},
+						{
+							"full_name": "libnghttp2",
+							"version": "1.70.0",
+							"revision": 0,
+							"bottle_rebuild": 1,
+							"pkg_version": "1.70.0",
+							"declared_directly": true
+						},
+						{
+							"full_name": "libnghttp3",
+							"version": "1.18.0",
+							"revision": 0,
+							"bottle_rebuild": 1,
+							"pkg_version": "1.18.0",
+							"declared_directly": true
+						},
+						{
+							"full_name": "ca-certificates",
+							"version": "2026-09-25",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "2026-09-25",
+							"declared_directly": false
+						},
+						{
+							"full_name": "openssl@4",
+							"version": "4.0.3",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "4.0.3",
+							"declared_directly": true
+						},
+						{
+							"full_name": "libngtcp2",
+							"version": "1.25.0",
+							"revision": 1,
+							"bottle_rebuild": 0,
+							"pkg_version": "1.25.0_1",
+							"declared_directly": true
+						},
+						{
+							"full_name": "libpsl",
+							"version": "0.23.3",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "0.23.3",
+							"declared_directly": true
+						},
+						{
+							"full_name": "libssh2",
+							"version": "1.11.1",
+							"revision": 7,
+							"bottle_rebuild": 0,
+							"pkg_version": "1.11.1_7",
+							"declared_directly": true
+						},
+						{
+							"full_name": "lz4",
+							"version": "1.10.0",
+							"revision": 0,
+							"bottle_rebuild": 3,
+							"pkg_version": "1.10.0",
+							"declared_directly": false
+						},
+						{
+							"full_name": "xz",
+							"version": "5.8.4",
+							"revision": 0,
+							"bottle_rebuild": 0,
+							"pkg_version": "5.8.4",
+							"declared_directly": false
+						},
+						{
+							"full_name": "zstd",
+							"version": "1.5.7",
+							"revision": 1,
+							"bottle_rebuild": 0,
+							"pkg_version": "1.5.7_1",
+							"declared_directly": true
+						}
+					],
+					"installed_on_request": false
+				}
+			],
+			"linked_keg": null,
+			"pinned": false,
+			"outdated": true,
+			"deprecated": false,
+			"deprecation_date": null,
+			"deprecation_reason": null,
+			"deprecation_replacement_formula": null,
+			"deprecation_replacement_cask": null,
+			"deprecate_args": null,
+			"disabled": false,
+			"disable_date": null,
+			"disable_reason": null,
+			"disable_replacement_formula": null,
+			"disable_replacement_cask": null,
+			"disable_args": null,
+			"post_install_steps": [],
+			"post_install_defined": false,
+			"service": null,
+			"tap_git_head": "838baf7f923ffb881c08c60974b1e750e1e43598",
+			"ruby_source_path": "Formula/c/curl.rb",
+			"ruby_source_checksum": {
+				"sha256": "0d69822fa0db39c5730b76f619da1f1e0162e21a70a3477ea6730ee2b7ded0aa"
+			},
+			"head_dependencies": {
+				"build_dependencies": ["autoconf", "automake", "libtool", "pkgconf"],
+				"dependencies": [
+					"brotli",
+					"libnghttp2",
+					"libnghttp3",
+					"libngtcp2",
+					"libpsl",
+					"libssh2",
+					"openssl@4",
+					"zstd"
+				],
+				"test_dependencies": ["pkgconf"],
+				"recommended_dependencies": [],
+				"optional_dependencies": [],
+				"uses_from_macos": ["krb5", "openldap"],
+				"uses_from_macos_bounds": [{}, {}]
+			}
+		}
+	],
+	"casks": [
+		{
+			"token": "herd",
+			"full_token": "herd",
+			"old_tokens": [],
+			"tap": "homebrew/cask",
+			"name": ["Laravel Herd"],
+			"desc": "Laravel and PHP development environment manager",
+			"homepage": "https://herd.laravel.com/",
+			"url": "https://download.herdphp.com/app_versions/Herd_1.30.2.dmg",
+			"url_specs": {},
+			"version": "1.30.2",
+			"autobump": true,
+			"no_autobump_message": null,
+			"skip_livecheck": false,
+			"installed": "1.30.0",
+			"installed_time": 1789143356,
+			"bundle_version": "66",
+			"bundle_short_version": "1.30.0",
+			"pinned": false,
+			"pinned_version": null,
+			"outdated": true,
+			"sha256": "399a548d2e7cb838c9e8be1f5f0d54b42634ac132ef52c9370f5fd5a507f512b",
+			"artifacts": [
+				{
+					"uninstall": [
+						{
+							"quit": "Herd.app",
+							"delete": "/etc/sudoers.d/herd"
+						}
+					]
+				},
+				{
+					"app": ["Herd.app"],
+					"target": "/Applications/Herd.app"
+				},
+				{
+					"zap": [
+						{
+							"trash": [
+								"~/Herd",
+								"~/Library/Application Support/Herd",
+								"~/Library/Caches/de.beyondco.herd",
+								"~/Library/Caches/SentryCrash/Herd",
+								"~/Library/HTTPStorages/de.beyondco.herd",
+								"~/Library/HTTPStorages/de.beyondco.herd.binarycookies",
+								"~/Library/Preferences/de.beyondco.herd.plist",
+								"~/Library/Saved Application State/de.beyondco.herd.savedState",
+								"~/Library/WebKit/de.beyondco.herd"
+							]
+						}
+					]
+				}
+			],
+			"caveats": null,
+			"caveats_rosetta": null,
+			"depends_on": {
+				"macos": {
+					">=": ["12"]
+				}
+			},
+			"conflicts_with": null,
+			"container": null,
+			"rename": [],
+			"auto_updates": true,
+			"deprecated": false,
+			"deprecation_date": null,
+			"deprecation_reason": null,
+			"deprecation_replacement_formula": null,
+			"deprecation_replacement_cask": null,
+			"deprecate_args": null,
+			"disabled": false,
+			"disable_date": null,
+			"disable_reason": null,
+			"disable_replacement_formula": null,
+			"disable_replacement_cask": null,
+			"disable_args": null,
+			"tap_git_head": "cf326cede5bb707ce8e821f6107fe2f628ce125f",
+			"languages": [],
+			"ruby_source_path": "Casks/h/herd.rb",
+			"ruby_source_checksum": {
+				"sha256": "261fbfa3e62b7746c18eed8a330c124a4dadbfe4a858626cb92986f8994d004a"
+			}
+		},
+		{
+			"token": "stats",
+			"full_token": "stats",
+			"old_tokens": [],
+			"tap": "homebrew/cask",
+			"name": ["Stats"],
+			"desc": "System monitor for the menu bar",
+			"homepage": "https://github.com/exelban/stats",
+			"url": "https://github.com/exelban/stats/releases/download/v3.0.21/Stats.dmg",
+			"url_specs": {},
+			"version": "3.0.21",
+			"autobump": true,
+			"no_autobump_message": null,
+			"skip_livecheck": false,
+			"installed": "3.0.9",
+			"installed_time": 1784911132,
+			"bundle_version": "849",
+			"bundle_short_version": "3.0.21",
+			"pinned": false,
+			"pinned_version": null,
+			"outdated": false,
+			"sha256": "cfa3babb72aba49805c4160a450f370b1352b701116df89125f4868d9d83f777",
+			"artifacts": [
+				{
+					"uninstall": [
+						{
+							"launchctl": "eu.exelban.Stats.SMC.Helper",
+							"quit": "eu.exelban.Stats"
+						}
+					]
+				},
+				{
+					"app": ["Stats.app"],
+					"target": "/Applications/Stats.app"
+				},
+				{
+					"zap": [
+						{
+							"delete": [
+								"/Library/LaunchDaemons/eu.exelban.Stats.SMC.Helper.plist",
+								"/Library/PrivilegedHelperTools/eu.exelban.Stats.SMC.Helper"
+							],
+							"trash": [
+								"~/Library/Application Scripts/eu.exelban.Stats.LaunchAtLogin",
+								"~/Library/Application Scripts/eu.exelban.Stats.Widgets",
+								"~/Library/Application Scripts/RP2S87B72W.eu.exelban.Stats.widgets",
+								"~/Library/Application Support/Stats",
+								"~/Library/Caches/eu.exelban.Stats",
+								"~/Library/Containers/eu.exelban.Stats.LaunchAtLogin",
+								"~/Library/Containers/eu.exelban.Stats.Widgets",
+								"~/Library/Cookies/eu.exelban.Stats.binarycookies",
+								"~/Library/Group Containers/eu.exelban.Stats.widgets",
+								"~/Library/Group Containers/RP2S87B72W.eu.exelban.Stats.widgets",
+								"~/Library/HTTPStorages/eu.exelban.Stats",
+								"~/Library/Preferences/eu.exelban.Stats.plist"
+							]
+						}
+					]
+				}
+			],
+			"caveats": null,
+			"caveats_rosetta": null,
+			"depends_on": {
+				"macos": {
+					">=": ["12"]
+				}
+			},
+			"conflicts_with": null,
+			"container": null,
+			"rename": [],
+			"auto_updates": true,
+			"deprecated": false,
+			"deprecation_date": null,
+			"deprecation_reason": null,
+			"deprecation_replacement_formula": null,
+			"deprecation_replacement_cask": null,
+			"deprecate_args": null,
+			"disabled": false,
+			"disable_date": null,
+			"disable_reason": null,
+			"disable_replacement_formula": null,
+			"disable_replacement_cask": null,
+			"disable_args": null,
+			"tap_git_head": "cf326cede5bb707ce8e821f6107fe2f628ce125f",
+			"languages": [],
+			"ruby_source_path": "Casks/s/stats.rb",
+			"ruby_source_checksum": {
+				"sha256": "d54afe9ad4985aa41e00c8c989c16955670bb55ad19b0027cf3060288d112a54"
+			}
+		}
+	]
+}

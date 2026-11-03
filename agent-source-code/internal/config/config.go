@@ -41,10 +41,16 @@ const (
 	DefaultLogFileWindows         = "C:\\ProgramData\\PatchMon\\patchmon-agent.log"
 )
 
+// DefaultLogFileDarwin is the macOS log path.
+const DefaultLogFileDarwin = "/Library/Logs/PatchMon/agent.log"
+
 // getDefaultPaths returns config, credentials, and log file paths based on OS
 func getDefaultPaths() (configFile, credentialsFile, logFile string) {
 	if runtime.GOOS == "windows" {
 		return DefaultConfigFileWindows, DefaultCredentialsFileWindows, DefaultLogFileWindows
+	}
+	if runtime.GOOS == "darwin" {
+		return DefaultConfigFile, DefaultCredentialsFile, DefaultLogFileDarwin
 	}
 	return DefaultConfigFile, DefaultCredentialsFile, DefaultLogFile
 }
@@ -501,6 +507,14 @@ func (m *Manager) saveConfigLocked() error {
 	configViper.Set("apk_secdb", map[string]interface{}{
 		"enabled": m.apkSecDBEnabledLocked(),
 	})
+	if runtime.GOOS == "darwin" {
+		configViper.Set("app_store", map[string]interface{}{
+			"lookup_enabled": m.appStoreLookupEnabledLocked(),
+		})
+		configViper.Set("macos", map[string]interface{}{
+			"install_tools": m.config.MacOS.InstallTools != nil && *m.config.MacOS.InstallTools,
+		})
+	}
 
 	return writeConfigAtomically(configViper, m.configFile)
 }
@@ -742,6 +756,32 @@ func (m *Manager) GetAPKSecDBEnabled() bool {
 
 func (m *Manager) apkSecDBEnabledLocked() bool {
 	return m.config.APKSecDB.Enabled == nil || *m.config.APKSecDB.Enabled
+}
+
+// GetMacOSInstallTools reports whether the agent may install Homebrew and mas.
+func (m *Manager) GetMacOSInstallTools() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.config.MacOS.InstallTools != nil && *m.config.MacOS.InstallTools
+}
+
+// SetMacOSInstallTools records the request to install Homebrew and mas.
+func (m *Manager) SetMacOSInstallTools(enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.config.MacOS.InstallTools = &enabled
+	return m.saveConfigLocked()
+}
+
+// GetAppStoreLookupEnabled reports whether macOS hosts query the App Store for updates.
+func (m *Manager) GetAppStoreLookupEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.appStoreLookupEnabledLocked()
+}
+
+func (m *Manager) appStoreLookupEnabledLocked() bool {
+	return m.config.AppStore.LookupEnabled == nil || *m.config.AppStore.LookupEnabled
 }
 
 // IsIntegrationEnabled checks if an integration is enabled

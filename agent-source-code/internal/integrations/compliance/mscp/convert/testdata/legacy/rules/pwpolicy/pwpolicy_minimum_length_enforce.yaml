@@ -1,0 +1,28 @@
+id: pwpolicy_minimum_length_enforce
+title: Require a Minimum Password Length of $ODV Characters
+discussion: x
+check: |
+  /usr/bin/pwpolicy | awk -v ODV=$ODV '{print}'
+result:
+  integer: $ODV
+fix: |
+  [source,bash]
+  ----
+  /usr/bin/pwpolicy -setglobalpolicy minChars=$ODV
+  ----
+references:
+  800-53r5:
+    - N/A
+  disa_stig:
+    - APPL-26-003010
+odv:
+  hint: Minimum password length.
+  recommended: 15
+  cis_lvl1: 15
+  stig: 14
+tags:
+  - cis_lvl1
+severity:
+  cis_lvl1: medium
+  stig: high
+mobileconfig: false

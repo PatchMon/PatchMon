@@ -32,15 +32,36 @@ import CountUp from "../components/glass/CountUp";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
+import {
+	BrewStatusBadges,
+	DeprecatedOnMacsHint,
+	HomepageLink,
+	MacPackageSourceBadge,
+	MacPackageSourceIcon,
+	PossibleAppStoreUpdate,
+} from "../components/macos/MacPackageSourceBadge";
+import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../components/macos/macSourceSegments";
 import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
+import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { useHasMacHosts } from "../hooks/useHasMacHosts";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useRangeSelect } from "../hooks/useRangeSelect";
 import { dashboardAPI, packagesAPI } from "../utils/api";
+import {
+	APP_STORE_PATCH_NOTE,
+	isMacOSHost,
+	MAC_PACKAGE_SOURCE_LABELS,
+	MACOS_PATCH_ALL_TITLE,
+	macRowSource,
+	onlyMacHostRow,
+	packageCategoryLabel,
+	possibleAppStoreUpdate,
+} from "../utils/macosAgent";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
@@ -68,6 +89,7 @@ const PACKAGES_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
 // control because the backend would silently fall back to name.
 const PACKAGES_SORTABLE_COLUMNS = new Set([
 	"name",
+	"category",
 	"packageHosts",
 	"status",
 	"latestVersion",
@@ -82,6 +104,7 @@ function formatRepoName(name) {
 
 const PACKAGE_COLUMN_WIDTH = {
 	name: "w-[26rem]",
+	category: "w-40",
 	packageHosts: "w-32",
 	status: "w-56",
 	latestVersion: "w-40",
@@ -169,6 +192,34 @@ const Packages = () => {
 	// on its own param so writing one cannot reset the other.
 	const hostParam = searchParams.get("host");
 	const filterParam = searchParams.get("filter");
+	const categoryParam = searchParams.get("category");
+	const deprecatedOnly = searchParams.get("deprecated") === "1";
+	const requestedOnly = searchParams.get("requested") === "1";
+	const hasMacHosts = useHasMacHosts();
+
+	const setBooleanParam = (key, value) => {
+		const next = new URLSearchParams(searchParams);
+		if (value) {
+			next.set(key, "1");
+		} else {
+			next.delete(key);
+		}
+		setSearchParams(next, { replace: true });
+	};
+
+	useEffect(() => {
+		setCategoryFilter(categoryParam || "all");
+	}, [categoryParam]);
+
+	const selectCategoryFilter = (value) => {
+		const next = new URLSearchParams(searchParams);
+		if (value && value !== "all") {
+			next.set("category", value);
+		} else {
+			next.delete("category");
+		}
+		setSearchParams(next, { replace: true });
+	};
 
 	useEffect(() => {
 		setHostFilter(hostParam || "all");
@@ -182,6 +233,7 @@ const Packages = () => {
 			{ id: "status", label: "Status", visible: true, order: 2 },
 			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
 			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
+			{ id: "category", label: "Category", visible: false, order: 5 },
 		];
 
 		const saved = localStorage.getItem("packages-column-config");
@@ -199,6 +251,13 @@ const Packages = () => {
 		}
 		return defaultConfig;
 	});
+
+	const columnLabel = (column) =>
+		column.id === "category"
+			? hasMacHosts
+				? "Source"
+				: "Category"
+			: column.label;
 
 	// Update column configuration
 	const updateColumnConfig = (newConfig) => {
@@ -248,21 +307,17 @@ const Packages = () => {
 
 	useEffect(() => {
 		if (filterParam === "outdated") {
-			setCategoryFilter("all");
 			setUpdateStatusFilter("needs-updates");
 		} else if (
 			filterParam === "security" ||
 			filterParam === "security-updates"
 		) {
 			setUpdateStatusFilter("security-updates");
-			setCategoryFilter("all");
 		} else if (filterParam === "regular") {
 			setUpdateStatusFilter("regular-updates");
-			setCategoryFilter("all");
 		} else {
 			// No filter in URL (fresh visit to /packages) - show all packages
 			setUpdateStatusFilter("all-packages");
-			setCategoryFilter("all");
 		}
 	}, [filterParam]);
 
@@ -277,6 +332,8 @@ const Packages = () => {
 			hostFilter,
 			updateStatusFilter,
 			categoryFilter,
+			deprecatedOnly,
+			requestedOnly,
 			debouncedSearch,
 			currentPage,
 			pageSize,
@@ -295,6 +352,12 @@ const Packages = () => {
 			}
 			if (categoryFilter && categoryFilter !== "all") {
 				params.category = categoryFilter;
+			}
+			if (deprecatedOnly) {
+				params.deprecated = "true";
+			}
+			if (requestedOnly && hostFilter && hostFilter !== "all") {
+				params.requested_only = "true";
 			}
 			if (debouncedSearch) {
 				params.search = debouncedSearch;
@@ -454,10 +517,11 @@ const Packages = () => {
 	const clearHostFilter = () => {
 		setHostFilter("all");
 		setUpdateStatusFilter("all-packages");
-		setCategoryFilter("all");
 		const next = new URLSearchParams(searchParams);
 		next.delete("host");
 		next.delete("filter");
+		next.delete("category");
+		next.delete("requested");
 		setSearchParams(next, { replace: true });
 	};
 
@@ -472,12 +536,32 @@ const Packages = () => {
 		hostFilter !== "all" &&
 		isPacmanHost(hosts?.find((h) => h.id === hostFilter));
 
+	const isMacOSHostFilter =
+		hostFilter &&
+		hostFilter !== "all" &&
+		isMacOSHost(hosts?.find((h) => h.id === hostFilter));
+
 	const windowsInfoFor = (pkg) =>
 		windowsPatchInfo(
 			pkg.packageHosts?.find((h) => h.hostId === hostFilter) || {
 				needsUpdate: (pkg.stats?.updatesNeeded || 0) > 0,
 			},
 		);
+
+	const hostScopedRow = (pkg) =>
+		hostFilter && hostFilter !== "all"
+			? pkg.packageHosts?.find((h) => h.hostId === hostFilter)
+			: undefined;
+
+	const macRowFor = (pkg) =>
+		hostFilter && hostFilter !== "all"
+			? hostScopedRow(pkg)
+			: onlyMacHostRow(pkg.packageHosts);
+
+	const possibleUpdateRowFor = (pkg) =>
+		hostFilter && hostFilter !== "all"
+			? pkg.packageHosts?.find((h) => h.hostId === hostFilter)
+			: pkg.packageHosts?.find((h) => possibleAppStoreUpdate(pkg, h));
 
 	const isPackageSelectable = (pkg) =>
 		!isWindowsHostFilter || windowsInfoFor(pkg).patchable;
@@ -487,6 +571,11 @@ const Packages = () => {
 		return packages || [];
 	}, [packages]);
 	const paginatedPackages = filteredAndSortedPackages;
+	const selectedIncludesAppStore = paginatedPackages.some(
+		(p) =>
+			selectedPackages.includes(p.name) &&
+			macRowSource(p, macRowFor(p)) === "app-store",
+	);
 	const selectableOnPage = paginatedPackages.filter(isPackageSelectable);
 	const allSelectableOnPageSelected =
 		selectableOnPage.length > 0 &&
@@ -595,6 +684,7 @@ const Packages = () => {
 			{ id: "status", label: "Status", visible: true, order: 2 },
 			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
 			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
+			{ id: "category", label: "Category", visible: false, order: 5 },
 		];
 		updateColumnConfig(defaultConfig);
 	};
@@ -616,11 +706,24 @@ const Packages = () => {
 										{pkg.name}
 									</div>
 								</Tooltip>
+								<div className="mt-0.5 flex flex-wrap items-center gap-1 empty:hidden">
+									<BrewStatusBadges pkg={pkg} hostRow={hostScopedRow(pkg)} />
+									{!hostScopedRow(pkg) && <DeprecatedOnMacsHint pkg={pkg} />}
+								</div>
+								{macRowSource(pkg, macRowFor(pkg)) && pkg.description && (
+									<div
+										className="mt-0.5 text-xs text-secondary-500 dark:text-secondary-300 line-clamp-1"
+										title={pkg.description}
+									>
+										{pkg.description}
+									</div>
+								)}
 								{isWindowsHostFilter && (
 									<WindowsPackageTags info={windowsInfoFor(pkg)} />
 								)}
 							</div>
 						</button>
+						<HomepageLink pkg={pkg} hostRow={hostScopedRow(pkg)} compact />
 						{pkg.description && (
 							<button
 								type="button"
@@ -639,6 +742,27 @@ const Packages = () => {
 						)}
 					</div>
 				);
+			case "category": {
+				const macRow = macRowFor(pkg);
+				const source = macRowSource(pkg, macRow);
+				if (source) {
+					return (
+						<span className="inline-flex items-center gap-2 text-sm text-secondary-900 dark:text-white">
+							<MacPackageSourceIcon
+								pkg={pkg}
+								hostRow={macRow}
+								className="h-4 w-4"
+							/>
+							{MAC_PACKAGE_SOURCE_LABELS[source]}
+						</span>
+					);
+				}
+				return (
+					<span className="text-sm text-secondary-900 dark:text-white">
+						{pkg.category ? packageCategoryLabel(pkg.category) : "-"}
+					</span>
+				);
+			}
 			case "packageHosts": {
 				// Show total number of hosts where this package is installed
 				const installedHostsCount =
@@ -685,7 +809,13 @@ const Packages = () => {
 							{RESTART_REQUIRED_BADGE.label}
 						</span>
 					) : (
-						<span className="badge-success">Up to Date</span>
+						<div className="flex flex-col gap-1">
+							<span className="badge-success w-fit">Up to Date</span>
+							<PossibleAppStoreUpdate
+								pkg={pkg}
+								hostRow={possibleUpdateRowFor(pkg)}
+							/>
+						</div>
 					);
 				}
 
@@ -709,10 +839,12 @@ const Packages = () => {
 				);
 			case "sourceRepos": {
 				const repos = pkg.sourceRepos || [];
+				if (repos.length === 0 && macRowSource(pkg, macRowFor(pkg)))
+					return <MacPackageSourceBadge pkg={pkg} hostRow={macRowFor(pkg)} />;
 				if (repos.length === 0 && pkg.category)
 					return (
 						<span className="badge-secondary text-xs" title={pkg.category}>
-							{pkg.category}
+							{packageCategoryLabel(pkg.category)}
 						</span>
 					);
 				if (repos.length === 0)
@@ -844,9 +976,22 @@ const Packages = () => {
 		},
 		categoryFilter !== "all" && {
 			key: "category",
-			label: `Category: ${categoryFilter}`,
-			clear: () => setCategoryFilter("all"),
+			label: isMacOSHostFilter
+				? `Source: ${MAC_PACKAGE_SOURCE_SEGMENTS.find((seg) => seg.value === categoryFilter)?.label ?? categoryFilter}`
+				: `Category: ${packageCategoryLabel(categoryFilter)}`,
+			clear: () => selectCategoryFilter("all"),
 		},
+		deprecatedOnly && {
+			key: "deprecated",
+			label: "Deprecated only",
+			clear: () => setBooleanParam("deprecated", false),
+		},
+		requestedOnly &&
+			isMacOSHostFilter && {
+				key: "requested",
+				label: "Requested only",
+				clear: () => setBooleanParam("requested", false),
+			},
 		isHostScoped && {
 			key: "host",
 			label: `Host: ${patchModalHostName || "Selected host"}`,
@@ -861,10 +1006,12 @@ const Packages = () => {
 
 	const resetFilters = () => {
 		setUpdateStatusFilter("all-packages");
-		setCategoryFilter("all");
 		const next = new URLSearchParams(searchParams);
 		next.delete("host");
 		next.delete("filter");
+		next.delete("category");
+		next.delete("deprecated");
+		next.delete("requested");
 		setSearchParams(next, { replace: true });
 	};
 
@@ -914,20 +1061,32 @@ const Packages = () => {
 							<div className="space-y-3">
 								<div>
 									<label htmlFor={categoryFilterId} className={labelClass}>
-										Category
+										{isMacOSHostFilter ? "Source" : "Category"}
 									</label>
 									<select
 										id={categoryFilterId}
 										value={categoryFilter}
-										onChange={(e) => setCategoryFilter(e.target.value)}
+										onChange={(e) => selectCategoryFilter(e.target.value)}
 										className={selectClass}
 									>
-										<option value="all">All Categories</option>
-										{categories.map((category) => (
-											<option key={category} value={category}>
-												{category}
-											</option>
-										))}
+										{isMacOSHostFilter ? (
+											MAC_PACKAGE_SOURCE_SEGMENTS.map((segment) => (
+												<option key={segment.value} value={segment.value}>
+													{segment.value === "all"
+														? "All sources"
+														: segment.label}
+												</option>
+											))
+										) : (
+											<>
+												<option value="all">All Categories</option>
+												{categories.map((category) => (
+													<option key={category} value={category}>
+														{packageCategoryLabel(category)}
+													</option>
+												))}
+											</>
+										)}
 									</select>
 								</div>
 								<div>
@@ -970,6 +1129,24 @@ const Packages = () => {
 										))}
 									</select>
 								</div>
+								{hasMacHosts && (
+									<Toggle
+										checked={deprecatedOnly}
+										onChange={(value) => setBooleanParam("deprecated", value)}
+										label="Deprecated only"
+										description="Deprecated packages across the fleet"
+										size="sm"
+									/>
+								)}
+								{isMacOSHostFilter && (
+									<Toggle
+										checked={requestedOnly}
+										onChange={(value) => setBooleanParam("requested", value)}
+										label="Requested only"
+										description="Hide Homebrew dependencies that were not installed on request"
+										size="sm"
+									/>
+								)}
 							</div>
 							<div className="flex items-center justify-between gap-2 pt-1">
 								<button
@@ -1053,7 +1230,9 @@ const Packages = () => {
 								title={
 									isWindowsHostFilter
 										? "Install pending Windows updates and winget app upgrades on this host"
-										: "Run system package updates on this host"
+										: isMacOSHostFilter
+											? MACOS_PATCH_ALL_TITLE
+											: "Run system package updates on this host"
 								}
 							>
 								<Wrench className="h-4 w-4" />
@@ -1101,10 +1280,10 @@ const Packages = () => {
 					value={<CountUp value={totalPackagesCount} />}
 					onClick={() => {
 						setUpdateStatusFilter("all-packages");
-						setCategoryFilter("all");
 						setSearchTerm("");
 						const next = new URLSearchParams(searchParams);
 						next.delete("filter");
+						next.delete("category");
 						setSearchParams(next, { replace: true });
 					}}
 					title={
@@ -1132,7 +1311,7 @@ const Packages = () => {
 					value={<CountUp value={outdatedPackagesCount} />}
 					onClick={() => {
 						setUpdateStatusFilter("needs-updates");
-						setCategoryFilter("all");
+						selectCategoryFilter("all");
 						setSearchTerm("");
 					}}
 					title={
@@ -1150,7 +1329,7 @@ const Packages = () => {
 					value={<CountUp value={securityUpdatesCount} />}
 					onClick={() => {
 						setUpdateStatusFilter("security-updates");
-						setCategoryFilter("all");
+						selectCategoryFilter("all");
 						setSearchTerm("");
 					}}
 					title={
@@ -1278,6 +1457,24 @@ const Packages = () => {
 																>
 																	{pkg.name}
 																</span>
+																{macRowSource(pkg, macRowFor(pkg)) && (
+																	<span className="flex items-center gap-1.5 text-xs font-normal text-secondary-500 dark:text-secondary-300">
+																		Source:
+																		<MacPackageSourceBadge
+																			pkg={pkg}
+																			hostRow={macRowFor(pkg)}
+																		/>
+																	</span>
+																)}
+																<span className="flex flex-wrap items-center gap-1 empty:hidden">
+																	<BrewStatusBadges
+																		pkg={pkg}
+																		hostRow={hostScopedRow(pkg)}
+																	/>
+																	{!hostScopedRow(pkg) && (
+																		<DeprecatedOnMacsHint pkg={pkg} />
+																	)}
+																</span>
 																{isWindowsHostFilter && (
 																	<WindowsPackageTags
 																		info={windowsInfoFor(pkg)}
@@ -1286,6 +1483,11 @@ const Packages = () => {
 															</div>
 														</div>
 													</button>
+													<HomepageLink
+														pkg={pkg}
+														hostRow={hostScopedRow(pkg)}
+														compact
+													/>
 													{pkg.description && (
 														<button
 															type="button"
@@ -1321,8 +1523,14 @@ const Packages = () => {
 																		{RESTART_REQUIRED_BADGE.label}
 																	</span>
 																) : (
-																	<span className="badge-success text-xs">
-																		Up to Date
+																	<span className="inline-flex flex-col gap-1">
+																		<span className="badge-success text-xs w-fit">
+																			Up to Date
+																		</span>
+																		<PossibleAppStoreUpdate
+																			pkg={pkg}
+																			hostRow={possibleUpdateRowFor(pkg)}
+																		/>
 																	</span>
 																);
 															}
@@ -1450,12 +1658,12 @@ const Packages = () => {
 																onClick={() => handleSort(column.id)}
 																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200 transition-colors"
 															>
-																{column.label}
+																{columnLabel(column)}
 																{getSortIcon(column.id)}
 															</button>
 														) : (
 															<span className="flex items-center gap-1">
-																{column.label}
+																{columnLabel(column)}
 															</span>
 														)}
 													</th>
@@ -1616,7 +1824,10 @@ const Packages = () => {
 			{/* Column Settings Modal */}
 			{showColumnSettings && (
 				<ColumnSettingsModal
-					columnConfig={columnConfig}
+					columnConfig={columnConfig.map((column) => ({
+						...column,
+						label: columnLabel(column),
+					}))}
 					onClose={() => setShowColumnSettings(false)}
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}
@@ -1681,6 +1892,7 @@ const Packages = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={selectedPackages}
+					notice={selectedIncludesAppStore ? APP_STORE_PATCH_NOTE : undefined}
 					{...(hostFilter && hostFilter !== "all"
 						? {
 								lockHosts: true,
@@ -1730,6 +1942,7 @@ const Packages = () => {
 					mode="trigger"
 					patchType="patch_all"
 					lockHosts
+					notice={isMacOSHostFilter ? APP_STORE_PATCH_NOTE : undefined}
 					presetHosts={[
 						{
 							id: hostFilter,

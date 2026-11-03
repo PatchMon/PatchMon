@@ -1,0 +1,36 @@
+#!/bin/sh
+
+set -u
+
+BIN_DIR=/usr/local/libexec/patchmon
+BIN="$BIN_DIR/patchmon-agent"
+APP="/Applications/PatchMon Agent.app"
+LOG_DIR=/Library/Logs/PatchMon
+INSTALL_LOG="$LOG_DIR/install.log"
+
+mkdir -p "$LOG_DIR"
+touch "$INSTALL_LOG"
+chmod 0600 "$INSTALL_LOG"
+
+log() {
+    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" | tee -a "$INSTALL_LOG"
+}
+
+chown root:wheel "$BIN_DIR" "$BIN"
+chmod 0755 "$BIN_DIR" "$BIN"
+
+if ! "$BIN" service install >>"$INSTALL_LOG" 2>&1; then
+    log "patchmon-agent service install failed, see $INSTALL_LOG"
+    exit 1
+fi
+log "service net.patchmon.agent installed"
+
+CONSOLE_USER=$(stat -f '%Su' /dev/console 2>/dev/null || true)
+if [ -d "$APP" ] && [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+    CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
+    if [ -n "$CONSOLE_UID" ]; then
+        launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open -g "$APP" >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

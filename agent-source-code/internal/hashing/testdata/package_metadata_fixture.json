@@ -1,0 +1,56 @@
+{
+	"_comment": "Cross-impl parity for the Homebrew metadata package fields. Byte-identical copies live in agent internal/hashing/testdata and server internal/handler/testdata; both tests assert expected_hash.",
+	"input": [
+		{
+			"name": "node@20",
+			"description": "Open-source, cross-platform JavaScript runtime environment",
+			"category": "formula",
+			"currentVersion": "20.18.0",
+			"availableVersion": "20.19.5",
+			"needsUpdate": true,
+			"isSecurityUpdate": false,
+			"sourceRepository": "homebrew",
+			"homepage": "https://nodejs.org/",
+			"deprecated": true,
+			"disabled": false,
+			"deprecationReason": "unsupported, since 2026-10-28 (café)",
+			"installedOnRequest": false
+		},
+		{
+			"name": "herd",
+			"description": "Laravel and PHP development environment manager",
+			"category": "cask",
+			"currentVersion": "1.30.0",
+			"availableVersion": "1.30.2",
+			"needsUpdate": false,
+			"isSecurityUpdate": false,
+			"sourceRepository": "homebrew",
+			"homepage": "https://herd.laravel.com/",
+			"autoUpdates": true,
+			"installedOnRequest": true
+		},
+		{
+			"name": "openssl",
+			"description": "Cryptographic library",
+			"category": "main",
+			"currentVersion": "3.0.2",
+			"availableVersion": "3.0.13",
+			"needsUpdate": true,
+			"isSecurityUpdate": true,
+			"sourceRepository": "ubuntu jammy/main"
+		},
+		{
+			"name": "Microsoft.PowerShell",
+			"description": "PowerShell",
+			"category": "Application",
+			"currentVersion": "7.4.1",
+			"availableVersion": "7.4.6",
+			"needsUpdate": true,
+			"isSecurityUpdate": false,
+			"sourceRepository": "winget",
+			"wingetId": "Microsoft.PowerShell",
+			"wingetPinned": true
+		}
+	],
+	"expected_hash": "e28fee3ec86b54b187e61f59d7eb6427fd124de5a01064dd449e62d4ae309ae8"
+}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,7 +89,121 @@ func RefusesSelectedPatch(packageManager *string, patchType string) bool {
 	return patchType == "patch_package" && packageManager != nil && *packageManager == "pacman"
 }
 
+const (
+	macOSInstalledMarker    = "PATCHMON: installed "
+	macOSWouldInstallMarker = "PATCHMON: would-install "
+)
+
+var macOSBrewUpgradingLinePattern = regexp.MustCompile(`^==> Upgrading (\S+)`)
+
+func isMacOS(osType string) bool {
+	s := strings.ToLower(osType)
+	return strings.Contains(s, "darwin") || strings.Contains(s, "macos") || strings.Contains(s, "mac os")
+}
+
+// parseMacOSPackagesAffected keeps names verbatim: brew names carry "@" and "/", and
+// softwareupdate labels contain spaces, so the last field of a marker line is always the version.
+func parseMacOSPackagesAffected(osType, output string, dryRun bool) ([]string, bool) {
+	marker := macOSInstalledMarker
+	if dryRun {
+		marker = macOSWouldInstallMarker
+	}
+	lines := strings.Split(output, "\n")
+	if !isMacOS(osType) && !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.HasPrefix(strings.TrimSpace(l), marker)
+	}) {
+		return nil, false
+	}
+
+	var marked, upgrading []string
+	seenMarked := make(map[string]bool)
+	seenUpgrading := make(map[string]bool)
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(trimmed, marker); ok {
+			name := strings.TrimSpace(rest)
+			if i := strings.LastIndexAny(name, " \t"); i > 0 {
+				name = strings.TrimSpace(name[:i])
+			}
+			if name != "" && !seenMarked[name] {
+				seenMarked[name] = true
+				marked = append(marked, name)
+			}
+			continue
+		}
+		if dryRun {
+			continue
+		}
+		if m := macOSBrewUpgradingLinePattern.FindStringSubmatch(trimmed); len(m) == 2 {
+			if _, err := strconv.Atoi(m[1]); err == nil || seenUpgrading[m[1]] {
+				continue
+			}
+			seenUpgrading[m[1]] = true
+			upgrading = append(upgrading, m[1])
+		}
+	}
+	if len(marked) > 0 {
+		return marked, true
+	}
+	return upgrading, true
+}
+
+const (
+	macOSSkippedMarker      = "PATCHMON: skipped "
+	maxSkippedSummaryItems  = 20
+	maxSkippedSummaryLength = 2000
+)
+
+// macOSSkippedSummary turns the agent's skipped lines into the run's notice for a successful
+// macOS run, preferring a message the agent sent itself. Nil for every other OS.
+func macOSSkippedSummary(osType, output, agentMessage string) *string {
+	if !isMacOS(osType) {
+		return nil
+	}
+	if strings.TrimSpace(agentMessage) != "" {
+		return &agentMessage
+	}
+	var items []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(output, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), macOSSkippedMarker)
+		if !ok {
+			continue
+		}
+		name, reason, _ := strings.Cut(rest, ": ")
+		name, reason = strings.TrimSpace(name), strings.TrimSpace(reason)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if reason != "" {
+			name += " (" + reason + ")"
+		}
+		items = append(items, name)
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	shown := items
+	if len(shown) > maxSkippedSummaryItems {
+		shown = shown[:maxSkippedSummaryItems]
+	}
+	noun := "items"
+	if len(items) == 1 {
+		noun = "item"
+	}
+	msg := fmt.Sprintf("Skipped %d %s: %s", len(items), noun, strings.Join(shown, "; "))
+	if extra := len(items) - len(shown); extra > 0 {
+		msg += fmt.Sprintf("; and %d more", extra)
+	}
+	msg = truncateRunes(msg, maxSkippedSummaryLength)
+	return &msg
+}
+
 func parsePackagesAffectedFromDryRunOutput(osType, output string) []string {
+	if pkgs, ok := parseMacOSPackagesAffected(osType, output, true); ok {
+		return pkgs
+	}
 	var pkgs []string
 	seen := make(map[string]bool)
 	addPkg := func(name string) {
@@ -204,6 +320,9 @@ func parsePackagesAffectedFromDryRunOutput(osType, output string) []string {
 //   - FreeBSD pkg: transaction summary lines and "[1/3] Upgrading pkgname ..." execution lines
 //   - freebsd-update: base-system updates are recorded as the synthetic "freebsd-base" package (FreeBSD hosts only)
 func parsePackagesAffectedFromRealOutput(osType, output string) []string {
+	if pkgs, ok := parseMacOSPackagesAffected(osType, output, false); ok {
+		return pkgs
+	}
 	seen := make(map[string]bool)
 	var pkgs []string
 	addPkg := func(name string) {
@@ -394,6 +513,7 @@ type CreateRunOpts struct {
 	Items                 []NewPatchRunItem
 	WindowsIncludeUpdates *bool
 	WindowsIncludeApps    *bool
+	MacOSScope            []byte
 }
 
 // ErrHostHasActivePatchRun is returned when a host already has a queued,
@@ -518,7 +638,9 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var validationRunID *string
 	var approvedByUserID *string
 	var includeUpdates, includeApps *bool
+	var macOSScope []byte
 	if opts != nil {
+		macOSScope = opts.MacOSScope
 		validationRunID = opts.ValidationRunID
 		approvedByUserID = opts.ApprovedByUserID
 		includeUpdates = opts.WindowsIncludeUpdates
@@ -543,6 +665,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		ApprovedByUserID:      approvedByUserID,
 		WindowsIncludeUpdates: includeUpdates,
 		WindowsIncludeApps:    includeApps,
+		MacosScope:            macOSScope,
 	}, nil
 }
 
@@ -588,7 +711,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		}
 		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
 	case "completed":
-		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output})
+		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		if err != nil {
 			return false, err
 		}
@@ -606,7 +729,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		if len(pkgs) > 0 {
 			b, _ = json.Marshal(pkgs)
 		}
-		return false, d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b})
+		return false, d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 	case "failed":
 		rows, err := d.Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{
 			ID:           id,
@@ -926,6 +1049,7 @@ func convertStartedAtRows(r []db.ListPatchRunsOrderByStartedAtRow) []db.ListPatc
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -957,6 +1081,7 @@ func convertStartedAtAscRows(r []db.ListPatchRunsOrderByStartedAtAscRow) []db.Li
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -988,6 +1113,7 @@ func convertCompletedAtRows(r []db.ListPatchRunsOrderByCompletedAtRow) []db.List
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -1019,6 +1145,7 @@ func convertCompletedAtAscRows(r []db.ListPatchRunsOrderByCompletedAtAscRow) []d
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -1050,6 +1177,7 @@ func convertStatusRows(r []db.ListPatchRunsOrderByStatusRow) []db.ListPatchRunsR
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -1081,6 +1209,7 @@ func convertStatusDescRows(r []db.ListPatchRunsOrderByStatusDescRow) []db.ListPa
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out
@@ -1112,6 +1241,7 @@ func convertCreatedAtAscRows(r []db.ListPatchRunsOrderByCreatedAtAscRow) []db.Li
 			ValidationRunID:       r[i].ValidationRunID,
 			WindowsIncludeUpdates: r[i].WindowsIncludeUpdates,
 			WindowsIncludeApps:    r[i].WindowsIncludeApps,
+			MacosScope:            r[i].MacosScope,
 		}
 	}
 	return out

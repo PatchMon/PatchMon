@@ -750,6 +750,12 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 				WindowsIncludeApps:    valRun.WindowsIncludeApps,
 			}
 		}
+	} else if len(valRun.MacosScope) > 0 {
+		if verr := macOSScopeAgentVersionError(host.AgentVersion, valRun.MacosScope); verr != nil {
+			writeRunRequestError(w, verr)
+			return
+		}
+		approveOpts = &store.CreateRunOpts{MacOSScope: valRun.MacosScope}
 	}
 
 	// Compute policy and delay.
@@ -930,7 +936,7 @@ func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request
 	// the bulk upgrade path). Re-validation only makes sense for patch_package
 	// pending runs that stalled mid dry-run (e.g. host was offline). Pending
 	// approval patch_all runs are just waiting for approval, not validation.
-	if run.PatchType != "patch_package" && !windows {
+	if run.PatchType != "patch_package" && !patchAllDryRunSupported(host) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Validation retry is only supported for patch_package runs"})
 		return
 	}
@@ -945,6 +951,11 @@ func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to read package list for run"})
 			return
 		}
+	}
+
+	if verr := macOSScopeAgentVersionError(host.AgentVersion, run.MacosScope); verr != nil {
+		writeRunRequestError(w, verr)
+		return
 	}
 
 	if windows {
@@ -1074,6 +1085,7 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		PendingApproval  bool          `json:"pending_approval"`
 		ScheduleOverride string        `json:"schedule_override"` // "immediate" to bypass policy delay
 		WindowsScope     *windowsScope `json:"windows_scope"`
+		MacOSScope       *macOSScope   `json:"macos_scope"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
@@ -1102,7 +1114,7 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 	}
 	windows := store.IsWindowsOSType(host.OSType)
 
-	if body.DryRun && body.PatchType != "patch_package" && !windows {
+	if body.DryRun && body.PatchType != "patch_package" && !patchAllDryRunSupported(host) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "dry_run is only supported for patch_package"})
 		return
 	}
@@ -1133,10 +1145,19 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			WindowsIncludeUpdates: plan.IncludeUpdates,
 			WindowsIncludeApps:    plan.IncludeApps,
 		}
+	} else if scope, reqErr := resolveMacOSScope(host, body.PatchType, body.MacOSScope); reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	} else if verr := macOSScopeAgentVersionError(host.AgentVersion, scope); verr != nil {
+		writeRunRequestError(w, verr)
+		return
+	} else if scope != nil {
+		createOpts = &store.CreateRunOpts{MacOSScope: scope}
 	} else if body.PatchType == "patch_package" {
+		validName := packageNameValidator(host)
 		if len(body.PackageNames) > 0 {
 			for _, n := range body.PackageNames {
-				if !isValidPackageName(n) {
+				if !validName(n) {
 					JSON(w, http.StatusBadRequest, map[string]string{"error": "Every package_names entry must be a valid package name"})
 					return
 				}
@@ -1146,7 +1167,7 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			pkgNames = body.PackageNames
-		} else if body.PackageName != "" && isValidPackageName(body.PackageName) {
+		} else if body.PackageName != "" && validName(body.PackageName) {
 			pkgName = &body.PackageName
 		} else {
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Valid package_name or non-empty package_names is required for patch_package"})
@@ -1694,6 +1715,7 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		"policy_name":           r.PolicyName,
 		"reboot_required":       r.RebootRequired,
 		"windows_scope":         windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps),
+		"macos_scope":           macOSScopeResponse(r.MacosScope),
 	}
 	if len(r.PolicySnapshot) > 0 {
 		var snap map[string]interface{}
@@ -1848,6 +1870,7 @@ func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{
 		m["dry_run"] = r.DryRun
 		m["validation_run_id"] = r.ValidationRunID
 		m["windows_scope"] = windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps)
+		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
 		if len(r.PackagesAffected) > 0 {
 			var pkgs []string
 			_ = json.Unmarshal(r.PackagesAffected, &pkgs)

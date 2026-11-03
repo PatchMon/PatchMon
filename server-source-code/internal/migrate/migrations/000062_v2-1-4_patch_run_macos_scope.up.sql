@@ -1,0 +1,1 @@
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS macos_scope JSONB;

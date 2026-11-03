@@ -156,7 +156,7 @@ Once the server is running:
 2. PatchMon generates a one-line install command with a per-host API key.
 3. Paste the command on the target server (requires root/sudo) and the agent enrols itself.
 
-Supported agent platforms: Linux (amd64, 386, arm64, arm), FreeBSD (amd64, 386, arm64, arm), Windows (amd64, 386, arm64).
+Supported agent platforms: Linux (amd64, 386, arm64, arm), FreeBSD (amd64, 386, arm64, arm), Windows (amd64, 386, arm64), macOS 13+ (alpha: arm64 tested, amd64 untested).
 
 ### Minimum Server Specs
 
@@ -176,7 +176,7 @@ Supported agent platforms: Linux (amd64, 386, arm64, arm), FreeBSD (amd64, 386, 
 | Frontend | React + Vite, embedded in the `patchmon-server` binary |
 | Database | PostgreSQL 17 |
 | Queue | Redis 7 (Asynq) |
-| Agent | Go binary - Linux, FreeBSD, Windows |
+| Agent | Go binary - Linux, FreeBSD, Windows, macOS (alpha) |
 
 ```mermaid
 flowchart LR

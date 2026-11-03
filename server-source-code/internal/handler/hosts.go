@@ -1429,11 +1429,14 @@ func openscapReported(raw []byte) bool {
 // openscapInstallSupported skips platforms the agent cannot install OpenSCAP on.
 // Agents older than zypper support report "unknown" on SUSE, so this must stay a deny-list.
 func openscapInstallSupported(host *models.Host) bool {
+	if isMacOSHost(host) {
+		return false
+	}
 	if host.PackageManager == nil {
 		return true
 	}
 	switch *host.PackageManager {
-	case "windows", "pkg", "apk", "pacman":
+	case "windows", "pkg", "apk", "pacman", macOSPackageManager:
 		return false
 	}
 	return true

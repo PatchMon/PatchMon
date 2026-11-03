@@ -151,3 +151,27 @@ esac
 		t.Error("helper ran for a rejected helper name")
 	}
 }
+
+func TestCredentialHelpersSkipped(t *testing.T) {
+	path := writeConfig(t, `{
+		"credsStore": "desktop",
+		"auths": {"ghcr.io": {"auth": "dXNlcjpwYXNz"}, "quay.io": {}}
+	}`)
+	cfg, err := LoadDockerConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.skipHelpers = true
+	if !cfg.HelpersSkipped() {
+		t.Error("HelpersSkipped should report the unusable credsStore")
+	}
+	if got, ok := cfg.Lookup(context.Background(), "ghcr.io"); !ok || got.Username != "user" {
+		t.Errorf("inline auth must still work: ok=%v", ok)
+	}
+	if _, ok := cfg.Lookup(context.Background(), "quay.io"); ok {
+		t.Error("a helper-only registry must fall back to anonymous")
+	}
+	if (&DockerConfig{skipHelpers: true}).HelpersSkipped() {
+		t.Error("no helpers configured, nothing skipped")
+	}
+}

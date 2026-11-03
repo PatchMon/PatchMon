@@ -569,7 +569,7 @@ const AgentUpdatesTab = () => {
 											: "bg-red-200 dark:bg-red-800 text-red-800 dark:text-red-200 hover:bg-red-300 dark:hover:bg-red-700"
 									}`}
 								>
-									Linux / Unix
+									Linux / macOS / Unix
 								</button>
 								<button
 									type="button"
@@ -661,7 +661,7 @@ const AgentUpdatesTab = () => {
 												</button>
 											</div>
 											<div className="text-xs text-red-600 dark:text-red-400">
-												This removes: binaries, systemd/OpenRC services,
+												This removes: binaries, systemd/OpenRC/launchd services,
 												configuration files, logs, crontab entries, and backup
 												files
 											</div>

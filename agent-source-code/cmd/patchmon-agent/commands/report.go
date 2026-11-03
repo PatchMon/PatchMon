@@ -76,6 +76,7 @@ func collectReportData() (*collectedReport, error) {
 		MaxAge: cfgManager.GetPackageCacheRefreshMaxAge(),
 	})
 	packageMgr.SetAPKSecDBEnabled(cfgManager.GetAPKSecDBEnabled())
+	packageMgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
 	repoMgr := repositories.New(logger)
 	hardwareMgr := hardware.New(logger)
 	networkMgr := network.New(logger)
@@ -252,9 +253,15 @@ func sendReport(outputJSON bool) error {
 
 	collected, err := collectReportData()
 	if err != nil {
+		if !outputJSON {
+			statusRecordReport(err)
+		}
 		return err
 	}
 	payload := collected.Payload
+	if !outputJSON {
+		statusRecordCollection(payload)
+	}
 
 	// Stamp the canonical hashes on every full report so the server's host
 	// row gets the up-to-date values. Failure here is logged but not fatal —
@@ -290,7 +297,9 @@ func sendReport(outputJSON bool) error {
 		return nil
 	}
 
-	return deliverReport(context.Background(), payload)
+	err = deliverReport(context.Background(), payload)
+	statusRecordReport(err)
+	return err
 }
 
 // deliverReport ships a full /hosts/update payload and runs the post-report
@@ -410,7 +419,8 @@ func sendIntegrationData() {
 	})
 
 	// Register available integrations
-	integrationMgr.Register(docker.New(logger))
+	dockerInteg := docker.New(logger)
+	integrationMgr.Register(dockerInteg)
 
 	// Future: integrationMgr.Register(proxmox.New(logger))
 	// Future: integrationMgr.Register(kubernetes.New(logger))
@@ -421,6 +431,7 @@ func sendIntegrationData() {
 	integrationData := integrationMgr.CollectAll(ctx)
 
 	if len(integrationData) == 0 {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 		logger.Debug("No integration data to send")
 		return
 	}
@@ -435,7 +446,12 @@ func sendIntegrationData() {
 
 	// Send Docker data if available
 	if dockerData, exists := integrationData["docker"]; exists && dockerData.Error == "" {
+		if dd, ok := dockerDataOf(dockerData); ok {
+			statusRecordDocker(true, dockerInteg.Endpoint(), dd)
+		}
 		sendDockerData(httpClient, dockerData, hostname, machineID)
+	} else {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 	}
 
 	// Future: Send other integration data here
@@ -445,6 +461,7 @@ func collectDockerInventory(ctx context.Context) *models.IntegrationData {
 	d := docker.New(logger)
 	defer func() { _ = d.Close() }()
 	if !d.IsAvailable() {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 		return nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -452,7 +469,11 @@ func collectDockerInventory(ctx context.Context) *models.IntegrationData {
 	data, err := d.Collect(cctx)
 	if err != nil {
 		logger.WithError(err).Warn("Failed to collect Docker data")
+		statusRecordDocker(true, d.Endpoint(), nil)
 		return nil
+	}
+	if dd, ok := dockerDataOf(data); ok {
+		statusRecordDocker(true, d.Endpoint(), dd)
 	}
 	return data
 }
@@ -629,12 +650,16 @@ func serverSupportsHashGate(resp *models.PingResponse) bool {
 //
 // On any failure runCheckIn falls back to legacy full-report behaviour so a
 // hashing bug, an old server, or a rejected partial cannot dark out the agent.
-func runCheckIn(ctx context.Context, forceFull bool) error {
+func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 	logger.Debug("Starting hash-gated check-in")
+	defer func() { statusRecordReport(err) }()
 	if err := cfgManager.LoadCredentials(); err != nil {
 		return err
 	}
 	collected, err := collectReportData()
+	if err == nil {
+		statusRecordCollection(collected.Payload)
+	}
 	if err != nil {
 		// Hard collector failure (os/hostname/packages panic). Fall through
 		// to sendReport-style error propagation — the caller will log and
@@ -936,6 +961,7 @@ func runScheduledComplianceScan() {
 	complianceScanCancelMu.Lock()
 	complianceScanSource = "scheduled"
 	complianceScanCancelMu.Unlock()
+	defer statusRecordCompliance()
 
 	defer func() {
 		complianceScanCancelMu.Lock()

@@ -2,6 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { Doughnut } from "react-chartjs-2";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { PROFILE_TYPES } from "../../../utils/complianceProfiles";
 import FitChart from "../../charts/FitChart";
 import { getDoughnutOptions } from "./chartOptions";
 
@@ -13,13 +14,13 @@ const LastScanAgeBar = ({ data, onTabChange }) => {
 	const navigate = useNavigate();
 
 	const scan_age = data?.scan_age_distribution || {};
+	const sumTypes = (bucket) =>
+		PROFILE_TYPES.reduce((total, type) => total + (bucket?.[type] ?? 0), 0);
 	const values = [
-		(scan_age.today?.openscap ?? 0) + (scan_age.today?.["docker-bench"] ?? 0),
-		(scan_age.this_week?.openscap ?? 0) +
-			(scan_age.this_week?.["docker-bench"] ?? 0),
-		(scan_age.this_month?.openscap ?? 0) +
-			(scan_age.this_month?.["docker-bench"] ?? 0),
-		(scan_age.older?.openscap ?? 0) + (scan_age.older?.["docker-bench"] ?? 0),
+		sumTypes(scan_age.today),
+		sumTypes(scan_age.this_week),
+		sumTypes(scan_age.this_month),
+		sumTypes(scan_age.older),
 	];
 	const has_data = values.some((v) => v > 0);
 

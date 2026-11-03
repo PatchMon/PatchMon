@@ -319,6 +319,23 @@ Auto-enrolment tokens and per-integration API credentials:
 - **Auto-enrolment tokens**: one-shot or long-lived tokens that let enrolment scripts register new hosts without a human in the loop. Each token can be scoped to specific host groups and flagged for integrations like Proxmox LXC or getHomepage.
 - **Integration-type tokens**: the scoped token model used by the integration `/api/*` routes, including `gethomepage` for the dashboard widget.
 
+##### macOS configuration profiles (alpha) {#macos-configuration-profile}
+
+On the **Auto-Enrollment (Direct)** tab you can download a macOS configuration profile (`.mobileconfig`) for a direct host token (other token types are refused), to deploy through your MDM (Jamf, Intune, Kandji and similar) together with `PatchMonAgent.pkg`. Macs with the profile enrol themselves with that token when the agent starts. The profile also pre-approves the agent's background service, so users do not get a prompt they could decline.
+
+PatchMon stores only a hash of a token's secret, so the profile can only be built while you have the secret:
+
+- **When you create a token**, the confirmation that shows the secret has a **macOS configuration profile** section. Click **Download macOS profile**.
+- **For an existing token**, click **macOS profile** on the token's row, paste the secret you saved when the token was created into **Token secret**, and click **Download macOS profile**. PatchMon checks the secret against the token and does not store it. A wrong secret, or an inactive or expired token, is refused.
+
+If the secret has been lost, create a new token.
+
+**Lock enrolment.** Above the download button is a **Lock enrolment** checkbox, ticked by default. A profile downloaded with it ticked stops local administrators re-enrolling the Mac with another server or uninstalling the agent with PatchMon's tools, until the profile is removed through your MDM. A Mac that is not enrolled yet can still enrol, but only with the server in the profile. Untick it if local administrators should stay free to move or remove the agent. The lock blocks PatchMon's own commands, not someone with root who deletes the agent's files by hand, so pair it with the **Host re-enrolled** and **Host Agent Down** alerts. The Operator Guide section *Enrolment lock* lists exactly what it blocks.
+
+**The profile contains the auto-enrolment secret, and any local user on a managed Mac can read it.** Treat the profile as a credential. The worst case is rogue host enrolments, up to the token's limits, until you disable or delete the token; existing hosts cannot be taken over with it. Use a dedicated token for macOS and set **max hosts per day**, an **expiry** and **allowed IP ranges** on it.
+
+The profile uses the server URL from **Settings → Server URL** and your **Ignore SSL self-signed** setting. Requires `can_manage_settings`.
+
 #### AI Terminal
 
 **Path:** `/settings/ai-terminal`
@@ -459,7 +476,7 @@ The wizard has four steps:
 
 | Step | What happens |
 |------|--------------|
-| **1. Choose OS** | Pick Linux, FreeBSD, or Windows |
+| **1. Choose OS** | Pick Linux, FreeBSD, Windows, or macOS (alpha) |
 | **2. Host details** | Name the host, pick groups, toggle integrations |
 | **3. Copy command** | Copy the install one-liner, run it on the host |
 | **4. Connection** | The wizard waits for the agent to connect and report |
@@ -468,11 +485,12 @@ Step indicators at the top highlight where you are. You can go **Back** at any p
 
 ### Step 1: Choose OS
 
-You pick one of three tiles:
+You pick one of four tiles:
 
 - **Linux**: Ubuntu, Debian, CentOS, RHEL, Rocky, Alma, Fedora, Alpine, etc.
 - **FreeBSD**: FreeBSD 13 / 14, including pfSense.
 - **Windows**: Windows 10/11 (amd64 or ARM64) and Windows Server 2019 / 2022 / 2025.
+- **macOS** (marked **Alpha**): macOS 13 Ventura or later. Apple silicon is tested; Intel Macs are untested. See [macOS hosts (alpha)](#adding-a-macos-host).
 
 The choice controls which install command the wizard generates and which download URL the server uses. You do **not** pick an architecture (amd64 / arm64 / arm / 386) here. The install script detects it automatically on the target host and downloads the matching binary.
 
@@ -532,6 +550,32 @@ On Windows the command is a PowerShell snippet that downloads the installer via 
 - **Use curl instead of Invoke-WebRequest (if download fails)**: switches to `curl.exe` for the download, useful when corporate endpoint-protection tooling breaks `Invoke-WebRequest`.
 
 The Windows command must be run in an **elevated PowerShell** (Run as Administrator).
+
+#### macOS hosts (alpha) {#adding-a-macos-host}
+
+For a Mac, step 3 shows three install methods instead of one command. The wizard starts waiting for the agent as soon as this step opens and moves on by itself when the agent connects, so you do not need to copy anything to reach the waiting screen.
+
+**Installer package.** Click **Download PatchMon Agent.pkg** and open it on the Mac. It installs the agent and the PatchMon Agent menu bar app. Then click **Get enrolment code**:
+
+- The code is valid for **5 minutes**, with a countdown underneath. When it expires it is struck through and the buttons are disabled; click **Regenerate** for a fresh one.
+- **Open in PatchMon Agent** opens the app with the code filled in. It only works when this page is open on the Mac itself.
+- Otherwise click **Copy code**, click the PatchMon icon in the Mac's menu bar, choose **Enrol this Mac…** and paste it. The app asks for an administrator password.
+
+Check the server address the enrolment window shows before you continue. A code opened from a link never replaces a code you have already pasted. The window warns that the code came from a link and names its server, **Enrol** is not the default button (pressing Return does not enrol), and if the code turns off certificate checking you must tick a box acknowledging that first.
+
+To move an enrolled Mac to another server or host record, use **Re-enrol…** in the menu bar app. You must tick a confirmation that it replaces the current enrolment. The Mac's current PatchMon server then raises a **Host re-enrolled** alert (see [Alerts Overview](#alerts-overview)). **Re-enrol…** is greyed out when the Mac's enrolment is locked by a configuration profile.
+
+An enrolment code needs the host's plaintext API key, so it is only available while the key is on screen: in the wizard straight after the host is created, or in **Deploy Agent** after **Regenerate**. Without it the section reads "An enrolment code needs this host's API key, which is only available straight after the host is created. Regenerate the credentials to get a code." If the server has no installer package, the download says so; use the Terminal method instead.
+
+**Terminal.** Copy the command and run it in Terminal on the Mac. It asks for an administrator password and installs the agent without the menu bar app. Like the other install commands it is valid for 5 minutes.
+
+**Fleet / MDM.** For many Macs, create a direct host auto-enrolment token and download its macOS configuration profile (see [macOS configuration profiles](#macos-configuration-profile)). Deploy the profile and the package through your MDM, or install the package silently with `sudo installer -pkg PatchMonAgent.pkg -target /`.
+
+The **Compliance** toggle in step 2 works for Macs too: it turns on macOS benchmark scanning with NIST mSCP (see *The Scanners* in [Compliance Overview](#compliance-overview)).
+
+macOS shows a **Background Items Added** notification when the agent's service is installed. That is expected. The Operator Guide chapter *Installing the PatchMon Agent* covers the install methods, file locations and limitations in full.
+
+The **Deploy Agent** modal on a Mac's Host Detail page shows the same installer package and enrolment code section, and its install command targets macOS.
 
 #### Copy
 
@@ -600,6 +644,14 @@ sudo rc-service patchmon-agent status
 ```powershell
 Get-Service -Name PatchMonAgent
 ```
+
+**macOS (alpha):**
+
+```bash
+/usr/local/libexec/patchmon/patchmon-agent service status
+```
+
+On a Mac the agent log is `/Library/Logs/PatchMon/agent.log`.
 
 For detailed service management, see Managing the PatchMon Agent.
 
@@ -832,6 +884,7 @@ See [Enabling Docker Integration](#enabling-docker-integration) for prerequisite
   - **Enabled**: scans run on the agent's normal reporting interval.
 - **Setup status** indicator showing Installing / Ready / Partial / Error, with per-component status (OpenSCAP, Docker Bench).
 - **Scanner Types** section: individual toggles for **OpenSCAP (CIS Benchmarks)** and **Docker Bench** (the Docker Bench toggle is disabled if the Docker integration is off on this host).
+- On a Mac the section has one toggle, **macOS benchmark (NIST mSCP)**, described as report-only, and no Docker Bench toggle. The status shows the **mSCP content** release the agent carries. A note above the integrations also says that the App Store update lookup is on by default and is turned off with `lookup_enabled: false` under `app_store:` in `/etc/patchmon/config.yml` on the Mac.
 
 Changes require the agent to be connected via WebSocket.
 
@@ -876,6 +929,8 @@ Requires the `patching` module. The tab displays a tier badge when unavailable.
 
 Appears when the compliance integration has been set up and at least one scan has run. Shows the latest benchmark results, failed rules with remediation guidance, and history. The agent installs OpenSCAP automatically when the integration is enabled; this tab surfaces that install's progress plus scan output.
 
+On a Mac the tab shows NIST mSCP results. There is no scanner to install, the profile picker lists the mSCP baselines (CIS Level 1 and 2 via the NIST mSCP mapping, NIST 800-53r5, NIST 800-171, CMMC, DISA STIG), and results are report-only.
+
 Requires the `compliance` module.
 
 ### Terminal
@@ -886,6 +941,8 @@ Browser-based SSH session to the host, proxied through the agent. No inbound por
 2. PatchMon fetches a short-lived SSH ticket and opens a WebSocket to the agent.
 3. The agent connects to localhost SSH (or the configured target) and relays the session.
 4. AI-assisted analysis is available within the terminal UI.
+
+On a Mac the connection form shows a **Connecting to a Mac** panel: turn on Remote Login, enable the agent's SSH proxy, and sign in with your macOS user name. See [Web SSH Terminal](#web-ssh-terminal).
 
 Gated by the `ssh_terminal` module. The agent-side `ssh-proxy-enabled` switch in `config.yml` must also be on. This is **not** a UI toggle, due to its security implications. See the SSH section of Agent Configuration Reference.
 
@@ -908,6 +965,8 @@ A copy-ready install command for this host, pre-populated with its API ID and AP
 - **Force install (bypass broken packages)**: Linux / FreeBSD only.
 - **Self-signed certificate (SSL bypass)**: Windows only.
 - **Use curl instead of Invoke-WebRequest**: Windows only, workaround for hosts where PowerShell's downloader is blocked.
+
+On a Mac (alpha) the tab also has a **macOS installer package** section with the package download and the enrolment code. The code needs the plaintext API key, so regenerate credentials first if the key shows as hashed. See [macOS hosts (alpha)](#adding-a-macos-host).
 
 Click **Copy**. You're automatically moved to the **Waiting for Connection** screen, which polls until the agent connects and sends its first report. This is identical to step 4 of the Add Host wizard.
 
@@ -1768,6 +1827,67 @@ Installing an item accepts its licence terms on your behalf: the Windows Update 
 Agent updates are held while a patch run is queued, validating or running on the host, on every operating system. **Update Now** is refused with "A patch run is in progress on this host. Try again when it finishes.", automatic updates wait, and an agent that is told to update mid-run applies the update after the run and its post-patch report have finished. The reverse also holds: a patch run that reaches the agent while it is downloading or installing its own update fails straight away with "Agent update in progress, retry shortly". Run it again once the agent is back.
 
 The terminal pane on Run Detail shows Windows Update and winget progress instead of `apt-get` output.
+
+#### macOS patching (alpha) {#macos-patching}
+
+macOS hosts are patched from the same places as other hosts: Host Detail, the Packages page and the Patch wizard. macOS support is in alpha.
+
+##### What can be patched
+
+| Item | Installed by | Notes |
+|---|---|---|
+| Homebrew formulae | `brew upgrade --formula`, run as the user who owns the Homebrew prefix | Pinned formulae are skipped |
+| Homebrew casks | `brew upgrade --cask`, run as the prefix owner | Casks that install through a macOS installer package are report-only; pinned casks are skipped |
+| Apple updates that need no restart (for example Safari or Command Line Tools) | `softwareupdate --install <label> --agree-to-license` | Installing accepts Apple's licence terms on your behalf |
+| macOS updates that need a restart | Nothing | Report-only: install them from System Settings or your MDM |
+| Mac App Store apps | `mas update <app ID>`, run as the user logged in at the Mac's screen | Experimental. Only when `mas` is installed and that user is signed in to the App Store; otherwise report-only |
+
+Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
+
+When a cask has the same name as an installed formula, the cask is listed as `<token> (cask)`, and selecting that name patches the cask.
+
+##### App Store apps
+
+App Store apps carry an **App Store** badge on the Packages page and on the package's own page. An app whose name clashes with a Homebrew package or Apple update is listed as `<name> (App Store)`. Whether an app is outdated comes from Apple's App Store lookup, which a Mac's administrator can turn off; with it off, App Store apps are listed but never shown as outdated. An app whose newer version needs a later macOS is listed with a note and is not counted as outdated.
+
+When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when mas is installed and signed in on the Mac. Otherwise, update these apps through the App Store." Without `mas`, the run skips each app with `update via the App Store (mas not installed or not signed in)`. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
+
+The agent never runs Homebrew as root. Casks that run an installer package ask for an administrator, which the prefix owner cannot provide, so the agent leaves them alone.
+
+##### Patch all
+
+Patch all upgrades every outdated Homebrew formula and cask except pinned and installer-package casks, installs every Apple update that needs no restart, and updates every outdated App Store app (when `mas` is ready). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
+
+##### Validate first
+
+macOS supports a dry run for both **Patch selected** and **Patch all**, so the wizard offers the **Validate** step for both. A dry run runs `brew upgrade --dry-run` and lists the Apple updates that would be installed. Nothing is installed. Each item that would install appears in the output as `PATCHMON: would-install <name> <version>`.
+
+##### Run output
+
+Each package ends with a line the server uses to fill in the run's affected packages:
+
+- `PATCHMON: installed <name> <version>`
+- `PATCHMON: skipped <name>: <reason>`
+
+| Skip reason | Meaning |
+|---|---|
+| `not found in the current inventory` | The package is not installed, or the selection came from an out-of-date page |
+| `already up to date` | Nothing to upgrade |
+| `pinned in Homebrew` | Unpin it on the Mac (`brew unpin`) to patch it |
+| `cask installs through a macOS installer package and needs an administrator` | Update it on the Mac or through your MDM |
+| `requires a restart; install it from System Settings` | A macOS update that restarts the Mac |
+| `Homebrew is not usable: …` | No Homebrew at `/opt/homebrew` or `/usr/local`, or its prefix is owned by root |
+| `upgrade did not complete` | Homebrew ran but the package is still outdated |
+| `could not confirm the upgrade` | The agent could not read the inventory after upgrading |
+| `update via the App Store (mas not installed or not signed in)` | An App Store app, and `mas` is missing or the logged-in user is not signed in to the App Store |
+| `mas update failed: …` | `mas` ran but returned an error |
+| `no App Store ID; update via the App Store` | The agent could not read the app's App Store ID |
+| `App Store update requires macOS …` | The newer version needs a later macOS than the Mac runs |
+| `App Store version check is low confidence for this app` | Apple's answer may describe another platform's version, so the app is not treated as outdated |
+
+A **Patch selected** run where none of the selected packages can be patched fails with "none of the requested packages can be patched by the agent". A **Patch all** run with nothing eligible completes with "Nothing to patch." A run is stopped after 30 minutes.
+
+PatchMon never restarts a Mac. After a real run the agent sends a fresh inventory report.
 
 ---
 
@@ -2958,7 +3078,7 @@ The main **Refresh** button also clears any per-tab "updates available" filter t
 
 ### What Compliance Scanning Is
 
-Compliance scanning evaluates your hosts against published security benchmarks: **CIS Benchmarks** for the operating system and **Docker Bench for Security** for container hosts. Results are reported per rule (pass, fail, warning) back to the web UI, giving you a fleet-wide compliance score, per-host rule detail, and optional auto-remediation for failed rules.
+Compliance scanning evaluates your hosts against published security benchmarks: **CIS Benchmarks** for the operating system, **NIST mSCP** baselines for Macs, and **Docker Bench for Security** for container hosts. Results are reported per rule (pass, fail, warning) back to the web UI, giving you a fleet-wide compliance score, per-host rule detail, and optional auto-remediation for failed rules.
 
 Scanning is performed by the PatchMon agent on each host, not by the server. The agent runs the scanner locally, parses the output, and submits structured results back to the server via `POST /api/v1/compliance/scans`. The server aggregates the data into dashboards and rule views.
 
@@ -2996,9 +3116,9 @@ In practice a "compliance operator" role typically has `can_view_reports` + `can
 
 ---
 
-### The Two Scanners
+### The Scanners
 
-The compliance integration on the agent (`patchmon-agent/internal/integrations/compliance/compliance.go`) runs two independent scanners. A "scan" as submitted to the server is actually an array of sub-scans, one per scanner that ran successfully.
+The compliance integration on the agent (`patchmon-agent/internal/integrations/compliance/compliance.go`) runs two independent scanners on Linux: OpenSCAP and Docker Bench. On a Mac, NIST mSCP takes OpenSCAP's place (see *3. NIST mSCP: macOS benchmarks* below). A "scan" as submitted to the server is actually an array of sub-scans, one per scanner that ran successfully.
 
 #### 1. OpenSCAP: CIS Benchmarks
 
@@ -3056,6 +3176,22 @@ If either is off, Docker Bench is skipped even if the binary is installed.
 
 **Default per-host state:** Docker Bench is disabled by default on every host (per 1.4.2). You must explicitly toggle it on per host (Host Detail → Integrations → Compliance → Docker Bench). Most hosts do not run Docker, and running Docker Bench on a host without Docker produces a long list of misleading "Docker daemon not running" failures.
 
+Docker Bench is not available on macOS. The toggle is hidden for Macs and a Docker Bench scan request for a Mac is refused with "docker-bench scanner is not supported on macOS".
+
+#### 3. NIST mSCP: macOS benchmarks
+
+**What it is.** On macOS the agent evaluates the host against the NIST macOS Security Compliance Project (mSCP) baselines instead of OpenSCAP. The mSCP rules are built into the macOS agent, one bundle per macOS version (13 Ventura to 27), so there is no scanner to install and no SSG content: **Install Scanner** and **Upgrade SSG** are refused for Macs, and new content arrives with agent updates. Compliance Settings notes this under **OpenSCAP Content**, and each Mac shows its **mSCP content** release on Host Detail.
+
+**Profiles.** `cis_lvl1` (**CIS Level 1 (via NIST mSCP mapping)**, the default), `cis_lvl2` (**CIS Level 2 (via NIST mSCP mapping)**), `800-53r5_low`, `800-53r5_moderate`, `800-53r5_high`, `800-171`, `cmmc_lvl1`, `cmmc_lvl2` and `disa_stig`. The CIS profiles come from mSCP's mapping of its rules to the CIS Benchmarks; they are not a CIS-certified assessment. Each rule's description lists its CIS, NIST 800-53r5 and DISA STIG references.
+
+**Statuses.** Besides pass and fail, mSCP results use **warn** for a setting that is on but not enforced by a configuration profile. The rule's finding reads "On, but not enforced by a configuration profile". The Mac is compliant today, but a user could switch the setting off; enforce it with a profile from your MDM to turn it into a pass. Per-user rules are **not applicable** when nobody is logged in at the Mac's screen during the scan, and rules for the other CPU architecture are not applicable too. Warn counts against the score.
+
+**Report-only.** There is no remediation for mSCP rules in this release. The **Remediate** action is refused with "Remediation is not supported for macOS in this release", and in-scan remediation is ignored for Macs. Rule Detail and the bulk scan modal say "macOS (mSCP) results are report-only. Apply fixes with a configuration profile or on the Mac itself." Each failed rule still shows mSCP's fix text.
+
+**Default per-host state:** mSCP uses the same `compliance_openscap_enabled` flag as OpenSCAP, so it is on whenever compliance is on for the Mac. The Operator Guide section *Compliance on macOS* covers supported macOS versions, how checks run and Full Disk Access.
+
+**Scanner information.** A Mac's integration status reports a `mscp` component (`ready` or `failed`) instead of `openscap`, and its scanner information carries `mscp_available`, `mscp_version` (the mSCP release, for example `tahoe_rev3`) and `mscp_os` (for example `macOS 26.6`), alongside `available_profiles` with the baselines above. Scans submitted by a Mac have `profile_type` `mscp`, and `mscp` is accepted wherever the compliance API takes a `profile_type` (for example `POST /api/v1/compliance/trigger/{hostId}` and the rule and dashboard filters). The dashboard's `profile_type_stats` and scan-age breakdowns include an `mscp` entry, and dashboard host rows carry `os_type` and `is_macos`.
+
 ---
 
 ### Per-Host Scanner Configuration
@@ -3065,7 +3201,7 @@ Every host that has compliance enabled exposes four compliance-related fields, m
 | Field | Values | Meaning |
 |---|---|---|
 | `compliance_mode` | `disabled`, `on-demand`, `enabled` | Overall compliance switch for this host. `disabled` means the agent does not run any scanner. `on-demand` means scans run only when manually triggered. `enabled` means scans run on the fleet-wide `compliance_scan_interval`. |
-| `compliance_openscap_enabled` | `true` / `false` | Whether OpenSCAP runs on this host. Default `true`. |
+| `compliance_openscap_enabled` | `true` / `false` | Whether OpenSCAP runs on this host (NIST mSCP on a Mac). Default `true`. |
 | `compliance_docker_bench_enabled` | `true` / `false` | Whether Docker Bench runs on this host. Default `false`. |
 | `compliance_default_profile_id` | profile ID or null | The OpenSCAP profile used for scheduled / "all profiles" scans on this host. Null means the agent defaults to `level1_server`. |
 
@@ -3312,6 +3448,8 @@ These toggles are also reflected in the Hosts-tab **Scanners** column (`OpenSCAP
 
 Set from **Host Detail → Integrations → Compliance → Default profile**. Pick between the available profiles exposed by the agent (typically `level1_server`, `level2_server`, and possibly `docker-bench` on hosts where Docker is present). This is the profile used for scheduled scans and for ad-hoc scans where no explicit profile is passed (`profile_type=all`).
 
+On a Mac the list holds the NIST mSCP baselines instead, and a scan with no profile runs `cis_lvl1` (**CIS Level 1 (via NIST mSCP mapping)**). Until the Mac has reported its profiles, the picker offers CIS Level 1, CIS Level 2 and NIST 800-53r5 Moderate.
+
 ---
 
 ### Bulk Scans Across the Fleet
@@ -3320,7 +3458,7 @@ For ad-hoc "scan everything right now" operations, use the Bulk Scan modal (open
 
 The modal lets you:
 
-1. Choose a **Profile Type**. `All Profiles`, `OpenSCAP Only`, or `Docker Bench Only`.
+1. Choose a **Profile Type**. `All Profiles`, `OpenSCAP Only`, `Docker Bench Only`, or `mSCP (macOS) Only`.
 2. Tick **Enable Remediation** if you want OpenSCAP to apply remediation scripts during the scan.
 3. Tick the hosts you want to include (or **Select All**).
 4. Click **Scan N Hosts**.
@@ -3367,6 +3505,8 @@ Some supported PatchMon hosts cannot run compliance scanning at all, because the
 | Arch Linux | OpenSCAP is available only from the AUR, and no datastream is published |
 | FreeBSD | No OpenSCAP port and no datastream |
 | Windows | The agent has no compliance integration on Windows |
+
+macOS is not in this table because it needs no install: its NIST mSCP scanner is built into the agent, and **Install Scanner** is refused for Macs with "macOS hosts need no scanner install: mSCP checks are built into the agent".
 
 Everything else in the supported matrix can install the scanner: Debian 10, 12, 13 and 14, Ubuntu 22.04 and 24.04, the RHEL family (Rocky, AlmaLinux, CentOS Stream, Oracle Linux, Fedora, Amazon Linux 2023), and openSUSE.
 
@@ -3480,7 +3620,7 @@ All charts refetch every 2 minutes (or every 30 seconds when there's at least on
 
 #### Profile-type filter
 
-Above the charts is a **profile type** filter with three values: `All Scans` (default), `OpenSCAP`, `Docker Bench`. Switching to OpenSCAP or Docker Bench reveals additional profile-specific panels:
+Above the charts is a **profile type** filter with four values: `All Scans` (default), `OpenSCAP`, `Docker Bench`, `mSCP (macOS)`. The mSCP view shows the macOS scans and the Macs with mSCP enabled; `OpenSCAP` then excludes Macs. Switching to OpenSCAP or Docker Bench reveals additional profile-specific panels:
 
 - **OpenSCAP Analysis**: Rule Results doughnut, Failures by Severity bar, Score Distribution, Scan Freshness.
 - **Docker Bench Analysis**: Rule Results doughnut (pass vs warning), **Warnings by Section** bar (broken down into the CIS Docker Benchmark sections), Score Distribution, Scan Freshness.
@@ -3502,7 +3642,7 @@ The **Hosts** tab shows a row per compliance-enabled host. This is your work lis
 | Passed / Failed / Skipped | Click the count to deep-link into the Scan Results tab, filtered by this host and that status. |
 | Scanner status | `Scanned`, `Enabled`, or `-`; whether the agent has actually produced a scan, has the scanner enabled without results, or has no scanner integration active. |
 | Mode | `Scheduled`, `On-demand`, or `Disabled`: this host's `compliance_mode`. |
-| Scanners | Which scanners are enabled per host: `OpenSCAP`, `Docker`, `OpenSCAP, Docker`, or `-`. |
+| Scanners | Which scanners are enabled per host: `OpenSCAP`, `Docker`, `OpenSCAP, Docker`, or `-`. Macs show `mSCP` in place of `OpenSCAP`. |
 
 Clicking any Passed / Failed / Skipped number pivots you straight into the Scan Results tab with the host and status filters applied, so "click the 12 Failed for hostA" gets you a filtered rule list for that host's latest scan.
 
@@ -3516,7 +3656,7 @@ The **Scan Results** tab (also reachable via the per-host clicks described above
 
 - **Rule title**, **rule reference** (e.g. `xccdf_org.ssgproject.content_rule_...`), **section** (CIS section number for OpenSCAP, bench section for Docker Bench).
 - **Severity** badge (critical / high / medium / low / unknown).
-- **Profile type** badge (OpenSCAP / Docker Bench).
+- **Profile type** badge (OpenSCAP / Docker Bench / mSCP (macOS)).
 - **Hosts passed / failed / warned / total** across the fleet.
 
 Filters above the table: status (pass / fail / warn / error / skipped), severity, profile type, specific host, and full-text search. These all push down to `GET /api/v1/compliance/rules` so the filtering is server-side and consistent with the dashboard drill-down links.
@@ -3594,7 +3734,7 @@ Fix a single failed rule without running a full scan.
 5. The agent runs `oscap xccdf eval --profile <profile> --remediate --rule <rule>` against the SSG datastream, that runs OpenSCAP's targeted remediation script for just that one rule. The profile matches the scan that reported the failure (for example the Debian `standard` profile or `cis_level2_server`), and falls back to `level1_server` when the host has no completed OpenSCAP scan.
 6. The UI shows a toast "Remediation triggered". The next scan (manual or scheduled) should show that rule flipping from Fail to Pass if the fix was successful.
 
-Per-rule remediation is limited to OpenSCAP rules today. Docker Bench does not ship executable remediation scripts in the benchmark. The UI greys out the Remediate button on Docker Bench rules for this reason.
+Per-rule remediation is limited to OpenSCAP rules today. Docker Bench does not ship executable remediation scripts in the benchmark. The UI greys out the Remediate button on Docker Bench rules for this reason. macOS (mSCP) rules are report-only too, and the server refuses remediation for Macs.
 
 #### 2. In-scan remediation
 
@@ -3700,6 +3840,7 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `host_down` | host | The host's agent WebSocket has been disconnected for longer than the `host_down` threshold (default 30 seconds, configurable in **Reporting → Alert Lifecycle**), or the host has not reported within that threshold during a periodic check. Displayed as **Host Agent Down**. |
 | `host_recovered` | host | A previously-down host's agent reconnects or its agent starts reporting again. Displayed as **Host Agent Recovered**. |
 | `host_enrolled` | host | A new host is successfully enrolled |
+| `host_reenrolled` | host | An enrolled Mac is re-enrolled (`enroll --force` or **Re-enrol…** in the menu bar app) and its agent notifies this server first. Displayed as **Host re-enrolled**, with the new server's address and the macOS user who did it. **Warning** when the Mac moved to another server, **Informational** when it re-enrolled with the same server. On by default and routed to Internal Alerts; add a route in **Settings → Alert Channels** (event type **Host re-enrolled**) to send it to email, chat or other destinations. The notice is best effort: a Mac that cannot reach this server when it re-enrols raises nothing, so watch for **Host Agent Down** too |
 | `host_deleted` | host | A host is removed from the inventory |
 | `host_security_updates_exceeded` | security | A host has more security updates than the configured threshold |
 | `host_pending_updates_exceeded` | security | A host has more pending updates than the configured threshold |
@@ -4410,7 +4551,7 @@ The **Terminal** tab on the host detail page is only shown to users whose role h
 1. Go to **Hosts** and click the host you want to connect to.
 2. On the **Host Detail** page, open the **Terminal** tab (or click the **SSH Terminal** button in the header).
 3. Pick the **Connection mode** (Direct or Proxy).
-4. Enter the SSH **username** (defaults to `root`, or `Administrator` on Windows hosts; the last-used username per host is cached in your browser's local storage and takes precedence).
+4. Enter the SSH **username** (defaults to `root`, or `Administrator` on Windows hosts; on a Mac it starts empty with the hint "Your macOS username". The last-used username per host is cached in your browser's local storage and takes precedence).
 5. Choose an **Authentication method**:
    - **Password**: type the host password.
    - **Key**: paste the private key (OpenSSH or PEM format) and the passphrase if encrypted.
@@ -4419,6 +4560,16 @@ The **Terminal** tab on the host detail page is only shown to users whose role h
 8. Click **Connect**.
 
 Once the green *"SSH connection established"* line appears, the terminal is live and interactive.
+
+#### Connecting to a Mac
+
+On a Mac the connection form shows a **Connecting to a Mac** panel with three steps:
+
+1. Turn on **Remote Login** in **System Settings → General → Sharing** on the Mac.
+2. For Proxy mode, set `ssh-proxy-enabled: true` in `/etc/patchmon/config.yml` on the Mac, then restart the agent with `sudo launchctl kickstart -k system/net.patchmon.agent`.
+3. Sign in with your macOS user name. The root account is disabled on macOS.
+
+The Operator Guide section *Remote terminal on macOS* has the details.
 
 Your SSH credentials are **never stored** by the server or browser. They are sent over the authenticated WebSocket once at connect time and held in browser state only for the life of the session. Disconnecting clears them from memory.
 

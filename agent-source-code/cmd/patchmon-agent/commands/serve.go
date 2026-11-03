@@ -217,6 +217,10 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 
 // runServiceLoop is the main service loop. stopCh signals shutdown (nil = run forever on Unix)
 func runServiceLoop(stopCh <-chan struct{}) error {
+	if runtime.GOOS == "darwin" && !waitForMacOSEnrolment(stopCh) {
+		return nil
+	}
+
 	// Starting on defaults when the file is present but unparseable means an
 	// empty patchmon_server, so every call fails and the agent reports nothing.
 	// Fail visibly instead of running blind.
@@ -258,6 +262,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 
 	httpClient := client.New(cfgManager, logger)
 	ctx := context.Background()
+	if runtime.GOOS == "darwin" {
+		startMacToolsInstaller(ctx)
+	}
 
 	// Get api_id for offset calculation
 	apiID := cfgManager.GetCredentials().APIID
@@ -511,9 +518,12 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				go func(msg wsMsg) {
 					defer endPatchRun()
 					var err error
-					if runtime.GOOS == "windows" {
+					switch runtime.GOOS {
+					case "windows":
 						err = runPatchWindows(msg.patchRunID, msg.windowsPatch, msg.patchParseError)
-					} else {
+					case "darwin":
+						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.macosScope)
+					default:
 						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun)
 					}
 					switch {
@@ -770,6 +780,10 @@ func (a *ssgClientAdapter) DownloadSSGContent(ctx context.Context, filename, des
 // A server with no content is reported as a failure rather than worked around,
 // so the operator sees it in the UI instead of the fleet silently drifting.
 func upgradeSSGContent(targetVersion string) error {
+	if runtime.GOOS == "darwin" {
+		logger.Info("SSG content is not used on macOS; ignoring upgrade_ssg")
+		return nil
+	}
 	httpClient := client.New(cfgManager, logger)
 	complianceInteg := compliance.New(logger)
 
@@ -902,6 +916,9 @@ const installRefusedMessage = "Compliance is disabled on this host; scanner inst
 // runInstallScanner installs OpenSCAP and SSG content (apt/dnf install, update SSG) and reports status via HTTP
 // Sends granular install events so the frontend can display real-time progress.
 func runInstallScanner() error {
+	if runtime.GOOS == "darwin" {
+		return runInstallMSCP()
+	}
 	httpClient := client.New(cfgManager, logger)
 	ctx := context.Background()
 	enabled := cfgManager.IsIntegrationEnabled("compliance")
@@ -1172,7 +1189,9 @@ func reportIntegrationStatus(ctx context.Context) {
 	httpClient := client.New(cfgManager, logger)
 
 	// Report compliance integration status if enabled
-	if cfgManager.IsIntegrationEnabled("compliance") {
+	if cfgManager.IsIntegrationEnabled("compliance") && runtime.GOOS == "darwin" {
+		reportMSCPIntegrationStatus(ctx, httpClient)
+	} else if cfgManager.IsIntegrationEnabled("compliance") {
 		// Create scanners to check actual availability
 		openscapScanner := compliance.NewOpenSCAPScanner(logger)
 		dockerBenchScanner := compliance.NewDockerBenchScanner(logger)
@@ -1427,6 +1446,7 @@ type wsMsg struct {
 	packageNames    []string
 	dryRun          bool
 	windowsPatch    packages.WindowsPatchRequest
+	macosScope      packages.MacOSPatchScope
 	patchParseError string
 	sshProxyData    string // SSH input data
 	// RDP proxy fields
@@ -1452,6 +1472,15 @@ var (
 	// Docker container names: alphanumeric, underscores, hyphens (e.g., my-container, container_1)
 	validDockerContainerPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_\-]*$`)
 )
+
+// validPatchPackageName keeps the apt pattern for every platform except macOS,
+// whose Homebrew names and softwareupdate labels need a separate validator.
+func validPatchPackageName(name string) bool {
+	if runtime.GOOS == "darwin" {
+		return packages.ValidMacOSPackageName(name)
+	}
+	return validAptPackagePattern.MatchString(name)
+}
 
 // validateProfileID validates a compliance profile ID to prevent command injection
 func validateProfileID(profileID string) error {
@@ -1833,11 +1862,13 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	globalWsConnMu.Lock()
 	globalWsConn = conn
 	globalWsConnMu.Unlock()
+	statusSetConnected(true)
 	defer func() {
 		globalWsConnMu.Lock()
 		globalWsConn = nil
 		globalWsConnMu.Unlock()
 		closeRDPProxySessionsForConn(conn)
+		statusSetConnected(false)
 	}()
 
 	// Create a goroutine to send compliance scan progress updates through WebSocket
@@ -1927,6 +1958,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			DryRun         bool                          `json:"dry_run"`
 			Targets        []packages.WindowsPatchTarget `json:"targets"`
 			IncludeUpdates *bool                         `json:"include_updates"`
+			MacOSScope     *packages.MacOSPatchScopeJSON `json:"macos_scope"`
 			IncludeApps    *bool                         `json:"include_apps"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
@@ -1996,7 +2028,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			var packageNames []string
 			if len(payload.PackageNames) > 0 {
 				for _, n := range payload.PackageNames {
-					if validAptPackagePattern.MatchString(n) {
+					if validPatchPackageName(n) {
 						packageNames = append(packageNames, n)
 					} else {
 						logger.WithError(fmt.Errorf("invalid package name")).WithField("package_name", logutil.Sanitize(n)).Warn("Invalid package name in run_patch package_names")
@@ -2007,7 +2039,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 					continue
 				}
 			} else if payload.PackageName != "" {
-				if validAptPackagePattern.MatchString(payload.PackageName) {
+				if validPatchPackageName(payload.PackageName) {
 					packageNames = []string{payload.PackageName}
 				} else {
 					logger.WithError(fmt.Errorf("invalid package name")).WithField("package_name", logutil.Sanitize(payload.PackageName)).Warn("Invalid package_name in run_patch")
@@ -2029,6 +2061,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				patchType:    patchType,
 				packageNames: packageNames,
 				dryRun:       payload.DryRun,
+				macosScope:   payload.MacOSScope.Scope(),
 			})
 		case "compliance_scan":
 			// Validate profile ID to prevent command injection
@@ -2485,6 +2518,12 @@ var patchStepWaitDelay = 30 * time.Second
 func runStreamingPatchStep(ctx context.Context, sink *streamSink, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = env
+	return runStreamingPatchCmd(sink, cmd)
+}
+
+// runStreamingPatchCmd is runStreamingPatchStep for a command the caller has
+// already built with exec.CommandContext, environment and credentials set.
+func runStreamingPatchCmd(sink *streamSink, cmd *exec.Cmd) (string, error) {
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
@@ -3179,6 +3218,7 @@ func sendComplianceProgress(phase, profileName, message string, progress float64
 // ctx can be cancelled from the server (e.g. user clicks Cancel) to abort the scan.
 // Run scan now works for both on-demand and scheduled compliance modes.
 func runComplianceScanWithOptions(ctx context.Context, options *models.ComplianceScanOptions) error {
+	defer statusRecordCompliance()
 	profileName := options.ProfileID
 	if profileName == "" {
 		profileName = "default"
@@ -3210,7 +3250,11 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	}
 
 	// Send progress: evaluating
-	sendComplianceProgress("evaluating", profileName, "Running OpenSCAP evaluation (this may take several minutes)...", 15, "")
+	evaluatingMsg := "Running OpenSCAP evaluation (this may take several minutes)..."
+	if runtime.GOOS == "darwin" {
+		evaluatingMsg = "Running NIST mSCP evaluation (this may take a few minutes)..."
+	}
+	sendComplianceProgress("evaluating", profileName, evaluatingMsg, 15, "")
 
 	// Run the scan with options (25 min max; ctx can cancel earlier)
 	scanCtx, timeoutCancel := context.WithTimeout(ctx, 25*time.Minute)

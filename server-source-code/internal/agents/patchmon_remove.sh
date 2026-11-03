@@ -68,6 +68,128 @@ if [ "$(id -u)" -ne 0 ]; then
    error "This script must be run as root (use sudo)"
 fi
 
+DARWIN_MANAGED_PREFS="/Library/Managed Preferences/net.patchmon.agent.plist"
+
+darwin_managed_prefs_trusted() {
+    [ -f "$DARWIN_MANAGED_PREFS" ] && [ ! -L "$DARWIN_MANAGED_PREFS" ] || return 1
+    [ "$(stat -f %u "$DARWIN_MANAGED_PREFS")" = "0" ] || return 1
+    _mode=$(stat -f %Lp "$DARWIN_MANAGED_PREFS") || return 1
+    [ $((0$_mode & 022)) -eq 0 ]
+}
+
+darwin_managed_pref() {
+    /usr/bin/plutil -extract "$1" xml1 -o - "$DARWIN_MANAGED_PREFS" 2>/dev/null | sed -n '/<plist/{n;p;q;}'
+}
+
+# Must accept exactly what the agent's plistBool accepts.
+darwin_plist_lock_set() {
+    darwin_managed_prefs_trusted || return 1
+    _v=$(darwin_managed_pref EnrolmentLocked | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    case "$_v" in
+        "<true/>") return 0 ;;
+        "<integer>"*[1-9]*"</integer>") return 0 ;;
+        "<string>"*"</string>")
+            _v=${_v#<string>}
+            _v=${_v%</string>}
+            case "$(printf '%s' "$_v" | tr '[:upper:]' '[:lower:]')" in
+                true|yes|1) return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
+darwin_enrolment_locked() {
+    if [ -x "$1" ]; then
+        _status=$("$1" service status 2>/dev/null || true)
+        case "$_status" in
+            *'"enrolment_locked":true'*|*'"enrolment_locked": true'*) return 0 ;;
+            *'"enrolment_locked"'*) return 1 ;;
+        esac
+    fi
+    darwin_plist_lock_set
+}
+
+remove_darwin() {
+    _label="net.patchmon.agent"
+    _bin_dir="/usr/local/libexec/patchmon"
+    _bin="$_bin_dir/patchmon-agent"
+    _plist="/Library/LaunchDaemons/$_label.plist"
+    _link="/usr/local/bin/patchmon-agent"
+    _app="/Applications/PatchMon Agent.app"
+    _remaining=0
+
+    if darwin_enrolment_locked "$_bin"; then
+        printf '%s\n' "Enrolment is locked by your organisation's device management profile. Remove the PatchMon profile via MDM to change it." >&2
+        exit 1
+    fi
+
+    info "🛑 Stopping PatchMon service..."
+    if [ -x "$_bin" ] && "$_bin" service uninstall; then
+        success "✓ LaunchDaemon removed"
+    fi
+    if launchctl print "system/$_label" >/dev/null 2>&1; then
+        launchctl bootout "system/$_label" >/dev/null 2>&1 || true
+    fi
+    rm -f "$_plist"
+
+    _proc_re='^([^ ]*/)?patchmon-agent( |$)'
+    if pgrep -f "$_proc_re" >/dev/null 2>&1; then
+        warning "Stopping remaining patchmon-agent processes..."
+        pkill -f "$_proc_re" 2>/dev/null || true
+        sleep 2
+        pkill -9 -f "$_proc_re" 2>/dev/null || true
+    fi
+
+    if [ -d "$_app" ]; then
+        info "📄 Removing $_app..."
+        pkill -f "^$_app/" 2>/dev/null || true
+        rm -rf "$_app"
+    fi
+    for _receipt in net.patchmon.agent.pkg net.patchmon.agent.app.pkg; do
+        if pkgutil --pkg-info "$_receipt" >/dev/null 2>&1; then
+            pkgutil --forget "$_receipt" >/dev/null 2>&1 || true
+        fi
+    done
+
+    info "📄 Removing agent binary..."
+    if [ -L "$_link" ] && [ "$(readlink "$_link")" = "$_bin" ]; then
+        rm -f "$_link"
+    fi
+    rm -rf "$_bin_dir"
+
+    info "📁 Removing configuration, logs and status files..."
+    if [ -d /etc/patchmon ] && [ "$SILENT_MODE" -eq 0 ]; then
+        ls -la /etc/patchmon/ 2>/dev/null | grep -v "^total" | while read -r line; do
+            echo "   $line"
+        done
+    fi
+    rm -rf /etc/patchmon "/Library/Logs/PatchMon" "/Library/Application Support/PatchMon"
+
+    info "🔍 Verifying removal..."
+    for _p in "$_bin_dir" "$_plist" "$_app" /etc/patchmon "/Library/Logs/PatchMon" "/Library/Application Support/PatchMon"; do
+        if [ -e "$_p" ]; then
+            _remaining=$((_remaining + 1))
+        fi
+    done
+    if launchctl print "system/$_label" >/dev/null 2>&1; then
+        _remaining=$((_remaining + 1))
+    fi
+
+    if [ "$_remaining" -eq 0 ]; then
+        success "✅ PatchMon has been completely removed from the system!"
+    else
+        warning "⚠️  Some PatchMon files may still remain ($_remaining items)"
+    fi
+    success "🎉 PatchMon removal completed!"
+}
+
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+    info "🗑️  Starting PatchMon Agent Removal (macOS)..."
+    remove_darwin
+    exit 0
+fi
+
 info "🗑️  Starting PatchMon Agent Removal..."
 [ "$SILENT_MODE" -eq 0 ] && echo ""
 

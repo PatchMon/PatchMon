@@ -7,6 +7,7 @@ import {
 	Clock,
 	Container,
 	History,
+	Laptop,
 	ListChecks,
 	PieChart as PieChartIcon,
 	Play,
@@ -56,11 +57,18 @@ import { useToast } from "../contexts/ToastContext";
 import { useTabParam } from "../hooks/useTabParam";
 import { adminHostsAPI, settingsAPI } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
+import {
+	MSCP_REPORT_ONLY_NOTE,
+	PROFILE_TYPE_LABELS,
+	PROFILE_TYPES,
+	profileTypeLabel,
+} from "../utils/complianceProfiles";
 import { hostComplianceStatus } from "../utils/complianceStatus";
 import {
 	deriveReportingStateByTime,
 	hasNeverReported,
 } from "../utils/hostStatus";
+import { isMacOSHost } from "../utils/macosAgent";
 
 // Custom tooltip component for consistent styling across all charts
 const CustomTooltip = ({ active, payload, label, type }) => {
@@ -90,6 +98,9 @@ const CustomTooltip = ({ active, payload, label, type }) => {
 					} else if (name === "dockerBench") {
 						name = "Docker Bench";
 						color = "#3b82f6";
+					} else if (name === "mscp") {
+						name = "mSCP (macOS)";
+						color = "#8b5cf6";
 					} else if (name === "count") {
 						name = "Scans";
 					} else if (name === "host_count") {
@@ -154,10 +165,7 @@ const Compliance = () => {
 
 	const urlProfileType = searchParams.get("profile_type");
 	useEffect(() => {
-		if (
-			urlProfileType &&
-			["openscap", "docker-bench"].includes(urlProfileType)
-		) {
+		if (urlProfileType && PROFILE_TYPES.includes(urlProfileType)) {
 			setProfileTypeFilter(urlProfileType);
 		}
 	}, [urlProfileType]);
@@ -194,10 +202,10 @@ const Compliance = () => {
 	const cancelledHostIds = useRef(new Set());
 	const [profileTypeFilter, setProfileTypeFilter] = useState(() => {
 		const urlProfileType = searchParams.get("profile_type");
-		if (urlProfileType && ["openscap", "docker-bench"].includes(urlProfileType))
+		if (urlProfileType && PROFILE_TYPES.includes(urlProfileType))
 			return urlProfileType;
 		return "all";
-	}); // "all", "openscap", "docker-bench"
+	}); // "all", "openscap", "docker-bench", "mscp"
 	const [tableFilter, setTableFilter] = useState(null); // null = compliance-enabled only, 'never-scanned' = only never-scanned hosts
 
 	// Fetch active/running scans first so we can use it for dashboard refetch rate
@@ -457,11 +465,18 @@ const Compliance = () => {
 	// latest scan, so the filter matches on scanner enablement. Note
 	// docker_enabled is the Docker integration and is not the same thing as
 	// Docker Bench scanning.
+	const isMacRow = (row) =>
+		row.is_macos ??
+		(row.os_type
+			? isMacOSHost({ os_type: row.os_type })
+			: row.score_scan_type === "mscp");
 	const matchesProfileType = (row) => {
 		if (profileTypeFilter === "openscap")
-			return row.compliance_openscap_enabled;
+			return row.compliance_openscap_enabled && !isMacRow(row);
 		if (profileTypeFilter === "docker-bench")
 			return row.compliance_docker_bench_enabled;
+		if (profileTypeFilter === "mscp")
+			return row.compliance_openscap_enabled && isMacRow(row);
 		return true;
 	};
 	const hostsTableRows = (
@@ -482,6 +497,7 @@ const Compliance = () => {
 	const dockerBenchStats = profile_type_stats?.find(
 		(p) => p.type === "docker-bench",
 	);
+	const mscpStats = profile_type_stats?.find((p) => p.type === "mscp");
 
 	// Calculate filtered summary based on selected tab
 	const getFilteredSummary = () => {
@@ -489,7 +505,11 @@ const Compliance = () => {
 			return summary;
 		}
 		const stats =
-			profileTypeFilter === "openscap" ? openscapStats : dockerBenchStats;
+			profileTypeFilter === "openscap"
+				? openscapStats
+				: profileTypeFilter === "mscp"
+					? mscpStats
+					: dockerBenchStats;
 		if (!stats) return null;
 
 		// Calculate pass rate
@@ -537,9 +557,9 @@ const Compliance = () => {
 
 	// Get display name for current filter
 	const getFilterDisplayName = () => {
-		if (profileTypeFilter === "openscap") return "OpenSCAP";
-		if (profileTypeFilter === "docker-bench") return "Docker Bench";
-		return "All Scans";
+		return profileTypeFilter === "all"
+			? "All Scans"
+			: profileTypeLabel(profileTypeFilter);
 	};
 
 	const clearProfileTypeFilter = () => {
@@ -858,12 +878,9 @@ const Compliance = () => {
 																<span className="text-xs font-medium">
 																	{active_scan?.isPending
 																		? "Starting..."
-																		: active_scan?.profileType ===
-																				"docker-bench"
-																			? "Docker Bench"
-																			: active_scan?.profileType === "openscap"
-																				? "OpenSCAP"
-																				: "Scanning..."}
+																		: PROFILE_TYPE_LABELS[
+																				active_scan?.profileType
+																			] || "Scanning..."}
 																</span>
 															</span>
 														) : (
@@ -948,13 +965,19 @@ const Compliance = () => {
 														)}
 													</td>
 													<td className="px-4 py-2 whitespace-nowrap text-secondary-700 dark:text-white">
-														{row.compliance_enabled && row.docker_enabled
-															? "OpenSCAP, Docker"
-															: row.compliance_enabled
-																? "OpenSCAP"
-																: row.docker_enabled
-																	? "Docker"
-																	: " -"}
+														{(() => {
+															const osScanner = isMacRow(row)
+																? "mSCP"
+																: "OpenSCAP";
+															return row.compliance_enabled &&
+																row.docker_enabled
+																? `${osScanner}, Docker`
+																: row.compliance_enabled
+																	? osScanner
+																	: row.docker_enabled
+																		? "Docker"
+																		: " -";
+														})()}
 													</td>
 												</tr>
 											);
@@ -1034,6 +1057,14 @@ const Compliance = () => {
 												Enable Remediation
 											</label>
 										</div>
+										{bulkScanOptions.enableRemediation &&
+											allHosts.some(
+												(h) => selectedHosts.includes(h.id) && isMacOSHost(h),
+											) && (
+												<p className="w-full text-xs text-secondary-300">
+													{MSCP_REPORT_ONLY_NOTE}
+												</p>
+											)}
 									</div>
 								</div>
 
@@ -1226,7 +1257,9 @@ const Compliance = () => {
 												? "bg-yellow-900/30 border-yellow-700/50 hover:border-yellow-500"
 												: scan.profileType === "docker-bench"
 													? "bg-blue-900/20 border-blue-700/50 hover:border-blue-500"
-													: "bg-green-900/20 border-green-700/50 hover:border-green-500"
+													: scan.profileType === "mscp"
+														? "bg-purple-900/20 border-purple-700/50 hover:border-purple-500"
+														: "bg-green-900/20 border-green-700/50 hover:border-green-500"
 										}`}
 									>
 										<div className="flex items-center justify-between mb-2">
@@ -1257,16 +1290,16 @@ const Compliance = () => {
 														? "bg-yellow-900/50 text-yellow-300"
 														: scan.profileType === "docker-bench"
 															? "bg-blue-900/50 text-blue-300"
-															: "bg-green-900/50 text-green-300"
+															: scan.profileType === "mscp"
+																? "bg-purple-900/50 text-purple-300"
+																: "bg-green-900/50 text-green-300"
 												}`}
 											>
 												{scan.isPending
 													? "Triggering..."
-													: scan.profileType === "docker-bench"
-														? "Docker Bench"
-														: scan.profileType === "openscap"
-															? "OpenSCAP"
-															: scan.profileType || "Scanning..."}
+													: PROFILE_TYPE_LABELS[scan.profileType] ||
+														scan.profileType ||
+														"Scanning..."}
 											</span>
 											<span className="text-xs">
 												Started{" "}
@@ -1288,6 +1321,8 @@ const Compliance = () => {
 								<div className="flex items-center gap-2">
 									{profileTypeFilter === "openscap" ? (
 										<Server className="h-5 w-5 text-green-400" />
+									) : profileTypeFilter === "mscp" ? (
+										<Laptop className="h-5 w-5 text-purple-400" />
 									) : (
 										<Container className="h-5 w-5 text-blue-400" />
 									)}
@@ -1303,7 +1338,9 @@ const Compliance = () => {
 								className={`card p-4 sm:p-5 border-2 ${
 									profileTypeFilter === "openscap"
 										? "border-green-700/50"
-										: "border-blue-700/50"
+										: profileTypeFilter === "mscp"
+											? "border-purple-700/50"
+											: "border-blue-700/50"
 								}`}
 							>
 								<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-6">
@@ -1384,7 +1421,8 @@ const Compliance = () => {
 										</p>
 									</div>
 								</div>
-								{profileTypeFilter === "docker-bench" &&
+								{(profileTypeFilter === "docker-bench" ||
+									profileTypeFilter === "mscp") &&
 									filteredSummary.total_rules > 0 && (
 										<div className="mt-4 pt-4 border-t border-secondary-700 text-center">
 											<span className="text-sm text-white">Warning Rate: </span>

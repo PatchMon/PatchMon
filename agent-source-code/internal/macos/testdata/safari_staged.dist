@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="1">
+    <title>SU_TITLE</title>
+    <choice id="su" versStr="SU_VERS">
+        <pkg-ref id="Safari27.0TahoeAuto">Safari27.0TahoeAuto.pkg</pkg-ref>
+    </choice>
+</installer-gui-script>

@@ -471,8 +471,8 @@ ii  linux-image-6.18.39+rpt-rpi-v8:arm64 1:6.18.39-1+rpt1                       
 }
 
 func TestZyppRebootFlag(t *testing.T) {
-	if runtime.GOOS == "windows" || isAlpine() {
-		t.Skip("the zypp reboot flag is read on non-Alpine Unix hosts")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || isAlpine() {
+		t.Skip("the zypp reboot flag is read on non-Alpine Linux and BSD hosts")
 	}
 	if _, err := os.Stat("/var/run/reboot-required"); err == nil {
 		t.Skip("host has the Debian reboot flag")

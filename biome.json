@@ -14,7 +14,8 @@
 			"!**/node_modules",
 			"!**/*.min.js",
 			"!**/*.css",
-			"!**/swagger_output.json"
+			"!**/swagger_output.json",
+			"!**/compliance/mscp/data"
 		]
 	},
 	"formatter": {

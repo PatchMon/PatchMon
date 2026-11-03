@@ -208,6 +208,7 @@ INSERT INTO host_packages (
     wua_guid, wua_kb, wua_severity, wua_categories,
     wua_description, wua_support_url, wua_revision_number,
     winget_id, winget_pinned, winget_store_app, wua_browse_only, wua_update_type,
+    installed_on_request, homepage, deprecated, disabled, deprecation_reason, auto_updates, category,
     last_checked
 )
 SELECT
@@ -227,6 +228,13 @@ SELECT
     winget_store_app,
     wua_browse_only,
     NULLIF(wua_update_type, '')          AS wua_update_type,
+    installed_on_request,
+    NULLIF(homepage, '')                 AS homepage,
+    COALESCE(deprecated, false),
+    COALESCE(disabled, false),
+    NULLIF(deprecation_reason, '')       AS deprecation_reason,
+    COALESCE(auto_updates, false),
+    NULLIF(category, '')                 AS category,
     NOW()
 FROM jsonb_to_recordset(sqlc.arg('payload')::jsonb)
     AS t(
@@ -238,7 +246,10 @@ FROM jsonb_to_recordset(sqlc.arg('payload')::jsonb)
         wua_categories jsonb,
         wua_description text, wua_support_url text,
         wua_revision_number int,
-        winget_id text, winget_pinned boolean, winget_store_app boolean, wua_browse_only boolean, wua_update_type text
+        winget_id text, winget_pinned boolean, winget_store_app boolean, wua_browse_only boolean, wua_update_type text,
+        installed_on_request boolean,
+        homepage text, deprecated boolean, disabled boolean, deprecation_reason text, auto_updates boolean,
+        category text
     )
 ORDER BY package_id;
 

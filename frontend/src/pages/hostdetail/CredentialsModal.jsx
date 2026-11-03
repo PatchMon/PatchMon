@@ -10,9 +10,17 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
+import MacOSPackageInstall from "../../components/macos/MacOSPackageInstall";
+import OptionToggle from "../../components/macos/OptionToggle";
+import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
+import {
+	isMacOSHost,
+	MAC_TOOLS_HINT,
+	MAC_TOOLS_LABEL,
+} from "../../utils/macosAgent";
 import WaitingForConnection from "./WaitingForConnection";
 
 const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
@@ -25,6 +33,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	const [forceInstall, setForceInstall] = useState(false);
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
+	const [macTools, setMacTools] = useState(true);
 	const [regeneratedCredentials, setRegeneratedCredentials] = useState(null);
 	const [isRegenerating, setIsRegenerating] = useState(false);
 	const [showWaitingScreen, setShowWaitingScreen] = useState(false);
@@ -83,13 +92,17 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	};
 
 	// Helper function to get the install URL (OS-specific)
+	const isMacHost = isMacOSHost(host);
+
 	const getInstallUrl = () => {
 		const base = `${serverUrl}/api/v1/hosts/install`;
 		const params = new URLSearchParams();
 		if (host?.expected_platform === "freebsd") params.set("os", "freebsd");
 		if (host?.expected_platform === "windows" || host?.os_type === "windows")
 			params.set("os", "windows");
-		if (forceInstall && host?.expected_platform !== "windows")
+		if (isMacHost) params.set("os", "darwin");
+		if (isMacHost && macTools) params.set("mac_tools", "1");
+		if (forceInstall && host?.expected_platform !== "windows" && !isMacHost)
 			params.set("force", "true");
 		const qs = params.toString();
 		return qs ? `${base}?${qs}` : base;
@@ -99,7 +112,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	const getShellCommand = () => {
 		const use_sudo = host?.expected_platform !== "freebsd";
 		const base = use_sudo ? "sudo sh" : "sh";
-		return forceInstall ? `${base} -s -- --force` : base;
+		return forceInstall && !isMacHost ? `${base} -s -- --force` : base;
 	};
 
 	const isWindowsHost =
@@ -272,6 +285,31 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 				{/* Tab Content */}
 				{activeTab === "quick-install" && (
 					<div className="space-y-4">
+						{isMacHost && (
+							<div className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-3 md:p-4">
+								<div className="flex items-center gap-2 mb-3">
+									<h4 className="text-xs md:text-sm font-medium text-secondary-900 dark:text-white">
+										macOS installer package
+									</h4>
+									<AlphaBadge />
+								</div>
+								<OptionToggle
+									checked={macTools}
+									onChange={setMacTools}
+									label={MAC_TOOLS_LABEL}
+									hint={MAC_TOOLS_HINT}
+								/>
+								<p className="text-xs text-secondary-500 dark:text-secondary-300 mb-3">
+									Applies to the installer package and the one-line command
+									below.
+								</p>
+								<MacOSPackageInstall
+									hostId={host.id}
+									apiKey={hasValidPlaintextKey ? effectiveApiKey : null}
+									macTools={macTools}
+								/>
+							</div>
+						)}
 						<div className="bg-primary-50 dark:bg-primary-900 border border-primary-200 dark:border-primary-700 rounded-lg p-3 md:p-4">
 							<h4 className="text-xs md:text-sm font-medium text-primary-900 dark:text-primary-200 mb-2">
 								One-Line Installation
@@ -282,7 +320,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 							</p>
 
 							{/* Force Install Toggle (Linux/FreeBSD only) */}
-							{!isWindowsHost && (
+							{!isWindowsHost && !isMacHost && (
 								<div className="mb-3">
 									<Toggle
 										size="sm"

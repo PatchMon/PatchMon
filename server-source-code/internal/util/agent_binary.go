@@ -48,6 +48,8 @@ var agentBinaryNames = map[string]string{
 	"freebsd/arm":   "patchmon-agent-freebsd-arm",
 	"windows/amd64": "patchmon-agent-windows-amd64.exe",
 	"windows/arm64": "patchmon-agent-windows-arm64.exe",
+	"darwin/amd64":  "patchmon-agent-darwin-amd64",
+	"darwin/arm64":  "patchmon-agent-darwin-arm64",
 }
 
 // AgentBinaryName returns the on-disk binary name for an os/arch pair, and
@@ -246,6 +248,8 @@ func versionFromExec(ctx context.Context, binaryPath string) string {
 	switch {
 	case strings.Contains(name, "freebsd"):
 		binaryOS = "freebsd"
+	case strings.Contains(name, "darwin"):
+		binaryOS = "darwin"
 	case strings.Contains(name, "windows"), strings.HasSuffix(name, ".exe"):
 		binaryOS = "windows"
 	}

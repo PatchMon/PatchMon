@@ -26,6 +26,13 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import {
+	BrewStatusBadges,
+	HomepageLink,
+	MacPackageSourceBadge,
+	MacPackageSourceIcon,
+	PossibleAppStoreUpdate,
+} from "../components/macos/MacPackageSourceBadge";
 import PatchWizard from "../components/PatchWizard";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
@@ -34,9 +41,15 @@ import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { formatRelativeTime, packagesAPI } from "../utils/api";
 import {
+	APP_STORE_PATCH_NOTE,
+	firstMacHostRow,
+	macRowSource,
+} from "../utils/macosAgent";
+import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
 } from "../utils/patchSupport";
+
 import {
 	hostOsType,
 	isBlockedUpdateReason,
@@ -405,9 +418,23 @@ const PackageDetail = () => {
 					<span className="sm:hidden">Back</span>
 				</button>
 				<ChevronRight className="h-4 w-4 text-secondary-400 hidden sm:block" />
+				<MacPackageSourceIcon
+					pkg={pkg}
+					hostRow={firstMacHostRow(packageData.host_packages)}
+					className="h-6 w-6"
+				/>
 				<h1 className="text-lg sm:text-xl font-semibold text-secondary-900 dark:text-white truncate">
 					{pkg.name}
 				</h1>
+				<MacPackageSourceBadge
+					pkg={pkg}
+					hostRow={firstMacHostRow(packageData.host_packages)}
+				/>
+				<BrewStatusBadges
+					pkg={pkg}
+					hostRow={firstMacHostRow(packageData.host_packages)}
+					interactive
+				/>
 				{stats.updatesNeeded > 0 ? (
 					stats.securityUpdates > 0 ? (
 						<span className="badge-danger flex items-center gap-1">
@@ -532,6 +559,13 @@ const PackageDetail = () => {
 				<p className="text-sm text-secondary-600 dark:text-white">
 					{pkg.description || "No description available."}
 				</p>
+				<div className="mt-2 empty:hidden">
+					<HomepageLink
+						pkg={pkg}
+						hostRow={firstMacHostRow(packageData.host_packages)}
+						variant="button"
+					/>
+				</div>
 			</div>
 
 			{/* Hosts / Activity Tabs */}
@@ -734,6 +768,10 @@ const PackageDetail = () => {
 																	className="text-xs"
 																/>
 															)}
+															<PossibleAppStoreUpdate
+																pkg={pkg}
+																hostRow={host}
+															/>
 															<WindowsBadges host={host} />
 														</div>
 													</div>
@@ -903,6 +941,10 @@ const PackageDetail = () => {
 															) : (
 																<UpToDateBadge host={host} className="w-fit" />
 															)}
+															<PossibleAppStoreUpdate
+																pkg={pkg}
+																hostRow={host}
+															/>
 															<div className="flex flex-wrap gap-1 mt-1 empty:hidden">
 																<WindowsBadges host={host} />
 															</div>
@@ -1089,6 +1131,11 @@ const PackageDetail = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={[patchConfirmTarget.packageName]}
+					notice={
+						macRowSource(pkg, patchConfirmTarget.host) === "app-store"
+							? APP_STORE_PATCH_NOTE
+							: undefined
+					}
 					lockHosts
 					lockPackages
 					presetHosts={[
@@ -1121,6 +1168,12 @@ const PackageDetail = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={[pkg.name]}
+					notice={
+						macRowSource(pkg, firstMacHostRow(packageData.host_packages)) ===
+						"app-store"
+							? APP_STORE_PATCH_NOTE
+							: undefined
+					}
 					restrictHostIds={selectedHostIds}
 					onSuccess={(mode, info) => {
 						handlePatchWizardSuccess(mode, info);

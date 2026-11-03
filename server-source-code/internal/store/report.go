@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -96,6 +98,13 @@ type ReportPackage struct {
 	WingetID          string   `json:"wingetId,omitempty"`
 	WingetPinned      bool     `json:"wingetPinned,omitempty"`
 	WingetStoreApp    bool     `json:"wingetStoreApp,omitempty"`
+	// macOS (Homebrew) metadata, stored only for macOS hosts.
+	Homepage           string `json:"homepage,omitempty"`
+	Deprecated         bool   `json:"deprecated,omitempty"`
+	Disabled           bool   `json:"disabled,omitempty"`
+	DeprecationReason  string `json:"deprecationReason,omitempty"`
+	AutoUpdates        bool   `json:"autoUpdates,omitempty"`
+	InstalledOnRequest *bool  `json:"installedOnRequest,omitempty"`
 }
 
 // ReportRepository is a single repository from the agent report.
@@ -699,7 +708,12 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 	//      DeleteHostPackagesByHostID has already cleared this host's rows,
 	//      so no ON CONFLICT path is needed.
 	if sections.Packages && len(payload.Packages) > 0 {
-		pkgPayload, err := buildPackageUpsertPayload(payload.Packages)
+		macOS := IsMacOSHost(&payload.PackageManager, payload.OSType)
+		upsertInput := payload.Packages
+		if macOS {
+			upsertInput = withoutCategories(payload.Packages)
+		}
+		pkgPayload, err := buildPackageUpsertPayload(upsertInput)
 		if err != nil {
 			return nil, fmt.Errorf("build package upsert payload: %w", err)
 		}
@@ -734,7 +748,7 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 		// errors if any payload.Packages name is still missing from nameToID.
 
 		hpPayload, err := buildHostPackagesPayload(hostID, payload.Packages, nameToID,
-			reposByName, reposByURLDistComp, reposByComponent)
+			reposByName, reposByURLDistComp, reposByComponent, macOS)
 		if err != nil {
 			return nil, fmt.Errorf("build host_packages payload: %w", err)
 		}
@@ -1012,6 +1026,13 @@ type hostPackageRow struct {
 	WingetStoreApp     *bool    `json:"winget_store_app"`
 	WUABrowseOnly      *bool    `json:"wua_browse_only"`
 	WUAUpdateType      string   `json:"wua_update_type"`
+	InstalledOnRequest *bool    `json:"installed_on_request"`
+	Homepage           string   `json:"homepage"`
+	Deprecated         bool     `json:"deprecated"`
+	Disabled           bool     `json:"disabled"`
+	DeprecationReason  string   `json:"deprecation_reason"`
+	AutoUpdates        bool     `json:"auto_updates"`
+	Category           string   `json:"category"`
 }
 
 // buildHostPackagesPayload encodes host_packages rows as a jsonb array suitable
@@ -1024,6 +1045,7 @@ func buildHostPackagesPayload(
 	packages []ReportPackage,
 	nameToID map[string]string,
 	reposByName, reposByURLDistComp, reposByComponent map[string]string,
+	macOS bool,
 ) ([]byte, error) {
 	rows := make([]hostPackageRow, 0, len(packages))
 	// As above: no ON CONFLICT here, so duplicates violate
@@ -1070,6 +1092,21 @@ func buildHostPackagesPayload(
 			storeApp := true
 			row.WingetStoreApp = &storeApp
 		}
+		if macOS && isMacOSCategory(p.Category) {
+			row.Category = p.Category
+		}
+		if macOS && (isHomebrewCategory(p.Category) || p.Category == macOSAppStoreCategory) {
+			row.Homepage = validPackageHomepage(p.Homepage)
+		}
+		if macOS && isHomebrewCategory(p.Category) {
+			row.InstalledOnRequest = p.InstalledOnRequest
+			row.Deprecated = p.Deprecated
+			row.Disabled = p.Disabled
+			row.AutoUpdates = p.AutoUpdates
+			if p.Deprecated || p.Disabled {
+				row.DeprecationReason = truncateRunes(strings.TrimSpace(p.DeprecationReason), maxPackageDeprecationReasonLen)
+			}
+		}
 
 		// Windows Update entries carry WUA metadata. The agent flags them by
 		// setting WUAGuid; we keep the same Go-side detection rule the
@@ -1093,6 +1130,42 @@ func buildHostPackagesPayload(
 		rows = append(rows, row)
 	}
 	return json.Marshal(rows)
+}
+
+const (
+	maxPackageHomepageLen          = 2048
+	maxPackageDeprecationReasonLen = 512
+)
+
+const macOSAppStoreCategory = "app-store"
+
+func isHomebrewCategory(category string) bool {
+	return category == "formula" || category == "cask"
+}
+
+func isMacOSCategory(category string) bool {
+	return isHomebrewCategory(category) || category == macOSAppStoreCategory || category == "macos-update"
+}
+
+func withoutCategories(packages []ReportPackage) []ReportPackage {
+	out := make([]ReportPackage, len(packages))
+	copy(out, packages)
+	for i := range out {
+		out[i].Category = ""
+	}
+	return out
+}
+
+func validPackageHomepage(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > maxPackageHomepageLen || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return u.String()
 }
 
 // windowsUpdateCategory is the package category the Windows agent gives every Windows Update row.

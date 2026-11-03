@@ -1,0 +1,43 @@
+id: os_gatekeeper_enable
+title: Enable Gatekeeper
+discussion: |
+  Apple-licensed text that must never be carried.
+references:
+  nist:
+    800-53r5:
+      - CM-14
+      - SI-3
+  disa:
+    disa_stig:
+      macos_27:
+        - APPL-27-002064
+      macos_26:
+        - APPL-26-002064
+  cis:
+    benchmark:
+      macos_27:
+        - 2.6.5 (level 1)
+      macos_26:
+        - 2.6.5 (level 1)
+platforms:
+  macOS:
+    '27.0':
+      benchmarks:
+        - name: cis_lvl1
+        - name: disa_stig
+          severity: high
+    '26.0':
+      benchmarks:
+        - name: cis_lvl1
+    enforcement_info:
+      check:
+        shell: |-
+          echo PASS
+        result:
+          string: 'PASS'
+tags:
+  - 800-53r5_low
+mobileconfig_info:
+  - PayloadType: com.apple.systempolicy.control
+    PayloadContent:
+      - EnableAssessment: true

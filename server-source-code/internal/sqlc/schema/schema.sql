@@ -349,6 +349,13 @@ CREATE TABLE IF NOT EXISTS host_packages (
     winget_store_app BOOLEAN,
     wua_browse_only BOOLEAN,
     wua_update_type TEXT,
+    installed_on_request BOOLEAN,
+    homepage TEXT,
+    deprecated BOOLEAN NOT NULL DEFAULT false,
+    disabled BOOLEAN NOT NULL DEFAULT false,
+    deprecation_reason TEXT,
+    auto_updates BOOLEAN NOT NULL DEFAULT false,
+    category TEXT,
     UNIQUE(host_id, package_id)
 );
 
@@ -789,7 +796,8 @@ CREATE TABLE IF NOT EXISTS patch_runs (
     updated_at TIMESTAMP(3) NOT NULL,
     reboot_required BOOLEAN,
     windows_include_updates BOOLEAN,
-    windows_include_apps BOOLEAN
+    windows_include_apps BOOLEAN,
+    macos_scope JSONB
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS patch_runs_one_active_per_host

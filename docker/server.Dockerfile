@@ -7,7 +7,7 @@ WORKDIR /app
 
 # Copy agent binaries (run `make build-all-for-docker` in agent-source-code if agents-prebuilt is missing).
 # Scripts are not copied: they are go:embed'ed into the server binary.
-COPY --chmod=755 agents-prebuilt/patchmon-agent-* ./agents/
+COPY --chmod=755 agents-prebuilt/patchmon-agent-* agents-prebuilt/PatchMonAgent.pk[g] ./agents/
 
 # Build frontend for embed
 WORKDIR /app/frontend
@@ -81,7 +81,7 @@ COPY --from=ssg-content /ssg-content ./ssg-content/
 
 # Copy agent binaries to /app/agents (in-image, read-only; no volume).
 # Scripts are not copied: they are go:embed'ed into the server binary.
-COPY --chmod=755 agents-prebuilt/patchmon-agent-* ./agents/
+COPY --chmod=755 agents-prebuilt/patchmon-agent-* agents-prebuilt/PatchMonAgent.pk[g] ./agents/
 
 # Entrypoint starts server (no volume copy; agents served from image)
 COPY --chmod=755 docker/backend.docker-entrypoint.sh ./entrypoint.sh

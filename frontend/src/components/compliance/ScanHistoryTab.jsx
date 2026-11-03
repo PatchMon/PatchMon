@@ -13,7 +13,12 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useHasMacHosts } from "../../hooks/useHasMacHosts";
 import { complianceAPI } from "../../utils/complianceApi";
+import {
+	PROFILE_TYPE_LABELS,
+	profileTypeBadgeClass,
+} from "../../utils/complianceProfiles";
 
 const STATUS_CONFIG = {
 	completed: {
@@ -42,11 +47,6 @@ const STATUS_CONFIG = {
 	},
 };
 
-const PROFILE_TYPE_LABELS = {
-	openscap: "OpenSCAP",
-	"docker-bench": "Docker Bench",
-};
-
 const format_duration = (ms) => {
 	if (ms == null) return " -";
 	if (ms < 1000) return `${ms}ms`;
@@ -58,6 +58,7 @@ const format_duration = (ms) => {
 };
 
 const ScanHistoryTab = ({ scanned_hosts }) => {
+	const hasMacHosts = useHasMacHosts();
 	const [page, set_page] = useState(0);
 	const [status_filter, set_status_filter] = useState("");
 	const [type_filter, set_type_filter] = useState("");
@@ -147,6 +148,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 						<option value="">All Types</option>
 						<option value="openscap">OpenSCAP</option>
 						<option value="docker-bench">Docker Bench</option>
+						{hasMacHosts && <option value="mscp">mSCP (macOS)</option>}
 					</select>
 
 					{host_options.length > 0 && (
@@ -271,11 +273,9 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 											<td className="px-3 sm:px-4 py-2 whitespace-nowrap">
 												<div className="flex items-center gap-2">
 													<span
-														className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${
-															scan.profile_type === "docker-bench"
-																? "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
-																: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
-														}`}
+														className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${profileTypeBadgeClass(
+															scan.profile_type,
+														)}`}
 													>
 														{PROFILE_TYPE_LABELS[scan.profile_type] ||
 															scan.profile_type}

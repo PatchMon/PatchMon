@@ -181,6 +181,11 @@ export const adminHostsAPI = {
 	deleteBulk: (hostIds) => api.delete("/hosts/bulk", { data: { hostIds } }),
 	regenerateCredentials: (hostId) =>
 		api.post(`/hosts/${hostId}/regenerate-credentials`),
+	getEnrollmentCode: (hostId, apiKey, macTools = false) =>
+		api.post(`/hosts/${hostId}/enrollment-code`, {
+			api_key: apiKey,
+			mac_tools: macTools,
+		}),
 	dismissIdentityConflict: (hostId) =>
 		api.post(`/hosts/${hostId}/identity-conflict/dismiss`),
 	updateGroup: (hostId, hostGroupId) =>
@@ -333,6 +338,21 @@ export const userPreferencesAPI = {
 export const agentFileAPI = {
 	getInfo: () => api.get("/hosts/agent/info"),
 	download: () => api.get("/hosts/agent/download", { responseType: "blob" }),
+	downloadMacOSPackage: () =>
+		api.get("/agent/macos-pkg", { responseType: "blob" }),
+};
+
+export const autoEnrollmentAPI = {
+	downloadMacOSProfile: (tokenId, secret, lockEnrolment, installMacTools) =>
+		api.post(
+			`/auto-enrollment/tokens/${tokenId}/macos-profile`,
+			{
+				secret,
+				lock_enrolment: lockEnrolment,
+				install_mac_tools: installMacTools,
+			},
+			{ responseType: "blob" },
+		),
 };
 
 // Repository API

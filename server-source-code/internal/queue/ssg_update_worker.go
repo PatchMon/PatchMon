@@ -105,6 +105,7 @@ func (h *SSGUpdateCheckHandler) checkDB(ctx context.Context, d *database.DB, ten
 		FROM hosts h
 		WHERE h.compliance_enabled = true
 		  AND h.status = 'active'
+		  AND COALESCE(h.package_manager, '') <> 'macos'
 		  AND COALESCE(h.compliance_scanner_status->'scanner_info'->>'openscap_version', '') <> ''
 		  AND (
 		    COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ''

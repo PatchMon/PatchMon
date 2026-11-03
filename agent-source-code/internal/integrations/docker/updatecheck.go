@@ -57,9 +57,15 @@ func (d *Integration) CheckImageUpdates(ctx context.Context, agentVersion string
 		regCfg = info.Info.RegistryConfig
 	}
 
-	creds, err := registry.LoadDockerConfig(registry.DefaultDockerConfigPath())
-	if err != nil {
+	creds, err := registry.LoadDefaultDockerConfig()
+	switch {
+	case errors.Is(err, registry.ErrConfigSkipped):
+		d.logger.WithError(err).Debug("Ignoring Docker registry credentials, checking anonymously")
+	case err != nil:
 		d.logger.WithError(err).Warn("Could not read Docker registry credentials, checking anonymously")
+	}
+	if creds.HelpersSkipped() {
+		d.logger.Debug("Docker credential helpers cannot be used by root on macOS; registries that rely on them are checked anonymously")
 	}
 
 	resolver := &registry.Client{

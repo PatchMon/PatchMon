@@ -1,0 +1,8 @@
+---
+title: 'macOS 27.0: Security Configuration - disa_stig'
+parent_values: disa_stig
+profile:
+  - section: Operating System
+    rules:
+      - os_gatekeeper_enable
+      - pwpolicy_minimum_length_enforce

@@ -14,7 +14,12 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useHasMacHosts } from "../../hooks/useHasMacHosts";
 import { complianceAPI } from "../../utils/complianceApi";
+import {
+	profileTypeBadgeClass,
+	profileTypeLabel,
+} from "../../utils/complianceProfiles";
 
 const SEVERITY_COLORS = {
 	critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
@@ -33,6 +38,7 @@ const ScanResultsTab = ({
 	scannedHosts,
 	initialFilters,
 }) => {
+	const hasMacHosts = useHasMacHosts();
 	const [search, setSearch] = useState("");
 	const [severity_filter, set_severity_filter] = useState("");
 	const [status_filter, set_status_filter] = useState("");
@@ -255,6 +261,7 @@ const ScanResultsTab = ({
 							<option value="">All Scan Types</option>
 							<option value="openscap">OpenSCAP</option>
 							<option value="docker-bench">Docker Bench</option>
+							{hasMacHosts && <option value="mscp">mSCP (macOS)</option>}
 						</select>
 					)}
 
@@ -388,15 +395,13 @@ const ScanResultsTab = ({
 										</td>
 										<td className="px-4 py-2 whitespace-nowrap">
 											<span
-												className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-													rule.profile_type === "docker-bench"
-														? "bg-blue-900/30 text-blue-400"
-														: "bg-green-900/30 text-green-400"
-												}`}
+												className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${profileTypeBadgeClass(
+													rule.profile_type,
+												)}`}
 											>
 												{rule.profile_type === "docker-bench"
 													? "Docker"
-													: "OpenSCAP"}
+													: profileTypeLabel(rule.profile_type)}
 											</span>
 										</td>
 										<td className="px-4 py-2 text-center whitespace-nowrap">

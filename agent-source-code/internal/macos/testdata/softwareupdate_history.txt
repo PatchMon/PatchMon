@@ -1,0 +1,5 @@
+Display Name                                       Version    Date                  
+------------                                       -------    ----                  
+Command Line Tools for Xcode 26.6                  26.6       24/07/2026, 15:57:43  
+macOS Tahoe 26.5.2                                 26.5.2     24/07/2026, 18:29:46  
+macOS Tahoe 26.6.2                                 26.6.2     30/08/2026, 09:52:03  

@@ -12,6 +12,8 @@ func TestInferHostOS(t *testing.T) {
 		{name: "expected platform windows", expectedPlatform: strPtr("windows"), want: "windows"},
 		{name: "expected platform freebsd", expectedPlatform: strPtr("FreeBSD"), want: "freebsd"},
 		{name: "expected platform pfsense", expectedPlatform: strPtr("pfSense"), want: "freebsd"},
+		{name: "expected platform darwin", expectedPlatform: strPtr("darwin"), want: "darwin"},
+		{name: "expected platform macos", expectedPlatform: strPtr("macOS"), want: "darwin"},
 		{name: "expected platform linux", expectedPlatform: strPtr("linux"), want: "linux"},
 		{name: "expected platform empty falls back to linux", expectedPlatform: strPtr(""), want: "linux"},
 		{name: "expected platform wins over os type", expectedPlatform: strPtr("linux"), osType: "FreeBSD 14.4-RELEASE", want: "linux"},
@@ -22,6 +24,9 @@ func TestInferHostOS(t *testing.T) {
 		{name: "os type freebsd", osType: "FreeBSD 14.4-RELEASE", want: "freebsd"},
 		{name: "os type pfsense", osType: "pfSense 2.7", want: "freebsd"},
 		{name: "os type windows", osType: "Windows Server 2022", want: "windows"},
+		{name: "os type macos", osType: "macOS", want: "darwin"},
+		{name: "os type mac os x", osType: "Mac OS X", want: "darwin"},
+		{name: "os type darwin", osType: "Darwin", want: "darwin"},
 		{name: "os type debian", osType: "Debian GNU/Linux", want: "linux"},
 		{name: "os type rocky", osType: "Rocky Linux", want: "linux"},
 

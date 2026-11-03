@@ -16,6 +16,9 @@ PatchMon's monitoring agent collects and reports package, system, hardware, and 
 **Windows** (amd64, 386):
 - Windows 10 / 11 / Server 2016+ (WinGet, Windows Update API, registry)
 
+**macOS** (arm64, amd64), alpha:
+- macOS 13 Ventura or later (Homebrew formulae and casks, `softwareupdate`). Apple silicon is tested; Intel is untested
+
 ## Installation
 
 ### Binary Installation
@@ -29,6 +32,8 @@ sudo mv patchmon-agent-linux-amd64 /usr/local/bin/patchmon-agent
 ```
 
 On **Windows**, download the `.exe` binary and place it in a suitable location (e.g. `C:\Program Files\PatchMon\`).
+
+On **macOS** (alpha), install with `PatchMonAgent.pkg` or the install command from your PatchMon server. The binary lives at `/usr/local/libexec/patchmon/patchmon-agent` and runs as the LaunchDaemon `net.patchmon.agent`, managed with `patchmon-agent enroll` and `patchmon-agent service install|uninstall|status`. See `packaging/macos/README.md` for building the package.
 
 ### From Source
 
@@ -165,6 +170,8 @@ patchmon-agent [command] [flags]
 | `check-version` | Check if an agent update is available | Yes |
 | `update-agent` | Download and install the latest agent version | Yes |
 | `diagnostics` | Show detailed system and agent diagnostics | No |
+| `enroll` | Enrol a Mac (macOS only; secrets on stdin) | Yes |
+| `service install\|uninstall\|status` | Manage the launchd service (macOS only) | Yes (`status`: No) |
 
 ### Global Flags
 
@@ -194,6 +201,7 @@ The agent supports the following init systems for service restarts during update
 - **OpenRC** (Alpine Linux)
 - **FreeBSD rc.d** (FreeBSD)
 - **Windows Service** (Windows Service Control Manager via `golang.org/x/sys/windows/svc`)
+- **launchd** (macOS, LaunchDaemon `net.patchmon.agent`)
 
 If no init system is detected, it falls back to a helper script for safe restarts.
 
@@ -356,7 +364,9 @@ make build                 # Build for current platform (output: build/patchmon-
 make build-linux           # Build Linux binaries (amd64, 386, arm64, arm)
 make build-freebsd         # Build FreeBSD binaries (amd64, 386, arm64, arm)
 make build-windows         # Build Windows binaries (amd64, 386 — outputs .exe)
-make build-all             # Build Linux + FreeBSD + Windows, copy to agents/
+make build-darwin          # Build macOS binaries (arm64, amd64; ad-hoc signed when built on a Mac)
+make build-darwin-universal # Build a universal macOS binary with lipo (needs macOS)
+make build-all             # Build Linux + FreeBSD + Windows + macOS, copy to agents/
 make build-all-for-docker  # Build all platforms into agents-prebuilt/ for local Docker build
 make test                  # Run tests
 make test-coverage         # Run tests with coverage report
@@ -384,6 +394,10 @@ cmd/patchmon-agent/
     serve.go                    serve command (service mode, WebSocket, integrations)
     service_unix.go             Unix service/restart helpers
     service_windows.go          Windows Service Control Manager integration
+    enroll.go                   enroll command (macOS)
+    launchd*.go                 service install/uninstall/status (macOS launchd)
+    patch_macos_darwin.go       macOS patch runner (Homebrew, softwareupdate)
+    status_file.go              status.json for the macOS menu bar app
     sysproc_linux.go            Linux process attributes
     sysproc_freebsd.go          FreeBSD process attributes
     sysproc_darwin.go           macOS process attributes
@@ -391,8 +405,10 @@ cmd/patchmon-agent/
 internal/
   config/                       Configuration and credentials management (OS-aware paths)
   client/                       HTTP client for PatchMon API
-  packages/                     Package managers (apt, dnf, pacman, apk, freebsd, windows)
-  repositories/                 Repository detection (apt, dnf, pacman, apk, freebsd, windows)
+  packages/                     Package managers (apt, dnf, pacman, apk, freebsd, windows, macos/Homebrew)
+  repositories/                 Repository detection (apt, dnf, pacman, apk, freebsd, windows, Homebrew taps)
+  macos/                        macOS: softwareupdate, sw_vers, plist, managed preferences, reboot detection
+  homebrew/                     Runs brew as the Homebrew prefix owner with a clean environment
   system/                       OS detection, system info, reboot status
   hardware/                     CPU, RAM, disk info
   network/                      Network interfaces, DNS, gateway

@@ -1,0 +1,15 @@
+id: os_old_only
+title: Only on older macOS
+discussion: x
+references: {}
+platforms:
+  macOS:
+    '26.0':
+      benchmarks:
+        - name: cis_lvl1
+    enforcement_info:
+      check:
+        shell: echo 1
+        result:
+          integer: 1
+tags: []

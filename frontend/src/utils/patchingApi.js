@@ -1,4 +1,5 @@
 import api from "./api";
+import { normaliseMacOSScope } from "./macosPatching";
 import { skippedItemsSummary } from "./patchRun";
 
 const DRY_RUN_POLL_INTERVAL_MS = 2000;
@@ -156,6 +157,9 @@ export const patchingAPI = {
 								apps: !!opts.windows_scope.apps,
 							},
 						}
+					: {}),
+				...(opts.macos_scope
+					? { macos_scope: normaliseMacOSScope(opts.macos_scope) }
 					: {}),
 			})
 			.then((res) => res.data),

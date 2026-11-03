@@ -3,7 +3,6 @@ package docker
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +27,8 @@ type Integration struct {
 	monitoring     bool
 	monitoringMu   sync.RWMutex
 	stopMonitoring context.CancelFunc
+	endpointMu     sync.RWMutex
+	endpoint       Endpoint
 }
 
 // New creates a new Docker integration
@@ -54,14 +55,14 @@ func (d *Integration) SupportsRealtime() bool {
 
 // IsAvailable checks if Docker is available on this system
 func (d *Integration) IsAvailable() bool {
-	// Check if Docker socket exists
-	if _, err := os.Stat(dockerSocketPath); os.IsNotExist(err) {
+	ep, found := resolveEndpoint()
+	if !found {
 		d.logger.Debug("Docker socket not found")
 		return false
 	}
 
 	// Try to create a Docker client and ping the daemon
-	cli, err := client.New(client.FromEnv)
+	cli, err := newDockerClient(ep)
 	if err != nil {
 		d.logger.WithError(err).Debug("Failed to create Docker client")
 		return false
@@ -86,7 +87,24 @@ func (d *Integration) IsAvailable() bool {
 	// Store the client for later use (prevent deferred close)
 	shouldClose = false
 	d.client = cli
+	d.endpointMu.Lock()
+	d.endpoint = ep
+	d.endpointMu.Unlock()
 	return true
+}
+
+// Endpoint returns where Docker was last found.
+func (d *Integration) Endpoint() Endpoint {
+	d.endpointMu.RLock()
+	defer d.endpointMu.RUnlock()
+	return d.endpoint
+}
+
+func newDockerClient(ep Endpoint) (*client.Client, error) {
+	if ep.Host != "" {
+		return client.New(client.FromEnv, client.WithHost(ep.Host))
+	}
+	return client.New(client.FromEnv)
 }
 
 // Collect gathers Docker data
