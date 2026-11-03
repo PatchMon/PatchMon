@@ -11,7 +11,11 @@ PatchMon is a containerised application that monitors system patches and updates
 
 ## Images
 
-- **Server**: [ghcr.io/patchmon/patchmon-server](https://github.com/patchmon/patchmon.net/pkgs/container/patchmon-server)
+The server image is published to GHCR.
+
+- **Server**: `ghcr.io/patchmon/patchmon-server` ([packages](https://github.com/PatchMon/PatchMon/pkgs/container/patchmon-server))
+
+Community Edition images remain at [ghcr.io/patchmon/patchmon-server](https://github.com/patchmon/patchmon.net/pkgs/container/patchmon-server).
 
 ### Tags
 

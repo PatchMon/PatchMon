@@ -132,6 +132,14 @@ runs:
           fi
         fi
 
+        # PatchMon and other repos may ship from main before their first v*
+        # tag exists on the remote. Edge builds still need a semver-shaped version.
+        if [ -z "$VERSION" ] && [ "$REF_TYPE" != "tag" ]; then
+          COMMITS="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+          VERSION="0.0.0-rc.${COMMITS}"
+          echo "::notice::No semver tag in history; using ${VERSION} for this branch build."
+        fi
+
         if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
           echo "::error::Could not resolve a version (tag='$TAG', resolved='$VERSION')."
           echo "::error::Set 'fetch-depth: 0' on actions/checkout. 'fetch-tags: true' is not sufficient: it fetches the tag refs but leaves the clone shallow, so git describe has no ancestry to walk."
