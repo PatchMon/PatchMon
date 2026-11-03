@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   dispatch:
-    if: github.event.sender.type != 'Bot' && !endsWith(github.actor, '[bot]')
+    if: github.repository == 'PatchMon/PatchMon' && github.event.sender.type != 'Bot' && !endsWith(github.actor, '[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     continue-on-error: true

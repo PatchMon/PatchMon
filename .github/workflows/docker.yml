@@ -884,7 +884,7 @@ jobs:
   deploy-pmon:
     name: Deploy release (canary)
     needs: build-server
-    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     permissions: {}
     environment: deploy-pmon
@@ -914,7 +914,7 @@ jobs:
   deploy-cloud:
     name: Deploy release (Cloud)
     needs: deploy-pmon
-    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     permissions: {}
     environment: deploy-cloud

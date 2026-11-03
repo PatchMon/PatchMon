@@ -16,6 +16,7 @@ env:
 jobs:
   changelog:
     name: Publish the feedback portal changelog
+    if: github.repository == 'PatchMon/PatchMon'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
