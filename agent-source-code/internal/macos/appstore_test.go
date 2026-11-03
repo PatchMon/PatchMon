@@ -1,3 +1,5 @@
+//go:build !windows
+
 package macos
 
 import (
@@ -5,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -186,9 +187,6 @@ func TestConsoleUserArgs(t *testing.T) {
 }
 
 func TestTrustedPath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("ownership checks are Unix-only")
-	}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

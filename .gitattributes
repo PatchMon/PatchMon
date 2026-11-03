@@ -51,6 +51,8 @@
 *.sqlite binary
 *.sqlite3 binary
 
+SHA256SUMS text eol=lf
+
 # Lock files should use LF
 package-lock.json text eol=lf
 yarn.lock text eol=lf
