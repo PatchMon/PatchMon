@@ -19,6 +19,8 @@ Community Edition images remain at [ghcr.io/patchmon/patchmon-server](https://gi
 
 ### Tags
 
+PRO release images use the same tagging scheme as Community Edition, for example `2.1.50` and `latest` on each semver release.
+
 - `latest`: The latest stable release of PatchMon
 - `x.y.z`: Full version tags (e.g. `1.2.3`) - Use this for exact version pinning.
 - `x.y`: Minor version tags (e.g. `1.2`) - Use this to get the latest patch release in a minor version series.

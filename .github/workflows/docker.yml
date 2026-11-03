@@ -140,9 +140,10 @@ jobs:
     runs-on: macos-latest
     continue-on-error: true
     if: |
-      github.event_name != 'pull_request_target' ||
+      github.repository == 'PatchMon/PatchMon' &&
+      (github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
-      contains(join(github.event.pull_request.labels.*.name, ', '), 'approved-for-build')
+      contains(join(github.event.pull_request.labels.*.name, ', '), 'approved-for-build'))
     env:
       HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
       HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
