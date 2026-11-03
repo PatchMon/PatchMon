@@ -1,3 +1,5 @@
+//go:build !windows
+
 package macos
 
 import (
@@ -69,9 +71,6 @@ func TestLoadEnrolmentPolicy(t *testing.T) {
 		t.Error("unknown owner must be refused")
 	}
 
-	if runtime.GOOS == "windows" {
-		return
-	}
 	for _, mode := range []os.FileMode{0o664, 0o646} {
 		if _, err := loadEnrolmentPolicy(writePrefs(t, locked, mode), root, noXML); err == nil || !strings.Contains(err.Error(), "writable") {
 			t.Errorf("mode %v must be refused, got %v", mode, err)
