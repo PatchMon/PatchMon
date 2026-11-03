@@ -426,6 +426,10 @@ jobs:
       # and `push-to-registry: true` would then fail against a digest the
       # registry has never seen.
       PUSHED: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'workflow_dispatch' || inputs.push) }}
+      # GitHub attestations API is unavailable on private org repos below the
+      # plan that includes artifact attestations. PatchMon still pushes
+      # images to GHCR; skip registry attestations here.
+      ATTESTATIONS: ${{ github.repository == 'PatchMon/PatchMon' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -619,7 +623,7 @@ jobs:
           upload-artifact: false
 
       - name: Attest build provenance (GHCR)
-        if: env.PUSHED == 'true' && steps.build.outputs.digest != ''
+        if: env.ATTESTATIONS == 'true' && env.PUSHED == 'true' && steps.build.outputs.digest != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.img.outputs.ghcr }}
@@ -627,7 +631,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest image SBOM (GHCR)
-        if: env.PUSHED == 'true' && steps.build.outputs.digest != ''
+        if: env.ATTESTATIONS == 'true' && env.PUSHED == 'true' && steps.build.outputs.digest != ''
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ steps.img.outputs.ghcr }}
@@ -693,7 +697,7 @@ jobs:
           outputs: type=image,compression=gzip,force-compression=true
 
       - name: Attest build provenance (Harbor)
-        if: env.PUSHED == 'true' && env.HAS_HARBOR == 'true' && steps.build-harbor.outputs.digest != ''
+        if: env.ATTESTATIONS == 'true' && env.PUSHED == 'true' && env.HAS_HARBOR == 'true' && steps.build-harbor.outputs.digest != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.img.outputs.staging }}
@@ -706,7 +710,7 @@ jobs:
       # differ but the component set cannot. Guarded on the GHCR digest as
       # well, because that is what produced the file.
       - name: Attest image SBOM (Harbor)
-        if: env.PUSHED == 'true' && env.HAS_HARBOR == 'true' && steps.build-harbor.outputs.digest != '' && steps.build.outputs.digest != ''
+        if: env.ATTESTATIONS == 'true' && env.PUSHED == 'true' && env.HAS_HARBOR == 'true' && steps.build-harbor.outputs.digest != '' && steps.build.outputs.digest != ''
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ steps.img.outputs.staging }}
@@ -868,6 +872,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Attest binary provenance
+        if: github.repository == 'PatchMon/PatchMon'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: 'dist/patchmon-*'
