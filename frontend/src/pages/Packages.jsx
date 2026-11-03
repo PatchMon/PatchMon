@@ -37,7 +37,6 @@ import {
 	DeprecatedOnMacsHint,
 	HomepageLink,
 	MacPackageSourceBadge,
-	MacPackageSourceIcon,
 	PossibleAppStoreUpdate,
 } from "../components/macos/MacPackageSourceBadge";
 import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../components/macos/macSourceSegments";
@@ -55,7 +54,6 @@ import { dashboardAPI, packagesAPI } from "../utils/api";
 import {
 	APP_STORE_PATCH_NOTE,
 	isMacOSHost,
-	MAC_PACKAGE_SOURCE_LABELS,
 	MACOS_PATCH_ALL_TITLE,
 	macRowSource,
 	onlyMacHostRow,
@@ -89,7 +87,6 @@ const PACKAGES_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
 // control because the backend would silently fall back to name.
 const PACKAGES_SORTABLE_COLUMNS = new Set([
 	"name",
-	"category",
 	"packageHosts",
 	"status",
 	"latestVersion",
@@ -104,7 +101,6 @@ function formatRepoName(name) {
 
 const PACKAGE_COLUMN_WIDTH = {
 	name: "w-[26rem]",
-	category: "w-40",
 	packageHosts: "w-32",
 	status: "w-56",
 	latestVersion: "w-40",
@@ -233,7 +229,6 @@ const Packages = () => {
 			{ id: "status", label: "Status", visible: true, order: 2 },
 			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
 			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
-			{ id: "category", label: "Category", visible: false, order: 5 },
 		];
 
 		const saved = localStorage.getItem("packages-column-config");
@@ -251,13 +246,6 @@ const Packages = () => {
 		}
 		return defaultConfig;
 	});
-
-	const columnLabel = (column) =>
-		column.id === "category"
-			? hasMacHosts
-				? "Source"
-				: "Category"
-			: column.label;
 
 	// Update column configuration
 	const updateColumnConfig = (newConfig) => {
@@ -684,7 +672,6 @@ const Packages = () => {
 			{ id: "status", label: "Status", visible: true, order: 2 },
 			{ id: "latestVersion", label: "Latest Version", visible: true, order: 3 },
 			{ id: "sourceRepos", label: "Source Repos", visible: true, order: 4 },
-			{ id: "category", label: "Category", visible: false, order: 5 },
 		];
 		updateColumnConfig(defaultConfig);
 	};
@@ -742,27 +729,6 @@ const Packages = () => {
 						)}
 					</div>
 				);
-			case "category": {
-				const macRow = macRowFor(pkg);
-				const source = macRowSource(pkg, macRow);
-				if (source) {
-					return (
-						<span className="inline-flex items-center gap-2 text-sm text-secondary-900 dark:text-white">
-							<MacPackageSourceIcon
-								pkg={pkg}
-								hostRow={macRow}
-								className="h-4 w-4"
-							/>
-							{MAC_PACKAGE_SOURCE_LABELS[source]}
-						</span>
-					);
-				}
-				return (
-					<span className="text-sm text-secondary-900 dark:text-white">
-						{pkg.category ? packageCategoryLabel(pkg.category) : "-"}
-					</span>
-				);
-			}
 			case "packageHosts": {
 				// Show total number of hosts where this package is installed
 				const installedHostsCount =
@@ -1658,12 +1624,12 @@ const Packages = () => {
 																onClick={() => handleSort(column.id)}
 																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200 transition-colors"
 															>
-																{columnLabel(column)}
+																{column.label}
 																{getSortIcon(column.id)}
 															</button>
 														) : (
 															<span className="flex items-center gap-1">
-																{columnLabel(column)}
+																{column.label}
 															</span>
 														)}
 													</th>
@@ -1824,10 +1790,7 @@ const Packages = () => {
 			{/* Column Settings Modal */}
 			{showColumnSettings && (
 				<ColumnSettingsModal
-					columnConfig={columnConfig.map((column) => ({
-						...column,
-						label: columnLabel(column),
-					}))}
+					columnConfig={columnConfig}
 					onClose={() => setShowColumnSettings(false)}
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}
