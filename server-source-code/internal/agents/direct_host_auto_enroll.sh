@@ -237,6 +237,14 @@ get_machine_id() {
             return
         fi
     else
+        _mid_conv=/etc/patchmon/machine-id
+        if [ -f /etc/patchmon/.privsep ] && [ -n "$(find "$_mid_conv" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+            _mid=$(head -n 1 "$_mid_conv" 2>/dev/null | tr -d '[:space:]')
+            if [ -n "$_mid" ]; then
+                echo "$_mid"
+                return
+            fi
+        fi
         for _mid_file in /etc/machine-id /var/lib/dbus/machine-id; do
             _mid=$(head -n 1 "$_mid_file" 2>/dev/null | tr -d '[:space:]')
             case "$_mid" in
@@ -247,7 +255,10 @@ get_machine_id() {
     fi
     # Reruns must send the same ID, or the server cannot match this machine to its host
     _mid_store=/var/lib/patchmon/machine-id
-    _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+    _mid=""
+    if [ -n "$(find "$_mid_store" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+        _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+    fi
     if [ -z "$_mid" ]; then
         if [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then
             _mid="patchmon-freebsd-$(hostname 2>/dev/null)-$(date +%s 2>/dev/null)"
@@ -257,7 +268,10 @@ get_machine_id() {
         fi
         if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null; then
             (umask 077; set -C; printf '%s\n' "$_mid" > "$_mid_store") 2>/dev/null || true
-            _mid_saved=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+            _mid_saved=""
+            if [ -n "$(find "$_mid_store" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+                _mid_saved=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+            fi
             if [ -n "$_mid_saved" ]; then _mid=$_mid_saved; fi
         fi
     fi

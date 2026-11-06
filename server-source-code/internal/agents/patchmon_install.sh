@@ -323,25 +323,32 @@ verify_datetime() {
 # Run datetime verification
 verify_datetime
 
+# Keeps the newest three regular files matching $2 in $1; names carry a sortable timestamp.
+prune_backups() {
+    find "$1" -maxdepth 1 -type f -name "$2" 2>/dev/null | sort -r | tail -n +4 | while IFS= read -r _old; do
+        rm -f -- "$_old"
+    done
+}
+
 # Clean up old files (keep only last 3 of each type)
 cleanup_old_files() {
     # Clean up old credential backups
-    ls -t /etc/patchmon/credentials.yml.backup.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /etc/patchmon 'credentials.yml.backup.*'
     
     # Clean up old config backups
-    ls -t /etc/patchmon/config.yml.backup.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /etc/patchmon 'config.yml.backup.*'
     
     # Clean up old agent backups
-    ls -t /usr/local/bin/patchmon-agent.backup.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /usr/local/bin 'patchmon-agent.backup.*'
     
     # Clean up old log files
-    ls -t /etc/patchmon/logs/patchmon-agent.log.old.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /etc/patchmon/logs 'patchmon-agent.log.old.*'
     
     # Clean up old shell script backups (if any exist)
-    ls -t /usr/local/bin/patchmon-agent.sh.backup.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /usr/local/bin 'patchmon-agent.sh.backup.*'
     
     # Clean up old credentials backups (if any exist)
-    ls -t /etc/patchmon/credentials.backup.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /etc/patchmon 'credentials.backup.*'
 }
 
 # Run cleanup at start
@@ -364,6 +371,14 @@ get_machine_id() {
             return
         fi
     else
+        _mid_conv=/etc/patchmon/machine-id
+        if [ -f /etc/patchmon/.privsep ] && [ -n "$(find "$_mid_conv" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+            _mid=$(head -n 1 "$_mid_conv" 2>/dev/null | tr -d '[:space:]')
+            if [ -n "$_mid" ]; then
+                echo "$_mid"
+                return
+            fi
+        fi
         for _mid_file in /etc/machine-id /var/lib/dbus/machine-id; do
             _mid=$(head -n 1 "$_mid_file" 2>/dev/null | tr -d '[:space:]')
             case "$_mid" in
@@ -374,7 +389,10 @@ get_machine_id() {
     fi
     # Reruns must send the same ID, or the server cannot match this machine to its host
     _mid_store=/var/lib/patchmon/machine-id
-    _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+    _mid=""
+    if [ -n "$(find "$_mid_store" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+        _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+    fi
     if [ -z "$_mid" ]; then
         if [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then
             _mid="patchmon-freebsd-$(hostname 2>/dev/null)-$(date +%s 2>/dev/null)"
@@ -384,7 +402,10 @@ get_machine_id() {
         fi
         if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null; then
             (umask 077; set -C; printf '%s\n' "$_mid" > "$_mid_store") 2>/dev/null || true
-            _mid_saved=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+            _mid_saved=""
+            if [ -n "$(find "$_mid_store" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+                _mid_saved=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+            fi
             if [ -n "$_mid_saved" ]; then _mid=$_mid_saved; fi
         fi
     fi
@@ -757,6 +778,12 @@ echo ""
 success "Dependencies installation completed"
 echo ""
 
+# A host whose agent already runs as patchmon keeps that unless PATCHMON_RUN_AS_ROOT=1 is given
+PRIVSEP_HOST=0
+if [ -f /etc/patchmon/.privsep ] && [ ! -L /etc/patchmon/.privsep ] && [ "${PATCHMON_RUN_AS_ROOT:-0}" != "1" ]; then
+    PRIVSEP_HOST=1
+fi
+
 # Step 1: Handle existing configuration directory
 info "Setting up configuration directory..."
 
@@ -815,7 +842,7 @@ if [ -f "/etc/patchmon/config.yml" ]; then
     warning "Moving existing file out of the way for fresh installation"
     
     # Clean up old config backups (keep only last 3)
-    ls -t /etc/patchmon/config.yml.backup.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /etc/patchmon 'config.yml.backup.*'
     
     # Move existing file out of the way
     mv /etc/patchmon/config.yml /etc/patchmon/config.yml.backup.$(date +%Y%m%d_%H%M%S)
@@ -828,7 +855,7 @@ if [ -f "/etc/patchmon/credentials.yml" ]; then
     warning "Moving existing file out of the way for fresh installation"
     
     # Clean up old credential backups (keep only last 3)
-    ls -t /etc/patchmon/credentials.yml.backup.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /etc/patchmon 'credentials.yml.backup.*'
     
     # Move existing file out of the way
     mv /etc/patchmon/credentials.yml /etc/patchmon/credentials.yml.backup.$(date +%Y%m%d_%H%M%S)
@@ -857,6 +884,9 @@ refuse_symlink() {
 # Writes stdin to $1 through a temporary file in /etc/patchmon, never through a symlink.
 install_file() {
     refuse_symlink "$1"
+    if [ -d "$1" ]; then
+        error "$1 is a directory; refusing to replace it. Remove it and run the installer again."
+    fi
     _tmp=$(mktemp /etc/patchmon/.install.XXXXXX) || error "Cannot create a temporary file in /etc/patchmon"
     cat > "$_tmp"
     chown 0:0 "$_tmp"
@@ -911,7 +941,7 @@ if [ -f "/usr/local/bin/patchmon-agent" ]; then
     warning "Moving existing file out of the way for fresh installation"
     
     # Clean up old agent backups (keep only last 3)
-    ls -t /usr/local/bin/patchmon-agent.backup.* 2>/dev/null | tail -n +4 | xargs -r rm -f
+    prune_backups /usr/local/bin 'patchmon-agent.backup.*'
     
     # Move existing file out of the way
     AGENT_BACKUP="/usr/local/bin/patchmon-agent.backup.$(date +%Y%m%d_%H%M%S)"
@@ -1005,10 +1035,35 @@ write_run_as_root_policy() {
     mv -f "$_ptmp" "$_policy"
 }
 
+revert_privsep() {
+    info "Returning this host to an agent that runs as root..."
+    for _dir in /etc/patchmon /var/lib/patchmon /var/cache/patchmon; do
+        if [ -d "$_dir" ] && [ ! -L "$_dir" ]; then
+            chown -hR 0:0 "$_dir"
+        fi
+    done
+    chmod 0755 /etc/patchmon
+    rm -f /etc/patchmon/.privsep
+}
+
+start_existing_service() {
+    if [ "$1" = "systemd" ]; then
+        systemctl daemon-reload || true
+        systemctl enable patchmon-agent.service || true
+        systemctl start patchmon-agent.service || true
+    else
+        rc-update add patchmon-agent default || true
+        rc-service patchmon-agent start || true
+    fi
+}
+
 AGENT_USER="root"
 harden_agent() {
     if [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ]; then
         write_run_as_root_policy
+        if [ -f /etc/patchmon/.privsep ] && [ ! -L /etc/patchmon/.privsep ]; then
+            revert_privsep
+        fi
         info "PATCHMON_RUN_AS_ROOT=1: the agent will run as root"
         return 0
     fi
@@ -1018,8 +1073,12 @@ harden_agent() {
             grep -q '^command_user="patchmon' /etc/init.d/patchmon-agent 2>/dev/null; then
             AGENT_USER="patchmon"
         fi
+    elif [ "$PRIVSEP_HOST" = "1" ]; then
+        warning "Privilege separation could not be re-applied (see the harden output above). The agent service was left running as patchmon, not switched to root."
+        start_existing_service "$1"
+        error "Fix the problem harden reported, then run the installer again."
     else
-        warning "Privilege separation failed, so the agent will run as root. Details: /etc/patchmon/logs/patchmon-agent.log"
+        warning "Privilege separation failed (see the harden output above), so the agent will run as root."
     fi
 }
 
@@ -1044,6 +1103,9 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     fi
     
     # Create systemd service file
+    if [ "$PRIVSEP_HOST" = "1" ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
+        info "Keeping the existing service definition: this host runs the agent as patchmon"
+    else
     cat > /etc/systemd/system/patchmon-agent.service << EOF
 [Unit]
 Description=PatchMon Agent Service
@@ -1066,8 +1128,9 @@ SyslogIdentifier=patchmon-agent
 [Install]
 WantedBy=multi-user.target
 EOF
+    fi
 
-    harden_agent
+    harden_agent systemd
     
     # Clean up old crontab entries if they exist (from previous installations)
     if crontab -l 2>/dev/null | grep -q "patchmon-agent"; then
@@ -1109,6 +1172,9 @@ elif [ -d /etc/init.d ] && command -v rc-service >/dev/null 2>&1; then
     # Use supervise-daemon for automatic restart on crash/exit (available in OpenRC 0.35+, Alpine 3.9+)
     # This is critical for auto-updates: the agent exits after replacing its binary,
     # and supervise-daemon automatically restarts it with the new binary.
+    if [ "$PRIVSEP_HOST" = "1" ] && [ -f /etc/init.d/patchmon-agent ]; then
+        info "Keeping the existing service definition: this host runs the agent as patchmon"
+    else
     cat > /etc/init.d/patchmon-agent << 'EOF'
 #!/sbin/openrc-run
 
@@ -1129,10 +1195,11 @@ depend() {
     after net
 }
 EOF
+    fi
     
     chmod +x /etc/init.d/patchmon-agent
 
-    harden_agent
+    harden_agent openrc
     
     # Clean up old crontab entries if they exist (from previous installations)
     if crontab -l 2>/dev/null | grep -q "patchmon-agent"; then
