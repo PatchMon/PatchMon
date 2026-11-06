@@ -4456,7 +4456,7 @@ Setting `run_as_root: true` on a host that is already converted does not change 
 
 **Signed updates**
 
-An agent running as `patchmon` only installs updates that carry a valid release signature. The PatchMon server serves the signature (`<binary>.sig`) next to each agent binary. When the server offers no signature, the agent does not download the update at all and logs this once for that version. Otherwise the agent checks the signature against the release keys built into it, and the binary's SHA-256, operating system and architecture, before it writes the download to disk or runs it. The helper then checks all of that again, refuses a version older than the one running, and checks that the new binary reports the signed version before it replaces the old one. Signatures are bound to the PatchMon edition, so a signature made for another edition is never accepted. Test and preview builds (from `main` and pull requests) are signed with a separate key that production agents never trust, so a preview image cannot update a production agent. An update without a valid signature is refused, and the agent keeps running its current version.
+An agent running as `patchmon` only installs updates that carry a valid release signature. The PatchMon server serves the signature (`<binary>.sig`) next to each agent binary. When the server offers no signature, the agent does not download the update at all and logs this once for that version. Otherwise the agent checks the signature against the release keys built into it, and the binary's SHA-256, operating system and architecture, before it writes the download to disk or runs it. The helper then checks all of that again, refuses a version older than the one running, and checks that the new binary reports the signed version before it replaces the old one. Signatures are bound to the PatchMon edition, so a signature made for another edition is never accepted. Builds from `main` and pull request previews are signed with two further keys, one each, that release agents never trust; a `main` build does not trust preview signatures either. A test image therefore cannot update a production agent. An update without a valid signature is refused, and the agent keeps running its current version.
 
 **Signed SCAP content**
 
@@ -4466,6 +4466,10 @@ On a converted host, the helper only scans or remediates with SCAP content it ca
 - content a distribution package installed and that the package manager reports as unmodified (`dpkg --verify` or `rpm -V`).
 
 Anything else, such as datastreams an older agent running as root copied into `/usr/share/xml/scap/ssg/content/`, is refused. The agent then fetches signed content from the server and tries again. A server image built without signed content cannot update converted hosts' SCAP content, so their scans report that the content is not trusted. Hosts where the agent runs as root are unchanged.
+
+**How releases are signed**
+
+The release key never leaves an offline machine. When a release tag is pushed, the build publishes the agents and SCAP content to the release unsigned and builds no image. A maintainer then runs `docker/sign-release.sh vX.Y.Z` on their own machine: it checks, without running them, that every agent was built from the tag's commit with the tag's version and no extra build options, signs the agents and datastreams, checks the signatures against the release keys, uploads them, and starts the image build. That build verifies every signature against the release keys and refuses to continue if any is missing or invalid. Each agent binary on the release page has its `.sig` file beside it.
 
 **Release key rotation**
 
