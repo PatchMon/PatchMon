@@ -35,7 +35,7 @@ var reportCmd = &cobra.Command{
 	Short: "Report system and package information to server",
 	Long:  "Collect and report system, package, and repository information to the PatchMon server.",
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 
@@ -71,10 +71,7 @@ func collectReportData() (*collectedReport, error) {
 	runtime.GC()
 
 	systemDetector := system.New(logger)
-	packageMgr := packages.New(logger, packages.CacheRefreshConfig{
-		Mode:   cfgManager.GetPackageCacheRefreshMode(),
-		MaxAge: cfgManager.GetPackageCacheRefreshMaxAge(),
-	})
+	packageMgr := packages.New(logger, cacheRefreshConfig())
 	packageMgr.SetAPKSecDBEnabled(cfgManager.GetAPKSecDBEnabled())
 	packageMgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
 	repoMgr := repositories.New(logger)

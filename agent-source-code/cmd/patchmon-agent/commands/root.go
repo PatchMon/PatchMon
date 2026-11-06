@@ -1,13 +1,12 @@
 package commands
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/constants"
+	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/utils"
 
@@ -15,6 +14,8 @@ import (
 	"github.com/spf13/cobra"
 	lumberjack "gopkg.in/natefinch/lumberjack.v2"
 )
+
+const helperCmdName = "helper"
 
 var (
 	cfgManager *config.Manager
@@ -32,8 +33,15 @@ var rootCmd = &cobra.Command{
 
 A monitoring agent that sends package information to PatchMon.`,
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		if cmd.Name() == helperCmdName {
+			initialiseHelperLogger()
+			return
+		}
 		initialiseAgent()
 		updateLogLevel(cmd)
+		if useHelper() {
+			compliance.SetPrivilegedOps(helperComplianceOps{})
+		}
 	},
 }
 
@@ -126,16 +134,4 @@ func updateLogLevel(cmd *cobra.Command) {
 			cfgManager.GetConfig().LogLevel = constants.LogLevelInfo
 		}
 	}
-}
-
-// checkRoot ensures the command is run as root (Unix) or Administrator (Windows)
-func checkRoot() error {
-	if runtime.GOOS == "windows" {
-		// On Windows, admin check is done at install time; agent runs as Administrator
-		return nil
-	}
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("this command requires root privileges, please run with sudo or as root user")
-	}
-	return nil
 }

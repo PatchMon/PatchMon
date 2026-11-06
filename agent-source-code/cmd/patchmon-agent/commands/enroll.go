@@ -57,7 +57,7 @@ Secrets are read from standard input, never from arguments:
 		if runtime.GOOS != "darwin" {
 			return fmt.Errorf("%s is only supported on macOS", cmd.CommandPath())
 		}
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 		opts, err := enrollOptionsFromFlags(os.Stdin)

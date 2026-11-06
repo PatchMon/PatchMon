@@ -71,7 +71,7 @@ var checkVersionCmd = &cobra.Command{
 	Short: "Check for agent updates",
 	Long:  "Check if there are any updates available for the PatchMon agent.",
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 
@@ -85,7 +85,7 @@ var updateAgentCmd = &cobra.Command{
 	Short: "Update agent to latest version",
 	Long:  "Download and install the latest version of the PatchMon agent.",
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 
@@ -220,6 +220,10 @@ func updateAgent() error {
 	logger.WithField("current", currentVersion).WithField("new", newVersion).Info("Proceeding with update")
 	logger.Info("Using downloaded agent binary...")
 
+	if useHelper() {
+		return updateAgentViaHelper(newAgentData, actualHash, newVersion)
+	}
+
 	// Clean up old backups before creating new one (keep only last 3)
 	cleanupOldBackups(executablePath)
 
@@ -255,53 +259,9 @@ func updateAgent() error {
 		}
 	}
 
-	// Verify the new executable works and check its version.
-	// Bounded: this contacts the server, and a hang here strands the host with
-	// the backup taken and the replacement not yet renamed into place.
-	logger.Debug("Validating new executable...")
-	testCtx, testCancel := context.WithTimeout(context.Background(), serverTimeout+30*time.Second)
-	testCmd := exec.CommandContext(testCtx, tempPath, "check-version")
-	testCmd.Env = os.Environ() // Preserve environment variables
-	testErr := testCmd.Run()
-	testCancel()
-	if testErr != nil {
-		if removeErr := os.Remove(tempPath); removeErr != nil {
-			logger.WithError(removeErr).Warn("Failed to remove temporary file after validation failure")
-		}
-		return fmt.Errorf("new agent executable is invalid: %w", testErr)
-	}
-	logger.Debug("New executable validation passed")
-
-	// Verify the downloaded binary version matches expected version.
-	// The binary only exposes --version (cobra's version flag); there is no
-	// "version" subcommand, and asking for one silently skipped this check.
-	logger.Debug("Verifying downloaded binary version...")
-	versionCtx, versionCancel := context.WithTimeout(context.Background(), versionCheckTimeout)
-	versionCmd := exec.CommandContext(versionCtx, tempPath, "--version")
-	versionCmd.Env = os.Environ()
-	versionOutput, versionErr := versionCmd.CombinedOutput()
-	versionCancel()
-	if versionErr == nil {
-		versionStr := ""
-		if m := agentVersionOutputRe.FindStringSubmatch(string(versionOutput)); len(m) >= 2 {
-			versionStr = m[1]
-		}
-
-		switch {
-		case versionStr == "":
-			logger.Debug("Could not parse version from downloaded binary (non-critical)")
-		case versionStr != newVersion:
-			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-				"expected": newVersion,
-				"actual":   versionStr,
-			})).Warn("Downloaded binary version mismatch - this may indicate server issue, but proceeding")
-			// Prefer what the binary reports over what the server advertised.
-			newVersion = versionStr
-		default:
-			logger.WithField("version", versionStr).Debug("Downloaded binary version verified")
-		}
-	} else {
-		logger.WithError(versionErr).Debug("Could not verify binary version (non-critical)")
+	newVersion, err = validateNewAgent(tempPath, newVersion)
+	if err != nil {
+		return err
 	}
 
 	// Windows: os.Rename cannot overwrite a running .exe (file locked by SCM).
@@ -354,6 +314,58 @@ func updateAgent() error {
 	// Note: os.Exit terminates the process, so the return below is unreachable
 	os.Exit(0)
 	return nil // Unreachable, but satisfies function signature
+}
+
+func validateNewAgent(tempPath, newVersion string) (string, error) {
+	// Verify the new executable works and check its version.
+	// Bounded: this contacts the server, and a hang here strands the host with
+	// the backup taken and the replacement not yet renamed into place.
+	logger.Debug("Validating new executable...")
+	testCtx, testCancel := context.WithTimeout(context.Background(), serverTimeout+30*time.Second)
+	testCmd := exec.CommandContext(testCtx, tempPath, "check-version")
+	testCmd.Env = os.Environ() // Preserve environment variables
+	testErr := testCmd.Run()
+	testCancel()
+	if testErr != nil {
+		if removeErr := os.Remove(tempPath); removeErr != nil {
+			logger.WithError(removeErr).Warn("Failed to remove temporary file after validation failure")
+		}
+		return newVersion, fmt.Errorf("new agent executable is invalid: %w", testErr)
+	}
+	logger.Debug("New executable validation passed")
+
+	// Verify the downloaded binary version matches expected version.
+	// The binary only exposes --version (cobra's version flag); there is no
+	// "version" subcommand, and asking for one silently skipped this check.
+	logger.Debug("Verifying downloaded binary version...")
+	versionCtx, versionCancel := context.WithTimeout(context.Background(), versionCheckTimeout)
+	versionCmd := exec.CommandContext(versionCtx, tempPath, "--version")
+	versionCmd.Env = os.Environ()
+	versionOutput, versionErr := versionCmd.CombinedOutput()
+	versionCancel()
+	if versionErr == nil {
+		versionStr := ""
+		if m := agentVersionOutputRe.FindStringSubmatch(string(versionOutput)); len(m) >= 2 {
+			versionStr = m[1]
+		}
+
+		switch {
+		case versionStr == "":
+			logger.Debug("Could not parse version from downloaded binary (non-critical)")
+		case versionStr != newVersion:
+			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
+				"expected": newVersion,
+				"actual":   versionStr,
+			})).Warn("Downloaded binary version mismatch - this may indicate server issue, but proceeding")
+			// Prefer what the binary reports over what the server advertised.
+			newVersion = versionStr
+		default:
+			logger.WithField("version", versionStr).Debug("Downloaded binary version verified")
+		}
+	} else {
+		logger.WithError(versionErr).Debug("Could not verify binary version (non-critical)")
+	}
+	return newVersion, nil
 }
 
 // serviceName is the Windows service name. Declared here rather than in the
@@ -844,6 +856,11 @@ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyConti
 
 	if runtime.GOOS == "darwin" {
 		launchdRestartSelf()
+		return nil
+	}
+
+	if useHelper() {
+		restartViaHelper(ctx)
 		return nil
 	}
 
