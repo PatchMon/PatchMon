@@ -29,7 +29,9 @@ const usage = `usage:
   patchmon-sign verify --channel release|edge|preview (--key <public-b64> [--key ...] | --production) <file>...
                                             each file must verify against one of the keys
   patchmon-sign public-key [--key-file F]   print the public key of the seed
-  patchmon-sign production-keys             print the ProductionKeys compiled into this tool`
+  patchmon-sign production-keys             print the ProductionKeys compiled into this tool
+  patchmon-sign ssg-fetch --version X.Y.Z --sha512 HEX --dest DIR
+                                            download, check and unpack ComplianceAsCode datastreams`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -50,6 +52,8 @@ func main() {
 		err = publicKey(os.Args[2:])
 	case "production-keys":
 		err = productionKeys(os.Args[2:])
+	case "ssg-fetch":
+		err = ssgFetch(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
