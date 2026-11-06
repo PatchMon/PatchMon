@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Installs the release signing kit from a reviewed commit on main: docker/install-signing-kit.sh [--repo OWNER/REPO] <reviewed-sha>
+# Run it from a PatchMon PRO clone. It builds patchmon-sign and copies sign-release.sh from that commit into the kit directory.
+set -euo pipefail
+set +x
+unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+
+die() { echo "error: $*" >&2; exit 1; }
+
+usage="usage: $0 [--repo OWNER/REPO] <reviewed-sha>"
+repo="PatchMon/PatchMon"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) [ $# -ge 2 ] || die "$usage"; repo="$2"; shift 2 ;;
+    -*) die "$usage" ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 1 ] || die "$usage"
+sha="$1"
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "the reviewed commit must be a full 40-character sha"
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must be OWNER/REPO"
+kit="${PATCHMON_RELEASE_SIGNING_DIR:-$HOME/.patchmon-release-signing}"
+for tool in go git awk shasum; do
+  command -v "$tool" > /dev/null || die "$tool is required"
+done
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  owner_of() { stat -f %u "$1"; }
+else
+  owner_of() { stat -c %u "$1"; }
+fi
+if [ -e "$kit" ]; then
+  [ -d "$kit" ] && [ ! -L "$kit" ] || die "$kit is not a directory"
+  [ "$(owner_of "$kit")" = "$(id -u)" ] || die "$kit must be owned by you"
+else
+  mkdir -m 700 "$kit"
+fi
+chmod 700 "$kit"
+
+git_dir="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon PRO clone"
+remote=""
+for r in $(git remote); do
+  case "$(git remote get-url "$r")" in
+    "git@github.com:${repo}.git" | "git@github.com:${repo}" | \
+    "https://github.com/${repo}.git" | "https://github.com/${repo}" | \
+    "ssh://git@github.com/${repo}.git" | "ssh://git@github.com/${repo}")
+      remote="$r"; break ;;
+  esac
+done
+[ -n "$remote" ] || die "no git remote points at github.com/${repo}"
+git fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
+git cat-file -e "${sha}^{commit}" 2> /dev/null || die "${sha} is not in ${remote}/main"
+git merge-base --is-ancestor "$sha" "refs/remotes/${remote}/main" || die "${sha} is not on ${repo} main"
+
+work="$(mktemp -d)"
+work="$(cd "$work" && pwd -P)"
+trap 'rm -rf "$work"' EXIT
+src="$work/src"
+git clone --quiet --shared --no-checkout "$git_dir" "$src"
+git -C "$src" -c advice.detachedHead=false checkout --quiet --detach "$sha"
+[ -z "$(git -C "$src" status --porcelain --ignored)" ] || die "checkout is not clean"
+
+want_go="go$(awk '$1 == "go" { print $2; exit }' "$src/agent-source-code/go.mod")"
+build() {
+  env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
+}
+have_go="$(cd "$src/agent-source-code" && build go env GOVERSION)"
+[ "$have_go" = "$want_go" ] || die "go on PATH is ${have_go}; ${sha} needs ${want_go}. Put that toolchain first on PATH"
+(cd "$src/agent-source-code" && build go mod verify > /dev/null) || die "go mod verify failed"
+(cd "$src/agent-source-code" && build go build -trimpath -buildvcs=true -o "$work/patchmon-sign" ./cmd/patchmon-sign)
+cp "$src/docker/sign-release.sh" "$work/sign-release.sh"
+chmod 700 "$work/patchmon-sign" "$work/sign-release.sh"
+
+sign_sum="$(shasum -a 256 "$work/patchmon-sign" | awk '{ print $1 }')"
+script_sum="$(shasum -a 256 "$work/sign-release.sh" | awk '{ print $1 }')"
+{
+  echo "commit ${sha}"
+  echo "go ${have_go}"
+  echo "sha256 patchmon-sign ${sign_sum}"
+  echo "sha256 sign-release.sh ${script_sum}"
+} > "$work/kit.manifest"
+chmod 600 "$work/kit.manifest"
+
+mv -f "$work/patchmon-sign" "$kit/patchmon-sign"
+mv -f "$work/sign-release.sh" "$kit/sign-release.sh"
+mv -f "$work/kit.manifest" "$kit/kit.manifest"
+echo "Installed the signing kit from ${sha} (${have_go}) into ${kit}"
+cat "$kit/kit.manifest"
+
+if [ ! -e "$kit/production-keys.pin" ]; then
+  awk '/^var ProductionKeys = \[\]string\{$/ { f = 1; next } f && /^\}$/ { exit } f' \
+    "$src/agent-source-code/internal/release/release.go" \
+    | sed -n 's/^[[:space:]]*"\([A-Za-z0-9+/]\{43\}=\)",[[:space:]]*$/\1/p' > "$kit/production-keys.pin"
+  chmod 600 "$kit/production-keys.pin"
+  echo "Wrote ${kit}/production-keys.pin from ${sha}; check it lists exactly the release keys you hold:"
+  cat "$kit/production-keys.pin"
+fi

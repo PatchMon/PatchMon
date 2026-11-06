@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds and signs a PatchMon PRO release on this machine, then publishes it.
-# Usage: docker/sign-release.sh [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] <tag> <expected-commit-sha>
+# Builds and signs a PatchMon PRO release on this machine, then publishes it. Runs only as the
+# copy docker/install-signing-kit.sh installs; run it from a PatchMon PRO clone:
+#   ~/.patchmon-release-signing/sign-release.sh [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] <tag> <expected-commit-sha>
 set -euo pipefail
 set +x
 unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
@@ -23,7 +24,7 @@ done
 [ $# -eq 2 ] || die "$usage"
 tag="$1"
 want_sha="$2"
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "tag must look like vX.Y.Z"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "tag must look like vX.Y.Z or vX.Y.Z-pre"
 [[ "$want_sha" =~ ^[0-9a-f]{40}$ ]] || die "expected commit must be a full 40-character sha"
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must be OWNER/REPO"
 if [ -n "$ssg_pin" ] || [ -n "$ssg_pin_sha512" ]; then
@@ -31,15 +32,17 @@ if [ -n "$ssg_pin" ] || [ -n "$ssg_pin_sha512" ]; then
   [[ "$ssg_pin_sha512" =~ ^[0-9a-f]{128}$ ]] || die "--ssg-sha512 must be the 128-character sha512 of the zip and needs --ssg-version"
 fi
 version="${tag#v}"
-sign_dir="${PATCHMON_RELEASE_SIGNING_DIR:-$HOME/.patchmon-release-signing}"
-seed_file="${PATCHMON_RELEASE_SEED_FILE:-$sign_dir/agent-release.seed}"
-signer="$sign_dir/patchmon-sign"
-signer_pin="$sign_dir/patchmon-sign.sha256"
-max_ds_bytes=134217728
+prerelease=false
+case "$version" in *-*) prerelease=true ;; esac
+kit="${PATCHMON_RELEASE_SIGNING_DIR:-$HOME/.patchmon-release-signing}"
+seed_file="$kit/agent-release.seed"
+signer="$kit/patchmon-sign"
+manifest="$kit/kit.manifest"
+keys_pin="$kit/production-keys.pin"
 
 [ -z "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] && [ -z "${AGENT_TRUSTED_KEY:-}" ] \
   || die "unset PATCHMON_AGENT_TRUSTED_KEY and AGENT_TRUSTED_KEY before building a release"
-for tool in gh go git tar unzip curl shasum awk; do
+for tool in gh go git tar shasum awk; do
   command -v "$tool" > /dev/null || die "$tool is required"
 done
 
@@ -51,20 +54,30 @@ fi
 private_file() {
   [ -f "$1" ] && [ ! -L "$1" ] || die "$1 is missing or not a regular file"
   [ "$(owner_of "$1")" = "$(id -u)" ] || die "$1 must be owned by you"
-  case "$(mode_of "$1")" in
-    *[2367]? | *[2367]) die "$1 must not be writable by group or others" ;;
-  esac
+  case "$(mode_of "$1")" in *[2367]? | *[2367]) die "$1 must not be writable by group or others" ;; esac
 }
-[ -d "$sign_dir" ] && [ ! -L "$sign_dir" ] || die "$sign_dir is missing"
-[ "$(owner_of "$sign_dir")" = "$(id -u)" ] || die "$sign_dir must be owned by you"
-case "$(mode_of "$sign_dir")" in *[2367]? | *[2367]) die "$sign_dir must not be writable by group or others" ;; esac
-private_file "$seed_file"
+sha256_of() { shasum -a 256 "$1" | awk '{ print $1 }'; }
+[ -d "$kit" ] && [ ! -L "$kit" ] || die "$kit is missing; install the kit with docker/install-signing-kit.sh"
+kit="$(cd "$kit" && pwd -P)"
+[ "$(owner_of "$kit")" = "$(id -u)" ] || die "$kit must be owned by you"
+[ "$(mode_of "$kit")" = "700" ] || die "$kit must be mode 700"
+for f in "$seed_file" "$signer" "$manifest" "$keys_pin"; do private_file "$f"; done
 [ "$(mode_of "$seed_file")" = "600" ] || die "$seed_file must be mode 600"
-private_file "$signer"
-private_file "$signer_pin"
-pinned_sum="$(awk 'NR == 1 { print $1 }' "$signer_pin")"
-[[ "$pinned_sum" =~ ^[0-9a-f]{64}$ ]] || die "$signer_pin does not hold a sha256"
-[ "$(shasum -a 256 "$signer" | awk '{ print $1 }')" = "$pinned_sum" ] || die "$signer does not match the sha256 pinned in $signer_pin"
+[ "$(mode_of "$keys_pin")" = "600" ] || die "$keys_pin must be mode 600"
+
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+[ "$self" = "$kit/sign-release.sh" ] || die "run the installed copy, $kit/sign-release.sh, not $self"
+private_file "$self"
+manifest_sum() { awk -v n="$1" '$1 == "sha256" && $2 == n { print $3 }' "$manifest"; }
+[ "$(sha256_of "$self")" = "$(manifest_sum sign-release.sh)" ] || die "$self does not match $manifest; reinstall the kit"
+[ "$(sha256_of "$signer")" = "$(manifest_sum patchmon-sign)" ] || die "$signer does not match $manifest; reinstall the kit"
+kit_commit="$(awk '$1 == "commit" { print $2 }' "$manifest")"
+echo "Signing kit from ${kit_commit}"
+
+pinned_keys="$(LC_ALL=C sort -u "$keys_pin")"
+while IFS= read -r k; do
+  [[ "$k" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "$keys_pin must hold one base64 key per line"
+done <<< "$pinned_keys"
 
 if tar --version 2> /dev/null | grep -q bsdtar; then
   tar_create() { COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname root -czf "$@"; }
@@ -72,13 +85,10 @@ else
   tar_create() { tar --no-xattrs --owner=0 --group=0 --numeric-owner -czf "$@"; }
 fi
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-git_dir="$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)"
-
+git_dir="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon PRO clone"
 remote=""
-for r in $(git -C "$here" remote); do
-  url="$(git -C "$here" remote get-url "$r")"
-  case "$url" in
+for r in $(git remote); do
+  case "$(git remote get-url "$r")" in
     "git@github.com:${repo}.git" | "git@github.com:${repo}" | \
     "https://github.com/${repo}.git" | "https://github.com/${repo}" | \
     "ssh://git@github.com/${repo}.git" | "ssh://git@github.com/${repo}")
@@ -89,18 +99,20 @@ done
 
 work="$(mktemp -d)"
 work="$(cd "$work" && pwd -P)"
-cleanup() { rm -rf "$work"; }
-trap cleanup EXIT
+trap 'rm -rf "$work"' EXIT
 
 draft_release_id() {
   local found
   found="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
-    --jq ".[] | select(.tag_name == \"${tag}\") | \"\\(.id) \\(.draft)\"")"
+    --jq ".[] | select(.tag_name == \"${tag}\") | \"\\(.id) \\(.draft) \\(.prerelease)\"")"
   [ -n "$found" ] || die "no release exists for ${tag}; create it as a draft with its notes first"
   [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" = "1" ] || die "more than one release uses ${tag}"
-  [ "${found#* }" = "true" ] || die "the release for ${tag} is already published; refusing to replace its assets"
-  [[ "${found%% *}" =~ ^[0-9]+$ ]] || die "could not read the release id"
-  printf '%s\n' "${found%% *}"
+  # shellcheck disable=SC2086
+  set -- $found
+  [ "$#" = 3 ] && [[ "$1" =~ ^[0-9]+$ ]] || die "could not read the release for ${tag}"
+  [ "$2" = "true" ] || die "the release for ${tag} is already published; refusing to replace its assets"
+  [ "$3" = "$prerelease" ] || die "the release for ${tag} has prerelease=$3, but the tag says ${prerelease}"
+  printf '%s\n' "$1"
 }
 
 check_tag() {
@@ -116,14 +128,47 @@ check_tag() {
   [ "$obj_sha" = "$want_sha" ] || die "tag ${tag} on ${repo} is ${obj_sha}, not ${want_sha}"
 }
 
+find_run() {
+  local workflow="$1" last="$2" out="$3" id=""
+  id="$(printf '%s\n' "$out" | sed -n "s|^https://github.com/${repo}/actions/runs/\([0-9][0-9]*\)$|\1|p" | head -n 1)"
+  if [ -z "$id" ]; then
+    for _ in $(seq 1 30); do
+      sleep 5
+      id="$(gh run list -R "$repo" --workflow "$workflow" --event workflow_dispatch --limit 20 \
+        --json databaseId,headBranch,headSha,event \
+        --jq "[.[] | select(.event == \"workflow_dispatch\" and .headBranch == \"${tag}\" and .headSha == \"${want_sha}\" and .databaseId > ${last})] | sort_by(.databaseId) | .[0].databaseId // empty")"
+      [ -n "$id" ] && break
+    done
+  fi
+  [[ "$id" =~ ^[0-9]+$ ]] || die "could not find the ${workflow} run; the draft is left unpublished"
+  [ "$(gh run view "$id" -R "$repo" --json event,headBranch,headSha --jq '"\(.event) \(.headBranch) \(.headSha)"')" = "workflow_dispatch ${tag} ${want_sha}" ] \
+    || die "run ${id} is not the ${workflow} dispatch for ${tag}"
+  printf '%s\n' "$id"
+}
+
+last_run_id() {
+  local id
+  id="$(gh run list -R "$repo" --workflow "$1" --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
+  [[ "$id" =~ ^[0-9]+$ ]] || die "could not list $1 runs"
+  printf '%s\n' "$id"
+}
+
+require_jobs() {
+  local id="$1" job conclusion
+  shift
+  for job in "$@"; do
+    conclusion="$(gh run view "$id" -R "$repo" --json jobs --jq ".jobs[] | select(.name == \"${job}\") | .conclusion")"
+    [ "$conclusion" = "success" ] || die "job '${job}' in run ${id} concluded '${conclusion}'; the draft is left unpublished"
+  done
+}
+
 echo "==> Checking ${tag} on ${repo}"
 release_id="$(draft_release_id)"
 check_tag
 
-git -C "$here" fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
-git -C "$here" cat-file -e "${want_sha}^{commit}" 2> /dev/null || die "${want_sha} is not in ${remote}/main"
-git -C "$here" merge-base --is-ancestor "$want_sha" "refs/remotes/${remote}/main" \
-  || die "${want_sha} is not on ${repo} main"
+git fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
+git cat-file -e "${want_sha}^{commit}" 2> /dev/null || die "${want_sha} is not in ${remote}/main"
+git merge-base --is-ancestor "$want_sha" "refs/remotes/${remote}/main" || die "${want_sha} is not on ${repo} main"
 
 echo "==> Checking out ${want_sha}"
 src="$work/src"
@@ -139,10 +184,13 @@ prod_block="$(awk '/^var ProductionKeys = \[\]string\{$/ { f = 1; next } f && /^
 [ -n "$prod_block" ] || die "could not find ProductionKeys at ${want_sha}"
 prod_keys=""
 while IFS= read -r line; do
+  if [[ "$line" =~ ^[[:space:]]*$ ]] || [[ "$line" =~ ^[[:space:]]*// ]]; then continue; fi
   [[ "$line" =~ ^[[:space:]]*\"([A-Za-z0-9+/]{43}=)\",[[:space:]]*$ ]] || die "unexpected line in ProductionKeys at ${want_sha}"
   prod_keys="${prod_keys}${BASH_REMATCH[1]}"$'\n'
 done <<< "$prod_block"
-printf '%s' "$prod_keys" | grep -qxF "$pub" || die "the seed's key ${pub} is not in ProductionKeys at ${want_sha}"
+[ "$(printf '%s' "$prod_keys" | LC_ALL=C sort -u)" = "$pinned_keys" ] \
+  || die "ProductionKeys at ${want_sha} is not exactly the key set in ${keys_pin}"
+printf '%s\n' "$pinned_keys" | grep -qxF "$pub" || die "the seed's key ${pub} is not in ${keys_pin}"
 echo "Signing key ${pub}"
 
 banned="$(grep -Eho '"[A-Za-z0-9+/]{43}="' \
@@ -150,27 +198,27 @@ banned="$(grep -Eho '"[A-Za-z0-9+/]{43}="' \
   "$src/agent-source-code/internal/release/previewkeys.go" | tr -d '"')"
 [ -n "$banned" ] || die "could not read the edge and preview keys at ${want_sha}"
 
-build_env() {
-  env GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off GOEXPERIMENT= CGO_ENABLED=0 "$@"
+build() {
+  env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
 }
 want_go="go$(awk '$1 == "go" { print $2; exit }' "$src/agent-source-code/go.mod")"
-have_go="$(build_env go env GOVERSION)"
+have_go="$(cd "$src/agent-source-code" && build go env GOVERSION)"
 [ "$have_go" = "$want_go" ] || die "go on PATH is ${have_go}; the release needs ${want_go} (what CI uses). Put that toolchain first on PATH"
-(cd "$src/agent-source-code" && build_env go mod verify > /dev/null) || die "go mod verify failed"
+(cd "$src/agent-source-code" && build go mod verify > /dev/null) || die "go mod verify failed"
 
 targets="linux/amd64 linux/arm64 linux/386 linux/arm freebsd/amd64 freebsd/arm64 freebsd/386 freebsd/arm windows/amd64 windows/arm64"
-mkdir -p "$work/agents" "$work/ssg" "$work/ssg-content" "$work/sigs/agents" "$work/sigs/ssg" "$work/check"
+mkdir -p "$work/agents" "$work/sigs/agents" "$work/sigs/ssg" "$work/ssg-content" "$work/check"
 expected=""
 echo "==> Building agents ${version} with ${have_go}"
 for target in $targets; do
   goos="${target%/*}"; goarch="${target#*/}"
   suffix=""; [ "$goos" = "windows" ] && suffix=".exe"
   name="patchmon-agent-${goos}-${goarch}${suffix}"
-  goarm=""; [ "$goarch" = "arm" ] && goarm=6
-  (cd "$src/agent-source-code" && build_env GOOS="$goos" GOARCH="$goarch" GOARM="$goarm" \
-    go build -trimpath -buildvcs=true \
-      -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=${version}" \
-      -o "$work/agents/$name" ./cmd/patchmon-agent)
+  set -- GOOS="$goos" GOARCH="$goarch"
+  [ "$goarch" = "arm" ] && set -- "$@" GOARM=6
+  (cd "$src/agent-source-code" && build "$@" go build -trimpath -buildvcs=true \
+    -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=${version}" \
+    -o "$work/agents/$name" ./cmd/patchmon-agent)
   expected="${expected}${name}"$'\n'
 done
 
@@ -184,10 +232,22 @@ for name in $expected; do
   f="$work/agents/$name"
   [ -f "$f" ] && [ ! -L "$f" ] || die "$name is not a regular file"
   info="$(go version -m "$f")" || die "$name has no Go build information"
+  has() { printf '%s\n' "$info" | grep -qx $'\tbuild\t'"$1"; }
   if printf '%s\n' "$info" | grep -q $'\tbuild\t-tags='; then die "$name was built with build tags"; fi
-  printf '%s\n' "$info" | grep -qx $'\tbuild\tvcs.revision='"$want_sha" || die "$name does not record ${want_sha}"
-  printf '%s\n' "$info" | grep -qx $'\tbuild\tvcs.modified=false' || die "$name was built from a modified tree"
-  grep -aqF "$pub" "$f" || die "$name does not contain the signing key"
+  has "vcs.revision=${want_sha}" || die "$name does not record ${want_sha}"
+  has "vcs.modified=false" || die "$name was built from a modified tree"
+  has "CGO_ENABLED=0" || die "$name was not built with CGO_ENABLED=0"
+  has "-trimpath=true" || die "$name was not built with -trimpath"
+  case "$name" in
+    *-amd64*) has "GOAMD64=v1" || die "$name is not GOAMD64=v1" ;;
+    *-386*) has "GO386=sse2" || die "$name is not GO386=sse2" ;;
+    *-arm64*) has "GOARM64=v8.0" || die "$name is not GOARM64=v8.0" ;;
+    *-arm) has "GOARM=6" || die "$name is not GOARM=6" ;;
+  esac
+  if printf '%s\n' "$info" | grep -q -e $'\tbuild\tGOEXPERIMENT=' -e $'\tbuild\tGOFIPS140='; then die "$name was built with GOEXPERIMENT or GOFIPS140"; fi
+  while IFS= read -r k; do
+    grep -aqF "$k" "$f" || die "$name does not contain release key $k"
+  done <<< "$pinned_keys"
   for k in $banned; do
     if grep -aqF "$k" "$f"; then die "$name contains an edge or preview key"; fi
   done
@@ -203,19 +263,9 @@ if [ -z "$ssg_pin" ]; then
   [[ "$ssg_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$ssg_pin_sha512" =~ ^[0-9a-f]{128}$ ]] \
     || die "docker/ssg-release.pin at ${want_sha} must hold version=X.Y.Z and sha512=<128 hex>"
 fi
-ssg_version="$(sh "$src/docker/ssg-fetch.sh" "$work/ssg" "$ssg_pin" "$ssg_pin_sha512" | tail -n 1)"
+ssg_version="$("$signer" ssg-fetch --version "$ssg_pin" --sha512 "$ssg_pin_sha512" --dest "$work/ssg" | tail -n 1)"
 [ "$ssg_version" = "$ssg_pin" ] || die "fetched SCAP content is not ${ssg_pin}"
 [ -z "$(find "$work/ssg" -mindepth 1 ! -type f)" ] || die "SCAP content contains something other than regular files"
-for f in "$work"/ssg/* "$work"/ssg/.[!.]*; do
-  [ -e "$f" ] || continue
-  n="$(basename "$f")"
-  [[ "$n" =~ ^(ssg-[a-z0-9]+-ds\.xml|\.ssg-version|\.ssg-source)$ ]] || die "unexpected SCAP file"
-done
-for f in "$work"/ssg/ssg-*-ds.xml; do
-  [ "$(head -c 5 "$f")" = "<?xml" ] || die "$(basename "$f") is not an XML file"
-  [ "$(wc -c < "$f" | tr -d ' ')" -le "$max_ds_bytes" ] || die "$(basename "$f") is larger than ${max_ds_bytes} bytes"
-done
-[ "$(head -n 1 "$work/ssg/.ssg-version")" = "$ssg_version" ] || die "SCAP version file does not match"
 source_line="$(head -n 1 "$work/ssg/.ssg-source")"
 zip_sha="${source_line#"scap-security-guide-${ssg_version}.zip sha256 "}"
 [ "$zip_sha" != "$source_line" ] && [[ "$zip_sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid SCAP source record"
@@ -248,55 +298,75 @@ echo "==> Uploading to the ${tag} draft"
 gh release upload "$tag" -R "$repo" --clobber $bins "$ssg_archive" "$sig_archive"
 
 echo "==> Starting the publish run"
-last_run="$(gh run list -R "$repo" --workflow docker.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
-[[ "$last_run" =~ ^[0-9]+$ ]] || die "could not list workflow runs"
-dispatch_out="$(gh workflow run docker.yml -R "$repo" --ref "$tag" -f push=true -f release_publish=true)"
-run_id="$(printf '%s\n' "$dispatch_out" | sed -n "s|^https://github.com/${repo}/actions/runs/\([0-9][0-9]*\)$|\1|p" | head -n 1)"
-if [ -z "$run_id" ]; then
-  for _ in $(seq 1 30); do
-    sleep 5
-    run_id="$(gh run list -R "$repo" --workflow docker.yml --event workflow_dispatch --limit 20 \
-      --json databaseId,headBranch,headSha,event \
-      --jq "[.[] | select(.event == \"workflow_dispatch\" and .headBranch == \"${tag}\" and .headSha == \"${want_sha}\" and .databaseId > ${last_run})] | sort_by(.databaseId) | .[0].databaseId // empty")"
-    [ -n "$run_id" ] && break
-  done
-fi
-[[ "$run_id" =~ ^[0-9]+$ ]] || die "could not find the publish run; the draft is left unpublished"
-run_info="$(gh run view "$run_id" -R "$repo" --json event,headBranch,headSha --jq '"\(.event) \(.headBranch) \(.headSha)"')"
-[ "$run_info" = "workflow_dispatch ${tag} ${want_sha}" ] || die "run ${run_id} is not the publish run for ${tag} (${run_info})"
+last="$(last_run_id docker.yml)"
+out="$(gh workflow run docker.yml -R "$repo" --ref "$tag" -f push=true -f release_publish=true)"
+run_id="$(find_run docker.yml "$last" "$out")"
 echo "Publish run ${run_id}"
 gh run watch "$run_id" -R "$repo" --exit-status > /dev/null || die "publish run ${run_id} failed; the draft is left unpublished"
-for job in "Verify the locally signed release" "Build release image" "Publish release binaries, checksums and provenance"; do
-  conclusion="$(gh run view "$run_id" -R "$repo" --json jobs --jq ".jobs[] | select(.name == \"${job}\") | .conclusion")"
-  [ "$conclusion" = "success" ] || die "job '${job}' in run ${run_id} concluded '${conclusion}'; the draft is left unpublished"
-done
+require_jobs "$run_id" "Verify the locally signed release" "Build release image" "Generate release SBOMs" \
+  "Publish release binaries, checksums and provenance"
 
-echo "==> Checking the draft before publishing"
-[ "$(draft_release_id)" = "$release_id" ] || die "the draft release for ${tag} changed during the run"
-check_tag
 want_assets="SHA256SUMS
 sbom-source.cdx.json
 release-signatures-${tag}.tar.gz
 ssg-content-${tag}.tar.gz"
+servers=""
 for name in $expected; do
   want_assets="${want_assets}"$'\n'"${name}"$'\n'"${name}.sig"
 done
 for arch in amd64 arm64 386 arm; do
+  servers="${servers} patchmon-server-linux-${arch}"
   want_assets="${want_assets}"$'\n'"patchmon-server-linux-${arch}"
 done
-have_assets="$(gh api --paginate "repos/${repo}/releases/${release_id}/assets?per_page=100" --jq '.[].name')"
-[ "$(printf '%s\n' "$have_assets" | LC_ALL=C sort)" = "$(printf '%s\n' "$want_assets" | LC_ALL=C sort)" ] \
-  || die "the draft's assets are not exactly the expected set"
+check_assets() {
+  [ "$(gh api --paginate "repos/${repo}/releases/${release_id}/assets?per_page=100" --jq '.[].name' | LC_ALL=C sort)" \
+    = "$(printf '%s\n' "$want_assets" | LC_ALL=C sort)" ] || die "the draft's assets are not exactly the expected set"
+}
+
+echo "==> Checking the draft"
+[ "$(draft_release_id)" = "$release_id" ] || die "the draft release for ${tag} changed during the run"
+check_tag
+check_assets
 gh release download "$tag" -R "$repo" -D "$work/check" \
-  -p 'patchmon-agent-*' -p "ssg-content-${tag}.tar.gz" -p "release-signatures-${tag}.tar.gz"
+  -p 'patchmon-agent-*' -p 'patchmon-server-linux-*' -p SHA256SUMS \
+  -p "ssg-content-${tag}.tar.gz" -p "release-signatures-${tag}.tar.gz"
+sums="$work/check/SHA256SUMS"
+[ "$(awk 'END { print NR }' "$sums")" = "14" ] || die "SHA256SUMS does not have exactly 14 lines"
+sum_for() {
+  local n
+  n="$(awk -v f="$1" '$2 == f || $2 == "*" f { c++ } END { print c + 0 }' "$sums")"
+  [ "$n" = "1" ] || die "SHA256SUMS lists $1 ${n} times"
+  awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$sums"
+}
 for name in $expected; do
-  for f in "$name" "$name.sig"; do
-    [ "$(shasum -a 256 < "$work/check/$f")" = "$(shasum -a 256 < "$work/agents/$f")" ] || die "the uploaded $f differs from the local build"
-  done
+  local_sum="$(sha256_of "$work/agents/$name")"
+  [ "$(sha256_of "$work/check/$name")" = "$local_sum" ] || die "the uploaded $name differs from the local build"
+  [ "$(sha256_of "$work/check/$name.sig")" = "$(sha256_of "$work/agents/$name.sig")" ] || die "the uploaded $name.sig differs from the local signature"
+  [ "$(sum_for "$name")" = "$local_sum" ] || die "SHA256SUMS does not match the local build of $name"
+done
+for name in $servers; do
+  [ "$(sum_for "$name")" = "$(sha256_of "$work/check/$name")" ] || die "the uploaded $name does not match SHA256SUMS"
 done
 for f in "ssg-content-${tag}.tar.gz" "release-signatures-${tag}.tar.gz"; do
-  [ "$(shasum -a 256 < "$work/check/$f")" = "$(shasum -a 256 < "$work/$f")" ] || die "the uploaded $f differs from the local build"
+  [ "$(sha256_of "$work/check/$f")" = "$(sha256_of "$work/$f")" ] || die "the uploaded $f differs from the local build"
 done
 
+echo "==> Tagging the release image"
+mkdir -p "$work/digest"
+gh run download "$run_id" -R "$repo" -n release-image-digest -D "$work/digest"
+[ -f "$work/digest/digest" ] && [ ! -L "$work/digest/digest" ] || die "run ${run_id} has no image digest"
+digest="$(head -n 1 "$work/digest/digest")"
+[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "run ${run_id} recorded an invalid image digest"
+echo "Image ${digest}"
+last="$(last_run_id release-promote.yml)"
+out="$(gh workflow run release-promote.yml -R "$repo" --ref "$tag" -f digest="$digest")"
+promote_id="$(find_run release-promote.yml "$last" "$out")"
+echo "Promote run ${promote_id}"
+gh run watch "$promote_id" -R "$repo" --exit-status > /dev/null || die "promote run ${promote_id} failed; the draft is left unpublished"
+require_jobs "$promote_id" "Tag the release image"
+
 echo "==> Publishing ${tag}"
+[ "$(draft_release_id)" = "$release_id" ] || die "the draft release for ${tag} changed during the promote run"
+check_tag
+check_assets
 gh api -X PATCH "repos/${repo}/releases/${release_id}" -F draft=false --jq '"Published \(.html_url)"'
