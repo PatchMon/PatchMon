@@ -402,26 +402,28 @@ else
     info "No running PatchMon service or processes found"
 fi
 
-# Remove the patchmon user and group that privilege separation created
-if id patchmon >/dev/null 2>&1; then
+# Remove the patchmon user and group only when harden created them
+if [ "$(grep '^patchmon:' /etc/passwd 2>/dev/null | cut -d: -f5)" = "PatchMon agent" ]; then
     warning "Removing the patchmon user..."
     if command -v userdel >/dev/null 2>&1; then
         userdel patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon user"
     elif command -v deluser >/dev/null 2>&1; then
         deluser patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon user"
     fi
-fi
-if grep -q '^patchmon:' /etc/group 2>/dev/null; then
-    if command -v groupdel >/dev/null 2>&1; then
-        groupdel patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon group"
-    elif command -v delgroup >/dev/null 2>&1; then
-        delgroup patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon group"
+    if grep -q '^patchmon:' /etc/group 2>/dev/null; then
+        if command -v groupdel >/dev/null 2>&1; then
+            groupdel patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon group"
+        elif command -v delgroup >/dev/null 2>&1; then
+            delgroup patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon group"
+        fi
     fi
+elif id patchmon >/dev/null 2>&1; then
+    info "Leaving the existing patchmon account in place: it was not created by PatchMon"
 fi
 rm -rf /var/lib/patchmon/update
 for _state_dir in /var/lib/patchmon /var/cache/patchmon; do
-    if [ -d "$_state_dir" ]; then
-        chown -R 0:0 "$_state_dir" 2>/dev/null || true
+    if [ -d "$_state_dir" ] && [ ! -L "$_state_dir" ]; then
+        chown -hR 0:0 "$_state_dir" 2>/dev/null || true
     fi
 done
 
@@ -625,7 +627,7 @@ if [ -f "/etc/systemd/system/patchmon-helper.socket" ] || [ -f "/etc/systemd/sys
     REMAINING_FILES=$((REMAINING_FILES + 1))
 fi
 
-if id patchmon >/dev/null 2>&1; then
+if [ "$(grep '^patchmon:' /etc/passwd 2>/dev/null | cut -d: -f5)" = "PatchMon agent" ]; then
     REMAINING_FILES=$((REMAINING_FILES + 1))
 fi
 

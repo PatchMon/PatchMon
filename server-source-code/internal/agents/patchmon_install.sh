@@ -848,8 +848,24 @@ case "${PATCHMON_HOST_ID:-}" in
     *) HOST_ID_LINE="host_id: \"$PATCHMON_HOST_ID\"" ;;
 esac
 
+refuse_symlink() {
+    if [ -L "$1" ]; then
+        error "$1 is a symlink; refusing to write through it. Remove it and run the installer again."
+    fi
+}
+
+# Writes stdin to $1 through a temporary file in /etc/patchmon, never through a symlink.
+install_file() {
+    refuse_symlink "$1"
+    _tmp=$(mktemp /etc/patchmon/.install.XXXXXX) || error "Cannot create a temporary file in /etc/patchmon"
+    cat > "$_tmp"
+    chown 0:0 "$_tmp"
+    chmod "$2" "$_tmp"
+    mv -f "$_tmp" "$1"
+}
+
 # Create main config file
-cat > /etc/patchmon/config.yml << EOF
+install_file /etc/patchmon/config.yml 600 << EOF
 # PatchMon Agent Configuration
 # Generated on $(date)
 ${HOST_ID_LINE}
@@ -871,15 +887,13 @@ integrations:
 EOF
 
 # Create credentials file
-cat > /etc/patchmon/credentials.yml << EOF
+install_file /etc/patchmon/credentials.yml 600 << EOF
 # PatchMon API Credentials
 # Generated on $(date)
 api_id: "$API_ID"
 api_key: "$API_KEY"
 EOF
 
-chmod 600 /etc/patchmon/config.yml
-chmod 600 /etc/patchmon/credentials.yml
 
 # Step 3: Download the PatchMon agent binary using API credentials
 info "Downloading PatchMon agent binary..."
@@ -976,21 +990,19 @@ fi
 
 write_run_as_root_policy() {
     _policy=/etc/patchmon/policy.yaml
+    refuse_symlink "$_policy"
+    _ptmp=$(mktemp /etc/patchmon/.policy.XXXXXX) || error "Cannot create a temporary file in /etc/patchmon"
     if [ -f "$_policy" ] && grep -q '^run_as_root:' "$_policy"; then
-        sed -i 's/^run_as_root:.*/run_as_root: true/' "$_policy"
+        sed 's/^run_as_root:.*/run_as_root: true/' "$_policy" > "$_ptmp"
     elif [ -f "$_policy" ]; then
-        printf 'run_as_root: true\n' >> "$_policy"
+        cat "$_policy" > "$_ptmp"
+        printf '\nrun_as_root: true\n' >> "$_ptmp"
     else
-        cat > "$_policy" << 'EOF'
-mode: full
-run_as_root: true
-allow_compliance: true
-allow_remediation: true
-allow_docker_socket: true
-EOF
+        printf 'mode: full\nrun_as_root: true\nallow_compliance: true\nallow_remediation: true\nallow_docker_socket: false\n' > "$_ptmp"
     fi
-    chown root:root "$_policy"
-    chmod 644 "$_policy"
+    chown 0:0 "$_ptmp"
+    chmod 644 "$_ptmp"
+    mv -f "$_ptmp" "$_policy"
 }
 
 AGENT_USER="root"
