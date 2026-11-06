@@ -10,8 +10,8 @@ func isWindowsService() bool {
 
 // runAsService on non-Windows just runs the service loop directly
 func runAsService() error {
-	if convertedOnStart() {
-		return nil
+	if stop, err := convertedOnStart(); stop {
+		return err
 	}
 	ensureDockerAccess()
 	// On Unix, we don't need Windows Service wrapper

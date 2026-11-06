@@ -2,7 +2,7 @@
 
 package commands
 
-func convertedOnStart() bool { return false }
+func convertedOnStart() (bool, error) { return false, nil }
 
 func ensureDockerAccess() {}
 

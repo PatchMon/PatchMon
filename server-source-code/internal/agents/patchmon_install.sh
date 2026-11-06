@@ -1124,6 +1124,7 @@ User=root
 ExecStart=/usr/local/bin/patchmon-agent serve
 Restart=always
 RestartSec=10
+RestartPreventExitStatus=78
 WorkingDirectory=/etc/patchmon
 
 # Logging

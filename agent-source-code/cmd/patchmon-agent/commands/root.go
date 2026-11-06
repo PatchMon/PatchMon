@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -143,4 +144,25 @@ func updateLogLevel(cmd *cobra.Command) {
 			cfgManager.GetConfig().LogLevel = constants.LogLevelInfo
 		}
 	}
+}
+
+// ExitRefusedRoot is the exit status for a root start refused on a converted host; the agent
+// unit's RestartPreventExitStatus stops systemd restarting it in a loop.
+const ExitRefusedRoot = 78
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+
+// ExitCode returns the process exit status for an error from Execute.
+func ExitCode(err error) int {
+	var e *exitError
+	if errors.As(err, &e) {
+		return e.code
+	}
+	return 1
 }

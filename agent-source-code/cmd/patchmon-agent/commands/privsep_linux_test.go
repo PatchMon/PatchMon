@@ -86,3 +86,28 @@ func TestParentProcessName(t *testing.T) {
 		t.Fatalf("got %q without /proc", got)
 	}
 }
+
+func TestReconversionFailureRefusesRoot(t *testing.T) {
+	cases := []struct {
+		name            string
+		marked, asRoot  bool
+		res             harden.Result
+		err             error
+		stop, refusedOK bool
+	}{
+		{"converted again", true, false, harden.Result{Converted: true}, nil, false, false},
+		{"harden error on converted host", true, false, harden.Result{}, errors.New("daemon-reload failed"), true, true},
+		{"forced report-only policy", true, false, harden.Result{Skipped: "policy.yaml does not parse"}, nil, true, true},
+		{"run_as_root opt-out", true, true, harden.Result{Skipped: "run_as_root"}, nil, false, false},
+		{"first conversion fails", false, false, harden.Result{}, errors.New("useradd failed"), false, false},
+	}
+	for _, c := range cases {
+		stop, err := reconversionOutcome(c.marked, c.asRoot, c.res, c.err)
+		if stop != c.stop || (err != nil) != c.refusedOK {
+			t.Errorf("%s: stop=%v err=%v", c.name, stop, err)
+		}
+		if err != nil && ExitCode(err) != ExitRefusedRoot {
+			t.Errorf("%s: exit code %d", c.name, ExitCode(err))
+		}
+	}
+}

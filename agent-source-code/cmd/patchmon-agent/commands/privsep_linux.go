@@ -22,7 +22,7 @@ import (
 
 const dockerSocket = "/var/run/docker.sock"
 
-func convertedOnStart() bool {
+func convertedOnStart() (bool, error) {
 	o := hardenOptions(false)
 	ok, reason := startedByServiceManager(o)
 	if os.Geteuid() != 0 {
@@ -32,18 +32,23 @@ func convertedOnStart() bool {
 		logger.Warn(reason)
 	}
 	if !ok {
-		return false
+		return false, nil
 	}
+	marked := harden.Marked(o)
+	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
 	res, err := harden.Run(o)
+	if stop, refusal := reconversionOutcome(marked, pol.RunAsRoot, res, err); stop {
+		return true, refusal
+	}
 	if err != nil {
 		logger.WithError(err).Error("Privilege separation failed; the agent keeps running as root and retries on its next start")
-		return false
+		return false, nil
 	}
 	if !res.Converted {
 		if res.Skipped != "" {
 			logger.WithField("reason", res.Skipped).Info("Privilege separation skipped; the agent keeps running as root")
 		}
-		return false
+		return false, nil
 	}
 	logger.Info("Privilege separation complete; waiting for the service manager to restart the agent as patchmon")
 	sig := make(chan os.Signal, 1)
@@ -53,7 +58,23 @@ func convertedOnStart() bool {
 	case <-time.After(60 * time.Second):
 		logger.Warn("The service manager did not restart the agent within 60 seconds; exiting so it restarts on its own")
 	}
-	return true
+	return true, nil
+}
+
+func refusedRootError(err error) error {
+	return &exitError{code: ExitRefusedRoot, err: err}
+}
+
+// reconversionOutcome refuses to run as root on a converted host whose conversion could not be re-applied.
+func reconversionOutcome(marked, runAsRoot bool, res harden.Result, err error) (bool, error) {
+	if !marked || runAsRoot || (err == nil && res.Converted) {
+		return false, nil
+	}
+	why := res.Skipped
+	if err != nil {
+		why = err.Error()
+	}
+	return true, refusedRootError(fmt.Errorf("this host runs the PatchMon agent as the %s user, but the service manager started it as root and privilege separation could not be re-applied (%s). The agent will not run as root; fix the cause and restart the service", privileged.User, why))
 }
 
 func ensureDockerAccess() {
@@ -88,13 +109,13 @@ func ensureDockerAccess() {
 	restartViaHelper(ctx)
 }
 
-// conversionDecision converts only an agent its own service manager started, so a
-// manual root run never rewrites the units.
 func startedByServiceManager(o harden.Options) (bool, string) {
 	cgroup, _ := os.ReadFile("/proc/self/cgroup")
 	return conversionDecision(o.DetectInit(), os.Getenv, string(cgroup), parentProcessName(os.ReadFile, os.Readlink))
 }
 
+// conversionDecision converts only an agent its own service manager started, so a
+// manual root run never rewrites the units.
 func conversionDecision(ini harden.Init, getenv func(string) string, cgroup, parentComm string) (bool, string) {
 	switch ini {
 	case harden.InitSystemd:

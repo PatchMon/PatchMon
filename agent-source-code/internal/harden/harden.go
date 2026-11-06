@@ -59,6 +59,7 @@ type Options struct {
 	Logger            *logrus.Logger
 	MachineID         func() string
 	Run               func(name string, args ...string) error
+	Output            func(name string, args ...string) (string, error)
 	LookPath          func(string) (string, error)
 	Chown             func(f *os.File, uid, gid int) error
 	Restart           func(Init) error
@@ -83,6 +84,12 @@ func (o *Options) defaults() {
 	}
 	if o.Run == nil {
 		o.Run = runCommand
+	}
+	if o.Output == nil {
+		o.Output = func(name string, args ...string) (string, error) {
+			out, err := exec.Command(name, args...).Output()
+			return string(out), err
+		}
 	}
 	if o.LookPath == nil {
 		o.LookPath = exec.LookPath
@@ -630,7 +637,11 @@ func (o *Options) installAgent(ini Init) error {
 	if ini != InitSystemd {
 		return nil
 	}
-	if err := o.Run("systemctl", "daemon-reload"); err != nil {
+	err := o.Run("systemctl", "daemon-reload")
+	if err == nil {
+		err = o.checkEffectiveUser()
+	}
+	if err != nil {
 		if readErr == nil {
 			if rerr := o.writeFile(p, old, mode, 0, 0); rerr != nil {
 				return errors.Join(err, rerr)
@@ -638,6 +649,18 @@ func (o *Options) installAgent(ini Init) error {
 			_ = o.Run("systemctl", "daemon-reload")
 		}
 		return err
+	}
+	return nil
+}
+
+// checkEffectiveUser catches a drop-in that overrides User=, which would otherwise keep the agent root.
+func (o *Options) checkEffectiveUser() error {
+	out, err := o.Output("systemctl", "show", "-p", "User", "--value", "patchmon-agent.service")
+	if err != nil {
+		return fmt.Errorf("reading the agent service's effective user: %w", err)
+	}
+	if user := strings.TrimSpace(out); user != privileged.User {
+		return fmt.Errorf("patchmon-agent.service still runs as %q after the unit was rewritten; a drop-in in /etc/systemd/system/patchmon-agent.service.d/ probably sets User=. Remove it and run patchmon-agent harden again", user)
 	}
 	return nil
 }

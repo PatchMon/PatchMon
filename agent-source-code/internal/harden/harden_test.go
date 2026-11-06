@@ -14,17 +14,18 @@ import (
 )
 
 type fakeHost struct {
-	root      string
-	cmds      []string
-	owners    map[string][2]int
-	tmpOwners [][2]int
-	fail      string
-	tools     []string
+	root          string
+	cmds          []string
+	owners        map[string][2]int
+	tmpOwners     [][2]int
+	effectiveUser string
+	fail          string
+	tools         []string
 }
 
 func newFakeHost(t *testing.T, ini Init) *fakeHost {
 	t.Helper()
-	h := &fakeHost{root: t.TempDir(), owners: map[string][2]int{}, tools: []string{"useradd", "groupadd", "usermod", "rc-service"}}
+	h := &fakeHost{root: t.TempDir(), owners: map[string][2]int{}, tools: []string{"useradd", "groupadd", "usermod", "rc-service"}, effectiveUser: "patchmon"}
 	h.write(t, "/etc/passwd", "root:x:0:0:root:/root:/bin/sh\n", 0o644)
 	h.write(t, "/etc/group", "root:x:0:\ndocker:x:998:\n", 0o644)
 	h.write(t, "/usr/sbin/nologin", "", 0o755)
@@ -135,6 +136,7 @@ func (h *fakeHost) options() Options {
 			return nil
 		},
 		Restart: func(Init) error { h.cmds = append(h.cmds, "restart"); return nil },
+		Output:  func(string, ...string) (string, error) { return h.effectiveUser + "\n", nil },
 		LoadPolicy: func(p string) (privileged.Policy, []string) {
 			data, err := os.ReadFile(p)
 			if err != nil {
@@ -434,5 +436,21 @@ func TestHardenRefusesRootUIDAccount(t *testing.T) {
 	}
 	if _, err := Run(h.options()); err == nil || !strings.Contains(err.Error(), "uid or gid 0") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestHardenRefusesWhenADropInKeepsRoot(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.effectiveUser = "root"
+	before := h.read(t, agentUnitPath)
+	res, err := Run(h.options())
+	if err == nil || res.Converted || !strings.Contains(err.Error(), "drop-in") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if h.read(t, agentUnitPath) != before {
+		t.Fatal("agent unit not restored")
+	}
+	if _, err := os.Stat(h.path(privileged.MarkerPath)); err == nil {
+		t.Fatal("marker left behind")
 	}
 }
