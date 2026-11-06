@@ -59,7 +59,7 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 		apkManager:     apkManager,
 		pacmanManager:  pacmanManager,
 		freebsdManager: freebsdManager,
-		zypperManager:  NewZypperManager(logger),
+		zypperManager:  &ZypperManager{logger: logger, refresher: cacheRefresh.Refresher, refreshMode: cacheRefresh.Mode},
 		winManager:     winManager,
 		macosManager:   NewMacOSManager(logger),
 	}

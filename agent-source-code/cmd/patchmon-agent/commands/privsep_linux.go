@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,18 +20,13 @@ import (
 const dockerSocket = "/var/run/docker.sock"
 
 func convertedOnStart() bool {
-	if os.Geteuid() != 0 {
-		return false
-	}
 	o := hardenOptions(false)
-	if harden.Marked(o) {
-		return false
+	cgroup, _ := os.ReadFile("/proc/self/cgroup")
+	ok, reason := conversionDecision(os.Geteuid(), harden.Marked(o), o.DetectInit(), os.Getenv, string(cgroup))
+	if reason != "" {
+		logger.Warn(reason)
 	}
-	ini := o.DetectInit()
-	if ini == harden.InitNone {
-		return false
-	}
-	if ini == harden.InitSystemd && os.Getenv("INVOCATION_ID") == "" {
+	if !ok {
 		return false
 	}
 	res, err := harden.Run(o)
@@ -85,4 +81,24 @@ func ensureDockerAccess() {
 	}
 	logger.Info("Added patchmon to the docker group; restarting to pick up the new group")
 	restartViaHelper(ctx)
+}
+
+// conversionDecision converts only an agent its own service manager started, so a
+// manual root run never rewrites the units.
+func conversionDecision(euid int, marked bool, ini harden.Init, getenv func(string) string, cgroup string) (bool, string) {
+	if euid != 0 || marked {
+		return false, ""
+	}
+	switch ini {
+	case harden.InitSystemd:
+		if getenv("INVOCATION_ID") != "" {
+			return true, ""
+		}
+		if strings.Contains(cgroup, "/"+privileged.AgentService+".service") {
+			return false, "systemd did not set INVOCATION_ID (systemd before 232), so the agent is not converted on start; run patchmon-agent harden as root"
+		}
+	case harden.InitOpenRC:
+		return getenv("RC_SVCNAME") == privileged.AgentService, ""
+	}
+	return false, ""
 }

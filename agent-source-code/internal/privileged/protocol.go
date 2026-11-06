@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
+
+	"patchmon-agent/internal/release"
 )
 
 // Operation names understood by the helper.
@@ -23,6 +26,7 @@ const (
 	OpSSGUpdate         = "compliance.ssg_update"
 	OpDockerBench       = "compliance.docker_bench"
 	OpDockerGrant       = "docker.grant_socket"
+	OpMachineID         = "system.machine_id"
 )
 
 // Patch kinds for pkg.patch.
@@ -49,11 +53,10 @@ const (
 // The hyphen must stay escaped: unescaped between two characters it becomes a range.
 var (
 	PackageNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+\-]*$`)
-	ProfileIDPattern   = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
-	RuleIDPattern      = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
+	ProfileIDPattern   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]*$`)
+	RuleIDPattern      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]*$`)
 	ssgFilePattern     = regexp.MustCompile(`^ssg-[a-z0-9]+-ds\.xml$`)
 	ssgVersionPattern  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_\-]{0,63}$`)
-	sha256Pattern      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // Request is one helper operation. Every field is typed; the helper builds argv itself.
@@ -64,7 +67,7 @@ type Request struct {
 	Packages          []string `json:"packages,omitempty"`
 	DryRun            bool     `json:"dry_run,omitempty"`
 	AptDisableRetries bool     `json:"apt_disable_retries,omitempty"`
-	SHA256            string   `json:"sha256,omitempty"`
+	Signature         string   `json:"signature,omitempty"`
 	Scanner           string   `json:"scanner,omitempty"`
 	Profile           string   `json:"profile,omitempty"`
 	Rule              string   `json:"rule,omitempty"`
@@ -135,9 +138,18 @@ func WriteRequest(w io.Writer, req *Request) error {
 	return err
 }
 
-// ValidPackageName reports whether name is safe to pass to a package manager as one argument.
-func ValidPackageName(name string) bool {
-	return len(name) <= maxNameLen && PackageNamePattern.MatchString(name)
+// ValidPackageName reports whether name is safe to pass to manager as one argument.
+func ValidPackageName(manager, name string) bool {
+	if len(name) > maxNameLen || !PackageNamePattern.MatchString(name) {
+		return false
+	}
+	lower := strings.ToLower(name)
+	for _, ext := range []string{".rpm", ".deb", ".apk"} {
+		if strings.HasSuffix(lower, ext) {
+			return false
+		}
+	}
+	return manager != "apt" || !strings.HasSuffix(name, "-")
 }
 
 // ValidSSGFile reports whether name is a plain SCAP datastream basename.
@@ -154,11 +166,11 @@ func ValidSSGVersion(v string) bool {
 func (r *Request) Validate() error {
 	allowed := map[string]bool{}
 	switch r.Op {
-	case OpVersion, OpAgentRestart, OpDockerGrant:
+	case OpVersion, OpAgentRestart, OpDockerGrant, OpMachineID:
 	case OpPkgRefresh:
 		allowed["manager"] = true
 		switch r.Manager {
-		case "apt", "dnf", "yum", "apk":
+		case "apt", "dnf", "yum", "apk", "zypper":
 		default:
 			return badRequest("pkg.refresh: unsupported manager %q", r.Manager)
 		}
@@ -181,7 +193,7 @@ func (r *Request) Validate() error {
 				return badRequest("pkg.patch: at most %d packages", maxPackages)
 			}
 			for _, p := range r.Packages {
-				if !ValidPackageName(p) {
+				if !ValidPackageName(r.Manager, p) {
 					return badRequest("pkg.patch: invalid package name")
 				}
 			}
@@ -189,9 +201,9 @@ func (r *Request) Validate() error {
 			return badRequest("pkg.patch: unknown kind %q", r.Kind)
 		}
 	case OpAgentUpdate:
-		allowed["sha256"] = true
-		if !sha256Pattern.MatchString(r.SHA256) {
-			return badRequest("agent.update: sha256 must be 64 lowercase hex characters")
+		allowed["signature"] = true
+		if r.Signature == "" || len(r.Signature) > release.MaxSignatureBytes {
+			return badRequest("agent.update: a release signature is required")
 		}
 	case OpComplianceInstall:
 		allowed["scanner"] = true
@@ -232,7 +244,7 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 		"packages":            len(r.Packages) > 0,
 		"dry_run":             r.DryRun,
 		"apt_disable_retries": r.AptDisableRetries,
-		"sha256":              r.SHA256 != "",
+		"signature":           r.Signature != "",
 		"scanner":             r.Scanner != "",
 		"profile":             r.Profile != "",
 		"rule":                r.Rule != "",
@@ -250,13 +262,15 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 	return nil
 }
 
-// Mutating reports whether the op changes the host when run for real.
+// Mutating reports whether the op can change the host.
 func (r *Request) Mutating() bool {
 	switch r.Op {
-	case OpVersion:
+	case OpVersion, OpMachineID:
 		return false
 	case OpPkgPatch:
 		return !r.DryRun
+	case OpOscapScan:
+		return r.Remediate
 	}
 	return true
 }

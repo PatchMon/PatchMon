@@ -85,7 +85,7 @@ func (h *fakeHost) run(name string, args ...string) error {
 		return h.rewriteGroup(args[2], args[3])
 	case "rc-service":
 		if args[0] == privileged.HelperService {
-			if err := os.MkdirAll(h.path(privileged.SocketDir), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(h.path(privileged.SocketPath)), 0o755); err != nil {
 				return err
 			}
 			return os.WriteFile(h.path(privileged.SocketPath), nil, 0o660)
@@ -134,8 +134,16 @@ func (h *fakeHost) options() Options {
 			h.owners["/"+rel] = [2]int{uid, gid}
 			return nil
 		},
-		Restart:   func(Init) error { h.cmds = append(h.cmds, "restart"); return nil },
-		WaitReady: func(Init) error { return nil },
+		Restart: func(Init) error { h.cmds = append(h.cmds, "restart"); return nil },
+		LoadPolicy: func(p string) (privileged.Policy, []string) {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return privileged.DefaultPolicy(), nil
+			}
+			return privileged.ParsePolicy(data)
+		},
+		DockerIntegration: true,
+		WaitReady:         func(Init) error { return nil },
 	}
 }
 
@@ -155,7 +163,7 @@ func TestHardenSystemdConvertsAndIsIdempotent(t *testing.T) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 	unit := h.read(t, agentUnitPath)
-	for _, want := range []string{"User=patchmon", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/etc/patchmon /var/lib/patchmon /var/cache/patchmon", "Wants=patchmon-helper.socket"} {
+	for _, want := range []string{"User=patchmon", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=-/etc/patchmon -/var/lib/patchmon -/var/cache/patchmon", "CapabilityBoundingSet=\n", "UMask=0077", "Wants=patchmon-helper.socket"} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("agent unit missing %q", want)
 		}
@@ -347,5 +355,84 @@ func TestStatusReportsLayout(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("status missing %q:\n%s", want, s)
 		}
+	}
+}
+
+func TestHardenDockerSocketFollowsDockerIntegration(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	opts := h.options()
+	opts.DockerIntegration = false
+	if _, err := Run(opts); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(h.read(t, "/etc/group"), "docker:x:998:patchmon") {
+		t.Fatal("patchmon added to docker group without the Docker integration")
+	}
+	if p, _ := privileged.ParsePolicy([]byte(h.read(t, privileged.PolicyPath))); p.AllowDockerSocket {
+		t.Fatal("allow_docker_socket written true")
+	}
+}
+
+func TestHardenRefusesUnparseablePolicy(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, privileged.PolicyPath, "run_as_root: [oops\n", 0o644)
+	before := h.read(t, agentUnitPath)
+	res, err := Run(h.options())
+	if err != nil || res.Converted || !strings.Contains(res.Skipped, "does not parse") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if h.read(t, agentUnitPath) != before || len(h.cmds) != 0 {
+		t.Fatal("converted despite an unparseable policy")
+	}
+}
+
+func TestHardenAbortsOnSymlinkedManagedDir(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	victim := h.path("/etc/secret")
+	h.write(t, "/etc/secret/file", "x", 0o600)
+	if err := os.RemoveAll(h.path("/etc/patchmon/logs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, h.path("/etc/patchmon/logs")); err != nil {
+		t.Fatal(err)
+	}
+	before := h.read(t, agentUnitPath)
+	if _, err := Run(h.options()); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("err = %v", err)
+	}
+	for p := range h.owners {
+		if strings.HasPrefix(p, "/etc/secret") {
+			t.Fatalf("followed the symlink and chowned %s", p)
+		}
+	}
+	if h.read(t, agentUnitPath) != before {
+		t.Fatal("agent unit changed")
+	}
+}
+
+func TestHardenSkipsHardLinks(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, "/etc/shadow", "root:*:1::::::\n", 0o600)
+	if err := os.Link(h.path("/etc/shadow"), h.path("/etc/patchmon/logs/hard.log")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(h.options()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.owners["/etc/patchmon/logs/hard.log"]; ok {
+		t.Fatal("chowned a hard link")
+	}
+}
+
+func TestHardenRefusesRootUIDAccount(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	if err := h.appendTo("/etc/passwd", "patchmon:x:0:0::/root:/bin/sh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.appendTo("/etc/group", "patchmon:x:0:"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(h.options()); err == nil || !strings.Contains(err.Error(), "uid or gid 0") {
+		t.Fatalf("err = %v", err)
 	}
 }

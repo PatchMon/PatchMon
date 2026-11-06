@@ -802,12 +802,19 @@ func ssgFileCandidates(osName, version string) []string {
 
 // getInstalledSSGVersion reads the version from the marker file
 func (s *OpenSCAPScanner) getInstalledSSGVersion() string {
-	versionFile := filepath.Join(scapContentDir, ".ssg-version")
-	data, err := os.ReadFile(versionFile)
-	if err != nil {
-		return ""
+	for _, dir := range contentDirs() {
+		if data, err := os.ReadFile(filepath.Join(dir, ".ssg-version")); err == nil {
+			return strings.TrimSpace(string(data))
+		}
 	}
-	return strings.TrimSpace(string(data))
+	return ""
+}
+
+func contentDirs() []string {
+	if info, err := os.Stat(helperContentDir); err == nil && info.IsDir() {
+		return []string{helperContentDir, scapContentDir}
+	}
+	return []string{scapContentDir}
 }
 
 // checkAvailability checks if OpenSCAP is installed and has content
@@ -1022,8 +1029,17 @@ func (s *OpenSCAPScanner) getContentFile() string {
 
 // findContentFile looks on disk for a datastream belonging to one OS name.
 func (s *OpenSCAPScanner) findContentFile(osName string) string {
+	for _, dir := range contentDirs() {
+		if path := s.findContentFileIn(dir, osName); path != "" {
+			return path
+		}
+	}
+	return ""
+}
+
+func (s *OpenSCAPScanner) findContentFileIn(dir, osName string) string {
 	for _, pattern := range ssgFileCandidates(osName, s.contentVersion()) {
-		path := filepath.Join(scapContentDir, pattern)
+		path := filepath.Join(dir, pattern)
 		if _, err := os.Stat(path); err == nil {
 			return path
 		}
@@ -1031,7 +1047,7 @@ func (s *OpenSCAPScanner) findContentFile(osName string) string {
 
 	// Try to find any matching file; when multiple exist, prefer the one that matches OS version
 	for _, name := range contentOSNameVariants(osName) {
-		matches, err := filepath.Glob(filepath.Join(scapContentDir, fmt.Sprintf("ssg-%s*-ds.xml", name)))
+		matches, err := filepath.Glob(filepath.Join(dir, fmt.Sprintf("ssg-%s*-ds.xml", name)))
 		if err == nil && len(matches) > 0 {
 			return s.bestContentMatch(matches, name)
 		}

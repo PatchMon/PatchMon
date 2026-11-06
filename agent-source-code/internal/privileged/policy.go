@@ -26,30 +26,33 @@ type Policy struct {
 	AllowCompliance   bool
 	AllowRemediation  bool
 	AllowDockerSocket bool
+	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
+	Forced bool
+	// Set records allow_* keys written in the file; security-only needs them explicit.
+	ComplianceSet, RemediationSet, DockerSocketSet bool
 }
 
 // DefaultPolicy applies when policy.yaml is missing.
 func DefaultPolicy() Policy {
 	return Policy{
-		Mode:              ModeFull,
-		AllowCompliance:   true,
-		AllowRemediation:  true,
-		AllowDockerSocket: true,
+		Mode:             ModeFull,
+		AllowCompliance:  true,
+		AllowRemediation: true,
 	}
 }
 
 // DefaultPolicyYAML is what harden writes when policy.yaml is missing.
-func DefaultPolicyYAML(runAsRoot bool) []byte {
+func DefaultPolicyYAML(runAsRoot, allowDockerSocket bool) []byte {
 	return fmt.Appendf(nil, `mode: full
 run_as_root: %t
 allow_compliance: true
 allow_remediation: true
-allow_docker_socket: true
-`, runAsRoot)
+allow_docker_socket: %t
+`, runAsRoot, allowDockerSocket)
 }
 
 func reportOnlyPolicy() Policy {
-	return Policy{Mode: ModeReportOnly}
+	return Policy{Mode: ModeReportOnly, Forced: true}
 }
 
 // LoadPolicy reads path: missing gives the defaults, untrusted or unparseable gives report-only.
@@ -114,11 +117,11 @@ func ParsePolicy(data []byte) (Policy, []string) {
 			case "run_as_root":
 				p.RunAsRoot = b
 			case "allow_compliance":
-				p.AllowCompliance = b
+				p.AllowCompliance, p.ComplianceSet = b, true
 			case "allow_remediation":
-				p.AllowRemediation = b
+				p.AllowRemediation, p.RemediationSet = b, true
 			case "allow_docker_socket":
-				p.AllowDockerSocket = b
+				p.AllowDockerSocket, p.DockerSocketSet = b, true
 			}
 		default:
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))
@@ -130,28 +133,35 @@ func ParsePolicy(data []byte) (Policy, []string) {
 // Check returns why the policy refuses req, or nil.
 func (p Policy) Check(req *Request) error {
 	switch req.Op {
-	case OpVersion, OpAgentUpdate, OpAgentRestart:
+	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate:
 		return nil
-	case OpPkgRefresh:
-		if p.Mode == ModeReportOnly {
-			return refused("package cache refresh", p)
+	}
+	if p.Mode == ModeReportOnly && req.Mutating() {
+		return refused(req.Op, p)
+	}
+	explicit := func(set, allowed bool, key string) error {
+		if p.Mode == ModeSecurityOnly && !set {
+			return fmt.Errorf("host policy is security-only, so %s needs %s: true written in /etc/patchmon/policy.yaml", req.Op, key)
 		}
+		if !allowed {
+			return fmt.Errorf("host policy sets %s: false in /etc/patchmon/policy.yaml, so %s was refused", key, req.Op)
+		}
+		return nil
+	}
+	switch req.Op {
+	case OpPkgRefresh:
 		return nil
 	case OpPkgPatch:
-		if req.DryRun {
+		if req.DryRun || p.Mode == ModeFull {
 			return nil
 		}
-		switch p.Mode {
-		case ModeFull:
+		if SecurityOnlySupported(req.Manager) {
 			return nil
-		case ModeSecurityOnly:
-			if SecurityOnlySupported(req.Manager) {
-				return nil
-			}
-			return fmt.Errorf("host policy is security-only, and %s cannot limit an upgrade to security updates. Nothing was changed. Patch this host from the shell, or change mode in /etc/patchmon/policy.yaml", req.Manager)
 		}
-		return refused("patching", p)
-	case OpComplianceInstall, OpSSGUpdate, OpDockerBench:
+		return fmt.Errorf("host policy is security-only, and %s cannot limit an upgrade to security updates. Nothing was changed. Patch this host from the shell, or change mode in /etc/patchmon/policy.yaml", req.Manager)
+	case OpComplianceInstall:
+		return explicit(p.ComplianceSet, p.AllowCompliance, "allow_compliance")
+	case OpSSGUpdate, OpDockerBench:
 		if !p.AllowCompliance {
 			return fmt.Errorf("host policy sets allow_compliance: false in /etc/patchmon/policy.yaml, so %s was refused", req.Op)
 		}
@@ -160,15 +170,12 @@ func (p Policy) Check(req *Request) error {
 		if !p.AllowCompliance {
 			return fmt.Errorf("host policy sets allow_compliance: false in /etc/patchmon/policy.yaml, so the OpenSCAP scan was refused")
 		}
-		if req.Remediate && !p.AllowRemediation {
-			return fmt.Errorf("host policy sets allow_remediation: false in /etc/patchmon/policy.yaml, so remediation was refused")
+		if req.Remediate {
+			return explicit(p.RemediationSet, p.AllowRemediation, "allow_remediation")
 		}
 		return nil
 	case OpDockerGrant:
-		if !p.AllowDockerSocket {
-			return fmt.Errorf("host policy sets allow_docker_socket: false in /etc/patchmon/policy.yaml")
-		}
-		return nil
+		return explicit(p.DockerSocketSet, p.AllowDockerSocket, "allow_docker_socket")
 	}
 	return fmt.Errorf("op %q is not permitted", req.Op)
 }
@@ -178,6 +185,13 @@ func SecurityOnlySupported(manager string) bool {
 	return manager == "dnf" || manager == "yum"
 }
 
-func refused(what string, p Policy) error {
+func refused(op string, p Policy) error {
+	what := op
+	switch op {
+	case OpPkgPatch:
+		what = "patching"
+	case OpPkgRefresh:
+		what = "package cache refresh"
+	}
 	return fmt.Errorf("host policy is %s in /etc/patchmon/policy.yaml, so %s was refused. Nothing was changed", p.Mode, what)
 }

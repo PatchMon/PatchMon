@@ -5,14 +5,21 @@ package commands
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/release"
 )
 
 func stubManager(t *testing.T, names ...string) (dir, log string) {
@@ -78,26 +85,94 @@ func TestRunPatchStepsBuildsArgvFromTypedRequest(t *testing.T) {
 	}
 }
 
-func stageBinary(t *testing.T, content []byte) (staged, target string) {
+var (
+	fakeAgentOnce sync.Once
+	fakeAgentDir  string
+	fakeAgentErr  error
+)
+
+func fakeAgents(t *testing.T) (good, liar string) {
 	t.Helper()
-	dir := t.TempDir()
-	staged = filepath.Join(dir, "patchmon-agent.new")
-	target = filepath.Join(dir, "patchmon-agent")
-	if err := os.WriteFile(staged, content, 0o700); err != nil {
-		t.Fatal(err)
+	fakeAgentOnce.Do(func() {
+		fakeAgentDir, fakeAgentErr = os.MkdirTemp("", "pm-fake-agent")
+		if fakeAgentErr != nil {
+			return
+		}
+		src := filepath.Join(fakeAgentDir, "main.go")
+		fakeAgentErr = os.WriteFile(src, []byte("package main\n\nimport \"fmt\"\n\nvar version = \"0\"\n\nfunc main() { fmt.Println(\"patchmon-agent version \" + version) }\n"), 0o600)
+		for name, v := range map[string]string{"good": "2.2.0", "liar": "2.3.0"} {
+			if fakeAgentErr != nil {
+				return
+			}
+			cmd := exec.Command("go", "build", "-o", filepath.Join(fakeAgentDir, name), "-ldflags", "-X main.version="+v, src)
+			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				fakeAgentErr = fmt.Errorf("%v: %s", err, out)
+			}
+		}
+	})
+	if fakeAgentErr != nil {
+		t.Skipf("cannot build a fake agent: %v", fakeAgentErr)
 	}
-	if err := os.WriteFile(target, []byte("old binary"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return staged, target
+	return filepath.Join(fakeAgentDir, "good"), filepath.Join(fakeAgentDir, "liar")
 }
 
-func assertUntouched(t *testing.T, target string) {
+type installCase struct {
+	inst    agentInstall
+	target  string
+	priv    ed25519.PrivateKey
+	content []byte
+}
+
+func newInstallCase(t *testing.T, binary string) *installCase {
 	t.Helper()
-	if b, _ := os.ReadFile(target); string(b) != "old binary" {
+	content, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	stage := filepath.Join(dir, "update")
+	if err := os.Mkdir(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "patchmon-agent.new"), content, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "patchmon-agent")
+	if err := os.WriteFile(target, append(content[:len(content):len(content)], 'x'), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &installCase{target: target, priv: priv, content: content}
+	c.inst = agentInstall{
+		stagedDir: stage, stagedName: "patchmon-agent.new", target: target,
+		keys: []ed25519.PublicKey{pub}, running: "2.1.7",
+		goos: runtime.GOOS, goarch: runtime.GOARCH, ownerUID: os.Geteuid(),
+	}
+	c.sign(t, runtime.GOOS, runtime.GOARCH, "2.2.0", content)
+	return c
+}
+
+func (c *installCase) sign(t *testing.T, goos, goarch, version string, content []byte) {
+	t.Helper()
+	sum := sha256.Sum256(content)
+	s, err := release.Sign(c.priv.Seed(), goos, goarch, version, hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.inst.signature = s.Marshal()
+}
+
+func (c *installCase) targetUnchanged(t *testing.T) {
+	t.Helper()
+	b, _ := os.ReadFile(c.target)
+	if bytes.Equal(b, c.content) {
 		t.Fatal("target binary was replaced")
 	}
-	entries, _ := os.ReadDir(filepath.Dir(target))
+	entries, _ := os.ReadDir(filepath.Dir(c.target))
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".patchmon-agent.new-") || strings.Contains(e.Name(), ".backup.") {
 			t.Fatalf("left behind %s", e.Name())
@@ -105,41 +180,61 @@ func assertUntouched(t *testing.T, target string) {
 	}
 }
 
-func TestInstallAgentBinaryRefusesHashMismatch(t *testing.T) {
-	staged, target := stageBinary(t, append([]byte("\x7fELF"), make([]byte, 64)...))
-	wrong := strings.Repeat("0", 64)
-	_, err := installAgentBinary(context.Background(), staged, target, wrong, nil, os.Geteuid())
-	if err == nil || !strings.Contains(err.Error(), "hash mismatch") {
-		t.Fatalf("err = %v", err)
+func TestAgentInstallSucceedsWithValidSignature(t *testing.T) {
+	good, _ := fakeAgents(t)
+	c := newInstallCase(t, good)
+	v, err := c.inst.run(context.Background())
+	if err != nil || v != "2.2.0" {
+		t.Fatalf("v=%q err=%v", v, err)
 	}
-	assertUntouched(t, target)
+	if b, _ := os.ReadFile(c.target); !bytes.Equal(b, c.content) {
+		t.Fatal("target not replaced")
+	}
 }
 
-func TestInstallAgentBinaryRefusesNonELF(t *testing.T) {
-	content := []byte("#!/bin/sh\necho pwned\n")
-	staged, target := stageBinary(t, content)
-	sum := sha256.Sum256(content)
-	_, err := installAgentBinary(context.Background(), staged, target, hex.EncodeToString(sum[:]), nil, os.Geteuid())
-	if err == nil || !strings.Contains(err.Error(), "not an ELF") {
-		t.Fatalf("err = %v", err)
+func TestAgentInstallRefusals(t *testing.T) {
+	good, liar := fakeAgents(t)
+	cases := map[string]struct {
+		binary string
+		mutate func(t *testing.T, c *installCase)
+		want   string
+	}{
+		"bad signature": {good, func(_ *testing.T, c *installCase) {
+			c.inst.signature = bytes.Replace(c.inst.signature, []byte("signature: "), []byte("signature: AAAA"), 1)
+		}, "signature"},
+		"wrong key": {good, func(_ *testing.T, c *installCase) {
+			pub, _, _ := ed25519.GenerateKey(rand.Reader)
+			c.inst.keys = []ed25519.PublicKey{pub}
+		}, "does not verify"},
+		"no trusted key": {good, func(_ *testing.T, c *installCase) { c.inst.keys = nil }, "no trusted release signing key"},
+		"sha mismatch": {good, func(t *testing.T, c *installCase) {
+			c.sign(t, runtime.GOOS, runtime.GOARCH, "2.2.0", []byte("other"))
+		}, "does not match the signed"},
+		"downgrade": {good, func(_ *testing.T, c *installCase) { c.inst.running = "2.3.0" }, "older than"},
+		"arch mismatch": {good, func(t *testing.T, c *installCase) {
+			c.sign(t, runtime.GOOS, "mips", "2.2.0", c.content)
+		}, "signed for"},
+		"version mismatch": {liar, nil, "reports version"},
+		"foreign owner":    {good, func(_ *testing.T, c *installCase) { c.inst.ownerUID = os.Geteuid() + 1 }, "own"},
+		"not executable": {good, func(t *testing.T, c *installCase) {
+			if err := os.WriteFile(c.target, []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, "not an executable"},
 	}
-	assertUntouched(t, target)
-}
-
-func TestInstallAgentBinaryRefusesForeignOwnerAndSymlink(t *testing.T) {
-	content := append([]byte("\x7fELF"), make([]byte, 64)...)
-	staged, target := stageBinary(t, content)
-	sum := sha256.Sum256(content)
-	sha := hex.EncodeToString(sum[:])
-	if _, err := installAgentBinary(context.Background(), staged, target, sha, nil, os.Geteuid()+1); err == nil {
-		t.Fatal("accepted a staged file owned by another user")
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := newInstallCase(t, tc.binary)
+			if tc.mutate != nil {
+				tc.mutate(t, c)
+			}
+			_, err := c.inst.run(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if name != "not executable" {
+				c.targetUnchanged(t)
+			}
+		})
 	}
-	link := staged + ".link"
-	if err := os.Symlink(staged, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := installAgentBinary(context.Background(), link, target, sha, nil, os.Geteuid()); err == nil {
-		t.Fatal("followed a symlinked staged file")
-	}
-	assertUntouched(t, target)
 }

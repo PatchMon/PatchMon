@@ -22,6 +22,7 @@ import (
 	"patchmon-agent/internal/privileged"
 
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 )
 
 // Init is the service manager that runs the agent.
@@ -52,13 +53,16 @@ type Options struct {
 	Version      string
 	GOOS         string
 	RunAsRootEnv bool
-	Logger       *logrus.Logger
-	MachineID    func() string
-	Run          func(name string, args ...string) error
-	LookPath     func(string) (string, error)
-	Chown        func(f *os.File, uid, gid int) error
-	Restart      func(Init) error
-	WaitReady    func(Init) error
+	// DockerIntegration seeds allow_docker_socket when policy.yaml is written.
+	DockerIntegration bool
+	Logger            *logrus.Logger
+	MachineID         func() string
+	Run               func(name string, args ...string) error
+	LookPath          func(string) (string, error)
+	Chown             func(f *os.File, uid, gid int) error
+	Restart           func(Init) error
+	LoadPolicy        func(path string) (privileged.Policy, []string)
+	WaitReady         func(Init) error
 }
 
 // Result reports what Run did.
@@ -87,6 +91,9 @@ func (o *Options) defaults() {
 	}
 	if o.Restart == nil {
 		o.Restart = o.restartAgent
+	}
+	if o.LoadPolicy == nil {
+		o.LoadPolicy = privileged.LoadPolicy
 	}
 	if o.WaitReady == nil {
 		o.WaitReady = o.waitHelper
@@ -147,13 +154,23 @@ func Run(o Options) (Result, error) {
 		res.Skipped = "PATCHMON_RUN_AS_ROOT=1 is set"
 		return res, nil
 	}
-	pol, warnings := privileged.LoadPolicy(o.path(privileged.PolicyPath))
+	_, statErr := os.Lstat(o.path(privileged.PolicyPath))
+	policyExisted := statErr == nil
+	pol, warnings := o.LoadPolicy(o.path(privileged.PolicyPath))
 	for _, w := range warnings {
 		log.Warn("harden: " + logutil.Sanitize(w))
+	}
+	if pol.Forced {
+		res.Skipped = privileged.PolicyPath + " is not trusted or does not parse (" + strings.Join(warnings, "; ") + "); fix it, then run harden again"
+		return res, nil
 	}
 	if pol.RunAsRoot {
 		res.Skipped = "run_as_root is true in " + privileged.PolicyPath
 		return res, nil
+	}
+	allowDocker := pol.AllowDockerSocket
+	if !policyExisted {
+		allowDocker = o.DockerIntegration
 	}
 
 	log.Info("harden: creating the patchmon system user")
@@ -175,7 +192,7 @@ func Run(o Options) (Result, error) {
 	if err := o.installHelper(ini); err != nil {
 		return res, fmt.Errorf("installing the privileged helper: %w", err)
 	}
-	if pol.AllowDockerSocket {
+	if allowDocker {
 		if _, err := GrantDocker(o); err != nil {
 			return res, fmt.Errorf("adding patchmon to the docker group: %w", err)
 		}
@@ -202,7 +219,7 @@ func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 	p := o.path(privileged.PolicyPath)
 	if _, err := os.Lstat(p); err == nil {
 		if runAsRoot {
-			pol, _ := privileged.LoadPolicy(p)
+			pol, _ := o.LoadPolicy(p)
 			if !pol.RunAsRoot {
 				o.Logger.Warn("harden: PATCHMON_RUN_AS_ROOT=1 is set but " + privileged.PolicyPath + " already exists without run_as_root: true; leaving it unchanged")
 			}
@@ -214,13 +231,14 @@ func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot), 0o644, 0, 0)
+	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot, !runAsRoot && o.DockerIntegration), 0o644, 0, 0)
 }
 
 type account struct {
 	name    string
 	id      int
 	gid     int
+	shell   string
 	members []string
 }
 
@@ -250,8 +268,13 @@ func readAccounts(path string, group bool) ([]account, error) {
 			if parts[3] != "" {
 				a.members = strings.Split(parts[3], ",")
 			}
-		} else if gid, err := strconv.Atoi(parts[3]); err == nil {
-			a.gid = gid
+		} else {
+			if gid, err := strconv.Atoi(parts[3]); err == nil {
+				a.gid = gid
+			}
+			if len(parts) >= 7 {
+				a.shell = parts[6]
+			}
 		}
 		out = append(out, a)
 	}
@@ -300,6 +323,12 @@ func (o *Options) nologin() string {
 
 func (o *Options) ensureUser() (int, int, error) {
 	if uid, gid, ok := LookupAgentUser(*o); ok {
+		if uid == 0 || gid == 0 {
+			return 0, 0, errors.New("an existing patchmon account has uid or gid 0; refusing to use it")
+		}
+		if u, _ := o.lookup(privileged.User, false); !strings.HasSuffix(u.shell, "nologin") && u.shell != "/bin/false" && u.shell != "/usr/bin/false" {
+			o.Logger.WithField("shell", logutil.Sanitize(u.shell)).Warn("harden: the existing patchmon account has a login shell")
+		}
 		return uid, gid, nil
 	}
 	_, haveGroup := o.lookup(privileged.Group, true)
@@ -342,7 +371,7 @@ func (o *Options) ensureUser() (int, int, error) {
 func (o *Options) captureMachineID(gid int) error {
 	p := o.path(privileged.MachineIDPath)
 	if info, err := os.Lstat(p); err == nil && privileged.OwnedByRoot(info) {
-		return o.secure(p, 0, gid, 0o640)
+		return nil
 	}
 	if o.MachineID == nil {
 		return errors.New("no machine ID source")
@@ -358,92 +387,144 @@ func (o *Options) captureMachineID(gid int) error {
 }
 
 func (o *Options) applyLayout(uid, gid int) error {
-	cfg := o.path(privileged.ConfigDir)
-	if err := os.MkdirAll(cfg, 0o750); err != nil {
-		return err
-	}
-	if err := o.secure(cfg, 0, gid, os.ModeSticky|0o770); err != nil {
-		return err
-	}
-	for name, mode := range map[string]os.FileMode{
-		"config.yml":             0o600,
-		"credentials.yml":        0o600,
-		"known_hosts":            0o600,
-		".last_update_timestamp": 0o644,
-	} {
-		if err := o.secureIfExists(filepath.Join(cfg, name), uid, gid, mode); err != nil {
-			return err
-		}
-	}
-	logs := filepath.Join(cfg, "logs")
-	if err := o.ownTree(logs, uid, gid, 0o750); err != nil {
-		return err
-	}
-	for _, d := range []string{privileged.StateDir, privileged.UpdateDir} {
-		p := o.path(d)
-		if err := os.MkdirAll(p, 0o700); err != nil {
-			return err
-		}
-		if err := o.secure(p, uid, gid, 0o700); err != nil {
-			return err
-		}
-	}
-	cache := o.path(privileged.CacheDir)
-	if err := os.MkdirAll(cache, 0o755); err != nil {
-		return err
-	}
-	if err := o.secure(cache, 0, 0, 0o755); err != nil {
-		return err
-	}
-	return o.ownTree(o.path(privileged.APKSecDBDir), uid, gid, 0o755)
-}
-
-func (o *Options) ownTree(dir string, uid, gid int, dirMode os.FileMode) error {
-	if err := os.MkdirAll(dir, dirMode); err != nil {
-		return err
-	}
-	if err := o.secure(dir, uid, gid, dirMode); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(dir)
+	cfg, err := o.openManagedDir("/etc", []string{"patchmon"}, 0o750)
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if !e.Type().IsRegular() {
-			continue
+	defer func() { _ = cfg.Close() }()
+	if err := o.secureDir(cfg, 0, gid, os.ModeSticky|0o770); err != nil {
+		return err
+	}
+	for name, spec := range map[string]struct {
+		uid, gid int
+		mode     os.FileMode
+	}{
+		"config.yml":             {uid, gid, 0o600},
+		"credentials.yml":        {uid, gid, 0o600},
+		"known_hosts":            {uid, gid, 0o600},
+		".last_update_timestamp": {uid, gid, 0o644},
+		"machine-id":             {0, gid, 0o640},
+	} {
+		if err := o.secureEntry(cfg, name, spec.uid, spec.gid, spec.mode, uid); err != nil {
+			return err
 		}
-		if err := o.secure(filepath.Join(dir, e.Name()), uid, gid, 0); err != nil {
+	}
+	for _, d := range []struct {
+		base     string
+		rel      []string
+		uid, gid int
+		mode     os.FileMode
+		files    bool
+	}{
+		{"/etc", []string{"patchmon", "logs"}, uid, gid, 0o750, true},
+		{"/var/lib", []string{"patchmon"}, uid, gid, 0o700, false},
+		{"/var/lib", []string{"patchmon", "update"}, uid, gid, 0o700, false},
+		{"/var/cache", []string{"patchmon"}, 0, 0, 0o755, false},
+		{"/var/cache", []string{"patchmon", "apk-secdb"}, uid, gid, 0o755, true},
+	} {
+		if err := o.applyDir(d.base, d.rel, d.uid, d.gid, d.mode, d.files, uid); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (o *Options) secureIfExists(p string, uid, gid int, mode os.FileMode) error {
-	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+func (o *Options) applyDir(base string, rel []string, uid, gid int, mode os.FileMode, files bool, agentUID int) error {
+	dir, err := o.openManagedDir(base, rel, mode)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	if err := o.secureDir(dir, uid, gid, mode); err != nil {
+		return err
+	}
+	if !files {
 		return nil
 	}
-	return o.secure(p, uid, gid, mode)
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := o.secureEntry(dir, name, uid, gid, 0, agentUID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// O_NOFOLLOW: the agent user can plant symlinks in the directories it owns. A zero mode keeps the mode.
-func (o *Options) secure(p string, uid, gid int, mode os.FileMode) error {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+// openManagedDir walks rel below base with O_NOFOLLOW, so a symlink the agent user
+// planted in a directory it owns aborts the conversion instead of being followed.
+func (o *Options) openManagedDir(base string, rel []string, mode os.FileMode) (*os.File, error) {
+	root := o.path(base)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			o.Logger.WithField("path", p).Warn("harden: skipping a symlink")
-			return nil
+		return nil, err
+	}
+	name := root
+	for _, part := range rel {
+		name = filepath.Join(name, part)
+		next, err := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.ENOENT) {
+			if merr := unix.Mkdirat(fd, part, uint32(mode.Perm())); merr != nil && !errors.Is(merr, unix.EEXIST) {
+				_ = unix.Close(fd)
+				return nil, merr
+			}
+			next, err = unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		}
+		_ = unix.Close(fd)
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			return nil, fmt.Errorf("%s is a symlink or not a directory; refusing to convert", name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		fd = next
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func (o *Options) secureDir(dir *os.File, uid, gid int, mode os.FileMode) error {
+	if err := o.Chown(dir, uid, gid); err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
+	return dir.Chmod(mode)
+}
+
+// secureEntry only changes single-link regular files owned by root or the agent user;
+// anything else in a directory the agent owns may be a link to a file of another user.
+func (o *Options) secureEntry(dir *os.File, name string, uid, gid int, mode os.FileMode, agentUID int) error {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	path := filepath.Join(dir.Name(), name)
+	if errors.Is(err, unix.ELOOP) {
+		o.Logger.WithField("path", path).Warn("harden: skipping a symlink")
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() && !info.IsDir() {
-		o.Logger.WithField("path", p).Warn("harden: skipping a file that is neither regular nor a directory")
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	owner := int(st.Uid)
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFREG:
+		o.Logger.WithField("path", path).Warn("harden: skipping a file that is not regular")
+		return nil
+	case st.Nlink != 1:
+		o.Logger.WithField("path", path).Warn("harden: skipping a file with more than one link")
+		return nil
+	case owner != 0 && owner != agentUID && owner != os.Geteuid():
+		o.Logger.WithField("path", path).Warn("harden: skipping a file owned by another user")
 		return nil
 	}
 	if err := o.Chown(f, uid, gid); err != nil {
@@ -617,7 +698,7 @@ func Status(o Options) string {
 	} else {
 		fmt.Fprintf(&b, "patchmon user:   missing\n")
 	}
-	pol, warnings := privileged.LoadPolicy(o.path(privileged.PolicyPath))
+	pol, warnings := o.LoadPolicy(o.path(privileged.PolicyPath))
 	fmt.Fprintf(&b, "Policy:          mode %s, run_as_root %t, allow_compliance %t, allow_remediation %t, allow_docker_socket %t\n",
 		pol.Mode, pol.RunAsRoot, pol.AllowCompliance, pol.AllowRemediation, pol.AllowDockerSocket)
 	for _, w := range warnings {

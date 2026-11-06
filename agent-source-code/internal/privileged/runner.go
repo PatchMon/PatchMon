@@ -127,7 +127,11 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 			_, _ = io.WriteString(stderr, ev.D)
 		case EventExit:
 			if ev.Code != 0 || ev.Error != "" {
-				return nil, &RemoteError{Code: ev.Code, Msg: ev.Error}
+				remote := &RemoteError{Code: ev.Code, Msg: ev.Error}
+				if ctx.Err() != nil {
+					return nil, errors.Join(ctx.Err(), remote)
+				}
+				return nil, remote
 			}
 			return ev.Result, nil
 		}

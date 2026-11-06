@@ -17,6 +17,10 @@ func TestReadRequestRejectsHostilePackageNames(t *testing.T) {
 		"foo\nbar",
 		"$(id)",
 		"pkg=1.0",
+		"openssl-",
+		"evil.deb",
+		"Evil.RPM",
+		"x.apk",
 		"",
 		strings.Repeat("a", maxNameLen+1),
 	} {
@@ -26,6 +30,9 @@ func TestReadRequestRejectsHostilePackageNames(t *testing.T) {
 		}
 	}
 	ok := &Request{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"libssl3", "g++", "python3.11", "linux-image-6.8.0-45-generic"}}
+	if !ValidPackageName("dnf", "kernel-") {
+		t.Error("a trailing hyphen is only special to apt")
+	}
 	if err := ok.Validate(); err != nil {
 		t.Fatalf("valid names refused: %v", err)
 	}
@@ -34,13 +41,16 @@ func TestReadRequestRejectsHostilePackageNames(t *testing.T) {
 func TestValidateRejectsFieldsTheOpDoesNotTake(t *testing.T) {
 	cases := []*Request{
 		{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, Packages: []string{"x"}},
-		{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, SHA256: strings.Repeat("a", 64)},
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, Signature: "x"},
+		{Op: OpOscapScan, Profile: "_hidden"},
+		{Op: OpOscapScan, Rule: ".rule"},
 		{Op: OpPkgPatch, Manager: "pkg", Kind: KindAll},
 		{Op: OpPkgPatch, Manager: "apt", Kind: "everything"},
 		{Op: OpPkgRefresh, Manager: "pacman"},
 		{Op: OpAgentRestart, Manager: "apt"},
-		{Op: OpAgentUpdate, SHA256: "ABC"},
-		{Op: OpAgentUpdate, SHA256: strings.Repeat("A", 64)},
+		{Op: OpAgentUpdate},
+		{Op: OpAgentUpdate, Signature: strings.Repeat("A", 5000)},
+		{Op: OpMachineID, Manager: "apt"},
 		{Op: OpComplianceInstall, Scanner: "nmap"},
 		{Op: OpOscapScan, Profile: "--results=/etc/shadow"},
 		{Op: OpOscapScan, Rule: "x y"},
@@ -79,7 +89,10 @@ func TestMutating(t *testing.T) {
 	if (&Request{Op: OpPkgPatch, DryRun: true}).Mutating() {
 		t.Error("dry run reported as mutating")
 	}
-	if !(&Request{Op: OpPkgPatch}).Mutating() || (&Request{Op: OpVersion}).Mutating() {
+	if !(&Request{Op: OpPkgPatch}).Mutating() || (&Request{Op: OpVersion}).Mutating() || (&Request{Op: OpMachineID}).Mutating() {
 		t.Error("wrong mutating classification")
+	}
+	if (&Request{Op: OpOscapScan}).Mutating() || !(&Request{Op: OpOscapScan, Remediate: true}).Mutating() {
+		t.Error("scan without remediation must be read-only, with remediation mutating")
 	}
 }

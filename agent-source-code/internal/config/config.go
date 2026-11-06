@@ -165,12 +165,14 @@ func (m *Manager) pinPathsIfForeignOwnedLocked() {
 	if os.Geteuid() != 0 {
 		return
 	}
-	info, err := os.Stat(m.configFile)
-	if err != nil {
-		return
-	}
-	if uid, _, ok := fileOwnerUID(info); !ok || uid == 0 {
-		return
+	if !privsepHost() {
+		info, err := os.Stat(m.configFile)
+		if err != nil {
+			return
+		}
+		if uid, _, ok := fileOwnerUID(info); !ok || uid == 0 {
+			return
+		}
 	}
 	_, credentialsFile, logFile := getDefaultPaths()
 	m.config.LogFile = logFile
@@ -198,7 +200,11 @@ func (m *Manager) LoadConfig() error {
 	// A concurrent write of this same file locks the open out on Windows. The
 	// file is intact either side of that window, so the read is retried rather
 	// than failing the load.
-	if err := retryTransientFile(v.ReadInConfig); err != nil {
+	read := v.ReadInConfig
+	if privsepHost() {
+		read = func() error { return readConfigNoFollow(v, m.configFile) }
+	}
+	if err := retryTransientFile(read); err != nil {
 		m.loadErr = err
 		return fmt.Errorf("error reading config file: %w", err)
 	}

@@ -199,8 +199,8 @@ func TestHelperCancellationKeepsTrailingOutput(t *testing.T) {
 	select {
 	case err := <-errCh:
 		var re *RemoteError
-		if !errors.As(err, &re) || re.Msg != "interrupted" {
-			t.Fatalf("err = %v", err)
+		if !errors.As(err, &re) || re.Msg != "interrupted" || !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want the remote error joined with context.Canceled", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("client did not return after cancel")

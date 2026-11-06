@@ -63,6 +63,7 @@ type ServerVersionInfo struct {
 	LastChecked              string   `json:"lastChecked"`
 	SupportedArchitectures   []string `json:"supportedArchitectures"`
 	Hash                     string   `json:"hash"` // SHA256 hash for integrity verification
+	Signature                string   `json:"signature,omitempty"`
 }
 
 // checkVersionCmd represents the check-version command
@@ -221,7 +222,7 @@ func updateAgent() error {
 	logger.Info("Using downloaded agent binary...")
 
 	if useHelper() {
-		return updateAgentViaHelper(newAgentData, actualHash, newVersion)
+		return updateAgentViaHelper(newAgentData, versionInfo.Signature, newVersion)
 	}
 
 	// Clean up old backups before creating new one (keep only last 3)

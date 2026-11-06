@@ -3,43 +3,51 @@
 package compliance
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
-	"syscall"
+	"strings"
 
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
 )
 
-// InstallStagedSSG installs a datastream staged by one of ownerUIDs and records its version.
-func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version string, ownerUIDs ...int) error {
+const installedRecord = ".installed"
+
+// InstallStagedSSG installs agent-staged content into the helper's own directory and records its sha256.
+func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version string, ownerUID int) error {
 	if !privileged.ValidSSGFile(file) {
 		return fmt.Errorf("invalid SSG file name %q", file)
 	}
 	if !privileged.ValidSSGVersion(version) {
 		return fmt.Errorf("invalid SSG version %q", version)
 	}
-	src, err := openStaged(filepath.Join(stageDir, file), ownerUIDs)
+	src, err := privileged.OpenStaged(stageDir, file, ownerUID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = src.Close() }()
 
-	if err := os.MkdirAll(scapContentDir, 0o755); err != nil {
+	if err := os.MkdirAll(helperContentDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create content directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(scapContentDir, ".ssg-*.tmp")
+	tmp, err := os.CreateTemp(helperContentDir, ".ssg-*.tmp")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
-	n, err := io.Copy(tmp, io.LimitReader(src, privileged.MaxStagedBytes+1))
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(src, privileged.MaxStagedBytes+1))
 	if err == nil && n > privileged.MaxStagedBytes {
 		err = fmt.Errorf("staged SSG file is larger than %d bytes", privileged.MaxStagedBytes)
 	}
@@ -58,14 +66,96 @@ func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version string, own
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, filepath.Join(scapContentDir, file)); err != nil {
+	if err := os.Rename(tmpName, filepath.Join(helperContentDir, file)); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(scapContentDir, ".ssg-version"), []byte(version+"\n"), 0o644); err != nil {
+	records := readInstalledRecords()
+	records[file] = hex.EncodeToString(h.Sum(nil))
+	if err := writeInstalledRecords(records); err != nil {
+		return fmt.Errorf("failed to record installed content: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(helperContentDir, ".ssg-version"), []byte(version+"\n"), 0o644); err != nil {
 		return fmt.Errorf("failed to write version marker: %w", err)
 	}
 	logger.WithFields(logrus.Fields{"file": file, "version": version}).Info("Installed SSG content staged by the agent")
 	return nil
+}
+
+func readInstalledRecords() map[string]string {
+	out := map[string]string{}
+	data, err := os.ReadFile(filepath.Join(helperContentDir, installedRecord))
+	if err != nil {
+		return out
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for sc.Scan() {
+		if name, sum, ok := strings.Cut(strings.TrimSpace(sc.Text()), " "); ok {
+			out[name] = sum
+		}
+	}
+	return out
+}
+
+func writeInstalledRecords(records map[string]string) error {
+	var b strings.Builder
+	for name, sum := range records {
+		fmt.Fprintf(&b, "%s %s\n", name, sum)
+	}
+	tmp, err := os.CreateTemp(helperContentDir, ".installed-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.WriteString(b.String()); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(helperContentDir, installedRecord))
+}
+
+func checkHelperContent(contentFile string) (bool, error) {
+	if filepath.Dir(contentFile) != filepath.Clean(helperContentDir) {
+		return false, nil
+	}
+	want, ok := readInstalledRecords()[filepath.Base(contentFile)]
+	if !ok {
+		return true, errors.New("SCAP content in the PatchMon content directory has no install record")
+	}
+	f, err := os.Open(contentFile)
+	if err != nil {
+		return true, err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return true, err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != want {
+		return true, errors.New("SCAP content changed since the helper installed it")
+	}
+	return true, nil
+}
+
+// RunOpenSCAPScan runs an OpenSCAP scan in this process. The helper calls it.
+func RunOpenSCAPScan(ctx context.Context, logger *logrus.Logger, options *models.ComplianceScanOptions) (*models.ComplianceScan, error) {
+	s := NewOpenSCAPScanner(logger)
+	if content := s.getContentFile(); content != "" {
+		delivered, err := checkHelperContent(content)
+		if err != nil {
+			return nil, err
+		}
+		if delivered && options.EnableRemediation {
+			return nil, errors.New("remediation was refused: the SCAP content came from the PatchMon server through the agent, not from the distribution, and is not signed")
+		}
+	}
+	return s.RunScanWithOptions(ctx, options)
 }
 
 func looksLikeXML(f *os.File) error {
@@ -84,34 +174,4 @@ func looksLikeXML(f *os.File) error {
 		return errors.New("staged SSG file is not XML")
 	}
 	return errors.New("staged SSG file is not XML")
-}
-
-func openStaged(path string, ownerUIDs []int) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, fmt.Errorf("opening staged file: %w", err)
-	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, errors.New("staged file is not a regular file")
-	}
-	if info.Size() > privileged.MaxStagedBytes {
-		_ = f.Close()
-		return nil, fmt.Errorf("staged file is larger than %d bytes", privileged.MaxStagedBytes)
-	}
-	if !ownedBy(info, ownerUIDs) {
-		_ = f.Close()
-		return nil, errors.New("staged file is not owned by the agent user")
-	}
-	return f, nil
-}
-
-func ownedBy(info os.FileInfo, uids []int) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && slices.Contains(uids, int(st.Uid))
 }

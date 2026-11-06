@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/host"
@@ -495,14 +497,45 @@ func (d *Detector) getLoadAverage(ctx context.Context) []float64 {
 
 // GetMachineID returns the system's machine ID using gopsutil
 func (d *Detector) GetMachineID() string {
+	src := machineIDSource.Load()
+	if src == nil {
+		return d.hostMachineID()
+	}
+	machineIDMu.Lock()
+	defer machineIDMu.Unlock()
+	if machineIDCached != "" {
+		return machineIDCached
+	}
+	if id, err := (*src)(); err == nil && strings.TrimSpace(id) != "" {
+		machineIDCached = strings.TrimSpace(id)
+		return machineIDCached
+	} else if err != nil {
+		d.logger.WithError(err).Warn("Privileged helper did not return the machine ID; using the copy recorded at conversion")
+	}
 	if id, ok := agentMachineID(); ok {
 		return id
 	}
 	return d.hostMachineID()
 }
 
-// The agent user cannot read product_uuid, so the ID captured as root at conversion is
-// preferred; without it the reported machine ID would change.
+var (
+	machineIDSource atomic.Pointer[func() (string, error)]
+	machineIDMu     sync.Mutex
+	machineIDCached string
+)
+
+// SetMachineIDSource makes GetMachineID ask src (the helper, for the agent user) and cache the answer.
+func SetMachineIDSource(src func() (string, error)) {
+	machineIDMu.Lock()
+	defer machineIDMu.Unlock()
+	machineIDCached = ""
+	if src == nil {
+		machineIDSource.Store(nil)
+		return
+	}
+	machineIDSource.Store(&src)
+}
+
 func agentMachineID() (string, bool) {
 	if runtime.GOOS != "linux" {
 		return "", false

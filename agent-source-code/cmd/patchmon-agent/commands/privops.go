@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"patchmon-agent/internal/harden"
@@ -17,6 +18,7 @@ import (
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/system"
 	"patchmon-agent/pkg/models"
 )
 
@@ -136,7 +138,7 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 	case privileged.OpPkgRefresh:
 		return nil, packages.RefreshCache(ctx, req.Manager)
 	case privileged.OpAgentUpdate:
-		return installStagedAgent(ctx, req.SHA256)
+		return installStagedAgent(ctx, req.Signature)
 	case privileged.OpAgentRestart:
 		return nil, scheduleAgentRestart()
 	case privileged.OpComplianceInstall:
@@ -153,9 +155,11 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 		if !ok {
 			return nil, errors.New("the patchmon user does not exist")
 		}
-		return nil, compliance.InstallStagedSSG(logger, privileged.SSGStageDir, req.File, req.Version, uid, 0)
+		return nil, compliance.InstallStagedSSG(logger, privileged.SSGStageDir, req.File, req.Version, uid)
 	case privileged.OpDockerBench:
 		return compliance.RunDockerBench(ctx, logger, req.PullOnly)
+	case privileged.OpMachineID:
+		return map[string]string{"machine_id": system.New(logger).HostMachineID()}, nil
 	case privileged.OpDockerGrant:
 		changed, err := harden.GrantDocker(harden.Options{Logger: logger})
 		return map[string]bool{"changed": changed}, err
@@ -212,6 +216,22 @@ func decodeScan(res json.RawMessage) (*models.ComplianceScan, error) {
 	return &scan, nil
 }
 
+func helperMachineID() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := privileged.Client{}.Run(ctx, &privileged.Request{Op: privileged.OpMachineID}, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		MachineID string `json:"machine_id"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		return "", err
+	}
+	return out.MachineID, nil
+}
+
 func cacheRefreshConfig() packages.CacheRefreshConfig {
 	c := packages.CacheRefreshConfig{
 		Mode:   cfgManager.GetPackageCacheRefreshMode(),
@@ -226,7 +246,10 @@ func cacheRefreshConfig() packages.CacheRefreshConfig {
 	return c
 }
 
-func updateAgentViaHelper(data []byte, hash, newVersion string) error {
+func updateAgentViaHelper(data []byte, signature, newVersion string) error {
+	if strings.TrimSpace(signature) == "" {
+		return errors.New("update refused: the server did not send a release signature for this binary, and this agent only installs signed updates")
+	}
 	if err := os.MkdirAll(privileged.UpdateDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create update directory: %w", err)
 	}
@@ -250,7 +273,7 @@ func updateAgentViaHelper(data []byte, hash, newVersion string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if _, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpAgentUpdate, SHA256: hash}, nil, nil); err != nil {
+	if _, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpAgentUpdate, Signature: signature}, nil, nil); err != nil {
 		return fmt.Errorf("privileged helper did not install the update: %w", err)
 	}
 	logger.WithField("version", newVersion).Info("Agent updated successfully")

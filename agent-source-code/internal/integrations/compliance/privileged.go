@@ -52,7 +52,10 @@ func hasDNFOrYum() bool {
 	return err == nil
 }
 
-var ssgStageDir = privileged.SSGStageDir
+var (
+	ssgStageDir      = privileged.SSGStageDir
+	helperContentDir = privileged.SSGContentDir
+)
 
 func installSSGViaHelper(ctx context.Context, ops PrivilegedOps, downloader SSGContentDownloader, filename, version string) error {
 	if !privileged.ValidSSGFile(filename) {
@@ -99,11 +102,6 @@ func InstallScanner(ctx context.Context, logger *logrus.Logger, scanner string) 
 		return nil
 	}
 	return fmt.Errorf("unknown scanner %q", scanner)
-}
-
-// RunOpenSCAPScan runs an OpenSCAP scan in this process. The helper calls it.
-func RunOpenSCAPScan(ctx context.Context, logger *logrus.Logger, options *models.ComplianceScanOptions) (*models.ComplianceScan, error) {
-	return NewOpenSCAPScanner(logger).RunScanWithOptions(ctx, options)
 }
 
 // RunDockerBench runs, or with pullOnly only pre-pulls, Docker Bench in this process. The helper calls it.

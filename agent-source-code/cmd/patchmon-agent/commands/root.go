@@ -8,6 +8,7 @@ import (
 	"patchmon-agent/internal/constants"
 	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/pkgversion"
+	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
 
 	"github.com/sirupsen/logrus"
@@ -41,6 +42,7 @@ A monitoring agent that sends package information to PatchMon.`,
 		updateLogLevel(cmd)
 		if useHelper() {
 			compliance.SetPrivilegedOps(helperComplianceOps{})
+			system.SetMachineIDSource(helperMachineID)
 		}
 	},
 }
@@ -99,6 +101,10 @@ func initialiseAgent() {
 	}
 	// SECURITY: Use 0750 for log directory (no world access)
 	_ = os.MkdirAll(filepath.Dir(logFile), 0750)
+	if os.Geteuid() == 0 && logDirForeignOwned(filepath.Dir(logFile)) {
+		logger.SetOutput(os.Stderr)
+		return
+	}
 	logger.SetOutput(&lumberjack.Logger{Filename: logFile, MaxSize: 10, MaxBackups: 5, MaxAge: 14, Compress: true})
 }
 

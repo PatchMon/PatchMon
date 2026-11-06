@@ -73,3 +73,39 @@ func TestRootIgnoresPathsFromAnAgentOwnedConfig(t *testing.T) {
 		t.Fatalf("paths not pinned: %q %q", m.GetConfig().LogFile, m.GetConfig().CredentialsFile)
 	}
 }
+
+func TestPrivsepHostRefusesSymlinkedConfig(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to own the conversion marker")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, ".privsep")
+	if err := os.WriteFile(marker, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := privsepMarker
+	privsepMarker = marker
+	t.Cleanup(func() { privsepMarker = prev })
+
+	target := filepath.Join(dir, "real.yml")
+	if err := os.WriteFile(target, []byte("patchmon_server: https://pm\nlog_file: /tmp/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "config.yml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	m := New()
+	m.SetConfigFile(link)
+	if err := m.LoadConfig(); err == nil {
+		t.Fatal("symlinked config loaded on a converted host")
+	}
+	m = New()
+	m.SetConfigFile(target)
+	if err := m.LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, logFile := getDefaultPaths(); m.GetConfig().LogFile != logFile {
+		t.Fatal("log_file not pinned on a converted host")
+	}
+}

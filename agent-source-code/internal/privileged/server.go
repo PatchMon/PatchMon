@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os/exec"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,10 +24,16 @@ const (
 	ExitFailed       = 1
 	ExitBadRequest   = 2
 	ExitPolicy       = 3
+	ExitBusy         = 4
 	ExitPeerRejected = 126
 )
 
-const requestReadTimeout = 10 * time.Second
+const (
+	requestReadTimeout = 10 * time.Second
+	eventWriteTimeout  = 30 * time.Second
+	// MaxConcurrent bounds the requests the helper serves at once.
+	MaxConcurrent = 8
+)
 
 // Server is the root helper's request loop.
 type Server struct {
@@ -41,11 +49,13 @@ type Server struct {
 	active   atomic.Int64
 	lastDone atomic.Int64
 	wg       sync.WaitGroup
+	slots    chan struct{}
 }
 
 // Serve accepts connections until ctx ends or the helper has been idle for IdleExit.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.lastDone.Store(time.Now().UnixNano())
+	s.slots = make(chan struct{}, MaxConcurrent)
 	done := make(chan struct{})
 	defer close(done)
 	var idle atomic.Bool
@@ -109,6 +119,20 @@ func (s *Server) handle(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	ew := &eventWriter{w: conn}
 	log := s.log()
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		log.Warn("helper: refused connection, too many requests in flight")
+		ew.exit(ExitBusy, "privileged helper is busy, retry shortly", nil)
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.WithField("panic", logutil.Sanitize(fmt.Sprint(r))).WithField("stack", logutil.Sanitize(string(debug.Stack()))).Error("helper: request panicked")
+			ew.exit(ExitFailed, "privileged helper hit an internal error", nil)
+		}
+	}()
 
 	peer := s.PeerUID
 	if peer == nil {
@@ -192,7 +216,9 @@ func requestFields(uid uint32, req *Request) logrus.Fields {
 	add("rule", req.Rule)
 	add("file", req.File)
 	add("version", req.Version)
-	add("sha256", req.SHA256)
+	if req.Signature != "" {
+		f["signed"] = true
+	}
 	if len(req.Packages) > 0 {
 		f["packages"] = logutil.Sanitize(strings.Join(req.Packages, " "))
 	}
@@ -207,7 +233,7 @@ func requestFields(uid uint32, req *Request) logrus.Fields {
 
 type eventWriter struct {
 	mu sync.Mutex
-	w  io.Writer
+	w  net.Conn
 }
 
 func (e *eventWriter) send(ev Event) {
@@ -217,6 +243,7 @@ func (e *eventWriter) send(ev Event) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	_ = e.w.SetWriteDeadline(time.Now().Add(eventWriteTimeout))
 	_, _ = e.w.Write(append(b, '\n'))
 }
 

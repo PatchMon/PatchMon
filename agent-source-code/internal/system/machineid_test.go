@@ -3,10 +3,13 @@
 package system
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/sirupsen/logrus"
 )
 
 func TestAgentMachineIDOnlyTrustsRootOwnedFile(t *testing.T) {
@@ -28,5 +31,20 @@ func TestAgentMachineIDOnlyTrustsRootOwnedFile(t *testing.T) {
 	}
 	if _, ok := agentMachineID(); ok {
 		t.Fatal("trusted a machine ID file others can write")
+	}
+}
+
+func TestGetMachineIDUsesSourceThenFallsBack(t *testing.T) {
+	d := New(logrus.New())
+	t.Cleanup(func() { SetMachineIDSource(nil) })
+	calls := 0
+	SetMachineIDSource(func() (string, error) { calls++; return "from-helper", nil })
+	first, second := d.GetMachineID(), d.GetMachineID()
+	if first != "from-helper" || second != "from-helper" || calls != 1 {
+		t.Fatalf("calls=%d", calls)
+	}
+	SetMachineIDSource(func() (string, error) { return "", errors.New("helper down") })
+	if got := d.GetMachineID(); got == "" || got == "from-helper" {
+		t.Fatalf("fallback gave %q", got)
 	}
 }

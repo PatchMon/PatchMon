@@ -12,13 +12,14 @@ const InitNone Init = ""
 
 // Options configures a conversion.
 type Options struct {
-	Root         string
-	NoRestart    bool
-	Version      string
-	GOOS         string
-	RunAsRootEnv bool
-	Logger       *logrus.Logger
-	MachineID    func() string
+	Root              string
+	NoRestart         bool
+	Version           string
+	GOOS              string
+	RunAsRootEnv      bool
+	DockerIntegration bool
+	Logger            *logrus.Logger
+	MachineID         func() string
 }
 
 // Result reports what Run did.

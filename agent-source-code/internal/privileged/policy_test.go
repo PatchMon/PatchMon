@@ -7,18 +7,18 @@ import (
 
 func TestParsePolicy(t *testing.T) {
 	p, w := ParsePolicy([]byte("mode: security-only\nrun_as_root: false\nallow_remediation: false\nfuture_key: 1\n"))
-	if p.Mode != ModeSecurityOnly || p.AllowRemediation || !p.AllowCompliance || !p.AllowDockerSocket {
+	if p.Mode != ModeSecurityOnly || p.AllowRemediation || !p.RemediationSet || !p.AllowCompliance || p.AllowDockerSocket {
 		t.Fatalf("policy %+v", p)
 	}
 	if len(w) != 1 || !strings.Contains(w[0], "future_key") {
 		t.Fatalf("warnings %v", w)
 	}
 	for _, bad := range []string{"mode: yolo\n", "mode: [full]\n", "run_as_root: yes please\n", "allow_compliance: 1\n", "{{{"} {
-		if p, _ := ParsePolicy([]byte(bad)); p.Mode != ModeReportOnly {
+		if p, _ := ParsePolicy([]byte(bad)); p.Mode != ModeReportOnly || !p.Forced || p.RunAsRoot {
 			t.Errorf("%q gave %+v, want report-only", bad, p)
 		}
 	}
-	if p, w := ParsePolicy(DefaultPolicyYAML(true)); !p.RunAsRoot || p.Mode != ModeFull || len(w) != 0 {
+	if p, w := ParsePolicy(DefaultPolicyYAML(true, false)); !p.RunAsRoot || p.Mode != ModeFull || p.AllowDockerSocket || p.Forced || len(w) != 0 {
 		t.Fatalf("default yaml: %+v %v", p, w)
 	}
 }
@@ -30,43 +30,55 @@ func TestLoadPolicyMissingFileIsDefault(t *testing.T) {
 	}
 }
 
-func TestPolicyCheck(t *testing.T) {
-	full, secOnly, report := DefaultPolicy(), DefaultPolicy(), DefaultPolicy()
-	secOnly.Mode = ModeSecurityOnly
-	report.Mode = ModeReportOnly
-	noRemediation := DefaultPolicy()
-	noRemediation.AllowRemediation = false
-	noCompliance := DefaultPolicy()
-	noCompliance.AllowCompliance = false
-	noDocker := DefaultPolicy()
-	noDocker.AllowDockerSocket = false
+func TestPolicyCheckOpByMode(t *testing.T) {
+	full := DefaultPolicy()
+	report, _ := ParsePolicy([]byte("mode: report-only\n"))
+	secBare, _ := ParsePolicy([]byte("mode: security-only\n"))
+	secExplicit, _ := ParsePolicy([]byte("mode: security-only\nallow_compliance: true\nallow_remediation: true\nallow_docker_socket: true\n"))
+	fullDocker, _ := ParsePolicy([]byte("allow_docker_socket: true\n"))
+	noRemediation, _ := ParsePolicy([]byte("allow_remediation: false\n"))
+	noCompliance, _ := ParsePolicy([]byte("allow_compliance: false\n"))
 
-	cases := []struct {
-		p       Policy
-		req     Request
-		allowed bool
-	}{
-		{full, Request{Op: OpPkgPatch, Manager: "apt", Kind: KindAll}, true},
-		{report, Request{Op: OpPkgPatch, Manager: "apt", Kind: KindAll}, false},
-		{report, Request{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, DryRun: true}, true},
-		{report, Request{Op: OpPkgRefresh, Manager: "apt"}, false},
-		{report, Request{Op: OpAgentUpdate}, true},
-		{secOnly, Request{Op: OpPkgPatch, Manager: "dnf", Kind: KindAll}, true},
-		{secOnly, Request{Op: OpPkgPatch, Manager: "apt", Kind: KindAll}, false},
-		{secOnly, Request{Op: OpPkgPatch, Manager: "apk", Kind: KindAll, DryRun: true}, true},
-		{noRemediation, Request{Op: OpOscapScan}, true},
-		{noRemediation, Request{Op: OpOscapScan, Remediate: true}, false},
-		{noCompliance, Request{Op: OpOscapScan}, false},
-		{noCompliance, Request{Op: OpComplianceInstall, Scanner: ScannerOpenSCAP}, false},
-		{noCompliance, Request{Op: OpDockerBench}, false},
-		{noCompliance, Request{Op: OpSSGUpdate}, false},
-		{noDocker, Request{Op: OpDockerGrant}, false},
-		{full, Request{Op: OpDockerGrant}, true},
+	reqs := map[string]Request{
+		"version":      {Op: OpVersion},
+		"machine_id":   {Op: OpMachineID},
+		"restart":      {Op: OpAgentRestart},
+		"update":       {Op: OpAgentUpdate, Signature: "x"},
+		"refresh":      {Op: OpPkgRefresh, Manager: "apt"},
+		"dry_apt":      {Op: OpPkgPatch, Manager: "apt", Kind: KindAll, DryRun: true},
+		"patch_apt":    {Op: OpPkgPatch, Manager: "apt", Kind: KindAll},
+		"patch_dnf":    {Op: OpPkgPatch, Manager: "dnf", Kind: KindAll},
+		"install":      {Op: OpComplianceInstall, Scanner: ScannerOpenSCAP},
+		"scan":         {Op: OpOscapScan},
+		"remediate":    {Op: OpOscapScan, Remediate: true},
+		"ssg":          {Op: OpSSGUpdate},
+		"bench":        {Op: OpDockerBench},
+		"docker_grant": {Op: OpDockerGrant},
 	}
-	for _, c := range cases {
-		err := c.p.Check(&c.req)
-		if (err == nil) != c.allowed {
-			t.Errorf("mode %s %+v: err=%v, want allowed=%v", c.p.Mode, c.req, err, c.allowed)
+	allowed := map[string]map[string]bool{
+		"full":         {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_apt": true, "patch_dnf": true, "install": true, "scan": true, "remediate": true, "ssg": true, "bench": true},
+		"full+docker":  {"docker_grant": true},
+		"report":       {"version": true, "machine_id": true, "restart": true, "update": true, "dry_apt": true, "scan": true},
+		"sec_bare":     {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_dnf": true, "scan": true, "ssg": true, "bench": true},
+		"sec_explicit": {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_dnf": true, "install": true, "scan": true, "remediate": true, "ssg": true, "bench": true, "docker_grant": true},
+		"no_remed":     {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_apt": true, "patch_dnf": true, "install": true, "scan": true, "ssg": true, "bench": true},
+		"no_comp":      {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_apt": true, "patch_dnf": true},
+	}
+	policies := map[string]Policy{"full": full, "full+docker": fullDocker, "report": report, "sec_bare": secBare, "sec_explicit": secExplicit, "no_remed": noRemediation, "no_comp": noCompliance}
+	for pname, p := range policies {
+		want := allowed[pname]
+		if pname == "full+docker" {
+			want = map[string]bool{}
+			for k, v := range allowed["full"] {
+				want[k] = v
+			}
+			want["docker_grant"] = true
+		}
+		for rname, req := range reqs {
+			err := p.Check(&req)
+			if (err == nil) != want[rname] {
+				t.Errorf("%s / %s: err=%v, want allowed=%v", pname, rname, err, want[rname])
+			}
 		}
 	}
 }

@@ -3,8 +3,13 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"syscall"
+
+	"patchmon-agent/internal/privileged"
+
+	"github.com/spf13/viper"
 )
 
 func fileOwnerUID(info os.FileInfo) (int, int, bool) {
@@ -29,4 +34,27 @@ func preserveOwner(tmpPath, target string) error {
 		return nil
 	}
 	return os.Lchown(tmpPath, uid, gid)
+}
+
+var privsepMarker = privileged.MarkerPath
+
+func privsepHost() bool {
+	info, err := os.Lstat(privsepMarker)
+	return err == nil && privileged.OwnedByRoot(info)
+}
+
+func readConfigNoFollow(v *viper.Viper, path string) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("config file is not a regular file")
+	}
+	return v.ReadConfig(f)
 }
