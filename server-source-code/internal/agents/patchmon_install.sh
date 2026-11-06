@@ -325,7 +325,9 @@ verify_datetime
 
 # Keeps the newest three regular files matching $2 in $1; names carry a sortable timestamp.
 prune_backups() {
-    find "$1" -maxdepth 1 -type f -name "$2" 2>/dev/null | sort -r | tail -n +4 | while IFS= read -r _old; do
+    _nl='
+'
+    find "$1" -maxdepth 1 -type f -name "$2" ! -name "*${_nl}*" 2>/dev/null | sort -r | tail -n +4 | while IFS= read -r _old; do
         rm -f -- "$_old"
     done
 }
@@ -400,7 +402,7 @@ get_machine_id() {
             _mid=$( (cat /sys/class/dmi/id/product_uuid || cat /proc/sys/kernel/random/uuid) 2>/dev/null | tr -d '[:space:]')
             [ -n "$_mid" ] && _mid="patchmon-$_mid"
         fi
-        if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null; then
+        if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null && [ -n "$(find "${_mid_store%/*}" -prune -type d -user "$(id -u)" 2>/dev/null)" ]; then
             (umask 077; set -C; printf '%s\n' "$_mid" > "$_mid_store") 2>/dev/null || true
             _mid_saved=""
             if [ -n "$(find "$_mid_store" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
@@ -1074,9 +1076,13 @@ harden_agent() {
             AGENT_USER="patchmon"
         fi
     elif [ "$PRIVSEP_HOST" = "1" ]; then
-        warning "Privilege separation could not be re-applied (see the harden output above). The agent service was left running as patchmon, not switched to root."
-        start_existing_service "$1"
-        error "Fix the problem harden reported, then run the installer again."
+        warning "Privilege separation could not be re-applied (see the harden output above). The agent service still runs as patchmon; it was not switched to root."
+        if chown patchmon:patchmon /etc/patchmon/config.yml /etc/patchmon/credentials.yml &&
+            chmod 600 /etc/patchmon/config.yml /etc/patchmon/credentials.yml; then
+            start_existing_service "$1"
+            error "The agent service was started again as patchmon with the newly written configuration. Fix the problem harden reported, then run the installer again."
+        fi
+        error "The new config.yml and credentials.yml could not be handed to the patchmon user, so the agent service was left stopped. Fix the problem harden reported, then run the installer again."
     else
         warning "Privilege separation failed (see the harden output above), so the agent will run as root."
     fi

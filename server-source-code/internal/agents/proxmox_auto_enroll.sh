@@ -28,6 +28,9 @@ PATCHMON_URL="${PATCHMON_URL:-https://patchmon.example.com}"
 AUTO_ENROLLMENT_KEY="${AUTO_ENROLLMENT_KEY:-}"
 AUTO_ENROLLMENT_SECRET="${AUTO_ENROLLMENT_SECRET:-}"
 CURL_FLAGS="${CURL_FLAGS:--s}"
+# Forwarded into each container's installer; anything but 1 means the default
+run_as_root=0
+[ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] && run_as_root=1
 DRY_RUN="${DRY_RUN:-false}"
 HOST_PREFIX="${HOST_PREFIX:-}"
 FORCE_INSTALL="${FORCE_INSTALL:-false}"
@@ -584,6 +587,7 @@ while read -r vmid status; do
     # Use sh -c for POSIX compatibility (Alpine uses ash, not bash)
     install_output=$(timeout 180 pct exec "$vmid" -- sh -c "
         export CURL_FLAGS='$CURL_FLAGS'
+        export PATCHMON_RUN_AS_ROOT='$run_as_root'
         cd /tmp
         curl \$CURL_FLAGS \
             -H \"X-API-ID: $api_id\" \
@@ -716,6 +720,7 @@ if [[ ${#dpkg_error_containers[@]} -gt 0 ]]; then
                 # Pass CURL_FLAGS as environment variable to container
                 install_output=$(timeout 180 pct exec "$vmid" -- sh -c "
                     export CURL_FLAGS='$CURL_FLAGS'
+                    export PATCHMON_RUN_AS_ROOT='$run_as_root'
                     cd /tmp
                     curl \$CURL_FLAGS \
                         -H \"X-API-ID: $api_id\" \

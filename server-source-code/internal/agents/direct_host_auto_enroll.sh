@@ -266,7 +266,7 @@ get_machine_id() {
             _mid=$( (cat /sys/class/dmi/id/product_uuid || cat /proc/sys/kernel/random/uuid) 2>/dev/null | tr -d '[:space:]')
             [ -n "$_mid" ] && _mid="patchmon-$_mid"
         fi
-        if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null; then
+        if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null && [ -n "$(find "${_mid_store%/*}" -prune -type d -user "$(id -u)" 2>/dev/null)" ]; then
             (umask 077; set -C; printf '%s\n' "$_mid" > "$_mid_store") 2>/dev/null || true
             _mid_saved=""
             if [ -n "$(find "$_mid_store" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
