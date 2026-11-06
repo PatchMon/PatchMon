@@ -20,9 +20,15 @@ AGENTS_DOCKER=../docker/compose_dev_data/agents
 VERSION ?= $(patsubst v%,%,$(shell git describe --tags --abbrev=0 2>/dev/null))
 VERSION_RESOLVED = $(if $(strip $(VERSION)),$(strip $(VERSION)),0.0.0-dev)
 VERSION_X = -X patchmon-agent/internal/pkgversion.Version=$(VERSION_RESOLVED)
-# AGENT_TRUSTED_KEY adds a base64 Ed25519 release key and the devkey build tag, for dev and e2e builds only.
+# AGENT_TRUSTED_KEY adds a base64 Ed25519 key and the devkey build tag, for dev and e2e builds only.
+# AGENT_EDGE_KEYS=1 adds the edgekeys tag so the agent also trusts edge (main and preview) signatures.
+# Release builds set neither.
 TRUSTED_KEY_X = $(if $(strip $(AGENT_TRUSTED_KEY)),-X patchmon-agent/internal/release.extraTrustedKey=$(strip $(AGENT_TRUSTED_KEY)),)
-DEVKEY_TAGS = $(if $(strip $(AGENT_TRUSTED_KEY)),-tags devkey,)
+comma := ,
+empty :=
+space := $(empty) $(empty)
+AGENT_BUILD_TAGS = $(strip $(if $(strip $(AGENT_TRUSTED_KEY)),devkey) $(if $(filter 1,$(AGENT_EDGE_KEYS)),edgekeys))
+DEVKEY_TAGS = $(if $(AGENT_BUILD_TAGS),-tags $(subst $(space),$(comma),$(AGENT_BUILD_TAGS)),)
 # Strip debug info; inject the version resolved above.
 LDFLAGS=-ldflags "-s -w $(VERSION_X) $(TRUSTED_KEY_X)"
 # Disable VCS stamping

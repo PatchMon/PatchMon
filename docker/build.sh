@@ -20,13 +20,21 @@
 # Release signing: PATCHMON_AGENT_SIGNING_KEY (base64 seed) signs every staged
 # agent binary into agents-prebuilt/*.sig, and the SCAP datastreams the image
 # ships into ssg-signatures/*.sig (pinning SSG_VERSION, latest when unset).
-# PATCHMON_AGENT_TRUSTED_KEY (base64 public key) builds the agents with the
-# devkey tag and that key as an extra trusted key, for e2e builds only.
+# PATCHMON_AGENT_SIGNING_CHANNEL is release or edge (default edge); edge builds
+# also compile the agents with the edgekeys tag. PATCHMON_AGENT_TRUSTED_KEY
+# (base64 public key) builds the agents with the devkey tag and that key as an
+# extra trusted key, for e2e builds only.
 # =============================================================================
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SIGNING_CHANNEL="${PATCHMON_AGENT_SIGNING_CHANNEL:-edge}"
+case "$SIGNING_CHANNEL" in
+  release) AGENT_EDGE_KEYS=0 ;;
+  edge) AGENT_EDGE_KEYS=1 ;;
+  *) echo "error: PATCHMON_AGENT_SIGNING_CHANNEL must be release or edge" >&2; exit 1 ;;
+esac
 cd "$ROOT"
 
 VERSION=""
@@ -84,7 +92,7 @@ else
   echo "==> Building agent binaries"
   agent_targets=(build-linux build-freebsd build-windows)
   [ "$ON_DARWIN" = "true" ] && agent_targets+=(build-darwin)
-  make -C agent-source-code "${agent_targets[@]}" VERSION="$VERSION" AGENT_TRUSTED_KEY="${PATCHMON_AGENT_TRUSTED_KEY:-}"
+  make -C agent-source-code "${agent_targets[@]}" VERSION="$VERSION" AGENT_TRUSTED_KEY="${PATCHMON_AGENT_TRUSTED_KEY:-}" AGENT_EDGE_KEYS="$AGENT_EDGE_KEYS"
   if [ "$ON_DARWIN" = "true" ]; then
     for f in agent-source-code/build/patchmon-agent-darwin-arm64 agent-source-code/build/patchmon-agent-darwin-amd64; do
       if [ -n "${SIGN_APP_IDENTITY:-}" ]; then
@@ -125,11 +133,11 @@ if [ -n "${PATCHMON_AGENT_SIGNING_KEY:-}" ]; then
   for f in agents-prebuilt/patchmon-agent-*; do
     case "$f" in *.sig) ;; *) sign_bins+=("$f") ;; esac
   done
-  "$sign_tool" sign --version "$VERSION" "${sign_bins[@]}"
+  "$sign_tool" sign --channel "$SIGNING_CHANNEL" --version "$VERSION" "${sign_bins[@]}"
   echo "==> Signing SCAP content"
   ssg_tmp="$(mktemp -d)"
   SSG_VERSION="$(sh docker/ssg-fetch.sh "$ssg_tmp" "${SSG_VERSION:-}" | tail -n 1)"
-  "$sign_tool" sign-ssg --version "$SSG_VERSION" "$ssg_tmp"/ssg-*-ds.xml
+  "$sign_tool" sign-ssg --channel "$SIGNING_CHANNEL" --version "$SSG_VERSION" "$ssg_tmp"/ssg-*-ds.xml
   cp -f "$ssg_tmp"/*.sig ssg-signatures/
   rm -rf "$ssg_tmp"
 else
