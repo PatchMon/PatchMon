@@ -293,6 +293,29 @@ if command -v rc-service >/dev/null 2>&1; then
     fi
 fi
 
+# Stop and remove the privileged helper
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    if [ -f /etc/systemd/system/patchmon-helper.socket ] || [ -f /etc/systemd/system/patchmon-helper.service ]; then
+        warning "Removing the PatchMon privileged helper..."
+        systemctl disable --now patchmon-helper.socket >/dev/null 2>&1 || true
+        systemctl stop patchmon-helper.service >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/patchmon-helper.socket /etc/systemd/system/patchmon-helper.service
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        success "Privileged helper removed"
+        SERVICE_STOPPED=1
+    fi
+fi
+if command -v rc-service >/dev/null 2>&1 && [ -f /etc/init.d/patchmon-helper ]; then
+    warning "Removing the PatchMon privileged helper..."
+    rc-service patchmon-helper stop >/dev/null 2>&1 || true
+    rc-update del patchmon-helper default >/dev/null 2>&1 || true
+    rm -f /etc/init.d/patchmon-helper
+    success "Privileged helper removed"
+    SERVICE_STOPPED=1
+fi
+rm -rf /run/patchmon
+rm -f /var/log/patchmon-helper.log
+
 # Check for FreeBSD rc.d service
 IS_FREEBSD=0
 if [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then
@@ -378,6 +401,29 @@ if [ "$SERVICE_STOPPED" -eq 1 ]; then
 else
     info "No running PatchMon service or processes found"
 fi
+
+# Remove the patchmon user and group that privilege separation created
+if id patchmon >/dev/null 2>&1; then
+    warning "Removing the patchmon user..."
+    if command -v userdel >/dev/null 2>&1; then
+        userdel patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon user"
+    elif command -v deluser >/dev/null 2>&1; then
+        deluser patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon user"
+    fi
+fi
+if grep -q '^patchmon:' /etc/group 2>/dev/null; then
+    if command -v groupdel >/dev/null 2>&1; then
+        groupdel patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon group"
+    elif command -v delgroup >/dev/null 2>&1; then
+        delgroup patchmon >/dev/null 2>&1 || warning "Failed to remove the patchmon group"
+    fi
+fi
+rm -rf /var/lib/patchmon/update
+for _state_dir in /var/lib/patchmon /var/cache/patchmon; do
+    if [ -d "$_state_dir" ]; then
+        chown -R 0:0 "$_state_dir" 2>/dev/null || true
+    fi
+done
 
 # Step 2: Remove crontab entries
 info "📅 Removing PatchMon crontab entries..."
@@ -572,6 +618,14 @@ if [ -f "/etc/systemd/system/patchmon-agent.service" ]; then
 fi
 
 if [ -f "/etc/init.d/patchmon-agent" ]; then
+    REMAINING_FILES=$((REMAINING_FILES + 1))
+fi
+
+if [ -f "/etc/systemd/system/patchmon-helper.socket" ] || [ -f "/etc/systemd/system/patchmon-helper.service" ] || [ -f "/etc/init.d/patchmon-helper" ]; then
+    REMAINING_FILES=$((REMAINING_FILES + 1))
+fi
+
+if id patchmon >/dev/null 2>&1; then
     REMAINING_FILES=$((REMAINING_FILES + 1))
 fi
 

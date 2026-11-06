@@ -974,6 +974,43 @@ else
     error "Failed to validate API credentials or reach server"
 fi
 
+write_run_as_root_policy() {
+    _policy=/etc/patchmon/policy.yaml
+    if [ -f "$_policy" ] && grep -q '^run_as_root:' "$_policy"; then
+        sed -i 's/^run_as_root:.*/run_as_root: true/' "$_policy"
+    elif [ -f "$_policy" ]; then
+        printf 'run_as_root: true\n' >> "$_policy"
+    else
+        cat > "$_policy" << 'EOF'
+mode: full
+run_as_root: true
+allow_compliance: true
+allow_remediation: true
+allow_docker_socket: true
+EOF
+    fi
+    chown root:root "$_policy"
+    chmod 644 "$_policy"
+}
+
+AGENT_USER="root"
+harden_agent() {
+    if [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ]; then
+        write_run_as_root_policy
+        info "PATCHMON_RUN_AS_ROOT=1: the agent will run as root"
+        return 0
+    fi
+    info "Setting up the patchmon user and the privileged helper..."
+    if /usr/local/bin/patchmon-agent harden --no-restart; then
+        if grep -q '^User=patchmon' /etc/systemd/system/patchmon-agent.service 2>/dev/null ||
+            grep -q '^command_user="patchmon' /etc/init.d/patchmon-agent 2>/dev/null; then
+            AGENT_USER="patchmon"
+        fi
+    else
+        warning "Privilege separation failed, so the agent will run as root. Details: /etc/patchmon/logs/patchmon-agent.log"
+    fi
+}
+
 # Step 5: Setup service for WebSocket connection
 # Note: The service will automatically send an initial report on startup (see serve.go)
 # Detect init system and create appropriate service
@@ -1017,6 +1054,8 @@ SyslogIdentifier=patchmon-agent
 [Install]
 WantedBy=multi-user.target
 EOF
+
+    harden_agent
     
     # Clean up old crontab entries if they exist (from previous installations)
     if crontab -l 2>/dev/null | grep -q "patchmon-agent"; then
@@ -1080,6 +1119,8 @@ depend() {
 EOF
     
     chmod +x /etc/init.d/patchmon-agent
+
+    harden_agent
     
     # Clean up old crontab entries if they exist (from previous installations)
     if crontab -l 2>/dev/null | grep -q "patchmon-agent"; then
@@ -1199,6 +1240,7 @@ printf "%b\n" "${GREEN}Installation Summary:${NC}"
 echo "   • Configuration directory: /etc/patchmon"
 echo "   • Agent binary installed: /usr/local/bin/patchmon-agent"
 echo "   • Architecture: $ARCHITECTURE"
+echo "   • Agent runs as: $AGENT_USER"
 echo "   • Dependencies installed: curl"
 if [ "$SERVICE_TYPE" = "systemd" ]; then
     echo "   • Systemd service configured and running"
