@@ -1,0 +1,262 @@
+// Package privileged runs the agent's root-only operations in process or through the root helper.
+package privileged
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+)
+
+// Operation names understood by the helper.
+const (
+	OpVersion           = "helper.version"
+	OpPkgRefresh        = "pkg.refresh"
+	OpPkgPatch          = "pkg.patch"
+	OpAgentUpdate       = "agent.update"
+	OpAgentRestart      = "agent.restart"
+	OpComplianceInstall = "compliance.install"
+	OpOscapScan         = "compliance.oscap_scan"
+	OpSSGUpdate         = "compliance.ssg_update"
+	OpDockerBench       = "compliance.docker_bench"
+	OpDockerGrant       = "docker.grant_socket"
+)
+
+// Patch kinds for pkg.patch.
+const (
+	KindAll   = "all"
+	KindNamed = "named"
+)
+
+// Scanner names for compliance.install.
+const (
+	ScannerOpenSCAP           = "openscap"
+	ScannerOpenSCAPContainers = "openscap-containers"
+)
+
+// MaxRequestBytes bounds one request line, newline included.
+const MaxRequestBytes = 64 << 10
+
+const (
+	maxPackages     = 2000
+	maxNameLen      = 256
+	maxEventLineLen = 64 << 20
+)
+
+// The hyphen must stay escaped: unescaped between two characters it becomes a range.
+var (
+	PackageNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+\-]*$`)
+	ProfileIDPattern   = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
+	RuleIDPattern      = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
+	ssgFilePattern     = regexp.MustCompile(`^ssg-[a-z0-9]+-ds\.xml$`)
+	ssgVersionPattern  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_\-]{0,63}$`)
+	sha256Pattern      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// Request is one helper operation. Every field is typed; the helper builds argv itself.
+type Request struct {
+	Op                string   `json:"op"`
+	Manager           string   `json:"manager,omitempty"`
+	Kind              string   `json:"kind,omitempty"`
+	Packages          []string `json:"packages,omitempty"`
+	DryRun            bool     `json:"dry_run,omitempty"`
+	AptDisableRetries bool     `json:"apt_disable_retries,omitempty"`
+	SHA256            string   `json:"sha256,omitempty"`
+	Scanner           string   `json:"scanner,omitempty"`
+	Profile           string   `json:"profile,omitempty"`
+	Rule              string   `json:"rule,omitempty"`
+	Remediate         bool     `json:"remediate,omitempty"`
+	FetchRemote       bool     `json:"fetch_remote,omitempty"`
+	File              string   `json:"file,omitempty"`
+	Version           string   `json:"version,omitempty"`
+	PullOnly          bool     `json:"pull_only,omitempty"`
+}
+
+// Event is one line of a helper response.
+type Event struct {
+	T      string          `json:"t"`
+	D      string          `json:"d,omitempty"`
+	Code   int             `json:"code,omitempty"`
+	Error  string          `json:"error,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+}
+
+// Event types.
+const (
+	EventOut  = "out"
+	EventErr  = "err"
+	EventExit = "exit"
+)
+
+// ErrBadRequest marks a request the helper refuses before running anything.
+var ErrBadRequest = errors.New("bad request")
+
+func badRequest(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrBadRequest, fmt.Sprintf(format, args...))
+}
+
+// ReadRequest reads and validates exactly one newline-terminated request.
+func ReadRequest(r io.Reader) (*Request, error) {
+	line, err := bufio.NewReader(io.LimitReader(r, MaxRequestBytes)).ReadBytes('\n')
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, badRequest("request missing, too large or not newline-terminated")
+		}
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	var req Request
+	if err := dec.Decode(&req); err != nil {
+		return nil, badRequest("malformed request: %v", err)
+	}
+	if dec.More() {
+		return nil, badRequest("trailing data after request")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
+// WriteRequest encodes req as one line.
+func WriteRequest(w io.Writer, req *Request) error {
+	b, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if len(b)+1 > MaxRequestBytes {
+		return badRequest("request exceeds %d bytes", MaxRequestBytes)
+	}
+	_, err = w.Write(append(b, '\n'))
+	return err
+}
+
+// ValidPackageName reports whether name is safe to pass to a package manager as one argument.
+func ValidPackageName(name string) bool {
+	return len(name) <= maxNameLen && PackageNamePattern.MatchString(name)
+}
+
+// ValidSSGFile reports whether name is a plain SCAP datastream basename.
+func ValidSSGFile(name string) bool {
+	return ssgFilePattern.MatchString(name)
+}
+
+// ValidSSGVersion reports whether v is safe to write as the content version marker.
+func ValidSSGVersion(v string) bool {
+	return ssgVersionPattern.MatchString(v)
+}
+
+// Validate checks the request shape for its op; anything unused by the op must be empty.
+func (r *Request) Validate() error {
+	allowed := map[string]bool{}
+	switch r.Op {
+	case OpVersion, OpAgentRestart, OpDockerGrant:
+	case OpPkgRefresh:
+		allowed["manager"] = true
+		switch r.Manager {
+		case "apt", "dnf", "yum", "apk":
+		default:
+			return badRequest("pkg.refresh: unsupported manager %q", r.Manager)
+		}
+	case OpPkgPatch:
+		for _, f := range []string{"manager", "kind", "packages", "dry_run", "apt_disable_retries"} {
+			allowed[f] = true
+		}
+		switch r.Manager {
+		case "apt", "dnf", "yum", "pacman", "apk", "zypper":
+		default:
+			return badRequest("pkg.patch: unsupported manager %q", r.Manager)
+		}
+		switch r.Kind {
+		case KindAll:
+			if len(r.Packages) != 0 {
+				return badRequest("pkg.patch: kind all takes no packages")
+			}
+		case KindNamed:
+			if len(r.Packages) > maxPackages {
+				return badRequest("pkg.patch: at most %d packages", maxPackages)
+			}
+			for _, p := range r.Packages {
+				if !ValidPackageName(p) {
+					return badRequest("pkg.patch: invalid package name")
+				}
+			}
+		default:
+			return badRequest("pkg.patch: unknown kind %q", r.Kind)
+		}
+	case OpAgentUpdate:
+		allowed["sha256"] = true
+		if !sha256Pattern.MatchString(r.SHA256) {
+			return badRequest("agent.update: sha256 must be 64 lowercase hex characters")
+		}
+	case OpComplianceInstall:
+		allowed["scanner"] = true
+		if r.Scanner != ScannerOpenSCAP && r.Scanner != ScannerOpenSCAPContainers {
+			return badRequest("compliance.install: unknown scanner %q", r.Scanner)
+		}
+	case OpOscapScan:
+		for _, f := range []string{"profile", "rule", "remediate", "fetch_remote"} {
+			allowed[f] = true
+		}
+		if r.Profile != "" && (len(r.Profile) > maxNameLen || !ProfileIDPattern.MatchString(r.Profile)) {
+			return badRequest("compliance.oscap_scan: invalid profile")
+		}
+		if r.Rule != "" && (len(r.Rule) > maxNameLen || !RuleIDPattern.MatchString(r.Rule)) {
+			return badRequest("compliance.oscap_scan: invalid rule")
+		}
+	case OpSSGUpdate:
+		allowed["file"] = true
+		allowed["version"] = true
+		if !ValidSSGFile(r.File) {
+			return badRequest("compliance.ssg_update: invalid file name")
+		}
+		if !ValidSSGVersion(r.Version) {
+			return badRequest("compliance.ssg_update: invalid version")
+		}
+	case OpDockerBench:
+		allowed["pull_only"] = true
+	default:
+		return badRequest("unknown op %q", r.Op)
+	}
+	return r.rejectUnused(allowed)
+}
+
+func (r *Request) rejectUnused(allowed map[string]bool) error {
+	set := map[string]bool{
+		"manager":             r.Manager != "",
+		"kind":                r.Kind != "",
+		"packages":            len(r.Packages) > 0,
+		"dry_run":             r.DryRun,
+		"apt_disable_retries": r.AptDisableRetries,
+		"sha256":              r.SHA256 != "",
+		"scanner":             r.Scanner != "",
+		"profile":             r.Profile != "",
+		"rule":                r.Rule != "",
+		"remediate":           r.Remediate,
+		"fetch_remote":        r.FetchRemote,
+		"file":                r.File != "",
+		"version":             r.Version != "",
+		"pull_only":           r.PullOnly,
+	}
+	for field, isSet := range set {
+		if isSet && !allowed[field] {
+			return badRequest("%s does not take %s", r.Op, field)
+		}
+	}
+	return nil
+}
+
+// Mutating reports whether the op changes the host when run for real.
+func (r *Request) Mutating() bool {
+	switch r.Op {
+	case OpVersion:
+		return false
+	case OpPkgPatch:
+		return !r.DryRun
+	}
+	return true
+}

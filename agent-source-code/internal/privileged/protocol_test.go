@@ -1,0 +1,85 @@
+package privileged
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestReadRequestRejectsHostilePackageNames(t *testing.T) {
+	for _, name := range []string{
+		"-oDpkg::Pre-Invoke::=sh",
+		"--allow-unauthenticated",
+		"../../tmp/evil.deb",
+		"/tmp/evil.rpm",
+		"foo;reboot",
+		"foo bar",
+		"foo\nbar",
+		"$(id)",
+		"pkg=1.0",
+		"",
+		strings.Repeat("a", maxNameLen+1),
+	} {
+		req := &Request{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"ok", name}}
+		if err := req.Validate(); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("package %q accepted: %v", name, err)
+		}
+	}
+	ok := &Request{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"libssl3", "g++", "python3.11", "linux-image-6.8.0-45-generic"}}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid names refused: %v", err)
+	}
+}
+
+func TestValidateRejectsFieldsTheOpDoesNotTake(t *testing.T) {
+	cases := []*Request{
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, Packages: []string{"x"}},
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, SHA256: strings.Repeat("a", 64)},
+		{Op: OpPkgPatch, Manager: "pkg", Kind: KindAll},
+		{Op: OpPkgPatch, Manager: "apt", Kind: "everything"},
+		{Op: OpPkgRefresh, Manager: "pacman"},
+		{Op: OpAgentRestart, Manager: "apt"},
+		{Op: OpAgentUpdate, SHA256: "ABC"},
+		{Op: OpAgentUpdate, SHA256: strings.Repeat("A", 64)},
+		{Op: OpComplianceInstall, Scanner: "nmap"},
+		{Op: OpOscapScan, Profile: "--results=/etc/shadow"},
+		{Op: OpOscapScan, Rule: "x y"},
+		{Op: OpSSGUpdate, File: "../ssg-ubuntu2404-ds.xml", Version: "0.1.75"},
+		{Op: OpSSGUpdate, File: "ssg-ubuntu2404-ds.xml", Version: "0.1.75\n"},
+		{Op: OpDockerBench, Packages: []string{"x"}},
+		{Op: "shell.exec"},
+	}
+	for _, r := range cases {
+		if err := r.Validate(); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("%+v accepted: %v", r, err)
+		}
+	}
+}
+
+func TestReadRequestFraming(t *testing.T) {
+	good := `{"op":"pkg.patch","manager":"dnf","kind":"named","packages":["bash"],"dry_run":true}` + "\n"
+	req, err := ReadRequest(strings.NewReader(good))
+	if err != nil || req.Manager != "dnf" || !req.DryRun || len(req.Packages) != 1 {
+		t.Fatalf("req=%+v err=%v", req, err)
+	}
+	for name, in := range map[string]string{
+		"no newline":    `{"op":"helper.version"}`,
+		"unknown field": `{"op":"helper.version","argv":["sh"]}` + "\n",
+		"trailing data": `{"op":"helper.version"} {"op":"agent.restart"}` + "\n",
+		"not json":      "helper.version\n",
+		"too large":     `{"op":"pkg.patch","manager":"apt","kind":"named","packages":["` + strings.Repeat("a", MaxRequestBytes) + `"]}` + "\n",
+	} {
+		if _, err := ReadRequest(strings.NewReader(in)); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+func TestMutating(t *testing.T) {
+	if (&Request{Op: OpPkgPatch, DryRun: true}).Mutating() {
+		t.Error("dry run reported as mutating")
+	}
+	if !(&Request{Op: OpPkgPatch}).Mutating() || (&Request{Op: OpVersion}).Mutating() {
+		t.Error("wrong mutating classification")
+	}
+}
