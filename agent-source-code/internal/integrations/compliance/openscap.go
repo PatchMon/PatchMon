@@ -300,6 +300,42 @@ func (s *OpenSCAPScanner) GetScannerDetails() *models.ComplianceScannerDetails {
 func (s *OpenSCAPScanner) EnsureInstalled() error {
 	s.logger.Info("Ensuring OpenSCAP is installed with latest SCAP content...")
 
+	var scannerErr error
+	if ops := privilegedOps(); ops != nil {
+		switch s.osInfo.Family {
+		case "debian", "rhel", "suse":
+		default:
+			return s.unsupportedPlatformError()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+		scannerErr = ops.Install(ctx, "openscap")
+		cancel()
+	} else {
+		scannerErr = s.InstallPackages()
+		if errors.Is(scannerErr, errUnsupportedPlatform) {
+			return s.unsupportedPlatformError()
+		}
+	}
+
+	return s.finishInstall(scannerErr)
+}
+
+var errUnsupportedPlatform = errors.New("unsupported platform")
+
+func (s *OpenSCAPScanner) unsupportedPlatformError() error {
+	// Alpine, Arch and FreeBSD land here. Alpine does package an openscap
+	// apk, but no SSG datastream exists for any of the three, on the distro
+	// or on the PatchMon server, so a scanner would have nothing to scan
+	// against. Say that rather than emit a bare family name.
+	platform := strings.TrimSpace(s.osInfo.Name + " " + s.osInfo.Version)
+	if platform == "" {
+		platform = "this platform (no /etc/os-release)"
+	}
+	return fmt.Errorf("compliance scanning is not supported on %s: no SCAP content is published for it", platform)
+}
+
+// InstallPackages installs or upgrades the OpenSCAP scanner and content packages in this process.
+func (s *OpenSCAPScanner) InstallPackages() error {
 	// Create context with timeout for package operations
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -314,26 +350,18 @@ func (s *OpenSCAPScanner) EnsureInstalled() error {
 		"NEEDRESTART_SUSPEND=1",
 	)
 
-	var scannerErr error
 	switch s.osInfo.Family {
 	case "debian":
-		scannerErr = s.installDebian(ctx, nonInteractiveEnv)
+		return s.installDebian(ctx, nonInteractiveEnv)
 	case "rhel":
-		scannerErr = s.installRHEL(ctx)
+		return s.installRHEL(ctx)
 	case "suse":
-		scannerErr = s.installSUSE(ctx)
-	default:
-		// Alpine, Arch and FreeBSD land here. Alpine does package an openscap
-		// apk, but no SSG datastream exists for any of the three, on the distro
-		// or on the PatchMon server, so a scanner would have nothing to scan
-		// against. Say that rather than emit a bare family name.
-		platform := strings.TrimSpace(s.osInfo.Name + " " + s.osInfo.Version)
-		if platform == "" {
-			platform = "this platform (no /etc/os-release)"
-		}
-		return fmt.Errorf("compliance scanning is not supported on %s: no SCAP content is published for it", platform)
+		return s.installSUSE(ctx)
 	}
+	return errUnsupportedPlatform
+}
 
+func (s *OpenSCAPScanner) finishInstall(scannerErr error) error {
 	if scannerErr != nil {
 		// A failed package transaction is only fatal when it leaves no scanner
 		// behind. Where oscap ended up present anyway, the content steps below
@@ -674,6 +702,16 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 	filename := s.pickSSGFile(availableFiles)
 	if filename == "" {
 		return fmt.Errorf("no matching SSG datastream file available on server for %s %s", s.osInfo.Name, s.osInfo.Version)
+	}
+
+	if ops := privilegedOps(); ops != nil {
+		if err := installSSGViaHelper(ctx, ops, downloader, filename, serverVersion); err != nil {
+			return err
+		}
+		s.checkAvailability()
+		s.checkContentCompatibility()
+		s.logger.WithField("version", serverVersion).Info("SSG content upgraded from server")
+		return nil
 	}
 
 	targetDir := scapContentDir
@@ -1242,6 +1280,9 @@ func (s *OpenSCAPScanner) RunScan(ctx context.Context, profileName string) (*mod
 func (s *OpenSCAPScanner) RunScanWithOptions(ctx context.Context, options *models.ComplianceScanOptions) (*models.ComplianceScan, error) {
 	if !s.available {
 		return nil, fmt.Errorf("OpenSCAP is not available")
+	}
+	if ops := privilegedOps(); ops != nil {
+		return ops.OpenSCAPScan(ctx, options)
 	}
 
 	startTime := time.Now()

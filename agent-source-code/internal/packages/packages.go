@@ -1,6 +1,7 @@
 package packages
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,7 +18,12 @@ import (
 type CacheRefreshConfig struct {
 	Mode   string // "always", "if_stale", "never"
 	MaxAge int    // minutes, only used when Mode == "if_stale"
+	// Refresher, when set, refreshes the cache out of process instead of running the update here.
+	Refresher Refresher
 }
+
+// Refresher refreshes a package manager's metadata cache.
+type Refresher func(ctx context.Context, manager string) error
 
 // Manager handles package information collection
 type Manager struct {
@@ -39,6 +45,9 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 	aptManager := NewAPTManager(logger, cacheRefresh)
 	dnfManager := NewDNFManager(logger)
 	apkManager := NewAPKManager(logger)
+	apkManager.refresher = cacheRefresh.Refresher
+	dnfManager.refresher = cacheRefresh.Refresher
+	dnfManager.refreshMode = cacheRefresh.Mode
 	pacmanManager := NewPacmanManager(logger)
 	freebsdManager := NewFreeBSDManager(logger)
 	winManager := NewWindowsManager(logger)

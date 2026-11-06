@@ -160,6 +160,23 @@ func (m *Manager) GetCredentials() *models.Credentials {
 	return m.credentials
 }
 
+// A config file the agent user owns must not choose where root writes logs or reads credentials.
+func (m *Manager) pinPathsIfForeignOwnedLocked() {
+	if os.Geteuid() != 0 {
+		return
+	}
+	info, err := os.Stat(m.configFile)
+	if err != nil {
+		return
+	}
+	if uid, _, ok := fileOwnerUID(info); !ok || uid == 0 {
+		return
+	}
+	_, credentialsFile, logFile := getDefaultPaths()
+	m.config.LogFile = logFile
+	m.config.CredentialsFile = credentialsFile
+}
+
 // LoadConfig loads configuration from file
 func (m *Manager) LoadConfig() error {
 	m.mu.Lock()
@@ -203,6 +220,7 @@ func (m *Manager) LoadConfig() error {
 	}
 	m.loadErr = nil
 	m.config = &loaded
+	m.pinPathsIfForeignOwnedLocked()
 
 	// Handle backward compatibility: set defaults for fields that may not exist in older configs
 	// If UpdateInterval is 0 or not set, use default of 60 minutes
@@ -410,6 +428,9 @@ func (m *Manager) SaveCredentials(apiID, apiKey string) error {
 	if err := tmpFile.Chmod(0600); err != nil {
 		return fmt.Errorf("error setting temp file permissions: %w", err)
 	}
+	if err := preserveOwner(tmpPath, m.config.CredentialsFile); err != nil {
+		return fmt.Errorf("error setting temp file owner: %w", err)
+	}
 
 	// Write credentials to temp file
 	if _, err := tmpFile.WriteString(content); err != nil {
@@ -559,6 +580,9 @@ func writeConfigAtomically(v *viper.Viper, path string) error {
 	}
 	if err := os.Chmod(tmpName, mode); err != nil {
 		return fmt.Errorf("error setting temp config permissions: %w", err)
+	}
+	if err := preserveOwner(tmpName, path); err != nil {
+		return fmt.Errorf("error setting temp config owner: %w", err)
 	}
 
 	if err := v.WriteConfigAs(tmpName); err != nil {

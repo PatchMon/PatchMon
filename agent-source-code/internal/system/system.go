@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -16,8 +17,11 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"patchmon-agent/internal/constants"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 )
+
+var agentMachineIDPath = privileged.MachineIDPath
 
 // OSReleaseInfo holds parsed information from /etc/os-release
 type OSReleaseInfo struct {
@@ -491,6 +495,44 @@ func (d *Detector) getLoadAverage(ctx context.Context) []float64 {
 
 // GetMachineID returns the system's machine ID using gopsutil
 func (d *Detector) GetMachineID() string {
+	if id, ok := agentMachineID(); ok {
+		return id
+	}
+	return d.hostMachineID()
+}
+
+// The agent user cannot read product_uuid, so the ID captured as root at conversion is
+// preferred; without it the reported machine ID would change.
+func agentMachineID() (string, bool) {
+	if runtime.GOOS != "linux" {
+		return "", false
+	}
+	f, err := os.Open(agentMachineIDPath)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !privileged.OwnedByRoot(info) {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 257))
+	if err != nil || len(data) > 256 {
+		return "", false
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" || strings.ContainsAny(id, "\r\n") {
+		return "", false
+	}
+	return id, true
+}
+
+// HostMachineID returns the machine ID from the host, ignoring the copy captured at conversion.
+func (d *Detector) HostMachineID() string {
+	return d.hostMachineID()
+}
+
+func (d *Detector) hostMachineID() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
