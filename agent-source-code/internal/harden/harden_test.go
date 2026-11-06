@@ -19,6 +19,7 @@ type fakeHost struct {
 	owners        map[string][2]int
 	tmpOwners     [][2]int
 	effectiveUser string
+	unitText      string
 	fail          string
 	tools         []string
 }
@@ -136,7 +137,12 @@ func (h *fakeHost) options() Options {
 			return nil
 		},
 		Restart: func(Init) error { h.cmds = append(h.cmds, "restart"); return nil },
-		Output:  func(string, ...string) (string, error) { return h.effectiveUser + "\n", nil },
+		Output: func(_ string, args ...string) (string, error) {
+			if len(args) > 0 && args[0] == "cat" {
+				return "[Service]\nUser=patchmon\nExecStart=/usr/local/bin/patchmon-agent serve\n" + h.unitText, nil
+			}
+			return "User=" + h.effectiveUser + "\n", nil
+		},
 		LoadPolicy: func(p string) (privileged.Policy, []string) {
 			data, err := os.ReadFile(p)
 			if err != nil {
@@ -452,5 +458,37 @@ func TestHardenRefusesWhenADropInKeepsRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(h.path(privileged.MarkerPath)); err == nil {
 		t.Fatal("marker left behind")
+	}
+}
+
+func TestHardenRefusesAPrivilegedExecPrefix(t *testing.T) {
+	for _, line := range []string{"ExecStart=+/usr/local/bin/patchmon-agent serve", "ExecStartPre=!/bin/true", "ExecStart=-!!/bin/x", "ExecStartPost=@+/bin/x y"} {
+		h := newFakeHost(t, InitSystemd)
+		h.unitText = "[Service]\nExecStart=\n" + line + "\n"
+		res, err := Run(h.options())
+		if err == nil || res.Converted || !strings.Contains(err.Error(), "runs as root despite User=") {
+			t.Fatalf("%s: res=%+v err=%v", line, res, err)
+		}
+	}
+	h := newFakeHost(t, InitSystemd)
+	h.unitText = "ExecStart=-/usr/local/bin/patchmon-agent serve\n"
+	if res, err := Run(h.options()); err != nil || !res.Converted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+}
+
+func TestFailedReconversionKeepsAnExistingMarker(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	if res, err := Run(h.options()); err != nil || !res.Converted {
+		t.Fatalf("first conversion: res=%+v err=%v", res, err)
+	}
+	h.effectiveUser = "root"
+	for i := 0; i < 2; i++ {
+		if res, err := Run(h.options()); err == nil || res.Converted {
+			t.Fatalf("attempt %d: res=%+v err=%v", i, res, err)
+		}
+		if _, err := os.Lstat(h.path(privileged.MarkerPath)); err != nil {
+			t.Fatalf("attempt %d: marker removed from an already converted host", i)
+		}
 	}
 }

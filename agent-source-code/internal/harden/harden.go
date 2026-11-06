@@ -160,6 +160,9 @@ func Run(o Options) (Result, error) {
 			return res, err
 		}
 		res.Skipped = "PATCHMON_RUN_AS_ROOT=1 is set"
+		if pol, _ := o.LoadPolicy(o.path(privileged.PolicyPath)); !pol.RunAsRoot {
+			res.Skipped += ", but " + privileged.PolicyPath + " does not set run_as_root: true, so the next service start converts this host; set it there to keep the agent running as root"
+		}
 		return res, nil
 	}
 	_, statErr := os.Lstat(o.path(privileged.PolicyPath))
@@ -205,11 +208,15 @@ func Run(o Options) (Result, error) {
 			return res, fmt.Errorf("adding patchmon to the docker group: %w", err)
 		}
 	}
+	_, markErr := os.Lstat(o.path(privileged.MarkerPath))
+	wasMarked := markErr == nil
 	if err := o.writeMarker(); err != nil {
 		return res, fmt.Errorf("writing %s: %w", privileged.MarkerPath, err)
 	}
 	if err := o.installAgent(ini); err != nil {
-		_ = os.Remove(o.path(privileged.MarkerPath))
+		if !wasMarked {
+			_ = os.Remove(o.path(privileged.MarkerPath))
+		}
 		return res, fmt.Errorf("switching the agent service to the patchmon user: %w", err)
 	}
 	res.Converted = true
@@ -226,12 +233,6 @@ func Run(o Options) (Result, error) {
 func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 	p := o.path(privileged.PolicyPath)
 	if _, err := os.Lstat(p); err == nil {
-		if runAsRoot {
-			pol, _ := o.LoadPolicy(p)
-			if !pol.RunAsRoot {
-				o.Logger.Warn("harden: PATCHMON_RUN_AS_ROOT=1 is set but " + privileged.PolicyPath + " already exists without run_as_root: true; leaving it unchanged")
-			}
-		}
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -653,16 +654,39 @@ func (o *Options) installAgent(ini Init) error {
 	return nil
 }
 
-// checkEffectiveUser catches a drop-in that overrides User=, which would otherwise keep the agent root.
+// checkEffectiveUser catches a drop-in that keeps the agent root through User= or a privileged Exec prefix.
 func (o *Options) checkEffectiveUser() error {
-	out, err := o.Output("systemctl", "show", "-p", "User", "--value", "patchmon-agent.service")
+	out, err := o.Output("systemctl", "show", "-p", "User", "patchmon-agent.service")
 	if err != nil {
 		return fmt.Errorf("reading the agent service's effective user: %w", err)
 	}
-	if user := strings.TrimSpace(out); user != privileged.User {
+	if user := strings.TrimPrefix(strings.TrimSpace(out), "User="); user != privileged.User {
 		return fmt.Errorf("patchmon-agent.service still runs as %q after the unit was rewritten; a drop-in in /etc/systemd/system/patchmon-agent.service.d/ probably sets User=. Remove it and run patchmon-agent harden again", user)
 	}
+	unit, err := o.Output("systemctl", "cat", "patchmon-agent.service")
+	if err != nil {
+		return fmt.Errorf("reading the agent service's unit files: %w", err)
+	}
+	if line := privilegedExecLine(unit); line != "" {
+		return fmt.Errorf("patchmon-agent.service has %q, which runs as root despite User=; a drop-in in /etc/systemd/system/patchmon-agent.service.d/ probably sets it. Remove it and run patchmon-agent harden again", line)
+	}
 	return nil
+}
+
+func privilegedExecLine(unit string) string {
+	for _, raw := range strings.Split(unit, "\n") {
+		line := strings.TrimSpace(raw)
+		key, val, ok := strings.Cut(line, "=")
+		if !ok || !strings.HasPrefix(strings.TrimSpace(key), "Exec") {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		prefix := val[:len(val)-len(strings.TrimLeft(val, "@-:+!|"))]
+		if strings.ContainsAny(prefix, "+!") {
+			return line
+		}
+	}
+	return ""
 }
 
 func (o *Options) writeMarker() error {

@@ -44,8 +44,9 @@ import (
 
 // serveCmd runs the agent as a long-lived service
 var serveCmd = &cobra.Command{
-	Use:   "serve",
-	Short: "Run the agent as a service with async updates",
+	Use:          "serve",
+	Short:        "Run the agent as a service with async updates",
+	SilenceUsage: true,
 	RunE: func(_ *cobra.Command, _ []string) error {
 		if err := checkPrivilege(); err != nil {
 			return err
