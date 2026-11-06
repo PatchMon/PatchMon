@@ -17,6 +17,12 @@ import (
 // Channel binds signatures to this product line, so a signature for another line never verifies here.
 const Channel = "pro"
 
+// Tracks separate release signatures from edge (main and preview build) signatures.
+const (
+	TrackRelease = "release"
+	TrackEdge    = "edge"
+)
+
 // Kind is what a signature covers.
 type Kind string
 
@@ -53,6 +59,7 @@ var (
 type Signature struct {
 	Kind    Kind
 	Channel string
+	Track   string
 	OS      string
 	Arch    string
 	File    string
@@ -64,14 +71,17 @@ type Signature struct {
 // Message is the exact byte string that is signed.
 func (s Signature) Message() []byte {
 	if s.Kind == KindSSG {
-		return []byte(ssgDomain + s.Channel + "\n" + s.File + "\n" + s.Version + "\n" + s.SHA256 + "\n")
+		return []byte(ssgDomain + s.Channel + "\n" + s.Track + "\n" + s.File + "\n" + s.Version + "\n" + s.SHA256 + "\n")
 	}
-	return []byte(agentDomain + s.Channel + "\n" + s.OS + "/" + s.Arch + "\n" + s.Version + "\n" + s.SHA256 + "\n")
+	return []byte(agentDomain + s.Channel + "\n" + s.Track + "\n" + s.OS + "/" + s.Arch + "\n" + s.Version + "\n" + s.SHA256 + "\n")
 }
 
 func (s Signature) validate() error {
 	if !tokenRe.MatchString(s.Channel) {
 		return errors.New("signature has an invalid channel")
+	}
+	if s.Track != TrackRelease && s.Track != TrackEdge {
+		return errors.New("signature has an invalid track")
 	}
 	if !shaRe.MatchString(s.SHA256) {
 		return errors.New("signature has an invalid sha256")
@@ -108,25 +118,25 @@ func sign(seed []byte, s Signature) (Signature, error) {
 	return s, nil
 }
 
-// Sign signs an agent binary's release fields for this channel.
-func Sign(seed []byte, goos, goarch, version, sha256hex string) (Signature, error) {
-	return sign(seed, Signature{Kind: KindAgent, Channel: Channel, OS: goos, Arch: goarch, Version: version, SHA256: sha256hex})
+// Sign signs an agent binary's release fields for this channel and track.
+func Sign(seed []byte, track, goos, goarch, version, sha256hex string) (Signature, error) {
+	return sign(seed, Signature{Kind: KindAgent, Channel: Channel, Track: track, OS: goos, Arch: goarch, Version: version, SHA256: sha256hex})
 }
 
-// SignSSG signs a SCAP datastream for this channel.
-func SignSSG(seed []byte, file, version, sha256hex string) (Signature, error) {
-	return sign(seed, Signature{Kind: KindSSG, Channel: Channel, File: file, Version: version, SHA256: sha256hex})
+// SignSSG signs a SCAP datastream for this channel and track.
+func SignSSG(seed []byte, track, file, version, sha256hex string) (Signature, error) {
+	return sign(seed, Signature{Kind: KindSSG, Channel: Channel, Track: track, File: file, Version: version, SHA256: sha256hex})
 }
 
 // Marshal renders the signature file.
 func (s Signature) Marshal() []byte {
 	sig := base64.StdEncoding.EncodeToString(s.Sig)
 	if s.Kind == KindSSG {
-		return fmt.Appendf(nil, "%s\nchannel: %s\nfile: %s\nversion: %s\nsha256: %s\nsignature: %s\n",
-			ssgHeader, s.Channel, s.File, s.Version, s.SHA256, sig)
+		return fmt.Appendf(nil, "%s\nchannel: %s\ntrack: %s\nfile: %s\nversion: %s\nsha256: %s\nsignature: %s\n",
+			ssgHeader, s.Channel, s.Track, s.File, s.Version, s.SHA256, sig)
 	}
-	return fmt.Appendf(nil, "%s\nchannel: %s\nos: %s\narch: %s\nversion: %s\nsha256: %s\nsignature: %s\n",
-		agentHeader, s.Channel, s.OS, s.Arch, s.Version, s.SHA256, sig)
+	return fmt.Appendf(nil, "%s\nchannel: %s\ntrack: %s\nos: %s\narch: %s\nversion: %s\nsha256: %s\nsignature: %s\n",
+		agentHeader, s.Channel, s.Track, s.OS, s.Arch, s.Version, s.SHA256, sig)
 }
 
 // Parse reads a signature file. Every field must appear exactly once.
@@ -142,9 +152,9 @@ func Parse(data []byte) (Signature, error) {
 	var want []string
 	switch strings.TrimSpace(sc.Text()) {
 	case agentHeader:
-		kind, want = KindAgent, []string{"channel", "os", "arch", "version", "sha256", "signature"}
+		kind, want = KindAgent, []string{"channel", "track", "os", "arch", "version", "sha256", "signature"}
 	case ssgHeader:
-		kind, want = KindSSG, []string{"channel", "file", "version", "sha256", "signature"}
+		kind, want = KindSSG, []string{"channel", "track", "file", "version", "sha256", "signature"}
 	default:
 		return Signature{}, errors.New("not a PatchMon signature file")
 	}
@@ -176,7 +186,7 @@ func Parse(data []byte) (Signature, error) {
 	if err != nil || len(raw) != ed25519.SignatureSize {
 		return Signature{}, errors.New("signature is not a base64 Ed25519 signature")
 	}
-	s := Signature{Kind: kind, Channel: fields["channel"], OS: fields["os"], Arch: fields["arch"], File: fields["file"],
+	s := Signature{Kind: kind, Channel: fields["channel"], Track: fields["track"], OS: fields["os"], Arch: fields["arch"], File: fields["file"],
 		Version: fields["version"], SHA256: fields["sha256"], Sig: raw}
 	return s, s.validate()
 }
@@ -216,9 +226,32 @@ func ProductionPublicKeys() []ed25519.PublicKey {
 	return parseKeys(ProductionKeys)
 }
 
-// TrustedKeys returns every key this binary accepts: production keys plus, in a devkey build, the development key.
-func TrustedKeys() []ed25519.PublicKey {
-	return append(ProductionPublicKeys(), parseKeys(devKeys())...)
+// Trust is the set of keys a binary accepts, per track.
+type Trust struct {
+	Release []ed25519.PublicKey
+	Edge    []ed25519.PublicKey
+	Dev     []ed25519.PublicKey
+}
+
+// Trusted returns the keys compiled into this binary: production keys for the release
+// track, edge keys only in an edgekeys build, and the development key only in a devkey build.
+func Trusted() Trust {
+	return Trust{Release: ProductionPublicKeys(), Edge: parseKeys(edgeKeys()), Dev: parseKeys(devKeys())}
+}
+
+// Empty reports whether no key at all is trusted.
+func (t Trust) Empty() bool {
+	return len(t.Release) == 0 && len(t.Edge) == 0 && len(t.Dev) == 0
+}
+
+func (t Trust) keysFor(track string) []ed25519.PublicKey {
+	switch track {
+	case TrackRelease:
+		return append(append([]ed25519.PublicKey{}, t.Release...), t.Dev...)
+	case TrackEdge:
+		return append(append([]ed25519.PublicKey{}, t.Edge...), t.Dev...)
+	}
+	return nil
 }
 
 // DevKeyBuild reports whether this binary was built with the devkey tag.
@@ -226,15 +259,24 @@ func DevKeyBuild() bool {
 	return devKeyBuild
 }
 
-// ErrNoTrustedKeys means the binary was built without any release key.
-var ErrNoTrustedKeys = errors.New("this agent build has no trusted release signing key, so it cannot verify signed content")
+// EdgeKeysBuild reports whether this binary was built with the edgekeys tag.
+func EdgeKeysBuild() bool {
+	return edgeKeysBuild
+}
 
-// Verify checks the channel and the signature against keys.
-func (s Signature) Verify(keys []ed25519.PublicKey) error {
+// ErrNoTrustedKeys means the binary was built without any key for the signature's track.
+var ErrNoTrustedKeys = errors.New("this agent build has no trusted signing key for this content, so it cannot verify it")
+
+// Verify checks channel and track and the signature against the keys trusted for its track.
+func (s Signature) Verify(t Trust) error {
 	if s.Channel != Channel {
 		return fmt.Errorf("signature is for the %q channel, this agent only accepts %q", s.Channel, Channel)
 	}
+	keys := t.keysFor(s.Track)
 	if len(keys) == 0 {
+		if s.Track == TrackEdge {
+			return errors.New("signature is an edge (test build) signature, and this agent only trusts release signatures")
+		}
 		return ErrNoTrustedKeys
 	}
 	msg := s.Message()

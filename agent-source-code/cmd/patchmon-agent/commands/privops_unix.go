@@ -5,7 +5,6 @@ package commands
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -44,7 +43,7 @@ func installStagedAgent(ctx context.Context, signature string) (any, error) {
 		stagedName: filepath.Base(privileged.StagedAgent),
 		target:     target,
 		signature:  []byte(signature),
-		keys:       release.TrustedKeys(),
+		keys:       release.Trusted(),
 		running:    pkgversion.Version,
 		goos:       runtime.GOOS,
 		goarch:     runtime.GOARCH,
@@ -61,7 +60,7 @@ func installStagedAgent(ctx context.Context, signature string) (any, error) {
 type agentInstall struct {
 	stagedDir, stagedName, target string
 	signature                     []byte
-	keys                          []ed25519.PublicKey
+	keys                          release.Trust
 	running, goos, goarch         string
 	cred                          *syscall.Credential
 	ownerUID                      int
@@ -72,6 +71,9 @@ func (a agentInstall) run(ctx context.Context) (string, error) {
 	sig, err := release.Parse(a.signature)
 	if err != nil {
 		return "", fmt.Errorf("update refused: %w", err)
+	}
+	if sig.Kind != release.KindAgent {
+		return "", errors.New("update refused: not an agent release signature")
 	}
 	if err := sig.Verify(a.keys); err != nil {
 		return "", fmt.Errorf("update refused: %w", err)

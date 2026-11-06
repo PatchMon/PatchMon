@@ -69,6 +69,9 @@ func (e *RemoteError) Error() string {
 	return fmt.Sprintf("privileged helper failed with exit code %d", e.Code)
 }
 
+// ErrUntrustedContent marks SCAP content the helper will not use until a signed update replaces it.
+var ErrUntrustedContent = errors.New("untrusted SCAP content")
+
 // ErrHelperUnavailable wraps a failure to reach the helper socket.
 var ErrHelperUnavailable = errors.New("privileged helper unavailable")
 

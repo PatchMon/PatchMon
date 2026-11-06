@@ -14,7 +14,7 @@ import (
 var errLinuxOnly = errors.New("the privileged helper is only available on Linux")
 
 // InstallStagedSSG is not used on Windows.
-func InstallStagedSSG(*logrus.Logger, string, string, string, int) error {
+func InstallStagedSSG(*logrus.Logger, string, string, string, string, int) error {
 	return errLinuxOnly
 }
 

@@ -50,6 +50,9 @@ var serveCmd = &cobra.Command{
 		if err := checkPrivilege(); err != nil {
 			return err
 		}
+		if err := refuseRootOnConvertedHost(); err != nil {
+			return err
+		}
 		return runAsService()
 	},
 }
@@ -98,7 +101,7 @@ func ensureAgentKnownHostsFile(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create known_hosts dir: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := openOwnedNoFollow(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create known_hosts file: %w", err)
 	}
@@ -108,7 +111,7 @@ func ensureAgentKnownHostsFile(path string) error {
 func appendAgentKnownHost(path, hostname string, key ssh.PublicKey) error {
 	agentKnownHostsAppendMu.Lock()
 	defer agentKnownHostsAppendMu.Unlock()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := openOwnedNoFollow(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -762,7 +765,8 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 
 // ssgClientAdapter adapts the agent HTTP client to the SSGContentDownloader interface.
 type ssgClientAdapter struct {
-	c *client.Client
+	c          *client.Client
+	signatures map[string]string
 }
 
 func (a *ssgClientAdapter) GetSSGVersion(ctx context.Context) (string, []string, error) {
@@ -770,7 +774,12 @@ func (a *ssgClientAdapter) GetSSGVersion(ctx context.Context) (string, []string,
 	if err != nil {
 		return "", nil, err
 	}
+	a.signatures = resp.Signatures
 	return resp.Version, resp.Files, nil
+}
+
+func (a *ssgClientAdapter) SSGSignature(filename string) string {
+	return a.signatures[filename]
 }
 
 func (a *ssgClientAdapter) DownloadSSGContent(ctx context.Context, filename, destPath string) error {

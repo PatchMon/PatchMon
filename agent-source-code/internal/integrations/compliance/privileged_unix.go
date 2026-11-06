@@ -12,10 +12,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/release"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -23,13 +26,31 @@ import (
 
 const installedRecord = ".installed"
 
-// InstallStagedSSG installs agent-staged content into the helper's own directory and records its sha256.
-func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version string, ownerUID int) error {
+var (
+	trustedKeys  = release.Trusted
+	packageQuery = runPackageQuery
+)
+
+// InstallStagedSSG installs agent-staged content into the helper's own directory once its signature verifies.
+func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version, signature string, ownerUID int) error {
 	if !privileged.ValidSSGFile(file) {
 		return fmt.Errorf("invalid SSG file name %q", file)
 	}
 	if !privileged.ValidSSGVersion(version) {
 		return fmt.Errorf("invalid SSG version %q", version)
+	}
+	sig, err := release.Parse([]byte(signature))
+	if err == nil && sig.Kind != release.KindSSG {
+		err = errors.New("not a SCAP content signature")
+	}
+	if err == nil {
+		err = sig.Verify(trustedKeys())
+	}
+	if err == nil && (sig.File != file || sig.Version != version) {
+		err = fmt.Errorf("signature is for %s %s, not %s %s", sig.File, sig.Version, file, version)
+	}
+	if err != nil {
+		return fmt.Errorf("SCAP content refused: %w", err)
 	}
 	src, err := privileged.OpenStaged(stageDir, file, ownerUID)
 	if err != nil {
@@ -51,6 +72,10 @@ func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version string, own
 	if err == nil && n > privileged.MaxStagedBytes {
 		err = fmt.Errorf("staged SSG file is larger than %d bytes", privileged.MaxStagedBytes)
 	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if err == nil && sum != sig.SHA256 {
+		err = fmt.Errorf("SCAP content refused: sha256 %s does not match the signed %s", sum, sig.SHA256)
+	}
 	if err == nil {
 		err = looksLikeXML(tmp)
 	}
@@ -70,14 +95,14 @@ func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version string, own
 		return err
 	}
 	records := readInstalledRecords()
-	records[file] = hex.EncodeToString(h.Sum(nil))
+	records[file] = sum
 	if err := writeInstalledRecords(records); err != nil {
 		return fmt.Errorf("failed to record installed content: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(helperContentDir, ".ssg-version"), []byte(version+"\n"), 0o644); err != nil {
 		return fmt.Errorf("failed to write version marker: %w", err)
 	}
-	logger.WithFields(logrus.Fields{"file": file, "version": version}).Info("Installed SSG content staged by the agent")
+	logger.WithFields(logrus.Fields{"file": file, "version": version}).Info("Installed signed SSG content")
 	return nil
 }
 
@@ -120,39 +145,93 @@ func writeInstalledRecords(records map[string]string) error {
 	return os.Rename(tmp.Name(), filepath.Join(helperContentDir, installedRecord))
 }
 
-func checkHelperContent(contentFile string) (bool, error) {
-	if filepath.Dir(contentFile) != filepath.Clean(helperContentDir) {
-		return false, nil
+// contentTrusted accepts content installed from a verified signature, or shipped by an
+// installed package and unmodified. Anything else, such as files an older root agent wrote, is refused.
+func contentTrusted(contentFile string) error {
+	if filepath.Dir(contentFile) == filepath.Clean(helperContentDir) {
+		want, ok := readInstalledRecords()[filepath.Base(contentFile)]
+		if !ok {
+			return fmt.Errorf("%w: %s has no signed install record", privileged.ErrUntrustedContent, contentFile)
+		}
+		got, err := fileSHA256(contentFile)
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return fmt.Errorf("%w: %s changed since its signed install", privileged.ErrUntrustedContent, contentFile)
+		}
+		return nil
 	}
-	want, ok := readInstalledRecords()[filepath.Base(contentFile)]
-	if !ok {
-		return true, errors.New("SCAP content in the PatchMon content directory has no install record")
+	if packageOwnedUnmodified(contentFile) {
+		return nil
 	}
-	f, err := os.Open(contentFile)
+	return fmt.Errorf("%w: %s was not installed by a distribution package or a signed PatchMon update; the agent will fetch signed content from the server", privileged.ErrUntrustedContent, contentFile)
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return true, err
+		return "", err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return true, err
+		return "", err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != want {
-		return true, errors.New("SCAP content changed since the helper installed it")
-	}
-	return true, nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// RunOpenSCAPScan runs an OpenSCAP scan in this process. The helper calls it.
+func runPackageQuery(name string, args ...string) ([]byte, error) {
+	if _, err := exec.LookPath(name); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+	return cmd.Output()
+}
+
+// packageOwnedUnmodified asks dpkg or rpm whether a package owns path and has not seen it modified.
+func packageOwnedUnmodified(path string) bool {
+	if out, err := packageQuery("dpkg-query", "-S", path); err == nil {
+		owner, _, ok := strings.Cut(strings.TrimSpace(string(out)), ":")
+		if !ok || owner == "" || strings.ContainsAny(owner, ", ") {
+			return false
+		}
+		verify, err := packageQuery("dpkg", "--verify", owner)
+		if err != nil {
+			return false
+		}
+		return !listsPath(verify, path)
+	}
+	out, err := packageQuery("rpm", "-qf", "--qf", "%{NAME}\n", path)
+	if err != nil {
+		return false
+	}
+	owner := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	if owner == "" || strings.Contains(owner, " ") {
+		return false
+	}
+	verify, _ := packageQuery("rpm", "-V", owner)
+	return !listsPath(verify, path)
+}
+
+func listsPath(out []byte, path string) bool {
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(line), " "+path) {
+			return true
+		}
+	}
+	return false
+}
+
+// RunOpenSCAPScan runs an OpenSCAP scan in this process with trusted content only. The helper calls it.
 func RunOpenSCAPScan(ctx context.Context, logger *logrus.Logger, options *models.ComplianceScanOptions) (*models.ComplianceScan, error) {
 	s := NewOpenSCAPScanner(logger)
 	if content := s.getContentFile(); content != "" {
-		delivered, err := checkHelperContent(content)
-		if err != nil {
+		if err := contentTrusted(content); err != nil {
 			return nil, err
-		}
-		if delivered && options.EnableRemediation {
-			return nil, errors.New("remediation was refused: the SCAP content came from the PatchMon server through the agent, not from the distribution, and is not signed")
 		}
 	}
 	return s.RunScanWithOptions(ctx, options)

@@ -75,6 +75,9 @@ var checkVersionCmd = &cobra.Command{
 		if err := checkPrivilege(); err != nil {
 			return err
 		}
+		if err := refuseRootOnConvertedHost(); err != nil {
+			return err
+		}
 
 		return checkVersion()
 	},
@@ -87,6 +90,9 @@ var updateAgentCmd = &cobra.Command{
 	Long:  "Download and install the latest version of the PatchMon agent.",
 	RunE: func(_ *cobra.Command, _ []string) error {
 		if err := checkPrivilege(); err != nil {
+			return err
+		}
+		if err := refuseRootOnConvertedHost(); err != nil {
 			return err
 		}
 
@@ -183,6 +189,10 @@ func updateAgent() error {
 		}
 	}
 
+	if useHelper() && !signedUpdateOffered(versionInfo) {
+		return nil
+	}
+
 	// Get latest binary info from server
 	binaryInfo, err := getLatestBinaryFromServer()
 	if err != nil {
@@ -222,7 +232,7 @@ func updateAgent() error {
 	logger.Info("Using downloaded agent binary...")
 
 	if useHelper() {
-		return updateAgentViaHelper(newAgentData, versionInfo.Signature, newVersion)
+		return updateAgentViaHelper(newAgentData, versionInfo.Signature)
 	}
 
 	// Clean up old backups before creating new one (keep only last 3)
@@ -756,13 +766,16 @@ func checkRecentUpdate() error {
 	}
 
 	// Check if marker file exists
-	info, err := os.Stat(updateMarkerPath)
+	info, err := os.Lstat(updateMarkerPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// No recent update, allow update
 			return nil
 		}
 		// Other error, allow update (non-critical)
+		return nil
+	}
+	if !ownedRegularFile(info) {
 		return nil
 	}
 
@@ -794,18 +807,17 @@ func markRecentUpdate() {
 	}
 
 	// Create or update the timestamp file
-	file, err := os.Create(updateMarkerPath)
+	file, err := openOwnedNoFollow(updateMarkerPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		logger.WithError(err).Debug("Could not create update marker file (non-critical)")
 		return
 	}
+	// Set permissions
+	if err := file.Chmod(0644); err != nil {
+		logger.WithError(err).Debug("Could not set permissions on update marker file (non-critical)")
+	}
 	if err := file.Close(); err != nil {
 		logger.WithError(err).Debug("Could not close update marker file (non-critical)")
-	}
-
-	// Set permissions
-	if err := os.Chmod(updateMarkerPath, 0644); err != nil {
-		logger.WithError(err).Debug("Could not set permissions on update marker file (non-critical)")
 	}
 	logger.Debug("Marked recent update to prevent update loops")
 }

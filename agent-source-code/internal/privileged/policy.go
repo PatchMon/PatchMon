@@ -26,6 +26,8 @@ type Policy struct {
 	AllowCompliance   bool
 	AllowRemediation  bool
 	AllowDockerSocket bool
+	// AllowRemoteSCAPFetch lets OpenSCAP fetch remote resources referenced by content.
+	AllowRemoteSCAPFetch bool
 	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
 	Forced bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
@@ -48,6 +50,7 @@ run_as_root: %t
 allow_compliance: true
 allow_remediation: true
 allow_docker_socket: %t
+allow_remote_scap_fetch: false
 `, runAsRoot, allowDockerSocket)
 }
 
@@ -108,7 +111,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy mode %v is not full, security-only or report-only; treating as report-only", v))
 			}
 			p.Mode = s
-		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket":
+		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -122,6 +125,8 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.AllowRemediation, p.RemediationSet = b, true
 			case "allow_docker_socket":
 				p.AllowDockerSocket, p.DockerSocketSet = b, true
+			case "allow_remote_scap_fetch":
+				p.AllowRemoteSCAPFetch = b
 			}
 		default:
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))
@@ -162,13 +167,13 @@ func (p Policy) Check(req *Request) error {
 	case OpComplianceInstall:
 		return explicit(p.ComplianceSet, p.AllowCompliance, "allow_compliance")
 	case OpSSGUpdate, OpDockerBench:
-		if !p.AllowCompliance {
-			return fmt.Errorf("host policy sets allow_compliance: false in /etc/patchmon/policy.yaml, so %s was refused", req.Op)
-		}
-		return nil
+		return explicit(p.ComplianceSet, p.AllowCompliance, "allow_compliance")
 	case OpOscapScan:
 		if !p.AllowCompliance {
 			return fmt.Errorf("host policy sets allow_compliance: false in /etc/patchmon/policy.yaml, so the OpenSCAP scan was refused")
+		}
+		if req.FetchRemote && !p.AllowRemoteSCAPFetch {
+			return fmt.Errorf("host policy does not set allow_remote_scap_fetch: true in /etc/patchmon/policy.yaml, so the scan may not fetch remote resources")
 		}
 		if req.Remediate {
 			return explicit(p.RemediationSet, p.AllowRemediation, "allow_remediation")

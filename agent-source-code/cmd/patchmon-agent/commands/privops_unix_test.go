@@ -149,7 +149,7 @@ func newInstallCase(t *testing.T, binary string) *installCase {
 	c := &installCase{target: target, priv: priv, content: content}
 	c.inst = agentInstall{
 		stagedDir: stage, stagedName: "patchmon-agent.new", target: target,
-		keys: []ed25519.PublicKey{pub}, running: "2.1.7",
+		keys: release.Trust{Release: []ed25519.PublicKey{pub}}, running: "2.1.7",
 		goos: runtime.GOOS, goarch: runtime.GOARCH, ownerUID: os.Geteuid(),
 	}
 	c.sign(t, runtime.GOOS, runtime.GOARCH, "2.2.0", content)
@@ -159,7 +159,7 @@ func newInstallCase(t *testing.T, binary string) *installCase {
 func (c *installCase) sign(t *testing.T, goos, goarch, version string, content []byte) {
 	t.Helper()
 	sum := sha256.Sum256(content)
-	s, err := release.Sign(c.priv.Seed(), goos, goarch, version, hex.EncodeToString(sum[:]))
+	s, err := release.Sign(c.priv.Seed(), release.TrackRelease, goos, goarch, version, hex.EncodeToString(sum[:]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,9 +204,9 @@ func TestAgentInstallRefusals(t *testing.T) {
 		}, "signature"},
 		"wrong key": {good, func(_ *testing.T, c *installCase) {
 			pub, _, _ := ed25519.GenerateKey(rand.Reader)
-			c.inst.keys = []ed25519.PublicKey{pub}
+			c.inst.keys = release.Trust{Release: []ed25519.PublicKey{pub}}
 		}, "does not verify"},
-		"no trusted key": {good, func(_ *testing.T, c *installCase) { c.inst.keys = nil }, "no trusted release signing key"},
+		"no trusted key": {good, func(_ *testing.T, c *installCase) { c.inst.keys = release.Trust{} }, "no trusted signing key"},
 		"sha mismatch": {good, func(t *testing.T, c *installCase) {
 			c.sign(t, runtime.GOOS, runtime.GOARCH, "2.2.0", []byte("other"))
 		}, "does not match the signed"},
@@ -236,5 +236,75 @@ func TestAgentInstallRefusals(t *testing.T) {
 				c.targetUnchanged(t)
 			}
 		})
+	}
+}
+
+func TestDownloadedAgentIsVerifiedBeforeAnythingRuns(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "executed")
+	payload := []byte("#!/bin/sh\ntouch " + marker + "\n")
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	good, err := release.Sign(priv.Seed(), release.TrackRelease, runtime.GOOS, runtime.GOARCH, "2.2.0", hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	wrongArch, _ := release.Sign(priv.Seed(), release.TrackRelease, runtime.GOOS, "mips", "2.2.0", hex.EncodeToString(sum[:]))
+	keys := release.Trust{Release: []ed25519.PublicKey{pub}}
+
+	cases := map[string]struct {
+		data    []byte
+		sig     string
+		keys    release.Trust
+		running string
+	}{
+		"no signature":  {payload, "", keys, "2.1.7"},
+		"wrong key":     {payload, string(good.Marshal()), release.Trust{Release: []ed25519.PublicKey{otherPub}}, "2.1.7"},
+		"no keys":       {payload, string(good.Marshal()), release.Trust{}, "2.1.7"},
+		"sha mismatch":  {append(payload, '#'), string(good.Marshal()), keys, "2.1.7"},
+		"arch mismatch": {payload, string(wrongArch.Marshal()), keys, "2.1.7"},
+		"downgrade":     {payload, string(good.Marshal()), keys, "2.3.0"},
+	}
+	for name, c := range cases {
+		if _, err := verifyDownloadedAgent(c.data, c.sig, c.keys, runtime.GOOS, runtime.GOARCH, c.running); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := verifyDownloadedAgent(payload, string(good.Marshal()), keys, runtime.GOOS, runtime.GOARCH, "2.1.7"); err != nil {
+		t.Fatalf("valid signature refused: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the downloaded payload was executed")
+	}
+}
+
+func TestUnsignedUpdateIsNotDownloaded(t *testing.T) {
+	if signedUpdateOffered(nil) || signedUpdateOffered(&ServerVersionInfo{LatestVersion: "9.9.9"}) {
+		t.Fatal("an update without a signature was offered for download")
+	}
+}
+
+func TestReleaseAgentRefusesEdgeSignedBinary(t *testing.T) {
+	payload := []byte("binary")
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	edge, err := release.Sign(priv.Seed(), release.TrackEdge, runtime.GOOS, runtime.GOARCH, "2.2.0", hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOnly := release.Trust{Release: []ed25519.PublicKey{pub}}
+	if _, err := verifyDownloadedAgent(payload, string(edge.Marshal()), releaseOnly, runtime.GOOS, runtime.GOARCH, "2.1.7"); err == nil {
+		t.Fatal("a release agent accepted an edge-signed binary")
+	}
+	edgeAgent := release.Trust{Release: []ed25519.PublicKey{pub}, Edge: []ed25519.PublicKey{pub}}
+	if _, err := verifyDownloadedAgent(payload, string(edge.Marshal()), edgeAgent, runtime.GOOS, runtime.GOARCH, "2.1.7"); err != nil {
+		t.Fatalf("an edgekeys agent refused an edge-signed binary: %v", err)
 	}
 }

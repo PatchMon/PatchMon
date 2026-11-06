@@ -22,11 +22,11 @@ const keyEnv = "PATCHMON_AGENT_SIGNING_KEY"
 
 const usage = `usage:
   patchmon-sign keygen <private-key-file>   write a new seed (0600) and print the public key
-  patchmon-sign sign --version V [--os O --arch A] <binary>...
+  patchmon-sign sign --channel release|edge --version V [--os O --arch A] <binary>...
                                             sign with the base64 seed in $` + keyEnv + `
-  patchmon-sign sign-ssg --version V <datastream>...
+  patchmon-sign sign-ssg --channel release|edge --version V <datastream>...
                                             sign SCAP datastreams with the same key
-  patchmon-sign verify --key <public-b64> [--key ...] <file>...
+  patchmon-sign verify --channel release|edge --key <public-b64> [--key ...] <file>...
                                             each file must verify against one of the keys`
 
 func main() {
@@ -102,14 +102,15 @@ func fileSHA256(path string) (string, error) {
 
 func sign(args []string) error {
 	fs := flag.NewFlagSet("sign", flag.ContinueOnError)
+	track := fs.String("channel", "", "signing channel: release or edge")
 	version := fs.String("version", "", "release version")
 	goos := fs.String("os", "", "target OS (default: from the file name)")
 	goarch := fs.String("arch", "", "target architecture (default: from the file name)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *version == "" || fs.NArg() == 0 {
-		return errors.New("sign needs --version and at least one binary")
+	if *version == "" || fs.NArg() == 0 || !validTrack(*track) {
+		return errors.New("sign needs --channel release|edge, --version and at least one binary")
 	}
 	seed, err := seedFromEnv()
 	if err != nil {
@@ -128,14 +129,14 @@ func sign(args []string) error {
 		if err != nil {
 			return err
 		}
-		s, err := release.Sign(seed, o, a, *version, sum)
+		s, err := release.Sign(seed, *track, o, a, *version, sum)
 		if err != nil {
 			return fmt.Errorf("%s: %w", bin, err)
 		}
 		if err := os.WriteFile(bin+".sig", s.Marshal(), 0o644); err != nil {
 			return err
 		}
-		fmt.Printf("signed %s (%s/%s %s)\n", bin, o, a, *version)
+		fmt.Printf("signed %s (%s/%s %s, %s)\n", bin, o, a, *version, *track)
 	}
 	return nil
 }
@@ -150,12 +151,13 @@ func seedFromEnv() ([]byte, error) {
 
 func signSSG(args []string) error {
 	fs := flag.NewFlagSet("sign-ssg", flag.ContinueOnError)
+	track := fs.String("channel", "", "signing channel: release or edge")
 	version := fs.String("version", "", "SCAP content version")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *version == "" || fs.NArg() == 0 {
-		return errors.New("sign-ssg needs --version and at least one datastream")
+	if *version == "" || fs.NArg() == 0 || !validTrack(*track) {
+		return errors.New("sign-ssg needs --channel release|edge, --version and at least one datastream")
 	}
 	seed, err := seedFromEnv()
 	if err != nil {
@@ -166,7 +168,7 @@ func signSSG(args []string) error {
 		if err != nil {
 			return err
 		}
-		s, err := release.SignSSG(seed, filepath.Base(path), *version, sum)
+		s, err := release.SignSSG(seed, *track, filepath.Base(path), *version, sum)
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
@@ -185,13 +187,14 @@ func (k *keyList) Set(v string) error { *k = append(*k, v); return nil }
 
 func verify(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	track := fs.String("channel", "", "signing channel the files must carry: release or edge")
 	var keyArgs keyList
 	fs.Var(&keyArgs, "key", "base64 public key (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if len(keyArgs) == 0 || fs.NArg() == 0 {
-		return errors.New("verify needs at least one --key and one file")
+	if len(keyArgs) == 0 || fs.NArg() == 0 || !validTrack(*track) {
+		return errors.New("verify needs --channel release|edge, at least one --key and one file")
 	}
 	var keys []ed25519.PublicKey
 	for _, k := range keyArgs {
@@ -220,10 +223,17 @@ func verify(args []string) error {
 		if s.Kind == release.KindSSG && s.File != filepath.Base(bin) {
 			return fmt.Errorf("%s: signature is for %s", bin, s.File)
 		}
-		if err := s.Verify(keys); err != nil {
+		if s.Track != *track {
+			return fmt.Errorf("%s: signed for the %s channel, not %s", bin, s.Track, *track)
+		}
+		if err := s.Verify(release.Trust{Release: keys, Edge: keys}); err != nil {
 			return fmt.Errorf("%s: %w", bin, err)
 		}
-		fmt.Printf("ok %s (%s %s)\n", bin, s.Kind, s.Version)
+		fmt.Printf("ok %s (%s %s, %s)\n", bin, s.Kind, s.Version, s.Track)
 	}
 	return nil
+}
+
+func validTrack(t string) bool {
+	return t == release.TrackRelease || t == release.TrackEdge
 }

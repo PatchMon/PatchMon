@@ -14,3 +14,5 @@ func installStagedAgent(context.Context, string) (any, error) {
 func scheduleAgentRestart() error {
 	return errors.New("helper restarts are only available on Linux")
 }
+
+func refuseRootOnConvertedHost() error { return nil }

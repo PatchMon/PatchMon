@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,7 +24,7 @@ const dockerSocket = "/var/run/docker.sock"
 func convertedOnStart() bool {
 	o := hardenOptions(false)
 	cgroup, _ := os.ReadFile("/proc/self/cgroup")
-	ok, reason := conversionDecision(os.Geteuid(), harden.Marked(o), o.DetectInit(), os.Getenv, string(cgroup))
+	ok, reason := conversionDecision(os.Geteuid(), harden.Marked(o), o.DetectInit(), os.Getenv, string(cgroup), parentProcessName(os.ReadFile))
 	if reason != "" {
 		logger.Warn(reason)
 	}
@@ -85,7 +87,7 @@ func ensureDockerAccess() {
 
 // conversionDecision converts only an agent its own service manager started, so a
 // manual root run never rewrites the units.
-func conversionDecision(euid int, marked bool, ini harden.Init, getenv func(string) string, cgroup string) (bool, string) {
+func conversionDecision(euid int, marked bool, ini harden.Init, getenv func(string) string, cgroup, parentComm string) (bool, string) {
 	if euid != 0 || marked {
 		return false, ""
 	}
@@ -98,7 +100,57 @@ func conversionDecision(euid int, marked bool, ini harden.Init, getenv func(stri
 			return false, "systemd did not set INVOCATION_ID (systemd before 232), so the agent is not converted on start; run patchmon-agent harden as root"
 		}
 	case harden.InitOpenRC:
-		return getenv("RC_SVCNAME") == privileged.AgentService, ""
+		if parentComm == "supervise-daemon" {
+			return true, ""
+		}
+		return false, "OpenRC is installed but this agent was not started by supervise-daemon (parent " + strconv.Quote(parentComm) + "), so it is not converted on start; run patchmon-agent harden as root"
 	}
 	return false, ""
+}
+
+// refuseRootOnConvertedHost stops a root run of commands that would act as the agent
+// on a host whose agent runs as patchmon.
+func refuseRootOnConvertedHost() error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	o := hardenOptions(true)
+	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
+	return rootRefusal(harden.Marked(o), pol.RunAsRoot, o.DetectInit())
+}
+
+func rootRefusal(marked, runAsRoot bool, ini harden.Init) error {
+	if !marked || runAsRoot {
+		return nil
+	}
+	how := "systemctl restart patchmon-agent"
+	if ini == harden.InitOpenRC {
+		how = "rc-service patchmon-agent restart"
+	}
+	return fmt.Errorf("this host runs the PatchMon agent as the %s user, so this command is refused as root. Manage the agent with '%s'; to run the agent as root again, re-run the install script with PATCHMON_RUN_AS_ROOT=1", privileged.User, how)
+}
+
+// parentProcessName reads the parent's comm; supervise-daemon strips RC_* variables, so the parent is the signal.
+func parentProcessName(read func(string) ([]byte, error)) string {
+	stat, err := read("/proc/self/stat")
+	if err != nil {
+		return ""
+	}
+	end := strings.LastIndexByte(string(stat), ')')
+	if end < 0 {
+		return ""
+	}
+	fields := strings.Fields(string(stat)[end+1:])
+	if len(fields) < 2 {
+		return ""
+	}
+	ppid, err := strconv.Atoi(fields[1])
+	if err != nil || ppid <= 0 {
+		return ""
+	}
+	comm, err := read("/proc/" + strconv.Itoa(ppid) + "/comm")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(comm))
 }

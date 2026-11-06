@@ -25,6 +25,7 @@ const (
 	ExitBadRequest   = 2
 	ExitPolicy       = 3
 	ExitBusy         = 4
+	ExitUntrusted    = 5
 	ExitPeerRejected = 126
 )
 
@@ -189,7 +190,9 @@ func (s *Server) handle(conn net.Conn) {
 	if herr != nil {
 		code := ExitFailed
 		var exitErr *exec.ExitError
-		if errors.As(herr, &exitErr) && exitErr.ExitCode() > 0 {
+		if errors.Is(herr, ErrUntrustedContent) {
+			code = ExitUntrusted
+		} else if errors.As(herr, &exitErr) && exitErr.ExitCode() > 0 {
 			code = exitErr.ExitCode()
 		}
 		fields["exit_code"] = code

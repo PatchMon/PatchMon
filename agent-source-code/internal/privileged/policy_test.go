@@ -52,6 +52,7 @@ func TestPolicyCheckOpByMode(t *testing.T) {
 		"scan":         {Op: OpOscapScan},
 		"remediate":    {Op: OpOscapScan, Remediate: true},
 		"ssg":          {Op: OpSSGUpdate},
+		"remote_fetch": {Op: OpOscapScan, FetchRemote: true},
 		"bench":        {Op: OpDockerBench},
 		"docker_grant": {Op: OpDockerGrant},
 	}
@@ -59,7 +60,7 @@ func TestPolicyCheckOpByMode(t *testing.T) {
 		"full":         {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_apt": true, "patch_dnf": true, "install": true, "scan": true, "remediate": true, "ssg": true, "bench": true},
 		"full+docker":  {"docker_grant": true},
 		"report":       {"version": true, "machine_id": true, "restart": true, "update": true, "dry_apt": true, "scan": true},
-		"sec_bare":     {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_dnf": true, "scan": true, "ssg": true, "bench": true},
+		"sec_bare":     {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_dnf": true, "scan": true},
 		"sec_explicit": {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_dnf": true, "install": true, "scan": true, "remediate": true, "ssg": true, "bench": true, "docker_grant": true},
 		"no_remed":     {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_apt": true, "patch_dnf": true, "install": true, "scan": true, "ssg": true, "bench": true},
 		"no_comp":      {"version": true, "machine_id": true, "restart": true, "update": true, "refresh": true, "dry_apt": true, "patch_apt": true, "patch_dnf": true},
@@ -80,5 +81,16 @@ func TestPolicyCheckOpByMode(t *testing.T) {
 				t.Errorf("%s / %s: err=%v, want allowed=%v", pname, rname, err, want[rname])
 			}
 		}
+	}
+}
+
+func TestRemoteSCAPFetchNeedsPolicy(t *testing.T) {
+	req := &Request{Op: OpOscapScan, FetchRemote: true}
+	if err := DefaultPolicy().Check(req); err == nil {
+		t.Fatal("remote fetch allowed by default")
+	}
+	p, _ := ParsePolicy([]byte("allow_remote_scap_fetch: true\n"))
+	if err := p.Check(req); err != nil {
+		t.Fatal(err)
 	}
 }

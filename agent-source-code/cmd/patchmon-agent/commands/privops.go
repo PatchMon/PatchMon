@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,13 +12,16 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"patchmon-agent/internal/harden"
 	"patchmon-agent/internal/integrations/compliance"
+	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/release"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/pkg/models"
 )
@@ -155,7 +159,7 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 		if !ok {
 			return nil, errors.New("the patchmon user does not exist")
 		}
-		return nil, compliance.InstallStagedSSG(logger, privileged.SSGStageDir, req.File, req.Version, uid)
+		return nil, compliance.InstallStagedSSG(logger, privileged.SSGStageDir, req.File, req.Version, req.Signature, uid)
 	case privileged.OpDockerBench:
 		return compliance.RunDockerBench(ctx, logger, req.PullOnly)
 	case privileged.OpMachineID:
@@ -178,22 +182,34 @@ func (h helperComplianceOps) Install(ctx context.Context, scanner string) error 
 	return err
 }
 
+// refreshSSGContent fetches signed content from the server; the helper refuses anything else.
+var refreshSSGContent = func() error { return upgradeSSGContent("") }
+
 func (h helperComplianceOps) OpenSCAPScan(ctx context.Context, o *models.ComplianceScanOptions) (*models.ComplianceScan, error) {
-	res, err := h.run(ctx, &privileged.Request{
+	req := &privileged.Request{
 		Op:          privileged.OpOscapScan,
 		Profile:     o.ProfileID,
 		Rule:        o.RuleID,
 		Remediate:   o.EnableRemediation,
 		FetchRemote: o.FetchRemoteResources,
-	})
+	}
+	res, err := h.run(ctx, req)
+	var remote *privileged.RemoteError
+	if errors.As(err, &remote) && remote.Code == privileged.ExitUntrusted && ctx.Err() == nil {
+		logger.WithError(err).Warn("SCAP content is not trusted on this host; fetching signed content from the server")
+		if rerr := refreshSSGContent(); rerr != nil {
+			return nil, fmt.Errorf("%w; fetching signed content failed: %w", err, rerr)
+		}
+		res, err = h.run(ctx, req)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return decodeScan(res)
 }
 
-func (h helperComplianceOps) InstallSSG(ctx context.Context, file, version string) error {
-	_, err := h.run(ctx, &privileged.Request{Op: privileged.OpSSGUpdate, File: file, Version: version})
+func (h helperComplianceOps) InstallSSG(ctx context.Context, file, version, signature string) error {
+	_, err := h.run(ctx, &privileged.Request{Op: privileged.OpSSGUpdate, File: file, Version: version, Signature: signature})
 	return err
 }
 
@@ -246,16 +262,69 @@ func cacheRefreshConfig() packages.CacheRefreshConfig {
 	return c
 }
 
-func updateAgentViaHelper(data []byte, signature, newVersion string) error {
-	if strings.TrimSpace(signature) == "" {
-		return errors.New("update refused: the server did not send a release signature for this binary, and this agent only installs signed updates")
+var unsignedUpdateLogged sync.Map
+
+// signedUpdateOffered reports whether an agent running as patchmon may download the
+// offered update; it logs the reason it may not once per offered version.
+func signedUpdateOffered(info *ServerVersionInfo) bool {
+	reason := ""
+	switch {
+	case info == nil:
+		reason = "the server did not answer the version check"
+	case strings.TrimSpace(info.Signature) == "":
+		reason = "the server sent no release signature"
+	case release.Trusted().Empty():
+		reason = "this agent build has no trusted release key"
+	}
+	if reason == "" {
+		return true
+	}
+	version := "unknown"
+	if info != nil {
+		version = info.LatestVersion
+	}
+	if _, seen := unsignedUpdateLogged.LoadOrStore(version+"|"+reason, true); !seen {
+		logger.WithField("version", logutil.Sanitize(version)).Warn("Agent update skipped: " + reason + ", and this agent only installs signed updates")
+	}
+	return false
+}
+
+// verifyDownloadedAgent checks the downloaded bytes against the release signature
+// before anything is written to disk or executed.
+func verifyDownloadedAgent(data []byte, signature string, keys release.Trust, goos, goarch, running string) (release.Signature, error) {
+	sig, err := release.Parse([]byte(signature))
+	if err != nil {
+		return sig, fmt.Errorf("update refused: %w", err)
+	}
+	if sig.Kind != release.KindAgent {
+		return sig, errors.New("update refused: not an agent release signature")
+	}
+	if err := sig.Verify(keys); err != nil {
+		return sig, fmt.Errorf("update refused: %w", err)
+	}
+	if sig.OS != goos || sig.Arch != goarch {
+		return sig, fmt.Errorf("update refused: the release is signed for %s/%s, this host is %s/%s", sig.OS, sig.Arch, goos, goarch)
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != sig.SHA256 {
+		return sig, fmt.Errorf("update refused: the downloaded binary's sha256 %s does not match the signed %s", got, sig.SHA256)
+	}
+	if pkgversion.Compare(sig.Version, running) < 0 {
+		return sig, fmt.Errorf("update refused: signed version %s is older than the running %s", sig.Version, running)
+	}
+	return sig, nil
+}
+
+func updateAgentViaHelper(data []byte, signature string) error {
+	sig, err := verifyDownloadedAgent(data, signature, release.Trusted(), runtime.GOOS, runtime.GOARCH, pkgversion.Version)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(privileged.UpdateDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create update directory: %w", err)
 	}
 	staged := privileged.StagedAgent
 	_ = os.Remove(staged)
-	f, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
+	f, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to stage new agent: %w", err)
 	}
@@ -267,16 +336,12 @@ func updateAgentViaHelper(data []byte, signature, newVersion string) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("failed to stage new agent: %w", err)
 	}
-	newVersion, err = validateNewAgent(staged, newVersion)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if _, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpAgentUpdate, Signature: signature}, nil, nil); err != nil {
 		return fmt.Errorf("privileged helper did not install the update: %w", err)
 	}
-	logger.WithField("version", newVersion).Info("Agent updated successfully")
+	logger.WithField("version", sig.Version).Info("Agent updated successfully")
 	markRecentUpdate()
 	logger.Info("The privileged helper restarts the service; exiting to allow the new process to start")
 	_ = os.Remove(staged)

@@ -2,18 +2,21 @@ package commands
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
 	"patchmon-agent/internal/harden"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/release"
 	"patchmon-agent/internal/system"
 
 	"github.com/sirupsen/logrus"
@@ -39,6 +42,34 @@ var helperCmd = &cobra.Command{
 	},
 }
 
+var releaseKeysCmd = &cobra.Command{
+	Use:          releaseKeysCmdName,
+	Short:        "Print the release keys this build trusts",
+	Hidden:       true,
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	Run: func(_ *cobra.Command, _ []string) {
+		fmt.Print(releaseKeysReport())
+	},
+}
+
+func releaseKeysReport() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "channel: %s\n", release.Channel)
+	fmt.Fprintf(&b, "devkey: %t\n", release.DevKeyBuild())
+	fmt.Fprintf(&b, "edgekeys: %t\n", release.EdgeKeysBuild())
+	tr := release.Trusted()
+	for _, set := range []struct {
+		label string
+		keys  []ed25519.PublicKey
+	}{{"production", tr.Release}, {"edge", tr.Edge}, {"development", tr.Dev}} {
+		for _, k := range set.keys {
+			fmt.Fprintf(&b, "%s: %s %s\n", set.label, release.Fingerprint(k), release.EncodePublicKey(k))
+		}
+	}
+	return b.String()
+}
+
 var hardenCmd = &cobra.Command{
 	Use:   "harden",
 	Short: "Run the agent as the unprivileged patchmon user (root only)",
@@ -60,6 +91,7 @@ func init() {
 	hardenCmd.Flags().BoolVar(&hardenStatus, "status", false, "print what is in place and change nothing")
 	rootCmd.AddCommand(helperCmd)
 	rootCmd.AddCommand(hardenCmd)
+	rootCmd.AddCommand(releaseKeysCmd)
 }
 
 // initialiseHelperLogger logs to stderr only: the helper never reads config.yml,
@@ -101,6 +133,9 @@ func runHelper() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	logger.WithField("version", pkgversion.Version).Info("helper: started")
+	for _, line := range strings.Split(strings.TrimSpace(releaseKeysReport()), "\n") {
+		logger.Info("helper: release keys: " + line)
+	}
 	return srv.Serve(ctx, ln)
 }
 

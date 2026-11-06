@@ -223,6 +223,10 @@ func (r *Request) Validate() error {
 	case OpSSGUpdate:
 		allowed["file"] = true
 		allowed["version"] = true
+		allowed["signature"] = true
+		if r.Signature == "" || len(r.Signature) > release.MaxSignatureBytes {
+			return badRequest("compliance.ssg_update: a content signature is required")
+		}
 		if !ValidSSGFile(r.File) {
 			return badRequest("compliance.ssg_update: invalid file name")
 		}

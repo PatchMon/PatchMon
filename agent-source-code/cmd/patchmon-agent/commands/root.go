@@ -16,7 +16,10 @@ import (
 	lumberjack "gopkg.in/natefinch/lumberjack.v2"
 )
 
-const helperCmdName = "helper"
+const (
+	helperCmdName      = "helper"
+	releaseKeysCmdName = "release-keys"
+)
 
 var (
 	cfgManager *config.Manager
@@ -34,7 +37,7 @@ var rootCmd = &cobra.Command{
 
 A monitoring agent that sends package information to PatchMon.`,
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
-		if cmd.Name() == helperCmdName {
+		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName {
 			initialiseHelperLogger()
 			return
 		}

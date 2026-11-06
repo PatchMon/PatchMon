@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -328,6 +329,11 @@ func (o *Options) ensureUser() (int, int, error) {
 		}
 		if u, _ := o.lookup(privileged.User, false); !strings.HasSuffix(u.shell, "nologin") && u.shell != "/bin/false" && u.shell != "/usr/bin/false" {
 			o.Logger.WithField("shell", logutil.Sanitize(u.shell)).Warn("harden: the existing patchmon account has a login shell")
+		}
+		for _, g := range []string{"docker", "wheel", "sudo", "disk", "adm"} {
+			if acct, ok := o.lookup(g, true); ok && slices.Contains(acct.members, privileged.User) {
+				o.Logger.WithField("group", g).Warn("harden: the existing patchmon account is in a privileged group")
+			}
 		}
 		return uid, gid, nil
 	}

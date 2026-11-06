@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 type PrivilegedOps interface {
 	Install(ctx context.Context, scanner string) error
 	OpenSCAPScan(ctx context.Context, options *models.ComplianceScanOptions) (*models.ComplianceScan, error)
-	InstallSSG(ctx context.Context, file, version string) error
+	InstallSSG(ctx context.Context, file, version, signature string) error
 	DockerBench(ctx context.Context, pullOnly bool) (*models.ComplianceScan, error)
 }
 
@@ -57,7 +58,27 @@ var (
 	helperContentDir = privileged.SSGContentDir
 )
 
+// SSGSignatureSource is a downloader that also has the signature the server sent for a datastream.
+type SSGSignatureSource interface {
+	SSGSignature(filename string) string
+}
+
+func helperSSGVersion() string {
+	data, err := os.ReadFile(filepath.Join(helperContentDir, ".ssg-version"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
 func installSSGViaHelper(ctx context.Context, ops PrivilegedOps, downloader SSGContentDownloader, filename, version string) error {
+	signature := ""
+	if src, ok := downloader.(SSGSignatureSource); ok {
+		signature = src.SSGSignature(filename)
+	}
+	if signature == "" {
+		return fmt.Errorf("the server sent no signature for %s, and this host only installs signed SCAP content", filename)
+	}
 	if !privileged.ValidSSGFile(filename) {
 		return fmt.Errorf("server offered an SSG file name the helper will not install: %q", filename)
 	}
@@ -73,7 +94,7 @@ func installSSGViaHelper(ctx context.Context, ops PrivilegedOps, downloader SSGC
 	if err := downloader.DownloadSSGContent(ctx, filename, staged); err != nil {
 		return fmt.Errorf("failed to download SSG content: %w", err)
 	}
-	if err := ops.InstallSSG(ctx, filename, version); err != nil {
+	if err := ops.InstallSSG(ctx, filename, version, signature); err != nil {
 		return fmt.Errorf("failed to install SSG content: %w", err)
 	}
 	return nil
