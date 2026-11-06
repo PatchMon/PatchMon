@@ -6,4 +6,4 @@ func convertedOnStart() bool { return false }
 
 func ensureDockerAccess() {}
 
-func refuseRootOnConvertedHost() error { return nil }
+func refuseRootOnConvertedHost(bool) error { return nil }

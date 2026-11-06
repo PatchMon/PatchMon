@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,8 +24,10 @@ const dockerSocket = "/var/run/docker.sock"
 
 func convertedOnStart() bool {
 	o := hardenOptions(false)
-	cgroup, _ := os.ReadFile("/proc/self/cgroup")
-	ok, reason := conversionDecision(os.Geteuid(), harden.Marked(o), o.DetectInit(), os.Getenv, string(cgroup), parentProcessName(os.ReadFile))
+	ok, reason := startedByServiceManager(o)
+	if os.Geteuid() != 0 {
+		ok = false
+	}
 	if reason != "" {
 		logger.Warn(reason)
 	}
@@ -87,10 +90,12 @@ func ensureDockerAccess() {
 
 // conversionDecision converts only an agent its own service manager started, so a
 // manual root run never rewrites the units.
-func conversionDecision(euid int, marked bool, ini harden.Init, getenv func(string) string, cgroup, parentComm string) (bool, string) {
-	if euid != 0 || marked {
-		return false, ""
-	}
+func startedByServiceManager(o harden.Options) (bool, string) {
+	cgroup, _ := os.ReadFile("/proc/self/cgroup")
+	return conversionDecision(o.DetectInit(), os.Getenv, string(cgroup), parentProcessName(os.ReadFile, os.Readlink))
+}
+
+func conversionDecision(ini harden.Init, getenv func(string) string, cgroup, parentComm string) (bool, string) {
 	switch ini {
 	case harden.InitSystemd:
 		if getenv("INVOCATION_ID") != "" {
@@ -108,13 +113,18 @@ func conversionDecision(euid int, marked bool, ini harden.Init, getenv func(stri
 	return false, ""
 }
 
-// refuseRootOnConvertedHost stops a root run of commands that would act as the agent
-// on a host whose agent runs as patchmon.
-func refuseRootOnConvertedHost() error {
+// refuseRootOnConvertedHost stops a root run of commands that would act as the agent on a
+// converted host. A service-manager start of serve is let through so it re-applies the conversion.
+func refuseRootOnConvertedHost(serviceStartAllowed bool) error {
 	if os.Geteuid() != 0 {
 		return nil
 	}
 	o := hardenOptions(true)
+	if serviceStartAllowed {
+		if ok, _ := startedByServiceManager(o); ok {
+			return nil
+		}
+	}
 	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
 	return rootRefusal(harden.Marked(o), pol.RunAsRoot, o.DetectInit())
 }
@@ -130,8 +140,8 @@ func rootRefusal(marked, runAsRoot bool, ini harden.Init) error {
 	return fmt.Errorf("this host runs the PatchMon agent as the %s user, so this command is refused as root. Manage the agent with '%s'; to run the agent as root again, re-run the install script with PATCHMON_RUN_AS_ROOT=1", privileged.User, how)
 }
 
-// parentProcessName reads the parent's comm; supervise-daemon strips RC_* variables, so the parent is the signal.
-func parentProcessName(read func(string) ([]byte, error)) string {
+// parentProcessName prefers the parent's exe: comm is cut to 15 bytes, so supervise-daemon reads as supervise-daemo there.
+func parentProcessName(read func(string) ([]byte, error), readlink func(string) (string, error)) string {
 	stat, err := read("/proc/self/stat")
 	if err != nil {
 		return ""
@@ -148,9 +158,16 @@ func parentProcessName(read func(string) ([]byte, error)) string {
 	if err != nil || ppid <= 0 {
 		return ""
 	}
+	if exe, err := readlink("/proc/" + strconv.Itoa(ppid) + "/exe"); err == nil && exe != "" {
+		return filepath.Base(strings.TrimSuffix(exe, " (deleted)"))
+	}
 	comm, err := read("/proc/" + strconv.Itoa(ppid) + "/comm")
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(comm))
+	name := strings.TrimSpace(string(comm))
+	if name == "supervise-daemo" {
+		return "supervise-daemon"
+	}
+	return name
 }

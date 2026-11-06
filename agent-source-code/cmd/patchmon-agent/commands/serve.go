@@ -50,7 +50,7 @@ var serveCmd = &cobra.Command{
 		if err := checkPrivilege(); err != nil {
 			return err
 		}
-		if err := refuseRootOnConvertedHost(); err != nil {
+		if err := refuseRootOnConvertedHost(true); err != nil {
 			return err
 		}
 		return runAsService()
@@ -767,6 +767,11 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 type ssgClientAdapter struct {
 	c          *client.Client
 	signatures map[string]string
+	force      bool
+}
+
+func (a *ssgClientAdapter) ForceSSGInstall() bool {
+	return a.force
 }
 
 func (a *ssgClientAdapter) GetSSGVersion(ctx context.Context) (string, []string, error) {
@@ -792,6 +797,10 @@ func (a *ssgClientAdapter) DownloadSSGContent(ctx context.Context, filename, des
 // A server with no content is reported as a failure rather than worked around,
 // so the operator sees it in the UI instead of the fleet silently drifting.
 func upgradeSSGContent(targetVersion string) error {
+	return upgradeSSGContentWith(targetVersion, false)
+}
+
+func upgradeSSGContentWith(targetVersion string, force bool) error {
 	if runtime.GOOS == "darwin" {
 		logger.Info("SSG content is not used on macOS; ignoring upgrade_ssg")
 		return nil
@@ -799,7 +808,7 @@ func upgradeSSGContent(targetVersion string) error {
 	httpClient := client.New(cfgManager, logger)
 	complianceInteg := compliance.New(logger)
 
-	downloader := &ssgClientAdapter{c: httpClient}
+	downloader := &ssgClientAdapter{c: httpClient, force: force}
 	if err := complianceInteg.UpgradeSSGContentFromServer(downloader, targetVersion); err != nil {
 		logger.WithError(err).Warn("SSG content upgrade from the PatchMon server failed")
 		sendComplianceSetupStatus(httpClient, "failed", fmt.Sprintf("SSG content upgrade failed: %v", err))

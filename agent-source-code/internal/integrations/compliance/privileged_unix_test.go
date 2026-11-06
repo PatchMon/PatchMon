@@ -80,33 +80,49 @@ func TestInstallStagedSSGVerifiesSignature(t *testing.T) {
 	}
 }
 
+type pkgReply struct {
+	out  string
+	code int
+	err  error
+}
+
 func TestContentTrustForDistributionFiles(t *testing.T) {
 	prev := packageQuery
 	t.Cleanup(func() { packageQuery = prev })
 	path := "/usr/share/xml/scap/ssg/content/" + testSSG
+	owned := pkgReply{out: "ssg-debderived: " + path}
+	rpmOwned := pkgReply{out: "scap-security-guide"}
 
 	cases := map[string]struct {
-		responses map[string]string
-		trusted   bool
+		replies map[string]pkgReply
+		trusted bool
 	}{
-		"dpkg owned and unmodified": {map[string]string{"dpkg-query": "ssg-debderived: " + path, "dpkg": ""}, true},
-		"dpkg owned but modified":   {map[string]string{"dpkg-query": "ssg-debderived: " + path, "dpkg": "??5?????? " + path}, false},
-		"rpm owned and unmodified":  {map[string]string{"rpm -qf": "scap-security-guide", "rpm -V": ""}, true},
-		"rpm owned but modified":    {map[string]string{"rpm -qf": "scap-security-guide", "rpm -V": "S.5....T.    " + path}, false},
-		"written by an old agent":   {map[string]string{}, false},
+		"dpkg owned and unmodified":    {map[string]pkgReply{"dpkg-query": owned, "dpkg": {}}, true},
+		"dpkg owned but modified":      {map[string]pkgReply{"dpkg-query": owned, "dpkg": {out: "??5?????? " + path}}, false},
+		"dpkg verify failed":           {map[string]pkgReply{"dpkg-query": owned, "dpkg": {code: 2}}, false},
+		"rpm owned and unmodified":     {map[string]pkgReply{"rpm -qf": rpmOwned, "rpm -V": {}}, true},
+		"rpm other files changed":      {map[string]pkgReply{"rpm -qf": rpmOwned, "rpm -V": {out: "S.5....T.  c /etc/other.conf", code: 1}}, true},
+		"rpm owned but modified":       {map[string]pkgReply{"rpm -qf": rpmOwned, "rpm -V": {out: "S.5....T.    " + path, code: 1}}, false},
+		"rpm verify timed out":         {map[string]pkgReply{"rpm -qf": rpmOwned, "rpm -V": {err: errors.New("deadline")}}, false},
+		"rpm verify unreadable output": {map[string]pkgReply{"rpm -qf": rpmOwned, "rpm -V": {out: "error: db locked", code: 1}}, false},
+		"rpm verify odd exit":          {map[string]pkgReply{"rpm -qf": rpmOwned, "rpm -V": {code: 2}}, false},
+		"written by an old agent":      {map[string]pkgReply{}, false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			packageQuery = func(cmd string, args ...string) ([]byte, error) {
+			packageQuery = func(cmd string, args ...string) ([]byte, int, error) {
 				key := cmd
 				if cmd == "rpm" {
 					key = "rpm " + args[0]
 				}
-				out, ok := c.responses[key]
+				r, ok := c.replies[key]
 				if !ok {
-					return nil, errors.New("not owned")
+					return nil, 1, nil
 				}
-				return []byte(out + "\n"), nil
+				if r.err != nil {
+					return nil, -1, r.err
+				}
+				return []byte(r.out + "\n"), r.code, nil
 			}
 			err := contentTrusted(path)
 			if c.trusted != (err == nil) {
@@ -116,5 +132,19 @@ func TestContentTrustForDistributionFiles(t *testing.T) {
 				t.Fatalf("refusal is not marked untrusted: %v", err)
 			}
 		})
+	}
+}
+
+func TestInstallStagedSSGRefusesOlderContent(t *testing.T) {
+	content := []byte("<x/>")
+	stage, sig := signedStage(t, content)
+	if err := os.MkdirAll(helperContentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(helperContentDir, ".ssg-version"), []byte("0.1.80\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallStagedSSG(logrus.New(), stage, testSSG, "0.1.79", sig, os.Geteuid()); err == nil || !strings.Contains(err.Error(), "older") {
+		t.Fatalf("installed content older than the installed version: %v", err)
 	}
 }

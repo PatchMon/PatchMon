@@ -14,9 +14,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
+	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/release"
 	"patchmon-agent/pkg/models"
@@ -51,6 +53,9 @@ func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version, signature 
 	}
 	if err != nil {
 		return fmt.Errorf("SCAP content refused: %w", err)
+	}
+	if current := helperSSGVersion(); current != "" && pkgversion.Compare(version, current) < 0 {
+		return fmt.Errorf("SCAP content refused: version %s is older than the installed %s", version, current)
 	}
 	src, err := privileged.OpenStaged(stageDir, file, ownerUID)
 	if err != nil {
@@ -181,40 +186,65 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func runPackageQuery(name string, args ...string) ([]byte, error) {
+// runPackageQuery returns the output and exit code; err is set only when the command could not run to completion.
+func runPackageQuery(name string, args ...string) ([]byte, int, error) {
 	if _, err := exec.LookPath(name); err != nil {
-		return nil, err
+		return nil, -1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
-	return cmd.Output()
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, -1, ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return out, exitErr.ExitCode(), nil
+	}
+	if err != nil {
+		return nil, -1, err
+	}
+	return out, 0, nil
 }
 
-// packageOwnedUnmodified asks dpkg or rpm whether a package owns path and has not seen it modified.
+var rpmVerifyLine = regexp.MustCompile(`^(\S{9}|missing)\s+([cdglr]\s+)?/`)
+
+// packageOwnedUnmodified asks dpkg or rpm whether a package owns path and has not seen it
+// modified. Any error, timeout or output it cannot read means untrusted.
 func packageOwnedUnmodified(path string) bool {
-	if out, err := packageQuery("dpkg-query", "-S", path); err == nil {
+	if out, code, err := packageQuery("dpkg-query", "-S", path); err == nil && code == 0 {
 		owner, _, ok := strings.Cut(strings.TrimSpace(string(out)), ":")
 		if !ok || owner == "" || strings.ContainsAny(owner, ", ") {
 			return false
 		}
-		verify, err := packageQuery("dpkg", "--verify", owner)
-		if err != nil {
-			return false
-		}
-		return !listsPath(verify, path)
+		verify, code, err := packageQuery("dpkg", "--verify", owner)
+		return err == nil && code == 0 && !listsPath(verify, path)
 	}
-	out, err := packageQuery("rpm", "-qf", "--qf", "%{NAME}\n", path)
-	if err != nil {
+	out, code, err := packageQuery("rpm", "-qf", "--qf", "%{NAME}\n", path)
+	if err != nil || code != 0 {
 		return false
 	}
 	owner := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
 	if owner == "" || strings.Contains(owner, " ") {
 		return false
 	}
-	verify, _ := packageQuery("rpm", "-V", owner)
-	return !listsPath(verify, path)
+	verify, code, err := packageQuery("rpm", "-V", owner)
+	switch {
+	case err != nil:
+		return false
+	case code == 0:
+		return strings.TrimSpace(string(verify)) == ""
+	case code == 1:
+		for _, line := range strings.Split(strings.TrimSpace(string(verify)), "\n") {
+			if !rpmVerifyLine.MatchString(line) {
+				return false
+			}
+		}
+		return !listsPath(verify, path)
+	}
+	return false
 }
 
 func listsPath(out []byte, path string) bool {

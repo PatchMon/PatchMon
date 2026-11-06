@@ -63,6 +63,16 @@ type SSGSignatureSource interface {
 	SSGSignature(filename string) string
 }
 
+// SSGForcedInstall is a downloader that asks for the content to be installed even at the same version.
+type SSGForcedInstall interface {
+	ForceSSGInstall() bool
+}
+
+func forceSSGInstall(d SSGContentDownloader) bool {
+	f, ok := d.(SSGForcedInstall)
+	return ok && f.ForceSSGInstall()
+}
+
 func helperSSGVersion() string {
 	data, err := os.ReadFile(filepath.Join(helperContentDir, ".ssg-version"))
 	if err != nil {

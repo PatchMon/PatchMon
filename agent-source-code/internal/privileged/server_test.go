@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -237,5 +238,16 @@ func TestClientReportsMissingHelper(t *testing.T) {
 	_, err := Client{Path: "/tmp/patchmon-no-such-helper.sock"}.Run(context.Background(), &Request{Op: OpVersion}, nil, nil)
 	if !errors.Is(err, ErrHelperUnavailable) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestHelperMapsUntrustedContentToItsExitCode(t *testing.T) {
+	th := startHelper(t, "", 4242, func(context.Context, *Request, Grant, io.Writer, io.Writer) (any, error) {
+		return nil, fmt.Errorf("%w: legacy datastream", ErrUntrustedContent)
+	})
+	_, err := Client{Path: th.path}.Run(context.Background(), &Request{Op: OpOscapScan}, nil, nil)
+	var re *RemoteError
+	if !errors.As(err, &re) || re.Code != ExitUntrusted {
+		t.Fatalf("err = %v, want exit %d", err, ExitUntrusted)
 	}
 }

@@ -697,7 +697,7 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 	if privilegedOps() != nil {
 		currentVersion = helperSSGVersion()
 	}
-	if currentVersion == targetVersion {
+	if currentVersion == targetVersion && !forceSSGInstall(downloader) {
 		s.logger.Info("SSG content already at target version, skipping")
 		return nil
 	}

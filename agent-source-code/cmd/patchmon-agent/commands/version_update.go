@@ -75,7 +75,7 @@ var checkVersionCmd = &cobra.Command{
 		if err := checkPrivilege(); err != nil {
 			return err
 		}
-		if err := refuseRootOnConvertedHost(); err != nil {
+		if err := refuseRootOnConvertedHost(false); err != nil {
 			return err
 		}
 
@@ -92,7 +92,7 @@ var updateAgentCmd = &cobra.Command{
 		if err := checkPrivilege(); err != nil {
 			return err
 		}
-		if err := refuseRootOnConvertedHost(); err != nil {
+		if err := refuseRootOnConvertedHost(false); err != nil {
 			return err
 		}
 

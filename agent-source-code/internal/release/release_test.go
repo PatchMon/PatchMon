@@ -152,3 +152,18 @@ func TestTracksAreSeparate(t *testing.T) {
 		t.Fatal("an edge key verified a release signature")
 	}
 }
+
+func TestPreviewTrackIsSeparateFromEdge(t *testing.T) {
+	seed, pub := testKey(t)
+	preview, err := Sign(seed, TrackPreview, "linux", "amd64", "2.2.1", strings.Repeat("3", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeAgent := Trust{Release: []ed25519.PublicKey{pub}, Edge: []ed25519.PublicKey{pub}}
+	if err := preview.Verify(edgeAgent); err == nil {
+		t.Fatal("an edge agent accepted a preview signature")
+	}
+	if err := preview.Verify(Trust{Preview: []ed25519.PublicKey{pub}}); err != nil {
+		t.Fatalf("preview agent refused a preview signature: %v", err)
+	}
+}

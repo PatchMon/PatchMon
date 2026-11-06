@@ -17,10 +17,11 @@ import (
 // Channel binds signatures to this product line, so a signature for another line never verifies here.
 const Channel = "pro"
 
-// Tracks separate release signatures from edge (main and preview build) signatures.
+// Tracks separate release signatures from main-branch (edge) and pull request (preview) builds.
 const (
 	TrackRelease = "release"
 	TrackEdge    = "edge"
+	TrackPreview = "preview"
 )
 
 // Kind is what a signature covers.
@@ -80,7 +81,7 @@ func (s Signature) validate() error {
 	if !tokenRe.MatchString(s.Channel) {
 		return errors.New("signature has an invalid channel")
 	}
-	if s.Track != TrackRelease && s.Track != TrackEdge {
+	if s.Track != TrackRelease && s.Track != TrackEdge && s.Track != TrackPreview {
 		return errors.New("signature has an invalid track")
 	}
 	if !shaRe.MatchString(s.SHA256) {
@@ -230,18 +231,20 @@ func ProductionPublicKeys() []ed25519.PublicKey {
 type Trust struct {
 	Release []ed25519.PublicKey
 	Edge    []ed25519.PublicKey
+	Preview []ed25519.PublicKey
 	Dev     []ed25519.PublicKey
 }
 
 // Trusted returns the keys compiled into this binary: production keys for the release
-// track, edge keys only in an edgekeys build, and the development key only in a devkey build.
+// track, edge or preview keys only in edgekeys or previewkeys builds, and the development
+// key only in a devkey build.
 func Trusted() Trust {
-	return Trust{Release: ProductionPublicKeys(), Edge: parseKeys(edgeKeys()), Dev: parseKeys(devKeys())}
+	return Trust{Release: ProductionPublicKeys(), Edge: parseKeys(edgeKeys()), Preview: parseKeys(previewKeys()), Dev: parseKeys(devKeys())}
 }
 
 // Empty reports whether no key at all is trusted.
 func (t Trust) Empty() bool {
-	return len(t.Release) == 0 && len(t.Edge) == 0 && len(t.Dev) == 0
+	return len(t.Release) == 0 && len(t.Edge) == 0 && len(t.Preview) == 0 && len(t.Dev) == 0
 }
 
 func (t Trust) keysFor(track string) []ed25519.PublicKey {
@@ -250,6 +253,8 @@ func (t Trust) keysFor(track string) []ed25519.PublicKey {
 		return append(append([]ed25519.PublicKey{}, t.Release...), t.Dev...)
 	case TrackEdge:
 		return append(append([]ed25519.PublicKey{}, t.Edge...), t.Dev...)
+	case TrackPreview:
+		return append(append([]ed25519.PublicKey{}, t.Preview...), t.Dev...)
 	}
 	return nil
 }
@@ -264,6 +269,11 @@ func EdgeKeysBuild() bool {
 	return edgeKeysBuild
 }
 
+// PreviewKeysBuild reports whether this binary was built with the previewkeys tag.
+func PreviewKeysBuild() bool {
+	return previewKeysBuild
+}
+
 // ErrNoTrustedKeys means the binary was built without any key for the signature's track.
 var ErrNoTrustedKeys = errors.New("this agent build has no trusted signing key for this content, so it cannot verify it")
 
@@ -274,8 +284,8 @@ func (s Signature) Verify(t Trust) error {
 	}
 	keys := t.keysFor(s.Track)
 	if len(keys) == 0 {
-		if s.Track == TrackEdge {
-			return errors.New("signature is an edge (test build) signature, and this agent only trusts release signatures")
+		if s.Track != TrackRelease {
+			return fmt.Errorf("signature is a %s (test build) signature, and this agent does not trust that track", s.Track)
 		}
 		return ErrNoTrustedKeys
 	}

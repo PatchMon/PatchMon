@@ -58,11 +58,12 @@ func releaseKeysReport() string {
 	fmt.Fprintf(&b, "channel: %s\n", release.Channel)
 	fmt.Fprintf(&b, "devkey: %t\n", release.DevKeyBuild())
 	fmt.Fprintf(&b, "edgekeys: %t\n", release.EdgeKeysBuild())
+	fmt.Fprintf(&b, "previewkeys: %t\n", release.PreviewKeysBuild())
 	tr := release.Trusted()
 	for _, set := range []struct {
 		label string
 		keys  []ed25519.PublicKey
-	}{{"production", tr.Release}, {"edge", tr.Edge}, {"development", tr.Dev}} {
+	}{{"production", tr.Release}, {"edge", tr.Edge}, {"preview", tr.Preview}, {"development", tr.Dev}} {
 		for _, k := range set.keys {
 			fmt.Fprintf(&b, "%s: %s %s\n", set.label, release.Fingerprint(k), release.EncodePublicKey(k))
 		}

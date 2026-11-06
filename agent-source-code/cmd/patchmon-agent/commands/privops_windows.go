@@ -15,4 +15,4 @@ func scheduleAgentRestart() error {
 	return errors.New("helper restarts are only available on Linux")
 }
 
-func refuseRootOnConvertedHost() error { return nil }
+func refuseRootOnConvertedHost(bool) error { return nil }

@@ -171,9 +171,14 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 	return nil, fmt.Errorf("unsupported op %q", req.Op)
 }
 
-type helperComplianceOps struct{}
+type helperComplianceOps struct {
+	runner privileged.Runner
+}
 
-func (helperComplianceOps) run(ctx context.Context, req *privileged.Request) (json.RawMessage, error) {
+func (h helperComplianceOps) run(ctx context.Context, req *privileged.Request) (json.RawMessage, error) {
+	if h.runner != nil {
+		return h.runner.Run(ctx, req, nil, nil)
+	}
 	return privileged.Client{}.Run(ctx, req, nil, nil)
 }
 
@@ -183,7 +188,7 @@ func (h helperComplianceOps) Install(ctx context.Context, scanner string) error 
 }
 
 // refreshSSGContent fetches signed content from the server; the helper refuses anything else.
-var refreshSSGContent = func() error { return upgradeSSGContent("") }
+var refreshSSGContent = func() error { return upgradeSSGContentWith("", true) }
 
 func (h helperComplianceOps) OpenSCAPScan(ctx context.Context, o *models.ComplianceScanOptions) (*models.ComplianceScan, error) {
 	req := &privileged.Request{
