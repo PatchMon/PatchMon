@@ -1658,10 +1658,21 @@ func (h *ComplianceHandler) agentSSGVersionPayload() (map[string]interface{}, bo
 	if version == "" {
 		return nil, false
 	}
-	return map[string]interface{}{
+	files := h.listSSGFiles()
+	payload := map[string]interface{}{
 		"version": version,
-		"files":   h.listSSGFiles(),
-	}, true
+		"files":   files,
+	}
+	signatures := map[string]string{}
+	for _, f := range files {
+		if sig := util.ReadSignatureFile(filepath.Join(h.ssgContentDir, f)); sig != "" {
+			signatures[f] = sig
+		}
+	}
+	if len(signatures) > 0 {
+		payload["signatures"] = signatures
+	}
+	return payload, true
 }
 
 // SSGContent handles GET /compliance/ssg-content/{filename} (agent auth).

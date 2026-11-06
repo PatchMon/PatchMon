@@ -18,8 +18,10 @@
 #   ./docker/build.sh --skip-agents        # reuse whatever is in agents-prebuilt/
 #
 # Release signing: PATCHMON_AGENT_SIGNING_KEY (base64 seed) signs every staged
-# agent binary into agents-prebuilt/*.sig. PATCHMON_AGENT_TRUSTED_KEY (base64
-# public key) is compiled into the agents as an extra trusted key for e2e builds.
+# agent binary into agents-prebuilt/*.sig, and the SCAP datastreams the image
+# ships into ssg-signatures/*.sig (pinning SSG_VERSION, latest when unset).
+# PATCHMON_AGENT_TRUSTED_KEY (base64 public key) builds the agents with the
+# devkey tag and that key as an extra trusted key, for e2e builds only.
 # =============================================================================
 
 set -euo pipefail
@@ -114,7 +116,7 @@ if [ ${#agent_bins[@]} -eq 0 ]; then
 fi
 cp -f "${agent_bins[@]}" agents-prebuilt/
 echo "==> Staged ${#agent_bins[@]} agent binaries"
-rm -f agents-prebuilt/*.sig
+rm -f agents-prebuilt/*.sig ssg-signatures/*.sig
 if [ -n "${PATCHMON_AGENT_SIGNING_KEY:-}" ]; then
   echo "==> Signing agent binaries"
   sign_tool="$ROOT/agent-source-code/build/patchmon-sign"
@@ -124,6 +126,12 @@ if [ -n "${PATCHMON_AGENT_SIGNING_KEY:-}" ]; then
     case "$f" in *.sig) ;; *) sign_bins+=("$f") ;; esac
   done
   "$sign_tool" sign --version "$VERSION" "${sign_bins[@]}"
+  echo "==> Signing SCAP content"
+  ssg_tmp="$(mktemp -d)"
+  SSG_VERSION="$(sh docker/ssg-fetch.sh "$ssg_tmp" "${SSG_VERSION:-}" | tail -n 1)"
+  "$sign_tool" sign-ssg --version "$SSG_VERSION" "$ssg_tmp"/ssg-*-ds.xml
+  cp -f "$ssg_tmp"/*.sig ssg-signatures/
+  rm -rf "$ssg_tmp"
 else
   echo "warning: PATCHMON_AGENT_SIGNING_KEY is not set, so the agent binaries are unsigned." >&2
   echo "  Agents running as the patchmon user refuse unsigned updates." >&2
@@ -175,7 +183,10 @@ for arch in amd64 arm64; do
 done
 
 echo "==> Building image patchmon-server:${IMAGE_TAG}"
+ssg_build_args=()
+[ -n "${SSG_VERSION:-}" ] && ssg_build_args=(--build-arg "SSG_VERSION=$SSG_VERSION")
 docker build \
+  ${ssg_build_args[@]+"${ssg_build_args[@]}"} \
   -f docker/server.Dockerfile \
   -t "patchmon-server:${IMAGE_TAG}" \
   .

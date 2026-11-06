@@ -24,7 +24,10 @@ const usage = `usage:
   patchmon-sign keygen <private-key-file>   write a new seed (0600) and print the public key
   patchmon-sign sign --version V [--os O --arch A] <binary>...
                                             sign with the base64 seed in $` + keyEnv + `
-  patchmon-sign verify --key <public-b64> <binary>...`
+  patchmon-sign sign-ssg --version V <datastream>...
+                                            sign SCAP datastreams with the same key
+  patchmon-sign verify --key <public-b64> [--key ...] <file>...
+                                            each file must verify against one of the keys`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -37,6 +40,8 @@ func main() {
 		err = keygen(os.Args[2:])
 	case "sign":
 		err = sign(os.Args[2:])
+	case "sign-ssg":
+		err = signSSG(os.Args[2:])
 	case "verify":
 		err = verify(os.Args[2:])
 	default:
@@ -106,9 +111,9 @@ func sign(args []string) error {
 	if *version == "" || fs.NArg() == 0 {
 		return errors.New("sign needs --version and at least one binary")
 	}
-	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv(keyEnv)))
-	if err != nil || len(seed) == 0 {
-		return fmt.Errorf("%s is not set to a base64 signing key", keyEnv)
+	seed, err := seedFromEnv()
+	if err != nil {
+		return err
 	}
 	for _, bin := range fs.Args() {
 		o, a := *goos, *goarch
@@ -135,15 +140,66 @@ func sign(args []string) error {
 	return nil
 }
 
-func verify(args []string) error {
-	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
-	key := fs.String("key", "", "base64 public key")
+func seedFromEnv() ([]byte, error) {
+	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv(keyEnv)))
+	if err != nil || len(seed) == 0 {
+		return nil, fmt.Errorf("%s is not set to a base64 signing key", keyEnv)
+	}
+	return seed, nil
+}
+
+func signSSG(args []string) error {
+	fs := flag.NewFlagSet("sign-ssg", flag.ContinueOnError)
+	version := fs.String("version", "", "SCAP content version")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	pub, err := release.ParsePublicKey(*key)
+	if *version == "" || fs.NArg() == 0 {
+		return errors.New("sign-ssg needs --version and at least one datastream")
+	}
+	seed, err := seedFromEnv()
 	if err != nil {
 		return err
+	}
+	for _, path := range fs.Args() {
+		sum, err := fileSHA256(path)
+		if err != nil {
+			return err
+		}
+		s, err := release.SignSSG(seed, filepath.Base(path), *version, sum)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if err := os.WriteFile(path+".sig", s.Marshal(), 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Printf("signed %d datastreams (%s)\n", fs.NArg(), *version)
+	return nil
+}
+
+type keyList []string
+
+func (k *keyList) String() string     { return strings.Join(*k, ",") }
+func (k *keyList) Set(v string) error { *k = append(*k, v); return nil }
+
+func verify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	var keyArgs keyList
+	fs.Var(&keyArgs, "key", "base64 public key (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if len(keyArgs) == 0 || fs.NArg() == 0 {
+		return errors.New("verify needs at least one --key and one file")
+	}
+	var keys []ed25519.PublicKey
+	for _, k := range keyArgs {
+		pub, err := release.ParsePublicKey(k)
+		if err != nil {
+			return err
+		}
+		keys = append(keys, pub)
 	}
 	for _, bin := range fs.Args() {
 		data, err := os.ReadFile(bin + ".sig")
@@ -161,10 +217,13 @@ func verify(args []string) error {
 		if sum != s.SHA256 {
 			return fmt.Errorf("%s: sha256 does not match its signature", bin)
 		}
-		if err := s.Verify([]ed25519.PublicKey{pub}); err != nil {
+		if s.Kind == release.KindSSG && s.File != filepath.Base(bin) {
+			return fmt.Errorf("%s: signature is for %s", bin, s.File)
+		}
+		if err := s.Verify(keys); err != nil {
 			return fmt.Errorf("%s: %w", bin, err)
 		}
-		fmt.Printf("ok %s (%s/%s %s)\n", bin, s.OS, s.Arch, s.Version)
+		fmt.Printf("ok %s (%s %s)\n", bin, s.Kind, s.Version)
 	}
 	return nil
 }

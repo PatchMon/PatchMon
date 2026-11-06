@@ -1138,7 +1138,7 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		"agentType":                "go",
 		"hash":                     binaryInfo.Hash,
 	}
-	if sig := util.ReadAgentSignature(binaryPath); sig != "" {
+	if sig := util.ReadSignatureFile(binaryPath); sig != "" {
 		resp["signature"] = sig
 	}
 	JSON(w, http.StatusOK, resp)
