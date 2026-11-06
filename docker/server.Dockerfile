@@ -42,15 +42,21 @@ CMD ["go", "run", "./cmd/server"]
 # target platform, and did the unpacking under QEMU for the non-native one.
 FROM --platform=$BUILDPLATFORM alpine:3.24 AS ssg-content
 ARG SSG_VERSION=""
-# ssg-signatures/ holds release signatures for exactly the SSG_VERSION the build
-# pins (docker/build.sh and CI); it is empty, apart from .gitkeep, for unsigned builds.
+# ssg-prebuilt/ holds signed datastreams staged by docker/build.sh or CI; with only
+# .gitkeep in it the stage downloads unsigned content itself.
 COPY docker/ssg-fetch.sh /ssg-fetch.sh
-COPY ssg-signatures/ /ssg-signatures/
-RUN apk add --no-cache wget unzip \
-    && sh /ssg-fetch.sh /ssg-content "${SSG_VERSION}" \
-    && for sig in /ssg-signatures/*.sig; do \
-         [ -f "$sig" ] && cp "$sig" /ssg-content/ || true; \
-       done
+COPY ssg-prebuilt/ /ssg-prebuilt/
+RUN if [ -f /ssg-prebuilt/.ssg-version ]; then \
+      VER="$(cat /ssg-prebuilt/.ssg-version)"; \
+      if [ -n "${SSG_VERSION}" ] && [ "${SSG_VERSION}" != "${VER}" ]; then \
+        echo "ERROR: ssg-prebuilt holds ${VER}, SSG_VERSION is ${SSG_VERSION}" >&2; exit 1; \
+      fi; \
+      mkdir -p /ssg-content \
+      && cp /ssg-prebuilt/ssg-*-ds.xml /ssg-prebuilt/.ssg-version /ssg-content/ \
+      && for sig in /ssg-prebuilt/ssg-*-ds.xml.sig; do [ -f "$sig" ] && cp "$sig" /ssg-content/ || true; done; \
+    else \
+      apk add --no-cache wget unzip && sh /ssg-fetch.sh /ssg-content "${SSG_VERSION}"; \
+    fi
 
 # Production stage — hardened Alpine runtime (no -dev; no shell/apk). Use 3.24 for production.
 FROM dhi.io/alpine-base:3.24

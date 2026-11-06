@@ -19,6 +19,11 @@ on:
         required: false
         type: boolean
         default: false
+      release_publish:
+        description: Publish a locally signed release (run on the tag by docker/sign-release.sh)
+        required: false
+        type: boolean
+        default: false
 
 env:
   REGISTRY: ghcr.io
@@ -65,9 +70,12 @@ jobs:
     # adds exactly `approved-for-build` (an exact `==`, not a substring match),
     # never on mere label presence, so a push after approval cannot reuse it.
     if: |
+      !(github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && (
       github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
-      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build')
+      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
+    outputs:
+      version: ${{ steps.ctx.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -110,8 +118,10 @@ jobs:
         env:
           CGO_ENABLED: 0
           VERSION: ${{ steps.ctx.outputs.version }}
-          # Edge and preview agents also trust the edge signing key; release agents never do.
-          AGENT_TAGS: ${{ github.ref_type != 'tag' && 'edgekeys' || '' }}
+          # Release agents trust ProductionKeys only; main and PR builds add their own track's keys.
+          AGENT_TAGS: ${{ github.ref_type == 'tag' && '' || (github.event_name == 'pull_request_target' && 'previewkeys' || 'edgekeys') }}
+          # Tag builds record vcs.revision so docker/sign-release.sh can check it.
+          BUILDVCS: ${{ github.ref_type == 'tag' && 'true' || 'false' }}
         run: |
           mkdir -p ../agents-prebuilt
           for target in "linux/amd64" "linux/arm64" "linux/386" "linux/arm" \
@@ -122,7 +132,7 @@ jobs:
             export GOOS GOARCH
             case "$GOARCH" in arm) export GOARM=6 ;; *) unset GOARM ;; esac
             SUFFIX=""; case "$GOOS" in windows) SUFFIX=".exe" ;; esac
-            go build -buildvcs=false ${AGENT_TAGS:+-tags "$AGENT_TAGS"} \
+            go build -buildvcs="$BUILDVCS" ${AGENT_TAGS:+-tags "$AGENT_TAGS"} \
               -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=$VERSION" \
               -o "../agents-prebuilt/patchmon-agent-${GOOS}-${GOARCH}${SUFFIX}" ./cmd/patchmon-agent
           done
@@ -133,35 +143,24 @@ jobs:
           name: agent-binaries
           path: agents-prebuilt/
 
-  # Release signing runs only for v* tags, in the agent-release-signing
-  # environment that holds AGENT_SIGNING_KEY (see the design notes). The signer is built
-  # from a clean checkout of the tagged commit, never from a workspace a build
-  # step has touched. Edge, main and PR builds stay unsigned.
-  sign-release:
-    name: Sign agent binaries and SCAP content
+  # On a v* tag push: publish the unsigned agents and SCAP content to the tag's
+  # release for docker/sign-release.sh. No image is built until that runs.
+  release-candidate:
+    name: Publish release candidate for local signing
     needs: build-agents
-    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    environment: agent-release-signing
     permissions:
-      contents: read
+      contents: write
     steps:
-      - name: Check out trusted signing sources
+      - name: Check out trusted scripts
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
           path: .ci-trusted
-          sparse-checkout: |
-            agent-source-code
-            docker/ssg-fetch.sh
+          sparse-checkout: docker/ssg-fetch.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
-        with:
-          go-version-file: '.ci-trusted/agent-source-code/go.mod'
-          cache-dependency-path: '.ci-trusted/agent-source-code/go.sum'
 
       - name: Download agent binaries
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -169,89 +168,48 @@ jobs:
           name: agent-binaries
           path: agents-prebuilt/
 
-      - name: Build the signer from the trusted checkout
-        working-directory: .ci-trusted/agent-source-code
-        env:
-          CGO_ENABLED: 0
-        run: go build -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign
-
-      - name: Check the agents' release keys
-        id: keys
-        run: |
-          set -euo pipefail
-          agent=agents-prebuilt/patchmon-agent-linux-amd64
-          chmod +x "$agent"
-          report="$("$agent" release-keys)"
-          echo "$report"
-          grep -qx 'channel: pro' <<<"$report" || { echo "::error::agents are not built for the pro channel"; exit 1; }
-          grep -qx 'devkey: false' <<<"$report" || { echo "::error::agents were built with the devkey tag"; exit 1; }
-          grep -qx 'edgekeys: false' <<<"$report" || { echo "::error::release agents were built with the edgekeys tag"; exit 1; }
-          if grep -q '^edge:' <<<"$report"; then echo "::error::release agents trust an edge key"; exit 1; fi
-          sed -n 's/^production: [^ ]* //p' <<<"$report" > "$RUNNER_TEMP/production-keys"
-          [ -s "$RUNNER_TEMP/production-keys" ] || { echo "::error::ProductionKeys is empty; add the release public key to agent-source-code/internal/release/release.go"; exit 1; }
-          version="$("$agent" --version | awk '{print $NF}')"
-          [ "$version" = "${GITHUB_REF_NAME#v}" ] || { echo "::error::agent reports $version, tag is $GITHUB_REF_NAME"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
       - name: Fetch SCAP content
-        id: ssg
         run: |
           set -euo pipefail
-          ssg_version="$(sh .ci-trusted/docker/ssg-fetch.sh "$RUNNER_TEMP/ssg" "" | tail -n 1)"
-          echo "version=$ssg_version" >> "$GITHUB_OUTPUT"
+          sh .ci-trusted/docker/ssg-fetch.sh "$RUNNER_TEMP/ssg" ""
+          tar -czf "ssg-content-${GITHUB_REF_NAME}.tar.gz" -C "$RUNNER_TEMP/ssg" .
 
-      - name: Sign
+      - name: Upload to the tag's release
         env:
-          PATCHMON_AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
-          VERSION: ${{ steps.keys.outputs.version }}
-          SSG_VERSION: ${{ steps.ssg.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [ -n "$PATCHMON_AGENT_SIGNING_KEY" ] || { echo "::error::AGENT_SIGNING_KEY is not set in the agent-release-signing environment"; exit 1; }
-          "$RUNNER_TEMP/patchmon-sign" sign --channel release --version "$VERSION" agents-prebuilt/patchmon-agent-*
-          "$RUNNER_TEMP/patchmon-sign" sign-ssg --channel release --version "$SSG_VERSION" "$RUNNER_TEMP"/ssg/ssg-*-ds.xml
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "Release candidate awaiting signing."
+          fi
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            agents-prebuilt/patchmon-agent-* "ssg-content-${GITHUB_REF_NAME}.tar.gz"
+          echo "::notice::Unsigned agents uploaded. Run docker/sign-release.sh ${GITHUB_REF_NAME} to sign and publish."
 
-      - name: Verify the signatures against the production keys
-        run: |
-          set -euo pipefail
-          args=()
-          while read -r key; do args+=(--key "$key"); done < "$RUNNER_TEMP/production-keys"
-          bins=()
-          for f in agents-prebuilt/patchmon-agent-*; do case "$f" in *.sig) ;; *) bins+=("$f") ;; esac; done
-          "$RUNNER_TEMP/patchmon-sign" verify --channel release "${args[@]}" "${bins[@]}" "$RUNNER_TEMP"/ssg/ssg-*-ds.xml
-          mkdir -p "$RUNNER_TEMP/release-signatures/agents" "$RUNNER_TEMP/release-signatures/ssg"
-          cp agents-prebuilt/*.sig "$RUNNER_TEMP/release-signatures/agents/"
-          cp "$RUNNER_TEMP"/ssg/*.sig "$RUNNER_TEMP/release-signatures/ssg/"
-          echo "${{ steps.ssg.outputs.version }}" > "$RUNNER_TEMP/release-signatures/ssg-version"
-
-      - name: Upload signatures
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: release-signatures
-          path: ${{ runner.temp }}/release-signatures/
-
-  # Edge signing for main pushes and approved pull_request_target previews. It uses
-  # AGENT_EDGE_SIGNING_KEY, which only edge and preview agents trust (edgekeys tag);
-  # release agents never do, and the production key is never reachable from here.
-  # The signer is built from the trusted base or pushed commit, never the PR head.
-  sign-edge:
-    name: Sign edge agent binaries and SCAP content
+  # Main pushes are signed with the edge key and approved PR previews with the
+  # preview key; each secret is only ever placed in its own event's step.
+  sign-test-build:
+    name: Sign edge or preview build
     needs: build-agents
     if: github.ref_type != 'tag' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request_target')
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
-      HAS_EDGE_SIGNING: ${{ secrets.AGENT_EDGE_SIGNING_KEY != '' }}
+      TRACK: ${{ github.event_name == 'pull_request_target' && 'preview' || 'edge' }}
+      HAS_EDGE_SIGNING: ${{ github.event_name == 'push' && secrets.AGENT_EDGE_SIGNING_KEY != '' }}
+      HAS_PREVIEW_SIGNING: ${{ github.event_name == 'pull_request_target' && secrets.AGENT_PREVIEW_SIGNING_KEY != '' }}
+      AGENT_VERSION: ${{ needs.build-agents.outputs.version }}
     outputs:
-      signed: ${{ steps.sign.outputs.signed }}
+      signed: ${{ steps.done.outputs.signed }}
+      ssg_version: ${{ steps.done.outputs.ssg_version }}
     steps:
-      - name: Note unsigned edge build
-        if: env.HAS_EDGE_SIGNING != 'true'
-        run: echo "::warning::AGENT_EDGE_SIGNING_KEY is not set; edge agents and SCAP content are unsigned."
+      - name: Note unsigned build
+        if: env.HAS_EDGE_SIGNING != 'true' && env.HAS_PREVIEW_SIGNING != 'true'
+        run: echo "::warning::No signing key for the ${TRACK} track; agents and SCAP content are unsigned."
 
       - name: Check out trusted signing sources
-        if: env.HAS_EDGE_SIGNING == 'true'
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.sha || github.sha }}
@@ -263,75 +221,80 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        if: env.HAS_EDGE_SIGNING == 'true'
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
         with:
           go-version-file: '.ci-trusted/agent-source-code/go.mod'
-          cache-dependency-path: '.ci-trusted/agent-source-code/go.sum'
+          cache: false
 
       - name: Download agent binaries
-        if: env.HAS_EDGE_SIGNING == 'true'
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: agent-binaries
           path: agents-prebuilt/
 
-      - name: Build the signer from the trusted checkout
-        if: env.HAS_EDGE_SIGNING == 'true'
-        working-directory: .ci-trusted/agent-source-code
-        env:
-          CGO_ENABLED: 0
-        run: go build -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign
-
-      - name: Read the trusted edge keys
-        if: env.HAS_EDGE_SIGNING == 'true'
-        working-directory: .ci-trusted/agent-source-code
-        env:
-          CGO_ENABLED: 0
+      - name: Build the signer and check the agents without running them
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
         run: |
           set -euo pipefail
-          go build -buildvcs=false -tags edgekeys -o "$RUNNER_TEMP/trusted-agent" ./cmd/patchmon-agent
-          "$RUNNER_TEMP/trusted-agent" release-keys | sed -n 's/^edge: [^ ]* //p' > "$RUNNER_TEMP/edge-keys"
-          [ -s "$RUNNER_TEMP/edge-keys" ] || { echo "::error::EdgeKeys is empty"; exit 1; }
+          printf '%s\n' "$AGENT_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' || { echo "::error::bad agent version"; exit 1; }
+          (cd .ci-trusted/agent-source-code && CGO_ENABLED=0 go build -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
+          sed -n 's/^[[:space:]]*"\([A-Za-z0-9+/]\{43\}=\)",$/\1/p' ".ci-trusted/agent-source-code/internal/release/${TRACK}keys.go" > "$RUNNER_TEMP/track-keys"
+          [ -s "$RUNNER_TEMP/track-keys" ] || { echo "::error::no ${TRACK} keys in the trusted source"; exit 1; }
+          for f in agents-prebuilt/patchmon-agent-*; do
+            tags="$(go version -m "$f" | awk -F'\t' '$2 == "build" && $3 ~ /^-tags=/ { sub(/^-tags=/, "", $3); print $3 }')"
+            [ "$tags" = "${TRACK}keys" ] || { echo "::error::${f} was built with tags '${tags}', expected ${TRACK}keys"; exit 1; }
+          done
+          sh .ci-trusted/docker/ssg-fetch.sh "$RUNNER_TEMP/ssg" "" > /dev/null
 
-      - name: Fetch SCAP content
-        if: env.HAS_EDGE_SIGNING == 'true'
-        id: ssg
+      - name: Write the signing step
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
         run: |
+          cat > "$RUNNER_TEMP/sign.sh" <<'SIGN'
           set -euo pipefail
-          ssg_version="$(sh .ci-trusted/docker/ssg-fetch.sh "$RUNNER_TEMP/ssg" "" | tail -n 1)"
-          echo "version=$ssg_version" >> "$GITHUB_OUTPUT"
-
-      - name: Sign and verify
-        if: env.HAS_EDGE_SIGNING == 'true'
-        id: sign
-        env:
-          PATCHMON_AGENT_SIGNING_KEY: ${{ secrets.AGENT_EDGE_SIGNING_KEY }}
-          SSG_VERSION: ${{ steps.ssg.outputs.version }}
-        run: |
-          set -euo pipefail
-          agent=agents-prebuilt/patchmon-agent-linux-amd64
-          chmod +x "$agent"
-          version="$("$agent" --version | awk '{print $NF}')"
+          ssg_version="$(cat "$RUNNER_TEMP/ssg/.ssg-version")"
           bins=()
           for f in agents-prebuilt/patchmon-agent-*; do case "$f" in *.sig) ;; *) bins+=("$f") ;; esac; done
-          "$RUNNER_TEMP/patchmon-sign" sign --channel edge --version "$version" "${bins[@]}"
-          "$RUNNER_TEMP/patchmon-sign" sign-ssg --channel edge --version "$SSG_VERSION" "$RUNNER_TEMP"/ssg/ssg-*-ds.xml
-          args=()
-          while read -r key; do args+=(--key "$key"); done < "$RUNNER_TEMP/edge-keys"
-          "$RUNNER_TEMP/patchmon-sign" verify --channel edge "${args[@]}" "${bins[@]}" "$RUNNER_TEMP"/ssg/ssg-*-ds.xml
-          mkdir -p "$RUNNER_TEMP/release-signatures/agents" "$RUNNER_TEMP/release-signatures/ssg"
-          cp agents-prebuilt/*.sig "$RUNNER_TEMP/release-signatures/agents/"
-          cp "$RUNNER_TEMP"/ssg/*.sig "$RUNNER_TEMP/release-signatures/ssg/"
-          echo "$SSG_VERSION" > "$RUNNER_TEMP/release-signatures/ssg-version"
-          echo "signed=true" >> "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/patchmon-sign" sign --channel "$TRACK" --version "$AGENT_VERSION" "${bins[@]}"
+          "$RUNNER_TEMP/patchmon-sign" sign-ssg --channel "$TRACK" --version "$ssg_version" "$RUNNER_TEMP"/ssg/ssg-*-ds.xml
+          SIGN
 
-      - name: Upload signatures
+      - name: Sign with the edge key
         if: env.HAS_EDGE_SIGNING == 'true'
+        env:
+          PATCHMON_AGENT_SIGNING_KEY: ${{ secrets.AGENT_EDGE_SIGNING_KEY }}
+        run: bash "$RUNNER_TEMP/sign.sh"
+
+      - name: Sign with the preview key
+        if: env.HAS_PREVIEW_SIGNING == 'true'
+        env:
+          PATCHMON_AGENT_SIGNING_KEY: ${{ secrets.AGENT_PREVIEW_SIGNING_KEY }}
+        run: bash "$RUNNER_TEMP/sign.sh"
+
+      - name: Verify and stage
+        id: done
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        run: |
+          set -euo pipefail
+          args=()
+          while read -r key; do args+=(--key "$key"); done < "$RUNNER_TEMP/track-keys"
+          bins=()
+          for f in agents-prebuilt/patchmon-agent-*; do case "$f" in *.sig) ;; *) bins+=("$f") ;; esac; done
+          "$RUNNER_TEMP/patchmon-sign" verify --channel "$TRACK" "${args[@]}" "${bins[@]}" "$RUNNER_TEMP"/ssg/ssg-*-ds.xml
+          out="$RUNNER_TEMP/signed-content"
+          mkdir -p "$out/agents" "$out/ssg"
+          cp agents-prebuilt/*.sig "$out/agents/"
+          cp "$RUNNER_TEMP"/ssg/ssg-*-ds.xml "$RUNNER_TEMP"/ssg/ssg-*-ds.xml.sig "$out/ssg/"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "ssg_version=$(cat "$RUNNER_TEMP/ssg/.ssg-version")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed content
+        if: steps.done.outputs.signed == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: release-signatures
-          path: ${{ runner.temp }}/release-signatures/
+          name: signed-content
+          path: ${{ runner.temp }}/signed-content/
 
   # Darwin binaries and the pkg need Apple tooling to be signed, so they come
   # from here rather than the Linux agent job. Signing secrets are withheld from
@@ -599,8 +562,8 @@ jobs:
 
   build-server:
     name: Build server image
-    needs: [build-agents, build-server-binaries, build-macos-pkg, sign-release, sign-edge]
-    if: ${{ !cancelled() && needs.build-agents.result == 'success' && needs.build-server-binaries.result == 'success' && (needs.sign-release.result == 'success' || !(github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v'))) }}
+    needs: [build-agents, build-server-binaries, build-macos-pkg, sign-test-build]
+    if: ${{ !cancelled() && needs.build-server-binaries.result == 'success' && ((github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) || (github.ref_type != 'tag' && needs.build-agents.result == 'success' && needs.sign-test-build.result != 'failure' && needs.sign-test-build.result != 'cancelled')) }}
     runs-on: ubuntu-latest
     # These write scopes live here, not at workflow level, so the leaf build
     # jobs that run fork code (go/npm) never receive them. After the trusted
@@ -633,6 +596,7 @@ jobs:
       # plan that includes artifact attestations. PatchMon still pushes
       # images to GHCR; skip registry attestations here.
       ATTESTATIONS: ${{ github.repository == 'PatchMon/PatchMon' }}
+      RELEASE_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -664,6 +628,7 @@ jobs:
           token: ${{ github.token }}
 
       - name: Download agent binaries
+        if: env.RELEASE_PUBLISH != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: agent-binaries
@@ -675,20 +640,86 @@ jobs:
           name: server-binaries
           path: server-prebuilt/
 
-      - name: Download release signatures
-        if: needs.sign-release.result == 'success' || needs.sign-edge.outputs.signed == 'true'
+      - name: Download signed edge or preview content
+        if: needs.sign-test-build.outputs.signed == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: release-signatures
-          path: ${{ runner.temp }}/release-signatures/
+          name: signed-content
+          path: ${{ runner.temp }}/signed-content/
 
-      - name: Stage release signatures
-        if: needs.sign-release.result == 'success' || needs.sign-edge.outputs.signed == 'true'
+      - name: Stage signed edge or preview content
+        if: needs.sign-test-build.outputs.signed == 'true'
+        env:
+          SSG_VERSION_IN: ${{ needs.sign-test-build.outputs.ssg_version }}
         run: |
           set -euo pipefail
-          cp "$RUNNER_TEMP"/release-signatures/agents/*.sig agents-prebuilt/
-          cp "$RUNNER_TEMP"/release-signatures/ssg/*.sig ssg-signatures/
-          echo "SSG_VERSION=$(cat "$RUNNER_TEMP/release-signatures/ssg-version")" >> "$GITHUB_ENV"
+          printf '%s\n' "$SSG_VERSION_IN" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
+          src="$RUNNER_TEMP/signed-content"
+          for f in "$src"/agents/*; do
+            n="$(basename "$f")"
+            printf '%s\n' "$n" | grep -Eqx 'patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?\.sig' && cp "$f" agents-prebuilt/
+          done
+          for f in "$src"/ssg/*; do
+            n="$(basename "$f")"
+            printf '%s\n' "$n" | grep -Eqx 'ssg-[a-z0-9]+-ds\.xml(\.sig)?' && cp "$f" ssg-prebuilt/
+          done
+          printf '%s\n' "$SSG_VERSION_IN" > ssg-prebuilt/.ssg-version
+          echo "SSG_VERSION=$SSG_VERSION_IN" >> "$GITHUB_ENV"
+
+      - name: Check out trusted release verifier
+        if: env.RELEASE_PUBLISH == 'true'
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-trusted-verify
+          sparse-checkout: agent-source-code
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Go for the verifier
+        if: env.RELEASE_PUBLISH == 'true'
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: '.ci-trusted-verify/agent-source-code/go.mod'
+          cache: false
+
+      - name: Fetch and verify the signed release
+        if: env.RELEASE_PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          in="$RUNNER_TEMP/release"
+          mkdir -p "$in/sigs" "$in/ssg"
+          (cd .ci-trusted-verify/agent-source-code && CGO_ENABLED=0 go build -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$in" \
+            -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' \
+            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz"
+          rm -f "$in"/*.sig
+          tar -tzf "$in/release-signatures-${GITHUB_REF_NAME}.tar.gz" | grep -Evx 'agents/|ssg/|agents/patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?\.sig|ssg/ssg-[a-z0-9]+-ds\.xml\.sig' && { echo "::error::unexpected entry in the signature archive"; exit 1; }
+          tar -tzf "$in/ssg-content-${GITHUB_REF_NAME}.tar.gz" | grep -Evx '\./|\./ssg-[a-z0-9]+-ds\.xml|\./\.ssg-version|\./\.ssg-source' && { echo "::error::unexpected entry in the SCAP content archive"; exit 1; }
+          tar -xzf "$in/release-signatures-${GITHUB_REF_NAME}.tar.gz" -C "$in/sigs" --no-same-owner
+          tar -xzf "$in/ssg-content-${GITHUB_REF_NAME}.tar.gz" -C "$in/ssg" --no-same-owner
+          ssg_version="$(cat "$in/ssg/.ssg-version")"
+          printf '%s\n' "$ssg_version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
+          bins=()
+          for f in "$in"/patchmon-agent-*; do
+            n="$(basename "$f")"
+            printf '%s\n' "$n" | grep -Eqx 'patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?' || continue
+            [ -f "$in/sigs/agents/$n.sig" ] || { echo "::error::${n} has no signature"; exit 1; }
+            cp "$f" agents-prebuilt/
+            cp "$in/sigs/agents/$n.sig" agents-prebuilt/
+            bins+=("agents-prebuilt/$n")
+          done
+          [ "${#bins[@]}" -eq 10 ] || { echo "::error::expected 10 agent binaries, found ${#bins[@]}"; exit 1; }
+          for f in "$in"/ssg/ssg-*-ds.xml; do
+            n="$(basename "$f")"
+            [ -f "$in/sigs/ssg/$n.sig" ] || { echo "::error::${n} has no signature"; exit 1; }
+            cp "$f" "$in/sigs/ssg/$n.sig" ssg-prebuilt/
+          done
+          printf '%s\n' "$ssg_version" > ssg-prebuilt/.ssg-version
+          "$RUNNER_TEMP/patchmon-sign" verify --channel release --production "${bins[@]}" ssg-prebuilt/ssg-*-ds.xml
+          echo "SSG_VERSION=$ssg_version" >> "$GITHUB_ENV"
 
       # Optional: the image ships without macOS artefacts if the macOS job failed.
       - name: Download darwin agent binaries
@@ -994,8 +1025,8 @@ jobs:
   # race over which assets exist yet.
   release-assets:
     name: Publish release binaries, checksums and provenance
-    needs: [build-agents, build-server-binaries, build-macos-pkg]
-    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.build-agents.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    needs: [build-server-binaries, build-macos-pkg, build-server]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && needs.build-server.result == 'success' && needs.build-server-binaries.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1018,11 +1049,18 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Download agent binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: agent-binaries
-          path: dist/
+      - name: Download signed agent binaries from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist "$RUNNER_TEMP/sigs"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D dist -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*'
+          rm -f dist/*.sig
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz"
+          tar -tzf "$RUNNER_TEMP/release-signatures-${GITHUB_REF_NAME}.tar.gz" | grep -Evx 'agents/|ssg/|agents/patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?\.sig|ssg/ssg-[a-z0-9]+-ds\.xml\.sig' && { echo "::error::unexpected entry in the signature archive"; exit 1; }
+          tar -xzf "$RUNNER_TEMP/release-signatures-${GITHUB_REF_NAME}.tar.gz" -C "$RUNNER_TEMP/sigs" --no-same-owner
+          cp "$RUNNER_TEMP"/sigs/agents/*.sig dist/
 
       - name: Download server binaries
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -1049,7 +1087,11 @@ jobs:
             *) echo "::error::expected 0 or 2 darwin binaries, found ${darwin}"; exit 1 ;;
           esac
           expected=$((14 + darwin))
-          found=$(ls patchmon-* | wc -l)
+          found=$(find . -maxdepth 1 -name 'patchmon-*' ! -name '*.sig' | wc -l)
+          for f in patchmon-agent-linux-* patchmon-agent-freebsd-* patchmon-agent-windows-*; do
+            case "$f" in *.sig) continue ;; esac
+            [ -f "$f.sig" ] || { echo "::error::${f} has no release signature"; exit 1; }
+          done
           if [ "$found" -ne "$expected" ]; then
             echo "::error::expected ${expected} binaries, found ${found}"
             ls -la
@@ -1057,6 +1099,7 @@ jobs:
           fi
 
           for f in patchmon-*; do
+            case "$f" in *.sig) continue ;; esac
             chmod +x "$f"
             case "$f" in
               *windows*) pattern="PE32|MS Windows" ;;
