@@ -673,15 +673,33 @@ func (o *Options) checkEffectiveUser() error {
 	return nil
 }
 
+var execDirectives = map[string]bool{
+	"ExecCondition": true, "ExecStartPre": true, "ExecStart": true, "ExecStartPost": true,
+	"ExecReload": true, "ExecStop": true, "ExecStopPost": true,
+}
+
 func privilegedExecLine(unit string) string {
+	var lines []string
+	cur := ""
 	for _, raw := range strings.Split(unit, "\n") {
-		line := strings.TrimSpace(raw)
+		if strings.HasSuffix(raw, "\\") {
+			cur += strings.TrimSuffix(raw, "\\") + " "
+			continue
+		}
+		lines = append(lines, cur+raw)
+		cur = ""
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	for _, l := range lines {
+		line := strings.TrimSpace(l)
 		key, val, ok := strings.Cut(line, "=")
-		if !ok || !strings.HasPrefix(strings.TrimSpace(key), "Exec") {
+		if !ok || !execDirectives[strings.TrimSpace(key)] {
 			continue
 		}
 		val = strings.TrimSpace(val)
-		prefix := val[:len(val)-len(strings.TrimLeft(val, "@-:+!|"))]
+		prefix := val[:len(val)-len(strings.TrimLeft(val, "@-:+!| \t"))]
 		if strings.ContainsAny(prefix, "+!") {
 			return line
 		}

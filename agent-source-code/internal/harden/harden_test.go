@@ -492,3 +492,39 @@ func TestFailedReconversionKeepsAnExistingMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivilegedExecLine(t *testing.T) {
+	cases := map[string]bool{
+		"ExecStart=+/bin/x":                                   true,
+		"ExecStart=\\\n  !!/bin/x":                            true,
+		"ExecStartPre=-\\\n+/bin/x":                           true,
+		"ExecPaths=+/usr/bin":                                 false,
+		"NoExecPaths=!/tmp":                                   false,
+		"ExecStart=/bin/x --flag=+1":                          false,
+		"# ExecStart=+/bin/x":                                 false,
+		"ExecStart=/usr/local/bin/patchmon-agent \\\n  serve": false,
+	}
+	for unit, want := range cases {
+		if got := privilegedExecLine(unit+"\n") != ""; got != want {
+			t.Errorf("%q: got %v, want %v", unit, got, want)
+		}
+	}
+}
+
+func TestRunAsRootEnvExplainsTheNextStart(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, privileged.PolicyPath, "mode: full\n", 0o644)
+	opts := h.options()
+	opts.RunAsRootEnv = true
+	res, err := Run(opts)
+	if err != nil || res.Converted || !strings.Contains(res.Skipped, "the next service start converts this host") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	h2 := newFakeHost(t, InitSystemd)
+	opts2 := h2.options()
+	opts2.RunAsRootEnv = true
+	res2, err := Run(opts2)
+	if err != nil || res2.Skipped != "PATCHMON_RUN_AS_ROOT=1 is set" {
+		t.Fatalf("res=%+v err=%v", res2, err)
+	}
+}
