@@ -61,6 +61,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      HAS_AGENT_SIGNING: ${{ github.event_name != 'pull_request_target' && secrets.AGENT_SIGNING_KEY != '' }}
     # Same-repo PRs always run. A fork PR runs only on the labelling EVENT that
     # adds exactly `approved-for-build` (an exact `==`, not a substring match),
     # never on mere label presence, so a push after approval cannot reuse it.
@@ -124,6 +126,28 @@ jobs:
               -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=$VERSION" \
               -o "../agents-prebuilt/patchmon-agent-${GOOS}-${GOARCH}${SUFFIX}" ./cmd/patchmon-agent
           done
+
+      - name: Refuse to ship unsigned agent binaries on a release tag
+        if: github.ref_type == 'tag' && env.HAS_AGENT_SIGNING != 'true'
+        run: |
+          echo "::error::Release tag without the AGENT_SIGNING_KEY secret; agents running as patchmon would refuse this release."
+          exit 1
+
+      - name: Sign agent binaries
+        if: env.HAS_AGENT_SIGNING == 'true'
+        working-directory: agent-source-code
+        env:
+          CGO_ENABLED: 0
+          PATCHMON_AGENT_SIGNING_KEY: ${{ secrets.AGENT_SIGNING_KEY }}
+          VERSION: ${{ steps.ctx.outputs.version }}
+        run: |
+          set -euo pipefail
+          go build -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign
+          "$RUNNER_TEMP/patchmon-sign" sign --version "$VERSION" ../agents-prebuilt/patchmon-agent-*
+
+      - name: Note unsigned agent binaries
+        if: env.HAS_AGENT_SIGNING != 'true'
+        run: echo "::warning::AGENT_SIGNING_KEY is not available, so the agent binaries are unsigned."
 
       - name: Upload agent binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

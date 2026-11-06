@@ -16,6 +16,10 @@
 #                                          # the auto-update path)
 #   ./docker/build.sh --tag mytag          # image tag (default: local)
 #   ./docker/build.sh --skip-agents        # reuse whatever is in agents-prebuilt/
+#
+# Release signing: PATCHMON_AGENT_SIGNING_KEY (base64 seed) signs every staged
+# agent binary into agents-prebuilt/*.sig. PATCHMON_AGENT_TRUSTED_KEY (base64
+# public key) is compiled into the agents as an extra trusted key for e2e builds.
 # =============================================================================
 
 set -euo pipefail
@@ -78,7 +82,7 @@ else
   echo "==> Building agent binaries"
   agent_targets=(build-linux build-freebsd build-windows)
   [ "$ON_DARWIN" = "true" ] && agent_targets+=(build-darwin)
-  make -C agent-source-code "${agent_targets[@]}" VERSION="$VERSION"
+  make -C agent-source-code "${agent_targets[@]}" VERSION="$VERSION" AGENT_TRUSTED_KEY="${PATCHMON_AGENT_TRUSTED_KEY:-}"
   if [ "$ON_DARWIN" = "true" ]; then
     for f in agent-source-code/build/patchmon-agent-darwin-arm64 agent-source-code/build/patchmon-agent-darwin-amd64; do
       if [ -n "${SIGN_APP_IDENTITY:-}" ]; then
@@ -110,6 +114,20 @@ if [ ${#agent_bins[@]} -eq 0 ]; then
 fi
 cp -f "${agent_bins[@]}" agents-prebuilt/
 echo "==> Staged ${#agent_bins[@]} agent binaries"
+rm -f agents-prebuilt/*.sig
+if [ -n "${PATCHMON_AGENT_SIGNING_KEY:-}" ]; then
+  echo "==> Signing agent binaries"
+  sign_tool="$ROOT/agent-source-code/build/patchmon-sign"
+  (cd agent-source-code && CGO_ENABLED=0 go build -buildvcs=false -o "$sign_tool" ./cmd/patchmon-sign)
+  sign_bins=()
+  for f in agents-prebuilt/patchmon-agent-*; do
+    case "$f" in *.sig) ;; *) sign_bins+=("$f") ;; esac
+  done
+  "$sign_tool" sign --version "$VERSION" "${sign_bins[@]}"
+else
+  echo "warning: PATCHMON_AGENT_SIGNING_KEY is not set, so the agent binaries are unsigned." >&2
+  echo "  Agents running as the patchmon user refuse unsigned updates." >&2
+fi
 macos_pkg=agent-source-code/packaging/macos/build/PatchMonAgent.pkg
 if [ -f "$macos_pkg" ]; then
   pkg_version=""

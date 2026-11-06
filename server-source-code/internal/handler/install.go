@@ -1125,7 +1125,7 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 	}
 
 	downloadURL := fmt.Sprintf("/api/v1/hosts/agent/download?arch=%s&os=%s", architecture, osParam)
-	JSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"currentVersion":           agentVersion,
 		"latestVersion":            serverVersionNorm,
 		"hasUpdate":                hasUpdate,
@@ -1137,7 +1137,11 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		"architecture":             architecture,
 		"agentType":                "go",
 		"hash":                     binaryInfo.Hash,
-	})
+	}
+	if sig := util.ReadAgentSignature(binaryPath); sig != "" {
+		resp["signature"] = sig
+	}
+	JSON(w, http.StatusOK, resp)
 }
 
 // ServeAgentDownload handles GET /api/v1/hosts/agent/download.
