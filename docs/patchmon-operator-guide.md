@@ -4397,8 +4397,13 @@ The helper never accepts a command line. The agent sends a typed request (for ex
 **How a host is converted**
 
 - **Fresh install:** the install script runs `patchmon-agent harden` before it starts the service.
-- **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand.
-- **Re-running:** `sudo patchmon-agent harden` is safe to run again. If any step fails, the agent service is left running as root and the reason is written to the agent log.
+- **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand. It only converts when its own service manager started it: systemd (which sets `INVOCATION_ID`) or OpenRC's `supervise-daemon`. Hosts with systemd older than 232, such as CentOS 7 and Ubuntu 16.04, do not set `INVOCATION_ID` and are not converted automatically; run `sudo patchmon-agent harden` on them by hand.
+- **Re-running:** `sudo patchmon-agent harden` is safe to run again. If any step fails, the agent service is left running as root and the reason is printed and written to the agent log.
+- **Re-installing:** on a host that is already converted, the install script keeps the `patchmon` service. If `harden` fails there, the script stops with an error instead of switching the agent back to root.
+
+**Root commands on a converted host**
+
+Once a host is converted, `patchmon-agent serve`, `update-agent` and `check-version` refuse to run as root, so a root copy of the agent cannot run beside the service or replace its binary. Manage the agent with `systemctl restart patchmon-agent` or `rc-service patchmon-agent restart`. `harden`, `ping`, `report` and `diagnostics` still work as root and log to the terminal.
 
 **File layout**
 
@@ -4420,7 +4425,7 @@ The helper never accepts a command line. The agent sends a typed request (for ex
 
 **Host policy: `/etc/patchmon/policy.yaml`**
 
-Only root can change this file. The helper reads it on every request, so changes apply straight away.
+Only root can change this file. The helper reads it on every request, so changes apply straight away, except `allow_docker_socket`: see its row below.
 
 ```yaml
 mode: full                  # full | security-only | report-only
@@ -4428,15 +4433,17 @@ run_as_root: false          # true keeps the agent running as root
 allow_compliance: true      # OpenSCAP install, scans and content updates; Docker Bench
 allow_remediation: true     # OpenSCAP remediation
 allow_docker_socket: false  # add patchmon to the docker group
+allow_remote_scap_fetch: false  # let OpenSCAP fetch remote resources during a scan
 ```
 
 | Key | Default | Effect |
 |---|---|---|
 | `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work |
 | `run_as_root` | `false` | `true` skips conversion, so the agent keeps running as root |
-| `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work through the helper |
-| `allow_remediation` | `true` | Allows OpenSCAP remediation. Remediation is always refused when the SCAP content came from the PatchMon server rather than the distribution |
-| `allow_docker_socket` | `false` | Adds `patchmon` to the `docker` group. Membership of that group is equivalent to root. On an upgraded host it is set to `true` when the Docker integration was already enabled |
+| `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work through the helper. In `security-only` mode, OpenSCAP installs, content updates and Docker Bench need it written explicitly |
+| `allow_remediation` | `true` | Allows OpenSCAP remediation with trusted content (see [Signed SCAP content](#agent-privilege-separation)) |
+| `allow_docker_socket` | `false` | Adds `patchmon` to the `docker` group. Membership of that group is equivalent to root. On an upgraded host it is set to `true` when the Docker integration was already enabled. Group membership is applied when the agent starts, so after setting it to `true` restart the agent (`systemctl restart patchmon-agent`) with the Docker integration enabled. Setting it back to `false` does not remove the membership: run `sudo gpasswd -d patchmon docker` (`sudo delgroup patchmon docker` on Alpine) and restart the agent |
+| `allow_remote_scap_fetch` | `false` | Lets OpenSCAP fetch remote resources that the content references during a scan. Off by default, so a scan uses only local content |
 
 If the file is missing, these defaults apply. A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
 
@@ -4449,7 +4456,26 @@ Setting `run_as_root: true` on a host that is already converted does not change 
 
 **Signed updates**
 
-An agent running as `patchmon` only installs updates that carry a valid release signature. The PatchMon server serves the signature (`<binary>.sig`) next to each agent binary. The helper checks the signature against the release keys built into the agent, checks that the binary's SHA-256, operating system, architecture and version match what was signed, refuses a version older than the one running, and checks that the new binary reports the signed version before it replaces the old one. An update without a valid signature is refused, and the agent keeps running its current version.
+An agent running as `patchmon` only installs updates that carry a valid release signature. The PatchMon server serves the signature (`<binary>.sig`) next to each agent binary. When the server offers no signature, the agent does not download the update at all and logs this once for that version. Otherwise the agent checks the signature against the release keys built into it, and the binary's SHA-256, operating system and architecture, before it writes the download to disk or runs it. The helper then checks all of that again, refuses a version older than the one running, and checks that the new binary reports the signed version before it replaces the old one. Signatures are bound to the PatchMon edition, so a signature made for another edition is never accepted. Test and preview builds (from `main` and pull requests) are signed with a separate key that production agents never trust, so a preview image cannot update a production agent. An update without a valid signature is refused, and the agent keeps running its current version.
+
+**Signed SCAP content**
+
+On a converted host, the helper only scans or remediates with SCAP content it can trust:
+
+- content the PatchMon server supplied, which must carry a valid signature made with the same release keys. The helper installs it into `/usr/local/share/patchmon/ssg/`, records its SHA-256 in a file only root can read, and checks that hash again before every use; or
+- content a distribution package installed and that the package manager reports as unmodified (`dpkg --verify` or `rpm -V`).
+
+Anything else, such as datastreams an older agent running as root copied into `/usr/share/xml/scap/ssg/content/`, is refused. The agent then fetches signed content from the server and tries again. A server image built without signed content cannot update converted hosts' SCAP content, so their scans report that the content is not trusted. Hosts where the agent runs as root are unchanged.
+
+**Release key rotation**
+
+The release public keys are built into the agent. To rotate:
+
+1. Generate the new key pair offline and add the new public key to the agent's list of production keys, keeping the old one.
+2. Release that version signed with the old key. Agents running it now trust both keys.
+3. Once your fleet runs that release, sign the next release with the new key, and in a later release remove the old public key.
+
+An agent that skips the release with both keys cannot verify an update signed only with the new key. Update it by re-running the install script.
 
 **Docker registry logins**
 
@@ -4466,8 +4492,9 @@ ls -l /run/patchmon/helper.sock              # should be srw-rw---- root patchmo
 ```
 
 - **A patch run fails with "privileged helper unavailable":** on systemd run `sudo systemctl enable --now patchmon-helper.socket`; on OpenRC run `sudo rc-service patchmon-helper restart`.
-- **A request is refused by host policy:** the message names the `policy.yaml` key or mode. Change the file as root; no restart is needed.
-- **Updates are refused:** the server has no `.sig` file for the binary, or the binary was not signed with a trusted release key. Check the helper log.
+- **A request is refused by host policy:** the message names the `policy.yaml` key or mode. Change the file as root; no restart is needed, except for `allow_docker_socket`.
+- **Updates are refused:** the server has no `.sig` file for the binary, or the binary was not signed with a trusted release key. Check the agent log and the helper log.
+- **A scan reports that the SCAP content is not trusted:** the server has no signed content for this host's datastream. Use a server image built with signed content, then trigger an SSG update from the host's Compliance tab.
 - **The agent still runs as root after an upgrade:** check the agent log for a `harden` message, fix the cause and run `sudo patchmon-agent harden`.
 
 ### Table of Contents
