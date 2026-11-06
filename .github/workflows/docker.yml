@@ -674,10 +674,7 @@ jobs:
           sparse-checkout: .github/actions
           persist-credentials: false
 
-      # Resolves the version and, on a release tag, writes the release notes
-      # from the GitHub release into release_notes_data/ so //go:embed compiles
-      # them into the image. Nothing is committed.
-      - name: Resolve version and inject release notes
+      - name: Resolve version
         id: ctx
         uses: ./.ci-trusted/.github/actions/release-context
         with:
@@ -776,15 +773,11 @@ jobs:
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
         with:
-          images: ${{ env.REGISTRY }}/${{ github.repository }}-server
-          # `latest=auto` tags release builds (semver pushes) as `:latest` but
-          # leaves branch/edge builds alone.
+          # Edge images go to their own package so this job's token never writes release tags.
+          images: ${{ env.REGISTRY }}/${{ github.repository }}-server-edge
           flavor: |
-            latest=auto
+            latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
             type=edge,branch=main
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
@@ -804,7 +797,7 @@ jobs:
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
             type=ref,event=pr,prefix=pr-
 
-      - name: Build and push server image to GHCR (main/tags only)
+      - name: Build and push server image to GHCR (main only)
         id: build
         if: github.event_name != 'pull_request_target' && steps.meta.outputs.tags != ''
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
@@ -863,7 +856,7 @@ jobs:
         env:
           REPO: ${{ github.repository }}
         run: |
-          echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server" >> "$GITHUB_OUTPUT"
+          echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server-edge" >> "$GITHUB_OUTPUT"
           echo "staging=${HARBOR_REGISTRY}/pr/patchmon-server" >> "$GITHUB_OUTPUT"
 
       # Source-side SBOM. This is not redundant with the image scan below:
@@ -955,7 +948,7 @@ jobs:
           # the image has already been built and pushed, which made the job look
           # like a build failure when it was not.
           #
-          # On main and tags the GHCR step above already exports to this exact
+          # On main the GHCR step above already exports to this exact
           # scope from an identical build, so exporting again here would just
           # repeat ~50s of "preparing build cache for export" for no benefit.
           #
@@ -1040,9 +1033,6 @@ jobs:
             ```
 
 
-  # Release artefacts. Runs only on a tag, and takes its binaries from the two
-  # build jobs above rather than the release page, so there is no cross-workflow
-  # race over which assets exist yet.
   # Release publish runs only. Pushes to GHCR with the token held in the release-publish
   # environment, so no GITHUB_TOKEN in a publish run can write packages.
   release-image:
@@ -1053,6 +1043,8 @@ jobs:
     environment: release-publish
     permissions:
       contents: read
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -1060,20 +1052,20 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Check out trusted release-context action
+      - name: Check out the trusted verifier
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.sha }}
-          path: .ci-trusted
-          sparse-checkout: .github/actions
+          path: .ci-trusted-verify
+          sparse-checkout: agent-source-code
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Resolve version
-        id: ctx
-        uses: ./.ci-trusted/.github/actions/release-context
+      - name: Set up Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
         with:
-          token: ${{ github.token }}
-          fetch-notes: 'false'
+          go-version-file: '.ci-trusted-verify/agent-source-code/go.mod'
+          cache: false
 
       - name: Require empty staging directories
         run: |
@@ -1118,6 +1110,39 @@ jobs:
           printf '%s\n' "$SSG_VERSION_IN" > ssg-prebuilt/.ssg-version
           echo "SSG_VERSION=$SSG_VERSION_IN" >> "$GITHUB_ENV"
 
+      - name: Verify the staged signatures again
+        run: |
+          set -euo pipefail
+          (cd .ci-trusted-verify/agent-source-code && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
+          bins=()
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe; do
+            bins+=("agents-prebuilt/patchmon-agent-${target}")
+          done
+          ds=(ssg-prebuilt/ssg-*-ds.xml)
+          [ -f "${ds[0]}" ] || { echo "::error::no datastreams staged"; exit 1; }
+          for f in "${ds[@]}"; do [ -f "$f.sig" ] || { echo "::error::$f has no signature"; exit 1; }; done
+          "$RUNNER_TEMP/patchmon-sign" verify --channel release --production "${bins[@]}" "${ds[@]}"
+          rm -rf .ci-trusted-verify
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: linux/arm64
+          cache-image: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          driver-opts: image=moby/buildkit@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+          cache-binary: false
+
+      - name: Resolve image name
+        id: img
+        env:
+          REPO: ${{ github.repository }}
+        run: echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server" >> "$GITHUB_OUTPUT"
+
       - name: Require the release registry token
         env:
           HAS_TOKEN: ${{ secrets.RELEASE_GHCR_TOKEN != '' && secrets.RELEASE_GHCR_USERNAME != '' }}
@@ -1130,28 +1155,10 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.RELEASE_GHCR_USERNAME }}
           password: ${{ secrets.RELEASE_GHCR_TOKEN }}
+          logout: true
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
-        with:
-          platforms: linux/arm64
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-
-      - name: Extract metadata (tags, labels) for GHCR
-        id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
-        with:
-          images: ${{ env.REGISTRY }}/${{ github.repository }}-server
-          flavor: |
-            latest=auto
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-
-      - name: Build and push the release image (no build cache)
+      # Pushed by digest only; release-promote.yml adds the version tags after sign-release.sh checks the draft.
+      - name: Build and push the release image by digest
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -1160,12 +1167,50 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: |
             SSG_VERSION=${{ env.SSG_VERSION }}
-          push: true
           no-cache: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
           provenance: false
-          outputs: type=image,compression=gzip,force-compression=true
+          outputs: type=image,name=${{ steps.img.outputs.ghcr }},push-by-digest=true,name-canonical=true,push=true,compression=gzip,force-compression=true
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout "$REGISTRY"
+
+      - name: Record the image digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::no image digest"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/image-digest"
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/image-digest/digest"
+
+      - name: Upload the image digest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-image-digest
+          path: ${{ runner.temp }}/image-digest/
+
+  release-sbom:
+    name: Generate release SBOMs
+    needs: release-image
+    if: ${{ !cancelled() && needs.release-image.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Log in to container registry (GHCR)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Resolve image name
         id: img
@@ -1184,7 +1229,7 @@ jobs:
       - name: Generate image SBOM
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
-          image: ${{ steps.img.outputs.ghcr }}@${{ steps.build.outputs.digest }}
+          image: ${{ steps.img.outputs.ghcr }}@${{ needs.release-image.outputs.digest }}
           format: cyclonedx-json
           output-file: sbom-image.cdx.json
           upload-artifact: false
@@ -1192,7 +1237,7 @@ jobs:
       - name: Upload SBOMs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: sbom-server-${{ steps.ctx.outputs.version }}
+          name: sbom-server-${{ github.ref_name }}
           path: |
             sbom-image.cdx.json
             sbom-source.cdx.json

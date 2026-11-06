@@ -48,7 +48,7 @@ Update the in-document TOC list to match — there's no separate manifest.
 Release notes are **not** a book here, and they are not authored in this repo.
 
 They are written in the body of the GitHub release, and nowhere else.
-Publishing the release creates the tag; CI then reads the body back and writes
+The release is kept as a draft while it is built; CI reads the body back and writes
 
     server-source-code/internal/handler/release_notes_data/RELEASE_NOTES_<version>.md
 
