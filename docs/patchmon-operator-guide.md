@@ -4454,6 +4454,10 @@ If the file is missing, these defaults apply. A file that is not owned by root, 
 
 Setting `run_as_root: true` on a host that is already converted does not change it back. Re-run the install script with `PATCHMON_RUN_AS_ROOT=1` to return to a root agent.
 
+If the service manager starts the agent as root on a converted host (for example because the unit file was replaced), the agent converts the host back. If that conversion fails, the agent logs the reason and exits with status 78 rather than running as root, and systemd does not restart it (`RestartPreventExitStatus=78`). Fix the cause shown in `journalctl -u patchmon-agent` and run `sudo systemctl restart patchmon-agent`.
+
+Conversion also checks the user systemd actually runs the agent as. A drop-in under `/etc/systemd/system/patchmon-agent.service.d/` that sets `User=root` stops the conversion and leaves the previous unit in place. Remove that drop-in, or set `run_as_root: true` if the agent should run as root.
+
 **Signed updates**
 
 An agent running as `patchmon` only installs updates that carry a valid release signature. The PatchMon server serves the signature (`<binary>.sig`) next to each agent binary. When the server offers no signature, the agent does not download the update at all and logs this once for that version. Otherwise the agent checks the signature against the release keys built into it, and the binary's SHA-256, operating system and architecture, before it writes the download to disk or runs it. The helper then checks all of that again, refuses a version older than the one running, and checks that the new binary reports the signed version before it replaces the old one. Signatures are bound to the PatchMon edition, so a signature made for another edition is never accepted. Builds from `main` and pull request previews are signed with two further keys, one each, that release agents never trust; a `main` build does not trust preview signatures either. A test image therefore cannot update a production agent. An update without a valid signature is refused, and the agent keeps running its current version.
@@ -4469,13 +4473,13 @@ Anything else, such as datastreams an older agent running as root copied into `/
 
 **How releases are signed**
 
-The release key never leaves an offline machine. When a release tag is pushed, the build publishes the agents and SCAP content to the release unsigned and builds no image. A maintainer then runs `docker/sign-release.sh vX.Y.Z` on their own machine: it checks, without running them, that every agent was built from the tag's commit with the tag's version and no extra build options, signs the agents and datastreams, checks the signatures against the release keys, uploads them, and starts the image build. That build verifies every signature against the release keys and refuses to continue if any is missing or invalid. Each agent binary on the release page has its `.sig` file beside it.
+The release signing key is never stored on GitHub or in CI. A release is prepared as a draft GitHub release with its notes, and its tag is pushed. A maintainer then runs `docker/sign-release.sh <tag> <commit>` on their own machine. The script does not use anything already attached to the release: it checks that the tag points at that commit and that the commit is on `main`, builds every Linux, FreeBSD and Windows agent from a clean checkout of that commit, checks that the release keys built into that commit are exactly the maintainer's key, refuses any agent that contains a development, edge or preview key, downloads the SCAP content from ComplianceAsCode and checks it against the published checksum, and signs the agents and datastreams. It uploads them to the draft and starts the image build. That build verifies every signature against the release keys and stops if any is missing or invalid, and the release is published only after it succeeds. Each Linux, FreeBSD and Windows agent on the release page has its `.sig` file beside it. macOS agents are not signed this way.
 
 **Release key rotation**
 
 The release public keys are built into the agent. To rotate:
 
-1. Generate the new key pair offline and add the new public key to the agent's list of production keys, keeping the old one.
+1. Generate the new key pair on the signing machine and add the new public key to the agent's list of production keys, keeping the old one.
 2. Release that version signed with the old key. Agents running it now trust both keys.
 3. Once your fleet runs that release, sign the next release with the new key, and in a later release remove the old public key.
 
@@ -4952,6 +4956,7 @@ User=root
 ExecStart=/usr/local/bin/patchmon-agent serve
 Restart=always
 RestartSec=10
+RestartPreventExitStatus=78
 WorkingDirectory=/etc/patchmon
 
 # Logging
