@@ -27,7 +27,9 @@ const usage = `usage:
   patchmon-sign sign-ssg --channel release|edge|preview --version V <datastream>...
                                             sign SCAP datastreams with the same key
   patchmon-sign verify --channel release|edge|preview (--key <public-b64> [--key ...] | --production) <file>...
-                                            each file must verify against one of the keys`
+                                            each file must verify against one of the keys
+  patchmon-sign public-key                  print the public key of the seed in $` + keyEnv + `
+  patchmon-sign production-keys             print the ProductionKeys compiled into this tool`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -44,6 +46,10 @@ func main() {
 		err = signSSG(os.Args[2:])
 	case "verify":
 		err = verify(os.Args[2:])
+	case "public-key":
+		err = publicKey(os.Args[2:])
+	case "production-keys":
+		err = productionKeys(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -74,6 +80,35 @@ func keygen(args []string) error {
 		return err
 	}
 	fmt.Println(release.EncodePublicKey(pub))
+	return nil
+}
+
+func publicKey(args []string) error {
+	if len(args) != 0 {
+		return errors.New("public-key takes no arguments")
+	}
+	seed, err := seedFromEnv()
+	if err != nil {
+		return err
+	}
+	if len(seed) != ed25519.SeedSize {
+		return fmt.Errorf("%s is not a %d-byte Ed25519 seed", keyEnv, ed25519.SeedSize)
+	}
+	pub, ok := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	if !ok {
+		return errors.New("could not derive the public key")
+	}
+	fmt.Println(release.EncodePublicKey(pub))
+	return nil
+}
+
+func productionKeys(args []string) error {
+	if len(args) != 0 {
+		return errors.New("production-keys takes no arguments")
+	}
+	for _, k := range release.ProductionKeys {
+		fmt.Println(k)
+	}
 	return nil
 }
 
