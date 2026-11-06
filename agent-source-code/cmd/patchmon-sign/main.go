@@ -22,13 +22,13 @@ const keyEnv = "PATCHMON_AGENT_SIGNING_KEY"
 
 const usage = `usage:
   patchmon-sign keygen <private-key-file>   write a new seed (0600) and print the public key
-  patchmon-sign sign --channel release|edge|preview --version V [--os O --arch A] <binary>...
-                                            sign with the base64 seed in $` + keyEnv + `
-  patchmon-sign sign-ssg --channel release|edge|preview --version V <datastream>...
+  patchmon-sign sign [--key-file F] --channel release|edge|preview --version V [--os O --arch A] <binary>...
+                                            sign with the base64 seed in F, or in $` + keyEnv + ` without --key-file
+  patchmon-sign sign-ssg [--key-file F] --channel release|edge|preview --version V <datastream>...
                                             sign SCAP datastreams with the same key
   patchmon-sign verify --channel release|edge|preview (--key <public-b64> [--key ...] | --production) <file>...
                                             each file must verify against one of the keys
-  patchmon-sign public-key                  print the public key of the seed in $` + keyEnv + `
+  patchmon-sign public-key [--key-file F]   print the public key of the seed
   patchmon-sign production-keys             print the ProductionKeys compiled into this tool`
 
 func main() {
@@ -84,15 +84,20 @@ func keygen(args []string) error {
 }
 
 func publicKey(args []string) error {
-	if len(args) != 0 {
+	fs := flag.NewFlagSet("public-key", flag.ContinueOnError)
+	keyFile := fs.String("key-file", "", "file holding the base64 seed")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
 		return errors.New("public-key takes no arguments")
 	}
-	seed, err := seedFromEnv()
+	seed, err := loadSeed(*keyFile)
 	if err != nil {
 		return err
 	}
 	if len(seed) != ed25519.SeedSize {
-		return fmt.Errorf("%s is not a %d-byte Ed25519 seed", keyEnv, ed25519.SeedSize)
+		return fmt.Errorf("the signing key is not a %d-byte Ed25519 seed", ed25519.SeedSize)
 	}
 	pub, ok := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
 	if !ok {
@@ -137,6 +142,7 @@ func fileSHA256(path string) (string, error) {
 
 func sign(args []string) error {
 	fs := flag.NewFlagSet("sign", flag.ContinueOnError)
+	keyFile := fs.String("key-file", "", "file holding the base64 seed")
 	track := fs.String("channel", "", "signing channel: release or edge")
 	version := fs.String("version", "", "release version")
 	goos := fs.String("os", "", "target OS (default: from the file name)")
@@ -147,7 +153,7 @@ func sign(args []string) error {
 	if *version == "" || fs.NArg() == 0 || !validTrack(*track) {
 		return errors.New("sign needs --channel release|edge|preview, --version and at least one binary")
 	}
-	seed, err := seedFromEnv()
+	seed, err := loadSeed(*keyFile)
 	if err != nil {
 		return err
 	}
@@ -176,16 +182,25 @@ func sign(args []string) error {
 	return nil
 }
 
-func seedFromEnv() ([]byte, error) {
-	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv(keyEnv)))
+func loadSeed(keyFile string) ([]byte, error) {
+	raw, source := os.Getenv(keyEnv), keyEnv
+	if keyFile != "" {
+		data, err := os.ReadFile(keyFile)
+		if err != nil {
+			return nil, err
+		}
+		raw, source = string(data), keyFile
+	}
+	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
 	if err != nil || len(seed) == 0 {
-		return nil, fmt.Errorf("%s is not set to a base64 signing key", keyEnv)
+		return nil, fmt.Errorf("%s does not hold a base64 signing key", source)
 	}
 	return seed, nil
 }
 
 func signSSG(args []string) error {
 	fs := flag.NewFlagSet("sign-ssg", flag.ContinueOnError)
+	keyFile := fs.String("key-file", "", "file holding the base64 seed")
 	track := fs.String("channel", "", "signing channel: release or edge")
 	version := fs.String("version", "", "SCAP content version")
 	if err := fs.Parse(args); err != nil {
@@ -194,7 +209,7 @@ func signSSG(args []string) error {
 	if *version == "" || fs.NArg() == 0 || !validTrack(*track) {
 		return errors.New("sign-ssg needs --channel release|edge|preview, --version and at least one datastream")
 	}
-	seed, err := seedFromEnv()
+	seed, err := loadSeed(*keyFile)
 	if err != nil {
 		return err
 	}
