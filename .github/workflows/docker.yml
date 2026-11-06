@@ -215,7 +215,10 @@ jobs:
           echo "ssg_version=$ssg_version" >> "$GITHUB_OUTPUT"
           TAG="$GITHUB_REF_NAME" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq '.[] | select(.tag_name == env.TAG) | .body' > "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
-          [ -n "$(tr -d '[:space:]' < "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md")" ] || { echo "::error::the draft release for ${GITHUB_REF_NAME} has no notes"; exit 1; }
+          case "$GITHUB_REF_NAME" in
+            *-*) ;;
+            *) [ -n "$(tr -d '[:space:]' < "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md")" ] || { echo "::error::the draft release for ${GITHUB_REF_NAME} has no notes"; exit 1; } ;;
+          esac
 
       - name: Upload the verified release
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -545,7 +548,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: "package.json"
-          cache: "npm"
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
 
       # Built once for every architecture: the output is static JS/CSS/HTML and
       # is embedded into each binary by //go:embed.
@@ -562,6 +565,7 @@ jobs:
         with:
           go-version-file: 'server-source-code/go.mod'
           cache-dependency-path: 'server-source-code/go.sum'
+          cache: ${{ github.ref_type != 'tag' }}
 
       # A release needs all four architectures for the release page. Every other
       # event only needs the two the image is built for, so PRs do not pay for
@@ -615,8 +619,8 @@ jobs:
 
   build-server:
     name: Build server image
-    needs: [build-agents, build-server-binaries, build-macos-pkg, sign-test-build, verify-release]
-    if: ${{ !cancelled() && needs.build-server-binaries.result == 'success' && ((github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish && needs.verify-release.result == 'success') || (github.ref_type != 'tag' && needs.build-agents.result == 'success' && needs.sign-test-build.result != 'failure' && needs.sign-test-build.result != 'cancelled')) }}
+    needs: [build-agents, build-server-binaries, build-macos-pkg, sign-test-build]
+    if: ${{ !cancelled() && needs.build-server-binaries.result == 'success' && github.ref_type != 'tag' && needs.build-agents.result == 'success' && needs.sign-test-build.result != 'failure' && needs.sign-test-build.result != 'cancelled' }}
     runs-on: ubuntu-latest
     # These write scopes live here, not at workflow level, so the leaf build
     # jobs that run fork code (go/npm) never receive them. After the trusted
@@ -649,7 +653,6 @@ jobs:
       # plan that includes artifact attestations. PatchMon still pushes
       # images to GHCR; skip registry attestations here.
       ATTESTATIONS: ${{ github.repository == 'PatchMon/PatchMon' }}
-      RELEASE_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -679,7 +682,6 @@ jobs:
         uses: ./.ci-trusted/.github/actions/release-context
         with:
           token: ${{ github.token }}
-          fetch-notes: ${{ env.RELEASE_PUBLISH == 'true' && 'false' || 'true' }}
 
       - name: Require empty staging directories
         run: |
@@ -693,7 +695,6 @@ jobs:
           mkdir agents-prebuilt ssg-prebuilt
 
       - name: Download agent binaries
-        if: env.RELEASE_PUBLISH != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: agent-binaries
@@ -723,32 +724,6 @@ jobs:
           for f in "$src"/agents/*; do
             n="$(basename "$f")"
             printf '%s\n' "$n" | grep -Eqx 'patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?\.sig' && cp "$f" agents-prebuilt/
-          done
-          for f in "$src"/ssg/*; do
-            n="$(basename "$f")"
-            printf '%s\n' "$n" | grep -Eqx 'ssg-[a-z0-9]+-ds\.xml(\.sig)?' && cp "$f" ssg-prebuilt/
-          done
-          printf '%s\n' "$SSG_VERSION_IN" > ssg-prebuilt/.ssg-version
-          echo "SSG_VERSION=$SSG_VERSION_IN" >> "$GITHUB_ENV"
-
-      - name: Download the verified release
-        if: env.RELEASE_PUBLISH == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: release-verified
-          path: ${{ runner.temp }}/release-verified/
-
-      - name: Stage the verified release
-        if: env.RELEASE_PUBLISH == 'true'
-        env:
-          SSG_VERSION_IN: ${{ needs.verify-release.outputs.ssg_version }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$SSG_VERSION_IN" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
-          src="$RUNNER_TEMP/release-verified"
-          for f in "$src"/agents/*; do
-            n="$(basename "$f")"
-            printf '%s\n' "$n" | grep -Eqx 'patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?(\.sig)?' && cp "$f" agents-prebuilt/
           done
           for f in "$src"/ssg/*; do
             n="$(basename "$f")"
@@ -1068,10 +1043,164 @@ jobs:
   # Release artefacts. Runs only on a tag, and takes its binaries from the two
   # build jobs above rather than the release page, so there is no cross-workflow
   # race over which assets exist yet.
+  # Release publish runs only. Pushes to GHCR with the token held in the release-publish
+  # environment, so no GITHUB_TOKEN in a publish run can write packages.
+  release-image:
+    name: Build release image
+    needs: [build-server-binaries, verify-release]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && inputs.push && needs.verify-release.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release-publish
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check out trusted release-context action
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
+      - name: Resolve version
+        id: ctx
+        uses: ./.ci-trusted/.github/actions/release-context
+        with:
+          token: ${{ github.token }}
+          fetch-notes: 'false'
+
+      - name: Require empty staging directories
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files agents-prebuilt ssg-prebuilt)"
+          if [ -n "$(printf '%s\n' "$tracked" | grep -vx 'ssg-prebuilt/.gitkeep' | grep -v '^$' || true)" ]; then
+            echo "::error::agents-prebuilt/ or ssg-prebuilt/ contains tracked files: $tracked"
+            exit 1
+          fi
+          rm -rf agents-prebuilt ssg-prebuilt
+          mkdir agents-prebuilt ssg-prebuilt
+
+      - name: Download server binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: server-binaries
+          path: server-prebuilt/
+
+      - name: Download the verified release
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-verified
+          path: ${{ runner.temp }}/release-verified/
+
+      - name: Stage the verified release
+        env:
+          SSG_VERSION_IN: ${{ needs.verify-release.outputs.ssg_version }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SSG_VERSION_IN" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
+          src="$RUNNER_TEMP/release-verified"
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe; do
+            for n in "patchmon-agent-${target}" "patchmon-agent-${target}.sig"; do
+              [ -f "$src/agents/$n" ] && [ ! -L "$src/agents/$n" ] || { echo "::error::missing verified $n"; exit 1; }
+              cp "$src/agents/$n" agents-prebuilt/
+            done
+          done
+          for f in "$src"/ssg/*; do
+            n="$(basename "$f")"
+            printf '%s\n' "$n" | grep -Eqx 'ssg-[a-z0-9]+-ds\.xml(\.sig)?' && cp "$f" ssg-prebuilt/
+          done
+          printf '%s\n' "$SSG_VERSION_IN" > ssg-prebuilt/.ssg-version
+          echo "SSG_VERSION=$SSG_VERSION_IN" >> "$GITHUB_ENV"
+
+      - name: Require the release registry token
+        env:
+          HAS_TOKEN: ${{ secrets.RELEASE_GHCR_TOKEN != '' && secrets.RELEASE_GHCR_USERNAME != '' }}
+        run: |
+          [ "$HAS_TOKEN" = "true" ] || { echo "::error::RELEASE_GHCR_USERNAME and RELEASE_GHCR_TOKEN must be set in the release-publish environment"; exit 1; }
+
+      - name: Log in to container registry (GHCR)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.RELEASE_GHCR_USERNAME }}
+          password: ${{ secrets.RELEASE_GHCR_TOKEN }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        with:
+          platforms: linux/arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+
+      - name: Extract metadata (tags, labels) for GHCR
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository }}-server
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+
+      - name: Build and push the release image (no build cache)
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: docker/server.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            SSG_VERSION=${{ env.SSG_VERSION }}
+          push: true
+          no-cache: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          outputs: type=image,compression=gzip,force-compression=true
+
+      - name: Resolve image name
+        id: img
+        env:
+          REPO: ${{ github.repository }}
+        run: echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server" >> "$GITHUB_OUTPUT"
+
+      - name: Generate source SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom-source.cdx.json
+          upload-artifact: false
+
+      - name: Generate image SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ steps.img.outputs.ghcr }}@${{ steps.build.outputs.digest }}
+          format: cyclonedx-json
+          output-file: sbom-image.cdx.json
+          upload-artifact: false
+
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sbom-server-${{ steps.ctx.outputs.version }}
+          path: |
+            sbom-image.cdx.json
+            sbom-source.cdx.json
+
   release-assets:
     name: Publish release binaries, checksums and provenance
-    needs: [build-server-binaries, build-macos-pkg, build-server, verify-release]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && needs.build-server.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    needs: [build-server-binaries, release-image, verify-release]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && needs.release-image.result == 'success' && needs.build-server-binaries.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1201,18 +1330,15 @@ jobs:
         with:
           subject-path: 'dist/patchmon-*'
 
-      - name: Upload binaries, checksums and SBOM to release
-        uses: softprops/action-gh-release@b25b93d384199fc0fc8c2e126b2d937a0cbeb2ae
-        with:
-          tag_name: ${{ github.ref_name }}
-          files: |
-            dist/patchmon-*
-            dist/SHA256SUMS
-            sbom-source.cdx.json
+      # Never publishes: docker/sign-release.sh publishes the draft with a user token so release workflows fire.
+      - name: Upload binaries, checksums and SBOM to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/patchmon-* dist/SHA256SUMS sbom-source.cdx.json
 
   deploy-pmon:
     name: Deploy release (canary)
-    needs: build-server
+    needs: [release-image, release-assets]
     if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && (github.event_name != 'workflow_dispatch' || inputs.push)
     runs-on: ubuntu-latest
     permissions: {}

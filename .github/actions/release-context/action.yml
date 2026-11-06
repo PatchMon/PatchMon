@@ -179,8 +179,7 @@ runs:
           exit 0
         fi
 
-        # Publishing the release is what creates the tag, so the release should
-        # already exist when this runs. Retry briefly against propagation lag.
+        # The release should already exist when this runs. Retry briefly against propagation lag.
         body=""
         for attempt in 1 2 3 4 5; do
           # The list includes drafts for a token with push access; the by-tag endpoint never does.
@@ -193,7 +192,7 @@ runs:
         done
 
         if [ -z "${body//[[:space:]]/}" ]; then
-          echo "::error::No release notes found for $TAG. Draft the release with its notes and publish it; do not push the tag by hand."
+          echo "::error::No release notes found for $TAG. Write the notes in the GitHub release body before building the release."
           exit 1
         fi
 
