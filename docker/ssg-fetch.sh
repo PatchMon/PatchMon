@@ -1,10 +1,11 @@
 #!/bin/sh
 # Downloads the ComplianceAsCode datastreams into DEST and writes DEST/.ssg-version.
-# Usage: ssg-fetch.sh DEST [VERSION]   (latest release when VERSION is empty)
+# Usage: ssg-fetch.sh DEST [VERSION [SHA512]]   (latest release when VERSION is empty)
 set -eu
 
 dest="$1"
 ver="${2:-}"
+pin_sha512="${3:-}"
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then
@@ -48,12 +49,22 @@ if [ -z "$want" ] || [ "$want" != "$got" ]; then
     rm -rf "$work"
     exit 1
 fi
+if [ -n "$pin_sha512" ] && [ "$pin_sha512" != "$got" ]; then
+    echo "ERROR: ${zip} does not match the pinned sha512" >&2
+    rm -rf "$work"
+    exit 1
+fi
 zip_sha256="$(digest 256 "$work/$zip")"
 echo "SSG ${zip} sha256 ${zip_sha256} (upstream sha512 verified)" >&2
 
 mkdir -p "$work/extract" "$dest"
 unzip -q "$work/$zip" -d "$work/extract"
-find "$work/extract" -name 'ssg-*-ds.xml' -exec cp {} "$dest/" \;
+if [ -n "$(find "$work/extract" ! -type f ! -type d)" ]; then
+    echo "ERROR: ${zip} contains links or other non-regular files" >&2
+    rm -rf "$work"
+    exit 1
+fi
+find "$work/extract" -type f -name 'ssg-*-ds.xml' -exec cp -P {} "$dest/" \;
 printf '%s\n' "$ver" > "$dest/.ssg-version"
 printf '%s sha256 %s\n' "$zip" "$zip_sha256" > "$dest/.ssg-source"
 rm -rf "$work"
