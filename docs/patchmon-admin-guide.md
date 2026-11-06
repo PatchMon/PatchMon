@@ -2771,7 +2771,8 @@ If the file still shows `docker: false`, the **Apply** button wasn't clicked or 
 
 ```bash
 ls -l /var/run/docker.sock
-sudo docker ps        # agent runs as root, so sudo mimics its view
+sudo docker ps        # as root; on a converted Linux host the agent runs as patchmon
+id patchmon           # on a converted host "docker" must be listed (allow_docker_socket: true)
 ```
 
 If the socket is missing, Docker isn't installed or isn't running. Install / start Docker and watch the next report.

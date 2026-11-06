@@ -4163,8 +4163,11 @@ The web SSH terminal works on a Mac in both modes. The Mac needs SSH turned on, 
 | `/etc/patchmon/config.yml` | `C:\ProgramData\PatchMon\config.yml` | Agent configuration |
 | `/etc/patchmon/credentials.yml` | `C:\ProgramData\PatchMon\credentials.yml` | API credentials (`api_id`, `api_key`) |
 | `/etc/patchmon/logs/patchmon-agent.log` | `C:\ProgramData\PatchMon\patchmon-agent.log` | Rolling log file |
+| `/etc/patchmon/policy.yaml` *(Linux)* | | Host policy for the privileged helper |
 | `/etc/systemd/system/patchmon-agent.service` *(systemd)* | | systemd unit |
+| `/etc/systemd/system/patchmon-helper.socket`, `patchmon-helper.service` *(systemd)* | | Privileged helper units |
 | `/etc/init.d/patchmon-agent` *(OpenRC)* | | OpenRC init script |
+| `/etc/init.d/patchmon-helper` *(OpenRC)* | | Privileged helper init script |
 | `/usr/local/etc/rc.d/patchmon_agent` *(FreeBSD)* | | FreeBSD rc.d script |
 | | Windows Service `PatchMonAgent` | Service Control Manager entry |
 
@@ -4339,7 +4342,7 @@ This guide covers everything you need to manage the agent after installation: CL
 | **Credentials file** | `/etc/patchmon/credentials.yml` |
 | **Log file** | `/etc/patchmon/logs/patchmon-agent.log` |
 | **Service name** | `patchmon-agent` (systemd or OpenRC) |
-| **Runs as** | `root` |
+| **Runs as** | `patchmon` on Linux with systemd or OpenRC, with a root helper for privileged work (see [Agent privilege separation](#agent-privilege-separation)). `root` on FreeBSD, on crontab installs, and when `run_as_root: true` is set |
 | **Primary mode** | `patchmon-agent serve` (long-lived service) |
 
 #### Key Facts: Windows
@@ -4375,8 +4378,101 @@ This guide covers everything you need to manage the agent after installation: CL
 
 The binary is not on the `PATH` unless the Terminal installer created the `/usr/local/bin/patchmon-agent` symlink, so the macOS examples in this chapter use the full path. See [Installing on macOS (alpha)](#installing-on-macos).
 
+### Agent Privilege Separation (Linux) {#agent-privilege-separation}
+
+On Linux hosts where the agent is a systemd or OpenRC service, the agent runs as an unprivileged system user, `patchmon`. Everything that needs root goes through a small root helper, `patchmon-helper`, over a local socket. FreeBSD, macOS, Windows and crontab installs keep running the agent as root.
+
+**What runs where**
+
+| Runs as `patchmon` (the agent) | Runs as `root` (the helper) |
+|---|---|
+| WebSocket and HTTP connection to the server | Patch runs and dry runs (`apt-get`, `dnf`, `yum`, `zypper`, `apk`, `pacman`) |
+| Package, repository, hardware, network and system inventory | Package cache refreshes before an inventory report |
+| Docker monitoring (through the `docker` group, when allowed) | OpenSCAP install, scans, remediation and content updates; Docker Bench |
+| SSH terminal and RDP tunnel | Installing a signed agent update and restarting the agent service |
+| Reading and writing `config.yml`, `credentials.yml` and logs | Reading the hardware machine ID (`product_uuid`) |
+
+The helper never accepts a command line. The agent sends a typed request (for example "patch these named packages with apt"), and the helper checks it against the host policy and builds the command itself. Every request and its result is logged.
+
+**How a host is converted**
+
+- **Fresh install:** the install script runs `patchmon-agent harden` before it starts the service.
+- **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand.
+- **Re-running:** `sudo patchmon-agent harden` is safe to run again. If any step fails, the agent service is left running as root and the reason is written to the agent log.
+
+**File layout**
+
+| Path | Owner | Mode | Purpose |
+|---|---|---|---|
+| `/usr/local/bin/patchmon-agent` | `root:root` | `0755` | Agent binary. The agent cannot change it |
+| `/etc/patchmon/` | `root:patchmon` | `1770` | Configuration directory. The sticky bit stops the agent deleting or replacing root's files |
+| `/etc/patchmon/config.yml`, `credentials.yml` | `patchmon:patchmon` | `0600` | Agent configuration and API credentials |
+| `/etc/patchmon/logs/` | `patchmon:patchmon` | `0750` | Agent log files |
+| `/etc/patchmon/policy.yaml` | `root:root` | `0644` | Host policy (below) |
+| `/etc/patchmon/machine-id` | `root:patchmon` | `0640` | Machine ID recorded at conversion, used if the helper cannot be reached |
+| `/etc/patchmon/.privsep` | `root:root` | `0644` | Marks a converted host, with the agent version that converted it |
+| `/var/lib/patchmon/` | `patchmon:patchmon` | `0700` | Agent state, including `update/` where updates are staged |
+| `/var/cache/patchmon/apk-secdb/` | `patchmon:patchmon` | `0755` | Alpine security database cache |
+| `/usr/local/share/patchmon/ssg/` | `root:root` | `0755` | SCAP content the PatchMon server supplied, kept apart from the distribution's content |
+| `/run/patchmon/helper.sock` | `root:patchmon` | `0660` | Helper socket |
+| `/etc/systemd/system/patchmon-helper.socket`, `patchmon-helper.service` | `root:root` | `0644` | Helper units (systemd starts the helper on demand) |
+| `/etc/init.d/patchmon-helper` | `root:root` | `0755` | Helper init script (OpenRC) |
+
+**Host policy: `/etc/patchmon/policy.yaml`**
+
+Only root can change this file. The helper reads it on every request, so changes apply straight away.
+
+```yaml
+mode: full                  # full | security-only | report-only
+run_as_root: false          # true keeps the agent running as root
+allow_compliance: true      # OpenSCAP install, scans and content updates; Docker Bench
+allow_remediation: true     # OpenSCAP remediation
+allow_docker_socket: false  # add patchmon to the docker group
+```
+
+| Key | Default | Effect |
+|---|---|---|
+| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work |
+| `run_as_root` | `false` | `true` skips conversion, so the agent keeps running as root |
+| `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work through the helper |
+| `allow_remediation` | `true` | Allows OpenSCAP remediation. Remediation is always refused when the SCAP content came from the PatchMon server rather than the distribution |
+| `allow_docker_socket` | `false` | Adds `patchmon` to the `docker` group. Membership of that group is equivalent to root. On an upgraded host it is set to `true` when the Docker integration was already enabled |
+
+If the file is missing, these defaults apply. A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
+
+**Keeping the agent running as root**
+
+- Before installing, pass `PATCHMON_RUN_AS_ROOT=1` to the install script, for example `curl -s <install URL> | sudo PATCHMON_RUN_AS_ROOT=1 sh`. The script writes `run_as_root: true` to `policy.yaml`.
+- Before upgrading an existing host, create `/etc/patchmon/policy.yaml` owned by root with `run_as_root: true`.
+
+Setting `run_as_root: true` on a host that is already converted does not change it back. Re-run the install script with `PATCHMON_RUN_AS_ROOT=1` to return to a root agent.
+
+**Signed updates**
+
+An agent running as `patchmon` only installs updates that carry a valid release signature. The PatchMon server serves the signature (`<binary>.sig`) next to each agent binary. The helper checks the signature against the release keys built into the agent, checks that the binary's SHA-256, operating system, architecture and version match what was signed, refuses a version older than the one running, and checks that the new binary reports the signed version before it replaces the old one. An update without a valid signature is refused, and the agent keeps running its current version.
+
+**Docker registry logins**
+
+The agent running as `patchmon` cannot read `/root/.docker/config.json`. To check private registries, put a login file the `patchmon` user can read in a directory outside `/home` and `/root`, then set `DOCKER_CONFIG` for the agent with `sudo systemctl edit patchmon-agent` (add `Environment=DOCKER_CONFIG=<directory>` under `[Service]`). Otherwise those images report **Unknown**.
+
+**Troubleshooting**
+
+```bash
+sudo patchmon-agent harden --status          # user, policy, marker, and who the agent runs as
+journalctl -u patchmon-helper                # helper requests and results (systemd)
+sudo tail -f /var/log/patchmon-helper.log    # helper requests and results (OpenRC)
+systemctl status patchmon-helper.socket      # the socket systemd listens on
+ls -l /run/patchmon/helper.sock              # should be srw-rw---- root patchmon
+```
+
+- **A patch run fails with "privileged helper unavailable":** on systemd run `sudo systemctl enable --now patchmon-helper.socket`; on OpenRC run `sudo rc-service patchmon-helper restart`.
+- **A request is refused by host policy:** the message names the `policy.yaml` key or mode. Change the file as root; no restart is needed.
+- **Updates are refused:** the server has no `.sig` file for the binary, or the binary was not signed with a trusted release key. Check the helper log.
+- **The agent still runs as root after an upgrade:** check the agent log for a `harden` message, fix the cause and run `sudo patchmon-agent harden`.
+
 ### Table of Contents
 
+- [Agent Privilege Separation (Linux)](#agent-privilege-separation)
 - [CLI Command Reference](#cli-command-reference)
 - [Service Management](#service-management)
 - [Viewing Logs](#viewing-logs)
@@ -4392,7 +4488,7 @@ The binary is not on the `PATH` unless the Terminal installer created the `/usr/
 
 All commands must be run with elevated privileges:
 
-- **Linux / FreeBSD**: run as `root` or with `sudo`. The agent will refuse to run without root privileges.
+- **Linux / FreeBSD**: run as `root` or with `sudo`. The agent refuses to run as any other user, except the `patchmon` user it runs as on a converted Linux host.
 - **Windows**: run from an elevated PowerShell or `cmd` prompt (Run as Administrator). The agent requires Administrator rights to read installed-package inventory and manage its own service.
 
 #### Quick Reference
@@ -4739,6 +4835,8 @@ Downloads the latest agent binary from the PatchMon server and performs an in-pl
 8. Cleans up old backups (keeps the last 3)
 9. Restarts the service (systemd or OpenRC) via a helper script
 
+When the agent runs as `patchmon`, steps 5 to 9 are done by the privileged helper, and the update must also carry a valid release signature. See [Agent privilege separation](#agent-privilege-separation).
+
 **Security features:**
 - Binary hash verification is **mandatory**: the agent refuses to update if the server does not provide a hash
 - Hash mismatch (possible tampering) blocks the update
@@ -4809,7 +4907,7 @@ The PatchMon agent runs as a system service managed by **systemd** (most Linux d
 
 ##### Service File Contents
 
-The installer creates this unit file automatically:
+The installer creates this unit file automatically. On a converted host, `patchmon-agent harden` replaces it with a unit that runs the agent as `patchmon` with systemd sandboxing; see [Agent privilege separation](#agent-privilege-separation). The unit below is what a host keeps with `run_as_root: true`:
 
 ```ini
 [Unit]
@@ -4910,6 +5008,8 @@ sudo journalctl -u patchmon-agent --no-pager > /tmp/patchmon-logs.txt
 ```
 
 ##### Service File Contents
+
+On a converted host the script runs the agent as `command_user="patchmon:patchmon"` and needs the `patchmon-helper` service; see [Agent privilege separation](#agent-privilege-separation). A host with `run_as_root: true` keeps:
 
 ```sh
 #!/sbin/openrc-run
@@ -5798,6 +5898,8 @@ The server-provided removal scripts delete everything the installer wrote:
 | FreeBSD rc.d script at `/usr/local/etc/rc.d/patchmon_agent`, the `patchmon_agent_enable` line in `/etc/rc.conf` and `/etc/rc.conf.local`, and `/var/run/patchmon_agent.pid` | - |
 | Crontab entries containing `patchmon-agent` | - |
 | Agent binary `/usr/local/bin/patchmon-agent` | `C:\Program Files\PatchMon\` |
+| Privileged helper: systemd `patchmon-helper.socket` and `.service`, or OpenRC `/etc/init.d/patchmon-helper`, plus `/run/patchmon/` and `/var/log/patchmon-helper.log` | - |
+| The `patchmon` user and group, when the installer created them | - |
 | Configuration directory `/etc/patchmon/` (config, credentials, logs) | `C:\ProgramData\PatchMon\` |
 | Log file `/var/log/patchmon-agent.log` (legacy path, if present) | - |
 | Backup files (`*.backup.*`), only when `REMOVE_BACKUPS=1` is set | Backup `.exe.backup.*` files |
@@ -5884,10 +5986,11 @@ Use the manual steps when:
 #### Linux: systemd
 
 ```bash
-# 1. Stop and disable the service
+# 1. Stop and disable the service and the privileged helper
 sudo systemctl stop patchmon-agent
 sudo systemctl disable patchmon-agent
-sudo rm -f /etc/systemd/system/patchmon-agent.service
+sudo systemctl disable --now patchmon-helper.socket patchmon-helper.service
+sudo rm -f /etc/systemd/system/patchmon-agent.service /etc/systemd/system/patchmon-helper.socket /etc/systemd/system/patchmon-helper.service
 sudo systemctl daemon-reload
 
 # 2. Kill any stragglers
@@ -5897,8 +6000,9 @@ sudo pkill -f patchmon-agent
 sudo rm -f /usr/local/bin/patchmon-agent
 sudo rm -f /usr/local/bin/patchmon-agent.backup.*
 
-# 4. Remove config, credentials, and logs
-sudo rm -rf /etc/patchmon/
+# 4. Remove config, credentials, logs, staged updates and the patchmon user
+sudo rm -rf /etc/patchmon/ /var/lib/patchmon/update /run/patchmon
+sudo userdel patchmon 2>/dev/null; sudo groupdel patchmon 2>/dev/null
 
 # 5. Remove any stale crontab entries
 crontab -l 2>/dev/null | grep -v "patchmon-agent" | crontab -
@@ -5912,17 +6016,21 @@ ls /etc/patchmon/ 2>/dev/null                   # should be absent
 #### Linux: OpenRC (Alpine)
 
 ```sh
-# 1. Stop, remove from runlevel, delete init script
+# 1. Stop, remove from runlevel, delete init scripts (agent and privileged helper)
 sudo rc-service patchmon-agent stop
 sudo rc-update del patchmon-agent default
 sudo rm -f /etc/init.d/patchmon-agent
+sudo rc-service patchmon-helper stop
+sudo rc-update del patchmon-helper default
+sudo rm -f /etc/init.d/patchmon-helper /var/log/patchmon-helper.log
 
 # 2. Kill any stragglers
 sudo pkill -f patchmon-agent
 
-# 3. Remove binary and config
+# 3. Remove binary, config and the patchmon user
 sudo rm -f /usr/local/bin/patchmon-agent /usr/local/bin/patchmon-agent.backup.*
-sudo rm -rf /etc/patchmon/
+sudo rm -rf /etc/patchmon/ /var/lib/patchmon/update /run/patchmon
+sudo deluser patchmon 2>/dev/null; sudo delgroup patchmon 2>/dev/null
 
 # 4. Verify
 rc-service patchmon-agent status 2>&1 | head -1
@@ -6110,7 +6218,7 @@ The WebSocket status can take up to ~60 seconds to reflect the disconnect. If yo
 
 The PatchMon agent is configured through a YAML file. On Linux the default path is `/etc/patchmon/config.yml`. On Windows it is `C:\ProgramData\PatchMon\config.yml`. This file controls how the agent communicates with the PatchMon server, where logs are stored, which integrations are active, and other runtime behaviour. A separate credentials file stores the host's API authentication details (`/etc/patchmon/credentials.yml` on Linux, `C:\ProgramData\PatchMon\credentials.yml` on Windows).
 
-On Linux, these files are owned by root and set to `600` permissions (read/write by owner only) to protect sensitive information.
+On Linux, these files are set to `600` permissions (read/write by owner only) to protect sensitive information. They are owned by `patchmon` on a host where the agent runs as that user, and by root elsewhere. See [Agent privilege separation](#agent-privilege-separation).
 
 #### File Locations
 
@@ -6120,6 +6228,8 @@ On Linux, these files are owned by root and set to `600` permissions (read/write
 | **Credentials** | Linux: `/etc/patchmon/credentials.yml`  Windows: `C:\ProgramData\PatchMon\credentials.yml` | API ID and API Key for host authentication |
 | **Log File** | Linux: `/etc/patchmon/logs/patchmon-agent.log`  Windows: `C:\ProgramData\PatchMon\patchmon-agent.log`  macOS (alpha): `/Library/Logs/PatchMon/agent.log` | Agent log output |
 | **Cron File** | `/etc/cron.d/patchmon-agent` | Scheduled reporting (fallback for non-systemd systems) |
+| **Host policy** | Linux: `/etc/patchmon/policy.yaml` | Root-owned policy for the privileged helper. The agent never writes it |
+| **Machine ID** | Linux: `/etc/patchmon/machine-id` | Machine ID recorded when the host was converted |
 
 #### Quoting Windows paths
 
@@ -6597,7 +6707,7 @@ A registry served over plain HTTP is only contacted if the Docker daemon on the 
 
 #### Registry credentials
 
-Private registries use the logins already on the host. The agent reads `$DOCKER_CONFIG/config.json` when `DOCKER_CONFIG` is set in the agent's environment, otherwise the root user's `/root/.docker/config.json`, because the agent runs as root. Run `sudo docker login <registry>` on the host so the login lands in that file. Stored logins and identity tokens are supported, as are credential helpers configured with `credHelpers` or `credsStore` (the matching `docker-credential-<name>` program must be on the agent's `PATH`).
+Private registries use the logins already on the host. The agent reads `$DOCKER_CONFIG/config.json` when `DOCKER_CONFIG` is set in the agent's environment, otherwise the root user's `/root/.docker/config.json`. Where the agent runs as root, run `sudo docker login <registry>` on the host so the login lands in that file. Where it runs as `patchmon`, it cannot read `/root`, so set `DOCKER_CONFIG` as described in [Agent privilege separation](#agent-privilege-separation). Stored logins and identity tokens are supported, as are credential helpers configured with `credHelpers` or `credsStore` (the matching `docker-credential-<name>` program must be on the agent's `PATH`).
 
 On Windows the agent runs as a system service, so it does not see a desktop user's `~/.docker/config.json`. Point it at the right file by setting `DOCKER_CONFIG` in the agent service's environment, otherwise private registries report **Unknown** because the registry rejected the request.
 
@@ -7858,7 +7968,7 @@ df -h /etc/patchmon
 - **Log directory missing**: `sudo mkdir -p /etc/patchmon/logs && sudo chmod 700 /etc/patchmon/logs`.
 - **`log_file` points elsewhere**: run `sudo patchmon-agent config show` and check the path.
 - **Disk full**: `df -h`. Free space or change `log_file` to a different partition.
-- **Running as the wrong user** (non-standard install): the agent must run as root. See [Permission denied](#permission-denied).
+- **Running as the wrong user** (non-standard install): the agent must run as root, or as `patchmon` on a converted Linux host. See [Permission denied](#permission-denied).
 - **systemd-only logging**: on systemd, the agent logs to both the journal and the file. If the file is empty but `journalctl -u patchmon-agent` has entries, the file may be rotating correctly. Check for `.log.gz` backups.
 
 The agent uses built-in log rotation (10 MB per file, 5 backups, 14-day retention). You do **not** need logrotate.
@@ -7903,14 +8013,15 @@ Any agent command exits immediately with `permission denied` or `this script mus
 
 **Fix:**
 
-- **Linux / FreeBSD:** use `sudo`. The agent reads package databases, writes to `/etc/patchmon/`, and manages the system service; none of which work without root.
+- **Linux / FreeBSD:** use `sudo`. Commands run by hand need root. On a converted Linux host the service itself runs as `patchmon` and reaches root only through the privileged helper; see [Agent privilege separation](#agent-privilege-separation).
 - **Windows:** open PowerShell with **Run as Administrator**. A non-elevated PowerShell cannot read installed-package inventory or manage the `PatchMonAgent` service.
 
 If you are root and still see permission errors, check file ownership:
 
 ```bash
 ls -la /etc/patchmon/config.yml /etc/patchmon/credentials.yml /usr/local/bin/patchmon-agent
-# All three should be owned by root.
+# The binary should be owned by root. The two files are owned by patchmon on a
+# converted Linux host and by root elsewhere.
 ```
 
 **Full details:** [Managing the PatchMon Agent: "Permission Denied" Errors](#permission-denied-errors).
