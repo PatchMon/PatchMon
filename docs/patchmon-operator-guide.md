@@ -4434,6 +4434,7 @@ allow_compliance: true      # OpenSCAP install, scans and content updates; Docke
 allow_remediation: true     # OpenSCAP remediation
 allow_docker_socket: false  # add patchmon to the docker group
 allow_remote_scap_fetch: false  # let OpenSCAP fetch remote resources during a scan
+revocation_url: ""              # optional HTTPS URL for signing key revocations
 ```
 
 | Key | Default | Effect |
@@ -4444,6 +4445,7 @@ allow_remote_scap_fetch: false  # let OpenSCAP fetch remote resources during a s
 | `allow_remediation` | `true` | Allows OpenSCAP remediation with trusted content (see [Signed SCAP content](#agent-privilege-separation)) |
 | `allow_docker_socket` | `false` | Adds `patchmon` to the `docker` group. Membership of that group is equivalent to root. On an upgraded host it is set to `true` when the Docker integration was already enabled. Group membership is applied when the agent starts, so after setting it to `true` restart the agent (`systemctl restart patchmon-agent`) with the Docker integration enabled. Setting it back to `false` does not remove the membership: run `sudo gpasswd -d patchmon docker` (`sudo delgroup patchmon docker` on Alpine) and restart the agent |
 | `allow_remote_scap_fetch` | `false` | Lets OpenSCAP fetch remote resources that the content references during a scan. Off by default, so a scan uses only local content |
+| `revocation_url` | empty | An `https://` URL the helper checks every 6 hours for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
 
 If the file is missing, these defaults apply. A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
 
@@ -4473,21 +4475,25 @@ Anything else, such as datastreams an older agent running as root copied into `/
 
 **How releases are signed**
 
-The release signing key is never stored on GitHub or in CI. A release is prepared as a draft GitHub release with its notes, and its tag is pushed. A maintainer then runs `docker/sign-release.sh <tag> <commit>` on their own machine with a signing tool they built from reviewed source and pinned by its hash. The script does not use anything already attached to the release. It checks that the tag points at that commit and that the commit is on `main`, builds every Linux, FreeBSD and Windows agent from a clean checkout of that commit with the Go version the source names, and checks that the maintainer's key is one of the release keys built into that commit. It refuses any agent that contains a development, edge or preview key. It downloads the SCAP content version pinned in the repository, checks it against both ComplianceAsCode's published checksum and the pinned checksum, refuses the download if it contains links, and signs the agents and datastreams.
+The release signing key is never stored on GitHub or in CI. A release is prepared as a draft GitHub release with its notes, and its tag is pushed. A maintainer then runs the release signing tool on their own machine. The tool is installed from reviewed source and checks itself against a recorded fingerprint before it runs, and it never runs code from the release being signed: it only compiles it. It checks that the tag points at the expected commit on `main`, builds every Linux, FreeBSD and Windows agent with the Go version the source names, and checks that the release keys built into that commit are exactly the ones the maintainer has recorded. It refuses any agent that contains a development, edge or preview key. It downloads the SCAP content version pinned in the repository, checks it against both ComplianceAsCode's published checksum and the pinned checksum, refuses the download if it contains links, and signs the agents and datastreams.
 
-It uploads them to the draft and starts the image build. That build verifies every signature against the release keys and stops if any is missing or invalid, and pushes the image with a credential held in a protected GitHub environment rather than the workflow's own token. Before publishing, the script checks that the release's files are exactly the expected set and that the agents, signatures and archives are identical to what it built. Only then is the release published. Each Linux, FreeBSD and Windows agent on the release page has its `.sig` file beside it. macOS agents are not signed this way.
+The image build verifies every signature against the release keys and stops if any is missing or invalid. It pushes the image without version tags, using a registry credential held in a protected GitHub environment. Before the release is published, the tool checks that the release's files are exactly the expected set and that the agents, signatures and checksums match what it built. Only then are the image's version tags added and the release published. Each Linux, FreeBSD and Windows agent on the release page has its `.sig` file beside it. macOS agents are not signed this way.
 
 The release repository restricts who can create or change release tags, and the image push needs a maintainer's approval.
 
+**Signing key revocation**
+
+Agents trust the release keys built into them. An offline root key, kept on an encrypted drive and never on a build machine, can sign a short list that endorses a new release key or revokes one. The PatchMon server ships the latest list in its image and passes it to agents; the privileged helper checks it against the root keys built into the agent and keeps what it accepts in `/var/lib/patchmon-helper/`, which only root can read. A list older than the one already accepted is refused, and a revoked key stays revoked: anything signed with it, an agent update or SCAP content, is refused at any version. The server only passes the list on and cannot create or alter one.
+
+If you set `revocation_url` in `policy.yaml`, the helper also fetches the list from that HTTPS address when it starts and every 6 hours, so a revocation can reach a host whose server has not been updated. A host learns of a revocation only through one of these two paths. A host that installed an update signed with a key before that key was revoked must be reinstalled with the install script.
+
 **Release key rotation**
 
-The release public keys are built into the agent. To rotate:
+The release public keys are built into the agent, and the root key can endorse new ones. To rotate:
 
-1. Generate the new key pair on the signing machine and add the new public key to the agent's list of production keys, keeping the old one.
-2. Release that version signed with the old key. Agents running it now trust both keys.
-3. Once your fleet runs that release, sign the next release with the new key, and in a later release remove the old public key.
-
-An agent that skips the release with both keys cannot verify an update signed only with the new key. Update it by re-running the install script.
+1. Generate the new key pair on the signing machine and add its public key to the agent's list of production keys.
+2. Sign a key list with the root key that endorses the new key, and ship it with the release that is signed with the new key. Agents that already run an older release accept the new key once their helper has the list.
+3. Without that list, an agent cannot verify an update signed only with the new key. Update it by re-running the install script.
 
 **Docker registry logins**
 
@@ -8295,7 +8301,7 @@ You need both to see the whole picture, because neither one is complete on its o
 
 The npm tree does not appear in the image scan. The web interface is bundled by Vite and then compiled directly into the Go binary, so by the time it reaches the image there is no npm metadata left for a scanner to find. Scanning the source tree is the only way to enumerate those dependencies.
 
-One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. Each image build fetches whichever ComplianceAsCode release is the latest at build time, so two builds of the same PatchMon version can carry different content. To see the version a running image has, open **Security Compliance → Settings → OpenSCAP Content**, which shows it as **SSG *x.y.z***.
+One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. A release image carries the ComplianceAsCode release pinned for that PatchMon release; development builds fetch whichever is the latest at build time. To see the version a running image has, open **Security Compliance → Settings → OpenSCAP Content**, which shows it as **SSG *x.y.z***.
 
 ### Verifying an image you have already pulled
 
