@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"patchmon-agent/internal/keystore"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/release"
@@ -29,7 +30,7 @@ import (
 const installedRecord = ".installed"
 
 var (
-	trustedKeys  = release.Trusted
+	trustedKeys  = func() (release.Trust, error) { return keystore.Default().Trusted() }
 	packageQuery = runPackageQuery
 )
 
@@ -46,7 +47,10 @@ func InstallStagedSSG(logger *logrus.Logger, stageDir, file, version, signature 
 		err = errors.New("not a SCAP content signature")
 	}
 	if err == nil {
-		err = sig.Verify(trustedKeys())
+		var keys release.Trust
+		if keys, err = trustedKeys(); err == nil {
+			err = sig.Verify(keys)
+		}
 	}
 	if err == nil && (sig.File != file || sig.Version != version) {
 		err = fmt.Errorf("signature is for %s %s, not %s %s", sig.File, sig.Version, file, version)

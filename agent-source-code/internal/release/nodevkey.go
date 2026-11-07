@@ -7,3 +7,7 @@ const devKeyBuild = false
 func devKeys() []string {
 	return nil
 }
+
+func devRootKeys() []string {
+	return nil
+}

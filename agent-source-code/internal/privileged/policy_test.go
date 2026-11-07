@@ -94,3 +94,26 @@ func TestRemoteSCAPFetchNeedsPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRevocationURLIsOffByDefault(t *testing.T) {
+	if DefaultPolicy().RevocationURL != "" {
+		t.Fatal("revocation_url has a default")
+	}
+	if p, _ := ParsePolicy(DefaultPolicyYAML(false, false)); p.RevocationURL != "" {
+		t.Fatalf("default policy file sets revocation_url %q", p.RevocationURL)
+	}
+	p, w := ParsePolicy([]byte("revocation_url: https://keys.example.test/pro.bundle\n"))
+	if p.RevocationURL != "https://keys.example.test/pro.bundle" || len(w) != 0 || p.Forced {
+		t.Fatalf("%+v %v", p, w)
+	}
+	for _, bad := range []string{"http://keys.example.test/b", "https://user:pw@keys.example.test/b", "file:///etc/passwd", "https://", "[1]"} {
+		p, w := ParsePolicy([]byte("revocation_url: " + bad + "\n"))
+		if p.RevocationURL != "" || len(w) != 1 || p.Forced {
+			t.Errorf("%q: %+v %v", bad, p, w)
+		}
+	}
+	report, _ := ParsePolicy([]byte("mode: report-only\n"))
+	if err := report.Check(&Request{Op: OpTrustUpdate, KeyBundle: "x"}); err != nil {
+		t.Fatalf("trust.update refused in report-only: %v", err)
+	}
+}

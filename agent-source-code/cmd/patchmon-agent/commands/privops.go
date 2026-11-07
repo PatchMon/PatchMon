@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"patchmon-agent/internal/harden"
@@ -142,7 +143,9 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 	case privileged.OpPkgRefresh:
 		return nil, packages.RefreshCache(ctx, req.Manager)
 	case privileged.OpAgentUpdate:
-		return installStagedAgent(ctx, req.Signature)
+		return installStagedAgent(ctx, req.Signature, req.KeyBundle)
+	case privileged.OpTrustUpdate:
+		return applyKeyBundle(req.KeyBundle)
 	case privileged.OpAgentRestart:
 		return nil, scheduleAgentRestart()
 	case privileged.OpComplianceInstall:
@@ -319,8 +322,49 @@ func verifyDownloadedAgent(data []byte, signature string, keys release.Trust, go
 	return sig, nil
 }
 
-func updateAgentViaHelper(data []byte, signature string) error {
-	sig, err := verifyDownloadedAgent(data, signature, release.Trusted(), runtime.GOOS, runtime.GOARCH, pkgversion.Version)
+// bundleTrust is only a pre-check; the helper decides with its own stored key state.
+func bundleTrust(bundle string) release.Trust {
+	tr := release.Trusted()
+	if bundle == "" {
+		return tr
+	}
+	b, err := release.ParseBundle([]byte(bundle))
+	if err == nil {
+		err = b.VerifyRoot(release.RootPublicKeys())
+	}
+	var st release.KeyState
+	if err == nil {
+		st, err = st.Apply(b)
+	}
+	if err != nil {
+		logger.WithError(err).Warn("The server's key bundle was ignored")
+		return tr
+	}
+	return tr.With(st)
+}
+
+var offeredBundleSerial atomic.Uint64
+
+// offerKeyBundle passes a newer key bundle from the server to the helper.
+func offerKeyBundle(bundle string) {
+	if bundle == "" || !useHelper() {
+		return
+	}
+	b, err := release.ParseBundle([]byte(bundle))
+	if err != nil || b.Serial <= offeredBundleSerial.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpTrustUpdate, KeyBundle: bundle}, nil, nil); err != nil {
+		logger.WithError(err).Warn("Privileged helper did not accept the server's key bundle")
+		return
+	}
+	offeredBundleSerial.Store(b.Serial)
+}
+
+func updateAgentViaHelper(data []byte, signature, keyBundle string) error {
+	sig, err := verifyDownloadedAgent(data, signature, bundleTrust(keyBundle), runtime.GOOS, runtime.GOARCH, pkgversion.Version)
 	if err != nil {
 		return err
 	}
@@ -343,7 +387,7 @@ func updateAgentViaHelper(data []byte, signature string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if _, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpAgentUpdate, Signature: signature}, nil, nil); err != nil {
+	if _, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpAgentUpdate, Signature: signature, KeyBundle: keyBundle}, nil, nil); err != nil {
 		return fmt.Errorf("privileged helper did not install the update: %w", err)
 	}
 	logger.WithField("version", sig.Version).Info("Agent updated successfully")

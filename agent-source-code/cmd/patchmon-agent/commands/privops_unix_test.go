@@ -308,3 +308,33 @@ func TestReleaseAgentRefusesEdgeSignedBinary(t *testing.T) {
 		t.Fatalf("an edgekeys agent refused an edge-signed binary: %v", err)
 	}
 }
+
+func TestAgentInstallRefusesARevokedKeyAtAnyVersion(t *testing.T) {
+	good, _ := fakeAgents(t)
+	c := newInstallCase(t, good)
+	c.sign(t, runtime.GOOS, runtime.GOARCH, "99.0.0", c.content)
+	pub := c.priv.Public().(ed25519.PublicKey)
+	c.inst.keys = c.inst.keys.With(release.KeyState{Serial: 2, Revoked: []string{release.EncodePublicKey(pub)}})
+	if _, err := c.inst.run(context.Background()); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("err = %v", err)
+	}
+	c.targetUnchanged(t)
+}
+
+func TestAgentInstallAcceptsAnEndorsedKey(t *testing.T) {
+	good, _ := fakeAgents(t)
+	c := newInstallCase(t, good)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.priv = priv
+	c.sign(t, runtime.GOOS, runtime.GOARCH, "2.2.0", c.content)
+	if _, err := c.inst.run(context.Background()); err == nil {
+		t.Fatal("an unendorsed key was accepted")
+	}
+	c.inst.keys = c.inst.keys.With(release.KeyState{Serial: 1, Endorsed: []release.Endorsement{{Track: release.TrackRelease, Key: release.EncodePublicKey(pub)}}})
+	if v, err := c.inst.run(context.Background()); err != nil || v != "2.2.0" {
+		t.Fatalf("v=%q err=%v", v, err)
+	}
+}

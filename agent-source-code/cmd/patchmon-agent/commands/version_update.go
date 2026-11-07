@@ -64,6 +64,7 @@ type ServerVersionInfo struct {
 	SupportedArchitectures   []string `json:"supportedArchitectures"`
 	Hash                     string   `json:"hash"` // SHA256 hash for integrity verification
 	Signature                string   `json:"signature,omitempty"`
+	KeyBundle                string   `json:"keyBundle,omitempty"`
 }
 
 // checkVersionCmd represents the check-version command
@@ -232,7 +233,7 @@ func updateAgent() error {
 	logger.Info("Using downloaded agent binary...")
 
 	if useHelper() {
-		return updateAgentViaHelper(newAgentData, versionInfo.Signature)
+		return updateAgentViaHelper(newAgentData, versionInfo.Signature, versionInfo.KeyBundle)
 	}
 
 	// Clean up old backups before creating new one (keep only last 3)
@@ -529,6 +530,7 @@ func getServerVersionInfo() (*ServerVersionInfo, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&versionInfo); err != nil {
 		return nil, fmt.Errorf("failed to decode version info: %w", err)
 	}
+	offerKeyBundle(versionInfo.KeyBundle)
 
 	return &versionInfo, nil
 }

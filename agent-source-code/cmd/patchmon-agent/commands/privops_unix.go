@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,12 +18,23 @@ import (
 	"syscall"
 	"time"
 
+	"patchmon-agent/internal/keystore"
+	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/release"
 )
 
-func installStagedAgent(ctx context.Context, signature string) (any, error) {
+func installStagedAgent(ctx context.Context, signature, keyBundle string) (any, error) {
+	if keyBundle != "" {
+		if _, err := applyKeyBundle(keyBundle); err != nil {
+			logger.WithError(err).Warn("helper: the key bundle sent with the update was not applied")
+		}
+	}
+	keys, err := keystore.Default().Trusted()
+	if err != nil {
+		return nil, fmt.Errorf("update refused: %w", err)
+	}
 	target, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -43,7 +55,7 @@ func installStagedAgent(ctx context.Context, signature string) (any, error) {
 		stagedName: filepath.Base(privileged.StagedAgent),
 		target:     target,
 		signature:  []byte(signature),
-		keys:       release.Trusted(),
+		keys:       keys,
 		running:    pkgversion.Version,
 		goos:       runtime.GOOS,
 		goarch:     runtime.GOARCH,
@@ -208,4 +220,49 @@ func runRestartLater(name string, args []string) {
 		}
 		go func() { _ = cmd.Wait() }()
 	})
+}
+
+func applyKeyBundle(bundle string) (any, error) {
+	serial, changed, err := keystore.Default().Apply([]byte(bundle))
+	if errors.Is(err, release.ErrStaleBundle) {
+		return nil, fmt.Errorf("key bundle refused: %w (accepted serial %d)", err, serial)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("key bundle refused: %w", err)
+	}
+	if changed {
+		logger.WithField("serial", serial).Info("helper: accepted a new key bundle")
+	}
+	return map[string]any{"serial": serial, "changed": changed}, nil
+}
+
+func pollRevocationURL(ctx context.Context, url string, every time.Duration) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	for {
+		if data, err := keystore.Fetch(ctx, client, url); err != nil {
+			logger.WithError(err).Warn("helper: could not fetch the key bundle from revocation_url")
+		} else if _, err := applyKeyBundle(string(data)); err != nil && !errors.Is(err, release.ErrStaleBundle) {
+			logger.WithError(err).Warn("helper: the key bundle from revocation_url was refused")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+const revocationPollInterval = 6 * time.Hour
+
+func startKeyState(ctx context.Context) {
+	if st, err := keystore.Default().Load(); err != nil {
+		logger.WithError(err).Error("helper: the key state cannot be trusted; updates and SCAP content installs are refused until it is fixed")
+	} else {
+		logger.WithField("serial", st.Serial).WithField("revoked", len(st.Revoked)).WithField("endorsed", len(st.Endorsed)).Info("helper: key state")
+	}
+	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
+	if pol.RevocationURL != "" {
+		logger.WithField("url", logutil.Sanitize(pol.RevocationURL)).Info("helper: polling revocation_url for key bundles")
+		go pollRevocationURL(ctx, pol.RevocationURL, revocationPollInterval)
+	}
 }

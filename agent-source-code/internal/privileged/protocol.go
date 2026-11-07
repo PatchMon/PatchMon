@@ -27,6 +27,7 @@ const (
 	OpDockerBench       = "compliance.docker_bench"
 	OpDockerGrant       = "docker.grant_socket"
 	OpMachineID         = "system.machine_id"
+	OpTrustUpdate       = "trust.update"
 )
 
 // Patch kinds for pkg.patch.
@@ -76,6 +77,7 @@ type Request struct {
 	File              string   `json:"file,omitempty"`
 	Version           string   `json:"version,omitempty"`
 	PullOnly          bool     `json:"pull_only,omitempty"`
+	KeyBundle         string   `json:"key_bundle,omitempty"`
 }
 
 // Event is one line of a helper response.
@@ -202,8 +204,17 @@ func (r *Request) Validate() error {
 		}
 	case OpAgentUpdate:
 		allowed["signature"] = true
+		allowed["key_bundle"] = true
 		if r.Signature == "" || len(r.Signature) > release.MaxSignatureBytes {
 			return badRequest("agent.update: a release signature is required")
+		}
+		if len(r.KeyBundle) > release.MaxBundleBytes {
+			return badRequest("agent.update: key bundle is too large")
+		}
+	case OpTrustUpdate:
+		allowed["key_bundle"] = true
+		if r.KeyBundle == "" || len(r.KeyBundle) > release.MaxBundleBytes {
+			return badRequest("trust.update: a key bundle is required")
 		}
 	case OpComplianceInstall:
 		allowed["scanner"] = true
@@ -257,6 +268,7 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 		"file":                r.File != "",
 		"version":             r.Version != "",
 		"pull_only":           r.PullOnly,
+		"key_bundle":          r.KeyBundle != "",
 	}
 	for field, isSet := range set {
 		if isSet && !allowed[field] {
@@ -269,7 +281,7 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 // Mutating reports whether the op can change the host.
 func (r *Request) Mutating() bool {
 	switch r.Op {
-	case OpVersion, OpMachineID:
+	case OpVersion, OpMachineID, OpTrustUpdate:
 		return false
 	case OpPkgPatch:
 		return !r.DryRun

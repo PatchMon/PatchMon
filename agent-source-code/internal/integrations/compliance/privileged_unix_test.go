@@ -28,7 +28,7 @@ func signedStage(t *testing.T, content []byte) (stage, sig string) {
 		t.Fatal(err)
 	}
 	prevKeys, prevDir := trustedKeys, helperContentDir
-	trustedKeys = func() release.Trust { return release.Trust{Release: []ed25519.PublicKey{pub}} }
+	trustedKeys = func() (release.Trust, error) { return release.Trust{Release: []ed25519.PublicKey{pub}}, nil }
 	helperContentDir = filepath.Join(t.TempDir(), "ssg")
 	t.Cleanup(func() { trustedKeys, helperContentDir = prevKeys, prevDir })
 	stage = t.TempDir()
@@ -146,5 +146,23 @@ func TestInstallStagedSSGRefusesOlderContent(t *testing.T) {
 	}
 	if err := InstallStagedSSG(logrus.New(), stage, testSSG, "0.1.79", sig, os.Geteuid()); err == nil || !strings.Contains(err.Error(), "older") {
 		t.Fatalf("installed content older than the installed version: %v", err)
+	}
+}
+
+func TestInstallStagedSSGRefusesARevokedKey(t *testing.T) {
+	content := []byte("<?xml version=\"1.0\"?><x/>")
+	stage, sig := signedStage(t, content)
+	base, err := trustedKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked := base.With(release.KeyState{Serial: 1, Revoked: []string{release.EncodePublicKey(base.Release[0])}})
+	trustedKeys = func() (release.Trust, error) { return revoked, nil }
+	if err := InstallStagedSSG(logrus.New(), stage, testSSG, "0.1.79", sig, os.Geteuid()); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("content signed with a revoked key: %v", err)
+	}
+	trustedKeys = func() (release.Trust, error) { return release.Trust{}, errors.New("state untrusted") }
+	if err := InstallStagedSSG(logrus.New(), stage, testSSG, "0.1.79", sig, os.Geteuid()); err == nil {
+		t.Fatal("installed while the key state could not be trusted")
 	}
 }

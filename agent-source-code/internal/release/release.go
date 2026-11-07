@@ -233,6 +233,9 @@ type Trust struct {
 	Edge    []ed25519.PublicKey
 	Preview []ed25519.PublicKey
 	Dev     []ed25519.PublicKey
+	// Revoked holds base64 keys that never verify; MinVersion maps "track key" to the lowest agent version an endorsed key may sign.
+	Revoked    map[string]bool
+	MinVersion map[string]string
 }
 
 // Trusted returns the keys compiled into this binary: production keys for the release
@@ -291,8 +294,16 @@ func (s Signature) Verify(t Trust) error {
 	}
 	msg := s.Message()
 	for _, k := range keys {
+		if !t.usable(s.Track, k, s) {
+			continue
+		}
 		if ed25519.Verify(k, msg, s.Sig) {
 			return nil
+		}
+	}
+	for _, k := range keys {
+		if t.Revoked[EncodePublicKey(k)] && ed25519.Verify(k, msg, s.Sig) {
+			return fmt.Errorf("signature was made with revoked key %s", Fingerprint(k))
 		}
 	}
 	return errors.New("signature does not verify against any trusted key")

@@ -63,7 +63,7 @@ func releaseKeysReport() string {
 	for _, set := range []struct {
 		label string
 		keys  []ed25519.PublicKey
-	}{{"production", tr.Release}, {"edge", tr.Edge}, {"preview", tr.Preview}, {"development", tr.Dev}} {
+	}{{"root", release.RootPublicKeys()}, {"production", tr.Release}, {"edge", tr.Edge}, {"preview", tr.Preview}, {"development", tr.Dev}} {
 		for _, k := range set.keys {
 			fmt.Fprintf(&b, "%s: %s %s\n", set.label, release.Fingerprint(k), release.EncodePublicKey(k))
 		}
@@ -137,6 +137,7 @@ func runHelper() error {
 	for _, line := range strings.Split(strings.TrimSpace(releaseKeysReport()), "\n") {
 		logger.Info("helper: release keys: " + line)
 	}
+	startKeyState(ctx)
 	return srv.Serve(ctx, ln)
 }
 

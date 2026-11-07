@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -28,6 +29,8 @@ type Policy struct {
 	AllowDockerSocket bool
 	// AllowRemoteSCAPFetch lets OpenSCAP fetch remote resources referenced by content.
 	AllowRemoteSCAPFetch bool
+	// RevocationURL is an HTTPS URL the helper polls for root-signed key bundles; empty disables it.
+	RevocationURL string
 	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
 	Forced bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
@@ -111,6 +114,14 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy mode %v is not full, security-only or report-only; treating as report-only", v))
 			}
 			p.Mode = s
+		case "revocation_url":
+			u, ok := v.(string)
+			u = strings.TrimSpace(u)
+			if !ok || (u != "" && !ValidRevocationURL(u)) {
+				warnings = append(warnings, "policy revocation_url must be an https:// URL; it was ignored")
+				continue
+			}
+			p.RevocationURL = u
 		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch":
 			b, ok := v.(bool)
 			if !ok {
@@ -138,7 +149,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 // Check returns why the policy refuses req, or nil.
 func (p Policy) Check(req *Request) error {
 	switch req.Op {
-	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate:
+	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate, OpTrustUpdate:
 		return nil
 	}
 	if p.Mode == ModeReportOnly && req.Mutating() {
@@ -199,4 +210,10 @@ func refused(op string, p Policy) error {
 		what = "package cache refresh"
 	}
 	return fmt.Errorf("host policy is %s in /etc/patchmon/policy.yaml, so %s was refused. Nothing was changed", p.Mode, what)
+}
+
+// ValidRevocationURL accepts an absolute https URL with a host and no credentials.
+func ValidRevocationURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && len(raw) <= 2048 && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Fragment == ""
 }
