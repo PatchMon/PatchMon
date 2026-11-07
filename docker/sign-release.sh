@@ -8,15 +8,17 @@ unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 
 die() { echo "error: $*" >&2; exit 1; }
 
-usage="usage: $0 [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] <tag> <expected-commit-sha>"
+usage="usage: $0 [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] [--first-release] <tag> <expected-commit-sha>"
 repo="PatchMon/PatchMon"
 ssg_pin=""
 ssg_pin_sha512=""
+first_release=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) [ $# -ge 2 ] || die "$usage"; repo="$2"; shift 2 ;;
     --ssg-version) [ $# -ge 2 ] || die "$usage"; ssg_pin="$2"; shift 2 ;;
     --ssg-sha512) [ $# -ge 2 ] || die "$usage"; ssg_pin_sha512="$2"; shift 2 ;;
+    --first-release) first_release=true; shift ;;
     -*) die "$usage" ;;
     *) break ;;
   esac
@@ -118,7 +120,9 @@ done
 
 work="$(mktemp -d)"
 work="$(cd "$work" && pwd -P)"
-trap 'rm -rf "$work"' EXIT
+record_tmp=""
+bundle_tmp=""
+trap 'rm -rf "$work"; rm -f "$record_tmp" "$bundle_tmp"' EXIT
 
 draft_release_id() {
   local found
@@ -192,7 +196,11 @@ release_id="$(draft_release_id)"
 check_tag
 
 published_count() {
-  gh api --paginate "repos/${repo}/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' | wc -l | tr -d ' '
+  local names n
+  names="$(gh api --paginate "repos/${repo}/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')" || return 1
+  n="$(printf '%s' "$names" | awk 'NF { c++ } END { print c + 0 }')"
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$n"
 }
 tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 rec_tag=""; rec_commit=""
@@ -202,15 +210,18 @@ if [ -e "$record" ]; then
   rec_tag="$(awk '$1 == "tag" { print $2 }' "$record")"
   rec_commit="$(awk '$1 == "commit" { print $2 }' "$record")"
   rec_count="$(awk '$1 == "published" { print $2 }' "$record")"
+  rec_bundle="$(awk '$1 == "bundle" { print $2 }' "$record")"
   [[ "$rec_tag" =~ $tag_re ]] && [[ "$rec_commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$rec_count" =~ ^[0-9]+$ ]] \
-    || die "$record is not a valid signing record"
-  now_count="$(published_count)"
+    && [[ "$rec_bundle" =~ ^([0-9a-f]{64}|none)$ ]] || die "$record is not a valid signing record"
+  [ "$first_release" = false ] || die "--first-release is only for a kit with no signing record; ${record} exists"
+  now_count="$(published_count)" || die "could not count the published releases on ${repo}"
   [ "$now_count" -ge "$rec_count" ] \
     || die "GitHub lists ${now_count} published releases, fewer than the ${rec_count} recorded after ${rec_tag}; a release was deleted or unpublished"
   [ "$(tag_commit "$rec_tag")" = "$rec_commit" ] || die "tag ${rec_tag} no longer points at the recorded ${rec_commit}"
   echo "Last release signed with this kit: ${rec_tag} (${rec_commit})"
-  if [ -e "$record_bundle" ]; then
+  if [ "$rec_bundle" != none ]; then
     private_file "$record_bundle"
+    [ "$(sha256_of "$record_bundle")" = "$rec_bundle" ] || die "$record_bundle is not the bundle ${record} names"
     [ -e "$kit_bundle" ] || die "${rec_tag} shipped a key bundle; put the latest bundle in $kit_bundle"
     # shellcheck disable=SC2086
     "$signer" verify-bundle $root_args --release --covers "$record_bundle" "$kit_bundle" > /dev/null \
@@ -218,8 +229,9 @@ if [ -e "$record" ]; then
     echo "Key bundle keeps every statement shipped with ${rec_tag}"
   fi
 else
-  echo "WARNING: no signing record at ${record}. The review baseline and the key bundle coverage check" >&2
-  echo "WARNING: come from GitHub's release list, which anyone with write access can edit. Check both by hand." >&2
+  [ "$first_release" = true ] || die "no signing record at ${record}; pass --first-release only for the first release signed with this kit"
+  echo "WARNING: --first-release: the review baseline and the key bundle coverage check come from GitHub's" >&2
+  echo "WARNING: release list, which anyone with write access can edit. Check both by hand." >&2
   prev_bundle_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
     --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
     | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
@@ -263,7 +275,7 @@ source_keys() {
   done <<< "$block"
   printf '%s' "$keys" | LC_ALL=C sort -u
 }
-key_refs="$("$signer" key-refs "$src/agent-source-code" 2>&1)" \
+key_refs="$(build "$signer" key-refs "$src/agent-source-code" 2>&1)" \
   || die "the key lists are used outside their declaring files at ${want_sha}:
 $(printf '%s\n' "$key_refs" | LC_ALL=C cat -v)"
 prod_keys="$(source_keys productionKeyList release.go)"
@@ -290,16 +302,27 @@ else
     --jq '.[] | select(.draft == false) | "\(.published_at) \(.tag_name)"' \
     | LC_ALL=C sort -r | awk -v t="$tag" '$2 != t { print $2; exit }')"
 fi
-review_paths="agent-source-code/internal/release agent-source-code/internal/keystore agent-source-code/internal/privileged agent-source-code/internal/harden agent-source-code/internal/pkgversion agent-source-code/go.mod agent-source-code/go.sum agent-source-code/cmd/patchmon-agent/commands/privops.go agent-source-code/cmd/patchmon-agent/commands/privops_unix.go agent-source-code/cmd/patchmon-agent/commands/privops_windows.go agent-source-code/cmd/patchmon-agent/commands/version_update.go"
+review_diff() {
+  git --no-pager diff --no-color --no-ext-diff --no-textconv --text "$@" | LC_ALL=C cat -v
+}
 if [ -n "$review_tag" ]; then
   [[ "$review_tag" =~ $tag_re ]] || die "unexpected release tag ${review_tag}"
   if [ -n "$rec_commit" ]; then review_base="$rec_commit"; else review_base="$(tag_commit "$review_tag")"; fi
   git cat-file -e "${review_base}^{commit}" 2> /dev/null || die "${review_base} (${review_tag}) is not in this clone; fetch it first"
-  echo "==> Trust-relevant changes from ${review_tag} (${review_base}) to ${want_sha}"
-  # shellcheck disable=SC2086
-  git --no-pager diff --no-color --no-ext-diff --no-textconv --text "${review_base}..${want_sha}" -- $review_paths | LC_ALL=C cat -v
+  range="${review_base}..${want_sha}"
+  echo "==> Review baseline: ${review_tag} (${review_base}); signing ${want_sha}"
+  echo "==> Dependency changes: agent-source-code/go.mod"
+  review_diff "$range" -- agent-source-code/go.mod
+  echo "==> Dependency changes: module versions added (+) or removed (-) in agent-source-code/go.sum"
+  git --no-pager diff --no-color --no-ext-diff --no-textconv --text "$range" -- agent-source-code/go.sum \
+    | awk '/^[-+][^-+]/ { v = $2; sub("/go.mod$", "", v); print substr($1, 1, 1) " " substr($1, 2) " " v }' \
+    | LC_ALL=C sort -u | LC_ALL=C cat -v
+  echo "==> Everything else compiled into the agent: agent-source-code/"
+  review_diff "$range" -- agent-source-code ':(exclude)agent-source-code/go.mod' ':(exclude)agent-source-code/go.sum'
+  echo "==> The rest of the repository (summary only)"
+  review_diff --stat "$range" -- . ':(exclude)agent-source-code'
 else
-  echo "==> No published release yet; review these sources at ${want_sha}: ${review_paths}"
+  echo "==> No published release yet; review all of agent-source-code/ at ${want_sha} before confirming"
 fi
 printf 'Type the first 12 characters of %s to sign it: ' "$want_sha"
 read -r answer || die "no confirmation"
@@ -509,15 +532,18 @@ check_tag
 check_assets
 gh api -X PATCH "repos/${repo}/releases/${release_id}" -F draft=false --jq '"Published \(.html_url)"'
 
-record_tmp="$(mktemp "$kit/.release.record.XXXXXX")"
-printf 'tag %s\ncommit %s\npublished %s\n' "$tag" "$want_sha" "$(published_count)" > "$record_tmp"
-chmod 600 "$record_tmp"
+final_count="$(published_count)" || die "${tag} is published, but the published releases could not be counted; write ${record} by hand"
+shipped=none
 if [ -e "$kit_bundle" ]; then
+  shipped="$(sha256_of "$kit_bundle")"
   bundle_tmp="$(mktemp "$kit/.shipped-release.bundle.XXXXXX")"
   cp "$kit_bundle" "$bundle_tmp"
   chmod 600 "$bundle_tmp"
-  mv -f "$bundle_tmp" "$record_bundle"
+  [ "$(sha256_of "$bundle_tmp")" = "$shipped" ] || die "could not copy $kit_bundle"
 fi
+record_tmp="$(mktemp "$kit/.release.record.XXXXXX")"
+printf 'tag %s\ncommit %s\npublished %s\nbundle %s\n' "$tag" "$want_sha" "$final_count" "$shipped" > "$record_tmp"
+chmod 600 "$record_tmp"
+[ "$shipped" = none ] || mv -f "$bundle_tmp" "$record_bundle"
 mv -f "$record_tmp" "$record"
 echo "Recorded ${tag} (${want_sha}) in ${record}"
-
