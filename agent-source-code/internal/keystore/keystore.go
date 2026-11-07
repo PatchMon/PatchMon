@@ -74,8 +74,9 @@ func (s Store) embedded() []byte {
 	return release.EmbeddedBundle()
 }
 
-// Load returns the accepted state, raised to the bundle built into this binary. A missing directory or file starts
-// from that bundle; anything untrusted is an error.
+// Load returns the accepted state, raised to the bundle built into this binary and saved when that raised it, so an
+// older release later installed keeps the revocations. A missing directory or file starts from that bundle; anything
+// untrusted is an error.
 func (s Store) Load() (release.KeyState, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -83,11 +84,20 @@ func (s Store) Load() (release.KeyState, error) {
 }
 
 func (s Store) current() (release.KeyState, error) {
-	st, err := s.load()
+	stored, err := s.load()
+	if err != nil {
+		return stored, err
+	}
+	st, err := stored.WithFloor(s.embedded(), s.roots())
 	if err != nil {
 		return st, err
 	}
-	return st.WithFloor(s.embedded(), s.roots())
+	if st.Serial(release.TrackRelease) != stored.Serial(release.TrackRelease) {
+		if err := s.save(st); err != nil {
+			return st, fmt.Errorf("could not record the key bundle built into this agent: %w", err)
+		}
+	}
+	return st, nil
 }
 
 func (s Store) load() (release.KeyState, error) {

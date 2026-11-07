@@ -248,3 +248,18 @@ func TestResetStateStartsFromTheBuiltInBundle(t *testing.T) {
 		t.Fatal("a broken built-in bundle was trusted")
 	}
 }
+
+func TestBuiltInBundleIsSavedSoADowngradeKeepsIt(t *testing.T) {
+	rootSeed, rootPub := key(t)
+	_, stolen := key(t)
+	s := store(t, rootPub)
+	s.Embedded = func() []byte { return bundle(t, rootSeed, 4, release.Statement{Op: release.OpRevoke, Key: stolen}) }
+	if _, err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	s.Embedded = func() []byte { return nil }
+	st, err := s.Load()
+	if err != nil || st.Serial(release.TrackRelease) != 4 || len(st.Revoked) != 1 || st.Revoked[0] != stolen {
+		t.Fatalf("after a downgrade: %+v %v", st, err)
+	}
+}
