@@ -101,6 +101,9 @@ func makeBundle(args []string) error {
 	if *newRoot && *previous == "" {
 		return errors.New("--new-root needs --previous")
 	}
+	if len(roots) > 0 && !*newRoot {
+		return errors.New("--root is only for --new-root")
+	}
 	if (*previous == "" || *serial != 0) && b.Serial > release.MaxSerialStep {
 		return fmt.Errorf("a first bundle's serial may not be above %d", release.MaxSerialStep)
 	}

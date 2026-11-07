@@ -232,6 +232,9 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 	if err := makeBundle([]string{"--key-file", newRoot, "--previous", forged, "--new-root", "--root", rootPub, "--out", rotated}); err == nil {
 		t.Fatal("--new-root continued a bundle no trusted root signed")
 	}
+	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--root", rootPub, "--out", filepath.Join(dir, "rootonly")}); err == nil || !strings.Contains(err.Error(), "--root is only") {
+		t.Fatalf("--root without --new-root: %v", err)
+	}
 	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--new-root", "--out", filepath.Join(dir, "same")}); err == nil {
 		t.Fatal("--new-root was accepted for the same root")
 	}
