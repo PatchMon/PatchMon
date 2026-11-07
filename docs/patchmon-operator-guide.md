@@ -4445,7 +4445,7 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 | `allow_remediation` | `true` | Allows OpenSCAP remediation with trusted content (see [Signed SCAP content](#agent-privilege-separation)) |
 | `allow_docker_socket` | `false` | Adds `patchmon` to the `docker` group. Membership of that group is equivalent to root. On an upgraded host it is set to `true` when the Docker integration was already enabled. Group membership is applied when the agent starts, so after setting it to `true` restart the agent (`systemctl restart patchmon-agent`) with the Docker integration enabled. Setting it back to `false` does not remove the membership: run `sudo gpasswd -d patchmon docker` (`sudo delgroup patchmon docker` on Alpine) and restart the agent |
 | `allow_remote_scap_fetch` | `false` | Lets OpenSCAP fetch remote resources that the content references during a scan. Off by default, so a scan uses only local content |
-| `revocation_url` | empty | An `https://` URL the helper checks every 6 hours for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
+| `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
 
 If the file is missing, these defaults apply. A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
 
@@ -4485,7 +4485,13 @@ The release repository restricts who can create or change release tags, and the 
 
 Agents trust the release keys built into them. An offline root key, kept on an encrypted drive and never on a build machine, can sign a short list that endorses a new release key or revokes one. The PatchMon server ships the latest list in its image and passes it to agents; the privileged helper checks it against the root keys built into the agent and keeps what it accepts in `/var/lib/patchmon-helper/`, which only root can read. A list older than the one already accepted is refused, and a revoked key stays revoked: anything signed with it, an agent update or SCAP content, is refused at any version. The server only passes the list on and cannot create or alter one.
 
-If you set `revocation_url` in `policy.yaml`, the helper also fetches the list from that HTTPS address when it starts and every 6 hours, so a revocation can reach a host whose server has not been updated. A host learns of a revocation only through one of these two paths. A host that installed an update signed with a key before that key was revoked must be reinstalled with the install script.
+Each list carries everything in the lists before it, so a host that only ever receives the latest one still gets every revocation. Agents running a release build never trust a test-build key, even if a list names one.
+
+If you set `revocation_url` in `policy.yaml`, the helper also fetches the list from that HTTPS address, at most once every 6 hours. On systemd hosts the helper only runs while the agent needs it, so the check happens the next time it runs after 6 hours have passed. A redirect to a non-HTTPS address is refused. A host learns of a revocation only through the server or this address. A host that installed an update signed with a key before that key was revoked must be reinstalled with the install script.
+
+If the helper reports that its key state cannot be trusted, it refuses agent updates and SCAP content until that is fixed. As root, either make `/var/lib/patchmon-helper` owned by root with mode `0700` and `keys.state` owned by root with mode `0600`, or delete `keys.state`, then restart the helper (`sudo systemctl restart patchmon-helper.socket`, or `sudo rc-service patchmon-helper restart` on OpenRC). The next list the server sends restores it.
+
+Removing the agent keeps `/var/lib/patchmon-helper`, so a reinstalled agent keeps the revocations it had already accepted. If the host itself was compromised, delete that directory before reinstalling: its contents can no longer be trusted, and the server's list restores them.
 
 **Release key rotation**
 
