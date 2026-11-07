@@ -29,7 +29,9 @@ func makeBundle(args []string) error {
 	serial := fs.Uint64("serial", 0, "serial for the first bundle, or the first from a new root after --previous (default 1)")
 	chain := fs.String("chain", "", "release, edge or preview; required for the first bundle, and must match --previous")
 	out := fs.String("out", "", "file to write")
-	var endorse, revoke keyList
+	newRoot := fs.Bool("new-root", false, "start a new root's history from --previous, which another trusted root signed")
+	var endorse, revoke, roots keyList
+	fs.Var(&roots, "root", "with --new-root: base64 root public key that signed --previous (repeatable); default RootKeys")
 	fs.Var(&endorse, "endorse", "track:key[:min-version] (repeatable)")
 	fs.Var(&revoke, "revoke", "key (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -60,6 +62,9 @@ func makeBundle(args []string) error {
 		b.Chain = prev.Chain
 		prevStatements = prev.Statements
 		if prev.VerifyRoot([]ed25519.PublicKey{pub}) == nil {
+			if *newRoot {
+				return fmt.Errorf("%s is signed by this root; --new-root is for a different root", *previous)
+			}
 			if *serial != 0 {
 				return errors.New("--serial is only for a first bundle or the first from a new root; --previous from the same root adds one")
 			}
@@ -67,12 +72,34 @@ func makeBundle(args []string) error {
 				return errors.New("the previous bundle is at the highest serial; rotate the root")
 			}
 			b.Serial = prev.Serial + 1
-		} else if b.Serial == 0 {
-			b.Serial = 1
+		} else {
+			if !*newRoot {
+				return fmt.Errorf("%s is signed by another root; pass --new-root to start this root's history from it", *previous)
+			}
+			trusted := release.RootPublicKeys()
+			if len(roots) > 0 {
+				trusted = nil
+				for _, r := range roots {
+					k, err := release.ParsePublicKey(r)
+					if err != nil {
+						return err
+					}
+					trusted = append(trusted, k)
+				}
+			}
+			if err := prev.VerifyRoot(trusted); err != nil {
+				return fmt.Errorf("%s: %w", *previous, err)
+			}
+			if b.Serial == 0 {
+				b.Serial = 1
+			}
 		}
 	}
 	if b.Serial == 0 || b.Chain == "" {
 		return errors.New("pass --previous, or --chain and --serial for the first bundle")
+	}
+	if *newRoot && *previous == "" {
+		return errors.New("--new-root needs --previous")
 	}
 	if (*previous == "" || *serial != 0) && b.Serial > release.MaxSerialStep {
 		return fmt.Errorf("a first bundle's serial may not be above %d", release.MaxSerialStep)

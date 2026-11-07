@@ -226,7 +226,16 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 	}
 	newPub := release.EncodePublicKey(ed25519.NewKeyFromSeed(newSeed).Public().(ed25519.PublicKey))
 	rotated := filepath.Join(dir, "rotated.bundle")
-	if err := makeBundle([]string{"--key-file", newRoot, "--previous", second, "--out", rotated}); err != nil {
+	if err := makeBundle([]string{"--key-file", newRoot, "--previous", second, "--out", rotated}); err == nil {
+		t.Fatal("a new root continued another root's bundle without --new-root")
+	}
+	if err := makeBundle([]string{"--key-file", newRoot, "--previous", forged, "--new-root", "--root", rootPub, "--out", rotated}); err == nil {
+		t.Fatal("--new-root continued a bundle no trusted root signed")
+	}
+	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--new-root", "--out", filepath.Join(dir, "same")}); err == nil {
+		t.Fatal("--new-root was accepted for the same root")
+	}
+	if err := makeBundle([]string{"--key-file", newRoot, "--previous", second, "--new-root", "--root", rootPub, "--out", rotated}); err != nil {
 		t.Fatal(err)
 	}
 	data, _ = os.ReadFile(rotated)
