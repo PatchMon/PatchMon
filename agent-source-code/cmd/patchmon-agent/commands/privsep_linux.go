@@ -119,11 +119,8 @@ func startedByServiceManager(o harden.Options) (bool, string) {
 func conversionDecision(ini harden.Init, getenv func(string) string, cgroup, parentComm string) (bool, string) {
 	switch ini {
 	case harden.InitSystemd:
-		if getenv("INVOCATION_ID") != "" {
+		if getenv("INVOCATION_ID") != "" || inAgentServiceCgroup(cgroup) {
 			return true, ""
-		}
-		if strings.Contains(cgroup, "/"+privileged.AgentService+".service") {
-			return false, "systemd did not set INVOCATION_ID (systemd before 232), so the agent is not converted on start; run patchmon-agent harden as root"
 		}
 	case harden.InitOpenRC:
 		if parentComm == "supervise-daemon" {
@@ -132,6 +129,22 @@ func conversionDecision(ini harden.Init, getenv func(string) string, cgroup, par
 		return false, "OpenRC is installed but this agent was not started by supervise-daemon (parent " + strconv.Quote(parentComm) + "), so it is not converted on start; run patchmon-agent harden as root"
 	}
 	return false, ""
+}
+
+// inAgentServiceCgroup reads systemd's own cgroup line, so systemd before 232 (no INVOCATION_ID) is still detected.
+func inAgentServiceCgroup(cgroup string) bool {
+	for _, line := range strings.Split(cgroup, "\n") {
+		f := strings.SplitN(line, ":", 3)
+		if len(f) != 3 {
+			continue
+		}
+		if f[1] == "name=systemd" || (f[0] == "0" && f[1] == "") {
+			if strings.HasSuffix(f[2], "/"+privileged.AgentService+".service") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // refuseRootOnConvertedHost stops a root run of commands that would act as the agent on a

@@ -25,7 +25,10 @@ func TestConversionDecision(t *testing.T) {
 	}{
 		{"systemd unit start", harden.InitSystemd, map[string]string{"INVOCATION_ID": "x"}, "", "", true, false},
 		{"manual root run", harden.InitSystemd, nil, "0::/user.slice", "bash", false, false},
-		{"old systemd", harden.InitSystemd, nil, "0::/system.slice/patchmon-agent.service", "", false, true},
+		{"old systemd, cgroup v2", harden.InitSystemd, nil, "0::/system.slice/patchmon-agent.service\n", "", true, false},
+		{"systemd 219, cgroup v1", harden.InitSystemd, nil, al2Cgroup, "", true, false},
+		{"systemd 219 manual run from ssh", harden.InitSystemd, nil, al2ShellCgroup, "bash", false, false},
+		{"another unit", harden.InitSystemd, nil, "0::/system.slice/patchmon-agent.service.d/x\n", "", false, false},
 		{"openrc service", harden.InitOpenRC, nil, "", "supervise-daemon", true, false},
 		{"openrc manual from a shell", harden.InitOpenRC, nil, "", "ash", false, true},
 		{"cron install", harden.InitNone, map[string]string{"INVOCATION_ID": "x"}, "", "", false, false},
@@ -111,3 +114,17 @@ func TestReconversionFailureRefusesRoot(t *testing.T) {
 		}
 	}
 }
+
+const al2Cgroup = `11:cpuset:/
+10:devices:/system.slice/patchmon-agent.service
+9:memory:/system.slice/patchmon-agent.service
+8:blkio:/system.slice/patchmon-agent.service
+7:cpu,cpuacct:/system.slice/patchmon-agent.service
+6:pids:/system.slice/patchmon-agent.service
+1:name=systemd:/system.slice/patchmon-agent.service
+`
+
+const al2ShellCgroup = `10:devices:/system.slice/patchmon-agent.service
+7:cpu,cpuacct:/system.slice/patchmon-agent.service
+1:name=systemd:/user.slice/user-1000.slice/session-3.scope
+`

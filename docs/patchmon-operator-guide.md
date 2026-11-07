@@ -4397,7 +4397,7 @@ The helper never accepts a command line. The agent sends a typed request (for ex
 **How a host is converted**
 
 - **Fresh install:** the install script runs `patchmon-agent harden` before it starts the service.
-- **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand. It only converts when its own service manager started it: systemd (which sets `INVOCATION_ID`) or OpenRC's `supervise-daemon`. Hosts with systemd older than 232, such as CentOS 7 and Ubuntu 16.04, do not set `INVOCATION_ID` and are not converted automatically; run `sudo patchmon-agent harden` on them by hand.
+- **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand. It only converts when its own service manager started it: systemd, or OpenRC's `supervise-daemon`. On systemd older than 232, such as Amazon Linux 2 and CentOS 7, the agent recognises its service from the `patchmon-agent.service` control group. Running `patchmon-agent serve` by hand from a shell never converts the host.
 - **Re-running:** `sudo patchmon-agent harden` is safe to run again. If any step fails, the agent service is left running as root and the reason is printed and written to the agent log.
 - **Re-installing:** on a host that is already converted, the install script keeps the `patchmon` service. If `harden` fails there, the script stops with an error instead of switching the agent back to root.
 
