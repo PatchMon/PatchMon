@@ -48,7 +48,7 @@ record_bundle="$kit/shipped-release.bundle"
 
 [ -z "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] && [ -z "${AGENT_TRUSTED_KEY:-}" ] \
   || die "unset PATCHMON_AGENT_TRUSTED_KEY and AGENT_TRUSTED_KEY before building a release"
-for tool in gh go git tar shasum awk cmp; do
+for tool in gh go git tar shasum awk cmp less sync; do
   command -v "$tool" > /dev/null || die "$tool is required"
 done
 
@@ -63,6 +63,7 @@ private_file() {
   case "$(mode_of "$1")" in *[2367]? | *[2367]) die "$1 must not be writable by group or others" ;; esac
 }
 sha256_of() { shasum -a 256 "$1" | awk '{ print $1 }'; }
+cleangit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null "$@"; }
 [ -d "$kit" ] && [ ! -L "$kit" ] || die "$kit is missing; install the kit with docker/install-signing-kit.sh"
 kit="$(cd "$kit" && pwd -P)"
 [ "$(owner_of "$kit")" = "$(id -u)" ] || die "$kit must be owned by you"
@@ -106,10 +107,10 @@ else
   tar_create() { tar --no-xattrs --owner=0 --group=0 --numeric-owner -czf "$@"; }
 fi
 
-git_dir="$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon PRO clone"
+git_dir="$(cleangit rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon PRO clone"
 remote=""
-for r in $(git remote); do
-  case "$(git remote get-url "$r")" in
+for r in $(cleangit remote); do
+  case "$(cleangit remote get-url "$r")" in
     "git@github.com:${repo}.git" | "git@github.com:${repo}" | \
     "https://github.com/${repo}.git" | "https://github.com/${repo}" | \
     "ssh://git@github.com/${repo}.git" | "ssh://git@github.com/${repo}")
@@ -249,17 +250,16 @@ else
   fi
 fi
 
-git fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
-git cat-file -e "${want_sha}^{commit}" 2> /dev/null || die "${want_sha} is not in ${remote}/main"
-git merge-base --is-ancestor "$want_sha" "refs/remotes/${remote}/main" || die "${want_sha} is not on ${repo} main"
+cleangit fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
+cleangit cat-file -e "${want_sha}^{commit}" 2> /dev/null || die "${want_sha} is not in ${remote}/main"
+cleangit merge-base --is-ancestor "$want_sha" "refs/remotes/${remote}/main" || die "${want_sha} is not on ${repo} main"
 if [ -n "$rec_commit" ]; then
-  git cat-file -e "${rec_commit}^{commit}" 2> /dev/null || die "the recorded ${rec_commit} (${rec_tag}) is not in this clone"
-  git merge-base --is-ancestor "$rec_commit" "$want_sha" || die "${want_sha} does not descend from ${rec_commit}, the last release signed with this kit (${rec_tag})"
+  cleangit cat-file -e "${rec_commit}^{commit}" 2> /dev/null || die "the recorded ${rec_commit} (${rec_tag}) is not in this clone"
+  cleangit merge-base --is-ancestor "$rec_commit" "$want_sha" || die "${want_sha} does not descend from ${rec_commit}, the last release signed with this kit (${rec_tag})"
 fi
 
 echo "==> Checking out ${want_sha}"
 src="$work/src"
-cleangit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
 sgit() { cleangit -C "$src" "$@"; }
 cleangit clone --quiet --shared --no-checkout "$git_dir" "$src"
 sgit -c advice.detachedHead=false checkout --quiet --detach "$want_sha"
@@ -280,8 +280,14 @@ while IFS= read -r f; do
   fi
 done <<< "$attr_files"
 
+go_dirs="$(env -i PATH="$PATH" HOME="$HOME" GOENV=off GOTOOLCHAIN=local go env GOPATH GOMODCACHE GOCACHE)" || die "could not run go env"
+build_home="$work/home"
+mkdir -m 700 "$build_home"
 build() {
-  env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
+  env -i PATH="$PATH" HOME="$build_home" TMPDIR="${TMPDIR:-/tmp}" \
+    GOPATH="$(sed -n 1p <<< "$go_dirs")" GOMODCACHE="$(sed -n 2p <<< "$go_dirs")" GOCACHE="$(sed -n 3p <<< "$go_dirs")" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+    GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
 }
 want_go="$(cd "$src/agent-source-code" && build go mod edit -json | awk -F'"' '$2 == "Go" { print "go" $4; exit }')" \
   || die "could not read agent-source-code/go.mod at ${want_sha} with go mod edit"
@@ -324,7 +330,7 @@ else
 fi
 echo "Signing key ${pub}"
 
-git fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
+cleangit fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
 if [ -n "$rec_commit" ]; then
   review_tag="$rec_tag"
 else
@@ -351,31 +357,41 @@ huge="$(sgit ls-tree -r -l "$want_sha" -- agent-source-code | CHANGED="$changed"
   BEGIN { n = split(ENVIRON["CHANGED"], a, "\n"); for (i = 1; i <= n; i++) c[a[i]] = 1 }
   { split($1, m, " "); if (c[$2] && m[4] + 0 > 1048576) print $2 }')"
 [ -z "$huge" ] || die "files over 1 MiB changed in agent-source-code since the review baseline: $(printf '%s\n' "$huge" | LC_ALL=C cat -v)"
-if [ -n "$review_tag" ]; then
-  range="${review_base}..${want_sha}"
-  echo "==> Review baseline: ${review_tag} (${review_base}); signing ${want_sha}"
-  echo "==> Dependency changes: agent-source-code/go.mod"
-  review_diff "$range" -- agent-source-code/go.mod
-  echo "==> Dependency changes: module versions added (+), removed (-) or with a changed hash (~) in agent-source-code/go.sum"
-  sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text "$range" -- agent-source-code/go.sum \
-    | awk '/^[-+][^-+]/ { v = $2; sub("/go.mod$", "", v); k = substr($1, 2) " " v; seen[k] = seen[k] substr($1, 1, 1) }
-      END { for (k in seen) { if (index(seen[k], "+") && index(seen[k], "-")) print "~ " k " (hash changed)"; else print substr(seen[k], 1, 1) " " k } }' \
-    | LC_ALL=C sort | LC_ALL=C cat -v
-  echo "==> Everything else compiled into the agent: agent-source-code/"
-  review_diff "$range" -- agent-source-code ':(exclude)agent-source-code/go.mod' ':(exclude)agent-source-code/go.sum'
-  echo "==> The rest of the repository (every changed path)"
-  review_diff --name-status --no-renames "$range" -- . ':(exclude)agent-source-code'
+review_file="$work/review-${tag}.txt"
+{
+  if [ -n "$review_tag" ]; then
+    range="${review_base}..${want_sha}"
+    echo "==> Review baseline: ${review_tag} (${review_base}); signing ${want_sha}"
+    echo "==> Dependency changes: agent-source-code/go.mod"
+    review_diff "$range" -- agent-source-code/go.mod
+    echo "==> Dependency changes: module versions added (+), removed (-) or with a changed hash (~) in agent-source-code/go.sum"
+    sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text "$range" -- agent-source-code/go.sum \
+      | awk '/^[-+][^-+]/ { k = substr($1, 2) " " $2; seen[k] = seen[k] substr($1, 1, 1) }
+        END { for (k in seen) { if (index(seen[k], "+") && index(seen[k], "-")) print "~ " k " (hash changed)"; else print substr(seen[k], 1, 1) " " k } }' \
+      | LC_ALL=C sort | LC_ALL=C cat -v
+    echo "==> Everything else compiled into the agent: agent-source-code/"
+    review_diff "$range" -- agent-source-code ':(exclude)agent-source-code/go.mod' ':(exclude)agent-source-code/go.sum'
+    echo "==> The rest of the repository (every changed path)"
+    review_diff --name-status --no-renames "$range" -- . ':(exclude)agent-source-code'
+  else
+    echo "==> No published release yet; review all of agent-source-code/ at ${want_sha} before confirming"
+  fi
+  echo "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    grep -qxF "$f" <<< "$tracked" || continue
+    echo "--- ${f}"
+    LC_ALL=C cat -v "$src/$f"
+  done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"
+} > "$review_file"
+[ -t 0 ] || die "stdin is not a terminal; signing needs an operator to read the review and confirm"
+echo "==> The review is in ${review_file} ($(wc -l < "$review_file" | tr -d ' ') lines)"
+if [ -t 1 ]; then
+  LESSSECURE=1 LESSOPEN='' LESSCLOSE='' less -R "$review_file" || die "could not show ${review_file}"
 else
-  echo "==> No published release yet; review all of agent-source-code/ at ${want_sha} before confirming"
+  echo "Read ${review_file} in full before confirming."
 fi
-echo "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
-while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  grep -qxF "$f" <<< "$tracked" || continue
-  echo "--- ${f}"
-  LC_ALL=C cat -v "$src/$f"
-done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"
-printf 'Type the first 12 characters of %s to sign it: ' "$want_sha"
+printf 'Type the first 12 characters of %s to confirm you read the whole review and to sign it: ' "$want_sha"
 read -r answer || die "no confirmation"
 [ "$answer" = "${want_sha:0:12}" ] || die "confirmation did not match; nothing signed"
 
@@ -407,7 +423,7 @@ done
 
 [ "$(cd "$work/agents" && find . -mindepth 1 | sed "s|^\./||" | LC_ALL=C sort)" = "$(printf '%s' "$expected" | LC_ALL=C sort)" ] \
   || die "the built agents are not exactly the expected set"
-[ -z "$(git -C "$src" status --porcelain --ignored)" ] || die "the build modified the checkout"
+[ -z "$(sgit status --porcelain --ignored)" ] || die "the build modified the checkout"
 
 echo "==> Checking the key lists linked into the agent"
 mkdir -p "$work/analysis"
@@ -419,7 +435,7 @@ linked_list() { printf '%s\n' "$linked" | awk -v l="$1" '$1 == l { print $2 }' |
 [ "$(linked_list production)" = "$pinned_keys" ] || die "the production keys linked into the agent at ${want_sha} are not exactly ${keys_pin}"
 [ "$(linked_list root)" = "$pinned_roots" ] || die "the root keys linked into the agent at ${want_sha} are not exactly ${root_pin}"
 if printf '%s\n' "$linked" | grep -qxE 'list (edge|preview)'; then die "the agent at ${want_sha} links an edge or preview key list"; fi
-[ -z "$(git -C "$src" status --porcelain --ignored)" ] || die "the analysis build modified the checkout"
+[ -z "$(sgit status --porcelain --ignored)" ] || die "the analysis build modified the checkout"
 echo "Linked key lists match the pins"
 
 echo "==> Checking the agents"
@@ -587,6 +603,13 @@ fi
 record_tmp="$(mktemp "$kit/.release.record.XXXXXX")"
 printf 'tag %s\ncommit %s\npublished %s\nbundle %s\n' "$tag" "$want_sha" "$final_count" "$shipped" > "$record_tmp"
 chmod 600 "$record_tmp"
-[ "$shipped" = none ] || mv -f "$bundle_tmp" "$record_bundle"
-mv -f "$record_tmp" "$record"
+by_hand="write ${record} (mode 600) by hand with the lines 'tag ${tag}', 'commit ${want_sha}', 'published ${final_count}' and 'bundle ${shipped}'"
+sync || die "${tag} is published, but the signing record could not be flushed to disk; ${by_hand}, and copy ${kit_bundle} to ${record_bundle} when the bundle line is not none"
+if [ "$shipped" != none ]; then
+  mv -f "$bundle_tmp" "$record_bundle" \
+    || die "${tag} is published, but ${record_bundle} could not be replaced; copy ${kit_bundle} to ${record_bundle} (mode 600) and ${by_hand}"
+fi
+mv -f "$record_tmp" "$record" \
+  || die "${tag} is published, but ${record} could not be replaced, so it still names the release before; ${by_hand}"
+sync || die "${tag} is recorded, but the kit directory could not be flushed to disk; check ${record} says 'tag ${tag}' before the next release"
 echo "Recorded ${tag} (${want_sha}) in ${record}"
