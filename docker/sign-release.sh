@@ -39,6 +39,8 @@ seed_file="$kit/agent-release.seed"
 signer="$kit/patchmon-sign"
 manifest="$kit/kit.manifest"
 keys_pin="$kit/production-keys.pin"
+root_pin="$kit/root-keys.pin"
+kit_bundle="$kit/keys.bundle"
 
 [ -z "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] && [ -z "${AGENT_TRUSTED_KEY:-}" ] \
   || die "unset PATCHMON_AGENT_TRUSTED_KEY and AGENT_TRUSTED_KEY before building a release"
@@ -61,9 +63,10 @@ sha256_of() { shasum -a 256 "$1" | awk '{ print $1 }'; }
 kit="$(cd "$kit" && pwd -P)"
 [ "$(owner_of "$kit")" = "$(id -u)" ] || die "$kit must be owned by you"
 [ "$(mode_of "$kit")" = "700" ] || die "$kit must be mode 700"
-for f in "$seed_file" "$signer" "$manifest" "$keys_pin"; do private_file "$f"; done
-[ "$(mode_of "$seed_file")" = "600" ] || die "$seed_file must be mode 600"
-[ "$(mode_of "$keys_pin")" = "600" ] || die "$keys_pin must be mode 600"
+for f in "$seed_file" "$signer" "$manifest" "$keys_pin" "$root_pin"; do private_file "$f"; done
+for f in "$seed_file" "$keys_pin" "$root_pin"; do
+  [ "$(mode_of "$f")" = "600" ] || die "$f must be mode 600"
+done
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
 [ "$self" = "$kit/sign-release.sh" ] || die "run the installed copy, $kit/sign-release.sh, not $self"
@@ -74,10 +77,24 @@ manifest_sum() { awk -v n="$1" '$1 == "sha256" && $2 == n { print $3 }' "$manife
 kit_commit="$(awk '$1 == "commit" { print $2 }' "$manifest")"
 echo "Signing kit from ${kit_commit}"
 
-pinned_keys="$(LC_ALL=C sort -u "$keys_pin")"
-while IFS= read -r k; do
-  [[ "$k" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "$keys_pin must hold one base64 key per line"
-done <<< "$pinned_keys"
+read_pin() {
+  local keys k
+  keys="$(LC_ALL=C sort -u "$1")"
+  [ -n "$keys" ] || die "$1 is empty"
+  while IFS= read -r k; do
+    [[ "$k" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "$1 must hold one base64 key per line"
+  done <<< "$keys"
+  printf '%s\n' "$keys"
+}
+pinned_keys="$(read_pin "$keys_pin")"
+pinned_roots="$(read_pin "$root_pin")"
+root_args=""
+while IFS= read -r k; do root_args="${root_args} --root ${k}"; done <<< "$pinned_roots"
+if [ -e "$kit_bundle" ]; then
+  private_file "$kit_bundle"
+  # shellcheck disable=SC2086
+  "$signer" verify-bundle $root_args "$kit_bundle" > /dev/null || die "$kit_bundle does not verify against $root_pin"
+fi
 
 if tar --version 2> /dev/null | grep -q bsdtar; then
   tar_create() { COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname root -czf "$@"; }
@@ -179,16 +196,22 @@ git -C "$src" -c advice.detachedHead=false checkout --quiet --detach "$want_sha"
 
 pub="$("$signer" public-key --key-file "$seed_file")"
 [[ "$pub" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "could not derive the public key from the seed"
-prod_block="$(awk '/^var ProductionKeys = \[\]string\{$/ { f = 1; next } f && /^\}$/ { exit } f' \
-  "$src/agent-source-code/internal/release/release.go")"
-[ -n "$prod_block" ] || die "could not find ProductionKeys at ${want_sha}"
-prod_keys=""
-while IFS= read -r line; do
-  if [[ "$line" =~ ^[[:space:]]*$ ]] || [[ "$line" =~ ^[[:space:]]*// ]]; then continue; fi
-  [[ "$line" =~ ^[[:space:]]*\"([A-Za-z0-9+/]{43}=)\",[[:space:]]*$ ]] || die "unexpected line in ProductionKeys at ${want_sha}"
-  prod_keys="${prod_keys}${BASH_REMATCH[1]}"$'\n'
-done <<< "$prod_block"
-[ "$(printf '%s' "$prod_keys" | LC_ALL=C sort -u)" = "$pinned_keys" ] \
+source_keys() {
+  local block line keys="" pkg="$src/agent-source-code/internal/release"
+  [ "$(cat "$pkg"/*.go | grep -c "^var $1 = ")" = "1" ] || die "$1 must be declared exactly once in internal/release at ${want_sha}"
+  block="$(awk -v v="$1" '$0 == "var " v " = []string{" { f = 1; next } f && /^\}$/ { exit } f' "$pkg/$2")"
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*$ ]] || [[ "$line" =~ ^[[:space:]]*// ]]; then continue; fi
+    [[ "$line" =~ ^[[:space:]]*\"([A-Za-z0-9+/]{43}=)\",[[:space:]]*$ ]] || die "unexpected line in $1 at ${want_sha}"
+    keys="${keys}${BASH_REMATCH[1]}"$'\n'
+  done <<< "$block"
+  printf '%s' "$keys" | LC_ALL=C sort -u
+}
+prod_keys="$(source_keys ProductionKeys release.go)"
+root_keys="$(source_keys RootKeys keys.go)"
+[ -n "$root_keys" ] || die "RootKeys is empty at ${want_sha}; releases are refused until the root key is in the source"
+[ "$root_keys" = "$pinned_roots" ] || die "RootKeys at ${want_sha} is not exactly the key set in ${root_pin}"
+[ "$prod_keys" = "$pinned_keys" ] \
   || die "ProductionKeys at ${want_sha} is not exactly the key set in ${keys_pin}"
 printf '%s\n' "$pinned_keys" | grep -qxF "$pub" || die "the seed's key ${pub} is not in ${keys_pin}"
 echo "Signing key ${pub}"
@@ -246,8 +269,8 @@ for name in $expected; do
   esac
   if printf '%s\n' "$info" | grep -q -e $'\tbuild\tGOEXPERIMENT=' -e $'\tbuild\tGOFIPS140='; then die "$name was built with GOEXPERIMENT or GOFIPS140"; fi
   while IFS= read -r k; do
-    grep -aqF "$k" "$f" || die "$name does not contain release key $k"
-  done <<< "$pinned_keys"
+    grep -aqF "$k" "$f" || die "$name does not contain pinned key $k"
+  done <<< "$pinned_keys"$'\n'"$pinned_roots"
   for k in $banned; do
     if grep -aqF "$k" "$f"; then die "$name contains an edge or preview key"; fi
   done
@@ -294,8 +317,13 @@ if tar -tzf "$ssg_archive" | grep -Evx '\./|\./ssg-[a-z0-9]+-ds\.xml|\./\.ssg-ve
 fi
 
 echo "==> Uploading to the ${tag} draft"
+uploads="$bins $ssg_archive $sig_archive"
+if [ -e "$kit_bundle" ]; then
+  cp "$kit_bundle" "$work/keys.bundle"
+  uploads="$uploads $work/keys.bundle"
+fi
 # shellcheck disable=SC2086
-gh release upload "$tag" -R "$repo" --clobber $bins "$ssg_archive" "$sig_archive"
+gh release upload "$tag" -R "$repo" --clobber $uploads
 
 echo "==> Starting the publish run"
 last="$(last_run_id docker.yml)"
@@ -314,6 +342,7 @@ servers=""
 for name in $expected; do
   want_assets="${want_assets}"$'\n'"${name}"$'\n'"${name}.sig"
 done
+[ -e "$kit_bundle" ] && want_assets="${want_assets}"$'\n'"keys.bundle"
 for arch in amd64 arm64 386 arm; do
   servers="${servers} patchmon-server-linux-${arch}"
   want_assets="${want_assets}"$'\n'"patchmon-server-linux-${arch}"
@@ -329,7 +358,7 @@ check_tag
 check_assets
 gh release download "$tag" -R "$repo" -D "$work/check" \
   -p 'patchmon-agent-*' -p 'patchmon-server-linux-*' -p SHA256SUMS \
-  -p "ssg-content-${tag}.tar.gz" -p "release-signatures-${tag}.tar.gz"
+  -p "ssg-content-${tag}.tar.gz" -p "release-signatures-${tag}.tar.gz" -p keys.bundle
 sums="$work/check/SHA256SUMS"
 [ "$(awk 'END { print NR }' "$sums")" = "14" ] || die "SHA256SUMS does not have exactly 14 lines"
 sum_for() {
@@ -347,7 +376,9 @@ done
 for name in $servers; do
   [ "$(sum_for "$name")" = "$(sha256_of "$work/check/$name")" ] || die "the uploaded $name does not match SHA256SUMS"
 done
-for f in "ssg-content-${tag}.tar.gz" "release-signatures-${tag}.tar.gz"; do
+checked="ssg-content-${tag}.tar.gz release-signatures-${tag}.tar.gz"
+[ -e "$kit_bundle" ] && checked="$checked keys.bundle"
+for f in $checked; do
   [ "$(sha256_of "$work/check/$f")" = "$(sha256_of "$work/$f")" ] || die "the uploaded $f differs from the local build"
 done
 

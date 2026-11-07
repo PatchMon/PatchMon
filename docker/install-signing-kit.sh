@@ -88,11 +88,16 @@ mv -f "$work/kit.manifest" "$kit/kit.manifest"
 echo "Installed the signing kit from ${sha} (${have_go}) into ${kit}"
 cat "$kit/kit.manifest"
 
-if [ ! -e "$kit/production-keys.pin" ]; then
-  awk '/^var ProductionKeys = \[\]string\{$/ { f = 1; next } f && /^\}$/ { exit } f' \
-    "$src/agent-source-code/internal/release/release.go" \
-    | sed -n 's/^[[:space:]]*"\([A-Za-z0-9+/]\{43\}=\)",[[:space:]]*$/\1/p' > "$kit/production-keys.pin"
-  chmod 600 "$kit/production-keys.pin"
-  echo "Wrote ${kit}/production-keys.pin from ${sha}; check it lists exactly the release keys you hold:"
-  cat "$kit/production-keys.pin"
-fi
+pin_from_source() {
+  local var="$1" pin="$kit/$2"
+  [ -e "$pin" ] && return 0
+  awk -v v="$var" '$0 == "var " v " = []string{" { f = 1; next } f && /^\}$/ { exit } f' \
+    "$src/agent-source-code/internal/release/$3" \
+    | sed -n 's/^[[:space:]]*"\([A-Za-z0-9+/]\{43\}=\)",[[:space:]]*$/\1/p' > "$pin"
+  chmod 600 "$pin"
+  echo "Wrote ${pin} from ${var} at ${sha}; check it lists exactly the keys you hold:"
+  cat "$pin"
+  [ -s "$pin" ] || echo "warning: ${pin} is empty, so sign-release.sh refuses to run until it lists the key"
+}
+pin_from_source ProductionKeys production-keys.pin release.go
+pin_from_source RootKeys root-keys.pin keys.go

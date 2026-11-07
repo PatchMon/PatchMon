@@ -182,9 +182,17 @@ jobs:
           out="$RUNNER_TEMP/release-verified"
           mkdir -p "$in/sigs" "$in/ssg" "$out/agents" "$out/ssg" "$RUNNER_TEMP/release-notes"
           (cd .ci-trusted-verify/agent-source-code && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
+          if [ -z "$("$RUNNER_TEMP/patchmon-sign" root-keys)" ]; then
+            echo "::error::RootKeys is empty at ${GITHUB_SHA}; releases are refused until the root key is in the source"; exit 1
+          fi
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$in" \
             -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' \
-            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz"
+            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle
+          if [ -e "$in/keys.bundle" ]; then
+            [ -f "$in/keys.bundle" ] && [ ! -L "$in/keys.bundle" ] || { echo "::error::keys.bundle is not a regular file"; exit 1; }
+            "$RUNNER_TEMP/patchmon-sign" verify-bundle "$in/keys.bundle"
+            cp "$in/keys.bundle" "$out/agents/keys.bundle"
+          fi
           if tar -tzf "$in/release-signatures-${GITHUB_REF_NAME}.tar.gz" | grep -Evx 'agents/|ssg/|agents/patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?\.sig|ssg/ssg-[a-z0-9]+-ds\.xml\.sig'; then
             echo "::error::unexpected entry in the signature archive"; exit 1
           fi
@@ -1107,6 +1115,9 @@ jobs:
             n="$(basename "$f")"
             printf '%s\n' "$n" | grep -Eqx 'ssg-[a-z0-9]+-ds\.xml(\.sig)?' && cp "$f" ssg-prebuilt/
           done
+          if [ -f "$src/agents/keys.bundle" ] && [ ! -L "$src/agents/keys.bundle" ]; then
+            cp "$src/agents/keys.bundle" agents-prebuilt/keys.bundle
+          fi
           printf '%s\n' "$SSG_VERSION_IN" > ssg-prebuilt/.ssg-version
           echo "SSG_VERSION=$SSG_VERSION_IN" >> "$GITHUB_ENV"
 
@@ -1122,6 +1133,8 @@ jobs:
           [ -f "${ds[0]}" ] || { echo "::error::no datastreams staged"; exit 1; }
           for f in "${ds[@]}"; do [ -f "$f.sig" ] || { echo "::error::$f has no signature"; exit 1; }; done
           "$RUNNER_TEMP/patchmon-sign" verify --channel release --production "${bins[@]}" "${ds[@]}"
+          [ -z "$("$RUNNER_TEMP/patchmon-sign" root-keys)" ] && { echo "::error::RootKeys is empty"; exit 1; }
+          if [ -e agents-prebuilt/keys.bundle ]; then "$RUNNER_TEMP/patchmon-sign" verify-bundle agents-prebuilt/keys.bundle; fi
           rm -rf .ci-trusted-verify
 
       - name: Set up QEMU
