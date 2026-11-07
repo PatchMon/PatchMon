@@ -115,7 +115,8 @@ func sameState(a, b release.KeyState) bool {
 
 // storedState also reads two older shapes, keeping their revocations and endorsements. A single "serial" is dropped:
 // it counted patchmon-keys-v1 bundles, which no longer parse. A "chains" map keyed by chain keeps each serial and
-// digest, attributed to the compiled root when there is exactly one, and is dropped otherwise.
+// digest, attributed to the compiled root when there is exactly one, and is dropped otherwise. Unknown fields are
+// ignored so an older release can still read a newer state; a field whose loss would weaken trust needs a new file.
 type storedState struct {
 	Serial   *uint64               `json:"serial"`
 	Chains   json.RawMessage       `json:"chains"`
@@ -157,9 +158,7 @@ func (s Store) load() (release.KeyState, bool, error) {
 		return st, false, err
 	}
 	var raw storedState
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&raw); err != nil {
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return release.KeyState{}, false, fmt.Errorf("%s does not parse: %w", p, err)
 	}
 	st.Revoked, st.Endorsed = raw.Revoked, raw.Endorsed
@@ -176,9 +175,7 @@ func (s Store) load() (release.KeyState, bool, error) {
 			Serial uint64 `json:"serial"`
 			Digest string `json:"digest"`
 		}
-		cdec := json.NewDecoder(bytes.NewReader(chains))
-		cdec.DisallowUnknownFields()
-		if err := cdec.Decode(&old); err != nil {
+		if err := json.Unmarshal(chains, &old); err != nil {
 			return release.KeyState{}, false, fmt.Errorf("%s does not parse: %w", p, err)
 		}
 		if roots := s.roots(); len(roots) == 1 {
@@ -192,9 +189,7 @@ func (s Store) load() (release.KeyState, bool, error) {
 			}
 		}
 	case len(chains) > 0 && !bytes.Equal(chains, []byte("null")):
-		cdec := json.NewDecoder(bytes.NewReader(chains))
-		cdec.DisallowUnknownFields()
-		if err := cdec.Decode(&st.Chains); err != nil {
+		if err := json.Unmarshal(chains, &st.Chains); err != nil {
 			return release.KeyState{}, false, fmt.Errorf("%s does not parse: %w", p, err)
 		}
 	}

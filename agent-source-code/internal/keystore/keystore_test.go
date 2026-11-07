@@ -132,11 +132,13 @@ func TestUntrustedStateFailsClosed(t *testing.T) {
 	if _, err := wrong.Trusted(); err == nil || !strings.Contains(err.Error(), "not owned") {
 		t.Fatalf("state owned by another user: %v", err)
 	}
-	if err := os.WriteFile(p, []byte(`{"serial":1,"extra":true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Trusted(); err == nil {
-		t.Fatal("state with unknown fields trusted")
+	for _, body := range []string{`{"revoked":"x"}`, `{"revoked":[]} {}`, `{"revoked":[`} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Trusted(); err == nil {
+			t.Fatalf("malformed state %s trusted", body)
+		}
 	}
 }
 
@@ -369,5 +371,31 @@ func TestConflictingBuiltInBundleSaysWhatToDo(t *testing.T) {
 	_, err := s.Load()
 	if !errors.Is(err, release.ErrConflictingBundle) || !strings.Contains(err.Error(), filepath.Join(s.Dir, stateFile)) || !strings.Contains(err.Error(), "higher serial") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStateFromAnotherVersionLoadsAndOrdersRootsByTheBuild(t *testing.T) {
+	r1Seed, r1 := key(t)
+	r2Seed, r2 := key(t)
+	_, k := key(t)
+	s := store(t, r1)
+	s.Roots = func() []ed25519.PublicKey { return []ed25519.PublicKey{pub(t, r1), pub(t, r2)} }
+	digest := strings.Repeat("a", 64)
+	writeState(t, s, `{"chains":[{"chain":"release","root":"`+r1+`","serial":5,"digest":"`+digest+`","first_seen":2},`+
+		`{"chain":"release","root":"`+r2+`","serial":1,"digest":"`+digest+`","first_seen":1}],"revoked":[],`+
+		`"endorsed":[{"track":"release","key":"`+k+`","min_version":"2.0.0","root":"`+r1+`"}],"format_note":"newer"}`)
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("a state with fields this release does not know: %v", err)
+	}
+	raise := release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: k, MinVersion: "2.1.0"}
+	if _, _, _, err := s.Apply(bundle(t, r2Seed, 2, raise)); err != nil {
+		t.Fatalf("the later root in the build's list taking over an endorsement: %v", err)
+	}
+	if _, _, _, err := s.Apply(bundle(t, r1Seed, 6, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: k, MinVersion: "2.2.0"})); err == nil {
+		t.Fatal("the earlier root changed an endorsement the later root holds")
+	}
+	tr, err := s.Trusted()
+	if err != nil || tr.MinVersion[release.TrackRelease+" "+k] != "2.1.0" {
+		t.Fatalf("trust %+v %v", tr.MinVersion, err)
 	}
 }
