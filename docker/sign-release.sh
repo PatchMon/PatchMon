@@ -221,17 +221,15 @@ source_keys() {
   done <<< "$block"
   printf '%s' "$keys" | LC_ALL=C sort -u
 }
-tripwire="$(grep -rnE '(ProductionKeys|RootKeys)(\[[^]]*\])?[[:space:]]*(=|\+=)|(append|copy)\([[:space:]]*&?[[:space:]]*([A-Za-z_][A-Za-z0-9_]*\.)?(ProductionKeys|RootKeys)|&[[:space:]]*([A-Za-z_][A-Za-z0-9_]*\.)?(ProductionKeys|RootKeys)|(ProductionKeys|RootKeys)\[[^]]*:' \
-  --include='*.go' "$src/agent-source-code" | grep -v '_test\.go:' \
-  | grep -vE '^[^:]+:[0-9]+:var (ProductionKeys|RootKeys) = \[\]string\{' || true)"
-[ -z "$tripwire" ] || die "ProductionKeys or RootKeys is assigned or appended to outside its declaration at ${want_sha}:
-${tripwire}"
-prod_keys="$(source_keys ProductionKeys release.go)"
-root_keys="$(source_keys RootKeys keys.go)"
-[ -n "$root_keys" ] || die "RootKeys at ${want_sha} is empty or not in the multi-line form; releases are refused until the root key is in the source"
-[ "$root_keys" = "$pinned_roots" ] || die "RootKeys at ${want_sha} is not exactly the key set in ${root_pin}"
+key_refs="$("$signer" key-refs "$src/agent-source-code" 2>&1)" \
+  || die "the key lists are used outside their declaring files at ${want_sha}:
+$(printf '%s\n' "$key_refs" | LC_ALL=C cat -v)"
+prod_keys="$(source_keys productionKeyList release.go)"
+root_keys="$(source_keys rootKeyList roots.go)"
+[ -n "$root_keys" ] || die "rootKeyList at ${want_sha} is empty or not in the multi-line form; releases are refused until the root key is in the source"
+[ "$root_keys" = "$pinned_roots" ] || die "rootKeyList at ${want_sha} is not exactly the key set in ${root_pin}"
 [ "$prod_keys" = "$pinned_keys" ] \
-  || die "ProductionKeys at ${want_sha} is not exactly the key set in ${keys_pin}"
+  || die "productionKeyList at ${want_sha} is not exactly the key set in ${keys_pin}"
 printf '%s\n' "$pinned_keys" | grep -qxF "$pub" || die "the seed's key ${pub} is not in ${keys_pin}"
 embedded_bundle="$src/agent-source-code/internal/release/keys.bundle"
 [ -f "$embedded_bundle" ] && [ ! -L "$embedded_bundle" ] || die "agent-source-code/internal/release/keys.bundle is missing at ${want_sha}"

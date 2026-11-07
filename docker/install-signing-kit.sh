@@ -76,7 +76,7 @@ review_paths="agent-source-code/cmd/patchmon-sign agent-source-code/internal/rel
 if [ -n "$base" ]; then
   echo "==> Changes to the signing kit sources from ${base} to ${sha}"
   # shellcheck disable=SC2086
-  git --no-pager diff "${base}..${sha}" -- $review_paths
+  git --no-pager diff --no-color --no-ext-diff --no-textconv --text "${base}..${sha}" -- $review_paths | LC_ALL=C cat -v
 else
   echo "==> No installed kit or release tag to compare with; review these sources at ${sha}: ${review_paths}"
 fi
@@ -130,5 +130,5 @@ pin_from_source() {
   cat "$pin"
   [ -s "$pin" ] || echo "warning: ${pin} is empty, so sign-release.sh refuses to run until it lists the key"
 }
-pin_from_source ProductionKeys production-keys.pin release.go
-pin_from_source RootKeys root-keys.pin keys.go
+pin_from_source productionKeyList production-keys.pin release.go
+pin_from_source rootKeyList root-keys.pin roots.go

@@ -14,10 +14,6 @@ import (
 	"patchmon-agent/internal/pkgversion"
 )
 
-// RootKeys lists the base64 Ed25519 root public keys. Root keys sign key bundles only,
-// never binaries or SCAP content. During a root rotation a release lists the old and the new key.
-var RootKeys = []string{}
-
 const (
 	bundleHeader = "patchmon-keys-v1"
 	bundleDomain = bundleHeader + "\n" + Channel + "\n"
@@ -52,11 +48,6 @@ type Bundle struct {
 
 // ErrStaleBundle means the bundle's serial is not newer than the one already accepted.
 var ErrStaleBundle = errors.New("key bundle is not newer than the one already accepted")
-
-// RootPublicKeys returns the root keys compiled into this binary, plus the development root key in a devkey build.
-func RootPublicKeys() []ed25519.PublicKey {
-	return parseKeys(append(append([]string{}, RootKeys...), devRootKeys()...))
-}
 
 func (b Bundle) body() []byte {
 	var buf bytes.Buffer
@@ -400,6 +391,11 @@ func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 // With returns the trust after a key state: revoked keys are refused everywhere, and endorsed keys are added to
 // their track only if the root that signed them is still compiled in and, for edge and preview, this build has that track.
 func (t Trust) With(st KeyState) Trust {
+	return t.WithRoots(st, RootPublicKeys())
+}
+
+// WithRoots is With against the given root keys instead of the compiled-in ones.
+func (t Trust) WithRoots(st KeyState, rootKeys []ed25519.PublicKey) Trust {
 	out := Trust{
 		Release: append([]ed25519.PublicKey{}, t.Release...),
 		Edge:    append([]ed25519.PublicKey{}, t.Edge...),
@@ -418,7 +414,7 @@ func (t Trust) With(st KeyState) Trust {
 		out.MinVersion[k] = v
 	}
 	roots := map[string]bool{}
-	for _, r := range RootPublicKeys() {
+	for _, r := range rootKeys {
 		roots[EncodePublicKey(r)] = true
 	}
 	for _, e := range st.Endorsed {

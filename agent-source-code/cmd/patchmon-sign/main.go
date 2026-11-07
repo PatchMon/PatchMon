@@ -37,7 +37,9 @@ const usage = `usage:
   patchmon-sign bundle --key-file ROOT [--previous OLD] [--serial N] [--endorse track:key[:min-version]]... [--revoke key]... --out FILE
                                             write a root-signed key bundle that keeps every statement of --previous
   patchmon-sign verify-bundle [--root key]... [--release] [--covers OLD] FILE
-                                            check a bundle against the given root keys, or RootKeys`
+                                            check a bundle against the given root keys, or RootKeys
+  patchmon-sign key-refs <agent-source-code>
+                                            refuse any use of the key lists outside their declaring files`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -68,6 +70,8 @@ func main() {
 		err = makeBundle(os.Args[2:])
 	case "verify-bundle":
 		err = verifyBundle(os.Args[2:])
+	case "key-refs":
+		err = keyRefs(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -129,7 +133,7 @@ func productionKeys(args []string) error {
 	if len(args) != 0 {
 		return errors.New("production-keys takes no arguments")
 	}
-	for _, k := range release.ProductionKeys {
+	for _, k := range release.ProductionKeys() {
 		fmt.Println(k)
 	}
 	return nil

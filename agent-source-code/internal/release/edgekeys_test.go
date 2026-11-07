@@ -12,7 +12,7 @@ func TestEdgeBuildTrustsEdgeAndRelease(t *testing.T) {
 }
 
 func TestEdgeKeysAreKnownAsNonRelease(t *testing.T) {
-	for _, k := range EdgeKeys {
+	for _, k := range edgeKeys() {
 		if !nonReleaseKey(k) {
 			t.Fatalf("%s is missing from nonReleaseKeyHashes", k)
 		}

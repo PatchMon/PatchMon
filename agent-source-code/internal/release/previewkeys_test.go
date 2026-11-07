@@ -12,7 +12,7 @@ func TestPreviewBuildTrustsPreviewAndRelease(t *testing.T) {
 }
 
 func TestPreviewKeysAreKnownAsNonRelease(t *testing.T) {
-	for _, k := range PreviewKeys {
+	for _, k := range previewKeys() {
 		if !nonReleaseKey(k) {
 			t.Fatalf("%s is missing from nonReleaseKeyHashes", k)
 		}

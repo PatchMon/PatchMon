@@ -325,34 +325,36 @@ func verifyDownloadedAgent(data []byte, signature string, keys release.Trust, go
 
 var errKeyNotTrusted = errors.New("the signing key is not trusted by this agent build")
 
+var bundleRoots = release.RootPublicKeys
+
 // bundleTrust is only a pre-check; the helper decides with its own stored key state.
 func bundleTrust(bundle string) release.Trust {
 	tr := release.Trusted()
-	st, err := release.KeyState{}.WithFloor(release.EmbeddedBundle(), release.RootPublicKeys())
+	st, err := release.KeyState{}.WithFloor(release.EmbeddedBundle(), bundleRoots())
 	if err != nil {
 		logger.WithError(err).Warn("The key bundle built into this agent was ignored")
 		st = release.KeyState{}
 	}
 	if bundle == "" {
-		return tr.With(st)
+		return tr.WithRoots(st, bundleRoots())
 	}
 	b, err := release.ParseBundle([]byte(bundle))
 	var root ed25519.PublicKey
 	if err == nil {
-		root, err = b.SignedBy(release.RootPublicKeys())
+		root, err = b.SignedBy(bundleRoots())
 	}
 	var next release.KeyState
 	if err == nil {
 		next, err = st.Apply(b, root)
 	}
 	if errors.Is(err, release.ErrStaleBundle) {
-		return tr.With(st)
+		return tr.WithRoots(st, bundleRoots())
 	}
 	if err != nil {
 		logger.WithError(err).Warn("The server's key bundle was ignored")
-		return tr.With(st)
+		return tr.WithRoots(st, bundleRoots())
 	}
-	return tr.With(next)
+	return tr.WithRoots(next, bundleRoots())
 }
 
 var offeredBundleSerial atomic.Uint64

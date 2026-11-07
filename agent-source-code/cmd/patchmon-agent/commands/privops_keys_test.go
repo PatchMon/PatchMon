@@ -42,12 +42,12 @@ func newKeyFixture(t *testing.T) *keyFixture {
 	}
 	f := &keyFixture{rootSeed: priv.Seed(), rootPub: pub}
 	f.store = keystore.Store{Dir: filepath.Join(t.TempDir(), "helper"), UID: os.Getuid(), Roots: func() []ed25519.PublicKey { return []ed25519.PublicKey{pub} }}
-	prevStore, prevRoots, prevLogger := helperKeyStore, release.RootKeys, logger
+	prevStore, prevRoots, prevLogger := helperKeyStore, bundleRoots, logger
 	helperKeyStore = func() keystore.Store { return f.store }
-	release.RootKeys = []string{release.EncodePublicKey(pub)}
+	bundleRoots = func() []ed25519.PublicKey { return []ed25519.PublicKey{pub} }
 	logger = logrus.New()
 	logger.SetOutput(io.Discard)
-	t.Cleanup(func() { helperKeyStore, release.RootKeys, logger = prevStore, prevRoots, prevLogger })
+	t.Cleanup(func() { helperKeyStore, bundleRoots, logger = prevStore, prevRoots, prevLogger })
 	return f
 }
 
@@ -221,7 +221,7 @@ func TestPollRevocationURLIgnoresAFutureLastFetch(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() { pollRevocationURL(ctx, srv.Client(), srv.URL, time.Hour); close(done) }()
-	for ctx.Err() == nil && hits.Load() == 0 {
+	for ctx.Err() == nil && f.store.LastFetch().After(time.Now()) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()

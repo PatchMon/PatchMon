@@ -113,9 +113,9 @@ func TestParseRejectsMalformed(t *testing.T) {
 
 func TestProductionKeysAreTrusted(t *testing.T) {
 	_, pub := testKey(t)
-	prev := ProductionKeys
-	t.Cleanup(func() { ProductionKeys = prev })
-	ProductionKeys = []string{EncodePublicKey(pub), "not a key"}
+	prev := productionKeyList
+	t.Cleanup(func() { productionKeyList = prev })
+	productionKeyList = []string{EncodePublicKey(pub), "not a key"}
 	if len(Trusted().Release) != 1 || len(ProductionPublicKeys()) != 1 {
 		t.Fatal("production key not trusted")
 	}

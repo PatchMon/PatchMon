@@ -4,11 +4,11 @@ package release
 
 const edgeKeysBuild = true
 
-// EdgeKeys lists the public keys that sign main-branch and preview builds. Release builds never compile them in.
-var EdgeKeys = []string{
+// edgeKeyList holds the public keys that sign main-branch builds. Release builds never compile them in.
+var edgeKeyList = []string{
 	"HBkyVkMXIUtSOePt+5pF/CWZRYNNNBQ/xavuJ57Jsqc=",
 }
 
 func edgeKeys() []string {
-	return EdgeKeys
+	return append([]string(nil), edgeKeyList...)
 }

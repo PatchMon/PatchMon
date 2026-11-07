@@ -178,9 +178,9 @@ func TestRevokedKeyIsRefusedAtAnyVersion(t *testing.T) {
 
 func TestBundleMayNotNameARootKey(t *testing.T) {
 	rootSeed, rootPub := newKey(t)
-	prev := RootKeys
-	t.Cleanup(func() { RootKeys = prev })
-	RootKeys = []string{rootPub}
+	prev := rootKeyList
+	t.Cleanup(func() { rootKeyList = prev })
+	rootKeyList = []string{rootPub}
 	if _, err := SignBundle(rootSeed, Bundle{Serial: 1, Statements: []Statement{{Op: OpRevoke, Key: rootPub}}}); err == nil {
 		t.Fatal("a bundle revoked a root key")
 	}
@@ -192,9 +192,9 @@ func rootOf(seed []byte) ed25519.PublicKey {
 
 func withRoot(t *testing.T, pub string) {
 	t.Helper()
-	prev := RootKeys
-	t.Cleanup(func() { RootKeys = prev })
-	RootKeys = []string{pub}
+	prev := rootKeyList
+	t.Cleanup(func() { rootKeyList = prev })
+	rootKeyList = []string{pub}
 }
 
 func TestReleaseBuildRefusesEdgeAndPreviewBundles(t *testing.T) {
@@ -254,7 +254,7 @@ func TestEndorsementNeedsItsRootCompiledIn(t *testing.T) {
 	if err := sig.Verify(Trust{}.With(st)); err != nil {
 		t.Fatalf("endorsed key with its root compiled in: %v", err)
 	}
-	RootKeys = []string{otherRoot}
+	rootKeyList = []string{otherRoot}
 	tr := Trust{}.With(st)
 	if err := sig.Verify(tr); err == nil {
 		t.Fatal("an endorsement survived its root being removed")

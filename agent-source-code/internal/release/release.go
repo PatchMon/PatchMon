@@ -42,10 +42,15 @@ const (
 	MaxSignatureBytes = 4 << 10
 )
 
-// ProductionKeys lists the base64 Ed25519 release public keys. During a rotation a
-// release lists the old and the new key.
-var ProductionKeys = []string{
+// productionKeyList holds the base64 Ed25519 release public keys; during a rotation it lists the old and the new key.
+// sign-release.sh refuses any reference to it other than this declaration and copies made in this file.
+var productionKeyList = []string{
 	"v29Rs4TYmC9MJ9c+Av9G8lHcTp6ndhMmKAjdWoJGyww=",
+}
+
+// ProductionKeys returns a copy of the base64 release public keys compiled into this binary.
+func ProductionKeys() []string {
+	return append([]string(nil), productionKeyList...)
 }
 
 var (
@@ -201,7 +206,7 @@ func ParsePublicKey(b64 string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(raw), nil
 }
 
-// EncodePublicKey renders a public key in the form ProductionKeys uses.
+// EncodePublicKey renders a public key in base64, the form the key lists use.
 func EncodePublicKey(k ed25519.PublicKey) string {
 	return base64.StdEncoding.EncodeToString(k)
 }
@@ -224,7 +229,7 @@ func parseKeys(list []string) []ed25519.PublicKey {
 
 // ProductionPublicKeys returns the parsed production keys.
 func ProductionPublicKeys() []ed25519.PublicKey {
-	return parseKeys(ProductionKeys)
+	return parseKeys(ProductionKeys())
 }
 
 // Trust is the set of keys a binary accepts, per track.

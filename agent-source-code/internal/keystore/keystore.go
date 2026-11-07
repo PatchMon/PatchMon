@@ -259,7 +259,7 @@ func (s Store) Trusted() (release.Trust, error) {
 	if err != nil {
 		return release.Trust{}, fmt.Errorf("the helper's key state cannot be trusted: %w", err)
 	}
-	return release.Trusted().With(st), nil
+	return release.Trusted().WithRoots(st, s.roots()), nil
 }
 
 // Fetch downloads a key bundle from an HTTPS URL with a size cap and timeout.

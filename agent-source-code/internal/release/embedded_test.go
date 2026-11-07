@@ -14,7 +14,7 @@ func TestEmbeddedBundleVerifiesAsAReleaseBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.VerifyRoot(parseKeys(RootKeys)); err != nil {
+	if err := b.VerifyRoot(parseKeys(rootKeyList)); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.ReleaseSafe(); err != nil {

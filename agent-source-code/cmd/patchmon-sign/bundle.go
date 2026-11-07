@@ -16,7 +16,7 @@ func rootKeys(args []string) error {
 	if len(args) != 0 {
 		return errors.New("root-keys takes no arguments")
 	}
-	for _, k := range release.RootKeys {
+	for _, k := range release.RootKeys() {
 		fmt.Println(k)
 	}
 	return nil
