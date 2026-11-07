@@ -202,7 +202,11 @@ jobs:
           if [ -e "$in/keys.bundle" ]; then
             [ -f "$in/keys.bundle" ] && [ ! -L "$in/keys.bundle" ] || { echo "::error::keys.bundle is not a regular file"; exit 1; }
             "$RUNNER_TEMP/patchmon-sign" verify-bundle --release "${covers[@]}" "$in/keys.bundle"
+            cmp -s "$in/keys.bundle" .ci-trusted-verify/agent-source-code/internal/release/keys.bundle \
+              || { echo "::error::keys.bundle differs from the one built into the agents at ${GITHUB_SHA}"; exit 1; }
             cp "$in/keys.bundle" "$out/agents/keys.bundle"
+          elif [ -s .ci-trusted-verify/agent-source-code/internal/release/keys.bundle ]; then
+            echo "::error::the agents at ${GITHUB_SHA} embed a key bundle but the release has none"; exit 1
           fi
           if tar -tzf "$in/release-signatures-${GITHUB_REF_NAME}.tar.gz" | grep -Evx 'agents/|ssg/|agents/patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?\.sig|ssg/ssg-[a-z0-9]+-ds\.xml\.sig'; then
             echo "::error::unexpected entry in the signature archive"; exit 1

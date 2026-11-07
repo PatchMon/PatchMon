@@ -1,0 +1,50 @@
+package release
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestEmbeddedBundleVerifiesAsAReleaseBundle(t *testing.T) {
+	data := EmbeddedBundle()
+	if len(data) == 0 {
+		return
+	}
+	b, err := ParseBundle(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.VerifyRoot(parseKeys(RootKeys)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ReleaseSafe(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFloorStopsAReplayOnAFreshState(t *testing.T) {
+	rootSeed, _ := newKey(t)
+	roots := parseKeys([]string{EncodePublicKey(rootOf(rootSeed))})
+	_, k := newKey(t)
+	old, _ := ParseBundle(signedBundle(t, rootSeed, 3, Statement{Op: OpEndorse, Track: TrackRelease, Key: k}))
+	floor := signedBundle(t, rootSeed, 4, Statement{Op: OpRevoke, Key: k})
+
+	st, err := KeyState{}.WithFloor(floor, roots)
+	if err != nil || st.Serial != 4 || len(st.Revoked) != 1 {
+		t.Fatalf("floor: %+v %v", st, err)
+	}
+	if _, err := st.Apply(old, rootOf(rootSeed)); !errors.Is(err, ErrStaleBundle) {
+		t.Fatalf("an older bundle replayed onto a fresh state: %v", err)
+	}
+	if again, err := (KeyState{}).WithFloor(nil, roots); err != nil || again.Serial != 0 {
+		t.Fatalf("empty floor: %+v %v", again, err)
+	}
+	ahead := KeyState{Serial: 9}
+	if got, err := ahead.WithFloor(floor, roots); err != nil || got.Serial != 9 {
+		t.Fatalf("floor below the state: %+v %v", got, err)
+	}
+	_, otherRoot := newKey(t)
+	if _, err := (KeyState{}).WithFloor(floor, parseKeys([]string{otherRoot})); err == nil {
+		t.Fatal("a floor from another root was accepted")
+	}
+}

@@ -205,3 +205,33 @@ func TestReleaseBuildRefusesAnEdgeBundleWithoutAdvancingTheSerial(t *testing.T) 
 		t.Fatalf("state %+v %v", st, err)
 	}
 }
+
+func TestResetStateStartsFromTheBuiltInBundle(t *testing.T) {
+	rootSeed, rootPub := key(t)
+	_, stolen := key(t)
+	old := bundle(t, rootSeed, 1, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: stolen})
+	builtIn := bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: stolen})
+	s := store(t, rootPub)
+	s.Embedded = func() []byte { return builtIn }
+	if _, _, err := s.Apply(old); !errors.Is(err, release.ErrStaleBundle) {
+		t.Fatalf("an older bundle was replayed onto a fresh helper: %v", err)
+	}
+	tr, err := s.Trusted()
+	if err != nil || !tr.Revoked[stolen] {
+		t.Fatalf("trust %+v %v", tr, err)
+	}
+	if _, _, err := s.Apply(bundle(t, rootSeed, 3, release.Statement{Op: release.OpRevoke, Key: stolen})); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.Dir, stateFile)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Load()
+	if err != nil || st.Serial != 2 || len(st.Revoked) != 1 {
+		t.Fatalf("state after reset %+v %v", st, err)
+	}
+	s.Embedded = func() []byte { return []byte("not a bundle\n") }
+	if _, err := s.Trusted(); err == nil {
+		t.Fatal("a broken built-in bundle was trusted")
+	}
+}

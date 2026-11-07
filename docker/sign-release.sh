@@ -44,7 +44,7 @@ kit_bundle="$kit/keys.bundle"
 
 [ -z "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] && [ -z "${AGENT_TRUSTED_KEY:-}" ] \
   || die "unset PATCHMON_AGENT_TRUSTED_KEY and AGENT_TRUSTED_KEY before building a release"
-for tool in gh go git tar shasum awk; do
+for tool in gh go git tar shasum awk cmp; do
   command -v "$tool" > /dev/null || die "$tool is required"
 done
 
@@ -233,6 +233,13 @@ root_keys="$(source_keys RootKeys keys.go)"
 [ "$prod_keys" = "$pinned_keys" ] \
   || die "ProductionKeys at ${want_sha} is not exactly the key set in ${keys_pin}"
 printf '%s\n' "$pinned_keys" | grep -qxF "$pub" || die "the seed's key ${pub} is not in ${keys_pin}"
+embedded_bundle="$src/agent-source-code/internal/release/keys.bundle"
+[ -f "$embedded_bundle" ] && [ ! -L "$embedded_bundle" ] || die "agent-source-code/internal/release/keys.bundle is missing at ${want_sha}"
+if [ -e "$kit_bundle" ]; then
+  cmp -s "$embedded_bundle" "$kit_bundle" || die "agent-source-code/internal/release/keys.bundle at ${want_sha} is not ${kit_bundle}; commit the kit bundle there first"
+else
+  [ ! -s "$embedded_bundle" ] || die "agent-source-code/internal/release/keys.bundle at ${want_sha} is not empty, but the kit has no keys.bundle"
+fi
 echo "Signing key ${pub}"
 
 git fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
@@ -253,6 +260,11 @@ banned="$(grep -Eho '"[A-Za-z0-9+/]{43}="' \
   "$src/agent-source-code/internal/release/edgekeys.go" \
   "$src/agent-source-code/internal/release/previewkeys.go" | tr -d '"')"
 [ -n "$banned" ] || die "could not read the edge and preview keys at ${want_sha}"
+if [ -e "$kit_bundle" ]; then
+  for k in $banned; do
+    [ -z "$(awk -v k="$k" '$1 == "endorse" && $3 == k' "$kit_bundle")" ] || die "$kit_bundle endorses an edge or preview key"
+  done
+fi
 
 build() {
   env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"

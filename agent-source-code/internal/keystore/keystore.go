@@ -40,6 +40,8 @@ type Store struct {
 	UID int
 	// Roots overrides the compiled-in root keys, for tests.
 	Roots func() []ed25519.PublicKey
+	// Embedded overrides the key bundle built into this binary, for tests.
+	Embedded func() []byte
 }
 
 // Default is the helper's store.
@@ -65,11 +67,27 @@ func checkOwned(info fs.FileInfo, uid int, what string) error {
 	return nil
 }
 
-// Load returns the accepted state. A missing directory or file is an empty state; anything untrusted is an error.
+func (s Store) embedded() []byte {
+	if s.Embedded != nil {
+		return s.Embedded()
+	}
+	return release.EmbeddedBundle()
+}
+
+// Load returns the accepted state, raised to the bundle built into this binary. A missing directory or file starts
+// from that bundle; anything untrusted is an error.
 func (s Store) Load() (release.KeyState, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	return s.load()
+	return s.current()
+}
+
+func (s Store) current() (release.KeyState, error) {
+	st, err := s.load()
+	if err != nil {
+		return st, err
+	}
+	return st.WithFloor(s.embedded(), s.roots())
 }
 
 func (s Store) load() (release.KeyState, error) {
@@ -218,7 +236,7 @@ func (s Store) Apply(data []byte) (uint64, bool, error) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	st, err := s.load()
+	st, err := s.current()
 	if err != nil {
 		return 0, false, err
 	}
