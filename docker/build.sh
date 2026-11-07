@@ -24,6 +24,8 @@
 # agents with the matching tag; real releases are signed by docker/sign-release.sh.
 # PATCHMON_AGENT_TRUSTED_KEY (base64 public key) builds the agents with the
 # devkey tag and that key as an extra trusted key, for e2e builds only.
+# PATCHMON_AGENT_TRUSTED_ROOT_KEY (base64 public key) builds with the devkey tag and adds a
+# test root key for key bundles, and PATCHMON_KEY_BUNDLE stages that bundle as agents-prebuilt/keys.bundle.
 # =============================================================================
 
 set -euo pipefail
@@ -34,7 +36,7 @@ AGENT_EDGE_KEYS=0
 AGENT_PREVIEW_KEYS=0
 case "$SIGNING_CHANNEL" in
   release)
-    if [ -n "${PATCHMON_AGENT_TRUSTED_KEY:-}" ]; then
+    if [ -n "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] || [ -n "${PATCHMON_AGENT_TRUSTED_ROOT_KEY:-}" ]; then
       echo "error: PATCHMON_AGENT_SIGNING_CHANNEL=release cannot be combined with PATCHMON_AGENT_TRUSTED_KEY" >&2
       exit 1
     fi ;;
@@ -99,7 +101,7 @@ else
   echo "==> Building agent binaries"
   agent_targets=(build-linux build-freebsd build-windows)
   [ "$ON_DARWIN" = "true" ] && agent_targets+=(build-darwin)
-  make -C agent-source-code "${agent_targets[@]}" VERSION="$VERSION" AGENT_TRUSTED_KEY="${PATCHMON_AGENT_TRUSTED_KEY:-}" AGENT_EDGE_KEYS="$AGENT_EDGE_KEYS" AGENT_PREVIEW_KEYS="$AGENT_PREVIEW_KEYS"
+  make -C agent-source-code "${agent_targets[@]}" VERSION="$VERSION" AGENT_TRUSTED_KEY="${PATCHMON_AGENT_TRUSTED_KEY:-}" AGENT_TRUSTED_ROOT_KEY="${PATCHMON_AGENT_TRUSTED_ROOT_KEY:-}" AGENT_EDGE_KEYS="$AGENT_EDGE_KEYS" AGENT_PREVIEW_KEYS="$AGENT_PREVIEW_KEYS"
   if [ "$ON_DARWIN" = "true" ]; then
     for f in agent-source-code/build/patchmon-agent-darwin-arm64 agent-source-code/build/patchmon-agent-darwin-amd64; do
       if [ -n "${SIGN_APP_IDENTITY:-}" ]; then
@@ -131,7 +133,12 @@ if [ ${#agent_bins[@]} -eq 0 ]; then
 fi
 cp -f "${agent_bins[@]}" agents-prebuilt/
 echo "==> Staged ${#agent_bins[@]} agent binaries"
-rm -f agents-prebuilt/*.sig
+rm -f agents-prebuilt/*.sig agents-prebuilt/keys.bundle
+if [ -n "${PATCHMON_KEY_BUNDLE:-}" ]; then
+  [ -f "$PATCHMON_KEY_BUNDLE" ] && [ ! -L "$PATCHMON_KEY_BUNDLE" ] || die "PATCHMON_KEY_BUNDLE is not a regular file"
+  cp "$PATCHMON_KEY_BUNDLE" agents-prebuilt/keys.bundle
+  echo "==> Staged key bundle $PATCHMON_KEY_BUNDLE"
+fi
 find ssg-prebuilt -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
 if [ -n "${PATCHMON_AGENT_SIGNING_KEY:-}" ]; then
   echo "==> Signing agent binaries"

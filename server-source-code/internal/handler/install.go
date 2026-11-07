@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -1140,6 +1141,9 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 	}
 	if sig := util.ReadSignatureFile(binaryPath); sig != "" {
 		resp["signature"] = sig
+	}
+	if bundle := util.ReadKeyBundle(filepath.Dir(binaryPath)); bundle != "" {
+		resp["keyBundle"] = bundle
 	}
 	JSON(w, http.StatusOK, resp)
 }
