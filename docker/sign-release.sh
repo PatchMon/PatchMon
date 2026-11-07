@@ -212,7 +212,8 @@ if [ -e "$record" ]; then
   rec_count="$(awk '$1 == "published" { print $2 }' "$record")"
   rec_bundle="$(awk '$1 == "bundle" { print $2 }' "$record")"
   [[ "$rec_tag" =~ $tag_re ]] && [[ "$rec_commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$rec_count" =~ ^[0-9]+$ ]] \
-    && [[ "$rec_bundle" =~ ^([0-9a-f]{64}|none)$ ]] || die "$record is not a valid signing record"
+    && [[ "$rec_bundle" =~ ^([0-9a-f]{64}|none)$ ]] \
+    || die "$record is not a valid signing record; it needs the lines 'tag vX.Y.Z', 'commit <40-hex sha>', 'published <count>' and 'bundle <sha256 of ${record_bundle}, or none>'"
   [ "$first_release" = false ] || die "--first-release is only for a kit with no signing record; ${record} exists"
   now_count="$(published_count)" || die "could not count the published releases on ${repo}"
   [ "$now_count" -ge "$rec_count" ] \
@@ -221,7 +222,8 @@ if [ -e "$record" ]; then
   echo "Last release signed with this kit: ${rec_tag} (${rec_commit})"
   if [ "$rec_bundle" != none ]; then
     private_file "$record_bundle"
-    [ "$(sha256_of "$record_bundle")" = "$rec_bundle" ] || die "$record_bundle is not the bundle ${record} names"
+    [ "$(sha256_of "$record_bundle")" = "$rec_bundle" ] \
+      || die "$record_bundle is not the bundle ${record} names; put the keys.bundle published with ${rec_tag} there, or fix the 'bundle' line"
     [ -e "$kit_bundle" ] || die "${rec_tag} shipped a key bundle; put the latest bundle in $kit_bundle"
     # shellcheck disable=SC2086
     "$signer" verify-bundle $root_args --release --covers "$record_bundle" "$kit_bundle" > /dev/null \
@@ -299,7 +301,7 @@ source_keys() {
     [[ "$line" =~ ^[[:space:]]*\"([A-Za-z0-9+/]{43}=)\",[[:space:]]*$ ]] || die "unexpected line in $1 at ${want_sha}"
     keys="${keys}${BASH_REMATCH[1]}"$'\n'
   done <<< "$block"
-  printf '%s' "$keys" | LC_ALL=C sort -u
+  if [ "${3:-}" = ordered ]; then printf '%s' "$keys"; else printf '%s' "$keys" | LC_ALL=C sort -u; fi
 }
 key_refs="$(build "$signer" key-refs "$src/agent-source-code" 2>&1)" \
   || die "the key lists are used outside their declaring files at ${want_sha}:
@@ -308,6 +310,8 @@ prod_keys="$(source_keys productionKeyList release.go)"
 root_keys="$(source_keys rootKeyList roots.go)"
 [ -n "$root_keys" ] || die "rootKeyList at ${want_sha} is empty or not in the multi-line form; releases are refused until the root key is in the source"
 [ "$root_keys" = "$pinned_roots" ] || die "rootKeyList at ${want_sha} is not exactly the key set in ${root_pin}"
+[ "$(source_keys rootKeyList roots.go ordered)" = "$(awk 'NF' "$root_pin")" ] \
+  || die "rootKeyList at ${want_sha} does not list the roots in the order of ${root_pin}; the order is the roots' authority, oldest first"
 [ "$prod_keys" = "$pinned_keys" ] \
   || die "productionKeyList at ${want_sha} is not exactly the key set in ${keys_pin}"
 printf '%s\n' "$pinned_keys" | grep -qxF "$pub" || die "the seed's key ${pub} is not in ${keys_pin}"
@@ -571,7 +575,7 @@ check_tag
 check_assets
 gh api -X PATCH "repos/${repo}/releases/${release_id}" -F draft=false --jq '"Published \(.html_url)"'
 
-final_count="$(published_count)" || die "${tag} is published, but the published releases could not be counted; write ${record} by hand"
+final_count="$(published_count)" || die "${tag} is published, but the published releases could not be counted. Write ${record} (mode 600) by hand with the lines 'tag ${tag}', 'commit ${want_sha}', 'published <published release count>' and 'bundle <sha256 of ${kit_bundle}, or none>', and copy ${kit_bundle} to ${record_bundle} when the release shipped one"
 shipped=none
 if [ -e "$kit_bundle" ]; then
   shipped="$(sha256_of "$kit_bundle")"
