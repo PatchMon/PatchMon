@@ -41,7 +41,7 @@ func TestEdgeBuildKeepsASerialPerChain(t *testing.T) {
 	if st, err = st.Apply(sign(TrackRelease, 10), root); err != nil {
 		t.Fatalf("a release bundle at the edge chain's serial: %v", err)
 	}
-	if st, err = st.Apply(sign(TrackRelease, 11), root); err != nil || st.Serial(TrackRelease) != 11 || st.Serial(TrackEdge) != 10 {
+	if st, err = st.Apply(sign(TrackRelease, 11), root); err != nil || st.Serial(TrackRelease, root) != 11 || st.Serial(TrackEdge, root) != 10 {
 		t.Fatalf("serials %+v: %v", st.Chains, err)
 	}
 	if !PreviewKeysBuild() {

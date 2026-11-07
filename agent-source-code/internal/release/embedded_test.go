@@ -31,17 +31,17 @@ func TestFloorStopsAReplayOnAFreshState(t *testing.T) {
 	floor := signedBundle(t, rootSeed, 4, Statement{Op: OpRevoke, Key: k})
 
 	st, err := KeyState{}.WithFloor(floor, roots)
-	if err != nil || st.Serial(TrackRelease) != 4 || len(st.Revoked) != 1 {
+	if err != nil || st.Serial(TrackRelease, rootOf(rootSeed)) != 4 || len(st.Revoked) != 1 {
 		t.Fatalf("floor: %+v %v", st, err)
 	}
 	if _, err := st.Apply(old, rootOf(rootSeed)); !errors.Is(err, ErrStaleBundle) {
 		t.Fatalf("an older bundle replayed onto a fresh state: %v", err)
 	}
-	if again, err := (KeyState{}).WithFloor(nil, roots); err != nil || again.Serial(TrackRelease) != 0 {
+	if again, err := (KeyState{}).WithFloor(nil, roots); err != nil || again.Serial(TrackRelease, rootOf(rootSeed)) != 0 {
 		t.Fatalf("empty floor: %+v %v", again, err)
 	}
-	ahead := KeyState{Chains: map[string]ChainState{TrackRelease: {Serial: 9, Digest: strings.Repeat("0", 64)}}}
-	if got, err := ahead.WithFloor(floor, roots); err != nil || got.Serial(TrackRelease) != 9 {
+	ahead := KeyState{Chains: []ChainState{{Chain: TrackRelease, Root: EncodePublicKey(rootOf(rootSeed)), Serial: 9, Digest: strings.Repeat("0", 64)}}}
+	if got, err := ahead.WithFloor(floor, roots); err != nil || got.Serial(TrackRelease, rootOf(rootSeed)) != 9 {
 		t.Fatalf("floor below the state: %+v %v", got, err)
 	}
 	_, otherRoot := newKey(t)

@@ -141,13 +141,10 @@ func (r *countingRunner) Run(_ context.Context, req *privileged.Request, _, _ io
 	return nil, r.err
 }
 
-func TestOfferKeyBundleSendsEachSerialOnce(t *testing.T) {
+func TestOfferKeyBundleSendsEachBundleUntilTaken(t *testing.T) {
 	f := newKeyFixture(t)
-	offeredBundles.Lock()
-	prev := offeredBundles.serial
-	offeredBundles.serial = map[string]uint64{}
-	offeredBundles.Unlock()
-	t.Cleanup(func() { offeredBundles.Lock(); offeredBundles.serial = prev; offeredBundles.Unlock() })
+	offeredBundles.Clear()
+	t.Cleanup(offeredBundles.Clear)
 	r := &countingRunner{}
 	b1 := f.bundle(t, 1)
 	offerKeyBundleTo(r, b1)
@@ -160,8 +157,12 @@ func TestOfferKeyBundleSendsEachSerialOnce(t *testing.T) {
 	b2 := f.bundle(t, 2)
 	offerKeyBundleTo(failing, b2)
 	offerKeyBundleTo(failing, b2)
-	if failing.calls.Load() != 2 || offeredSerial(release.TrackRelease) != 1 {
-		t.Fatalf("a refused bundle must be offered again: calls=%d serial=%d", failing.calls.Load(), offeredSerial(release.TrackRelease))
+	if failing.calls.Load() != 2 {
+		t.Fatalf("a refused bundle must be offered again: calls=%d", failing.calls.Load())
+	}
+	b2b, _ := release.ParseBundle([]byte(b2))
+	if _, ok := offeredBundles.Load(b2b.Digest()); ok {
+		t.Fatal("a refused bundle was recorded as taken")
 	}
 }
 

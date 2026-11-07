@@ -45,6 +45,15 @@ func chainOf(st []release.Statement) string {
 	return release.TrackRelease
 }
 
+func pub(t *testing.T, k string) ed25519.PublicKey {
+	t.Helper()
+	p, err := release.ParsePublicKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func store(t *testing.T, rootPub string) Store {
 	t.Helper()
 	pk, _ := release.ParsePublicKey(rootPub)
@@ -76,7 +85,7 @@ func TestApplyPersistsAndRefusesRollback(t *testing.T) {
 		t.Fatalf("older serial: %v", err)
 	}
 	st, err := s.Load()
-	if err != nil || st.Serial(release.TrackRelease) != 3 || len(st.Revoked) != 1 || st.Revoked[0] != stolen {
+	if err != nil || st.Serial(release.TrackRelease, pub(t, rootPub)) != 3 || len(st.Revoked) != 1 || st.Revoked[0] != stolen {
 		t.Fatalf("state %+v %v", st, err)
 	}
 	tr, err := s.Trusted()
@@ -214,7 +223,7 @@ func TestReleaseBuildRefusesAnEdgeBundleWithoutAdvancingTheSerial(t *testing.T) 
 	if _, _, _, err := s.Apply(bundle(t, rootSeed, 9, release.Statement{Op: release.OpEndorse, Track: release.TrackEdge, Key: edge})); err == nil {
 		t.Fatal("a release build applied an edge bundle")
 	}
-	if st, err := s.Load(); err != nil || st.Serial(release.TrackRelease) != 1 {
+	if st, err := s.Load(); err != nil || st.Serial(release.TrackRelease, pub(t, rootPub)) != 1 {
 		t.Fatalf("state %+v %v", st, err)
 	}
 }
@@ -240,7 +249,7 @@ func TestResetStateStartsFromTheBuiltInBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := s.Load()
-	if err != nil || st.Serial(release.TrackRelease) != 2 || len(st.Revoked) != 1 {
+	if err != nil || st.Serial(release.TrackRelease, pub(t, rootPub)) != 2 || len(st.Revoked) != 1 {
 		t.Fatalf("state after reset %+v %v", st, err)
 	}
 	s.Embedded = func() []byte { return []byte("not a bundle\n") }
@@ -259,7 +268,94 @@ func TestBuiltInBundleIsSavedSoADowngradeKeepsIt(t *testing.T) {
 	}
 	s.Embedded = func() []byte { return nil }
 	st, err := s.Load()
-	if err != nil || st.Serial(release.TrackRelease) != 4 || len(st.Revoked) != 1 || st.Revoked[0] != stolen {
+	if err != nil || st.Serial(release.TrackRelease, pub(t, rootPub)) != 4 || len(st.Revoked) != 1 || st.Revoked[0] != stolen {
 		t.Fatalf("after a downgrade: %+v %v", st, err)
+	}
+}
+
+func writeState(t *testing.T, s Store, body string) {
+	t.Helper()
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, stateFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOlderStateFormatsAreUpgraded(t *testing.T) {
+	_, rootPub := key(t)
+	_, revoked := key(t)
+	_, endorsed := key(t)
+	for name, body := range map[string]string{
+		"single serial": `{"serial":7,"revoked":["` + revoked + `"],"endorsed":[{"track":"release","key":"` + endorsed + `","root":"` + rootPub + `"}]}`,
+		"chain map":     `{"chains":{"release":{"serial":3,"digest":"` + strings.Repeat("a", 64) + `"}},"revoked":["` + revoked + `"],"endorsed":[{"track":"release","key":"` + endorsed + `","root":"` + rootPub + `"}]}`,
+	} {
+		s := store(t, rootPub)
+		writeState(t, s, body)
+		st, err := s.Load()
+		if err != nil || len(st.Chains) != 0 || len(st.Revoked) != 1 || st.Revoked[0] != revoked || len(st.Endorsed) != 1 {
+			t.Fatalf("%s: %+v %v", name, st, err)
+		}
+		data, err := os.ReadFile(filepath.Join(s.Dir, stateFile))
+		if err != nil || strings.Contains(string(data), `"serial":7`) || strings.Contains(string(data), `"chains":{`) || !strings.Contains(string(data), revoked) {
+			t.Fatalf("%s: not re-saved in the current format: %s %v", name, data, err)
+		}
+		if tr, err := s.Trusted(); err != nil || !tr.Revoked[revoked] {
+			t.Fatalf("%s: trust %v", name, err)
+		}
+	}
+	s := store(t, rootPub)
+	writeState(t, s, `{"serial":1,"chains":[],"revoked":[],"endorsed":[]}`)
+	if _, err := s.Load(); err == nil {
+		t.Fatal("a state mixing both formats was accepted")
+	}
+}
+
+func TestChainEntriesAreValidated(t *testing.T) {
+	_, rootPub := key(t)
+	for name, entry := range map[string]string{
+		"digest not hex": `{"chain":"release","root":"` + rootPub + `","serial":1,"digest":"` + strings.Repeat("z", 64) + `"}`,
+		"short digest":   `{"chain":"release","root":"` + rootPub + `","serial":1,"digest":"abcd"}`,
+		"bad root":       `{"chain":"release","root":"x","serial":1,"digest":"` + strings.Repeat("a", 64) + `"}`,
+		"unknown chain":  `{"chain":"nightly","root":"` + rootPub + `","serial":1,"digest":"` + strings.Repeat("a", 64) + `"}`,
+	} {
+		s := store(t, rootPub)
+		writeState(t, s, `{"chains":[`+entry+`],"revoked":[],"endorsed":[]}`)
+		if _, err := s.Load(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestRotatedRootStartsAtSerialOne(t *testing.T) {
+	oldSeed, oldPub := key(t)
+	newSeed, newPub := key(t)
+	_, stolen := key(t)
+	s := store(t, oldPub)
+	if _, _, _, err := s.Apply(bundle(t, oldSeed, ^uint64(0), release.Statement{Op: release.OpRevoke, Key: stolen})); err != nil {
+		t.Fatal(err)
+	}
+	s.Roots = func() []ed25519.PublicKey { return []ed25519.PublicKey{pub(t, newPub)} }
+	if _, serial, changed, err := s.Apply(bundle(t, newSeed, 1)); err != nil || !changed || serial != 1 {
+		t.Fatalf("first bundle from the new root: serial=%d changed=%v err=%v", serial, changed, err)
+	}
+	tr, err := s.Trusted()
+	if err != nil || !tr.Revoked[stolen] {
+		t.Fatalf("a revocation from the removed root was lost: %v", err)
+	}
+}
+
+func TestConflictingBuiltInBundleSaysWhatToDo(t *testing.T) {
+	rootSeed, rootPub := key(t)
+	_, k := key(t)
+	s := store(t, rootPub)
+	if _, _, _, err := s.Apply(bundle(t, rootSeed, 2)); err != nil {
+		t.Fatal(err)
+	}
+	s.Embedded = func() []byte { return bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: k}) }
+	_, err := s.Load()
+	if !errors.Is(err, release.ErrConflictingBundle) || !strings.Contains(err.Error(), filepath.Join(s.Dir, stateFile)) || !strings.Contains(err.Error(), "higher serial") {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -54,8 +54,9 @@ type Bundle struct {
 
 // Key bundle errors.
 var (
-	ErrStaleBundle = errors.New("key bundle is older than the one already accepted on its chain")
-	ErrSameBundle  = errors.New("key bundle is the one already accepted")
+	ErrStaleBundle       = errors.New("key bundle is older than the one already accepted on its chain")
+	ErrSameBundle        = errors.New("key bundle is the one already accepted")
+	ErrConflictingBundle = errors.New("key bundle differs from the one already accepted at the same serial; the root key signed two bundles with one serial")
 )
 
 func (b Bundle) body() []byte {
@@ -366,38 +367,51 @@ type Endorsement struct {
 	Root       string `json:"root"`
 }
 
-// ChainState is the last bundle accepted on one chain.
+// ChainState is the last bundle a root signed on one chain. Serials are per chain and per root, so a new root starts its own history.
 type ChainState struct {
+	Chain  string `json:"chain"`
+	Root   string `json:"root"`
 	Serial uint64 `json:"serial"`
 	Digest string `json:"digest"`
 }
 
-// KeyState is what the helper has accepted from key bundles: a serial per chain, and the revocations and endorsements of every chain.
+// KeyState is what the helper has accepted from key bundles: a serial per chain and root, and the revocations and
+// endorsements of every accepted bundle. Revocations stay whichever root signed them.
 type KeyState struct {
-	Chains   map[string]ChainState `json:"chains"`
-	Revoked  []string              `json:"revoked"`
-	Endorsed []Endorsement         `json:"endorsed"`
+	Chains   []ChainState  `json:"chains"`
+	Revoked  []string      `json:"revoked"`
+	Endorsed []Endorsement `json:"endorsed"`
 }
 
-// Serial returns the accepted serial on a chain, or 0.
-func (st KeyState) Serial(chain string) uint64 {
-	return st.Chains[chain].Serial
+func (st KeyState) chainState(chain, root string) ChainState {
+	for _, c := range st.Chains {
+		if c.Chain == chain && c.Root == root {
+			return c
+		}
+	}
+	return ChainState{}
+}
+
+// Serial returns the serial accepted on a chain from a root, or 0.
+func (st KeyState) Serial(chain string, root ed25519.PublicKey) uint64 {
+	return st.chainState(chain, EncodePublicKey(root)).Serial
 }
 
 // Apply adds a newer bundle, signed by root, to the state. Revocations from any chain are permanent: a revoked key is
-// never endorsed again. A different bundle at the accepted serial of its chain is refused.
+// never endorsed again. A different bundle at the accepted serial of its chain and root is refused.
 func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 	if err := b.FitsThisBuild(); err != nil {
 		return st, err
 	}
-	cur, digest := st.Chains[b.Chain], b.Digest()
+	rootKey := EncodePublicKey(root)
+	cur, digest := st.chainState(b.Chain, rootKey), b.Digest()
 	switch {
 	case b.Serial < cur.Serial:
 		return st, ErrStaleBundle
 	case b.Serial == cur.Serial && digest == cur.Digest:
 		return st, ErrSameBundle
 	case b.Serial == cur.Serial:
-		return st, fmt.Errorf("key bundle %d on the %s chain differs from the one already accepted at that serial; the root key signed two different bundles", b.Serial, b.Chain)
+		return st, fmt.Errorf("%w (%s chain, serial %d)", ErrConflictingBundle, b.Chain, b.Serial)
 	}
 	revoked := map[string]bool{}
 	for _, k := range st.Revoked {
@@ -412,7 +426,6 @@ func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 	for _, e := range st.Endorsed {
 		endorsed[e.Track+" "+e.Key] = e
 	}
-	rootKey := EncodePublicKey(root)
 	for _, s := range b.Statements {
 		if s.Op != OpEndorse {
 			continue
@@ -422,11 +435,15 @@ func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 		}
 		endorsed[s.Track+" "+s.Key] = Endorsement{Track: s.Track, Key: s.Key, MinVersion: s.MinVersion, Root: rootKey}
 	}
-	next := KeyState{Chains: map[string]ChainState{}, Revoked: []string{}, Endorsed: []Endorsement{}}
-	for c, cs := range st.Chains {
-		next.Chains[c] = cs
+	next := KeyState{Chains: []ChainState{{Chain: b.Chain, Root: rootKey, Serial: b.Serial, Digest: digest}}, Revoked: []string{}, Endorsed: []Endorsement{}}
+	for _, c := range st.Chains {
+		if c.Chain != b.Chain || c.Root != rootKey {
+			next.Chains = append(next.Chains, c)
+		}
 	}
-	next.Chains[b.Chain] = ChainState{Serial: b.Serial, Digest: digest}
+	sort.Slice(next.Chains, func(i, j int) bool {
+		return next.Chains[i].Chain+next.Chains[i].Root < next.Chains[j].Chain+next.Chains[j].Root
+	})
 	for k := range revoked {
 		next.Revoked = append(next.Revoked, k)
 	}

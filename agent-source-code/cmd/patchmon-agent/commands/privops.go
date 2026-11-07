@@ -356,18 +356,9 @@ func bundleTrust(bundle string) release.Trust {
 	return tr.WithRoots(next, bundleRoots())
 }
 
-var offeredBundles = struct {
-	sync.Mutex
-	serial map[string]uint64
-}{serial: map[string]uint64{}}
+var offeredBundles sync.Map
 
-func offeredSerial(chain string) uint64 {
-	offeredBundles.Lock()
-	defer offeredBundles.Unlock()
-	return offeredBundles.serial[chain]
-}
-
-// offerKeyBundle passes a newer key bundle from the server to the helper.
+// offerKeyBundle passes the server's key bundle to the helper until the helper has taken it.
 var bundleWarned sync.Map
 
 func offerKeyBundle(bundle string) {
@@ -379,20 +370,22 @@ func offerKeyBundle(bundle string) {
 
 func offerKeyBundleTo(runner privileged.Runner, bundle string) {
 	b, err := release.ParseBundle([]byte(bundle))
-	if err != nil || b.Serial <= offeredSerial(b.Chain) {
+	if err != nil {
+		return
+	}
+	digest := b.Digest()
+	if _, done := offeredBundles.Load(digest); done {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := runner.Run(ctx, &privileged.Request{Op: privileged.OpTrustUpdate, KeyBundle: bundle}, nil, nil); err != nil {
-		if _, seen := bundleWarned.LoadOrStore(b.Chain+" "+strconv.FormatUint(b.Serial, 10), true); !seen {
+		if _, seen := bundleWarned.LoadOrStore(digest, true); !seen {
 			logger.WithError(err).WithField("chain", b.Chain).WithField("serial", b.Serial).Warn("Privileged helper did not accept the server's key bundle; if it reports an untrusted key state, see the operator guide")
 		}
 		return
 	}
-	offeredBundles.Lock()
-	offeredBundles.serial[b.Chain] = b.Serial
-	offeredBundles.Unlock()
+	offeredBundles.Store(digest, true)
 }
 
 func updateAgentViaHelper(data []byte, signature, keyBundle string) error {

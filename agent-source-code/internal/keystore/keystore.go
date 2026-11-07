@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,79 +85,120 @@ func (s Store) Load() (release.KeyState, error) {
 }
 
 func (s Store) current() (release.KeyState, error) {
-	stored, err := s.load()
+	stored, upgraded, err := s.load()
 	if err != nil {
 		return stored, err
 	}
 	st, err := stored.WithFloor(s.embedded(), s.roots())
+	if errors.Is(err, release.ErrConflictingBundle) {
+		return st, fmt.Errorf("%w. A serial is signed once, ever, so this host and this release disagree about which bundle it is. "+
+			"Install an agent release whose built-in bundle has a higher serial, or, as root, delete %s and restart the helper; "+
+			"the built-in bundle then applies and the next bundle the server sends restores anything newer", err, filepath.Join(s.Dir, stateFile))
+	}
 	if err != nil {
 		return st, err
 	}
-	if st.Serial(release.TrackRelease) != stored.Serial(release.TrackRelease) {
+	if upgraded || !sameState(st, stored) {
 		if err := s.save(st); err != nil {
-			return st, fmt.Errorf("could not record the key bundle built into this agent: %w", err)
+			return st, fmt.Errorf("could not record the helper's key state: %w", err)
 		}
 	}
 	return st, nil
 }
 
-func (s Store) load() (release.KeyState, error) {
+func sameState(a, b release.KeyState) bool {
+	x, errA := json.Marshal(a)
+	y, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(x, y)
+}
+
+// storedState also reads the shapes written before per-root chain serials: their serial is dropped, since bundles of
+// that format no longer parse, and their revocations and endorsements are kept.
+type storedState struct {
+	Serial   *uint64               `json:"serial"`
+	Chains   json.RawMessage       `json:"chains"`
+	Revoked  []string              `json:"revoked"`
+	Endorsed []release.Endorsement `json:"endorsed"`
+}
+
+func (s Store) load() (release.KeyState, bool, error) {
 	var st release.KeyState
 	info, err := os.Lstat(s.Dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return st, nil
+		return st, false, nil
 	}
 	if err != nil {
-		return st, err
+		return st, false, err
 	}
 	if !info.IsDir() {
-		return st, fmt.Errorf("%s is not a directory", s.Dir)
+		return st, false, fmt.Errorf("%s is not a directory", s.Dir)
 	}
 	if err := checkOwned(info, s.UID, s.Dir); err != nil {
-		return st, err
+		return st, false, err
 	}
 	p := filepath.Join(s.Dir, stateFile)
 	info, err = os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return st, nil
+		return st, false, nil
 	}
 	if err != nil {
-		return st, err
+		return st, false, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxStateBytes {
-		return st, fmt.Errorf("%s is not a regular file", p)
+		return st, false, fmt.Errorf("%s is not a regular file", p)
 	}
 	if err := checkOwned(info, s.UID, p); err != nil {
-		return st, err
+		return st, false, err
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
-		return st, err
+		return st, false, err
 	}
+	var raw storedState
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&st); err != nil {
-		return release.KeyState{}, fmt.Errorf("%s does not parse: %w", p, err)
+	if err := dec.Decode(&raw); err != nil {
+		return release.KeyState{}, false, fmt.Errorf("%s does not parse: %w", p, err)
+	}
+	st.Revoked, st.Endorsed = raw.Revoked, raw.Endorsed
+	chains := bytes.TrimSpace(raw.Chains)
+	upgraded := false
+	switch {
+	case raw.Serial != nil && len(chains) > 0:
+		return release.KeyState{}, false, fmt.Errorf("%s mixes two state formats", p)
+	case raw.Serial != nil, len(chains) > 0 && chains[0] == '{':
+		upgraded = true
+	case len(chains) > 0 && !bytes.Equal(chains, []byte("null")):
+		cdec := json.NewDecoder(bytes.NewReader(chains))
+		cdec.DisallowUnknownFields()
+		if err := cdec.Decode(&st.Chains); err != nil {
+			return release.KeyState{}, false, fmt.Errorf("%s does not parse: %w", p, err)
+		}
 	}
 	for _, k := range st.Revoked {
 		if _, err := release.ParsePublicKey(k); err != nil {
-			return release.KeyState{}, fmt.Errorf("%s has an invalid revoked key", p)
+			return release.KeyState{}, false, fmt.Errorf("%s has an invalid revoked key", p)
 		}
 	}
 	for _, e := range st.Endorsed {
 		if _, err := release.ParsePublicKey(e.Key); err != nil {
-			return release.KeyState{}, fmt.Errorf("%s has an invalid endorsed key", p)
+			return release.KeyState{}, false, fmt.Errorf("%s has an invalid endorsed key", p)
 		}
 	}
-	for c, cs := range st.Chains {
-		if (c != release.TrackRelease && c != release.TrackEdge && c != release.TrackPreview) || cs.Serial == 0 || len(cs.Digest) != 64 {
-			return release.KeyState{}, fmt.Errorf("%s has an invalid chain entry", p)
+	seen := map[string]bool{}
+	for _, c := range st.Chains {
+		digest, err := hex.DecodeString(c.Digest)
+		_, rootErr := release.ParsePublicKey(c.Root)
+		valid := c.Chain == release.TrackRelease || c.Chain == release.TrackEdge || c.Chain == release.TrackPreview
+		if !valid || rootErr != nil || c.Serial == 0 || err != nil || len(digest) != 32 || seen[c.Chain+" "+c.Root] {
+			return release.KeyState{}, false, fmt.Errorf("%s has an invalid chain entry", p)
 		}
+		seen[c.Chain+" "+c.Root] = true
 	}
-	if len(st.Revoked)+len(st.Endorsed) > release.MaxStateEntries {
-		return release.KeyState{}, fmt.Errorf("%s holds more than %d keys", p, release.MaxStateEntries)
+	if len(st.Revoked)+len(st.Endorsed) > release.MaxStateEntries || len(st.Chains) > release.MaxStateEntries {
+		return release.KeyState{}, false, fmt.Errorf("%s holds more than %d keys", p, release.MaxStateEntries)
 	}
-	return st, nil
+	return st, upgraded, nil
 }
 
 func (s Store) save(st release.KeyState) error {
@@ -257,15 +299,15 @@ func (s Store) Apply(data []byte) (string, uint64, bool, error) {
 	}
 	next, err := st.Apply(b, root)
 	if errors.Is(err, release.ErrSameBundle) {
-		return b.Chain, st.Serial(b.Chain), false, nil
+		return b.Chain, st.Serial(b.Chain, root), false, nil
 	}
 	if err != nil {
-		return b.Chain, st.Serial(b.Chain), false, err
+		return b.Chain, st.Serial(b.Chain, root), false, err
 	}
 	if err := s.save(next); err != nil {
-		return b.Chain, st.Serial(b.Chain), false, err
+		return b.Chain, st.Serial(b.Chain, root), false, err
 	}
-	return b.Chain, next.Serial(b.Chain), true, nil
+	return b.Chain, next.Serial(b.Chain, root), true, nil
 }
 
 // Trusted returns the compiled-in keys with the accepted statements applied. It fails closed if the state cannot be trusted.

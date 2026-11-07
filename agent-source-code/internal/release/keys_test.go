@@ -417,3 +417,28 @@ func TestCoversNeedsTheSameChainAndABoundedStep(t *testing.T) {
 		t.Fatalf("a serial jump at the step: %v", err)
 	}
 }
+
+func TestANewRootStartsItsOwnSerialHistory(t *testing.T) {
+	oldSeed, _ := newKey(t)
+	newSeed, _ := newKey(t)
+	_, stolen := newKey(t)
+	for _, serial := range []uint64{900, ^uint64(0)} {
+		old, _ := ParseBundle(signedBundle(t, oldSeed, serial, Statement{Op: OpRevoke, Key: stolen}))
+		st, err := KeyState{}.Apply(old, rootOf(oldSeed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, _ := ParseBundle(signedBundle(t, newSeed, 1))
+		next, err := st.Apply(first, rootOf(newSeed))
+		if err != nil {
+			t.Fatalf("new root after the old one reached %d: %v", serial, err)
+		}
+		if next.Serial(TrackRelease, rootOf(newSeed)) != 1 || next.Serial(TrackRelease, rootOf(oldSeed)) != serial || len(next.Revoked) != 1 || next.Revoked[0] != stolen {
+			t.Fatalf("state %+v", next)
+		}
+		replay, _ := ParseBundle(signedBundle(t, oldSeed, serial-1))
+		if _, err := next.Apply(replay, rootOf(oldSeed)); !errors.Is(err, ErrStaleBundle) {
+			t.Fatalf("an older bundle from the old root: %v", err)
+		}
+	}
+}

@@ -39,7 +39,7 @@ func (st KeyState) WithFloor(bundle []byte, roots []ed25519.PublicKey) (KeyState
 		return st, nil
 	}
 	if err != nil {
-		return st, fmt.Errorf("the key bundle built into this agent: %w", err)
+		return st, fmt.Errorf("the key bundle built into this agent (release chain, serial %d): %w", b.Serial, err)
 	}
 	return next, nil
 }
