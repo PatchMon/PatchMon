@@ -280,6 +280,9 @@ func startKeyState(ctx context.Context) {
 	} else {
 		logger.WithField("serials", st.Chains).WithField("revoked", len(st.Revoked)).WithField("endorsed", len(st.Endorsed)).Info("helper: key state")
 	}
+	if helperKeyStore().WrittenByNewerRelease() {
+		logger.Warn("helper: " + keystore.ErrNewerState.Error())
+	}
 	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
 	if pol.RevocationURL != "" {
 		logger.WithField("url", logutil.Sanitize(pol.RevocationURL)).Info("helper: polling revocation_url for key bundles")

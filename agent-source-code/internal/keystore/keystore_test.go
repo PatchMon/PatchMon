@@ -414,3 +414,43 @@ func TestStateFromAnotherVersionLoadsAndOrdersRootsByTheBuild(t *testing.T) {
 		t.Fatalf("trust %+v %v", tr.MinVersion, err)
 	}
 }
+
+func TestStateFromANewerFormatIsUsedButNeverOverwritten(t *testing.T) {
+	rootSeed, rootPub := key(t)
+	_, revoked := key(t)
+	_, floorRevoked := key(t)
+	s := store(t, rootPub)
+	body := `{"format":99,"chains":[],"revoked":["` + revoked + `"],"endorsed":[],"something_new":true}`
+	writeState(t, s, body)
+	s.Embedded = func() []byte {
+		return bundle(t, rootSeed, 1, release.Statement{Op: release.OpRevoke, Key: floorRevoked})
+	}
+	tr, err := s.Trusted()
+	if err != nil || !tr.Revoked[revoked] || !tr.Revoked[floorRevoked] {
+		t.Fatalf("trust %+v %v", tr.Revoked, err)
+	}
+	if !s.WrittenByNewerRelease() {
+		t.Fatal("a newer format was not reported")
+	}
+	if _, _, changed, err := s.Apply(bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: floorRevoked})); !errors.Is(err, ErrNewerState) || changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(s.Dir, stateFile)); err != nil || string(data) != body {
+		t.Fatalf("a newer state was overwritten: %s %v", data, err)
+	}
+}
+
+func TestStateIsSavedWithItsFormat(t *testing.T) {
+	rootSeed, rootPub := key(t)
+	s := store(t, rootPub)
+	if _, _, _, err := s.Apply(bundle(t, rootSeed, 1)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir, stateFile))
+	if err != nil || !strings.HasPrefix(string(data), `{"format":1,`) {
+		t.Fatalf("saved %s %v", data, err)
+	}
+	if s.WrittenByNewerRelease() {
+		t.Fatal("the current format was reported as newer")
+	}
+}
