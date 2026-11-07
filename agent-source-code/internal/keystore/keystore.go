@@ -27,6 +27,7 @@ const Dir = "/var/lib/patchmon-helper"
 
 const (
 	stateFile     = "keys.state"
+	lastFetchFile = "revocation.last"
 	maxStateBytes = 1 << 20
 	fetchTimeout  = 30 * time.Second
 )
@@ -114,10 +115,26 @@ func (s Store) load() (release.KeyState, error) {
 			return release.KeyState{}, fmt.Errorf("%s has an invalid revoked key", p)
 		}
 	}
+	for _, e := range st.Endorsed {
+		if _, err := release.ParsePublicKey(e.Key); err != nil {
+			return release.KeyState{}, fmt.Errorf("%s has an invalid endorsed key", p)
+		}
+	}
+	if len(st.Revoked)+len(st.Endorsed) > release.MaxStateEntries {
+		return release.KeyState{}, fmt.Errorf("%s holds more than %d keys", p, release.MaxStateEntries)
+	}
 	return st, nil
 }
 
 func (s Store) save(st release.KeyState) error {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return s.writeFile(stateFile, data)
+}
+
+func (s Store) writeFile(name string, data []byte) error {
 	if err := os.Mkdir(s.Dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
@@ -131,11 +148,7 @@ func (s Store) save(st release.KeyState) error {
 	if err := checkOwned(info, s.UID, s.Dir); err != nil {
 		return err
 	}
-	data, err := json.Marshal(st)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(s.Dir, ".keys.state-*")
+	tmp, err := os.CreateTemp(s.Dir, "."+name+"-*")
 	if err != nil {
 		return err
 	}
@@ -155,7 +168,38 @@ func (s Store) save(st release.KeyState) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(s.Dir, stateFile))
+	return os.Rename(tmp.Name(), filepath.Join(s.Dir, name))
+}
+
+// LastFetch returns when revocation_url was last fetched, or the zero time.
+func (s Store) LastFetch() time.Time {
+	mu.Lock()
+	defer mu.Unlock()
+	info, err := os.Lstat(s.Dir)
+	if err != nil || !info.IsDir() || checkOwned(info, s.UID, s.Dir) != nil {
+		return time.Time{}
+	}
+	p := filepath.Join(s.Dir, lastFetchFile)
+	info, err = os.Lstat(p)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 || checkOwned(info, s.UID, p) != nil {
+		return time.Time{}
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, string(bytes.TrimSpace(data)))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// MarkFetched records a revocation_url fetch.
+func (s Store) MarkFetched(t time.Time) error {
+	mu.Lock()
+	defer mu.Unlock()
+	return s.writeFile(lastFetchFile, []byte(t.UTC().Format(time.RFC3339)+"\n"))
 }
 
 // Apply verifies a bundle against the root keys and records it. It returns the accepted serial and whether the state changed.
@@ -165,7 +209,8 @@ func (s Store) Apply(data []byte) (uint64, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	if err := b.VerifyRoot(s.roots()); err != nil {
+	root, err := b.SignedBy(s.roots())
+	if err != nil {
 		return 0, false, err
 	}
 	mu.Lock()
@@ -177,7 +222,7 @@ func (s Store) Apply(data []byte) (uint64, bool, error) {
 	if b.Serial == st.Serial {
 		return st.Serial, false, nil
 	}
-	next, err := st.Apply(b)
+	next, err := st.Apply(b, root)
 	if err != nil {
 		return st.Serial, false, err
 	}
@@ -207,7 +252,17 @@ func Fetch(ctx context.Context, client *http.Client, url string) ([]byte, error)
 	if req.URL.Scheme != "https" {
 		return nil, errors.New("the revocation URL must use https")
 	}
-	resp, err := client.Do(req)
+	c := *client
+	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if r.URL.Scheme != "https" {
+			return errors.New("the revocation URL redirected to a non-https address")
+		}
+		if len(via) >= 5 {
+			return errors.New("the revocation URL redirected too many times")
+		}
+		return nil
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
 	}

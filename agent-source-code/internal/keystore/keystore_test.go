@@ -130,3 +130,60 @@ func TestFetchNeedsHTTPSAndCapsSize(t *testing.T) {
 		t.Fatal("oversized bundle accepted")
 	}
 }
+
+func TestFreshHelperGetsEarlierRevocationsFromACumulativeBundle(t *testing.T) {
+	rootSeed, rootPub := key(t)
+	_, stolen := key(t)
+	_, fresh := key(t)
+	b1, err := release.ParseBundle(bundle(t, rootSeed, 1, release.Statement{Op: release.OpRevoke, Key: stolen}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := release.Extend(b1.Statements, []release.Statement{{Op: release.OpEndorse, Track: release.TrackRelease, Key: fresh}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store(t, rootPub)
+	if _, _, err := s.Apply(bundle(t, rootSeed, 2, next...)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Load()
+	if err != nil || len(st.Revoked) != 1 || st.Revoked[0] != stolen || len(st.Endorsed) != 1 || st.Endorsed[0].Root != rootPub {
+		t.Fatalf("state %+v %v", st, err)
+	}
+}
+
+func TestLastFetchIsPersisted(t *testing.T) {
+	_, rootPub := key(t)
+	s := store(t, rootPub)
+	if !s.LastFetch().IsZero() {
+		t.Fatal("fresh store has a fetch time")
+	}
+	now := time.Now().Truncate(time.Second)
+	if err := s.MarkFetched(now); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.LastFetch(); !got.Equal(now) {
+		t.Fatalf("last fetch %v, want %v", got, now)
+	}
+	if err := os.Chmod(filepath.Join(s.Dir, lastFetchFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !s.LastFetch().IsZero() {
+		t.Fatal("a group-readable fetch record was trusted")
+	}
+}
+
+func TestFetchRefusesARedirectToHTTP(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("patchmon-keys-v1\n"))
+	}))
+	defer plain.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/keys", http.StatusFound)
+	}))
+	defer srv.Close()
+	if _, err := Fetch(context.Background(), srv.Client(), srv.URL); err == nil || !strings.Contains(err.Error(), "non-https") {
+		t.Fatalf("err = %v", err)
+	}
+}

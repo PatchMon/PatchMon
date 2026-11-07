@@ -333,7 +333,14 @@ func TestAgentInstallAcceptsAnEndorsedKey(t *testing.T) {
 	if _, err := c.inst.run(context.Background()); err == nil {
 		t.Fatal("an unendorsed key was accepted")
 	}
-	c.inst.keys = c.inst.keys.With(release.KeyState{Serial: 1, Endorsed: []release.Endorsement{{Track: release.TrackRelease, Key: release.EncodePublicKey(pub)}}})
+	rootPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevRoots := release.RootKeys
+	t.Cleanup(func() { release.RootKeys = prevRoots })
+	release.RootKeys = []string{release.EncodePublicKey(rootPub)}
+	c.inst.keys = c.inst.keys.With(release.KeyState{Serial: 1, Endorsed: []release.Endorsement{{Track: release.TrackRelease, Key: release.EncodePublicKey(pub), Root: release.EncodePublicKey(rootPub)}}})
 	if v, err := c.inst.run(context.Background()); err != nil || v != "2.2.0" {
 		t.Fatalf("v=%q err=%v", v, err)
 	}

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -307,9 +308,6 @@ func verifyDownloadedAgent(data []byte, signature string, keys release.Trust, go
 	if sig.Kind != release.KindAgent {
 		return sig, errors.New("update refused: not an agent release signature")
 	}
-	if err := sig.Verify(keys); err != nil {
-		return sig, fmt.Errorf("update refused: %w", err)
-	}
 	if sig.OS != goos || sig.Arch != goarch {
 		return sig, fmt.Errorf("update refused: the release is signed for %s/%s, this host is %s/%s", sig.OS, sig.Arch, goos, goarch)
 	}
@@ -319,8 +317,13 @@ func verifyDownloadedAgent(data []byte, signature string, keys release.Trust, go
 	if pkgversion.Compare(sig.Version, running) < 0 {
 		return sig, fmt.Errorf("update refused: signed version %s is older than the running %s", sig.Version, running)
 	}
+	if err := sig.Verify(keys); err != nil {
+		return sig, fmt.Errorf("update refused: %w: %w", errKeyNotTrusted, err)
+	}
 	return sig, nil
 }
+
+var errKeyNotTrusted = errors.New("the signing key is not trusted by this agent build")
 
 // bundleTrust is only a pre-check; the helper decides with its own stored key state.
 func bundleTrust(bundle string) release.Trust {
@@ -329,12 +332,13 @@ func bundleTrust(bundle string) release.Trust {
 		return tr
 	}
 	b, err := release.ParseBundle([]byte(bundle))
+	var root ed25519.PublicKey
 	if err == nil {
-		err = b.VerifyRoot(release.RootPublicKeys())
+		root, err = b.SignedBy(release.RootPublicKeys())
 	}
 	var st release.KeyState
 	if err == nil {
-		st, err = st.Apply(b)
+		st, err = st.Apply(b, root)
 	}
 	if err != nil {
 		logger.WithError(err).Warn("The server's key bundle was ignored")
@@ -346,18 +350,26 @@ func bundleTrust(bundle string) release.Trust {
 var offeredBundleSerial atomic.Uint64
 
 // offerKeyBundle passes a newer key bundle from the server to the helper.
+var bundleWarned sync.Map
+
 func offerKeyBundle(bundle string) {
 	if bundle == "" || !useHelper() {
 		return
 	}
+	offerKeyBundleTo(privRunner(), bundle)
+}
+
+func offerKeyBundleTo(runner privileged.Runner, bundle string) {
 	b, err := release.ParseBundle([]byte(bundle))
 	if err != nil || b.Serial <= offeredBundleSerial.Load() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpTrustUpdate, KeyBundle: bundle}, nil, nil); err != nil {
-		logger.WithError(err).Warn("Privileged helper did not accept the server's key bundle")
+	if _, err := runner.Run(ctx, &privileged.Request{Op: privileged.OpTrustUpdate, KeyBundle: bundle}, nil, nil); err != nil {
+		if _, seen := bundleWarned.LoadOrStore(b.Serial, true); !seen {
+			logger.WithError(err).WithField("serial", b.Serial).Warn("Privileged helper did not accept the server's key bundle; if it reports an untrusted key state, see the operator guide")
+		}
 		return
 	}
 	offeredBundleSerial.Store(b.Serial)
@@ -365,7 +377,9 @@ func offerKeyBundle(bundle string) {
 
 func updateAgentViaHelper(data []byte, signature, keyBundle string) error {
 	sig, err := verifyDownloadedAgent(data, signature, bundleTrust(keyBundle), runtime.GOOS, runtime.GOARCH, pkgversion.Version)
-	if err != nil {
+	if errors.Is(err, errKeyNotTrusted) {
+		logger.WithError(err).Info("This agent build does not trust the update's signing key; the privileged helper decides with its stored key state")
+	} else if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(privileged.UpdateDir, 0o700); err != nil {

@@ -23,7 +23,11 @@ const (
 	bundleDomain = bundleHeader + "\n" + Channel + "\n"
 	// MaxBundleBytes bounds a key bundle.
 	MaxBundleBytes = 16 << 10
-	maxStatements  = 64
+	maxStatements  = 200
+	// MaxSerialStep bounds how far one bundle may move the serial past the accepted one.
+	MaxSerialStep = 1000
+	// MaxStateEntries bounds the revocations plus endorsements a helper keeps.
+	MaxStateEntries = 4096
 )
 
 // Statement operations.
@@ -204,23 +208,106 @@ func SignBundle(rootSeed []byte, b Bundle) (Bundle, error) {
 
 // VerifyRoot checks the bundle's signature against the given root keys.
 func (b Bundle) VerifyRoot(roots []ed25519.PublicKey) error {
+	_, err := b.SignedBy(roots)
+	return err
+}
+
+// SignedBy returns the root key whose signature the bundle carries.
+func (b Bundle) SignedBy(roots []ed25519.PublicKey) (ed25519.PublicKey, error) {
 	if len(roots) == 0 {
-		return errors.New("this agent build has no root key, so it cannot verify key bundles")
+		return nil, errors.New("this agent build has no root key, so it cannot verify key bundles")
 	}
 	msg := b.Message()
 	for _, k := range roots {
 		if ed25519.Verify(k, msg, b.Sig) {
-			return nil
+			return k, nil
 		}
 	}
-	return errors.New("key bundle does not verify against any root key")
+	return nil, errors.New("key bundle does not verify against any root key")
 }
 
-// Endorsement is a signing key a root bundle added to a track.
+// ReleaseSafe refuses a bundle that endorses edge or preview keys; such a bundle never ships with a release.
+func (b Bundle) ReleaseSafe() error {
+	for _, s := range b.Statements {
+		if s.Op == OpEndorse && s.Track != TrackRelease {
+			return fmt.Errorf("key bundle endorses %s for the %s track; a release bundle may only endorse release keys", s.Key, s.Track)
+		}
+	}
+	return nil
+}
+
+// Covers checks that b keeps every statement of an earlier bundle: each revocation stays, and each endorsement stays or is revoked.
+func (b Bundle) Covers(prev Bundle) error {
+	if b.Serial == prev.Serial {
+		if !bytes.Equal(b.Marshal(), prev.Marshal()) {
+			return fmt.Errorf("key bundle has serial %d like the previous bundle but different content", b.Serial)
+		}
+		return nil
+	}
+	if b.Serial < prev.Serial {
+		return fmt.Errorf("key bundle serial %d is older than the previous bundle's %d", b.Serial, prev.Serial)
+	}
+	revoked, endorsed := map[string]bool{}, map[string]bool{}
+	for _, s := range b.Statements {
+		if s.Op == OpRevoke {
+			revoked[s.Key] = true
+		} else {
+			endorsed[s.Track+" "+s.Key] = true
+		}
+	}
+	for _, s := range prev.Statements {
+		switch {
+		case s.Op == OpRevoke && !revoked[s.Key]:
+			return fmt.Errorf("key bundle drops the revocation of %s", s.Key)
+		case s.Op == OpEndorse && !revoked[s.Key] && !endorsed[s.Track+" "+s.Key]:
+			return fmt.Errorf("key bundle drops the %s endorsement of %s without revoking it", s.Track, s.Key)
+		}
+	}
+	return nil
+}
+
+// Extend returns prev's statements with add applied: a revocation replaces an endorsement of the same key, and a revoked key cannot be endorsed.
+func Extend(prev []Statement, add []Statement) ([]Statement, error) {
+	out := append([]Statement{}, prev...)
+	find := func(key string) int {
+		for i, s := range out {
+			if s.Key == key {
+				return i
+			}
+		}
+		return -1
+	}
+	for _, s := range add {
+		i := find(s.Key)
+		switch s.Op {
+		case OpRevoke:
+			if i >= 0 {
+				out[i] = s
+			} else {
+				out = append(out, s)
+			}
+		case OpEndorse:
+			if i >= 0 && out[i].Op == OpRevoke {
+				return nil, fmt.Errorf("%s is revoked and cannot be endorsed again", s.Key)
+			}
+			if i >= 0 {
+				out[i] = s
+			} else {
+				out = append(out, s)
+			}
+		default:
+			return nil, fmt.Errorf("unknown statement %q", s.Op)
+		}
+	}
+	return out, nil
+}
+
+// Endorsement is a signing key a root bundle added to a track. Root is the root key that signed it.
 type Endorsement struct {
 	Track      string `json:"track"`
 	Key        string `json:"key"`
 	MinVersion string `json:"min_version,omitempty"`
+	Root       string `json:"root"`
 }
 
 // KeyState is what the helper has accepted from key bundles.
@@ -230,10 +317,13 @@ type KeyState struct {
 	Endorsed []Endorsement `json:"endorsed"`
 }
 
-// Apply adds a newer bundle's statements. Revocations are permanent: a revoked key is never endorsed again.
-func (st KeyState) Apply(b Bundle) (KeyState, error) {
+// Apply adds a newer bundle, signed by root, to the state. Revocations are permanent: a revoked key is never endorsed again.
+func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 	if b.Serial <= st.Serial {
 		return st, ErrStaleBundle
+	}
+	if b.Serial-st.Serial > MaxSerialStep {
+		return st, fmt.Errorf("key bundle serial %d jumps more than %d past the accepted %d", b.Serial, MaxSerialStep, st.Serial)
 	}
 	revoked := map[string]bool{}
 	for _, k := range st.Revoked {
@@ -248,6 +338,7 @@ func (st KeyState) Apply(b Bundle) (KeyState, error) {
 	for _, e := range st.Endorsed {
 		endorsed[e.Track+" "+e.Key] = e
 	}
+	rootKey := EncodePublicKey(root)
 	for _, s := range b.Statements {
 		if s.Op != OpEndorse {
 			continue
@@ -255,7 +346,7 @@ func (st KeyState) Apply(b Bundle) (KeyState, error) {
 		if revoked[s.Key] {
 			return st, fmt.Errorf("key bundle endorses %s, which is revoked", s.Key)
 		}
-		endorsed[s.Track+" "+s.Key] = Endorsement{Track: s.Track, Key: s.Key, MinVersion: s.MinVersion}
+		endorsed[s.Track+" "+s.Key] = Endorsement{Track: s.Track, Key: s.Key, MinVersion: s.MinVersion, Root: rootKey}
 	}
 	next := KeyState{Serial: b.Serial, Revoked: []string{}, Endorsed: []Endorsement{}}
 	for k := range revoked {
@@ -266,6 +357,9 @@ func (st KeyState) Apply(b Bundle) (KeyState, error) {
 			next.Endorsed = append(next.Endorsed, e)
 		}
 	}
+	if len(next.Revoked)+len(next.Endorsed) > MaxStateEntries {
+		return st, fmt.Errorf("key bundle would leave more than %d keys in the helper's state", MaxStateEntries)
+	}
 	sort.Strings(next.Revoked)
 	sort.Slice(next.Endorsed, func(i, j int) bool {
 		return next.Endorsed[i].Track+next.Endorsed[i].Key < next.Endorsed[j].Track+next.Endorsed[j].Key
@@ -273,7 +367,8 @@ func (st KeyState) Apply(b Bundle) (KeyState, error) {
 	return next, nil
 }
 
-// With returns the trust after a key state: endorsed keys are added to their track and revoked keys are refused everywhere.
+// With returns the trust after a key state: revoked keys are refused everywhere, and endorsed keys are added to
+// their track only if the root that signed them is still compiled in and, for edge and preview, this build has that track.
 func (t Trust) With(st KeyState) Trust {
 	out := Trust{
 		Release: append([]ed25519.PublicKey{}, t.Release...),
@@ -292,17 +387,21 @@ func (t Trust) With(st KeyState) Trust {
 	for k, v := range t.MinVersion {
 		out.MinVersion[k] = v
 	}
+	roots := map[string]bool{}
+	for _, r := range RootPublicKeys() {
+		roots[EncodePublicKey(r)] = true
+	}
 	for _, e := range st.Endorsed {
 		k, err := ParsePublicKey(e.Key)
-		if err != nil {
+		if err != nil || !roots[e.Root] {
 			continue
 		}
-		switch e.Track {
-		case TrackRelease:
+		switch {
+		case e.Track == TrackRelease:
 			out.Release = append(out.Release, k)
-		case TrackEdge:
+		case e.Track == TrackEdge && EdgeKeysBuild():
 			out.Edge = append(out.Edge, k)
-		case TrackPreview:
+		case e.Track == TrackPreview && PreviewKeysBuild():
 			out.Preview = append(out.Preview, k)
 		default:
 			continue

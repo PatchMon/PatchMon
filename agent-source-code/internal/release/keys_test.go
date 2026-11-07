@@ -110,30 +110,31 @@ func TestKeyStateRefusesRollbackAndReendorsement(t *testing.T) {
 	rootSeed, _ := newKey(t)
 	_, stolen := newKey(t)
 	b5, _ := ParseBundle(signedBundle(t, rootSeed, 5, Statement{Op: OpRevoke, Key: stolen}))
-	st, err := KeyState{}.Apply(b5)
+	st, err := KeyState{}.Apply(b5, rootOf(rootSeed))
 	if err != nil {
 		t.Fatal(err)
 	}
 	b4, _ := ParseBundle(signedBundle(t, rootSeed, 4))
-	if _, err := st.Apply(b4); !errors.Is(err, ErrStaleBundle) {
+	if _, err := st.Apply(b4, rootOf(rootSeed)); !errors.Is(err, ErrStaleBundle) {
 		t.Fatalf("older serial: %v", err)
 	}
-	if _, err := st.Apply(b5); !errors.Is(err, ErrStaleBundle) {
+	if _, err := st.Apply(b5, rootOf(rootSeed)); !errors.Is(err, ErrStaleBundle) {
 		t.Fatalf("same serial: %v", err)
 	}
 	b6, _ := ParseBundle(signedBundle(t, rootSeed, 6, Statement{Op: OpEndorse, Track: TrackRelease, Key: stolen}))
-	if _, err := st.Apply(b6); err == nil {
+	if _, err := st.Apply(b6, rootOf(rootSeed)); err == nil {
 		t.Fatal("a revoked key was endorsed again")
 	}
 	b7, _ := ParseBundle(signedBundle(t, rootSeed, 7))
-	st7, err := st.Apply(b7)
+	st7, err := st.Apply(b7, rootOf(rootSeed))
 	if err != nil || len(st7.Revoked) != 1 || st7.Revoked[0] != stolen {
 		t.Fatalf("revocation not kept: %+v %v", st7, err)
 	}
 }
 
 func TestRevokedKeyIsRefusedAtAnyVersion(t *testing.T) {
-	rootSeed, _ := newKey(t)
+	rootSeed, rootPub := newKey(t)
+	withRoot(t, rootPub)
 	oldSeed, oldPub := newKey(t)
 	newSeed, newPub := newKey(t)
 	base := Trust{Release: parseKeys([]string{oldPub})}
@@ -143,7 +144,7 @@ func TestRevokedKeyIsRefusedAtAnyVersion(t *testing.T) {
 	b, _ := ParseBundle(signedBundle(t, rootSeed, 1,
 		Statement{Op: OpRevoke, Key: oldPub},
 		Statement{Op: OpEndorse, Track: TrackRelease, Key: newPub, MinVersion: "2.1.0"}))
-	st, err := KeyState{}.Apply(b)
+	st, err := KeyState{}.Apply(b, rootOf(rootSeed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,5 +183,123 @@ func TestBundleMayNotNameARootKey(t *testing.T) {
 	RootKeys = []string{rootPub}
 	if _, err := SignBundle(rootSeed, Bundle{Serial: 1, Statements: []Statement{{Op: OpRevoke, Key: rootPub}}}); err == nil {
 		t.Fatal("a bundle revoked a root key")
+	}
+}
+
+func rootOf(seed []byte) ed25519.PublicKey {
+	return ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+}
+
+func withRoot(t *testing.T, pub string) {
+	t.Helper()
+	prev := RootKeys
+	t.Cleanup(func() { RootKeys = prev })
+	RootKeys = []string{pub}
+}
+
+func TestReleaseBuildIgnoresEdgeAndPreviewEndorsements(t *testing.T) {
+	if EdgeKeysBuild() || PreviewKeysBuild() {
+		t.Skip("edge or preview build")
+	}
+	rootSeed, rootPub := newKey(t)
+	withRoot(t, rootPub)
+	edgeSeed, edgePub := newKey(t)
+	b, _ := ParseBundle(signedBundle(t, rootSeed, 1,
+		Statement{Op: OpEndorse, Track: TrackEdge, Key: edgePub}))
+	if err := b.ReleaseSafe(); err == nil {
+		t.Fatal("a bundle endorsing an edge key passed the release check")
+	}
+	st, err := KeyState{}.Apply(b, rootOf(rootSeed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := Trusted().With(st)
+	sum := strings.Repeat("a", 64)
+	edgeSig, err := Sign(edgeSeed, TrackEdge, "linux", "amd64", "9.0.0", sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := edgeSig.Verify(tr); err == nil {
+		t.Fatal("a release build accepted an edge-signed binary after an edge endorsement")
+	}
+	relSig, _ := Sign(edgeSeed, TrackRelease, "linux", "amd64", "9.0.0", sum)
+	if err := relSig.Verify(tr); err == nil {
+		t.Fatal("an edge endorsement made the key trusted for releases")
+	}
+}
+
+func TestEndorsementNeedsItsRootCompiledIn(t *testing.T) {
+	rootSeed, rootPub := newKey(t)
+	newSeed, newPub := newKey(t)
+	_, otherRoot := newKey(t)
+	b, _ := ParseBundle(signedBundle(t, rootSeed, 1, Statement{Op: OpEndorse, Track: TrackRelease, Key: newPub}, Statement{Op: OpRevoke, Key: otherRoot}))
+	st, err := KeyState{}.Apply(b, rootOf(rootSeed))
+	if err != nil || st.Endorsed[0].Root != rootPub {
+		t.Fatalf("%+v %v", st, err)
+	}
+	sig := agentSig(t, newSeed, "3.0.0")
+	withRoot(t, rootPub)
+	if err := sig.Verify(Trust{}.With(st)); err != nil {
+		t.Fatalf("endorsed key with its root compiled in: %v", err)
+	}
+	RootKeys = []string{otherRoot}
+	tr := Trust{}.With(st)
+	if err := sig.Verify(tr); err == nil {
+		t.Fatal("an endorsement survived its root being removed")
+	}
+	if !tr.Revoked[otherRoot] {
+		t.Fatal("a revocation was dropped with the root")
+	}
+}
+
+func TestSerialStepAndStateSizeAreCapped(t *testing.T) {
+	rootSeed, _ := newKey(t)
+	far, _ := ParseBundle(signedBundle(t, rootSeed, MaxSerialStep+2))
+	if _, err := (KeyState{Serial: 1}).Apply(far, rootOf(rootSeed)); err == nil {
+		t.Fatal("serial jump accepted")
+	}
+	ok, _ := ParseBundle(signedBundle(t, rootSeed, MaxSerialStep+1))
+	if _, err := (KeyState{Serial: 1}).Apply(ok, rootOf(rootSeed)); err != nil {
+		t.Fatalf("serial step at the cap: %v", err)
+	}
+	full := KeyState{Serial: 1}
+	for i := 0; i < MaxStateEntries; i++ {
+		_, k := newKey(t)
+		full.Revoked = append(full.Revoked, k)
+	}
+	_, extra := newKey(t)
+	more, _ := ParseBundle(signedBundle(t, rootSeed, 2, Statement{Op: OpRevoke, Key: extra}))
+	if _, err := full.Apply(more, rootOf(rootSeed)); err == nil {
+		t.Fatal("state grew past its cap")
+	}
+}
+
+func TestExtendAndCoversKeepEveryStatement(t *testing.T) {
+	rootSeed, _ := newKey(t)
+	_, a := newKey(t)
+	_, b := newKey(t)
+	_, c := newKey(t)
+	first := []Statement{{Op: OpEndorse, Track: TrackRelease, Key: a}, {Op: OpRevoke, Key: b}}
+	b1, _ := ParseBundle(signedBundle(t, rootSeed, 1, first...))
+	next, err := Extend(b1.Statements, []Statement{{Op: OpRevoke, Key: a}, {Op: OpEndorse, Track: TrackRelease, Key: c}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := ParseBundle(signedBundle(t, rootSeed, 2, next...))
+	if err := b2.Covers(b1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Extend(next, []Statement{{Op: OpEndorse, Track: TrackRelease, Key: b}}); err == nil {
+		t.Fatal("a revoked key was endorsed again")
+	}
+	dropped, _ := ParseBundle(signedBundle(t, rootSeed, 3, Statement{Op: OpEndorse, Track: TrackRelease, Key: c}))
+	if err := dropped.Covers(b2); err == nil {
+		t.Fatal("a bundle that drops revocations covered the previous one")
+	}
+	if err := b1.Covers(b2); err == nil {
+		t.Fatal("an older bundle covered a newer one")
+	}
+	if err := b2.Covers(b2); err != nil {
+		t.Fatalf("identical bundle: %v", err)
 	}
 }

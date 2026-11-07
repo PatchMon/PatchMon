@@ -31,7 +31,7 @@ func installStagedAgent(ctx context.Context, signature, keyBundle string) (any, 
 			logger.WithError(err).Warn("helper: the key bundle sent with the update was not applied")
 		}
 	}
-	keys, err := keystore.Default().Trusted()
+	keys, err := helperKeyStore().Trusted()
 	if err != nil {
 		return nil, fmt.Errorf("update refused: %w", err)
 	}
@@ -222,10 +222,12 @@ func runRestartLater(name string, args []string) {
 	})
 }
 
+var helperKeyStore = keystore.Default
+
 func applyKeyBundle(bundle string) (any, error) {
-	serial, changed, err := keystore.Default().Apply([]byte(bundle))
+	serial, changed, err := helperKeyStore().Apply([]byte(bundle))
 	if errors.Is(err, release.ErrStaleBundle) {
-		return nil, fmt.Errorf("key bundle refused: %w (accepted serial %d)", err, serial)
+		return map[string]any{"serial": serial, "changed": false, "stale": true}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("key bundle refused: %w", err)
@@ -236,18 +238,28 @@ func applyKeyBundle(bundle string) (any, error) {
 	return map[string]any{"serial": serial, "changed": changed}, nil
 }
 
-func pollRevocationURL(ctx context.Context, url string, every time.Duration) {
-	client := &http.Client{Timeout: 30 * time.Second}
+// pollRevocationURL fetches at most once per interval across helper restarts; the systemd helper exits when idle.
+func pollRevocationURL(ctx context.Context, client *http.Client, url string, every time.Duration) {
+	store := helperKeyStore()
 	for {
+		if wait := time.Until(store.LastFetch().Add(every)); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+		}
 		if data, err := keystore.Fetch(ctx, client, url); err != nil {
 			logger.WithError(err).Warn("helper: could not fetch the key bundle from revocation_url")
-		} else if _, err := applyKeyBundle(string(data)); err != nil && !errors.Is(err, release.ErrStaleBundle) {
+		} else if _, err := applyKeyBundle(string(data)); err != nil {
 			logger.WithError(err).Warn("helper: the key bundle from revocation_url was refused")
 		}
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		case <-time.After(every):
+		}
+		if err := store.MarkFetched(time.Now()); err != nil {
+			logger.WithError(err).Warn("helper: could not record the revocation_url fetch time")
+			return
 		}
 	}
 }
@@ -255,7 +267,7 @@ func pollRevocationURL(ctx context.Context, url string, every time.Duration) {
 const revocationPollInterval = 6 * time.Hour
 
 func startKeyState(ctx context.Context) {
-	if st, err := keystore.Default().Load(); err != nil {
+	if st, err := helperKeyStore().Load(); err != nil {
 		logger.WithError(err).Error("helper: the key state cannot be trusted; updates and SCAP content installs are refused until it is fixed")
 	} else {
 		logger.WithField("serial", st.Serial).WithField("revoked", len(st.Revoked)).WithField("endorsed", len(st.Endorsed)).Info("helper: key state")
@@ -263,6 +275,6 @@ func startKeyState(ctx context.Context) {
 	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
 	if pol.RevocationURL != "" {
 		logger.WithField("url", logutil.Sanitize(pol.RevocationURL)).Info("helper: polling revocation_url for key bundles")
-		go pollRevocationURL(ctx, pol.RevocationURL, revocationPollInterval)
+		go pollRevocationURL(ctx, &http.Client{Timeout: 30 * time.Second}, pol.RevocationURL, revocationPollInterval)
 	}
 }
