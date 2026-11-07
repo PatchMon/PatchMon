@@ -378,13 +378,12 @@ type Endorsement struct {
 }
 
 // ChainState is the last bundle a root signed on one chain. Serials are per chain and per root, so a new root starts
-// its own history. FirstSeen orders the roots of a chain by when this host first accepted a bundle from each.
+// its own history.
 type ChainState struct {
-	Chain     string `json:"chain"`
-	Root      string `json:"root"`
-	Serial    uint64 `json:"serial"`
-	Digest    string `json:"digest"`
-	FirstSeen uint64 `json:"first_seen"`
+	Chain  string `json:"chain"`
+	Root   string `json:"root"`
+	Serial uint64 `json:"serial"`
+	Digest string `json:"digest"`
 }
 
 // KeyState is what the helper has accepted from key bundles: a serial per chain and root, and the revocations and
@@ -409,13 +408,28 @@ func (st KeyState) Serial(chain string, root ed25519.PublicKey) uint64 {
 	return st.chainState(chain, EncodePublicKey(root)).Serial
 }
 
-// Apply adds a newer bundle, signed by root, to the state. Revocations from any chain are permanent: a revoked key is
-// never endorsed again. A different bundle at the accepted serial of its chain and root is refused.
-func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
+func rootRank(roots []ed25519.PublicKey, key string) int {
+	for i, r := range roots {
+		if EncodePublicKey(r) == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// Apply adds a newer bundle, signed by root, to the state. roots is the compiled root list, oldest first: an
+// endorsement moves to a root only when that root comes later in the list than the one holding it, and an older
+// root may repeat it unchanged but not change it. Revocations from any chain are permanent: a revoked key is never
+// endorsed again. A different bundle at the accepted serial of its chain and root is refused.
+func (st KeyState) Apply(b Bundle, root ed25519.PublicKey, roots []ed25519.PublicKey) (KeyState, error) {
 	if err := b.FitsThisBuild(); err != nil {
 		return st, err
 	}
 	rootKey := EncodePublicKey(root)
+	rank := rootRank(roots, rootKey)
+	if rank < 0 {
+		return st, errors.New("key bundle is signed by a root key this build does not list")
+	}
 	cur, digest := st.chainState(b.Chain, rootKey), b.Digest()
 	switch {
 	case b.Serial < cur.Serial:
@@ -424,16 +438,6 @@ func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 		return st, ErrSameBundle
 	case b.Serial == cur.Serial:
 		return st, fmt.Errorf("%w (%s chain, serial %d)", ErrConflictingBundle, b.Chain, b.Serial)
-	}
-	firstSeen, newest, newestSeen, lastSeen := cur.FirstSeen, "", uint64(0), uint64(0)
-	for _, c := range st.Chains {
-		lastSeen = max(lastSeen, c.FirstSeen)
-		if c.Chain == b.Chain && (newest == "" || c.FirstSeen > newestSeen) {
-			newest, newestSeen = c.Root, c.FirstSeen
-		}
-	}
-	if cur.Serial == 0 {
-		firstSeen, newest = lastSeen+1, rootKey
 	}
 	revoked := map[string]bool{}
 	for _, k := range st.Revoked {
@@ -462,13 +466,16 @@ func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 				return st, fmt.Errorf("key bundle endorses %s for %s, but it is endorsed for %s", s.Key, s.Track, e.Track)
 			case lowersMinVersion(e.MinVersion, s.MinVersion):
 				return st, fmt.Errorf("key bundle lowers or removes the minimum version %s of %s", e.MinVersion, s.Key)
-			case e.Root != rootKey && rootKey != newest:
-				return st, fmt.Errorf("key bundle from an older root re-endorses %s, which a newer root endorsed", s.Key)
+			case e.Root != rootKey && rootRank(roots, e.Root) > rank:
+				if e.MinVersion != s.MinVersion {
+					return st, fmt.Errorf("key bundle from an older root changes the endorsement of %s, which a newer root holds", s.Key)
+				}
+				continue
 			}
 		}
 		endorsed[s.Track+" "+s.Key] = Endorsement{Track: s.Track, Key: s.Key, MinVersion: s.MinVersion, Root: rootKey}
 	}
-	next := KeyState{Chains: []ChainState{{Chain: b.Chain, Root: rootKey, Serial: b.Serial, Digest: digest, FirstSeen: firstSeen}}, Revoked: []string{}, Endorsed: []Endorsement{}}
+	next := KeyState{Chains: []ChainState{{Chain: b.Chain, Root: rootKey, Serial: b.Serial, Digest: digest}}, Revoked: []string{}, Endorsed: []Endorsement{}}
 	for _, c := range st.Chains {
 		if c.Chain != b.Chain || c.Root != rootKey {
 			next.Chains = append(next.Chains, c)

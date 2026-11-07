@@ -344,7 +344,7 @@ func bundleTrust(bundle string) release.Trust {
 	}
 	var next release.KeyState
 	if err == nil {
-		next, err = st.Apply(b, root)
+		next, err = st.Apply(b, root, bundleRoots())
 	}
 	if errors.Is(err, release.ErrStaleBundle) || errors.Is(err, release.ErrSameBundle) {
 		return tr.WithRoots(st, bundleRoots())

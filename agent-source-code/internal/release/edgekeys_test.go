@@ -34,18 +34,18 @@ func TestEdgeBuildKeepsASerialPerChain(t *testing.T) {
 		}
 		return b
 	}
-	st, err := KeyState{}.Apply(sign(TrackEdge, 10), root)
+	st, err := KeyState{}.Apply(sign(TrackEdge, 10), root, []ed25519.PublicKey{root})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, err = st.Apply(sign(TrackRelease, 10), root); err != nil {
+	if st, err = st.Apply(sign(TrackRelease, 10), root, []ed25519.PublicKey{root}); err != nil {
 		t.Fatalf("a release bundle at the edge chain's serial: %v", err)
 	}
-	if st, err = st.Apply(sign(TrackRelease, 11), root); err != nil || st.Serial(TrackRelease, root) != 11 || st.Serial(TrackEdge, root) != 10 {
+	if st, err = st.Apply(sign(TrackRelease, 11), root, []ed25519.PublicKey{root}); err != nil || st.Serial(TrackRelease, root, []ed25519.PublicKey{root}) != 11 || st.Serial(TrackEdge, root, []ed25519.PublicKey{root}) != 10 {
 		t.Fatalf("serials %+v: %v", st.Chains, err)
 	}
 	if !PreviewKeysBuild() {
-		if _, err := st.Apply(sign(TrackPreview, 1), root); err == nil {
+		if _, err := st.Apply(sign(TrackPreview, 1), root, []ed25519.PublicKey{root}); err == nil {
 			t.Fatal("an edge build accepted a preview-chain bundle")
 		}
 	}

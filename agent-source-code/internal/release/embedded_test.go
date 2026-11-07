@@ -34,7 +34,7 @@ func TestFloorStopsAReplayOnAFreshState(t *testing.T) {
 	if err != nil || st.Serial(TrackRelease, rootOf(rootSeed)) != 4 || len(st.Revoked) != 1 {
 		t.Fatalf("floor: %+v %v", st, err)
 	}
-	if _, err := st.Apply(old, rootOf(rootSeed)); !errors.Is(err, ErrStaleBundle) {
+	if _, err := st.Apply(old, rootOf(rootSeed), roots); !errors.Is(err, ErrStaleBundle) {
 		t.Fatalf("an older bundle replayed onto a fresh state: %v", err)
 	}
 	if again, err := (KeyState{}).WithFloor(nil, roots); err != nil || again.Serial(TrackRelease, rootOf(rootSeed)) != 0 {

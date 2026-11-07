@@ -187,8 +187,8 @@ func (s Store) load() (release.KeyState, bool, error) {
 				names = append(names, c)
 			}
 			sort.Strings(names)
-			for i, c := range names {
-				st.Chains = append(st.Chains, release.ChainState{Chain: c, Root: release.EncodePublicKey(roots[0]), Serial: old[c].Serial, Digest: old[c].Digest, FirstSeen: uint64(i + 1)})
+			for _, c := range names {
+				st.Chains = append(st.Chains, release.ChainState{Chain: c, Root: release.EncodePublicKey(roots[0]), Serial: old[c].Serial, Digest: old[c].Digest})
 			}
 		}
 	case len(chains) > 0 && !bytes.Equal(chains, []byte("null")):
@@ -320,7 +320,7 @@ func (s Store) Apply(data []byte) (string, uint64, bool, error) {
 	if err != nil {
 		return b.Chain, 0, false, err
 	}
-	next, err := st.Apply(b, root)
+	next, err := st.Apply(b, root, s.roots())
 	if errors.Is(err, release.ErrSameBundle) {
 		return b.Chain, st.Serial(b.Chain, root), false, nil
 	}

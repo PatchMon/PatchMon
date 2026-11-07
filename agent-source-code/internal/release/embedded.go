@@ -34,7 +34,7 @@ func (st KeyState) WithFloor(bundle []byte, roots []ed25519.PublicKey) (KeyState
 	if b.Chain != TrackRelease {
 		return st, errors.New("the key bundle built into this agent is not on the release chain")
 	}
-	next, err := st.Apply(b, root)
+	next, err := st.Apply(b, root, roots)
 	if errors.Is(err, ErrStaleBundle) || errors.Is(err, ErrSameBundle) {
 		return st, nil
 	}
