@@ -284,7 +284,7 @@ func writeState(t *testing.T, s Store, body string) {
 }
 
 func TestOlderStateFormatsAreUpgraded(t *testing.T) {
-	_, rootPub := key(t)
+	rootSeed, rootPub := key(t)
 	_, revoked := key(t)
 	_, endorsed := key(t)
 	for name, body := range map[string]string{
@@ -294,8 +294,12 @@ func TestOlderStateFormatsAreUpgraded(t *testing.T) {
 		s := store(t, rootPub)
 		writeState(t, s, body)
 		st, err := s.Load()
-		if err != nil || len(st.Chains) != 0 || len(st.Revoked) != 1 || st.Revoked[0] != revoked || len(st.Endorsed) != 1 {
+		wantChains := map[string]int{"single serial": 0, "chain map": 1}[name]
+		if err != nil || len(st.Chains) != wantChains || len(st.Revoked) != 1 || st.Revoked[0] != revoked || len(st.Endorsed) != 1 {
 			t.Fatalf("%s: %+v %v", name, st, err)
+		}
+		if wantChains == 1 && (st.Chains[0].Root != rootPub || st.Serial(release.TrackRelease, pub(t, rootPub)) != 3) {
+			t.Fatalf("%s: the chain serial was not kept for the compiled root: %+v", name, st.Chains)
 		}
 		data, err := os.ReadFile(filepath.Join(s.Dir, stateFile))
 		if err != nil || strings.Contains(string(data), `"serial":7`) || strings.Contains(string(data), `"chains":{`) || !strings.Contains(string(data), revoked) {
@@ -306,6 +310,14 @@ func TestOlderStateFormatsAreUpgraded(t *testing.T) {
 		}
 	}
 	s := store(t, rootPub)
+	writeState(t, s, `{"chains":{"release":{"serial":3,"digest":"`+strings.Repeat("a", 64)+`"}},"revoked":[],"endorsed":[]}`)
+	if _, _, _, err := s.Apply(bundle(t, rootSeed, 2)); !errors.Is(err, release.ErrStaleBundle) {
+		t.Fatalf("an older bundle after upgrading a chain map: %v", err)
+	}
+	if _, _, _, err := s.Apply(bundle(t, rootSeed, 3)); !errors.Is(err, release.ErrConflictingBundle) {
+		t.Fatalf("a different bundle at the kept serial: %v", err)
+	}
+	s = store(t, rootPub)
 	writeState(t, s, `{"serial":1,"chains":[],"revoked":[],"endorsed":[]}`)
 	if _, err := s.Load(); err == nil {
 		t.Fatal("a state mixing both formats was accepted")

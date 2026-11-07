@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -112,8 +113,9 @@ func sameState(a, b release.KeyState) bool {
 	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
 
-// storedState also reads the shapes written before per-root chain serials: their serial is dropped, since bundles of
-// that format no longer parse, and their revocations and endorsements are kept.
+// storedState also reads two older shapes, keeping their revocations and endorsements. A single "serial" is dropped:
+// it counted patchmon-keys-v1 bundles, which no longer parse. A "chains" map keyed by chain keeps each serial and
+// digest, attributed to the compiled root when there is exactly one, and is dropped otherwise.
 type storedState struct {
 	Serial   *uint64               `json:"serial"`
 	Chains   json.RawMessage       `json:"chains"`
@@ -166,8 +168,29 @@ func (s Store) load() (release.KeyState, bool, error) {
 	switch {
 	case raw.Serial != nil && len(chains) > 0:
 		return release.KeyState{}, false, fmt.Errorf("%s mixes two state formats", p)
-	case raw.Serial != nil, len(chains) > 0 && chains[0] == '{':
+	case raw.Serial != nil:
 		upgraded = true
+	case len(chains) > 0 && chains[0] == '{':
+		upgraded = true
+		var old map[string]struct {
+			Serial uint64 `json:"serial"`
+			Digest string `json:"digest"`
+		}
+		cdec := json.NewDecoder(bytes.NewReader(chains))
+		cdec.DisallowUnknownFields()
+		if err := cdec.Decode(&old); err != nil {
+			return release.KeyState{}, false, fmt.Errorf("%s does not parse: %w", p, err)
+		}
+		if roots := s.roots(); len(roots) == 1 {
+			names := make([]string, 0, len(old))
+			for c := range old {
+				names = append(names, c)
+			}
+			sort.Strings(names)
+			for i, c := range names {
+				st.Chains = append(st.Chains, release.ChainState{Chain: c, Root: release.EncodePublicKey(roots[0]), Serial: old[c].Serial, Digest: old[c].Digest, FirstSeen: uint64(i + 1)})
+			}
+		}
 	case len(chains) > 0 && !bytes.Equal(chains, []byte("null")):
 		cdec := json.NewDecoder(bytes.NewReader(chains))
 		cdec.DisallowUnknownFields()
