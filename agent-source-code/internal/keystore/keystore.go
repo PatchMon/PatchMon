@@ -209,6 +209,9 @@ func (s Store) Apply(data []byte) (uint64, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
+	if err := b.FitsThisBuild(); err != nil {
+		return 0, false, err
+	}
 	root, err := b.SignedBy(s.roots())
 	if err != nil {
 		return 0, false, err

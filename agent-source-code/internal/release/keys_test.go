@@ -197,23 +197,23 @@ func withRoot(t *testing.T, pub string) {
 	RootKeys = []string{pub}
 }
 
-func TestReleaseBuildIgnoresEdgeAndPreviewEndorsements(t *testing.T) {
+func TestReleaseBuildRefusesEdgeAndPreviewBundles(t *testing.T) {
 	if EdgeKeysBuild() || PreviewKeysBuild() {
 		t.Skip("edge or preview build")
 	}
 	rootSeed, rootPub := newKey(t)
 	withRoot(t, rootPub)
 	edgeSeed, edgePub := newKey(t)
-	b, _ := ParseBundle(signedBundle(t, rootSeed, 1,
-		Statement{Op: OpEndorse, Track: TrackEdge, Key: edgePub}))
-	if err := b.ReleaseSafe(); err == nil {
-		t.Fatal("a bundle endorsing an edge key passed the release check")
+	for _, track := range []string{TrackEdge, TrackPreview} {
+		b, _ := ParseBundle(signedBundle(t, rootSeed, 5, Statement{Op: OpEndorse, Track: track, Key: edgePub}))
+		if err := b.ReleaseSafe(); err == nil {
+			t.Fatalf("a bundle endorsing a %s key passed the release check", track)
+		}
+		if _, err := (KeyState{Serial: 1}).Apply(b, rootOf(rootSeed)); err == nil {
+			t.Fatalf("a release build applied a bundle endorsing a %s key", track)
+		}
 	}
-	st, err := KeyState{}.Apply(b, rootOf(rootSeed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := Trusted().With(st)
+	tr := Trusted().With(KeyState{Endorsed: []Endorsement{{Track: TrackEdge, Key: edgePub, Root: rootPub}}})
 	sum := strings.Repeat("a", 64)
 	edgeSig, err := Sign(edgeSeed, TrackEdge, "linux", "amd64", "9.0.0", sum)
 	if err != nil {
@@ -225,6 +225,18 @@ func TestReleaseBuildIgnoresEdgeAndPreviewEndorsements(t *testing.T) {
 	relSig, _ := Sign(edgeSeed, TrackRelease, "linux", "amd64", "9.0.0", sum)
 	if err := relSig.Verify(tr); err == nil {
 		t.Fatal("an edge endorsement made the key trusted for releases")
+	}
+}
+
+func TestEdgeAndPreviewKeysCannotBeEndorsedForRelease(t *testing.T) {
+	rootSeed, _ := newKey(t)
+	for _, k := range []string{"HBkyVkMXIUtSOePt+5pF/CWZRYNNNBQ/xavuJ57Jsqc=", "p6YPKi2CcDR2XulRw6kFP1vAfl2heCuA3MeM9NS7dNA="} {
+		if _, err := SignBundle(rootSeed, Bundle{Serial: 1, Statements: []Statement{{Op: OpEndorse, Track: TrackRelease, Key: k}}}); err == nil {
+			t.Fatalf("%s was endorsed for release", k)
+		}
+		if _, err := SignBundle(rootSeed, Bundle{Serial: 1, Statements: []Statement{{Op: OpRevoke, Key: k}}}); err != nil {
+			t.Fatalf("revoking %s: %v", k, err)
+		}
 	}
 }
 

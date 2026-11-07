@@ -10,3 +10,11 @@ func TestPreviewBuildTrustsPreviewAndRelease(t *testing.T) {
 		t.Fatalf("preview build trust: %+v", tr)
 	}
 }
+
+func TestPreviewKeysAreKnownAsNonRelease(t *testing.T) {
+	for _, k := range PreviewKeys {
+		if !nonReleaseKey(k) {
+			t.Fatalf("%s is missing from nonReleaseKeyHashes", k)
+		}
+	}
+}

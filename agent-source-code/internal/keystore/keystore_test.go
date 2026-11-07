@@ -187,3 +187,21 @@ func TestFetchRefusesARedirectToHTTP(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestReleaseBuildRefusesAnEdgeBundleWithoutAdvancingTheSerial(t *testing.T) {
+	if release.EdgeKeysBuild() || release.PreviewKeysBuild() {
+		t.Skip("edge or preview build")
+	}
+	rootSeed, rootPub := key(t)
+	_, edge := key(t)
+	s := store(t, rootPub)
+	if _, _, err := s.Apply(bundle(t, rootSeed, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Apply(bundle(t, rootSeed, 9, release.Statement{Op: release.OpEndorse, Track: release.TrackEdge, Key: edge})); err == nil {
+		t.Fatal("a release build applied an edge bundle")
+	}
+	if st, err := s.Load(); err != nil || st.Serial != 1 {
+		t.Fatalf("state %+v %v", st, err)
+	}
+}

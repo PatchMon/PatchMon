@@ -10,3 +10,11 @@ func TestEdgeBuildTrustsEdgeAndRelease(t *testing.T) {
 		t.Fatalf("edge build trust: %+v", tr)
 	}
 }
+
+func TestEdgeKeysAreKnownAsNonRelease(t *testing.T) {
+	for _, k := range EdgeKeys {
+		if !nonReleaseKey(k) {
+			t.Fatalf("%s is missing from nonReleaseKeyHashes", k)
+		}
+	}
+}

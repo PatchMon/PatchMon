@@ -116,6 +116,9 @@ func (b Bundle) validate() error {
 			if s.Track != TrackRelease && s.Track != TrackEdge && s.Track != TrackPreview {
 				return fmt.Errorf("key bundle endorses an unknown track %q", s.Track)
 			}
+			if s.Track == TrackRelease && nonReleaseKey(s.Key) {
+				return fmt.Errorf("key bundle endorses the edge or preview key %s for release", s.Key)
+			}
 			if s.MinVersion != "" && !versionRe.MatchString(s.MinVersion) {
 				return fmt.Errorf("key bundle has an invalid minimum version %q", s.MinVersion)
 			}
@@ -234,6 +237,14 @@ func (b Bundle) ReleaseSafe() error {
 	return nil
 }
 
+// FitsThisBuild refuses, in a build without edge or preview keys, any bundle that is not release-safe.
+func (b Bundle) FitsThisBuild() error {
+	if EdgeKeysBuild() || PreviewKeysBuild() {
+		return nil
+	}
+	return b.ReleaseSafe()
+}
+
 // Covers checks that b keeps every statement of an earlier bundle: each revocation stays, and each endorsement stays or is revoked.
 func (b Bundle) Covers(prev Bundle) error {
 	if b.Serial == prev.Serial {
@@ -317,6 +328,9 @@ type KeyState struct {
 
 // Apply adds a newer bundle, signed by root, to the state. Revocations are permanent: a revoked key is never endorsed again.
 func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
+	if err := b.FitsThisBuild(); err != nil {
+		return st, err
+	}
 	if b.Serial <= st.Serial {
 		return st, ErrStaleBundle
 	}
