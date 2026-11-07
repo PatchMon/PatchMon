@@ -8,6 +8,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -287,6 +288,21 @@ func TestWriteNewAtomicRefusesAnExistingFileAndLeavesNoTemporary(t *testing.T) {
 		t.Fatalf("%q %v", data, err)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("left behind %v %v", entries, err)
+	}
+}
+
+func TestWriteNewAtomicNeverFallsBackToRename(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "keys.bundle.new")
+	failed := errors.New("links not supported")
+	prev := linkFile
+	t.Cleanup(func() { linkFile = prev })
+	linkFile = func(string, string) error { return failed }
+	if err := writeNewAtomic(p, []byte("one\n"), 0o644); !errors.Is(err, failed) {
+		t.Fatalf("err = %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("left behind %v %v", entries, err)
 	}
 }

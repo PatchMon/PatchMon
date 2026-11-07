@@ -238,8 +238,7 @@ func writeNewAtomic(p string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Link(tmp.Name(), p); err == nil || errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	return os.Rename(tmp.Name(), p)
+	return linkFile(tmp.Name(), p)
 }
+
+var linkFile = os.Link
