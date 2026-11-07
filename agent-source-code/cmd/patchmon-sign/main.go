@@ -31,7 +31,13 @@ const usage = `usage:
   patchmon-sign public-key [--key-file F]   print the public key of the seed
   patchmon-sign production-keys             print the ProductionKeys compiled into this tool
   patchmon-sign ssg-fetch --version X.Y.Z --sha512 HEX --dest DIR
-                                            download, check and unpack ComplianceAsCode datastreams`
+                                            download, check and unpack ComplianceAsCode datastreams
+  patchmon-sign root-keygen <seed-file>     write a new root seed (0600) and print only the public key
+  patchmon-sign root-keys                   print the RootKeys compiled into this tool
+  patchmon-sign bundle --key-file ROOT [--previous OLD] [--serial N] [--endorse track:key[:min-version]]... [--revoke key]... --out FILE
+                                            write a root-signed key bundle; the serial follows --previous
+  patchmon-sign verify-bundle [--root key]... FILE
+                                            check a bundle against the given root keys, or RootKeys`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -54,6 +60,14 @@ func main() {
 		err = productionKeys(os.Args[2:])
 	case "ssg-fetch":
 		err = ssgFetch(os.Args[2:])
+	case "root-keygen":
+		err = keygen(os.Args[2:])
+	case "root-keys":
+		err = rootKeys(os.Args[2:])
+	case "bundle":
+		err = makeBundle(os.Args[2:])
+	case "verify-bundle":
+		err = verifyBundle(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

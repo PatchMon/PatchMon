@@ -1,0 +1,137 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"patchmon-agent/internal/release"
+)
+
+func rootKeys(args []string) error {
+	if len(args) != 0 {
+		return errors.New("root-keys takes no arguments")
+	}
+	for _, k := range release.RootKeys {
+		fmt.Println(k)
+	}
+	return nil
+}
+
+func makeBundle(args []string) error {
+	fs := flag.NewFlagSet("bundle", flag.ContinueOnError)
+	keyFile := fs.String("key-file", "", "file holding the base64 root seed")
+	previous := fs.String("previous", "", "the last bundle issued; the new serial is one higher")
+	serial := fs.Uint64("serial", 0, "serial for the first bundle, when there is no previous one")
+	out := fs.String("out", "", "file to write")
+	var endorse, revoke keyList
+	fs.Var(&endorse, "endorse", "track:key[:min-version] (repeatable)")
+	fs.Var(&revoke, "revoke", "key (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *keyFile == "" || *out == "" || fs.NArg() != 0 {
+		return errors.New("bundle needs --key-file and --out")
+	}
+	seed, err := loadSeed(*keyFile)
+	if err != nil {
+		return err
+	}
+	b := release.Bundle{Serial: *serial, Issued: time.Now()}
+	if *previous != "" {
+		if *serial != 0 {
+			return errors.New("pass --previous or --serial, not both")
+		}
+		data, err := os.ReadFile(*previous)
+		if err != nil {
+			return err
+		}
+		prev, err := release.ParseBundle(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", *previous, err)
+		}
+		b.Serial = prev.Serial + 1
+	}
+	if b.Serial == 0 {
+		return errors.New("pass --previous, or --serial for the first bundle")
+	}
+	for _, e := range endorse {
+		f := strings.Split(e, ":")
+		if len(f) < 2 || len(f) > 3 {
+			return fmt.Errorf("--endorse %q is not track:key[:min-version]", e)
+		}
+		s := release.Statement{Op: release.OpEndorse, Track: f[0], Key: f[1]}
+		if len(f) == 3 {
+			s.MinVersion = f[2]
+		}
+		b.Statements = append(b.Statements, s)
+	}
+	for _, k := range revoke {
+		b.Statements = append(b.Statements, release.Statement{Op: release.OpRevoke, Key: k})
+	}
+	signed, err := release.SignBundle(seed, b)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(signed.Marshal()); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	pub, _ := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	fmt.Printf("wrote %s: serial %d, %d statements, signed by root %s\n", *out, signed.Serial, len(signed.Statements), release.Fingerprint(pub))
+	return nil
+}
+
+func verifyBundle(args []string) error {
+	fs := flag.NewFlagSet("verify-bundle", flag.ContinueOnError)
+	var roots keyList
+	fs.Var(&roots, "root", "base64 root public key (repeatable); default RootKeys")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("verify-bundle takes one bundle file")
+	}
+	keys := release.RootPublicKeys()
+	if len(roots) > 0 {
+		keys = nil
+		for _, r := range roots {
+			k, err := release.ParsePublicKey(r)
+			if err != nil {
+				return err
+			}
+			keys = append(keys, k)
+		}
+	}
+	data, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	b, err := release.ParseBundle(data)
+	if err != nil {
+		return err
+	}
+	if err := b.VerifyRoot(keys); err != nil {
+		return err
+	}
+	fmt.Printf("ok serial %d issued %s\n", b.Serial, b.Issued.UTC().Format(time.RFC3339))
+	for _, s := range b.Statements {
+		if s.Op == release.OpEndorse {
+			fmt.Printf("endorse %s %s %s\n", s.Track, s.Key, s.MinVersion)
+		} else {
+			fmt.Printf("revoke %s\n", s.Key)
+		}
+	}
+	return nil
+}

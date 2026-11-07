@@ -3,6 +3,8 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"patchmon-agent/internal/release"
 )
 
 func TestLoadSeedPrefersKeyFile(t *testing.T) {
@@ -139,4 +143,50 @@ func TestSSGFetchChecksBothSums(t *testing.T) {
 	if _, err := run(good); err == nil || !strings.Contains(err.Error(), "published") {
 		t.Fatalf("wrong published sum: %v", err)
 	}
+}
+
+func TestBundleSerialFollowsPrevious(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root.seed")
+	if err := keygen([]string{root}); err != nil {
+		t.Fatal(err)
+	}
+	seed, err := loadSeed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootPub := release.EncodePublicKey(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+	_, k1 := mustPair(t)
+	_, k2 := mustPair(t)
+	first := filepath.Join(dir, "1.bundle")
+	if err := makeBundle([]string{"--key-file", root, "--serial", "1", "--endorse", "release:" + k1 + ":2.3.0", "--out", first}); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(dir, "2.bundle")
+	if err := makeBundle([]string{"--key-file", root, "--previous", first, "--revoke", k2, "--out", second}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(second)
+	b, err := release.ParseBundle(data)
+	if err != nil || b.Serial != 2 {
+		t.Fatalf("serial %d: %v", b.Serial, err)
+	}
+	if err := verifyBundle([]string{"--root", rootPub, second}); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBundle([]string{"--root", k1, second}); err == nil {
+		t.Fatal("verified against the wrong root")
+	}
+	if err := makeBundle([]string{"--key-file", root, "--serial", "3", "--endorse", "nightly:" + k1, "--out", filepath.Join(dir, "x")}); err == nil {
+		t.Fatal("unknown track accepted")
+	}
+}
+
+func mustPair(t *testing.T) (ed25519.PrivateKey, string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return priv, release.EncodePublicKey(pub)
 }
