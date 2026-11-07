@@ -18,9 +18,8 @@ func EmbeddedBundle() []byte {
 	return embeddedBundle
 }
 
-// WithFloor applies a built-in release-chain bundle when it is newer than st's release chain, so a fresh or reset
-// state still starts with every revocation it carries and an older bundle cannot be replayed onto it. Its revocations
-// are merged even when the rest cannot apply. An empty bundle changes nothing.
+// WithFloor applies a built-in release-chain bundle newer than st's release chain, so a reset state keeps its
+// revocations and an older bundle cannot be replayed; its revocations merge even when the rest cannot apply.
 func (st KeyState) WithFloor(bundle []byte, roots []ed25519.PublicKey) (KeyState, error) {
 	if len(bundle) == 0 {
 		return st, nil
