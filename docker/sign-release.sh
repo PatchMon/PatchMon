@@ -262,6 +262,16 @@ git -C "$src" -c advice.detachedHead=false checkout --quiet --detach "$want_sha"
 [ "$(git -C "$src" rev-parse HEAD)" = "$want_sha" ] || die "checkout is not at ${want_sha}"
 [ -z "$(git -C "$src" status --porcelain --ignored)" ] || die "checkout is not clean"
 
+build() {
+  env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
+}
+want_go="$(cd "$src/agent-source-code" && build go mod edit -json | awk -F'"' '$2 == "Go" { print "go" $4; exit }')" \
+  || die "could not read agent-source-code/go.mod at ${want_sha} with go mod edit"
+[[ "$want_go" =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "could not read the Go version from agent-source-code/go.mod at ${want_sha}"
+have_go="$(cd "$work" && build go env GOVERSION)" || die "could not run go env"
+[ "$have_go" = "$want_go" ] || die "go on PATH is ${have_go}; the release needs ${want_go} (what CI uses). Put that toolchain first on PATH"
+(cd "$src/agent-source-code" && build go mod verify > /dev/null) || die "go mod verify failed"
+
 pub="$("$signer" public-key --key-file "$seed_file")"
 [[ "$pub" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "could not derive the public key from the seed"
 source_keys() {
@@ -337,14 +347,6 @@ if [ -e "$kit_bundle" ]; then
     [ -z "$(awk -v k="$k" '$1 == "endorse" && $3 == k' "$kit_bundle")" ] || die "$kit_bundle endorses an edge or preview key"
   done
 fi
-
-build() {
-  env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
-}
-want_go="go$(awk '$1 == "go" { print $2; exit }' "$src/agent-source-code/go.mod")"
-have_go="$(cd "$src/agent-source-code" && build go env GOVERSION)"
-[ "$have_go" = "$want_go" ] || die "go on PATH is ${have_go}; the release needs ${want_go} (what CI uses). Put that toolchain first on PATH"
-(cd "$src/agent-source-code" && build go mod verify > /dev/null) || die "go mod verify failed"
 
 targets="linux/amd64 linux/arm64 linux/386 linux/arm freebsd/amd64 freebsd/arm64 freebsd/386 freebsd/arm windows/amd64 windows/arm64"
 mkdir -p "$work/agents" "$work/sigs/agents" "$work/sigs/ssg" "$work/ssg-content" "$work/check"
