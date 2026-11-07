@@ -391,8 +391,8 @@ func TestStateFromAnotherVersionLoadsAndOrdersRootsByTheBuild(t *testing.T) {
 	if _, _, _, err := s.Apply(bundle(t, r2Seed, 2, raise)); err != nil {
 		t.Fatalf("the later root in the build's list taking over an endorsement: %v", err)
 	}
-	if _, _, _, err := s.Apply(bundle(t, r1Seed, 6, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: k, MinVersion: "2.2.0"})); err == nil {
-		t.Fatal("the earlier root changed an endorsement the later root holds")
+	if _, _, _, err := s.Apply(bundle(t, r1Seed, 6, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: k, MinVersion: "2.2.0"})); err != nil {
+		t.Fatalf("the earlier root's bundle: %v", err)
 	}
 	tr, err := s.Trusted()
 	if err != nil || tr.MinVersion[release.TrackRelease+" "+k] != "2.1.0" {

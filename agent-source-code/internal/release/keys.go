@@ -417,10 +417,8 @@ func rootRank(roots []ed25519.PublicKey, key string) int {
 	return -1
 }
 
-// Apply adds a newer bundle, signed by root, to the state. roots is the compiled root list, oldest first: an
-// endorsement moves to a root only when that root comes later in the list than the one holding it, and an older
-// root may repeat it unchanged but not change it. Revocations from any chain are permanent: a revoked key is never
-// endorsed again. A different bundle at the accepted serial of its chain and root is refused.
+// Apply adds a newer bundle, signed by root, to the state; roots is the compiled root list, oldest first.
+// Conflicting statements never fail a bundle: revocations win, then the later root (see the design notes).
 func (st KeyState) Apply(b Bundle, root ed25519.PublicKey, roots []ed25519.PublicKey) (KeyState, error) {
 	if err := b.FitsThisBuild(); err != nil {
 		return st, err
@@ -448,32 +446,23 @@ func (st KeyState) Apply(b Bundle, root ed25519.PublicKey, roots []ed25519.Publi
 			revoked[s.Key] = true
 		}
 	}
-	endorsed, byKey := map[string]Endorsement{}, map[string]Endorsement{}
+	endorsed := map[string]Endorsement{}
 	for _, e := range st.Endorsed {
-		endorsed[e.Track+" "+e.Key] = e
-		byKey[e.Key] = e
+		if prev, ok := endorsed[e.Key]; !ok || rootRank(roots, e.Root) > rootRank(roots, prev.Root) {
+			endorsed[e.Key] = e
+		}
 	}
 	for _, s := range b.Statements {
-		if s.Op != OpEndorse {
+		if s.Op != OpEndorse || revoked[s.Key] {
 			continue
 		}
-		if revoked[s.Key] {
-			return st, fmt.Errorf("key bundle endorses %s, which is revoked", s.Key)
-		}
-		if e, ok := byKey[s.Key]; ok {
-			switch {
-			case e.Track != s.Track:
-				return st, fmt.Errorf("key bundle endorses %s for %s, but it is endorsed for %s", s.Key, s.Track, e.Track)
-			case lowersMinVersion(e.MinVersion, s.MinVersion):
-				return st, fmt.Errorf("key bundle lowers or removes the minimum version %s of %s", e.MinVersion, s.Key)
-			case e.Root != rootKey && rootRank(roots, e.Root) > rank:
-				if e.MinVersion != s.MinVersion {
-					return st, fmt.Errorf("key bundle from an older root changes the endorsement of %s, which a newer root holds", s.Key)
-				}
+		if e, ok := endorsed[s.Key]; ok {
+			held := rootRank(roots, e.Root)
+			if held > rank || held == rank && (e.Track != s.Track || lowersMinVersion(e.MinVersion, s.MinVersion)) {
 				continue
 			}
 		}
-		endorsed[s.Track+" "+s.Key] = Endorsement{Track: s.Track, Key: s.Key, MinVersion: s.MinVersion, Root: rootKey}
+		endorsed[s.Key] = Endorsement{Track: s.Track, Key: s.Key, MinVersion: s.MinVersion, Root: rootKey}
 	}
 	next := KeyState{Chains: []ChainState{{Chain: b.Chain, Root: rootKey, Serial: b.Serial, Digest: digest}}, Revoked: []string{}, Endorsed: []Endorsement{}}
 	for _, c := range st.Chains {
