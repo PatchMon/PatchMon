@@ -241,8 +241,16 @@ func applyKeyBundle(bundle string) (any, error) {
 // pollRevocationURL fetches at most once per interval across helper restarts; the systemd helper exits when idle.
 func pollRevocationURL(ctx context.Context, client *http.Client, url string, every time.Duration) {
 	store := helperKeyStore()
+	var tried time.Time
 	for {
-		if wait := time.Until(store.LastFetch().Add(every)); wait > 0 {
+		last := store.LastFetch()
+		if last.After(time.Now()) {
+			last = time.Time{}
+		}
+		if tried.After(last) {
+			last = tried
+		}
+		if wait := time.Until(last.Add(every)); wait > 0 {
 			select {
 			case <-ctx.Done():
 				return
@@ -257,9 +265,9 @@ func pollRevocationURL(ctx context.Context, client *http.Client, url string, eve
 		if ctx.Err() != nil {
 			return
 		}
-		if err := store.MarkFetched(time.Now()); err != nil {
+		tried = time.Now()
+		if err := store.MarkFetched(tried); err != nil {
 			logger.WithError(err).Warn("helper: could not record the revocation_url fetch time")
-			return
 		}
 	}
 }

@@ -205,3 +205,60 @@ func TestPollRevocationURLHonoursTheLastFetch(t *testing.T) {
 		t.Fatalf("state %+v %v", st, err)
 	}
 }
+
+func TestPollRevocationURLIgnoresAFutureLastFetch(t *testing.T) {
+	f := newKeyFixture(t)
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(f.bundle(t, 1)))
+	}))
+	defer srv.Close()
+	if err := f.store.MarkFetched(time.Now().Add(30 * 24 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { pollRevocationURL(ctx, srv.Client(), srv.URL, time.Hour); close(done) }()
+	for ctx.Err() == nil && hits.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if hits.Load() != 1 {
+		t.Fatalf("hits = %d; a future revocation.last stopped polling", hits.Load())
+	}
+	if f.store.LastFetch().After(time.Now()) {
+		t.Fatal("the future fetch time was kept")
+	}
+}
+
+func TestPollRevocationURLKeepsPollingWhenTheFetchTimeCannotBeSaved(t *testing.T) {
+	f := newKeyFixture(t)
+	if err := os.WriteFile(f.store.Dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { pollRevocationURL(ctx, srv.Client(), srv.URL, 100*time.Millisecond); close(done) }()
+	for ctx.Err() == nil && hits.Load() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := hits.Load()
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	<-done
+	if start < 2 {
+		t.Fatalf("hits = %d; polling stopped after a failed MarkFetched", start)
+	}
+	if extra := hits.Load() - start; extra > 3 {
+		t.Fatalf("%d fetches in 150ms; a failed MarkFetched must still wait the interval", extra)
+	}
+}
