@@ -460,3 +460,51 @@ func TestCoversAcrossRootsKeepsStatementsButNotSerials(t *testing.T) {
 		t.Fatal("a new root's bundle dropped a revocation")
 	}
 }
+
+func TestEndorsementsSurviveARotationReplay(t *testing.T) {
+	r1, _ := newKey(t)
+	r2, _ := newKey(t)
+	_, k := newKey(t)
+	endorse := func(seed []byte, serial uint64, floor string) Bundle {
+		b, _ := ParseBundle(signedBundle(t, seed, serial, Statement{Op: OpEndorse, Track: TrackRelease, Key: k, MinVersion: floor}))
+		return b
+	}
+	st, err := KeyState{}.Apply(endorse(r2, 1, "2.0.0"), rootOf(r2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Apply(endorse(r1, 1, ""), rootOf(r1)); err == nil {
+		t.Fatal("a replayed bundle from another root lowered a minimum version")
+	}
+
+	st, err = KeyState{}.Apply(endorse(r1, 1, ""), rootOf(r1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err = st.Apply(endorse(r2, 1, "2.0.0"), rootOf(r2)); err != nil || st.Endorsed[0].Root != EncodePublicKey(rootOf(r2)) {
+		t.Fatalf("the new root taking over an endorsement: %+v %v", st.Endorsed, err)
+	}
+	if _, err := st.Apply(endorse(r1, 2, "2.0.0"), rootOf(r1)); err == nil {
+		t.Fatal("the older root took an endorsement back from the newer root")
+	}
+	if next, err := st.Apply(endorse(r2, 2, "2.1.0"), rootOf(r2)); err != nil || next.Endorsed[0].MinVersion != "2.1.0" {
+		t.Fatalf("the newest root raising a minimum version: %+v %v", next.Endorsed, err)
+	}
+}
+
+func TestEndorsementKeepsItsTrack(t *testing.T) {
+	if !EdgeKeysBuild() {
+		t.Skip("needs an edge build to accept both chains")
+	}
+	r, _ := newKey(t)
+	_, k := newKey(t)
+	rel, _ := ParseBundle(signedBundle(t, r, 1, Statement{Op: OpEndorse, Track: TrackRelease, Key: k}))
+	st, err := KeyState{}.Apply(rel, rootOf(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge, _ := ParseBundle(signedBundle(t, r, 1, Statement{Op: OpEndorse, Track: TrackEdge, Key: k}))
+	if _, err := st.Apply(edge, rootOf(r)); err == nil {
+		t.Fatal("an endorsed key moved to another track")
+	}
+}
