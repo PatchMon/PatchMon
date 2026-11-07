@@ -269,19 +269,29 @@ func (b Bundle) FitsThisBuild() error {
 // Covers checks that b keeps every statement of an earlier bundle: each revocation stays, and each endorsement
 // stays on its track with the same or a higher minimum version, or is revoked.
 func (b Bundle) Covers(prev Bundle) error {
+	return b.covers(prev, true)
+}
+
+// CoversAcrossRoots is Covers for a bundle signed by a different root than prev: the new root has its own serials,
+// so only the chain and the statements are compared.
+func (b Bundle) CoversAcrossRoots(prev Bundle) error {
+	return b.covers(prev, false)
+}
+
+func (b Bundle) covers(prev Bundle, sameRoot bool) error {
 	if b.Chain != prev.Chain {
 		return fmt.Errorf("key bundle is on the %s chain, the previous one on the %s chain", b.Chain, prev.Chain)
 	}
-	if b.Serial == prev.Serial {
+	switch {
+	case !sameRoot:
+	case b.Serial == prev.Serial:
 		if !bytes.Equal(b.Marshal(), prev.Marshal()) {
 			return fmt.Errorf("key bundle has serial %d like the previous bundle but different content", b.Serial)
 		}
 		return nil
-	}
-	if b.Serial < prev.Serial {
+	case b.Serial < prev.Serial:
 		return fmt.Errorf("key bundle serial %d is older than the previous bundle's %d", b.Serial, prev.Serial)
-	}
-	if b.Serial-prev.Serial > MaxSerialStep {
+	case b.Serial-prev.Serial > MaxSerialStep:
 		return fmt.Errorf("key bundle serial %d is more than %d above the previous bundle's %d", b.Serial, MaxSerialStep, prev.Serial)
 	}
 	revoked, endorsed := map[string]bool{}, map[string]Statement{}

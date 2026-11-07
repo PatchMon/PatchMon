@@ -213,6 +213,29 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 	if err := makeBundle([]string{"--key-file", root, "--chain", "release", "--serial", "1001", "--out", filepath.Join(dir, "far")}); err == nil {
 		t.Fatal("a first bundle above the serial step was written")
 	}
+	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--serial", "9", "--out", filepath.Join(dir, "jump")}); err == nil {
+		t.Fatal("--serial was accepted with --previous from the same root")
+	}
+	newRoot := filepath.Join(dir, "new-root.seed")
+	if err := keygen([]string{newRoot}); err != nil {
+		t.Fatal(err)
+	}
+	newSeed, err := loadSeed(newRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPub := release.EncodePublicKey(ed25519.NewKeyFromSeed(newSeed).Public().(ed25519.PublicKey))
+	rotated := filepath.Join(dir, "rotated.bundle")
+	if err := makeBundle([]string{"--key-file", newRoot, "--previous", second, "--out", rotated}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(rotated)
+	if rb, err := release.ParseBundle(data); err != nil || rb.Serial != 1 || len(rb.Statements) != 2 {
+		t.Fatalf("first bundle from a new root: %+v %v", rb, err)
+	}
+	if err := verifyBundle([]string{"--root", rootPub, "--root", newPub, "--release", "--covers", second, rotated}); err != nil {
+		t.Fatalf("a new root's first bundle covering the old root's last: %v", err)
+	}
 	if err := verifyBundle([]string{"--root", rootPub, second}); err != nil {
 		t.Fatal(err)
 	}

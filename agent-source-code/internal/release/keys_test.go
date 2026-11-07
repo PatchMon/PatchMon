@@ -442,3 +442,21 @@ func TestANewRootStartsItsOwnSerialHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestCoversAcrossRootsKeepsStatementsButNotSerials(t *testing.T) {
+	oldSeed, _ := newKey(t)
+	newSeed, _ := newKey(t)
+	_, k := newKey(t)
+	prev, _ := ParseBundle(signedBundle(t, oldSeed, 500, Statement{Op: OpRevoke, Key: k}))
+	kept, _ := ParseBundle(signedBundle(t, newSeed, 1, Statement{Op: OpRevoke, Key: k}))
+	if err := kept.CoversAcrossRoots(prev); err != nil {
+		t.Fatal(err)
+	}
+	if err := kept.Covers(prev); err == nil {
+		t.Fatal("a same-root comparison accepted a lower serial")
+	}
+	dropped, _ := ParseBundle(signedBundle(t, newSeed, 1))
+	if err := dropped.CoversAcrossRoots(prev); err == nil {
+		t.Fatal("a new root's bundle dropped a revocation")
+	}
+}

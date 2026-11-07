@@ -25,8 +25,8 @@ func rootKeys(args []string) error {
 func makeBundle(args []string) error {
 	fs := flag.NewFlagSet("bundle", flag.ContinueOnError)
 	keyFile := fs.String("key-file", "", "file holding the base64 root seed")
-	previous := fs.String("previous", "", "the last bundle issued; the new serial is one higher")
-	serial := fs.Uint64("serial", 0, "serial for the first bundle, when there is no previous one")
+	previous := fs.String("previous", "", "the last bundle issued; from the same root the new serial is one higher")
+	serial := fs.Uint64("serial", 0, "serial for the first bundle, or the first from a new root after --previous (default 1)")
 	chain := fs.String("chain", "", "release, edge or preview; required for the first bundle, and must match --previous")
 	out := fs.String("out", "", "file to write")
 	var endorse, revoke keyList
@@ -44,10 +44,8 @@ func makeBundle(args []string) error {
 	}
 	b := release.Bundle{Chain: *chain, Serial: *serial, Issued: time.Now()}
 	var prevStatements []release.Statement
+	pub, _ := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
 	if *previous != "" {
-		if *serial != 0 {
-			return errors.New("pass --previous or --serial, not both")
-		}
 		data, err := os.ReadFile(*previous)
 		if err != nil {
 			return err
@@ -60,13 +58,23 @@ func makeBundle(args []string) error {
 			return fmt.Errorf("%s is on the %s chain, not %s", *previous, prev.Chain, *chain)
 		}
 		b.Chain = prev.Chain
-		b.Serial = prev.Serial + 1
 		prevStatements = prev.Statements
+		if prev.VerifyRoot([]ed25519.PublicKey{pub}) == nil {
+			if *serial != 0 {
+				return errors.New("--serial is only for a first bundle or the first from a new root; --previous from the same root adds one")
+			}
+			if prev.Serial == ^uint64(0) {
+				return errors.New("the previous bundle is at the highest serial; rotate the root")
+			}
+			b.Serial = prev.Serial + 1
+		} else if b.Serial == 0 {
+			b.Serial = 1
+		}
 	}
 	if b.Serial == 0 || b.Chain == "" {
 		return errors.New("pass --previous, or --chain and --serial for the first bundle")
 	}
-	if *previous == "" && b.Serial > release.MaxSerialStep {
+	if (*previous == "" || *serial != 0) && b.Serial > release.MaxSerialStep {
 		return fmt.Errorf("a first bundle's serial may not be above %d", release.MaxSerialStep)
 	}
 	var add []release.Statement
@@ -102,7 +110,6 @@ func makeBundle(args []string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	pub, _ := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
 	fmt.Printf("wrote %s: %s chain, serial %d, %d statements, signed by root %s\n", *out, signed.Chain, signed.Serial, len(signed.Statements), release.Fingerprint(pub))
 	return nil
 }
@@ -155,10 +162,17 @@ func verifyBundle(args []string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", *covers, err)
 		}
-		if err := prev.VerifyRoot(keys); err != nil {
+		prevRoot, err := prev.SignedBy(keys)
+		if err != nil {
 			return fmt.Errorf("%s: %w", *covers, err)
 		}
-		if err := b.Covers(prev); err != nil {
+		root, _ := b.SignedBy(keys)
+		if root.Equal(prevRoot) {
+			err = b.Covers(prev)
+		} else {
+			err = b.CoversAcrossRoots(prev)
+		}
+		if err != nil {
 			return err
 		}
 	}
