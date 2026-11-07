@@ -3,7 +3,9 @@ package release
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
@@ -15,13 +17,15 @@ import (
 )
 
 const (
-	bundleHeader = "patchmon-keys-v1"
+	bundleHeader = "patchmon-keys-v2"
 	bundleDomain = bundleHeader + "\n" + Channel + "\n"
 	// MaxBundleBytes bounds a key bundle.
 	MaxBundleBytes = 16 << 10
 	maxStatements  = 200
 	// MaxStateEntries bounds the revocations plus endorsements a helper keeps.
 	MaxStateEntries = 4096
+	// MaxSerialStep bounds how far patchmon-sign lets a bundle move its chain's serial; agents accept any higher serial.
+	MaxSerialStep = 1000
 )
 
 // Statement operations.
@@ -38,20 +42,25 @@ type Statement struct {
 	MinVersion string
 }
 
-// Bundle is a root-signed list of key statements.
+// Bundle is a root-signed list of key statements on one chain (release, edge or preview), which is also the only
+// track it may endorse. Each chain has its own serial.
 type Bundle struct {
+	Chain      string
 	Serial     uint64
 	Issued     time.Time
 	Statements []Statement
 	Sig        []byte
 }
 
-// ErrStaleBundle means the bundle's serial is not newer than the one already accepted.
-var ErrStaleBundle = errors.New("key bundle is not newer than the one already accepted")
+// Key bundle errors.
+var (
+	ErrStaleBundle = errors.New("key bundle is older than the one already accepted on its chain")
+	ErrSameBundle  = errors.New("key bundle is the one already accepted")
+)
 
 func (b Bundle) body() []byte {
 	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "serial: %d\nissued: %s\n", b.Serial, b.Issued.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&buf, "chain: %s\nserial: %d\nissued: %s\n", b.Chain, b.Serial, b.Issued.UTC().Format(time.RFC3339))
 	for _, s := range b.Statements {
 		switch s.Op {
 		case OpEndorse:
@@ -79,7 +88,20 @@ func (b Bundle) Marshal() []byte {
 	return append(out, []byte("signature: "+base64.StdEncoding.EncodeToString(b.Sig)+"\n")...)
 }
 
+// Digest identifies a bundle's exact content.
+func (b Bundle) Digest() string {
+	sum := sha256.Sum256(b.Marshal())
+	return hex.EncodeToString(sum[:])
+}
+
+func validChain(c string) bool {
+	return c == TrackRelease || c == TrackEdge || c == TrackPreview
+}
+
 func (b Bundle) validate() error {
+	if !validChain(b.Chain) {
+		return fmt.Errorf("key bundle has an unknown chain %q", b.Chain)
+	}
 	if b.Serial == 0 {
 		return errors.New("key bundle serial must be at least 1")
 	}
@@ -104,8 +126,8 @@ func (b Bundle) validate() error {
 		}
 		switch s.Op {
 		case OpEndorse:
-			if s.Track != TrackRelease && s.Track != TrackEdge && s.Track != TrackPreview {
-				return fmt.Errorf("key bundle endorses an unknown track %q", s.Track)
+			if s.Track != b.Chain {
+				return fmt.Errorf("a %s key bundle may not endorse %s for the %q track", b.Chain, s.Key, s.Track)
 			}
 			if s.Track == TrackRelease && nonReleaseKey(s.Key) {
 				return fmt.Errorf("key bundle endorses the edge or preview key %s for release", s.Key)
@@ -138,17 +160,22 @@ func ParseBundle(data []byte) (Bundle, error) {
 		return Bundle{}, errors.New("key bundle must end with a newline")
 	}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	if len(lines) < 4 || lines[0] != bundleHeader {
+	if len(lines) < 5 || lines[0] != bundleHeader {
 		return Bundle{}, errors.New("not a PatchMon key bundle")
 	}
 	var b Bundle
-	serial, ok := strings.CutPrefix(lines[1], "serial: ")
+	chain, ok := strings.CutPrefix(lines[1], "chain: ")
+	if !ok || !validChain(chain) {
+		return Bundle{}, errors.New("key bundle has no valid chain")
+	}
+	b.Chain = chain
+	serial, ok := strings.CutPrefix(lines[2], "serial: ")
 	n, err := strconv.ParseUint(serial, 10, 64)
 	if !ok || err != nil || strconv.FormatUint(n, 10) != serial {
 		return Bundle{}, errors.New("key bundle has no valid serial")
 	}
 	b.Serial = n
-	issued, ok := strings.CutPrefix(lines[2], "issued: ")
+	issued, ok := strings.CutPrefix(lines[3], "issued: ")
 	t, err := time.Parse(time.RFC3339, issued)
 	if !ok || err != nil {
 		return Bundle{}, errors.New("key bundle has no valid issue time")
@@ -161,7 +188,7 @@ func ParseBundle(data []byte) (Bundle, error) {
 		return Bundle{}, errors.New("key bundle has no valid signature line")
 	}
 	b.Sig = raw
-	for _, line := range lines[3 : len(lines)-1] {
+	for _, line := range lines[4 : len(lines)-1] {
 		f := strings.Split(line, " ")
 		switch {
 		case f[0] == OpEndorse && (len(f) == 3 || len(f) == 4):
@@ -218,27 +245,32 @@ func (b Bundle) SignedBy(roots []ed25519.PublicKey) (ed25519.PublicKey, error) {
 	return nil, errors.New("key bundle does not verify against any root key")
 }
 
-// ReleaseSafe refuses a bundle that endorses edge or preview keys; such a bundle never ships with a release.
+// ReleaseSafe refuses a bundle that is not on the release chain; only release-chain bundles ship with a release.
 func (b Bundle) ReleaseSafe() error {
-	for _, s := range b.Statements {
-		if s.Op == OpEndorse && s.Track != TrackRelease {
-			return fmt.Errorf("key bundle endorses %s for the %s track; a release bundle may only endorse release keys", s.Key, s.Track)
-		}
+	if b.Chain != TrackRelease {
+		return fmt.Errorf("key bundle is on the %s chain, not the release chain", b.Chain)
 	}
 	return nil
 }
 
-// FitsThisBuild refuses, in a build without edge or preview keys, any bundle that is not release-safe.
+// FitsThisBuild refuses a bundle on a chain this build does not take: release builds take only the release chain,
+// edge builds also the edge chain, and preview builds also the preview chain.
 func (b Bundle) FitsThisBuild() error {
-	if EdgeKeysBuild() || PreviewKeysBuild() {
+	switch {
+	case b.Chain == TrackRelease,
+		b.Chain == TrackEdge && EdgeKeysBuild(),
+		b.Chain == TrackPreview && PreviewKeysBuild():
 		return nil
 	}
-	return b.ReleaseSafe()
+	return fmt.Errorf("this agent build does not accept %s-chain key bundles", b.Chain)
 }
 
 // Covers checks that b keeps every statement of an earlier bundle: each revocation stays, and each endorsement
 // stays on its track with the same or a higher minimum version, or is revoked.
 func (b Bundle) Covers(prev Bundle) error {
+	if b.Chain != prev.Chain {
+		return fmt.Errorf("key bundle is on the %s chain, the previous one on the %s chain", b.Chain, prev.Chain)
+	}
 	if b.Serial == prev.Serial {
 		if !bytes.Equal(b.Marshal(), prev.Marshal()) {
 			return fmt.Errorf("key bundle has serial %d like the previous bundle but different content", b.Serial)
@@ -247,6 +279,9 @@ func (b Bundle) Covers(prev Bundle) error {
 	}
 	if b.Serial < prev.Serial {
 		return fmt.Errorf("key bundle serial %d is older than the previous bundle's %d", b.Serial, prev.Serial)
+	}
+	if b.Serial-prev.Serial > MaxSerialStep {
+		return fmt.Errorf("key bundle serial %d is more than %d above the previous bundle's %d", b.Serial, MaxSerialStep, prev.Serial)
 	}
 	revoked, endorsed := map[string]bool{}, map[string]Statement{}
 	for _, s := range b.Statements {
@@ -331,20 +366,38 @@ type Endorsement struct {
 	Root       string `json:"root"`
 }
 
-// KeyState is what the helper has accepted from key bundles.
-type KeyState struct {
-	Serial   uint64        `json:"serial"`
-	Revoked  []string      `json:"revoked"`
-	Endorsed []Endorsement `json:"endorsed"`
+// ChainState is the last bundle accepted on one chain.
+type ChainState struct {
+	Serial uint64 `json:"serial"`
+	Digest string `json:"digest"`
 }
 
-// Apply adds a newer bundle, signed by root, to the state. Revocations are permanent: a revoked key is never endorsed again.
+// KeyState is what the helper has accepted from key bundles: a serial per chain, and the revocations and endorsements of every chain.
+type KeyState struct {
+	Chains   map[string]ChainState `json:"chains"`
+	Revoked  []string              `json:"revoked"`
+	Endorsed []Endorsement         `json:"endorsed"`
+}
+
+// Serial returns the accepted serial on a chain, or 0.
+func (st KeyState) Serial(chain string) uint64 {
+	return st.Chains[chain].Serial
+}
+
+// Apply adds a newer bundle, signed by root, to the state. Revocations from any chain are permanent: a revoked key is
+// never endorsed again. A different bundle at the accepted serial of its chain is refused.
 func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 	if err := b.FitsThisBuild(); err != nil {
 		return st, err
 	}
-	if b.Serial <= st.Serial {
+	cur, digest := st.Chains[b.Chain], b.Digest()
+	switch {
+	case b.Serial < cur.Serial:
 		return st, ErrStaleBundle
+	case b.Serial == cur.Serial && digest == cur.Digest:
+		return st, ErrSameBundle
+	case b.Serial == cur.Serial:
+		return st, fmt.Errorf("key bundle %d on the %s chain differs from the one already accepted at that serial; the root key signed two different bundles", b.Serial, b.Chain)
 	}
 	revoked := map[string]bool{}
 	for _, k := range st.Revoked {
@@ -369,7 +422,11 @@ func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 		}
 		endorsed[s.Track+" "+s.Key] = Endorsement{Track: s.Track, Key: s.Key, MinVersion: s.MinVersion, Root: rootKey}
 	}
-	next := KeyState{Serial: b.Serial, Revoked: []string{}, Endorsed: []Endorsement{}}
+	next := KeyState{Chains: map[string]ChainState{}, Revoked: []string{}, Endorsed: []Endorsement{}}
+	for c, cs := range st.Chains {
+		next.Chains[c] = cs
+	}
+	next.Chains[b.Chain] = ChainState{Serial: b.Serial, Digest: digest}
 	for k := range revoked {
 		next.Revoked = append(next.Revoked, k)
 	}

@@ -53,7 +53,7 @@ func newKeyFixture(t *testing.T) *keyFixture {
 
 func (f *keyFixture) bundle(t *testing.T, serial uint64, st ...release.Statement) string {
 	t.Helper()
-	b, err := release.SignBundle(f.rootSeed, release.Bundle{Serial: serial, Issued: time.Now(), Statements: st})
+	b, err := release.SignBundle(f.rootSeed, release.Bundle{Chain: release.TrackRelease, Serial: serial, Issued: time.Now(), Statements: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestApplyKeyBundleTreatsStaleAsHandled(t *testing.T) {
 		t.Fatalf("older bundle: res=%v err=%v", res, err)
 	}
 	other, _ := newSigningKey(t)
-	b, _ := release.SignBundle(other.Seed(), release.Bundle{Serial: 3, Issued: time.Now()})
+	b, _ := release.SignBundle(other.Seed(), release.Bundle{Chain: release.TrackRelease, Serial: 3, Issued: time.Now()})
 	if _, err := applyKeyBundle(string(b.Marshal())); err == nil {
 		t.Fatal("bundle from another root accepted")
 	}
@@ -119,7 +119,7 @@ func TestBundleTrustAddsOnlyRootSignedStatements(t *testing.T) {
 		t.Fatalf("endorsed key: %v", err)
 	}
 	other, _ := newSigningKey(t)
-	forged, _ := release.SignBundle(other.Seed(), release.Bundle{Serial: 1, Issued: time.Now(), Statements: []release.Statement{{Op: release.OpEndorse, Track: release.TrackRelease, Key: pub}}})
+	forged, _ := release.SignBundle(other.Seed(), release.Bundle{Chain: release.TrackRelease, Serial: 1, Issued: time.Now(), Statements: []release.Statement{{Op: release.OpEndorse, Track: release.TrackRelease, Key: pub}}})
 	if _, err := verifyDownloadedAgent(data, sig, bundleTrust(string(forged.Marshal())), runtime.GOOS, runtime.GOARCH, "1.0.0"); !errors.Is(err, errKeyNotTrusted) {
 		t.Fatalf("forged bundle: %v", err)
 	}
@@ -143,9 +143,11 @@ func (r *countingRunner) Run(_ context.Context, req *privileged.Request, _, _ io
 
 func TestOfferKeyBundleSendsEachSerialOnce(t *testing.T) {
 	f := newKeyFixture(t)
-	prev := offeredBundleSerial.Load()
-	offeredBundleSerial.Store(0)
-	t.Cleanup(func() { offeredBundleSerial.Store(prev) })
+	offeredBundles.Lock()
+	prev := offeredBundles.serial
+	offeredBundles.serial = map[string]uint64{}
+	offeredBundles.Unlock()
+	t.Cleanup(func() { offeredBundles.Lock(); offeredBundles.serial = prev; offeredBundles.Unlock() })
 	r := &countingRunner{}
 	b1 := f.bundle(t, 1)
 	offerKeyBundleTo(r, b1)
@@ -158,8 +160,8 @@ func TestOfferKeyBundleSendsEachSerialOnce(t *testing.T) {
 	b2 := f.bundle(t, 2)
 	offerKeyBundleTo(failing, b2)
 	offerKeyBundleTo(failing, b2)
-	if failing.calls.Load() != 2 || offeredBundleSerial.Load() != 1 {
-		t.Fatalf("a refused bundle must be offered again: calls=%d serial=%d", failing.calls.Load(), offeredBundleSerial.Load())
+	if failing.calls.Load() != 2 || offeredSerial(release.TrackRelease) != 1 {
+		t.Fatalf("a refused bundle must be offered again: calls=%d serial=%d", failing.calls.Load(), offeredSerial(release.TrackRelease))
 	}
 }
 

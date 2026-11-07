@@ -34,7 +34,7 @@ const usage = `usage:
                                             download, check and unpack ComplianceAsCode datastreams
   patchmon-sign root-keygen <seed-file>     write a new root seed (0600) and print only the public key
   patchmon-sign root-keys                   print the RootKeys compiled into this tool
-  patchmon-sign bundle --key-file ROOT [--previous OLD] [--serial N] [--endorse track:key[:min-version]]... [--revoke key]... --out FILE
+  patchmon-sign bundle --key-file ROOT (--previous OLD | --chain release|edge|preview --serial N) [--endorse track:key[:min-version]]... [--revoke key]... --out FILE
                                             write a root-signed key bundle that keeps every statement of --previous
   patchmon-sign verify-bundle [--root key]... [--release] [--covers OLD] FILE
                                             check a bundle against the given root keys, or RootKeys

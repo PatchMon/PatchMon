@@ -27,6 +27,7 @@ func makeBundle(args []string) error {
 	keyFile := fs.String("key-file", "", "file holding the base64 root seed")
 	previous := fs.String("previous", "", "the last bundle issued; the new serial is one higher")
 	serial := fs.Uint64("serial", 0, "serial for the first bundle, when there is no previous one")
+	chain := fs.String("chain", "", "release, edge or preview; required for the first bundle, and must match --previous")
 	out := fs.String("out", "", "file to write")
 	var endorse, revoke keyList
 	fs.Var(&endorse, "endorse", "track:key[:min-version] (repeatable)")
@@ -41,7 +42,7 @@ func makeBundle(args []string) error {
 	if err != nil {
 		return err
 	}
-	b := release.Bundle{Serial: *serial, Issued: time.Now()}
+	b := release.Bundle{Chain: *chain, Serial: *serial, Issued: time.Now()}
 	var prevStatements []release.Statement
 	if *previous != "" {
 		if *serial != 0 {
@@ -55,11 +56,18 @@ func makeBundle(args []string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", *previous, err)
 		}
+		if *chain != "" && *chain != prev.Chain {
+			return fmt.Errorf("%s is on the %s chain, not %s", *previous, prev.Chain, *chain)
+		}
+		b.Chain = prev.Chain
 		b.Serial = prev.Serial + 1
 		prevStatements = prev.Statements
 	}
-	if b.Serial == 0 {
-		return errors.New("pass --previous, or --serial for the first bundle")
+	if b.Serial == 0 || b.Chain == "" {
+		return errors.New("pass --previous, or --chain and --serial for the first bundle")
+	}
+	if *previous == "" && b.Serial > release.MaxSerialStep {
+		return fmt.Errorf("a first bundle's serial may not be above %d", release.MaxSerialStep)
 	}
 	var add []release.Statement
 	for _, e := range endorse {
@@ -95,7 +103,7 @@ func makeBundle(args []string) error {
 		return err
 	}
 	pub, _ := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
-	fmt.Printf("wrote %s: serial %d, %d statements, signed by root %s\n", *out, signed.Serial, len(signed.Statements), release.Fingerprint(pub))
+	fmt.Printf("wrote %s: %s chain, serial %d, %d statements, signed by root %s\n", *out, signed.Chain, signed.Serial, len(signed.Statements), release.Fingerprint(pub))
 	return nil
 }
 
@@ -103,7 +111,7 @@ func verifyBundle(args []string) error {
 	fs := flag.NewFlagSet("verify-bundle", flag.ContinueOnError)
 	var roots keyList
 	fs.Var(&roots, "root", "base64 root public key (repeatable); default RootKeys")
-	releaseOnly := fs.Bool("release", false, "refuse edge and preview endorsements, as a release bundle must")
+	releaseOnly := fs.Bool("release", false, "require the release chain, as a bundle shipped with a release must")
 	covers := fs.String("covers", "", "an earlier bundle whose statements this one must keep")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -154,7 +162,7 @@ func verifyBundle(args []string) error {
 			return err
 		}
 	}
-	fmt.Printf("ok serial %d issued %s\n", b.Serial, b.Issued.UTC().Format(time.RFC3339))
+	fmt.Printf("ok %s chain serial %d issued %s\n", b.Chain, b.Serial, b.Issued.UTC().Format(time.RFC3339))
 	for _, s := range b.Statements {
 		if s.Op == release.OpEndorse {
 			fmt.Printf("endorse %s %s %s\n", s.Track, s.Key, s.MinVersion)

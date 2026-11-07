@@ -3,6 +3,7 @@ package release
 import (
 	"crypto/ed25519"
 	_ "embed"
+	"errors"
 	"fmt"
 )
 
@@ -16,7 +17,7 @@ func EmbeddedBundle() []byte {
 	return embeddedBundle
 }
 
-// WithFloor applies a built-in bundle when it is newer than st, so a fresh or reset state still starts with every
+// WithFloor applies a built-in release-chain bundle when it is newer than st's release chain, so a fresh or reset state still starts with every
 // revocation it carries and an older bundle cannot be replayed onto it. An empty bundle changes nothing.
 func (st KeyState) WithFloor(bundle []byte, roots []ed25519.PublicKey) (KeyState, error) {
 	if len(bundle) == 0 {
@@ -30,8 +31,15 @@ func (st KeyState) WithFloor(bundle []byte, roots []ed25519.PublicKey) (KeyState
 	if err != nil {
 		return st, fmt.Errorf("the key bundle built into this agent: %w", err)
 	}
-	if b.Serial <= st.Serial {
+	if b.Chain != TrackRelease {
+		return st, errors.New("the key bundle built into this agent is not on the release chain")
+	}
+	next, err := st.Apply(b, root)
+	if errors.Is(err, ErrStaleBundle) || errors.Is(err, ErrSameBundle) {
 		return st, nil
 	}
-	return st.Apply(b, root)
+	if err != nil {
+		return st, fmt.Errorf("the key bundle built into this agent: %w", err)
+	}
+	return next, nil
 }

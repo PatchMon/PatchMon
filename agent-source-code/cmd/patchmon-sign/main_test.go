@@ -159,7 +159,7 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 	_, k1 := mustPair(t)
 	_, k2 := mustPair(t)
 	first := filepath.Join(dir, "1.bundle")
-	if err := makeBundle([]string{"--key-file", root, "--serial", "1", "--endorse", "release:" + k1 + ":2.3.0", "--out", first}); err != nil {
+	if err := makeBundle([]string{"--key-file", root, "--chain", "release", "--serial", "1", "--endorse", "release:" + k1 + ":2.3.0", "--out", first}); err != nil {
 		t.Fatal(err)
 	}
 	second := filepath.Join(dir, "2.bundle")
@@ -185,7 +185,7 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 		t.Fatal(err)
 	}
 	forged := filepath.Join(dir, "forged.bundle")
-	if err := makeBundle([]string{"--key-file", other, "--serial", "1", "--out", forged}); err != nil {
+	if err := makeBundle([]string{"--key-file", other, "--chain", "release", "--serial", "1", "--out", forged}); err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyBundle([]string{"--root", rootPub, "--covers", forged, second}); err == nil {
@@ -195,11 +195,23 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 		t.Fatal("a revoked key was endorsed again")
 	}
 	edge := filepath.Join(dir, "edge.bundle")
-	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--endorse", "edge:" + mustKeyString(t), "--out", edge}); err != nil {
+	if err := makeBundle([]string{"--key-file", root, "--chain", "edge", "--serial", "1", "--endorse", "edge:" + mustKeyString(t), "--out", edge}); err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyBundle([]string{"--root", rootPub, "--release", edge}); err == nil {
 		t.Fatal("a bundle endorsing an edge key passed --release")
+	}
+	if err := verifyBundle([]string{"--root", rootPub, "--covers", second, edge}); err == nil {
+		t.Fatal("an edge-chain bundle covered a release-chain bundle")
+	}
+	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--chain", "edge", "--out", filepath.Join(dir, "mixed")}); err == nil {
+		t.Fatal("--chain edge continued a release chain")
+	}
+	if err := makeBundle([]string{"--key-file", root, "--serial", "1", "--out", filepath.Join(dir, "nochain")}); err == nil {
+		t.Fatal("a first bundle without --chain was written")
+	}
+	if err := makeBundle([]string{"--key-file", root, "--chain", "release", "--serial", "1001", "--out", filepath.Join(dir, "far")}); err == nil {
+		t.Fatal("a first bundle above the serial step was written")
 	}
 	if err := verifyBundle([]string{"--root", rootPub, second}); err != nil {
 		t.Fatal(err)
@@ -207,7 +219,7 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 	if err := verifyBundle([]string{"--root", k1, second}); err == nil {
 		t.Fatal("verified against the wrong root")
 	}
-	if err := makeBundle([]string{"--key-file", root, "--serial", "3", "--endorse", "nightly:" + k1, "--out", filepath.Join(dir, "x")}); err == nil {
+	if err := makeBundle([]string{"--key-file", root, "--chain", "release", "--serial", "3", "--endorse", "nightly:" + k1, "--out", filepath.Join(dir, "x")}); err == nil {
 		t.Fatal("unknown track accepted")
 	}
 }

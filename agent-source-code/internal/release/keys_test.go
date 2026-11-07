@@ -18,11 +18,20 @@ func newKey(t *testing.T) ([]byte, string) {
 
 func signedBundle(t *testing.T, root []byte, serial uint64, st ...Statement) []byte {
 	t.Helper()
-	b, err := SignBundle(root, Bundle{Serial: serial, Issued: time.Unix(1_800_000_000, 0), Statements: st})
+	b, err := SignBundle(root, Bundle{Chain: chainOf(st), Serial: serial, Issued: time.Unix(1_800_000_000, 0), Statements: st})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b.Marshal()
+}
+
+func chainOf(st []Statement) string {
+	for _, s := range st {
+		if s.Op == OpEndorse {
+			return s.Track
+		}
+	}
+	return TrackRelease
 }
 
 func agentSig(t *testing.T, seed []byte, version string) Signature {
@@ -64,7 +73,7 @@ func TestBundleRoundTripAndRootCheck(t *testing.T) {
 func TestBundleWrongDomainFails(t *testing.T) {
 	rootSeed, rootPub := newKey(t)
 	_, k := newKey(t)
-	b := Bundle{Serial: 3, Issued: time.Unix(1_800_000_000, 0).UTC(), Statements: []Statement{{Op: OpRevoke, Key: k}}}
+	b := Bundle{Chain: TrackRelease, Serial: 3, Issued: time.Unix(1_800_000_000, 0).UTC(), Statements: []Statement{{Op: OpRevoke, Key: k}}}
 	b.Sig = ed25519.Sign(ed25519.NewKeyFromSeed(rootSeed), append([]byte("patchmon-keys-v1\ncommunity\n"), b.body()...))
 	parsed, err := ParseBundle(b.Marshal())
 	if err != nil {
@@ -95,7 +104,9 @@ func TestParseBundleRefusesMalformed(t *testing.T) {
 		"serial zero":           strings.Replace(good, "serial: 2", "serial: 0", 1),
 		"serial padded":         strings.Replace(good, "serial: 2", "serial: 02", 1),
 		"bad key":               strings.Replace(good, "revoke "+k, "revoke abc", 1),
-		"wrong header":          strings.Replace(good, "patchmon-keys-v1", "patchmon-keys-v2", 1),
+		"old header":            strings.Replace(good, "patchmon-keys-v2", "patchmon-keys-v1", 1),
+		"no chain":              strings.Replace(good, "chain: release\n", "", 1),
+		"unknown chain":         strings.Replace(good, "chain: release", "chain: nightly", 1),
 		"duplicate key":         strings.Replace(good, "revoke "+k+"\n", "revoke "+k+"\nrevoke "+k+"\n", 1),
 		"too large":             good + strings.Repeat("x", MaxBundleBytes),
 	}
@@ -118,8 +129,12 @@ func TestKeyStateRefusesRollbackAndReendorsement(t *testing.T) {
 	if _, err := st.Apply(b4, rootOf(rootSeed)); !errors.Is(err, ErrStaleBundle) {
 		t.Fatalf("older serial: %v", err)
 	}
-	if _, err := st.Apply(b5, rootOf(rootSeed)); !errors.Is(err, ErrStaleBundle) {
-		t.Fatalf("same serial: %v", err)
+	if _, err := st.Apply(b5, rootOf(rootSeed)); !errors.Is(err, ErrSameBundle) {
+		t.Fatalf("same bundle: %v", err)
+	}
+	other5, _ := ParseBundle(signedBundle(t, rootSeed, 5))
+	if _, err := st.Apply(other5, rootOf(rootSeed)); err == nil || errors.Is(err, ErrSameBundle) || errors.Is(err, ErrStaleBundle) {
+		t.Fatalf("a different bundle at the accepted serial: %v", err)
 	}
 	b6, _ := ParseBundle(signedBundle(t, rootSeed, 6, Statement{Op: OpEndorse, Track: TrackRelease, Key: stolen}))
 	if _, err := st.Apply(b6, rootOf(rootSeed)); err == nil {
@@ -181,7 +196,7 @@ func TestBundleMayNotNameARootKey(t *testing.T) {
 	prev := rootKeyList
 	t.Cleanup(func() { rootKeyList = prev })
 	rootKeyList = []string{rootPub}
-	if _, err := SignBundle(rootSeed, Bundle{Serial: 1, Statements: []Statement{{Op: OpRevoke, Key: rootPub}}}); err == nil {
+	if _, err := SignBundle(rootSeed, Bundle{Chain: TrackRelease, Serial: 1, Statements: []Statement{{Op: OpRevoke, Key: rootPub}}}); err == nil {
 		t.Fatal("a bundle revoked a root key")
 	}
 }
@@ -209,7 +224,7 @@ func TestReleaseBuildRefusesEdgeAndPreviewBundles(t *testing.T) {
 		if err := b.ReleaseSafe(); err == nil {
 			t.Fatalf("a bundle endorsing a %s key passed the release check", track)
 		}
-		if _, err := (KeyState{Serial: 1}).Apply(b, rootOf(rootSeed)); err == nil {
+		if _, err := (KeyState{}).Apply(b, rootOf(rootSeed)); err == nil {
 			t.Fatalf("a release build applied a bundle endorsing a %s key", track)
 		}
 	}
@@ -231,10 +246,10 @@ func TestReleaseBuildRefusesEdgeAndPreviewBundles(t *testing.T) {
 func TestEdgeAndPreviewKeysCannotBeEndorsedForRelease(t *testing.T) {
 	rootSeed, _ := newKey(t)
 	for _, k := range []string{"HBkyVkMXIUtSOePt+5pF/CWZRYNNNBQ/xavuJ57Jsqc=", "p6YPKi2CcDR2XulRw6kFP1vAfl2heCuA3MeM9NS7dNA="} {
-		if _, err := SignBundle(rootSeed, Bundle{Serial: 1, Statements: []Statement{{Op: OpEndorse, Track: TrackRelease, Key: k}}}); err == nil {
+		if _, err := SignBundle(rootSeed, Bundle{Chain: TrackRelease, Serial: 1, Statements: []Statement{{Op: OpEndorse, Track: TrackRelease, Key: k}}}); err == nil {
 			t.Fatalf("%s was endorsed for release", k)
 		}
-		if _, err := SignBundle(rootSeed, Bundle{Serial: 1, Statements: []Statement{{Op: OpRevoke, Key: k}}}); err != nil {
+		if _, err := SignBundle(rootSeed, Bundle{Chain: TrackRelease, Serial: 1, Statements: []Statement{{Op: OpRevoke, Key: k}}}); err != nil {
 			t.Fatalf("revoking %s: %v", k, err)
 		}
 	}
@@ -272,7 +287,7 @@ func TestAnySerialIsAcceptedAndStateSizeIsCapped(t *testing.T) {
 			t.Fatalf("fresh state refused serial %d: %v", serial, err)
 		}
 	}
-	full := KeyState{Serial: 1}
+	full := KeyState{}
 	for i := 0; i < MaxStateEntries; i++ {
 		_, k := newKey(t)
 		full.Revoked = append(full.Revoked, k)
@@ -339,5 +354,66 @@ func TestCoversAndExtendAgreeOnTrackAndMinVersion(t *testing.T) {
 	next, _ := ParseBundle(signedBundle(t, rootSeed, 2, got...))
 	if err := next.Covers(b1); err != nil {
 		t.Fatalf("raising the minimum version: %v", err)
+	}
+}
+
+func TestChainIsSignedAndBindsTheTrack(t *testing.T) {
+	rootSeed, _ := newKey(t)
+	_, k := newKey(t)
+	rel := signedBundle(t, rootSeed, 3, Statement{Op: OpRevoke, Key: k})
+	moved, err := ParseBundle([]byte(strings.Replace(string(rel), "chain: release", "chain: edge", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := moved.VerifyRoot([]ed25519.PublicKey{rootOf(rootSeed)}); err == nil {
+		t.Fatal("a release bundle verified after its chain was changed to edge")
+	}
+	for _, track := range []string{TrackRelease, TrackPreview} {
+		if _, err := SignBundle(rootSeed, Bundle{Chain: TrackEdge, Serial: 1, Statements: []Statement{{Op: OpEndorse, Track: track, Key: k}}}); err == nil {
+			t.Fatalf("an edge bundle endorsed a key for %s", track)
+		}
+	}
+}
+
+func TestReleaseBuildRefusesOtherChainsWithoutTouchingTheReleaseSerial(t *testing.T) {
+	if EdgeKeysBuild() || PreviewKeysBuild() {
+		t.Skip("edge or preview build")
+	}
+	rootSeed, _ := newKey(t)
+	_, k := newKey(t)
+	rel, _ := ParseBundle(signedBundle(t, rootSeed, 2))
+	st, err := KeyState{}.Apply(rel, rootOf(rootSeed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, chain := range []string{TrackEdge, TrackPreview} {
+		b, err := SignBundle(rootSeed, Bundle{Chain: chain, Serial: 900, Statements: []Statement{{Op: OpRevoke, Key: k}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Apply(b, rootOf(rootSeed)); err == nil {
+			t.Fatalf("a release build applied a revoke-only %s-chain bundle", chain)
+		}
+	}
+	next, _ := ParseBundle(signedBundle(t, rootSeed, 3))
+	if _, err := st.Apply(next, rootOf(rootSeed)); err != nil {
+		t.Fatalf("the next release bundle: %v", err)
+	}
+}
+
+func TestCoversNeedsTheSameChainAndABoundedStep(t *testing.T) {
+	rootSeed, _ := newKey(t)
+	prev, _ := ParseBundle(signedBundle(t, rootSeed, 5))
+	edge, _ := SignBundle(rootSeed, Bundle{Chain: TrackEdge, Serial: 6})
+	if err := edge.Covers(prev); err == nil {
+		t.Fatal("an edge bundle covered a release bundle")
+	}
+	far, _ := ParseBundle(signedBundle(t, rootSeed, 5+MaxSerialStep+1))
+	if err := far.Covers(prev); err == nil {
+		t.Fatal("a serial jump past the step covered the previous bundle")
+	}
+	near, _ := ParseBundle(signedBundle(t, rootSeed, 5+MaxSerialStep))
+	if err := near.Covers(prev); err != nil {
+		t.Fatalf("a serial jump at the step: %v", err)
 	}
 }

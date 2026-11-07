@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"patchmon-agent/internal/harden"
@@ -347,7 +346,7 @@ func bundleTrust(bundle string) release.Trust {
 	if err == nil {
 		next, err = st.Apply(b, root)
 	}
-	if errors.Is(err, release.ErrStaleBundle) {
+	if errors.Is(err, release.ErrStaleBundle) || errors.Is(err, release.ErrSameBundle) {
 		return tr.WithRoots(st, bundleRoots())
 	}
 	if err != nil {
@@ -357,7 +356,16 @@ func bundleTrust(bundle string) release.Trust {
 	return tr.WithRoots(next, bundleRoots())
 }
 
-var offeredBundleSerial atomic.Uint64
+var offeredBundles = struct {
+	sync.Mutex
+	serial map[string]uint64
+}{serial: map[string]uint64{}}
+
+func offeredSerial(chain string) uint64 {
+	offeredBundles.Lock()
+	defer offeredBundles.Unlock()
+	return offeredBundles.serial[chain]
+}
 
 // offerKeyBundle passes a newer key bundle from the server to the helper.
 var bundleWarned sync.Map
@@ -371,18 +379,20 @@ func offerKeyBundle(bundle string) {
 
 func offerKeyBundleTo(runner privileged.Runner, bundle string) {
 	b, err := release.ParseBundle([]byte(bundle))
-	if err != nil || b.Serial <= offeredBundleSerial.Load() {
+	if err != nil || b.Serial <= offeredSerial(b.Chain) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := runner.Run(ctx, &privileged.Request{Op: privileged.OpTrustUpdate, KeyBundle: bundle}, nil, nil); err != nil {
-		if _, seen := bundleWarned.LoadOrStore(b.Serial, true); !seen {
-			logger.WithError(err).WithField("serial", b.Serial).Warn("Privileged helper did not accept the server's key bundle; if it reports an untrusted key state, see the operator guide")
+		if _, seen := bundleWarned.LoadOrStore(b.Chain+" "+strconv.FormatUint(b.Serial, 10), true); !seen {
+			logger.WithError(err).WithField("chain", b.Chain).WithField("serial", b.Serial).Warn("Privileged helper did not accept the server's key bundle; if it reports an untrusted key state, see the operator guide")
 		}
 		return
 	}
-	offeredBundleSerial.Store(b.Serial)
+	offeredBundles.Lock()
+	offeredBundles.serial[b.Chain] = b.Serial
+	offeredBundles.Unlock()
 }
 
 func updateAgentViaHelper(data []byte, signature, keyBundle string) error {

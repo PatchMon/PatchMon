@@ -138,6 +138,11 @@ func (s Store) load() (release.KeyState, error) {
 			return release.KeyState{}, fmt.Errorf("%s has an invalid endorsed key", p)
 		}
 	}
+	for c, cs := range st.Chains {
+		if (c != release.TrackRelease && c != release.TrackEdge && c != release.TrackPreview) || cs.Serial == 0 || len(cs.Digest) != 64 {
+			return release.KeyState{}, fmt.Errorf("%s has an invalid chain entry", p)
+		}
+	}
 	if len(st.Revoked)+len(st.Endorsed) > release.MaxStateEntries {
 		return release.KeyState{}, fmt.Errorf("%s holds more than %d keys", p, release.MaxStateEntries)
 	}
@@ -220,37 +225,37 @@ func (s Store) MarkFetched(t time.Time) error {
 	return s.writeFile(lastFetchFile, []byte(t.UTC().Format(time.RFC3339)+"\n"))
 }
 
-// Apply verifies a bundle against the root keys and records it. It returns the accepted serial and whether the state changed.
-// A bundle at the accepted serial changes nothing; an older one is refused.
-func (s Store) Apply(data []byte) (uint64, bool, error) {
+// Apply verifies a bundle against the root keys and records it. It returns the bundle's chain, the accepted serial on
+// that chain, and whether the state changed. The bundle already accepted changes nothing; an older one is refused.
+func (s Store) Apply(data []byte) (string, uint64, bool, error) {
 	b, err := release.ParseBundle(data)
 	if err != nil {
-		return 0, false, err
-	}
-	if err := b.FitsThisBuild(); err != nil {
-		return 0, false, err
+		return "", 0, false, err
 	}
 	root, err := b.SignedBy(s.roots())
 	if err != nil {
-		return 0, false, err
+		return b.Chain, 0, false, err
+	}
+	if err := b.FitsThisBuild(); err != nil {
+		return b.Chain, 0, false, err
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	st, err := s.current()
 	if err != nil {
-		return 0, false, err
-	}
-	if b.Serial == st.Serial {
-		return st.Serial, false, nil
+		return b.Chain, 0, false, err
 	}
 	next, err := st.Apply(b, root)
+	if errors.Is(err, release.ErrSameBundle) {
+		return b.Chain, st.Serial(b.Chain), false, nil
+	}
 	if err != nil {
-		return st.Serial, false, err
+		return b.Chain, st.Serial(b.Chain), false, err
 	}
 	if err := s.save(next); err != nil {
-		return st.Serial, false, err
+		return b.Chain, st.Serial(b.Chain), false, err
 	}
-	return next.Serial, true, nil
+	return b.Chain, next.Serial(b.Chain), true, nil
 }
 
 // Trusted returns the compiled-in keys with the accepted statements applied. It fails closed if the state cannot be trusted.

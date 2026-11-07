@@ -225,17 +225,17 @@ func runRestartLater(name string, args []string) {
 var helperKeyStore = keystore.Default
 
 func applyKeyBundle(bundle string) (any, error) {
-	serial, changed, err := helperKeyStore().Apply([]byte(bundle))
+	chain, serial, changed, err := helperKeyStore().Apply([]byte(bundle))
 	if errors.Is(err, release.ErrStaleBundle) {
-		return map[string]any{"serial": serial, "changed": false, "stale": true}, nil
+		return map[string]any{"chain": chain, "serial": serial, "changed": false, "stale": true}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("key bundle refused: %w", err)
 	}
 	if changed {
-		logger.WithField("serial", serial).Info("helper: accepted a new key bundle")
+		logger.WithField("chain", chain).WithField("serial", serial).Info("helper: accepted a new key bundle")
 	}
-	return map[string]any{"serial": serial, "changed": changed}, nil
+	return map[string]any{"chain": chain, "serial": serial, "changed": changed}, nil
 }
 
 // pollRevocationURL fetches at most once per interval across helper restarts; the systemd helper exits when idle.
@@ -278,7 +278,7 @@ func startKeyState(ctx context.Context) {
 	if st, err := helperKeyStore().Load(); err != nil {
 		logger.WithError(err).Error("helper: the key state cannot be trusted; updates and SCAP content installs are refused until it is fixed")
 	} else {
-		logger.WithField("serial", st.Serial).WithField("revoked", len(st.Revoked)).WithField("endorsed", len(st.Endorsed)).Info("helper: key state")
+		logger.WithField("serials", st.Chains).WithField("revoked", len(st.Revoked)).WithField("endorsed", len(st.Endorsed)).Info("helper: key state")
 	}
 	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
 	if pol.RevocationURL != "" {

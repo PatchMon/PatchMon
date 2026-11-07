@@ -156,7 +156,7 @@ func TestInstallStagedSSGRefusesARevokedKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	revoked := base.With(release.KeyState{Serial: 1, Revoked: []string{release.EncodePublicKey(base.Release[0])}})
+	revoked := base.With(release.KeyState{Revoked: []string{release.EncodePublicKey(base.Release[0])}})
 	trustedKeys = func() (release.Trust, error) { return revoked, nil }
 	if err := InstallStagedSSG(logrus.New(), stage, testSSG, "0.1.79", sig, os.Geteuid()); err == nil || !strings.Contains(err.Error(), "revoked") {
 		t.Fatalf("content signed with a revoked key: %v", err)
