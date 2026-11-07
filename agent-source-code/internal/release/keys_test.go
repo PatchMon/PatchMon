@@ -252,15 +252,13 @@ func TestEndorsementNeedsItsRootCompiledIn(t *testing.T) {
 	}
 }
 
-func TestSerialStepAndStateSizeAreCapped(t *testing.T) {
+func TestAnySerialIsAcceptedAndStateSizeIsCapped(t *testing.T) {
 	rootSeed, _ := newKey(t)
-	far, _ := ParseBundle(signedBundle(t, rootSeed, MaxSerialStep+2))
-	if _, err := (KeyState{Serial: 1}).Apply(far, rootOf(rootSeed)); err == nil {
-		t.Fatal("serial jump accepted")
-	}
-	ok, _ := ParseBundle(signedBundle(t, rootSeed, MaxSerialStep+1))
-	if _, err := (KeyState{Serial: 1}).Apply(ok, rootOf(rootSeed)); err != nil {
-		t.Fatalf("serial step at the cap: %v", err)
+	for _, serial := range []uint64{1001, 1 << 40} {
+		b, _ := ParseBundle(signedBundle(t, rootSeed, serial))
+		if _, err := (KeyState{}).Apply(b, rootOf(rootSeed)); err != nil {
+			t.Fatalf("fresh state refused serial %d: %v", serial, err)
+		}
 	}
 	full := KeyState{Serial: 1}
 	for i := 0; i < MaxStateEntries; i++ {

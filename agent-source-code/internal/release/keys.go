@@ -24,8 +24,6 @@ const (
 	// MaxBundleBytes bounds a key bundle.
 	MaxBundleBytes = 16 << 10
 	maxStatements  = 200
-	// MaxSerialStep bounds how far one bundle may move the serial past the accepted one.
-	MaxSerialStep = 1000
 	// MaxStateEntries bounds the revocations plus endorsements a helper keeps.
 	MaxStateEntries = 4096
 )
@@ -321,9 +319,6 @@ type KeyState struct {
 func (st KeyState) Apply(b Bundle, root ed25519.PublicKey) (KeyState, error) {
 	if b.Serial <= st.Serial {
 		return st, ErrStaleBundle
-	}
-	if b.Serial-st.Serial > MaxSerialStep {
-		return st, fmt.Errorf("key bundle serial %d jumps more than %d past the accepted %d", b.Serial, MaxSerialStep, st.Serial)
 	}
 	revoked := map[string]bool{}
 	for _, k := range st.Revoked {
