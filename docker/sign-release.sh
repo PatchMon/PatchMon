@@ -303,6 +303,19 @@ done
   || die "the built agents are not exactly the expected set"
 [ -z "$(git -C "$src" status --porcelain --ignored)" ] || die "the build modified the checkout"
 
+echo "==> Checking the key lists linked into the agent"
+mkdir -p "$work/analysis"
+(cd "$src/agent-source-code" && build GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true \
+  -ldflags="-X patchmon-agent/internal/pkgversion.Version=${version}" \
+  -o "$work/analysis/patchmon-agent" ./cmd/patchmon-agent)
+linked="$("$signer" binary-keys "$work/analysis/patchmon-agent")" || die "could not read the key lists linked into the agent at ${want_sha}"
+linked_list() { printf '%s\n' "$linked" | awk -v l="$1" '$1 == l { print $2 }' | LC_ALL=C sort -u; }
+[ "$(linked_list production)" = "$pinned_keys" ] || die "the production keys linked into the agent at ${want_sha} are not exactly ${keys_pin}"
+[ "$(linked_list root)" = "$pinned_roots" ] || die "the root keys linked into the agent at ${want_sha} are not exactly ${root_pin}"
+if printf '%s\n' "$linked" | grep -qxE 'list (edge|preview)'; then die "the agent at ${want_sha} links an edge or preview key list"; fi
+[ -z "$(git -C "$src" status --porcelain --ignored)" ] || die "the analysis build modified the checkout"
+echo "Linked key lists match the pins"
+
 echo "==> Checking the agents"
 bins=""
 for name in $expected; do

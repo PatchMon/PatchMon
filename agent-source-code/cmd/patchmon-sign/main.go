@@ -39,7 +39,8 @@ const usage = `usage:
   patchmon-sign verify-bundle [--root key]... [--release] [--covers OLD] FILE
                                             check a bundle against the given root keys, or RootKeys
   patchmon-sign key-refs <agent-source-code>
-                                            refuse any use of the key lists outside their declaring files`
+                                            refuse any use of the key lists outside their declaring files
+  patchmon-sign binary-keys <agent>         print the key lists linked into an unstripped linux/amd64 agent, without running it`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -72,6 +73,8 @@ func main() {
 		err = verifyBundle(os.Args[2:])
 	case "key-refs":
 		err = keyRefs(os.Args[2:])
+	case "binary-keys":
+		err = binaryKeys(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
