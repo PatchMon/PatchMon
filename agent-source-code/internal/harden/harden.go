@@ -627,7 +627,7 @@ func (o *Options) waitHelper(ini Init) error {
 }
 
 func (o *Options) installAgent(ini Init) error {
-	p, content, mode := o.path(agentUnitPath), agentUnit, os.FileMode(0o644)
+	p, content, mode := o.path(agentUnitPath), agentUnitFor(o.systemdVersion()), os.FileMode(0o644)
 	if ini == InitOpenRC {
 		p, content, mode = o.path(agentInitPath), agentInitScript, 0o755
 	}
@@ -652,6 +652,23 @@ func (o *Options) installAgent(ini Init) error {
 		return err
 	}
 	return nil
+}
+
+// systemdVersion returns the running systemd's version, or 0 when it cannot be read.
+func (o *Options) systemdVersion() int {
+	out, err := o.Output("systemctl", "--version")
+	if err != nil {
+		return 0
+	}
+	f := strings.Fields(strings.SplitN(out, "\n", 2)[0])
+	if len(f) < 2 || f[0] != "systemd" {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.SplitN(f[1], ".", 2)[0])
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // checkEffectiveUser catches a drop-in that keeps the agent root through User= or a privileged Exec prefix.

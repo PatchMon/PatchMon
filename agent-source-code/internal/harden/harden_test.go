@@ -22,6 +22,7 @@ type fakeHost struct {
 	unitText      string
 	fail          string
 	tools         []string
+	systemd       string
 }
 
 func newFakeHost(t *testing.T, ini Init) *fakeHost {
@@ -138,6 +139,12 @@ func (h *fakeHost) options() Options {
 		},
 		Restart: func(Init) error { h.cmds = append(h.cmds, "restart"); return nil },
 		Output: func(_ string, args ...string) (string, error) {
+			if len(args) > 0 && args[0] == "--version" {
+				if h.systemd == "" {
+					return "systemd 255 (255.4-1ubuntu8)\n+PAM +AUDIT\n", nil
+				}
+				return h.systemd, nil
+			}
 			if len(args) > 0 && args[0] == "cat" {
 				return "[Service]\nUser=patchmon\nExecStart=/usr/local/bin/patchmon-agent serve\n" + h.unitText, nil
 			}
@@ -526,5 +533,35 @@ func TestRunAsRootEnvExplainsTheNextStart(t *testing.T) {
 	res2, err := Run(opts2)
 	if err != nil || res2.Skipped != "PATCHMON_RUN_AS_ROOT=1 is set" {
 		t.Fatalf("res=%+v err=%v", res2, err)
+	}
+}
+
+func TestAgentUnitSandboxFollowsTheSystemdVersion(t *testing.T) {
+	if !strings.Contains(agentUnit, strictSandbox) {
+		t.Fatal("the agent unit no longer contains the strict sandbox lines agentUnitFor replaces")
+	}
+	for _, v := range []int{0, 232, 255} {
+		u := agentUnitFor(v)
+		if !strings.Contains(u, "ProtectSystem=strict\nReadWritePaths=") {
+			t.Errorf("systemd %d: ProtectSystem=strict without ReadWritePaths", v)
+		}
+	}
+	for _, v := range []int{219, 231} {
+		u := agentUnitFor(v)
+		if strings.Contains(u, "ProtectSystem=strict") || strings.Contains(u, "ReadWritePaths") || !strings.Contains(u, "ProtectSystem=full\nReadWriteDirectories=/etc/patchmon\n") {
+			t.Errorf("systemd %d unit:\n%s", v, u)
+		}
+	}
+}
+
+func TestHardenWritesTheLegacySandboxOnSystemd219(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.systemd = "systemd 219\n+PAM +AUDIT +SELINUX\n"
+	if res, err := Run(h.options()); err != nil || !res.Converted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	unit := h.read(t, agentUnitPath)
+	if !strings.Contains(unit, "ProtectSystem=full") || !strings.Contains(unit, "ReadWriteDirectories=/etc/patchmon") || strings.Contains(unit, "ProtectSystem=strict") {
+		t.Fatalf("unit on systemd 219:\n%s", unit)
 	}
 }

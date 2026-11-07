@@ -2,6 +2,21 @@
 
 package harden
 
+import "strings"
+
+const (
+	strictSandbox = "ProtectSystem=strict\nReadWritePaths=-/etc/patchmon -/var/lib/patchmon -/var/cache/patchmon\n"
+	// systemd before 232 has neither ProtectSystem=strict nor ReadWritePaths=; full leaves /var writable, so only /etc/patchmon is listed.
+	legacySandbox = "ProtectSystem=full\nReadWriteDirectories=/etc/patchmon\n"
+)
+
+func agentUnitFor(systemdVersion int) string {
+	if systemdVersion > 0 && systemdVersion < 232 {
+		return strings.Replace(agentUnit, strictSandbox, legacySandbox, 1)
+	}
+	return agentUnit
+}
+
 const agentUnit = `[Unit]
 Description=PatchMon Agent Service
 After=network-online.target patchmon-helper.socket
