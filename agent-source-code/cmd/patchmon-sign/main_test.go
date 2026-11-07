@@ -168,8 +168,27 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 	}
 	data, _ := os.ReadFile(second)
 	b, err := release.ParseBundle(data)
-	if err != nil || b.Serial != 2 {
-		t.Fatalf("serial %d: %v", b.Serial, err)
+	if err != nil || b.Serial != 2 || len(b.Statements) != 2 {
+		t.Fatalf("serial %d statements %+v: %v", b.Serial, b.Statements, err)
+	}
+	if b.Statements[0].Op != release.OpEndorse || b.Statements[0].Key != k1 || b.Statements[0].MinVersion != "2.3.0" || b.Statements[1].Op != release.OpRevoke || b.Statements[1].Key != k2 {
+		t.Fatalf("bundle 2 did not carry bundle 1 forward: %+v", b.Statements)
+	}
+	if err := verifyBundle([]string{"--root", rootPub, "--covers", first, "--release", second}); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBundle([]string{"--root", rootPub, "--covers", second, first}); err == nil {
+		t.Fatal("bundle 1 covered bundle 2")
+	}
+	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--endorse", "release:" + k2, "--out", filepath.Join(dir, "3.bundle")}); err == nil {
+		t.Fatal("a revoked key was endorsed again")
+	}
+	edge := filepath.Join(dir, "edge.bundle")
+	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--endorse", "edge:" + mustKeyString(t), "--out", edge}); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBundle([]string{"--root", rootPub, "--release", edge}); err == nil {
+		t.Fatal("a bundle endorsing an edge key passed --release")
 	}
 	if err := verifyBundle([]string{"--root", rootPub, second}); err != nil {
 		t.Fatal(err)
@@ -189,4 +208,10 @@ func mustPair(t *testing.T) (ed25519.PrivateKey, string) {
 		t.Fatal(err)
 	}
 	return priv, release.EncodePublicKey(pub)
+}
+
+func mustKeyString(t *testing.T) string {
+	t.Helper()
+	_, k := mustPair(t)
+	return k
 }

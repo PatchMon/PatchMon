@@ -35,8 +35,8 @@ const usage = `usage:
   patchmon-sign root-keygen <seed-file>     write a new root seed (0600) and print only the public key
   patchmon-sign root-keys                   print the RootKeys compiled into this tool
   patchmon-sign bundle --key-file ROOT [--previous OLD] [--serial N] [--endorse track:key[:min-version]]... [--revoke key]... --out FILE
-                                            write a root-signed key bundle; the serial follows --previous
-  patchmon-sign verify-bundle [--root key]... FILE
+                                            write a root-signed key bundle that keeps every statement of --previous
+  patchmon-sign verify-bundle [--root key]... [--release] [--covers OLD] FILE
                                             check a bundle against the given root keys, or RootKeys`
 
 func main() {

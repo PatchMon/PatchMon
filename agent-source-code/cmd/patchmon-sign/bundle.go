@@ -42,6 +42,7 @@ func makeBundle(args []string) error {
 		return err
 	}
 	b := release.Bundle{Serial: *serial, Issued: time.Now()}
+	var prevStatements []release.Statement
 	if *previous != "" {
 		if *serial != 0 {
 			return errors.New("pass --previous or --serial, not both")
@@ -55,10 +56,12 @@ func makeBundle(args []string) error {
 			return fmt.Errorf("%s: %w", *previous, err)
 		}
 		b.Serial = prev.Serial + 1
+		prevStatements = prev.Statements
 	}
 	if b.Serial == 0 {
 		return errors.New("pass --previous, or --serial for the first bundle")
 	}
+	var add []release.Statement
 	for _, e := range endorse {
 		f := strings.Split(e, ":")
 		if len(f) < 2 || len(f) > 3 {
@@ -68,10 +71,13 @@ func makeBundle(args []string) error {
 		if len(f) == 3 {
 			s.MinVersion = f[2]
 		}
-		b.Statements = append(b.Statements, s)
+		add = append(add, s)
 	}
 	for _, k := range revoke {
-		b.Statements = append(b.Statements, release.Statement{Op: release.OpRevoke, Key: k})
+		add = append(add, release.Statement{Op: release.OpRevoke, Key: k})
+	}
+	if b.Statements, err = release.Extend(prevStatements, add); err != nil {
+		return err
 	}
 	signed, err := release.SignBundle(seed, b)
 	if err != nil {
@@ -97,6 +103,8 @@ func verifyBundle(args []string) error {
 	fs := flag.NewFlagSet("verify-bundle", flag.ContinueOnError)
 	var roots keyList
 	fs.Var(&roots, "root", "base64 root public key (repeatable); default RootKeys")
+	releaseOnly := fs.Bool("release", false, "refuse edge and preview endorsements, as a release bundle must")
+	covers := fs.String("covers", "", "an earlier bundle whose statements this one must keep")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -124,6 +132,24 @@ func verifyBundle(args []string) error {
 	}
 	if err := b.VerifyRoot(keys); err != nil {
 		return err
+	}
+	if *releaseOnly {
+		if err := b.ReleaseSafe(); err != nil {
+			return err
+		}
+	}
+	if *covers != "" {
+		data, err := os.ReadFile(*covers)
+		if err != nil {
+			return err
+		}
+		prev, err := release.ParseBundle(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", *covers, err)
+		}
+		if err := b.Covers(prev); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("ok serial %d issued %s\n", b.Serial, b.Issued.UTC().Format(time.RFC3339))
 	for _, s := range b.Statements {
