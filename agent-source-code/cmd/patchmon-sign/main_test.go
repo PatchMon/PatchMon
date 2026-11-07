@@ -273,3 +273,20 @@ func mustKeyString(t *testing.T) string {
 	_, k := mustPair(t)
 	return k
 }
+
+func TestWriteNewAtomicRefusesAnExistingFileAndLeavesNoTemporary(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "keys.bundle.new")
+	if err := writeNewAtomic(p, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNewAtomic(p, []byte("two\n"), 0o644); err == nil {
+		t.Fatal("an existing file was replaced")
+	}
+	if data, err := os.ReadFile(p); err != nil || string(data) != "one\n" {
+		t.Fatalf("%q %v", data, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("left behind %v %v", entries, err)
+	}
+}

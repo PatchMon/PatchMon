@@ -5,7 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -129,15 +131,7 @@ func makeBundle(args []string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(signed.Marshal()); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err := writeNewAtomic(*out, signed.Marshal(), 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("wrote %s: %s chain, serial %d, %d statements, signed by root %s\n", *out, signed.Chain, signed.Serial, len(signed.Statements), release.Fingerprint(pub))
@@ -215,4 +209,37 @@ func verifyBundle(args []string) error {
 		}
 	}
 	return nil
+}
+
+// writeNewAtomic writes p in full or not at all, and refuses to replace an existing file.
+func writeNewAtomic(p string, data []byte, perm os.FileMode) error {
+	if _, err := os.Lstat(p); err == nil {
+		return fmt.Errorf("%s already exists", p)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+"-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(tmp.Name(), p); err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
 }
