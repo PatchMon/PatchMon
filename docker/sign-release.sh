@@ -132,16 +132,22 @@ draft_release_id() {
   printf '%s\n' "$1"
 }
 
-check_tag() {
+tag_commit() {
   local ref obj_type obj_sha
-  ref="$(gh api "repos/${repo}/git/ref/tags/${tag}" --jq '"\(.object.type) \(.object.sha)"')" \
-    || die "tag ${tag} does not exist on ${repo}; push it first"
+  ref="$(gh api "repos/${repo}/git/ref/tags/$1" --jq '"\(.object.type) \(.object.sha)"')" \
+    || die "tag $1 does not exist on ${repo}"
   obj_type="${ref%% *}"; obj_sha="${ref#* }"
   if [ "$obj_type" = "tag" ]; then
     ref="$(gh api "repos/${repo}/git/tags/${obj_sha}" --jq '"\(.object.type) \(.object.sha)"')"
     obj_type="${ref%% *}"; obj_sha="${ref#* }"
   fi
-  [ "$obj_type" = "commit" ] || die "tag ${tag} does not point at a commit"
+  [ "$obj_type" = "commit" ] && [[ "$obj_sha" =~ ^[0-9a-f]{40}$ ]] || die "tag $1 does not point at a commit"
+  printf '%s\n' "$obj_sha"
+}
+
+check_tag() {
+  local obj_sha
+  obj_sha="$(tag_commit "$tag")"
   [ "$obj_sha" = "$want_sha" ] || die "tag ${tag} on ${repo} is ${obj_sha}, not ${want_sha}"
 }
 
@@ -241,14 +247,19 @@ fi
 echo "Signing key ${pub}"
 
 git fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
-prev_tag="$(git tag --merged "$want_sha" --list 'v*' --sort=-v:refname | grep -vx "$tag" | head -n 1 || true)"
+review_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
+  --jq '.[] | select(.draft == false) | "\(.published_at) \(.tag_name)"' \
+  | LC_ALL=C sort -r | awk -v t="$tag" '$2 != t { print $2; exit }')"
 review_paths="agent-source-code/internal/release agent-source-code/internal/keystore agent-source-code/internal/privileged agent-source-code/internal/harden agent-source-code/internal/pkgversion agent-source-code/go.mod agent-source-code/go.sum agent-source-code/cmd/patchmon-agent/commands/privops.go agent-source-code/cmd/patchmon-agent/commands/privops_unix.go agent-source-code/cmd/patchmon-agent/commands/privops_windows.go agent-source-code/cmd/patchmon-agent/commands/version_update.go"
-if [ -n "$prev_tag" ]; then
-  echo "==> Trust-relevant changes from ${prev_tag} to ${want_sha}"
+if [ -n "$review_tag" ]; then
+  [[ "$review_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "unexpected release tag ${review_tag}"
+  review_base="$(tag_commit "$review_tag")"
+  git cat-file -e "${review_base}^{commit}" 2> /dev/null || die "${review_base} (${review_tag}) is not in this clone; fetch it first"
+  echo "==> Trust-relevant changes from the last published release ${review_tag} (${review_base}) to ${want_sha}"
   # shellcheck disable=SC2086
-  git --no-pager diff --no-color --no-ext-diff --no-textconv "${prev_tag}..${want_sha}" -- $review_paths | LC_ALL=C cat -v
+  git --no-pager diff --no-color --no-ext-diff --no-textconv --text "${review_base}..${want_sha}" -- $review_paths | LC_ALL=C cat -v
 else
-  echo "==> No earlier v* tag; review these sources at ${want_sha}: ${review_paths}"
+  echo "==> No published release yet; review these sources at ${want_sha}: ${review_paths}"
 fi
 printf 'Type the first 12 characters of %s to sign it: ' "$want_sha"
 read -r answer || die "no confirmation"
