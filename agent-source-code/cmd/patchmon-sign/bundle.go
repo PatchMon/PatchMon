@@ -147,6 +147,9 @@ func verifyBundle(args []string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", *covers, err)
 		}
+		if err := prev.VerifyRoot(keys); err != nil {
+			return fmt.Errorf("%s: %w", *covers, err)
+		}
 		if err := b.Covers(prev); err != nil {
 			return err
 		}

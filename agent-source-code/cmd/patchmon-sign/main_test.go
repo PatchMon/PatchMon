@@ -180,6 +180,17 @@ func TestBundleSerialFollowsPrevious(t *testing.T) {
 	if err := verifyBundle([]string{"--root", rootPub, "--covers", second, first}); err == nil {
 		t.Fatal("bundle 1 covered bundle 2")
 	}
+	other := filepath.Join(dir, "other.seed")
+	if err := keygen([]string{other}); err != nil {
+		t.Fatal(err)
+	}
+	forged := filepath.Join(dir, "forged.bundle")
+	if err := makeBundle([]string{"--key-file", other, "--serial", "1", "--out", forged}); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBundle([]string{"--root", rootPub, "--covers", forged, second}); err == nil {
+		t.Fatal("--covers trusted an earlier bundle from another root")
+	}
 	if err := makeBundle([]string{"--key-file", root, "--previous", second, "--endorse", "release:" + k2, "--out", filepath.Join(dir, "3.bundle")}); err == nil {
 		t.Fatal("a revoked key was endorsed again")
 	}

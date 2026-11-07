@@ -313,3 +313,31 @@ func TestExtendAndCoversKeepEveryStatement(t *testing.T) {
 		t.Fatalf("identical bundle: %v", err)
 	}
 }
+
+func TestCoversAndExtendAgreeOnTrackAndMinVersion(t *testing.T) {
+	rootSeed, _ := newKey(t)
+	_, a := newKey(t)
+	b1, _ := ParseBundle(signedBundle(t, rootSeed, 1, Statement{Op: OpEndorse, Track: TrackRelease, Key: a, MinVersion: "2.0.0"}))
+	for _, s := range []Statement{
+		{Op: OpEndorse, Track: TrackRelease, Key: a},
+		{Op: OpEndorse, Track: TrackRelease, Key: a, MinVersion: "1.9.0"},
+		{Op: OpEndorse, Track: TrackEdge, Key: a, MinVersion: "2.0.0"},
+	} {
+		if _, err := Extend(b1.Statements, []Statement{s}); err == nil {
+			t.Fatalf("Extend accepted %+v", s)
+		}
+		next, _ := ParseBundle(signedBundle(t, rootSeed, 2, s))
+		if err := next.Covers(b1); err == nil {
+			t.Fatalf("Covers accepted %+v", s)
+		}
+	}
+	raised := Statement{Op: OpEndorse, Track: TrackRelease, Key: a, MinVersion: "2.1.0"}
+	got, err := Extend(b1.Statements, []Statement{raised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _ := ParseBundle(signedBundle(t, rootSeed, 2, got...))
+	if err := next.Covers(b1); err != nil {
+		t.Fatalf("raising the minimum version: %v", err)
+	}
+}

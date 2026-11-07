@@ -245,7 +245,8 @@ func (b Bundle) FitsThisBuild() error {
 	return b.ReleaseSafe()
 }
 
-// Covers checks that b keeps every statement of an earlier bundle: each revocation stays, and each endorsement stays or is revoked.
+// Covers checks that b keeps every statement of an earlier bundle: each revocation stays, and each endorsement
+// stays on its track with the same or a higher minimum version, or is revoked.
 func (b Bundle) Covers(prev Bundle) error {
 	if b.Serial == prev.Serial {
 		if !bytes.Equal(b.Marshal(), prev.Marshal()) {
@@ -256,26 +257,41 @@ func (b Bundle) Covers(prev Bundle) error {
 	if b.Serial < prev.Serial {
 		return fmt.Errorf("key bundle serial %d is older than the previous bundle's %d", b.Serial, prev.Serial)
 	}
-	revoked, endorsed := map[string]bool{}, map[string]bool{}
+	revoked, endorsed := map[string]bool{}, map[string]Statement{}
 	for _, s := range b.Statements {
 		if s.Op == OpRevoke {
 			revoked[s.Key] = true
 		} else {
-			endorsed[s.Track+" "+s.Key] = true
+			endorsed[s.Track+" "+s.Key] = s
 		}
 	}
 	for _, s := range prev.Statements {
-		switch {
-		case s.Op == OpRevoke && !revoked[s.Key]:
-			return fmt.Errorf("key bundle drops the revocation of %s", s.Key)
-		case s.Op == OpEndorse && !revoked[s.Key] && !endorsed[s.Track+" "+s.Key]:
+		if s.Op == OpRevoke {
+			if !revoked[s.Key] {
+				return fmt.Errorf("key bundle drops the revocation of %s", s.Key)
+			}
+			continue
+		}
+		if revoked[s.Key] {
+			continue
+		}
+		kept, ok := endorsed[s.Track+" "+s.Key]
+		if !ok {
 			return fmt.Errorf("key bundle drops the %s endorsement of %s without revoking it", s.Track, s.Key)
+		}
+		if lowersMinVersion(s.MinVersion, kept.MinVersion) {
+			return fmt.Errorf("key bundle lowers or removes the minimum version %s of the %s endorsement of %s", s.MinVersion, s.Track, s.Key)
 		}
 	}
 	return nil
 }
 
-// Extend returns prev's statements with add applied: a revocation replaces an endorsement of the same key, and a revoked key cannot be endorsed.
+func lowersMinVersion(old, next string) bool {
+	return old != "" && (next == "" || pkgversion.Compare(next, old) < 0)
+}
+
+// Extend returns prev's statements with add applied: a revocation replaces an endorsement of the same key, a revoked
+// key cannot be endorsed, and an endorsed key keeps its track and never lowers its minimum version.
 func Extend(prev []Statement, add []Statement) ([]Statement, error) {
 	out := append([]Statement{}, prev...)
 	find := func(key string) int {
@@ -296,14 +312,19 @@ func Extend(prev []Statement, add []Statement) ([]Statement, error) {
 				out = append(out, s)
 			}
 		case OpEndorse:
-			if i >= 0 && out[i].Op == OpRevoke {
-				return nil, fmt.Errorf("%s is revoked and cannot be endorsed again", s.Key)
-			}
-			if i >= 0 {
-				out[i] = s
-			} else {
+			if i < 0 {
 				out = append(out, s)
+				continue
 			}
+			switch {
+			case out[i].Op == OpRevoke:
+				return nil, fmt.Errorf("%s is revoked and cannot be endorsed again", s.Key)
+			case out[i].Track != s.Track:
+				return nil, fmt.Errorf("%s is endorsed for %s and cannot move to %s; revoke it and endorse a new key", s.Key, out[i].Track, s.Track)
+			case lowersMinVersion(out[i].MinVersion, s.MinVersion):
+				return nil, fmt.Errorf("%s has minimum version %s, which cannot be lowered or removed", s.Key, out[i].MinVersion)
+			}
+			out[i] = s
 		default:
 			return nil, fmt.Errorf("unknown statement %q", s.Op)
 		}
