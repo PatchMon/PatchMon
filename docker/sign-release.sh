@@ -93,7 +93,7 @@ while IFS= read -r k; do root_args="${root_args} --root ${k}"; done <<< "$pinned
 if [ -e "$kit_bundle" ]; then
   private_file "$kit_bundle"
   # shellcheck disable=SC2086
-  "$signer" verify-bundle $root_args "$kit_bundle" > /dev/null || die "$kit_bundle does not verify against $root_pin"
+  "$signer" verify-bundle $root_args --release "$kit_bundle" > /dev/null || die "$kit_bundle does not verify against $root_pin as a release bundle"
 fi
 
 if tar --version 2> /dev/null | grep -q bsdtar; then
@@ -183,6 +183,20 @@ echo "==> Checking ${tag} on ${repo}"
 release_id="$(draft_release_id)"
 check_tag
 
+prev_bundle_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
+  --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
+  | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
+if [ -n "$prev_bundle_tag" ]; then
+  [[ "$prev_bundle_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "unexpected release tag ${prev_bundle_tag}"
+  [ -e "$kit_bundle" ] || die "${prev_bundle_tag} shipped keys.bundle; put the latest bundle in $kit_bundle"
+  mkdir -p "$work/prev-bundle"
+  gh release download "$prev_bundle_tag" -R "$repo" -p keys.bundle -D "$work/prev-bundle"
+  # shellcheck disable=SC2086
+  "$signer" verify-bundle $root_args --release --covers "$work/prev-bundle/keys.bundle" "$kit_bundle" > /dev/null \
+    || die "$kit_bundle does not keep every statement of the keys.bundle published with ${prev_bundle_tag}"
+  echo "Key bundle keeps every statement published with ${prev_bundle_tag}"
+fi
+
 git fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
 git cat-file -e "${want_sha}^{commit}" 2> /dev/null || die "${want_sha} is not in ${remote}/main"
 git merge-base --is-ancestor "$want_sha" "refs/remotes/${remote}/main" || die "${want_sha} is not on ${repo} main"
@@ -207,14 +221,33 @@ source_keys() {
   done <<< "$block"
   printf '%s' "$keys" | LC_ALL=C sort -u
 }
+tripwire="$(grep -rnE '(ProductionKeys|RootKeys)(\[[^]]*\])?[[:space:]]*(=|\+=)|append\((ProductionKeys|RootKeys)' \
+  --include='*.go' "$src/agent-source-code" | grep -v '_test\.go:' \
+  | grep -vE '^[^:]+:[0-9]+:var (ProductionKeys|RootKeys) = \[\]string\{' || true)"
+[ -z "$tripwire" ] || die "ProductionKeys or RootKeys is assigned or appended to outside its declaration at ${want_sha}:
+${tripwire}"
 prod_keys="$(source_keys ProductionKeys release.go)"
 root_keys="$(source_keys RootKeys keys.go)"
-[ -n "$root_keys" ] || die "RootKeys is empty at ${want_sha}; releases are refused until the root key is in the source"
+[ -n "$root_keys" ] || die "RootKeys at ${want_sha} is empty or not in the multi-line form; releases are refused until the root key is in the source"
 [ "$root_keys" = "$pinned_roots" ] || die "RootKeys at ${want_sha} is not exactly the key set in ${root_pin}"
 [ "$prod_keys" = "$pinned_keys" ] \
   || die "ProductionKeys at ${want_sha} is not exactly the key set in ${keys_pin}"
 printf '%s\n' "$pinned_keys" | grep -qxF "$pub" || die "the seed's key ${pub} is not in ${keys_pin}"
 echo "Signing key ${pub}"
+
+git fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
+prev_tag="$(git tag --merged "$want_sha" --list 'v*' --sort=-v:refname | grep -vx "$tag" | head -n 1 || true)"
+review_paths="agent-source-code/internal/release agent-source-code/internal/keystore agent-source-code/internal/privileged agent-source-code/internal/harden agent-source-code/cmd/patchmon-agent/commands/privops.go agent-source-code/cmd/patchmon-agent/commands/privops_unix.go agent-source-code/cmd/patchmon-agent/commands/privops_windows.go"
+if [ -n "$prev_tag" ]; then
+  echo "==> Trust-relevant changes from ${prev_tag} to ${want_sha}"
+  # shellcheck disable=SC2086
+  git --no-pager diff "${prev_tag}..${want_sha}" -- $review_paths
+else
+  echo "==> No earlier v* tag; review these sources at ${want_sha}: ${review_paths}"
+fi
+printf 'Type the first 12 characters of %s to sign it: ' "$want_sha"
+read -r answer || die "no confirmation"
+[ "$answer" = "${want_sha:0:12}" ] || die "confirmation did not match; nothing signed"
 
 banned="$(grep -Eho '"[A-Za-z0-9+/]{43}="' \
   "$src/agent-source-code/internal/release/edgekeys.go" \

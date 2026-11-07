@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Installs the release signing kit from a reviewed commit on main: docker/install-signing-kit.sh [--repo OWNER/REPO] <reviewed-sha>
-# Run it from a PatchMon PRO clone. It builds patchmon-sign and copies sign-release.sh from that commit into the kit directory.
+# Run it from a PatchMon PRO clone. It shows what changed since the installed kit (or the last release tag), asks you to
+# confirm, then builds patchmon-sign and copies sign-release.sh from that commit into the kit directory.
 set -euo pipefail
 set +x
 unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 
 die() { echo "error: $*" >&2; exit 1; }
 
-usage="usage: $0 [--repo OWNER/REPO] <reviewed-sha>"
+usage="usage: $0 [--repo OWNER/REPO] [--allow-downgrade] <reviewed-sha>"
 repo="PatchMon/PatchMon"
+allow_downgrade=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) [ $# -ge 2 ] || die "$usage"; repo="$2"; shift 2 ;;
+    --allow-downgrade) allow_downgrade=true; shift ;;
     -*) die "$usage" ;;
     *) break ;;
   esac
@@ -52,6 +55,34 @@ done
 git fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
 git cat-file -e "${sha}^{commit}" 2> /dev/null || die "${sha} is not in ${remote}/main"
 git merge-base --is-ancestor "$sha" "refs/remotes/${remote}/main" || die "${sha} is not on ${repo} main"
+
+installed=""
+if [ -f "$kit/kit.manifest" ] && [ ! -L "$kit/kit.manifest" ]; then
+  installed="$(awk '$1 == "commit" { print $2 }' "$kit/kit.manifest")"
+  [[ "$installed" =~ ^[0-9a-f]{40}$ ]] || installed=""
+fi
+base=""
+if [ -n "$installed" ] && git cat-file -e "${installed}^{commit}" 2> /dev/null; then
+  base="$installed"
+  if ! git merge-base --is-ancestor "$installed" "$sha"; then
+    [ "$allow_downgrade" = true ] || die "${sha} is not a descendant of the installed kit ${installed}; pass --allow-downgrade to install it anyway"
+    echo "warning: installing ${sha}, which is not a descendant of the installed kit ${installed}" >&2
+  fi
+else
+  git fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
+  base="$(git describe --tags --abbrev=0 --match 'v*' "$sha" 2> /dev/null || true)"
+fi
+review_paths="agent-source-code/cmd/patchmon-sign agent-source-code/internal/release agent-source-code/internal/pkgversion agent-source-code/go.mod agent-source-code/go.sum docker/sign-release.sh"
+if [ -n "$base" ]; then
+  echo "==> Changes to the signing kit sources from ${base} to ${sha}"
+  # shellcheck disable=SC2086
+  git --no-pager diff "${base}..${sha}" -- $review_paths
+else
+  echo "==> No installed kit or release tag to compare with; review these sources at ${sha}: ${review_paths}"
+fi
+printf 'Type the first 12 characters of %s to install it: ' "$sha"
+read -r answer || die "no confirmation"
+[ "$answer" = "${sha:0:12}" ] || die "confirmation did not match; nothing installed"
 
 work="$(mktemp -d)"
 work="$(cd "$work" && pwd -P)"

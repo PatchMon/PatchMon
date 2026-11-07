@@ -17,11 +17,12 @@
 #   ./docker/build.sh --tag mytag          # image tag (default: local)
 #   ./docker/build.sh --skip-agents        # reuse whatever is in agents-prebuilt/
 #
-# Release signing: PATCHMON_AGENT_SIGNING_KEY (base64 seed) signs every staged
+# Test signing: PATCHMON_AGENT_SIGNING_KEY (base64 seed) signs every staged
 # agent binary into agents-prebuilt/*.sig, and stages and signs the SCAP
 # datastreams the image ships in ssg-prebuilt/ (SSG_VERSION, latest when unset).
 # PATCHMON_AGENT_SIGNING_CHANNEL is edge or preview (default edge) and builds the
-# agents with the matching tag; real releases are signed by docker/sign-release.sh.
+# agents with the matching tag. Releases are only signed by the installed
+# signing kit (docker/install-signing-kit.sh), never by this script.
 # PATCHMON_AGENT_TRUSTED_KEY (base64 public key) builds the agents with the
 # devkey tag and that key as an extra trusted key, for e2e builds only.
 # PATCHMON_AGENT_TRUSTED_ROOT_KEY (base64 public key) builds with the devkey tag and adds a
@@ -36,13 +37,11 @@ AGENT_EDGE_KEYS=0
 AGENT_PREVIEW_KEYS=0
 case "$SIGNING_CHANNEL" in
   release)
-    if [ -n "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] || [ -n "${PATCHMON_AGENT_TRUSTED_ROOT_KEY:-}" ]; then
-      echo "error: PATCHMON_AGENT_SIGNING_CHANNEL=release cannot be combined with PATCHMON_AGENT_TRUSTED_KEY" >&2
-      exit 1
-    fi ;;
+    echo "error: PATCHMON_AGENT_SIGNING_CHANNEL=release is not supported here; releases are signed only by ~/.patchmon-release-signing/sign-release.sh" >&2
+    exit 1 ;;
   edge) AGENT_EDGE_KEYS=1 ;;
   preview) AGENT_PREVIEW_KEYS=1 ;;
-  *) echo "error: PATCHMON_AGENT_SIGNING_CHANNEL must be edge, preview or release" >&2; exit 1 ;;
+  *) echo "error: PATCHMON_AGENT_SIGNING_CHANNEL must be edge or preview" >&2; exit 1 ;;
 esac
 cd "$ROOT"
 
@@ -57,7 +56,7 @@ while [ $# -gt 0 ]; do
     --version) VERSION="${2:-}"; shift 2 ;;
     --tag)     IMAGE_TAG="${2:-}"; shift 2 ;;
     --skip-agents) SKIP_AGENTS="true"; shift ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,/^# =====/p' "${BASH_SOURCE[0]}" | sed '1d;$d'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
