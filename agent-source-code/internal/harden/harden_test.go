@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"patchmon-agent/internal/privileged"
+
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 type fakeHost struct {
@@ -140,6 +142,9 @@ func (h *fakeHost) options() Options {
 		Restart: func(Init) error { h.cmds = append(h.cmds, "restart"); return nil },
 		Output: func(_ string, args ...string) (string, error) {
 			if len(args) > 0 && args[0] == "--version" {
+				if h.systemd == "fail" {
+					return "", errors.New("systemctl: not found")
+				}
 				if h.systemd == "" {
 					return "systemd 255 (255.4-1ubuntu8)\n+PAM +AUDIT\n", nil
 				}
@@ -563,5 +568,28 @@ func TestHardenWritesTheLegacySandboxOnSystemd219(t *testing.T) {
 	unit := h.read(t, agentUnitPath)
 	if !strings.Contains(unit, "ProtectSystem=full") || !strings.Contains(unit, "ReadWriteDirectories=/etc/patchmon") || strings.Contains(unit, "ProtectSystem=strict") {
 		t.Fatalf("unit on systemd 219:\n%s", unit)
+	}
+}
+
+func TestUnreadableSystemdVersionWritesTheStrictUnitAndWarns(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.systemd = "fail"
+	o := h.options()
+	logger, hook := logtest.NewNullLogger()
+	o.Logger = logger
+	if res, err := Run(o); err != nil || !res.Converted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if unit := h.read(t, agentUnitPath); !strings.Contains(unit, strictSandbox) {
+		t.Fatalf("unit:\n%s", unit)
+	}
+	warned := false
+	for _, e := range hook.AllEntries() {
+		if strings.Contains(e.Message, "systemd version") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatal("no warning about the unreadable systemd version")
 	}
 }

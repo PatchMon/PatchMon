@@ -657,15 +657,16 @@ func (o *Options) installAgent(ini Init) error {
 // systemdVersion returns the running systemd's version, or 0 when it cannot be read.
 func (o *Options) systemdVersion() int {
 	out, err := o.Output("systemctl", "--version")
-	if err != nil {
-		return 0
+	n := 0
+	if err == nil {
+		if f := strings.Fields(strings.SplitN(out, "\n", 2)[0]); len(f) >= 2 && f[0] == "systemd" {
+			n, err = strconv.Atoi(strings.SplitN(f[1], ".", 2)[0])
+		} else {
+			err = errors.New("unexpected systemctl --version output")
+		}
 	}
-	f := strings.Fields(strings.SplitN(out, "\n", 2)[0])
-	if len(f) < 2 || f[0] != "systemd" {
-		return 0
-	}
-	n, err := strconv.Atoi(strings.SplitN(f[1], ".", 2)[0])
 	if err != nil {
+		o.Logger.WithError(err).Warn("harden: could not read the systemd version; writing the agent unit for systemd 232 and later")
 		return 0
 	}
 	return n
