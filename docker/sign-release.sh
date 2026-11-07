@@ -41,6 +41,8 @@ manifest="$kit/kit.manifest"
 keys_pin="$kit/production-keys.pin"
 root_pin="$kit/root-keys.pin"
 kit_bundle="$kit/keys.bundle"
+record="$kit/release.record"
+record_bundle="$kit/shipped-release.bundle"
 
 [ -z "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] && [ -z "${AGENT_TRUSTED_KEY:-}" ] \
   || die "unset PATCHMON_AGENT_TRUSTED_KEY and AGENT_TRUSTED_KEY before building a release"
@@ -189,23 +191,57 @@ echo "==> Checking ${tag} on ${repo}"
 release_id="$(draft_release_id)"
 check_tag
 
-prev_bundle_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
-  --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
-  | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
-if [ -n "$prev_bundle_tag" ]; then
-  [[ "$prev_bundle_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "unexpected release tag ${prev_bundle_tag}"
-  [ -e "$kit_bundle" ] || die "${prev_bundle_tag} shipped keys.bundle; put the latest bundle in $kit_bundle"
-  mkdir -p "$work/prev-bundle"
-  gh release download "$prev_bundle_tag" -R "$repo" -p keys.bundle -D "$work/prev-bundle"
-  # shellcheck disable=SC2086
-  "$signer" verify-bundle $root_args --release --covers "$work/prev-bundle/keys.bundle" "$kit_bundle" > /dev/null \
-    || die "$kit_bundle does not keep every statement of the keys.bundle published with ${prev_bundle_tag}"
-  echo "Key bundle keeps every statement published with ${prev_bundle_tag}"
+published_count() {
+  gh api --paginate "repos/${repo}/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' | wc -l | tr -d ' '
+}
+tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+rec_tag=""; rec_commit=""
+if [ -e "$record" ]; then
+  private_file "$record"
+  [ "$(mode_of "$record")" = "600" ] || die "$record must be mode 600"
+  rec_tag="$(awk '$1 == "tag" { print $2 }' "$record")"
+  rec_commit="$(awk '$1 == "commit" { print $2 }' "$record")"
+  rec_count="$(awk '$1 == "published" { print $2 }' "$record")"
+  [[ "$rec_tag" =~ $tag_re ]] && [[ "$rec_commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$rec_count" =~ ^[0-9]+$ ]] \
+    || die "$record is not a valid signing record"
+  now_count="$(published_count)"
+  [ "$now_count" -ge "$rec_count" ] \
+    || die "GitHub lists ${now_count} published releases, fewer than the ${rec_count} recorded after ${rec_tag}; a release was deleted or unpublished"
+  [ "$(tag_commit "$rec_tag")" = "$rec_commit" ] || die "tag ${rec_tag} no longer points at the recorded ${rec_commit}"
+  echo "Last release signed with this kit: ${rec_tag} (${rec_commit})"
+  if [ -e "$record_bundle" ]; then
+    private_file "$record_bundle"
+    [ -e "$kit_bundle" ] || die "${rec_tag} shipped a key bundle; put the latest bundle in $kit_bundle"
+    # shellcheck disable=SC2086
+    "$signer" verify-bundle $root_args --release --covers "$record_bundle" "$kit_bundle" > /dev/null \
+      || die "$kit_bundle does not keep every statement of the bundle shipped with ${rec_tag}"
+    echo "Key bundle keeps every statement shipped with ${rec_tag}"
+  fi
+else
+  echo "WARNING: no signing record at ${record}. The review baseline and the key bundle coverage check" >&2
+  echo "WARNING: come from GitHub's release list, which anyone with write access can edit. Check both by hand." >&2
+  prev_bundle_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
+    --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
+    | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
+  if [ -n "$prev_bundle_tag" ]; then
+    [[ "$prev_bundle_tag" =~ $tag_re ]] || die "unexpected release tag ${prev_bundle_tag}"
+    [ -e "$kit_bundle" ] || die "${prev_bundle_tag} shipped keys.bundle; put the latest bundle in $kit_bundle"
+    mkdir -p "$work/prev-bundle"
+    gh release download "$prev_bundle_tag" -R "$repo" -p keys.bundle -D "$work/prev-bundle"
+    # shellcheck disable=SC2086
+    "$signer" verify-bundle $root_args --release --covers "$work/prev-bundle/keys.bundle" "$kit_bundle" > /dev/null \
+      || die "$kit_bundle does not keep every statement of the keys.bundle published with ${prev_bundle_tag}"
+    echo "Key bundle keeps every statement published with ${prev_bundle_tag}"
+  fi
 fi
 
 git fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
 git cat-file -e "${want_sha}^{commit}" 2> /dev/null || die "${want_sha} is not in ${remote}/main"
 git merge-base --is-ancestor "$want_sha" "refs/remotes/${remote}/main" || die "${want_sha} is not on ${repo} main"
+if [ -n "$rec_commit" ]; then
+  git cat-file -e "${rec_commit}^{commit}" 2> /dev/null || die "the recorded ${rec_commit} (${rec_tag}) is not in this clone"
+  git merge-base --is-ancestor "$rec_commit" "$want_sha" || die "${want_sha} does not descend from ${rec_commit}, the last release signed with this kit (${rec_tag})"
+fi
 
 echo "==> Checking out ${want_sha}"
 src="$work/src"
@@ -247,15 +283,19 @@ fi
 echo "Signing key ${pub}"
 
 git fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
-review_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
-  --jq '.[] | select(.draft == false) | "\(.published_at) \(.tag_name)"' \
-  | LC_ALL=C sort -r | awk -v t="$tag" '$2 != t { print $2; exit }')"
+if [ -n "$rec_commit" ]; then
+  review_tag="$rec_tag"
+else
+  review_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
+    --jq '.[] | select(.draft == false) | "\(.published_at) \(.tag_name)"' \
+    | LC_ALL=C sort -r | awk -v t="$tag" '$2 != t { print $2; exit }')"
+fi
 review_paths="agent-source-code/internal/release agent-source-code/internal/keystore agent-source-code/internal/privileged agent-source-code/internal/harden agent-source-code/internal/pkgversion agent-source-code/go.mod agent-source-code/go.sum agent-source-code/cmd/patchmon-agent/commands/privops.go agent-source-code/cmd/patchmon-agent/commands/privops_unix.go agent-source-code/cmd/patchmon-agent/commands/privops_windows.go agent-source-code/cmd/patchmon-agent/commands/version_update.go"
 if [ -n "$review_tag" ]; then
-  [[ "$review_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "unexpected release tag ${review_tag}"
-  review_base="$(tag_commit "$review_tag")"
+  [[ "$review_tag" =~ $tag_re ]] || die "unexpected release tag ${review_tag}"
+  if [ -n "$rec_commit" ]; then review_base="$rec_commit"; else review_base="$(tag_commit "$review_tag")"; fi
   git cat-file -e "${review_base}^{commit}" 2> /dev/null || die "${review_base} (${review_tag}) is not in this clone; fetch it first"
-  echo "==> Trust-relevant changes from the last published release ${review_tag} (${review_base}) to ${want_sha}"
+  echo "==> Trust-relevant changes from ${review_tag} (${review_base}) to ${want_sha}"
   # shellcheck disable=SC2086
   git --no-pager diff --no-color --no-ext-diff --no-textconv --text "${review_base}..${want_sha}" -- $review_paths | LC_ALL=C cat -v
 else
@@ -468,3 +508,16 @@ echo "==> Publishing ${tag}"
 check_tag
 check_assets
 gh api -X PATCH "repos/${repo}/releases/${release_id}" -F draft=false --jq '"Published \(.html_url)"'
+
+record_tmp="$(mktemp "$kit/.release.record.XXXXXX")"
+printf 'tag %s\ncommit %s\npublished %s\n' "$tag" "$want_sha" "$(published_count)" > "$record_tmp"
+chmod 600 "$record_tmp"
+if [ -e "$kit_bundle" ]; then
+  bundle_tmp="$(mktemp "$kit/.shipped-release.bundle.XXXXXX")"
+  cp "$kit_bundle" "$bundle_tmp"
+  chmod 600 "$bundle_tmp"
+  mv -f "$bundle_tmp" "$record_bundle"
+fi
+mv -f "$record_tmp" "$record"
+echo "Recorded ${tag} (${want_sha}) in ${record}"
+
