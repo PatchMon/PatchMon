@@ -91,11 +91,6 @@ func (s Store) current() (release.KeyState, error) {
 		return stored, err
 	}
 	st, err := stored.WithFloor(s.embedded(), s.roots())
-	if errors.Is(err, release.ErrConflictingBundle) {
-		return st, fmt.Errorf("%w. A serial is signed once, ever, so this host and this release disagree about which bundle it is. "+
-			"Install an agent release whose built-in bundle has a higher serial, or, as root, delete %s and restart the helper; "+
-			"the built-in bundle then applies and the next bundle the server sends restores anything newer", err, filepath.Join(s.Dir, stateFile))
-	}
 	if err != nil {
 		return st, err
 	}

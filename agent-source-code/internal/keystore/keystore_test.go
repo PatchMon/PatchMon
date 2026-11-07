@@ -360,17 +360,32 @@ func TestRotatedRootStartsAtSerialOne(t *testing.T) {
 	}
 }
 
-func TestConflictingBuiltInBundleSaysWhatToDo(t *testing.T) {
+func TestConflictingBuiltInBundleStillAppliesItsRevocations(t *testing.T) {
 	rootSeed, rootPub := key(t)
 	_, k := key(t)
+	_, other := key(t)
 	s := store(t, rootPub)
-	if _, _, _, err := s.Apply(bundle(t, rootSeed, 2)); err != nil {
+	if _, _, _, err := s.Apply(bundle(t, rootSeed, 2, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: k})); err != nil {
 		t.Fatal(err)
 	}
-	s.Embedded = func() []byte { return bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: k}) }
-	_, err := s.Load()
-	if !errors.Is(err, release.ErrConflictingBundle) || !strings.Contains(err.Error(), filepath.Join(s.Dir, stateFile)) || !strings.Contains(err.Error(), "higher serial") {
-		t.Fatalf("err = %v", err)
+	s.Embedded = func() []byte {
+		return bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: k}, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: other})
+	}
+	tr, err := s.Trusted()
+	if err != nil || !tr.Revoked[k] {
+		t.Fatalf("trust %+v %v", tr.Revoked, err)
+	}
+	for _, p := range tr.Release {
+		if e := release.EncodePublicKey(p); e == k || e == other {
+			t.Fatalf("an endorsement from the conflicting bundle or a revoked key is trusted: %s", e)
+		}
+	}
+	s.Embedded = func() []byte { return nil }
+	if tr, err := s.Trusted(); err != nil || !tr.Revoked[k] {
+		t.Fatalf("the merged revocation was not saved: %v", err)
+	}
+	if _, _, _, err := s.Apply(bundle(t, rootSeed, 3, release.Statement{Op: release.OpRevoke, Key: k})); err != nil {
+		t.Fatalf("the next bundle after a conflict: %v", err)
 	}
 }
 
