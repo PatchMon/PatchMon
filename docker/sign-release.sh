@@ -221,7 +221,7 @@ source_keys() {
   done <<< "$block"
   printf '%s' "$keys" | LC_ALL=C sort -u
 }
-tripwire="$(grep -rnE '(ProductionKeys|RootKeys)(\[[^]]*\])?[[:space:]]*(=|\+=)|append\((ProductionKeys|RootKeys)' \
+tripwire="$(grep -rnE '(ProductionKeys|RootKeys)(\[[^]]*\])?[[:space:]]*(=|\+=)|(append|copy)\([[:space:]]*&?[[:space:]]*([A-Za-z_][A-Za-z0-9_]*\.)?(ProductionKeys|RootKeys)|&[[:space:]]*([A-Za-z_][A-Za-z0-9_]*\.)?(ProductionKeys|RootKeys)|(ProductionKeys|RootKeys)\[[^]]*:' \
   --include='*.go' "$src/agent-source-code" | grep -v '_test\.go:' \
   | grep -vE '^[^:]+:[0-9]+:var (ProductionKeys|RootKeys) = \[\]string\{' || true)"
 [ -z "$tripwire" ] || die "ProductionKeys or RootKeys is assigned or appended to outside its declaration at ${want_sha}:
@@ -244,11 +244,11 @@ echo "Signing key ${pub}"
 
 git fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
 prev_tag="$(git tag --merged "$want_sha" --list 'v*' --sort=-v:refname | grep -vx "$tag" | head -n 1 || true)"
-review_paths="agent-source-code/internal/release agent-source-code/internal/keystore agent-source-code/internal/privileged agent-source-code/internal/harden agent-source-code/cmd/patchmon-agent/commands/privops.go agent-source-code/cmd/patchmon-agent/commands/privops_unix.go agent-source-code/cmd/patchmon-agent/commands/privops_windows.go"
+review_paths="agent-source-code/internal/release agent-source-code/internal/keystore agent-source-code/internal/privileged agent-source-code/internal/harden agent-source-code/internal/pkgversion agent-source-code/go.mod agent-source-code/go.sum agent-source-code/cmd/patchmon-agent/commands/privops.go agent-source-code/cmd/patchmon-agent/commands/privops_unix.go agent-source-code/cmd/patchmon-agent/commands/privops_windows.go agent-source-code/cmd/patchmon-agent/commands/version_update.go"
 if [ -n "$prev_tag" ]; then
   echo "==> Trust-relevant changes from ${prev_tag} to ${want_sha}"
   # shellcheck disable=SC2086
-  git --no-pager diff "${prev_tag}..${want_sha}" -- $review_paths
+  git --no-pager diff --no-color --no-ext-diff --no-textconv "${prev_tag}..${want_sha}" -- $review_paths | LC_ALL=C cat -v
 else
   echo "==> No earlier v* tag; review these sources at ${want_sha}: ${review_paths}"
 fi
