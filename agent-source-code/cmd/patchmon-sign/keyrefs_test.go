@@ -104,6 +104,7 @@ func TestKeyRefsAllowsOnlyDeclarationAndCopies(t *testing.T) {
 		"vendor tree":              {"vendor/modules.txt": "# x\n"},
 		"local replace":            {"go.mod": "module patchmon-agent\n\ngo 1.21\n\nreplace golang.org/x/sys => ./sys\n"},
 		"local replace in a block": {"go.mod": "module patchmon-agent\n\ngo 1.21\n\nreplace (\n\tgolang.org/x/sys v0.1.0 => ../sys // fork\n)\n"},
+		"tab-separated replace":    {"go.mod": "module patchmon-agent\n\ngo 1.21\n\nreplace\tgolang.org/x/sys\t=>\t./sys\n"},
 	}
 	for name, files := range bad {
 		problems, err := check(t, keyTree(t, files))
@@ -123,9 +124,6 @@ func TestKeyRefsAllowsOnlyDeclarationAndCopies(t *testing.T) {
 		"linkname in a test file":      {"internal/evil/evil_test.go": "package evil\n\n" + linknameDirective + " x y\n"},
 		"package main does not import": {"internal/evil/evil.go": evil},
 		"replace to another version":   {"go.mod": "module patchmon-agent\n\ngo 1.21\n\nreplace golang.org/x/sys => golang.org/x/sys v0.2.0\n"},
-		"linkname into the standard library": {
-			"internal/release/other.go": "package release\n",
-		},
 	}
 	for name, files := range allowed {
 		if problems, err := check(t, keyTree(t, files)); err != nil || len(problems) != 0 {
@@ -142,5 +140,31 @@ func TestKeyRefsRefusesSymlinks(t *testing.T) {
 	}
 	if problems, err := check(t, dir); err == nil && len(problems) == 0 {
 		t.Fatal("a symlinked directory was not refused")
+	}
+}
+
+func TestLinknamesOutsideTheModuleCountOnlyIntoIt(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "dep.go")
+	body := "package dep\n\n" +
+		linknameDirective + " nanotime runtime.nanotime\n" +
+		linknameDirective + " keys patchmon-agent/internal/release.productionKeyList\n" +
+		linknameDirective + " other patchmon-agentx/internal.x\n" +
+		linknameDirective + " pkg patchmon-agent.x\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := linknames(p, "patchmon-agent", false)
+	if err != nil || len(lines) != 2 || lines[0] != 4 || lines[1] != 6 {
+		t.Fatalf("a dependency's linknames: %v %v", lines, err)
+	}
+	if lines, err := linknames(p, "patchmon-agent", true); err != nil || len(lines) != 4 {
+		t.Fatalf("our module's linknames: %v %v", lines, err)
+	}
+}
+
+func TestTabSeparatedLocalReplaceIsNamed(t *testing.T) {
+	dir := keyTree(t, map[string]string{"go.mod": "module patchmon-agent\n\ngo 1.21\n\nreplace\tgolang.org/x/sys\t=>\t./sys\n"})
+	if _, problems, err := readGoMod(dir); err != nil || len(problems) != 1 {
+		t.Fatalf("problems %v err %v", problems, err)
 	}
 }

@@ -68,14 +68,9 @@ type listedPackage struct {
 // listPackages asks the go command which files a target compiles into main; it reads metadata and runs no package code.
 func listPackages(root, main, target string) ([]listedPackage, error) {
 	goos, goarch, _ := strings.Cut(target, "/")
-	cmd := exec.Command("go", "list", "-deps", "-json", main)
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "GOARM=6", "CGO_ENABLED=0", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := goCommand(root, []string{"GOOS=" + goos, "GOARCH=" + goarch, "GOARM=6"}, "list", "-deps", "-json", main)
 	if err != nil {
-		return nil, fmt.Errorf("go list for %s: %w: %s", target, err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("go list for %s: %w", target, err)
 	}
 	var pkgs []listedPackage
 	dec := json.NewDecoder(bytes.NewReader(out))
@@ -94,17 +89,48 @@ func listPackages(root, main, target string) ([]listedPackage, error) {
 	return pkgs, nil
 }
 
-func modulePath(goMod string) (string, error) {
-	data, err := os.ReadFile(goMod)
+func goCommand(dir string, env []string, args ...string) ([]byte, error) {
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "GOENV=off", "CGO_ENABLED=0", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local")
+	cmd.Env = append(cmd.Env, env...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && f[0] == "module" {
-			return strings.Trim(f[1], "\"`"), nil
+	return out, nil
+}
+
+type goModFile struct {
+	Module  struct{ Path string }
+	Replace []struct {
+		New struct{ Path, Version string }
+	}
+}
+
+// readGoMod parses go.mod with the go command, so every spelling the go command accepts is seen. A replace whose
+// target has no version is a local path.
+func readGoMod(root string) (string, []string, error) {
+	out, err := goCommand(root, nil, "mod", "edit", "-json")
+	if err != nil {
+		return "", nil, fmt.Errorf("go mod edit -json: %w", err)
+	}
+	var m goModFile
+	if err := json.Unmarshal(out, &m); err != nil {
+		return "", nil, fmt.Errorf("go mod edit -json: %w", err)
+	}
+	if m.Module.Path == "" {
+		return "", nil, errors.New("go.mod has no module path")
+	}
+	var problems []string
+	for _, r := range m.Replace {
+		if r.New.Version == "" {
+			problems = append(problems, fmt.Sprintf("go.mod: a replace to the local path %s is refused", r.New.Path))
 		}
 	}
-	return "", errors.New("go.mod has no module line")
+	return m.Module.Path, problems, nil
 }
 
 // checkKeyRefs checks the files the go command compiles into main for each target: each key list is only declared
@@ -119,11 +145,7 @@ func checkKeyRefs(root, main string, targets []string) ([]string, error) {
 	if root, err = filepath.EvalSymlinks(root); err != nil {
 		return nil, err
 	}
-	mod, err := modulePath(filepath.Join(root, "go.mod"))
-	if err != nil {
-		return nil, err
-	}
-	problems, err := localReplaces(filepath.Join(root, "go.mod"))
+	mod, problems, err := readGoMod(root)
 	if err != nil {
 		return nil, err
 	}
@@ -290,43 +312,4 @@ func copiedList(c *ast.CallExpr) (*ast.Ident, bool) {
 	}
 	id, ok := c.Args[1].(*ast.Ident)
 	return id, ok
-}
-
-func localReplaces(goMod string) ([]string, error) {
-	data, err := os.ReadFile(goMod)
-	if err != nil {
-		return nil, err
-	}
-	var problems []string
-	inBlock := false
-	for i, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if c := strings.Index(line, "//"); c >= 0 {
-			line = strings.TrimSpace(line[:c])
-		}
-		var spec string
-		switch {
-		case inBlock && line == ")":
-			inBlock = false
-			continue
-		case inBlock:
-			spec = line
-		case line == "replace (" || strings.HasPrefix(line, "replace("):
-			inBlock = true
-			continue
-		case strings.HasPrefix(line, "replace "):
-			spec = strings.TrimPrefix(line, "replace ")
-		default:
-			continue
-		}
-		_, target, ok := strings.Cut(spec, "=>")
-		if !ok {
-			continue
-		}
-		target = strings.Trim(strings.TrimSpace(target), "\"`")
-		if strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") || strings.HasPrefix(target, "/") || target == "." || target == ".." {
-			problems = append(problems, fmt.Sprintf("go.mod:%d: a replace to a local path is refused", i+1))
-		}
-	}
-	return problems, nil
 }
