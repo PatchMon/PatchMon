@@ -257,10 +257,26 @@ fi
 
 echo "==> Checking out ${want_sha}"
 src="$work/src"
-git clone --quiet --shared --no-checkout "$git_dir" "$src"
-git -C "$src" -c advice.detachedHead=false checkout --quiet --detach "$want_sha"
-[ "$(git -C "$src" rev-parse HEAD)" = "$want_sha" ] || die "checkout is not at ${want_sha}"
-[ -z "$(git -C "$src" status --porcelain --ignored)" ] || die "checkout is not clean"
+cleangit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"; }
+sgit() { cleangit -C "$src" "$@"; }
+cleangit clone --quiet --shared --no-checkout "$git_dir" "$src"
+sgit -c advice.detachedHead=false checkout --quiet --detach "$want_sha"
+[ "$(sgit rev-parse HEAD)" = "$want_sha" ] || die "checkout is not at ${want_sha}"
+[ -z "$(sgit status --porcelain --ignored)" ] || die "checkout is not clean"
+[ "$(sgit ls-files -z | LC_ALL=C tr -d '\0 -~' | wc -c | tr -d ' ')" = "0" ] \
+  || die "a path at ${want_sha} has a byte outside printable ASCII; rename it"
+tracked="$(sgit ls-files | LC_ALL=C sort)"
+case_dups="$(printf '%s\n' "$tracked" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sort | uniq -d)"
+[ -z "$case_dups" ] || die "paths at ${want_sha} differ only in case: $(printf '%s\n' "$case_dups" | LC_ALL=C cat -v)"
+on_disk="$(cd "$src" && find . -path ./.git -prune -o ! -type d -print | sed 's|^\./||' | LC_ALL=C sort)"
+[ "$tracked" = "$on_disk" ] || die "the files checked out at ${want_sha} are not exactly the tracked files"
+attr_files="$(printf '%s\n' "$tracked" | grep -E '(^|/)\.gitattributes$' || true)"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if [ -n "$(awk '!/^[[:space:]]*#/' "$src/$f" | grep -Ew 'filter|working-tree-encoding|ident' || true)" ]; then
+    die "$f at ${want_sha} sets filter, working-tree-encoding or ident, which make the checkout differ from the reviewed text"
+  fi
+done <<< "$attr_files"
 
 build() {
   env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
@@ -313,27 +329,48 @@ else
     | LC_ALL=C sort -r | awk -v t="$tag" '$2 != t { print $2; exit }')"
 fi
 review_diff() {
-  git --no-pager diff --no-color --no-ext-diff --no-textconv --text "$@" | LC_ALL=C cat -v
+  sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text "$@" | LC_ALL=C cat -v
 }
 if [ -n "$review_tag" ]; then
   [[ "$review_tag" =~ $tag_re ]] || die "unexpected release tag ${review_tag}"
   if [ -n "$rec_commit" ]; then review_base="$rec_commit"; else review_base="$(tag_commit "$review_tag")"; fi
-  git cat-file -e "${review_base}^{commit}" 2> /dev/null || die "${review_base} (${review_tag}) is not in this clone; fetch it first"
+  sgit cat-file -e "${review_base}^{commit}" 2> /dev/null || die "${review_base} (${review_tag}) is not in this clone; fetch it first"
+else
+  review_base="$(sgit hash-object -t tree /dev/null)"
+fi
+binaries="$(sgit diff --numstat --no-renames "$review_base" "$want_sha" -- agent-source-code \
+  | awk -F'\t' '$1 == "-" { print $3 }' \
+  | grep -Ev '^agent-source-code/packaging/macos/app/Resources/[A-Za-z0-9_.-]+\.(pdf|png|icns)$' || true)"
+[ -z "$binaries" ] || die "binary files changed in agent-source-code since the review baseline, which the review cannot show: $(printf '%s\n' "$binaries" | LC_ALL=C cat -v)"
+changed="$(sgit diff --name-only --no-renames --diff-filter=d "$review_base" "$want_sha" -- agent-source-code)"
+huge="$(sgit ls-tree -r -l "$want_sha" -- agent-source-code | CHANGED="$changed" awk -F'\t' '
+  BEGIN { n = split(ENVIRON["CHANGED"], a, "\n"); for (i = 1; i <= n; i++) c[a[i]] = 1 }
+  { split($1, m, " "); if (c[$2] && m[4] + 0 > 1048576) print $2 }')"
+[ -z "$huge" ] || die "files over 1 MiB changed in agent-source-code since the review baseline: $(printf '%s\n' "$huge" | LC_ALL=C cat -v)"
+if [ -n "$review_tag" ]; then
   range="${review_base}..${want_sha}"
   echo "==> Review baseline: ${review_tag} (${review_base}); signing ${want_sha}"
   echo "==> Dependency changes: agent-source-code/go.mod"
   review_diff "$range" -- agent-source-code/go.mod
-  echo "==> Dependency changes: module versions added (+) or removed (-) in agent-source-code/go.sum"
-  git --no-pager diff --no-color --no-ext-diff --no-textconv --text "$range" -- agent-source-code/go.sum \
-    | awk '/^[-+][^-+]/ { v = $2; sub("/go.mod$", "", v); print substr($1, 1, 1) " " substr($1, 2) " " v }' \
-    | LC_ALL=C sort -u | LC_ALL=C cat -v
+  echo "==> Dependency changes: module versions added (+), removed (-) or with a changed hash (~) in agent-source-code/go.sum"
+  sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text "$range" -- agent-source-code/go.sum \
+    | awk '/^[-+][^-+]/ { v = $2; sub("/go.mod$", "", v); k = substr($1, 2) " " v; seen[k] = seen[k] substr($1, 1, 1) }
+      END { for (k in seen) { if (index(seen[k], "+") && index(seen[k], "-")) print "~ " k " (hash changed)"; else print substr(seen[k], 1, 1) " " k } }' \
+    | LC_ALL=C sort | LC_ALL=C cat -v
   echo "==> Everything else compiled into the agent: agent-source-code/"
   review_diff "$range" -- agent-source-code ':(exclude)agent-source-code/go.mod' ':(exclude)agent-source-code/go.sum'
-  echo "==> The rest of the repository (summary only)"
-  review_diff --stat "$range" -- . ':(exclude)agent-source-code'
+  echo "==> The rest of the repository (every changed path)"
+  review_diff --name-status --no-renames "$range" -- . ':(exclude)agent-source-code'
 else
   echo "==> No published release yet; review all of agent-source-code/ at ${want_sha} before confirming"
 fi
+echo "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  grep -qxF "$f" <<< "$tracked" || continue
+  echo "--- ${f}"
+  LC_ALL=C cat -v "$src/$f"
+done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"
 printf 'Type the first 12 characters of %s to sign it: ' "$want_sha"
 read -r answer || die "no confirmation"
 [ "$answer" = "${want_sha:0:12}" ] || die "confirmation did not match; nothing signed"
