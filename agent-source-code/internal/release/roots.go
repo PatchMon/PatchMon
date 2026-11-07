@@ -11,7 +11,8 @@ func RootKeys() []string {
 	return append([]string(nil), rootKeyList...)
 }
 
-// RootPublicKeys returns the root keys compiled into this binary, plus the development root key in a devkey build.
+// RootPublicKeys returns the root keys compiled into this binary, oldest first. A devkey build puts its development
+// root first, so it ranks below every real root.
 func RootPublicKeys() []ed25519.PublicKey {
-	return parseKeys(append(RootKeys(), devRootKeys()...))
+	return parseKeys(append(devRootKeys(), RootKeys()...))
 }
