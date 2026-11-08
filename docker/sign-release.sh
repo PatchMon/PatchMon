@@ -380,10 +380,11 @@ while IFS= read -r f; do
   done <<< "$attr_lines"
 done <<< "$attr_files"
 
-go_dirs="$(env -i PATH="$PATH" HOME="$HOME" GOENV=off GOTOOLCHAIN=local go env GOPATH GOMODCACHE GOCACHE)" || die "could not run go env"
+go_dirs="$(env -i PATH="$PATH" HOME="$HOME" GOENV=off GOTOOLCHAIN=local go env GOPATH GOMODCACHE)" || die "could not run go env"
+mkdir -m 700 "$work/gocache"
 build() {
   env -i PATH="$PATH" HOME="$build_home" TMPDIR="${TMPDIR:-/tmp}" \
-    GOPATH="$(sed -n 1p <<< "$go_dirs")" GOMODCACHE="$(sed -n 2p <<< "$go_dirs")" GOCACHE="$(sed -n 3p <<< "$go_dirs")" \
+    GOPATH="$(sed -n 1p <<< "$go_dirs")" GOMODCACHE="$(sed -n 2p <<< "$go_dirs")" GOCACHE="$work/gocache" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
     GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
 }
@@ -392,6 +393,10 @@ want_go="$(cd "$src/agent-source-code" && build go mod edit -json | awk -F'"' '$
 [[ "$want_go" =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "could not read the Go version from agent-source-code/go.mod at ${want_sha}"
 have_go="$(cd "$work" && build go env GOVERSION)" || die "could not run go env"
 [ "$have_go" = "$want_go" ] || die "go on PATH is ${have_go}; the release needs ${want_go} (what CI uses). Put that toolchain first on PATH"
+go_bin="$(command -v go)"
+go_line="$(cd "$work" && build go version)" || die "could not run go version"
+go_sha="$(sha256_of "$go_bin")"
+echo "Toolchain: ${go_line}; ${go_bin} sha256 ${go_sha}"
 (cd "$src/agent-source-code" && build go mod verify > /dev/null) || die "go mod verify failed"
 
 pub="$("$signer" public-key --key-file "$seed_file")"
@@ -460,6 +465,7 @@ review_file="$work/review-${tag}.txt"
   if [ -n "$review_tag" ]; then
     range="${review_base}..${want_sha}"
     echo "==> Review baseline: ${review_tag} (${review_base}); signing ${want_sha}"
+    echo "==> Toolchain: ${go_line}; ${go_bin} sha256 ${go_sha}"
     echo "==> Dependency changes: agent-source-code/go.mod"
     review_diff "$range" -- agent-source-code/go.mod
     echo "==> Dependency changes: module versions added (+), removed (-) or with a changed hash (~) in agent-source-code/go.sum"
@@ -472,6 +478,7 @@ review_file="$work/review-${tag}.txt"
     echo "==> The rest of the repository (every changed path)"
     review_diff --name-status --no-renames "$range" -- . ':(exclude)agent-source-code'
   else
+    echo "==> Toolchain: ${go_line}; ${go_bin} sha256 ${go_sha}"
     echo "==> No published release yet; review all of agent-source-code/ at ${want_sha} before confirming"
   fi
   echo "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
@@ -699,7 +706,7 @@ if [ -e "$kit_bundle" ]; then
   [ "$(sha256_of "$bundle_tmp")" = "$shipped" ] || die "could not copy $kit_bundle"
 fi
 record_tmp="$(mktemp "$kit/.release.record.XXXXXX")"
-printf 'tag %s\ncommit %s\npublished %s\nbundle %s\n' "$tag" "$want_sha" "$final_count" "$shipped" > "$record_tmp"
+printf 'tag %s\ncommit %s\npublished %s\nbundle %s\ngo %s\ngo-sha256 %s\n' "$tag" "$want_sha" "$final_count" "$shipped" "${go_line#go version }" "$go_sha" > "$record_tmp"
 chmod 600 "$record_tmp"
 by_hand="write ${record} (mode 600) by hand with the lines 'tag ${tag}', 'commit ${want_sha}', 'published ${final_count}' and 'bundle ${shipped}'"
 sync || die "${tag} is published, but the signing record could not be flushed to disk; ${by_hand}, and copy ${kit_bundle} to ${record_bundle} when the bundle line is not none"
