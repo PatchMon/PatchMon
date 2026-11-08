@@ -1995,11 +1995,50 @@ A strength meter and per-rule checklist underneath the password field show which
 
 #### What happens when you click Next
 
-The form is validated client-side first, then the server checks that no admin user already exists before accepting the submission. If somebody has already created an admin (for example because two people opened the wizard at the same time), you'll see `Admin users already exist. This endpoint is only for first-time setup.` The first person to submit wins; log in with those credentials instead.
+The form is validated client-side first, then the server checks that first-time setup has not already run on this install. Setup runs once. Afterwards the endpoint returns `Admin users already exist. This endpoint is only for first-time setup.` If you see that message, an account has already been created on this install: log in with it, or ask whoever created it.
 
 The admin user is created with role **`superadmin`**, which has every permission in the system. You can demote later or create narrower roles from **Settings → Users → Roles** once you're logged in.
 
 Keep at least one `superadmin`: only a `superadmin` can make someone an `admin`, and only a `superadmin` can use the **Admin** preset when creating a role. An `admin` can create roles and assign them only with permissions the `admin` role itself holds. See the admin guide's roles chapter for the full rules.
+
+In **Settings → Users**, and through the matching user-management API calls, PatchMon refuses to let you deactivate your own account. It also refuses to deactivate, demote or delete an active `superadmin` when no other active `superadmin` would remain, or an active `admin` when that would leave no active `admin` or `superadmin`.
+
+With `OIDC_SYNC_ROLES=true`, SSO sign-in sets each user's role from their identity provider groups, and that change is not subject to these checks. If `OIDC_SUPERADMIN_GROUP` is not set, SSO sign-in never demotes an existing `superadmin`; if it is set, a `superadmin` who is no longer in that group is demoted at their next SSO sign-in. Keep at least one `superadmin` who signs in with a local password rather than through SSO.
+
+#### Recovering administrator access {#recovering-administrator-access}
+
+If every administrator account has been lost (for example, all are deactivated, or nobody knows a superadmin password), recover access from the database. The commands below use the stock Docker Compose service name and credentials; adjust them for your deployment.
+
+1. Open a `psql` session on the PatchMon database:
+
+   ```bash
+   docker compose exec database psql -v ON_ERROR_STOP=1 -U patchmon_user -d patchmon_db
+   ```
+
+2. Pick an existing account to restore (`alice` below), then promote and reactivate it and turn off its two-factor authentication, so a lost authenticator does not keep you out:
+
+   ```sql
+   UPDATE users SET role = 'superadmin', is_active = true, updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
+   UPDATE users SET tfa_enabled = false, tfa_secret = NULL, tfa_backup_codes = NULL, updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
+   ```
+
+   Type `\q` to leave `psql`. An SSO-only account needs nothing more: it can now sign in through your identity provider.
+
+3. If nobody knows that account's password, set a new one. The password is read without being shown and handed to `psql` through an environment variable, so it never appears on a command line or in shell history. It needs `psql` 15 or later for `\getenv` (the stock image ships 17) and the `pgcrypto` extension, which needs a database role allowed to create extensions (the stock Compose user is):
+
+   ```bash
+   printf 'New password: '; stty -echo; read -r NEW_PASSWORD; stty echo; echo; export NEW_PASSWORD
+   docker compose exec -T -e NEW_PASSWORD database psql -v ON_ERROR_STOP=1 -U patchmon_user -d patchmon_db <<'SQL'
+   CREATE EXTENSION IF NOT EXISTS pgcrypto;
+   \getenv new_password NEW_PASSWORD
+   UPDATE users SET password_hash = crypt(:'new_password', gen_salt('bf', 12)), updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
+   SQL
+   unset NEW_PASSWORD
+   ```
+
+   This works in bash, zsh and sh. Check that `psql` prints `UPDATE 1`; `UPDATE 0` means the username did not match. If the `UPDATE` fails with an error, PostgreSQL may log the statement including the password, so set a different password once you are signed in.
+
+4. Sign in as that user, change the password from your profile, set up two-factor authentication again, and review **Settings → Users** for accounts you do not recognise.
 
 ---
 
@@ -2990,10 +3029,10 @@ If you've pre-configured OIDC via environment variables before first boot:
 
 1. Set `OIDC_AUTO_CREATE_USERS=true`
 2. The setup wizard is automatically bypassed when OIDC with auto-create is enabled
-3. The **first user** to log in via OIDC is automatically promoted to **Super Admin**, regardless of group mapping, to ensure the system always has an admin
+3. The **first user** to log in via OIDC on an install with no accounts at all is automatically promoted to **Super Admin**, regardless of group mapping
 4. Subsequent OIDC users get roles based on group mapping or the default role as normal
 
-> **Note:** You do not need to configure group mapping for the first user. The auto-promotion happens because PatchMon detects no admin exists yet.
+> **Note:** You do not need to configure group mapping for the first user. The auto-promotion happens only while PatchMon has no user accounts of any kind; once one exists, every later OIDC user gets their role from group mapping or the default role.
 
 ---
 
@@ -3618,7 +3657,7 @@ No Save button is needed for the toggles at the top (except **Enable OIDC / SSO*
 
 - A PatchMon account is created automatically. The username comes from `preferred_username` (only the part before any `@`), or from the email prefix if that claim is not sent (e.g. `alice@contoso.com` becomes `alice`).
 - The role is determined by group membership; if no group matches, the **Default (fallback)** role is used.
-- If **no admin exists yet in PatchMon**, the very first OIDC user is automatically promoted to **Super Admin** regardless of groups, so you cannot lock yourself out.
+- If **PatchMon has no user accounts yet**, the very first OIDC user is automatically promoted to **Super Admin** regardless of groups, so you cannot lock yourself out.
 
 ---
 
@@ -6266,6 +6305,12 @@ apk_secdb:
 app_store:
   # Default: true
   lookup_enabled: true
+
+# ─── Apt Download Retries ────────────────────────────────────────────
+# apt-based hosts only. Set from Settings → Agent Updates.
+apt:
+  # Default: true
+  disable_retries: true
 ```
 
 ### Parameters In Detail
@@ -6621,6 +6666,18 @@ On macOS hosts the agent checks installed Mac App Store apps for updates by aski
 
 This block is **not server-pushable**: edit `config.yml` and restart the agent with `sudo launchctl kickstart -k system/net.patchmon.agent`. On macOS the agent writes the block into `config.yml` with its current value whenever it saves its configuration.
 
+### Apt Download Retries (`apt`) {#apt-download-retries-apt}
+
+apt-based hosts (Debian, Ubuntu and derivatives) only, from agent 2.1.8. Other operating systems ignore this block.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `disable_retries` | Boolean | `true` | When `true`, PatchMon patch runs call `apt-get upgrade` and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`. Set to `false` to restore apt's own retry behaviour. A missing key counts as `true`. |
+
+With retries off, apt does not retry a failed or redirected download, which protects PatchMon patch runs against CVE-2026-109518. A transient mirror failure then fails the patch run instead of being retried. `apt-get update` and dry runs keep apt's normal retries. The compliance scanner install always runs with retries off, whatever this key says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
+
+This block **is server-driven**: the value comes from **Settings → Agent Updates → Disable apt download retries**. The agent saves the server's value when it starts and when the setting changes, so a hand edit is replaced. A server older than 2.1.8 sends no value and leaves the key as it is.
+
 ### How `config.yml` Is Generated
 
 #### Initial Generation (Installation)
@@ -6683,7 +6740,9 @@ The agent updates `config.yml` automatically in several scenarios. These are in-
 |---------|-------------|-----|
 | **Agent startup** | `update_interval`, `report_offset` | Agent fetches the current interval from the server. If it differs from config, the agent updates config.yml. |
 | **Agent startup** | `integrations.docker`, `integrations.compliance` | Agent fetches integration status from the server. If it differs from config, the agent updates config.yml. |
+| **Agent startup** | `apt.disable_retries` | Agent fetches the global apt retries setting from the server. If it differs from config, the agent updates config.yml. |
 | **WebSocket: `settings_update`** | `update_interval`, `report_offset` | Server pushes a new interval. Agent saves it and recalculates the report offset. |
+| **WebSocket: `settings_update`** | `apt.disable_retries` | Server pushes the apt retries setting when it changes. Agent saves it; the next patch run uses it. |
 | **WebSocket: `apply_config`** | `integrations.docker`, `integrations.compliance.enabled`, `integrations.compliance.openscap_enabled`, `integrations.compliance.docker_bench_enabled` | Toggling an integration in the UI is staged, not sent. The server holds it as a pending change until you press **Apply** on the host detail page, then pushes the whole integration block in one message. The agent saves it to config.yml and restarts itself. |
 
 #### Agent-Calculated Updates

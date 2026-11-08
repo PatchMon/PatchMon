@@ -294,6 +294,7 @@ Controls how and when PatchMon agents talk to the server and update themselves:
 
 - **Update interval**: how often agents perform a check-in (default: 60 minutes); hosts with the WebSocket channel open pick up interval changes live. From v2.0.3 each tick is a hash-gated check-in: the agent ships content hashes per section, and the server only requests full content for sections whose hash has changed. Steady-state cycles are a few KB instead of a few MB.
 - **Auto-update behaviour**: global on/off for automatic agent binary updates. Per-host overrides live on the host detail page.
+- **Disable apt download retries**: on by default. On apt-based hosts (Debian, Ubuntu and derivatives) running agent 2.1.8 or later, PatchMon patch runs call `apt-get upgrade` and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`, so apt does not retry a failed or redirected download. This protects patch runs against CVE-2026-109518; you still need to update `apt` itself. Turn it off only if your mirrors are unreliable: with retries off, a transient download failure fails the patch run instead of being retried. Connected agents receive a change straight away and every agent picks up the current value when it starts, replacing any per-host `apt.disable_retries` in `config.yml`. `apt-get update`, dry runs and manual or unattended-upgrades runs are not affected. The compliance scanner install always runs with retries off, whatever this setting says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
 - **Signup enabled**: whether the first-time setup wizard still serves the initial-admin endpoint.
 
 #### Agent Version
@@ -5275,6 +5276,12 @@ Effects:
 - The user's row is shown with a red **Inactive** badge in the users table.
 - A sign-in attempt with a wrong password gets the usual `Invalid credentials` message. Only someone who enters the account's correct password is told `Account is disabled`, so the message cannot be used to find out which accounts exist.
 
+Restrictions:
+
+- You cannot deactivate your own account.
+- You cannot deactivate or demote the last active `superadmin`, and if there are no active superadmins you cannot deactivate or demote the last active `admin` (`Cannot deactivate or demote the last active superadmin` / `... admin`).
+- These checks cover changes made here and through the user-management API. When SSO role sync is on, a user's role follows their identity provider groups at each SSO sign-in instead; see the operator guide's *Group-to-Role Mapping* section.
+
 To re-enable: edit and tick **Active** again.
 
 #### Deleting a User
@@ -5332,7 +5339,7 @@ Before a role can be deleted, reassign every user who holds it. Use **Settings â
 
 #### "Cannot delete the last superadmin user" / "Cannot delete the last admin user"
 
-At least one `superadmin` must always exist. If there are no superadmins at all, at least one `admin` must exist. Create a replacement first (and sign in as them to confirm the login works) before deleting the final one.
+At least one `superadmin` must always exist. If there are no superadmins at all, at least one `admin` must exist. Create a replacement first (and sign in as them to confirm the login works) before deleting the final one. The same rule applies to deactivating or demoting the last one. If administrator access has been lost entirely, see the operator guide's *Recovering administrator access* section.
 
 #### User's old role is still in effect after I changed it
 

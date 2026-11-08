@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -216,7 +217,9 @@ func TestTrustedPath(t *testing.T) {
 			t.Error("world-writable binary must be refused")
 		}
 	}
-	if err := trustedPath("/usr/bin/true", 0); err != nil {
-		t.Errorf("/usr/bin/true should be trusted: %v", err)
+	if runtime.GOOS == "darwin" {
+		if err := trustedPath("/usr/bin/true", 0); err != nil {
+			t.Errorf("/usr/bin/true should be trusted: %v", err)
+		}
 	}
 }

@@ -411,6 +411,11 @@ type HostRepository struct {
 	LastChecked  pgtype.Timestamp `json:"last_checked"`
 }
 
+type InstallState struct {
+	ID               int32            `json:"id"`
+	SetupCompletedAt pgtype.Timestamp `json:"setup_completed_at"`
+}
+
 type JobHistory struct {
 	ID            string           `json:"id"`
 	JobID         string           `json:"job_id"`
@@ -649,6 +654,7 @@ type Setting struct {
 	ComplianceScanInterval          int32            `json:"compliance_scan_interval"`
 	PackageCacheRefreshMode         string           `json:"package_cache_refresh_mode"`
 	PackageCacheRefreshMaxAge       int32            `json:"package_cache_refresh_max_age"`
+	AptDisableRetries               bool             `json:"apt_disable_retries"`
 	GithubRepoUrl                   string           `json:"github_repo_url"`
 	SshKeyPath                      *string          `json:"ssh_key_path"`
 	RepositoryType                  string           `json:"repository_type"`
