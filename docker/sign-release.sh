@@ -694,8 +694,8 @@ out="$(gh workflow run release-macos.yml -R "$repo" --ref "$tag")"
 mac_run="$(find_run release-macos.yml "$last" "$out")"
 printf '%s\n' "macOS run ${mac_run}"
 rc=0
-/usr/bin/perl -e 'alarm shift; exec @ARGV or die' 3600 "$gh_bin" run watch "$mac_run" -R "$repo" --exit-status > /dev/null || rc=$?
-[ "$rc" != 142 ] || die "macOS run ${mac_run} did not finish within 60 minutes; nothing was signed and the draft is untouched. Check the run, then start again"
+/usr/bin/perl -e '$t = shift; defined($p = fork) or die "fork: $!\n"; if (!$p) { exec @ARGV or die "exec $ARGV[0]: $!\n" } $SIG{ALRM} = sub { kill "TERM", $p; sleep 5; kill "KILL", $p; waitpid $p, 0; exit 124 }; alarm $t; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' 3600 "$gh_bin" run watch "$mac_run" -R "$repo" --exit-status > /dev/null || rc=$?
+[ "$rc" != 124 ] || die "macOS run ${mac_run} did not finish within 60 minutes; nothing was signed and the draft is untouched. Check the run, then start again"
 [ "$rc" = 0 ] || die "macOS run ${mac_run} failed; nothing was signed"
 require_jobs "$mac_run" "Build and codesign the darwin agents"
 gh run download "$mac_run" -R "$repo" -n darwin-release-agents -D "$work/darwin-ci"
