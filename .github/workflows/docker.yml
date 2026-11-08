@@ -259,8 +259,8 @@ jobs:
   # preview key; each secret is only ever placed in its own event's step.
   sign-test-build:
     name: Sign edge or preview build
-    needs: build-agents
-    if: github.ref_type != 'tag' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request_target')
+    needs: [build-agents, build-macos-pkg]
+    if: ${{ !cancelled() && needs.build-agents.result == 'success' && github.ref_type != 'tag' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request_target') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -302,6 +302,21 @@ jobs:
         with:
           name: agent-binaries
           path: agents-prebuilt/
+
+      - name: Download darwin agent binaries
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: agent-darwin-binaries
+          path: ${{ runner.temp }}/darwin/
+
+      - name: Stage darwin agent binaries by exact name
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        run: |
+          for n in patchmon-agent-darwin-arm64 patchmon-agent-darwin-amd64; do
+            if [ -f "$RUNNER_TEMP/darwin/$n" ] && [ ! -L "$RUNNER_TEMP/darwin/$n" ]; then cp "$RUNNER_TEMP/darwin/$n" agents-prebuilt/; fi
+          done
 
       - name: Build the signer and check the agents without running them
         if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
@@ -365,10 +380,8 @@ jobs:
           name: signed-content
           path: ${{ runner.temp }}/signed-content/
 
-  # Darwin binaries and the pkg need Apple tooling to be signed, so they come
-  # from here rather than the Linux agent job. Signing secrets are withheld from
-  # pull_request_target so fork code is never signed with the Developer ID. A
-  # failure here ships the image and release without macOS artefacts.
+  # Signing secrets are withheld from pull_request_target so fork code is never
+  # signed with the Developer ID. Release publish runs take darwin agents from the draft.
   build-macos-pkg:
     name: Build macOS binaries and installer package
     runs-on: macos-latest
@@ -379,6 +392,8 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository ||
       contains(join(github.event.pull_request.labels.*.name, ', '), 'approved-for-build'))
     env:
+      AGENT_EDGE_KEYS: ${{ github.ref_type != 'tag' && github.event_name != 'pull_request_target' && '1' || '' }}
+      AGENT_PREVIEW_KEYS: ${{ github.ref_type != 'tag' && github.event_name == 'pull_request_target' && '1' || '' }}
       HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
       HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
     steps:

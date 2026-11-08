@@ -1,6 +1,6 @@
 name: Codesign release macOS agents
 
-# Dispatched on the release tag by docker/sign-release.sh, which rebuilds these agents locally and signs them only if they match.
+# Build flags must match docker/sign-release.sh.
 on:
   workflow_dispatch:
 
