@@ -27,6 +27,10 @@ func TestPrivateDirDescriptor(t *testing.T) {
 		"O:BUD:P(A;OICI;FA;;;SY)",
 		"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;0x6;;;BU)",
 		"O:BAD:P(A;OICI;FA;;;WD)",
+		"O:BAD:P(A;OICI;FA;;;SY)(A;OICIIO;FA;;;BU)",
+		"O:BAD:P(A;OICI;FA;;;SY)(XA;;FA;;;BU;(Member_of {SID(BA)}))",
+		"O:BAD:P(A;OICI;FA;;;SY)(OA;;FA;;;BU)",
+		"O:BAD:P(A;OICI;FA;;;SY)(OA;;FA;;;BA)",
 	} {
 		sd, err := windows.SecurityDescriptorFromString(bad)
 		if err != nil {
@@ -88,5 +92,86 @@ func TestSecureDirHealsAnExistingDir(t *testing.T) {
 	}
 	if err := VerifySecureDir(dir); err != nil {
 		t.Errorf("directory not secure after healing: %v", err)
+	}
+}
+
+func TestDeniesAreAllowedInAPrivateDescriptor(t *testing.T) {
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(D;;FA;;;BU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivateDescriptor(sd, true); err != nil {
+		t.Fatalf("a deny entry made a private descriptor fail: %v", err)
+	}
+}
+
+func TestAgentDirLabel(t *testing.T) {
+	for sddl, want := range map[string]bool{
+		agentDirSDDL:                             true,
+		privateDirSDDL + "S:(ML;;NW;;;SI)":       true,
+		privateDirSDDL:                           false,
+		privateDirSDDL + "S:(ML;;NW;;;ME)":       false,
+		privateDirSDDL + "S:(ML;;NW;;;LW)":       false,
+		privateDirSDDL + "S:(ML;OICIIO;NW;;;HI)": false,
+	} {
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := checkAgentLabel(sd) == nil; got != want {
+			t.Errorf("%s: accepted=%v, want %v", sddl, got, want)
+		}
+	}
+}
+
+func TestEnsureAgentDirReplacesADirItDidNotCreate(t *testing.T) {
+	requireWindowsIntegration(t)
+	dir := filepath.Join(t.TempDir(), "keys")
+	if err := CreatePrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(dir, "planted")
+	if err := os.WriteFile(planted, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyAgentDir(dir); err == nil {
+		t.Fatal("a directory without the agent's label passed")
+	}
+	if err := EnsureAgentDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(planted); !os.IsNotExist(err) {
+		t.Fatalf("planted file survived: %v", err)
+	}
+	if err := VerifyAgentDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(dir, "kept")
+	if err := os.WriteFile(kept, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureAgentDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("the agent's own directory was replaced: %v", err)
+	}
+}
+
+func TestCreatePrivateFile(t *testing.T) {
+	requireWindowsIntegration(t)
+	p := filepath.Join(t.TempDir(), "f")
+	f, err := CreatePrivateFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPrivateFile(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreatePrivateFile(p); err == nil {
+		t.Fatal("an existing file was opened")
 	}
 }

@@ -508,8 +508,8 @@ jobs:
           PATCHMON_WINDOWS_INTEGRATION: "1"
         shell: bash
         run: |
-          go test -count=1 -v ./internal/keystore/...
-          go test -count=1 -v -run 'InProcessUpdate' ./cmd/patchmon-agent/commands/
+          go test -count=1 -v ./internal/keystore/... ./internal/winsec/...
+          go test -count=1 -v -run 'InProcessUpdate|UpdateAgent' ./cmd/patchmon-agent/commands/
 
       - name: Build agent binary
         working-directory: agent-source-code

@@ -99,11 +99,11 @@ func (s Store) current() (currentState, error) {
 	switch {
 	case l.newer:
 		if _, err := s.addRevocations(l, st.Revoked); err != nil {
-			return c, fmt.Errorf("could not record the helper's key state: %w", err)
+			return c, fmt.Errorf("could not record this host's key state: %w", err)
 		}
 	case l.upgraded || !sameState(st, l.st):
 		if err := s.save(st); err != nil {
-			return c, fmt.Errorf("could not record the helper's key state: %w", err)
+			return c, fmt.Errorf("could not record this host's key state: %w", err)
 		}
 	}
 	return c, nil
@@ -117,7 +117,7 @@ func (s Store) addRevocations(l loaded, revoked []string) (bool, error) {
 	}
 	for k := range fields {
 		if k != "revoked" && strings.EqualFold(k, "revoked") {
-			return false, fmt.Errorf("the helper's key state has a %q field, which would hide its revocations", k)
+			return false, fmt.Errorf("this host's key state has a %q field, which would hide its revocations", k)
 		}
 	}
 	var have []string
@@ -165,7 +165,7 @@ func (s Store) addRevocations(l loaded, revoked []string) (bool, error) {
 	}
 	for _, k := range out {
 		if !stored[k] {
-			return true, fmt.Errorf("the helper's key state did not keep the revocation of %s", k)
+			return true, fmt.Errorf("this host's key state did not keep the revocation of %s", k)
 		}
 	}
 	return true, nil
@@ -212,10 +212,15 @@ func (s Store) load() (loaded, error) {
 		return loaded{}, err
 	}
 	if !info.IsDir() {
-		return loaded{}, fmt.Errorf("%s is not a directory", s.Dir)
+		err = fmt.Errorf("%s is not a directory", s.Dir)
+	} else {
+		err = checkOwned(s.Dir, info, s.UID)
 	}
-	if err := checkOwned(s.Dir, info, s.UID); err != nil {
-		return loaded{}, err
+	if err != nil {
+		if err := replaceUntrustedDir(s.Dir, err); err != nil {
+			return loaded{}, err
+		}
+		return loaded{}, nil
 	}
 	p := filepath.Join(s.Dir, stateFile)
 	info, err = os.Lstat(p)
@@ -322,15 +327,11 @@ func (s Store) writeFile(name string, data []byte) error {
 	if err := checkOwned(s.Dir, info, s.UID); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.Dir, "."+name+"-*")
+	tmp, err := createTemp(s.Dir, "."+name+"-")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err
@@ -428,7 +429,7 @@ func (s Store) Apply(data []byte) (string, uint64, bool, error) {
 func (s Store) Trusted() (release.Trust, error) {
 	st, err := s.Load()
 	if err != nil {
-		return release.Trust{}, fmt.Errorf("the helper's key state cannot be trusted: %w", err)
+		return release.Trust{}, fmt.Errorf("this host's key state cannot be trusted: %w", err)
 	}
 	return release.Trusted().WithRoots(st, s.roots()), nil
 }
