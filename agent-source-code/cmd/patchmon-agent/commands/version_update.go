@@ -771,12 +771,16 @@ func cleanupOldBackups(executablePath string) {
 	}
 }
 
+var updateMarkerDir = func() string {
+	if runtime.GOOS == "windows" {
+		return config.WindowsDataDir()
+	}
+	return "/etc/patchmon"
+}
+
 // checkRecentUpdate checks if we updated recently to prevent update loops
 func checkRecentUpdate() error {
-	updateMarkerPath := "/etc/patchmon/.last_update_timestamp"
-	if runtime.GOOS == "windows" {
-		updateMarkerPath = config.WindowsDataDir() + `\.last_update_timestamp`
-	}
+	updateMarkerPath := filepath.Join(updateMarkerDir(), ".last_update_timestamp")
 
 	// Check if marker file exists
 	info, err := os.Lstat(updateMarkerPath)
@@ -804,12 +808,8 @@ func checkRecentUpdate() error {
 
 // markRecentUpdate creates a timestamp file to mark that we just updated
 func markRecentUpdate() {
-	updateMarkerPath := "/etc/patchmon/.last_update_timestamp"
-	markerDir := "/etc/patchmon"
-	if runtime.GOOS == "windows" {
-		markerDir = config.WindowsDataDir()
-		updateMarkerPath = markerDir + `\.last_update_timestamp`
-	}
+	markerDir := updateMarkerDir()
+	updateMarkerPath := filepath.Join(markerDir, ".last_update_timestamp")
 
 	// SECURITY: restrictive on Unix. On Windows the mode is not applied, so
 	// the marker directory inherits the ProgramData ACL; it is a hint used to
