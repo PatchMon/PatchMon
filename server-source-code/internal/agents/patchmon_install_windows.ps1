@@ -76,6 +76,316 @@ function Show-AgentLaunchFailure {
     Write-Host "   - No Windows service created, so nothing is running yet" -ForegroundColor Gray
 }
 
+$PrivateDirSddl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+$DataDirSddl = $PrivateDirSddl + "S:(ML;;NW;;;HI)"
+$PrivateFileSddl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+$PrivilegedSids = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+$AgentDirs = @("keys", "update", "winget-tmp")
+
+$PatchMonAclSource = @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+
+public static class PatchMonAcl
+{
+    const uint ReadControl = 0x00020000, WriteDac = 0x00040000, WriteOwner = 0x00080000, Delete = 0x00010000;
+    const uint FileReadAttributes = 0x80, ShareReadWrite = 0x3, OpenExisting = 3;
+    const uint NoFollow = 0x02000000 | 0x00200000;
+    const uint AttrDirectory = 0x10, AttrReparse = 0x400;
+    const uint OwnerInfo = 0x1, DaclInfo = 0x4, LabelInfo = 0x10;
+    static readonly string[] Privileged = { "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" };
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SecurityAttributes { public int Length; public IntPtr Descriptor; public int Inherit; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileInfo
+    {
+        public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint revision, out IntPtr sd, IntPtr size);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityDescriptorLength(IntPtr sd);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityInfo(IntPtr handle, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr sd);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetKernelObjectSecurity(IntPtr handle, uint info, IntPtr sd);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr p);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateDirectoryW(string path, ref SecurityAttributes sa);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(IntPtr handle, out FileInfo info);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(IntPtr handle, int infoClass, ref byte deleteFile, uint size);
+
+    static IntPtr Descriptor(string sddl)
+    {
+        IntPtr sd;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, out sd, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return sd;
+    }
+
+    static IntPtr Open(string path, uint access)
+    {
+        IntPtr h = CreateFileW(path, access, ShareReadWrite, IntPtr.Zero, OpenExisting, NoFollow, IntPtr.Zero);
+        if (h == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+        return h;
+    }
+
+    static uint Attributes(IntPtr h)
+    {
+        FileInfo info;
+        if (!GetFileInformationByHandle(h, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return info.Attributes;
+    }
+
+    static RawSecurityDescriptor Read(IntPtr h)
+    {
+        IntPtr sd;
+        uint rc = GetSecurityInfo(h, 1, OwnerInfo | DaclInfo, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+        if (rc != 0) throw new Win32Exception((int)rc);
+        try
+        {
+            byte[] raw = new byte[GetSecurityDescriptorLength(sd)];
+            Marshal.Copy(sd, raw, 0, raw.Length);
+            return new RawSecurityDescriptor(raw, 0);
+        }
+        finally { LocalFree(sd); }
+    }
+
+    static bool IsPrivileged(SecurityIdentifier sid)
+    {
+        return sid != null && Array.IndexOf(Privileged, sid.Value) >= 0;
+    }
+
+    static bool IsPrivate(RawSecurityDescriptor sd)
+    {
+        if (!IsPrivileged(sd.Owner) || sd.DiscretionaryAcl == null) return false;
+        foreach (GenericAce ace in sd.DiscretionaryAcl)
+        {
+            switch (ace.AceType)
+            {
+                case AceType.AccessDenied:
+                case AceType.AccessDeniedObject:
+                case AceType.AccessDeniedCallback:
+                case AceType.AccessDeniedCallbackObject:
+                    continue;
+                case AceType.AccessAllowed:
+                case AceType.AccessAllowedCallback:
+                    if (IsPrivileged(((KnownAce)ace).SecurityIdentifier)) continue;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    public static string Inspect(string path)
+    {
+        IntPtr h;
+        try { h = Open(path, FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 2 || e.NativeErrorCode == 3) return null;
+            throw;
+        }
+        try
+        {
+            uint a = Attributes(h);
+            if ((a & AttrReparse) != 0) return "reparse";
+            if ((a & AttrDirectory) == 0) return "file";
+        }
+        finally { CloseHandle(h); }
+        try { h = Open(path, ReadControl | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 5) return "unreadable";
+            throw;
+        }
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) return "reparse";
+            return Read(h).Owner.Value;
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static void CreateDirectory(string path, string sddl)
+    {
+        IntPtr sd = Descriptor(sddl);
+        try
+        {
+            SecurityAttributes sa = new SecurityAttributes();
+            sa.Length = Marshal.SizeOf(typeof(SecurityAttributes));
+            sa.Descriptor = sd;
+            if (!CreateDirectoryW(path, ref sa)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+        }
+        finally { LocalFree(sd); }
+    }
+
+    public static void Lock(string path, string sddl, bool requirePrivilegedOwner)
+    {
+        IntPtr h = Open(path, ReadControl | WriteDac | WriteOwner | FileReadAttributes);
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) throw new IOException(path + " is a link");
+            if (requirePrivilegedOwner && !IsPrivileged(Read(h).Owner)) throw new IOException(path + " is not owned by SYSTEM or Administrators");
+            IntPtr sd = Descriptor(sddl);
+            try
+            {
+                uint info = OwnerInfo | DaclInfo | (sddl.Contains("S:") ? LabelInfo : 0);
+                if (!SetKernelObjectSecurity(h, info, sd)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+            }
+            finally { LocalFree(sd); }
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static bool RemovePrivateTree(string path)
+    {
+        IntPtr h;
+        try { h = Open(path, Delete | ReadControl | FileReadAttributes); }
+        catch (Win32Exception e) { return e.NativeErrorCode == 2 || e.NativeErrorCode == 3; }
+        try
+        {
+            uint a = Attributes(h);
+            if ((a & AttrReparse) != 0 || (a & AttrDirectory) == 0) return MarkDeleted(h);
+            if (!IsPrivate(Read(h))) return false;
+            bool all = true;
+            foreach (string child in Directory.GetFileSystemEntries(path))
+            {
+                if (!RemovePrivateTree(child)) all = false;
+            }
+            return all && MarkDeleted(h);
+        }
+        finally { CloseHandle(h); }
+    }
+
+    static bool MarkDeleted(IntPtr h)
+    {
+        byte deleteFile = 1;
+        return SetFileInformationByHandle(h, 4, ref deleteFile, 1);
+    }
+}
+'@
+
+function Get-PathState {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::Inspect($Path)
+}
+
+function Set-PathSecurity {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Sddl, [switch]$RequirePrivilegedOwner)
+    [PatchMonAcl]::Lock($Path, $Sddl, [bool]$RequirePrivilegedOwner)
+}
+
+function New-SecureDirectory {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Sddl)
+    [PatchMonAcl]::CreateDirectory($Path, $Sddl)
+}
+
+function Remove-TreeIfPrivate {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::RemovePrivateTree($Path)
+}
+
+function Test-IsLink {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [bool]([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint)
+}
+
+function Get-ConfigDirVerdict {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [bool]$FirstInstall)
+    $state = Get-PathState -Path $Path
+    if ($null -eq $state) { return "absent" }
+    if ($FirstInstall) { return "it existed before the agent was installed" }
+    if ($state -eq "reparse") { return "it is a link" }
+    if ($state -eq "file") { return "it is not a directory" }
+    if ($PrivilegedSids -notcontains $state) { return "it is not owned by SYSTEM or Administrators" }
+    return "trusted"
+}
+
+function Move-PathNoFollow {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Destination)
+    if ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Directory) {
+        [System.IO.Directory]::Move($Path, $Destination)
+    } else {
+        [System.IO.File]::Move($Path, $Destination)
+    }
+}
+
+function Protect-ConfigEntry {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    if (Test-IsLink -Path $Path) {
+        Write-Warning "Left $Path unchanged because it is a link."
+        return
+    }
+    $isDir = [bool]([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Directory)
+    $sddl = if ($isDir) { $PrivateDirSddl } else { $PrivateFileSddl }
+    try {
+        Set-PathSecurity -Path $Path -Sddl $sddl
+    } catch {
+        Write-Warning "Could not secure $Path. It may be readable by other local users until its permissions are corrected."
+        return
+    }
+    if ($isDir) {
+        foreach ($child in [System.IO.Directory]::GetFileSystemEntries($Path)) {
+            Protect-ConfigEntry -Path $child
+        }
+    }
+}
+
+function Initialize-ConfigDir {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [bool]$FirstInstall)
+    $verdict = Get-ConfigDirVerdict -Path $Path -FirstInstall $FirstInstall
+    $aside = $null
+    if ($verdict -ne "absent" -and $verdict -ne "trusted") {
+        $aside = "$Path.untrusted-" + [guid]::NewGuid().ToString("N")
+        Write-Host "Moving $Path aside to $aside because $verdict." -ForegroundColor Yellow
+        Move-PathNoFollow -Path $Path -Destination $aside
+    }
+    if ($verdict -eq "trusted") {
+        Set-PathSecurity -Path $Path -Sddl $DataDirSddl -RequirePrivilegedOwner
+        foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($Path)) {
+            $name = [System.IO.Path]::GetFileName($entry)
+            if ($AgentDirs -contains $name -or $name -like "*.untrusted-*") { continue }
+            Protect-ConfigEntry -Path $entry
+        }
+    } else {
+        New-SecureDirectory -Path $Path -Sddl $DataDirSddl
+    }
+    return $aside
+}
+
+function Remove-UntrustedLeftovers {
+    param([Parameter(Mandatory = $true)] [string]$Path, [string]$Keep)
+    $parent = [System.IO.Path]::GetDirectoryName($Path)
+    $leaf = [System.IO.Path]::GetFileName($Path)
+    $leftovers = @([System.IO.Directory]::GetFileSystemEntries($parent, "$leaf.untrusted-*"))
+    $leftovers += @([System.IO.Directory]::GetFileSystemEntries($Path, "*.untrusted-*"))
+    foreach ($leftover in $leftovers) {
+        if ($leftover -eq $Keep) { continue }
+        if (Remove-TreeIfPrivate -Path $leftover) {
+            Write-Host "Removed $leftover, left by an earlier install." -ForegroundColor Gray
+        } else {
+            Write-Warning "Left $leftover in place: another account can change what is inside it, so it cannot be deleted safely. Check its contents and delete it by hand."
+        }
+    }
+}
+
 # Read server-injected values from environment variables
 $ServerURL     = $env:PATCHMON_SERVER_URL
 $BootstrapToken = $env:PATCHMON_BOOTSTRAP_TOKEN
@@ -167,39 +477,26 @@ Write-Host ""
 Write-Host "Creating installation directory..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Force -Path $InstallPath | Out-Null
 
-# Create config directory
-Write-Host "Creating configuration directory..." -ForegroundColor Yellow
-New-Item -ItemType Directory -Force -Path $ConfigPath | Out-Null
-
-# Lock the config dir to SYSTEM and Administrators before any secret is written.
-# The agent's own directories are never re-owned here: that would make a folder a user planted look like the agent's.
+# A config dir found on a first install, owned by a user or replaced by a link is moved aside, never adopted.
+# keys, update and winget-tmp are never re-owned here: the agent trusts them only by the label it set itself.
 Write-Host "Securing configuration directory..." -ForegroundColor Yellow
-$agentDirs = @("keys", "update", "winget-tmp")
 try {
-    & icacls $ConfigPath /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /C | Out-Null
-    $grantExit = $LASTEXITCODE
-    & icacls $ConfigPath /setowner "*S-1-5-32-544" /C | Out-Null
-    if ($grantExit -ne 0 -or $LASTEXITCODE -ne 0) { throw "icacls reported a non-zero exit" }
-    Get-ChildItem -LiteralPath $ConfigPath -Force | Where-Object { $agentDirs -notcontains $_.Name -and $_.Name -notlike "*.untrusted-*" } | ForEach-Object {
-        & icacls $_.FullName /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T /C | Out-Null
-        $grantExit = $LASTEXITCODE
-        & icacls $_.FullName /setowner "*S-1-5-32-544" /T /C | Out-Null
-        if ($grantExit -ne 0 -or $LASTEXITCODE -ne 0) { throw "icacls reported a non-zero exit" }
+    if (-not ("PatchMonAcl" -as [type])) {
+        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
     }
+    $firstInstall = -not (Get-Service -Name "PatchMonAgent" -ErrorAction SilentlyContinue)
+    $movedAside = Initialize-ConfigDir -Path $ConfigPath -FirstInstall $firstInstall
 } catch {
-    Write-Warning "Could not fully secure $ConfigPath. Credentials may be readable by other local users until permissions are corrected."
+    Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $($_.Exception.Message)"
+    exit 1
 }
-if (-not (Get-Service -Name "PatchMonAgent" -ErrorAction SilentlyContinue)) {
-    foreach ($name in $agentDirs) {
-        $p = Join-Path $ConfigPath $name
-        if (Test-Path -LiteralPath $p) {
-            try {
-                Rename-Item -LiteralPath $p -NewName ("$name.untrusted-" + [guid]::NewGuid().ToString("N")) -Force -ErrorAction Stop
-            } catch {
-                Write-Warning "Could not move aside $p, which existed before the agent was installed. The agent will not trust it."
-            }
-        }
-    }
+try {
+    Remove-UntrustedLeftovers -Path $ConfigPath -Keep $movedAside
+} catch {
+    Write-Warning "Could not check for directories left by an earlier install: $($_.Exception.Message)"
+}
+if ($movedAside) {
+    Write-Host "The previous contents of $ConfigPath are in $movedAside. The next install removes it if only SYSTEM and Administrators can change it." -ForegroundColor Yellow
 }
 
 # Download the binary from the server
