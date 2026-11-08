@@ -65,3 +65,22 @@ func TestUpdateAgentReportsAnAgentAlreadyCurrent(t *testing.T) {
 		t.Fatal("the binary was downloaded for an agent already current")
 	}
 }
+
+func TestUpdateAgentReturnsAFailedVersionCheck(t *testing.T) {
+	fetchErr := errors.New("server unreachable")
+	fetched := 0
+	prevInfo, prevBinary := serverVersionInfo, latestBinary
+	serverVersionInfo = func() (*ServerVersionInfo, error) { return nil, fetchErr }
+	latestBinary = func() (*ServerVersionResponse, error) {
+		fetched++
+		return nil, errors.New("not reached")
+	}
+	t.Cleanup(func() { serverVersionInfo, latestBinary = prevInfo, prevBinary })
+	err := updateAgent()
+	if !errors.Is(err, fetchErr) || errors.Is(err, errUpdateSkipped) {
+		t.Fatalf("err = %v, want the version check's error", err)
+	}
+	if fetched != 0 {
+		t.Fatal("the binary was downloaded after a failed version check")
+	}
+}

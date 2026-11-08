@@ -192,16 +192,15 @@ func updateAgent() error {
 	logger.Debug("Checking server for latest version...")
 	versionInfo, err := serverVersionInfo()
 	if err != nil {
-		logger.WithError(err).Warn("Failed to get version info")
-	} else {
-		latestVersion := strings.TrimPrefix(versionInfo.LatestVersion, "v")
-		logger.WithField("current", currentVersion).WithField("latest", latestVersion).Debug("Version check")
+		return fmt.Errorf("failed to get version info: %w", err)
+	}
+	latestVersion := strings.TrimPrefix(versionInfo.LatestVersion, "v")
+	logger.WithField("current", currentVersion).WithField("latest", latestVersion).Debug("Version check")
 
-		// Check if update is actually needed
-		if currentVersion == latestVersion && !versionInfo.HasUpdate {
-			logger.WithField("version", currentVersion).Info("Agent is already at the latest version, skipping update")
-			return errAgentCurrent
-		}
+	// Check if update is actually needed
+	if currentVersion == latestVersion && !versionInfo.HasUpdate {
+		logger.WithField("version", currentVersion).Info("Agent is already at the latest version, skipping update")
+		return errAgentCurrent
 	}
 
 	signed := releaseSignatureRequired(runtime.GOOS)
