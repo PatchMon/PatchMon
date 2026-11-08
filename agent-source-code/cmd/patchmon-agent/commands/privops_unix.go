@@ -27,7 +27,9 @@ import (
 
 func installStagedAgent(ctx context.Context, signature, keyBundle string) (any, error) {
 	if keyBundle != "" {
-		if _, err := applyKeyBundle(keyBundle); err != nil {
+		if _, err := applyKeyBundle(keyBundle); errors.Is(err, keystore.ErrNewerState) {
+			logger.WithError(err).Warn("helper: recorded revocations only from the key bundle sent with the update")
+		} else if err != nil {
 			logger.WithError(err).Warn("helper: the key bundle sent with the update was not applied")
 		}
 	}
@@ -262,7 +264,9 @@ func pollRevocationURL(ctx context.Context, client *http.Client, url string, eve
 		}
 		if data, err := keystore.Fetch(ctx, client, url); err != nil {
 			logger.WithError(err).Warn("helper: could not fetch the key bundle from revocation_url")
-		} else if _, err := applyKeyBundle(string(data)); err != nil {
+		} else if _, err := applyKeyBundle(string(data)); errors.Is(err, keystore.ErrNewerState) {
+			logger.WithError(err).Warn("helper: recorded revocations only from the key bundle from revocation_url")
+		} else if err != nil {
 			logger.WithError(err).Warn("helper: the key bundle from revocation_url was refused")
 		}
 		if ctx.Err() != nil {

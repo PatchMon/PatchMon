@@ -516,3 +516,21 @@ func TestNewerStateWithACaseVariantRevokedFieldFailsClosed(t *testing.T) {
 		t.Fatalf("the state was rewritten: %s", data)
 	}
 }
+
+func TestNewerStateReportsNoChangeWhenTheFloorAlreadyRecordedTheRevocation(t *testing.T) {
+	rootSeed, rootPub := key(t)
+	_, revoked := key(t)
+	s := store(t, rootPub)
+	writeState(t, s, `{"format":99,"chains":[],"revoked":[]}`)
+	s.Embedded = func() []byte {
+		return bundle(t, rootSeed, 1, release.Statement{Op: release.OpRevoke, Key: revoked})
+	}
+	_, _, changed, err := s.Apply(bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: revoked}))
+	if !errors.Is(err, ErrNewerState) || changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	tr, err := s.Trusted()
+	if err != nil || !tr.Revoked[revoked] {
+		t.Fatalf("trust %+v %v", tr.Revoked, err)
+	}
+}

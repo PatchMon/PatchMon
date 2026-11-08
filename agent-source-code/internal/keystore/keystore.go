@@ -433,7 +433,11 @@ func (s Store) Apply(data []byte) (string, uint64, bool, error) {
 		return b.Chain, st.Serial(b.Chain, root), false, err
 	}
 	if c.file.newer {
-		added, err := s.addRevocations(c.file, next.Revoked)
+		l, err := s.load()
+		if err != nil {
+			return b.Chain, st.Serial(b.Chain, root), false, err
+		}
+		added, err := s.addRevocations(l, next.Revoked)
 		if err != nil {
 			return b.Chain, st.Serial(b.Chain, root), false, err
 		}
