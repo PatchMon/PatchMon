@@ -32,10 +32,22 @@ sha="$1"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "the reviewed commit must be a full 40-character sha"
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must be OWNER/REPO"
 kit="${PATCHMON_RELEASE_SIGNING_DIR:-$HOME/.patchmon-release-signing}"
-for tool in go awk shasum; do
+for tool in go awk shasum sed readlink dirname basename; do
   command -v "$tool" > /dev/null || die "$tool is required"
 done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
+real_path() {
+  local p="$1" t n=0
+  while [ -L "$p" ]; do
+    n=$((n + 1))
+    [ "$n" -le 40 ] || return 1
+    t="$(readlink "$p")"
+    case "$t" in /*) p="$t" ;; *) p="$(dirname "$p")/$t" ;; esac
+  done
+  printf '%s/%s\n' "$(cd "$(dirname "$p")" && pwd -P)" "$(basename "$p")"
+}
+go_bin="$(real_path "$(command -v go)")" || die "could not resolve go on PATH"
+[ -f "$go_bin" ] && [ -x "$go_bin" ] || die "${go_bin} is not an executable file"
 
 if [ "$(uname -s)" = "Darwin" ]; then
   owner_of() { stat -f %u "$1"; }
@@ -109,14 +121,37 @@ sgit -c advice.detachedHead=false checkout --quiet --detach "$sha"
 [ "$(sgit rev-parse HEAD)" = "$sha" ] || die "checkout is not at ${sha}"
 [ -z "$(sgit status --porcelain --ignored)" ] || die "checkout is not clean"
 
-want_go="go$(awk '$1 == "go" { print $2; exit }' "$src/agent-source-code/go.mod")"
+go_path="$(dirname "$go_bin"):/usr/bin:/bin"
+go_dirs="$(cd "$work" && env -i PATH="$go_path" HOME="$HOME" GOENV=off GOTOOLCHAIN=local "$go_bin" env GOPATH GOMODCACHE)" || die "could not run go env"
+mkdir -m 700 "$work/gocache"
 build() {
-  env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
+  env -i PATH="$go_path" HOME="$build_home" TMPDIR="${TMPDIR:-/tmp}" \
+    GOPATH="$(sed -n 1p <<< "$go_dirs")" GOMODCACHE="$(sed -n 2p <<< "$go_dirs")" GOCACHE="$work/gocache" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
+    GOENV=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOWORK=off CGO_ENABLED=0 GOFIPS140=off \
+    GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org GOAMD64=v1 GOARM64=v8.0 GO386=sse2 "$@"
 }
-have_go="$(cd "$src/agent-source-code" && build go env GOVERSION)"
+want_go="$(cd "$src/agent-source-code" && build "$go_bin" mod edit -json | awk -F'"' '$2 == "Go" { print "go" $4; exit }')" \
+  || die "could not read agent-source-code/go.mod at ${sha} with go mod edit"
+[[ "$want_go" =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "could not read the Go version from agent-source-code/go.mod at ${sha}"
+have_go="$(cd "$work" && build "$go_bin" env GOVERSION)" || die "could not run go env"
 [ "$have_go" = "$want_go" ] || die "go on PATH is ${have_go}; ${sha} needs ${want_go}. Put that toolchain first on PATH"
-(cd "$src/agent-source-code" && build go mod verify > /dev/null) || die "go mod verify failed"
-(cd "$src/agent-source-code" && build go build -trimpath -buildvcs=true -o "$work/patchmon-sign" ./cmd/patchmon-sign)
+go_root="$(cd "$work" && build "$go_bin" env GOROOT)" || die "could not run go env"
+[ "$(real_path "$go_root/bin/go")" = "$go_bin" ] || die "${go_bin} is not ${go_root}/bin/go; put the toolchain's own bin directory first on PATH"
+[ -f "$go_root/go.env" ] && [ ! -L "$go_root/go.env" ] || die "${go_root}/go.env is missing or not a regular file"
+while IFS= read -r l || [ -n "$l" ]; do
+  case "$l" in
+    "" | "#"* | GOPROXY=https://proxy.golang.org,direct | GOSUMDB=sum.golang.org | GOTOOLCHAIN=auto | GOTOOLCHAIN=local) ;;
+    *) die "${go_root}/go.env sets '$(printf '%s' "$l" | LC_ALL=C cat -v)'; build the kit with an unmodified Go distribution" ;;
+  esac
+done < "$go_root/go.env"
+env_names=(GOFLAGS GOEXPERIMENT GOPROXY GOSUMDB GONOSUMDB GOINSECURE GOPRIVATE GONOPROXY GOTOOLCHAIN GOFIPS140)
+go_env="$(cd "$work" && build "$go_bin" env "${env_names[@]}")" || die "could not run go env"
+[ "$go_env" = $'-mod=readonly\n\nhttps://proxy.golang.org,direct\nsum.golang.org\n\n\n\n\nlocal\noff' ] \
+  || die "go env ${env_names[*]} is not what the kit build sets. It shows:
+$(printf '%s\n' "$go_env" | LC_ALL=C cat -v)"
+(cd "$src/agent-source-code" && build "$go_bin" mod verify > /dev/null) || die "go mod verify failed"
+(cd "$src/agent-source-code" && build "$go_bin" build -trimpath -buildvcs=true -o "$work/patchmon-sign" ./cmd/patchmon-sign)
 [ -z "$(sgit status --porcelain --ignored)" ] || die "the build modified the checkout"
 cp "$src/docker/sign-release.sh" "$work/sign-release.sh"
 chmod 700 "$work/patchmon-sign" "$work/sign-release.sh"
@@ -134,7 +169,7 @@ chmod 600 "$work/kit.manifest"
 mv -f "$work/patchmon-sign" "$kit/patchmon-sign"
 mv -f "$work/sign-release.sh" "$kit/sign-release.sh"
 mv -f "$work/kit.manifest" "$kit/kit.manifest"
-echo "Installed the signing kit from ${sha} (${have_go}) into ${kit}"
+echo "Installed the signing kit from ${sha} (${have_go}, ${go_bin}) into ${kit}"
 cat "$kit/kit.manifest"
 
 pin_from_source() {
