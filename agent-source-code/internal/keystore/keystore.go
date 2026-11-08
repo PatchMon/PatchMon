@@ -1,6 +1,4 @@
-//go:build !windows
-
-// Package keystore keeps the key statements the privileged helper has accepted from root-signed bundles.
+// Package keystore keeps the key statements this host has accepted from root-signed bundles.
 package keystore
 
 import (
@@ -19,14 +17,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"patchmon-agent/internal/release"
 )
-
-// Dir holds the helper's key state. Only root may read or write it.
-const Dir = "/var/lib/patchmon-helper"
 
 const (
 	stateFile     = "keys.state"
@@ -51,9 +45,9 @@ type Store struct {
 	Embedded func() []byte
 }
 
-// Default is the helper's store.
+// Default is this host's store: the helper's on Linux, shared with a root agent, and the agent's elsewhere.
 func Default() Store {
-	return Store{Dir: Dir, UID: 0}
+	return Store{Dir: DefaultDir(), UID: 0}
 }
 
 func (s Store) roots() []ed25519.PublicKey {
@@ -61,17 +55,6 @@ func (s Store) roots() []ed25519.PublicKey {
 		return s.Roots()
 	}
 	return release.RootPublicKeys()
-}
-
-func checkOwned(info fs.FileInfo, uid int, what string) error {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != uid {
-		return fmt.Errorf("%s is not owned by uid %d", what, uid)
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s is accessible to group or others", what)
-	}
-	return nil
 }
 
 func (s Store) embedded() []byte {
@@ -231,7 +214,7 @@ func (s Store) load() (loaded, error) {
 	if !info.IsDir() {
 		return loaded{}, fmt.Errorf("%s is not a directory", s.Dir)
 	}
-	if err := checkOwned(info, s.UID, s.Dir); err != nil {
+	if err := checkOwned(s.Dir, info, s.UID); err != nil {
 		return loaded{}, err
 	}
 	p := filepath.Join(s.Dir, stateFile)
@@ -245,7 +228,7 @@ func (s Store) load() (loaded, error) {
 	if !info.Mode().IsRegular() || info.Size() > maxStateBytes {
 		return loaded{}, fmt.Errorf("%s is not a regular file", p)
 	}
-	if err := checkOwned(info, s.UID, p); err != nil {
+	if err := checkOwned(p, info, s.UID); err != nil {
 		return loaded{}, err
 	}
 	data, err := os.ReadFile(p)
@@ -326,7 +309,7 @@ func (s Store) save(st release.KeyState) error {
 }
 
 func (s Store) writeFile(name string, data []byte) error {
-	if err := os.Mkdir(s.Dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := makeDir(s.Dir); err != nil {
 		return err
 	}
 	info, err := os.Lstat(s.Dir)
@@ -336,7 +319,7 @@ func (s Store) writeFile(name string, data []byte) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", s.Dir)
 	}
-	if err := checkOwned(info, s.UID, s.Dir); err != nil {
+	if err := checkOwned(s.Dir, info, s.UID); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(s.Dir, "."+name+"-*")
@@ -362,15 +345,7 @@ func (s Store) writeFile(name string, data []byte) error {
 	if err := os.Rename(tmp.Name(), filepath.Join(s.Dir, name)); err != nil {
 		return err
 	}
-	d, err := os.Open(s.Dir)
-	if err != nil {
-		return err
-	}
-	if err := d.Sync(); err != nil {
-		_ = d.Close()
-		return err
-	}
-	return d.Close()
+	return syncDir(s.Dir)
 }
 
 // LastFetch returns when revocation_url was last fetched, or the zero time.
@@ -378,12 +353,12 @@ func (s Store) LastFetch() time.Time {
 	mu.Lock()
 	defer mu.Unlock()
 	info, err := os.Lstat(s.Dir)
-	if err != nil || !info.IsDir() || checkOwned(info, s.UID, s.Dir) != nil {
+	if err != nil || !info.IsDir() || checkOwned(s.Dir, info, s.UID) != nil {
 		return time.Time{}
 	}
 	p := filepath.Join(s.Dir, lastFetchFile)
 	info, err = os.Lstat(p)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 || checkOwned(info, s.UID, p) != nil {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 || checkOwned(p, info, s.UID) != nil {
 		return time.Time{}
 	}
 	data, err := os.ReadFile(p)

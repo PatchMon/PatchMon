@@ -15,7 +15,7 @@ func TestPrivateDirDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkPrivateDescriptor(sd); err != nil {
+	if err := checkPrivateDescriptor(sd, true); err != nil {
 		t.Fatalf("the agent's own descriptor fails its check: %v", err)
 	}
 	owner, _, _ := sd.Owner()
@@ -32,8 +32,30 @@ func TestPrivateDirDescriptor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if checkPrivateDescriptor(sd) == nil {
+		if checkPrivateDescriptor(sd, true) == nil {
 			t.Errorf("%s passed the check", bad)
+		}
+	}
+}
+
+func TestPrivateFileDescriptorMayInherit(t *testing.T) {
+	inherited, err := windows.SecurityDescriptorFromString("O:SYD:(A;ID;FA;;;SY)(A;ID;FA;;;BA)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivateDescriptor(inherited, false); err != nil {
+		t.Fatalf("a file inheriting a private DACL failed: %v", err)
+	}
+	if checkPrivateDescriptor(inherited, true) == nil {
+		t.Fatal("an inherited DACL passed the directory check")
+	}
+	for _, bad := range []string{"O:BUD:(A;ID;FA;;;SY)", "O:SYD:(A;ID;FA;;;SY)(A;ID;0x6;;;BU)"} {
+		sd, err := windows.SecurityDescriptorFromString(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checkPrivateDescriptor(sd, false) == nil {
+			t.Errorf("%s passed the file check", bad)
 		}
 	}
 }

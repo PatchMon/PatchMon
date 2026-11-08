@@ -174,10 +174,21 @@ func VerifySecureDir(path string) error {
 	if err != nil {
 		return err
 	}
-	return checkPrivateDescriptor(sd)
+	return checkPrivateDescriptor(sd, true)
 }
 
-func checkPrivateDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
+// VerifyPrivateFile reports an error unless path is owned by SYSTEM,
+// Administrators or TrustedInstaller and grants access to no one else. Its
+// permissions may be inherited, for a file inside a directory VerifySecureDir accepts.
+func VerifyPrivateFile(path string) error {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	return checkPrivateDescriptor(sd, false)
+}
+
+func checkPrivateDescriptor(sd *windows.SECURITY_DESCRIPTOR, protected bool) error {
 	owner, _, err := sd.Owner()
 	if err != nil {
 		return err
@@ -189,7 +200,7 @@ func checkPrivateDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 	if err != nil {
 		return err
 	}
-	if control&windows.SE_DACL_PROTECTED == 0 {
+	if protected && control&windows.SE_DACL_PROTECTED == 0 {
 		return errors.New("its permissions are inherited")
 	}
 	dacl, _, err := sd.DACL()
