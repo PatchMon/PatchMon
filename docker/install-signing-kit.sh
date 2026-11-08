@@ -35,7 +35,7 @@ sha="$1"
 kit="${PATCHMON_RELEASE_SIGNING_DIR:-$HOME/.patchmon-release-signing}"
 go_on_path="$(command -v go)" || die "go is required"
 export PATH=/usr/bin:/bin
-for tool in awk shasum sed cut tr wc readlink dirname basename stat mktemp; do
+for tool in awk shasum sed cut tr wc readlink dirname basename stat mktemp cp mv; do
   command -v "$tool" > /dev/null || die "$tool is required in /usr/bin or /bin"
 done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
@@ -91,7 +91,8 @@ fi
 
 work="$(mktemp -d)"
 work="$(cd "$work" && pwd -P)"
-trap 'rm -rf "$work"' EXIT
+stage=""
+trap 'rm -rf "$work" ${stage:+"$stage"}' EXIT
 build_home="$work/home"
 mkdir -m 700 "$build_home"
 cleangit() {
@@ -152,6 +153,10 @@ while IFS= read -r p; do
 done <<< "$paths"
 [ "$(sgit hash-object --no-filters --stdin-paths <<< "$paths")" = "$(awk '{ print $2 }' <<< "$listing")" ] \
   || die "the checkout of ${sha} differs from the committed bytes; a .gitattributes rule changes the signing kit sources on checkout"
+# shellcheck disable=SC2086
+binaries="$(sgit diff --numstat --no-renames "$(sgit hash-object -t tree /dev/null)" "$sha" -- $review_paths \
+  | awk -F'\t' '$1 == "-" && $3 != "agent-source-code/internal/release/keys.bundle" { print $3 }')"
+[ -z "$binaries" ] || die "these signing kit sources at ${sha} are binary, which the review cannot show: $(printf '%s\n' "$binaries" | LC_ALL=C cat -v)"
 
 go_path="$(dirname "$go_bin"):/usr/bin:/bin"
 go_dirs="$(cd "$work" && env -i PATH="$go_path" HOME="$HOME" GOENV=off GOTOOLCHAIN=local "$go_bin" env GOPATH GOMODCACHE)" || die "could not run go env"
@@ -237,10 +242,12 @@ chmod 700 "$work/patchmon-sign" "$work/sign-release.sh" "$work/install-signing-k
 } > "$work/kit.manifest"
 chmod 600 "$work/kit.manifest"
 
-mv -f "$work/patchmon-sign" "$kit/patchmon-sign"
-mv -f "$work/sign-release.sh" "$kit/sign-release.sh"
-mv -f "$work/install-signing-kit.sh" "$kit/install-signing-kit.sh"
-mv -f "$work/kit.manifest" "$kit/kit.manifest"
+stage="$(mktemp -d "$kit/.install.XXXXXX")"
+cp -p "$work/patchmon-sign" "$work/sign-release.sh" "$work/install-signing-kit.sh" "$work/kit.manifest" "$stage/"
+mv -f "$stage/patchmon-sign" "$kit/patchmon-sign"
+mv -f "$stage/sign-release.sh" "$kit/sign-release.sh"
+mv -f "$stage/install-signing-kit.sh" "$kit/install-signing-kit.sh"
+mv -f "$stage/kit.manifest" "$kit/kit.manifest"
 echo "Installed the signing kit from ${sha} (${have_go}, ${go_bin}) into ${kit}"
 cat "$kit/kit.manifest"
 
