@@ -84,6 +84,7 @@ $AgentDirs = @("keys", "update", "winget-tmp")
 
 $PatchMonAclSource = @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -97,6 +98,7 @@ public static class PatchMonAcl
     const uint NoFollow = 0x02000000 | 0x00200000;
     const uint AttrDirectory = 0x10, AttrReparse = 0x400;
     const uint OwnerInfo = 0x1, DaclInfo = 0x4, LabelInfo = 0x10;
+    const int MandatoryLabelAce = 0x11, HighIntegrityRid = 0x3000;
     static readonly string[] Privileged = { "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" };
 
     [StructLayout(LayoutKind.Sequential)]
@@ -223,6 +225,46 @@ public static class PatchMonAcl
         finally { CloseHandle(h); }
     }
 
+    public static bool LabelIsHigh(byte[] sd)
+    {
+        if (sd == null || sd.Length < 20 || (BitConverter.ToUInt16(sd, 2) & 0x8010) != 0x8010) return false;
+        int acl = (int)BitConverter.ToUInt32(sd, 12);
+        if (acl < 20 || acl + 8 > sd.Length) return false;
+        int count = BitConverter.ToUInt16(sd, acl + 4), ace = acl + 8;
+        for (int i = 0; i < count; i++)
+        {
+            if (ace + 4 > sd.Length) return false;
+            int type = sd[ace], flags = sd[ace + 1], size = BitConverter.ToUInt16(sd, ace + 2);
+            if (size < 4 || ace + size > sd.Length) return false;
+            int sid = ace + 8;
+            if (type == MandatoryLabelAce && (flags & 0x18) == 0 && size >= 20 && sd[sid + 1] == 1 &&
+                sd[sid + 2] == 0 && sd[sid + 3] == 0 && sd[sid + 4] == 0 && sd[sid + 5] == 0 && sd[sid + 6] == 0 && sd[sid + 7] == 16 &&
+                BitConverter.ToUInt32(sd, sid + 8) >= HighIntegrityRid) return true;
+            ace += size;
+        }
+        return false;
+    }
+
+    public static bool HasAgentLabel(string path)
+    {
+        IntPtr h = Open(path, ReadControl | FileReadAttributes);
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) return false;
+            IntPtr sd;
+            uint rc = GetSecurityInfo(h, 1, LabelInfo, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+            if (rc != 0) throw new Win32Exception((int)rc);
+            try
+            {
+                byte[] raw = new byte[GetSecurityDescriptorLength(sd)];
+                Marshal.Copy(sd, raw, 0, raw.Length);
+                return LabelIsHigh(raw);
+            }
+            finally { LocalFree(sd); }
+        }
+        finally { CloseHandle(h); }
+    }
+
     public static void CreateDirectory(string path, string sddl)
     {
         IntPtr sd = Descriptor(sddl);
@@ -254,22 +296,71 @@ public static class PatchMonAcl
         finally { CloseHandle(h); }
     }
 
-    public static bool RemovePrivateTree(string path)
+    public static string LockEntry(string path, string dirSddl, string fileSddl)
     {
         IntPtr h;
-        try { h = Open(path, Delete | ReadControl | FileReadAttributes); }
-        catch (Win32Exception e) { return e.NativeErrorCode == 2 || e.NativeErrorCode == 3; }
+        try { h = Open(path, ReadControl | WriteDac | WriteOwner | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 5) return "foreign";
+            throw;
+        }
         try
         {
             uint a = Attributes(h);
-            if ((a & AttrReparse) != 0 || (a & AttrDirectory) == 0) return MarkDeleted(h);
-            if (!IsPrivate(Read(h))) return false;
-            bool all = true;
-            foreach (string child in Directory.GetFileSystemEntries(path))
+            if ((a & AttrReparse) != 0) return "reparse";
+            if (!IsPrivileged(Read(h).Owner)) return "foreign";
+            bool dir = (a & AttrDirectory) != 0;
+            IntPtr sd = Descriptor(dir ? dirSddl : fileSddl);
+            try
             {
-                if (!RemovePrivateTree(child)) all = false;
+                if (!SetKernelObjectSecurity(h, OwnerInfo | DaclInfo, sd)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
             }
-            return all && MarkDeleted(h);
+            finally { LocalFree(sd); }
+            return dir ? "dir" : "file";
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static bool RemovePrivateTree(string path)
+    {
+        return RemovePrivateTree(path, null);
+    }
+
+    public static bool RemovePrivateTree(string path, List<string> left)
+    {
+        IntPtr h;
+        try { h = Open(path, Delete | ReadControl | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 2 || e.NativeErrorCode == 3) return true;
+            if (left != null) left.Add(path);
+            return false;
+        }
+        try
+        {
+            uint a = Attributes(h);
+            bool removed;
+            if ((a & AttrReparse) != 0 || (a & AttrDirectory) == 0)
+            {
+                removed = MarkDeleted(h);
+            }
+            else if (!IsPrivate(Read(h)))
+            {
+                removed = false;
+            }
+            else
+            {
+                bool all = true;
+                foreach (string child in Directory.GetFileSystemEntries(path))
+                {
+                    if (!RemovePrivateTree(child, left)) all = false;
+                }
+                if (!all) return false;
+                removed = MarkDeleted(h);
+            }
+            if (!removed && left != null) left.Add(path);
+            return removed;
         }
         finally { CloseHandle(h); }
     }
@@ -287,9 +378,19 @@ function Get-PathState {
     return [PatchMonAcl]::Inspect($Path)
 }
 
+function Test-HasAgentLabel {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::HasAgentLabel($Path)
+}
+
 function Set-PathSecurity {
     param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Sddl, [switch]$RequirePrivilegedOwner)
     [PatchMonAcl]::Lock($Path, $Sddl, [bool]$RequirePrivilegedOwner)
+}
+
+function Protect-PathEntry {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::LockEntry($Path, $PrivateDirSddl, $PrivateFileSddl)
 }
 
 function New-SecureDirectory {
@@ -302,10 +403,7 @@ function Remove-TreeIfPrivate {
     return [PatchMonAcl]::RemovePrivateTree($Path)
 }
 
-function Test-IsLink {
-    param([Parameter(Mandatory = $true)] [string]$Path)
-    return [bool]([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::ReparsePoint)
-}
+$UnlabelledVerdict = "it has no integrity label, so an earlier installer may have adopted a folder a local user created"
 
 function Get-ConfigDirVerdict {
     param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [bool]$FirstInstall)
@@ -315,6 +413,7 @@ function Get-ConfigDirVerdict {
     if ($state -eq "reparse") { return "it is a link" }
     if ($state -eq "file") { return "it is not a directory" }
     if ($PrivilegedSids -notcontains $state) { return "it is not owned by SYSTEM or Administrators" }
+    if (-not (Test-HasAgentLabel -Path $Path)) { return $UnlabelledVerdict }
     return "trusted"
 }
 
@@ -328,44 +427,64 @@ function Move-PathNoFollow {
 }
 
 function Protect-ConfigEntry {
-    param([Parameter(Mandatory = $true)] [string]$Path)
-    if (Test-IsLink -Path $Path) {
-        Write-Warning "Left $Path unchanged because it is a link."
-        return
-    }
-    $isDir = [bool]([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Directory)
-    $sddl = if ($isDir) { $PrivateDirSddl } else { $PrivateFileSddl }
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Root)
     try {
-        Set-PathSecurity -Path $Path -Sddl $sddl
+        $state = Protect-PathEntry -Path $Path
     } catch {
         Write-Warning "Could not secure $Path. It may be readable by other local users until its permissions are corrected."
         return
     }
-    if ($isDir) {
+    if ($state -eq "reparse") {
+        Write-Warning "Left $Path unchanged because it is a link."
+        return
+    }
+    if ($state -eq "foreign") {
+        $aside = Join-Path $Root ([System.IO.Path]::GetFileName($Path) + ".untrusted-" + [guid]::NewGuid().ToString("N"))
+        try {
+            Move-PathNoFollow -Path $Path -Destination $aside
+            Write-Warning "Moved $Path to $aside because SYSTEM or Administrators do not own it."
+        } catch {
+            Write-Warning "Could not move $Path aside, and SYSTEM or Administrators do not own it: $($_.Exception.Message)"
+        }
+        return
+    }
+    if ($state -eq "dir") {
         foreach ($child in [System.IO.Directory]::GetFileSystemEntries($Path)) {
-            Protect-ConfigEntry -Path $child
+            if ([System.IO.Path]::GetFileName($child) -like "*.untrusted-*") { continue }
+            Protect-ConfigEntry -Path $child -Root $Root
         }
     }
 }
 
 function Initialize-ConfigDir {
-    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [bool]$FirstInstall)
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [bool]$FirstInstall, [Parameter(Mandatory = $true)] [bool]$HaveCredentials)
     $verdict = Get-ConfigDirVerdict -Path $Path -FirstInstall $FirstInstall
+    if ($verdict -eq $UnlabelledVerdict -and -not $HaveCredentials) {
+        throw "$Path must be rebuilt because $verdict, and this run has no API credentials to configure the new one with. Nothing was changed. Run the install command from PatchMon, which carries an enrolment token."
+    }
     $aside = $null
     if ($verdict -ne "absent" -and $verdict -ne "trusted") {
         $aside = "$Path.untrusted-" + [guid]::NewGuid().ToString("N")
         Write-Host "Moving $Path aside to $aside because $verdict." -ForegroundColor Yellow
-        Move-PathNoFollow -Path $Path -Destination $aside
+        try {
+            Move-PathNoFollow -Path $Path -Destination $aside
+        } catch {
+            throw "Could not move $Path aside: $($_.Exception.Message) A process has something inside it open. With the PatchMon service stopped, that may be another local account holding it to block the install. Find the process holding it (Resource Monitor, Associated Handles), end it and run the installer again."
+        }
     }
     if ($verdict -eq "trusted") {
         Set-PathSecurity -Path $Path -Sddl $DataDirSddl -RequirePrivilegedOwner
         foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($Path)) {
             $name = [System.IO.Path]::GetFileName($entry)
             if ($AgentDirs -contains $name -or $name -like "*.untrusted-*") { continue }
-            Protect-ConfigEntry -Path $entry
+            Protect-ConfigEntry -Path $entry -Root $Path
         }
     } else {
-        New-SecureDirectory -Path $Path -Sddl $DataDirSddl
+        try {
+            New-SecureDirectory -Path $Path -Sddl $DataDirSddl
+        } catch {
+            throw "Could not create ${Path}: $($_.Exception.Message) If it exists again, something recreated it after it was moved aside, possibly another local account blocking the install. Find what creates it and run the installer again."
+        }
     }
     return $aside
 }
@@ -477,28 +596,6 @@ Write-Host ""
 Write-Host "Creating installation directory..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Force -Path $InstallPath | Out-Null
 
-# A config dir found on a first install, owned by a user or replaced by a link is moved aside, never adopted.
-# keys, update and winget-tmp are never re-owned here: the agent trusts them only by the label it set itself.
-Write-Host "Securing configuration directory..." -ForegroundColor Yellow
-try {
-    if (-not ("PatchMonAcl" -as [type])) {
-        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
-    }
-    $firstInstall = -not (Get-Service -Name "PatchMonAgent" -ErrorAction SilentlyContinue)
-    $movedAside = Initialize-ConfigDir -Path $ConfigPath -FirstInstall $firstInstall
-} catch {
-    Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $($_.Exception.Message)"
-    exit 1
-}
-try {
-    Remove-UntrustedLeftovers -Path $ConfigPath -Keep $movedAside
-} catch {
-    Write-Warning "Could not check for directories left by an earlier install: $($_.Exception.Message)"
-}
-if ($movedAside) {
-    Write-Host "The previous contents of $ConfigPath are in $movedAside. The next install removes it if only SYSTEM and Administrators can change it." -ForegroundColor Yellow
-}
-
 # Download the binary from the server
 Write-Host "Downloading PatchMon agent..." -ForegroundColor Yellow
 try {
@@ -514,7 +611,7 @@ try {
     exit 1
 }
 
-# Stop existing agent if running (so we can replace the binary)
+# Stop existing agent if running (so we can replace the binary and it holds nothing open in the config directory)
 $serviceName = "PatchMonAgent"
 if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
     Write-Host "Stopping existing PatchMon Agent service..." -ForegroundColor Yellow
@@ -523,6 +620,28 @@ if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
 }
 Get-Process -Name "patchmon-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
+
+# A config dir found on a first install, owned by a user, replaced by a link or without the installer's label is moved
+# aside, never adopted. keys, update and winget-tmp are never re-owned here: the agent trusts them only by their label.
+Write-Host "Securing configuration directory..." -ForegroundColor Yellow
+$firstInstall = -not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)
+try {
+    if (-not ("PatchMonAcl" -as [type])) {
+        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
+    }
+    $movedAside = Initialize-ConfigDir -Path $ConfigPath -FirstInstall $firstInstall -HaveCredentials ([bool]($APIID -and $APIKey))
+} catch {
+    Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $($_.Exception.Message) The PatchMon service, if installed, is stopped."
+    exit 1
+}
+try {
+    Remove-UntrustedLeftovers -Path $ConfigPath -Keep $movedAside
+} catch {
+    Write-Warning "Could not check for directories left by an earlier install: $($_.Exception.Message)"
+}
+if ($movedAside) {
+    Write-Host "The previous contents of $ConfigPath are in $movedAside, including any old credentials.yml. Nothing from it is reused: configuration and credentials are written from this install command. The next install removes it if only SYSTEM and Administrators can change it." -ForegroundColor Yellow
+}
 
 # Copy to installation directory
 Write-Host "Installing agent to $targetPath..." -ForegroundColor Yellow

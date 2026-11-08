@@ -52,6 +52,347 @@ function Write-Error-Msg {
     Write-Host "[X] ERROR: $Message" -ForegroundColor Red
 }
 
+$PrivilegedSids = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+
+$PatchMonAclSource = @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+
+public static class PatchMonAcl
+{
+    const uint ReadControl = 0x00020000, WriteDac = 0x00040000, WriteOwner = 0x00080000, Delete = 0x00010000;
+    const uint FileReadAttributes = 0x80, ShareReadWrite = 0x3, OpenExisting = 3;
+    const uint NoFollow = 0x02000000 | 0x00200000;
+    const uint AttrDirectory = 0x10, AttrReparse = 0x400;
+    const uint OwnerInfo = 0x1, DaclInfo = 0x4, LabelInfo = 0x10;
+    const int MandatoryLabelAce = 0x11, HighIntegrityRid = 0x3000;
+    static readonly string[] Privileged = { "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" };
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SecurityAttributes { public int Length; public IntPtr Descriptor; public int Inherit; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileInfo
+    {
+        public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint revision, out IntPtr sd, IntPtr size);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityDescriptorLength(IntPtr sd);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityInfo(IntPtr handle, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr sd);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetKernelObjectSecurity(IntPtr handle, uint info, IntPtr sd);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr p);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateDirectoryW(string path, ref SecurityAttributes sa);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(IntPtr handle, out FileInfo info);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(IntPtr handle, int infoClass, ref byte deleteFile, uint size);
+
+    static IntPtr Descriptor(string sddl)
+    {
+        IntPtr sd;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, out sd, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return sd;
+    }
+
+    static IntPtr Open(string path, uint access)
+    {
+        IntPtr h = CreateFileW(path, access, ShareReadWrite, IntPtr.Zero, OpenExisting, NoFollow, IntPtr.Zero);
+        if (h == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+        return h;
+    }
+
+    static uint Attributes(IntPtr h)
+    {
+        FileInfo info;
+        if (!GetFileInformationByHandle(h, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return info.Attributes;
+    }
+
+    static RawSecurityDescriptor Read(IntPtr h)
+    {
+        IntPtr sd;
+        uint rc = GetSecurityInfo(h, 1, OwnerInfo | DaclInfo, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+        if (rc != 0) throw new Win32Exception((int)rc);
+        try
+        {
+            byte[] raw = new byte[GetSecurityDescriptorLength(sd)];
+            Marshal.Copy(sd, raw, 0, raw.Length);
+            return new RawSecurityDescriptor(raw, 0);
+        }
+        finally { LocalFree(sd); }
+    }
+
+    static bool IsPrivileged(SecurityIdentifier sid)
+    {
+        return sid != null && Array.IndexOf(Privileged, sid.Value) >= 0;
+    }
+
+    static bool IsPrivate(RawSecurityDescriptor sd)
+    {
+        if (!IsPrivileged(sd.Owner) || sd.DiscretionaryAcl == null) return false;
+        foreach (GenericAce ace in sd.DiscretionaryAcl)
+        {
+            switch (ace.AceType)
+            {
+                case AceType.AccessDenied:
+                case AceType.AccessDeniedObject:
+                case AceType.AccessDeniedCallback:
+                case AceType.AccessDeniedCallbackObject:
+                    continue;
+                case AceType.AccessAllowed:
+                case AceType.AccessAllowedCallback:
+                    if (IsPrivileged(((KnownAce)ace).SecurityIdentifier)) continue;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    public static string Inspect(string path)
+    {
+        IntPtr h;
+        try { h = Open(path, FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 2 || e.NativeErrorCode == 3) return null;
+            throw;
+        }
+        try
+        {
+            uint a = Attributes(h);
+            if ((a & AttrReparse) != 0) return "reparse";
+            if ((a & AttrDirectory) == 0) return "file";
+        }
+        finally { CloseHandle(h); }
+        try { h = Open(path, ReadControl | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 5) return "unreadable";
+            throw;
+        }
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) return "reparse";
+            return Read(h).Owner.Value;
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static bool LabelIsHigh(byte[] sd)
+    {
+        if (sd == null || sd.Length < 20 || (BitConverter.ToUInt16(sd, 2) & 0x8010) != 0x8010) return false;
+        int acl = (int)BitConverter.ToUInt32(sd, 12);
+        if (acl < 20 || acl + 8 > sd.Length) return false;
+        int count = BitConverter.ToUInt16(sd, acl + 4), ace = acl + 8;
+        for (int i = 0; i < count; i++)
+        {
+            if (ace + 4 > sd.Length) return false;
+            int type = sd[ace], flags = sd[ace + 1], size = BitConverter.ToUInt16(sd, ace + 2);
+            if (size < 4 || ace + size > sd.Length) return false;
+            int sid = ace + 8;
+            if (type == MandatoryLabelAce && (flags & 0x18) == 0 && size >= 20 && sd[sid + 1] == 1 &&
+                sd[sid + 2] == 0 && sd[sid + 3] == 0 && sd[sid + 4] == 0 && sd[sid + 5] == 0 && sd[sid + 6] == 0 && sd[sid + 7] == 16 &&
+                BitConverter.ToUInt32(sd, sid + 8) >= HighIntegrityRid) return true;
+            ace += size;
+        }
+        return false;
+    }
+
+    public static bool HasAgentLabel(string path)
+    {
+        IntPtr h = Open(path, ReadControl | FileReadAttributes);
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) return false;
+            IntPtr sd;
+            uint rc = GetSecurityInfo(h, 1, LabelInfo, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+            if (rc != 0) throw new Win32Exception((int)rc);
+            try
+            {
+                byte[] raw = new byte[GetSecurityDescriptorLength(sd)];
+                Marshal.Copy(sd, raw, 0, raw.Length);
+                return LabelIsHigh(raw);
+            }
+            finally { LocalFree(sd); }
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static void CreateDirectory(string path, string sddl)
+    {
+        IntPtr sd = Descriptor(sddl);
+        try
+        {
+            SecurityAttributes sa = new SecurityAttributes();
+            sa.Length = Marshal.SizeOf(typeof(SecurityAttributes));
+            sa.Descriptor = sd;
+            if (!CreateDirectoryW(path, ref sa)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+        }
+        finally { LocalFree(sd); }
+    }
+
+    public static void Lock(string path, string sddl, bool requirePrivilegedOwner)
+    {
+        IntPtr h = Open(path, ReadControl | WriteDac | WriteOwner | FileReadAttributes);
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) throw new IOException(path + " is a link");
+            if (requirePrivilegedOwner && !IsPrivileged(Read(h).Owner)) throw new IOException(path + " is not owned by SYSTEM or Administrators");
+            IntPtr sd = Descriptor(sddl);
+            try
+            {
+                uint info = OwnerInfo | DaclInfo | (sddl.Contains("S:") ? LabelInfo : 0);
+                if (!SetKernelObjectSecurity(h, info, sd)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+            }
+            finally { LocalFree(sd); }
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static string LockEntry(string path, string dirSddl, string fileSddl)
+    {
+        IntPtr h;
+        try { h = Open(path, ReadControl | WriteDac | WriteOwner | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 5) return "foreign";
+            throw;
+        }
+        try
+        {
+            uint a = Attributes(h);
+            if ((a & AttrReparse) != 0) return "reparse";
+            if (!IsPrivileged(Read(h).Owner)) return "foreign";
+            bool dir = (a & AttrDirectory) != 0;
+            IntPtr sd = Descriptor(dir ? dirSddl : fileSddl);
+            try
+            {
+                if (!SetKernelObjectSecurity(h, OwnerInfo | DaclInfo, sd)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+            }
+            finally { LocalFree(sd); }
+            return dir ? "dir" : "file";
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static bool RemovePrivateTree(string path)
+    {
+        return RemovePrivateTree(path, null);
+    }
+
+    public static bool RemovePrivateTree(string path, List<string> left)
+    {
+        IntPtr h;
+        try { h = Open(path, Delete | ReadControl | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 2 || e.NativeErrorCode == 3) return true;
+            if (left != null) left.Add(path);
+            return false;
+        }
+        try
+        {
+            uint a = Attributes(h);
+            bool removed;
+            if ((a & AttrReparse) != 0 || (a & AttrDirectory) == 0)
+            {
+                removed = MarkDeleted(h);
+            }
+            else if (!IsPrivate(Read(h)))
+            {
+                removed = false;
+            }
+            else
+            {
+                bool all = true;
+                foreach (string child in Directory.GetFileSystemEntries(path))
+                {
+                    if (!RemovePrivateTree(child, left)) all = false;
+                }
+                if (!all) return false;
+                removed = MarkDeleted(h);
+            }
+            if (!removed && left != null) left.Add(path);
+            return removed;
+        }
+        finally { CloseHandle(h); }
+    }
+
+    static bool MarkDeleted(IntPtr h)
+    {
+        byte deleteFile = 1;
+        return SetFileInformationByHandle(h, 4, ref deleteFile, 1);
+    }
+}
+'@
+
+function Get-PathState {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::Inspect($Path)
+}
+
+function Remove-TreeNoFollow {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [System.Collections.Generic.List[string]]$Left)
+    return [PatchMonAcl]::RemovePrivateTree($Path, $Left)
+}
+
+function Remove-ConfigDir {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    $state = Get-PathState -Path $Path
+    if ($null -eq $state) {
+        Write-Info "Configuration directory not found"
+        return
+    }
+    if ($state -eq "reparse" -or $state -eq "file") {
+        $left = [System.Collections.Generic.List[string]]::new()
+        if (Remove-TreeNoFollow -Path $Path -Left $left) {
+            Write-Success "Removed $Path, which was a link or a file and not the agent's directory; nothing it pointed to was touched"
+        } else {
+            Write-Warn "Could not remove $Path, which is a link or a file and not the agent's directory. Delete it by hand"
+        }
+        return
+    }
+    if ($PrivilegedSids -notcontains $state) {
+        Write-Warn "Left $Path in place: SYSTEM or Administrators do not own it, so another account may have created it. Check its contents and delete it by hand"
+        return
+    }
+    Write-Warn "Removing configuration directory: $Path"
+    $left = [System.Collections.Generic.List[string]]::new()
+    if (Remove-TreeNoFollow -Path $Path -Left $left) {
+        Write-Success "Configuration directory removed"
+        return
+    }
+    Write-Warn "Some of $Path was left in place because another account can change it, so it cannot be deleted safely. Links inside were removed without following them. Check these and delete them by hand:"
+    foreach ($item in $left) {
+        Write-Host "   $item" -ForegroundColor Gray
+    }
+}
+
+function Test-ConfigDirTrusted {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    $state = Get-PathState -Path $Path
+    return $null -ne $state -and $PrivilegedSids -contains $state
+}
+
 Write-Host ""
 Write-Info "Starting PatchMon Agent Removal..."
 Write-Host ""
@@ -196,19 +537,22 @@ if (Test-Path $InstallPath) {
 }
 
 # Step 6: Remove configuration files (optional)
+# Nothing under the config directory is deleted through a path that could be a link, or out of a tree another account can change.
+$helperLoaded = $false
+try {
+    if (-not ("PatchMonAcl" -as [type])) {
+        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
+    }
+    $helperLoaded = $true
+} catch {
+    Write-Warn "Could not load the helper that deletes without following links: $($_.Exception.Message)"
+    Write-Warn "Leaving $ConfigPath in place. Check its contents and delete it by hand"
+}
+
 if ($RemoveConfig) {
     Write-Info "Removing configuration files..."
-    if (Test-Path $ConfigPath) {
-        Write-Warn "Removing configuration directory: $ConfigPath"
-        try {
-            Remove-Item -Path $ConfigPath -Recurse -Force -ErrorAction Stop
-            Write-Success "Configuration directory removed"
-        } catch {
-            Write-Warn "Failed to remove configuration directory: $_"
-            Write-Warn "You may need to manually delete: $ConfigPath"
-        }
-    } else {
-        Write-Info "Configuration directory not found"
+    if ($helperLoaded) {
+        Remove-ConfigDir -Path $ConfigPath
     }
 } else {
     Write-Info "Configuration files preserved (use -RemoveConfig to remove)"
@@ -216,9 +560,14 @@ if ($RemoveConfig) {
         Write-Host "   Location: $ConfigPath" -ForegroundColor Gray
     }
 }
+$configDirTrusted = $helperLoaded -and (Test-ConfigDirTrusted -Path $ConfigPath)
 
 # Step 7: Remove log files (optional)
-if ($RemoveLogs) {
+if ($RemoveLogs -and -not $configDirTrusted) {
+    if (Test-Path $ConfigPath) {
+        Write-Warn "Log files left in place: $ConfigPath is not a directory that only SYSTEM and Administrators own"
+    }
+} elseif ($RemoveLogs) {
     Write-Info "Removing log files..."
     $logPath = Join-Path $ConfigPath "patchmon-agent.log"
     if (Test-Path $logPath) {
@@ -244,7 +593,7 @@ if ($RemoveLogs) {
 }
 
 # Step 8: Clean up backup files in config directory (if RemoveConfig or RemoveAll)
-if ($RemoveConfig -or $RemoveAll) {
+if (($RemoveConfig -or $RemoveAll) -and $configDirTrusted) {
     Write-Info "Checking for backup files..."
     $backupFiles = @()
 

@@ -14,7 +14,7 @@ func TestWindowsInstallerConfigDirLogic(t *testing.T) {
 	if err != nil {
 		t.Skip("pwsh is not installed")
 	}
-	out, err := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-File", "testdata/windows_config_dir.ps1", "-Installer", "patchmon_install_windows.ps1").CombinedOutput()
+	out, err := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-File", "testdata/windows_config_dir.ps1", "-Installer", "patchmon_install_windows.ps1", "-Remover", "patchmon_remove_windows.ps1").CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
