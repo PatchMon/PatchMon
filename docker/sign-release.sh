@@ -4,13 +4,17 @@
 #   ~/.patchmon-release-signing/sign-release.sh [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] <tag> <expected-commit-sha>
 set -euo pipefail
 set +x
-case "$-" in *p*) ;; *) echo "error: run $0 directly, not through bash, so it starts as /bin/bash -p" >&2; exit 1 ;; esac
-unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+case "$-" in *p*) ;; *) printf '%s\n' "error: run $0 directly, not through bash, so it starts as /bin/bash -p" >&2; exit 1 ;; esac
+die() { printf '%s\n' "error: $*" >&2; exit 1; }
 for v in $(compgen -e); do
-  case "$v" in GIT_*) unset "$v" ;; esac
+  case "$v" in
+    LD_* | DYLD_*) die "$v is set, which loads code into this shell and every tool it starts; nothing was signed. Run it from a clean login shell without $v" ;;
+    PATCHMON_AGENT_TRUSTED_KEY | AGENT_TRUSTED_KEY) die "unset $v before building a release" ;;
+    HOME | PATH | TERM | USER | LOGNAME | TMPDIR | SSH_AUTH_SOCK | PATCHMON_RELEASE_SIGNING_DIR | GH_TOKEN | GITHUB_TOKEN | DBUS_SESSION_BUS_ADDRESS) ;;
+    *) unset "$v" 2> /dev/null || die "could not unset $v; run it from a clean login shell" ;;
+  esac
 done
-
-die() { echo "error: $*" >&2; exit 1; }
+export LC_ALL=C LANG=C
 case ":${PATH:-}:" in *::*) die "PATH has an empty entry, which runs commands from the current directory; remove it" ;; esac
 IFS=: read -r -a path_dirs <<< "$PATH"
 for d in "${path_dirs[@]}"; do
@@ -56,8 +60,6 @@ kit_bundle="$kit/keys.bundle"
 record="$kit/release.record"
 record_bundle="$kit/shipped-release.bundle"
 
-[ -z "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] && [ -z "${AGENT_TRUSTED_KEY:-}" ] \
-  || die "unset PATCHMON_AGENT_TRUSTED_KEY and AGENT_TRUSTED_KEY before building a release"
 gh_bin="$(command -v gh)" || die "gh is required"
 go_on_path="$(command -v go)" || die "go is required"
 export PATH=/usr/bin:/bin
@@ -111,7 +113,7 @@ manifest_sum() { awk -v n="$1" '$1 == "sha256" && $2 == n { print $3 }' "$manife
 [ "$(sha256_of "$self")" = "$(manifest_sum sign-release.sh)" ] || die "$self does not match $manifest; reinstall the kit"
 [ "$(sha256_of "$signer")" = "$(manifest_sum patchmon-sign)" ] || die "$signer does not match $manifest; reinstall the kit"
 kit_commit="$(awk '$1 == "commit" { print $2 }' "$manifest")"
-echo "Signing kit from ${kit_commit}"
+printf '%s\n' "Signing kit from ${kit_commit}"
 
 read_pin() {
   local keys k
@@ -224,7 +226,7 @@ require_jobs() {
   done
 }
 
-echo "==> Checking ${tag} on ${repo}"
+printf '%s\n' "==> Checking ${tag} on ${repo}"
 release_id="$(draft_release_id)"
 check_tag
 
@@ -252,7 +254,7 @@ if [ -e "$record" ]; then
   [ "$now_count" -ge "$rec_count" ] \
     || die "GitHub lists ${now_count} published releases, fewer than the ${rec_count} recorded after ${rec_tag}; a release was deleted or unpublished"
   [ "$(tag_commit "$rec_tag")" = "$rec_commit" ] || die "tag ${rec_tag} no longer points at the recorded ${rec_commit}"
-  echo "Last release signed with this kit: ${rec_tag} (${rec_commit})"
+  printf '%s\n' "Last release signed with this kit: ${rec_tag} (${rec_commit})"
   if [ "$rec_bundle" != none ]; then
     private_file "$record_bundle"
     [ "$(sha256_of "$record_bundle")" = "$rec_bundle" ] \
@@ -261,12 +263,12 @@ if [ -e "$record" ]; then
     # shellcheck disable=SC2086
     "$signer" verify-bundle $root_args --release --covers "$record_bundle" "$kit_bundle" > /dev/null \
       || die "$kit_bundle does not keep every statement of the bundle shipped with ${rec_tag}"
-    echo "Key bundle keeps every statement shipped with ${rec_tag}"
+    printf '%s\n' "Key bundle keeps every statement shipped with ${rec_tag}"
   fi
 else
   [ "$first_release" = true ] || die "no signing record at ${record}; pass --first-release only for the first release signed with this kit"
-  echo "WARNING: --first-release: the review baseline and the key bundle coverage check come from GitHub's" >&2
-  echo "WARNING: release list, which anyone with write access can edit. Check both by hand." >&2
+  printf '%s\n' "WARNING: --first-release: the review baseline and the key bundle coverage check come from GitHub's" >&2
+  printf '%s\n' "WARNING: release list, which anyone with write access can edit. Check both by hand." >&2
   prev_bundle_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
     --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
     | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
@@ -278,7 +280,7 @@ else
     # shellcheck disable=SC2086
     "$signer" verify-bundle $root_args --release --covers "$work/prev-bundle/keys.bundle" "$kit_bundle" > /dev/null \
       || die "$kit_bundle does not keep every statement of the keys.bundle published with ${prev_bundle_tag}"
-    echo "Key bundle keeps every statement published with ${prev_bundle_tag}"
+    printf '%s\n' "Key bundle keeps every statement published with ${prev_bundle_tag}"
   fi
 fi
 
@@ -290,7 +292,7 @@ if [ -n "$rec_commit" ]; then
   cleangit merge-base --is-ancestor "$rec_commit" "$want_sha" || die "${want_sha} does not descend from ${rec_commit}, the last release signed with this kit (${rec_tag})"
 fi
 
-echo "==> Checking out ${want_sha}"
+printf '%s\n' "==> Checking out ${want_sha}"
 src="$work/src"
 sgit() { cleangit -C "$src" "$@"; }
 cleangit clone --quiet --template= --shared --no-checkout "$git_dir" "$src"
@@ -444,7 +446,7 @@ for f in "go:$go_root/bin/go" "go.env:$go_root/go.env" "compile:$go_tools/compil
   toolchain="${toolchain}"$'\n'"${f%%:*}-sha256 $(sha256_of "${f#*:}")"
 done
 toolchain_quoted="'$(printf '%s' "$toolchain" | awk 'NR > 1 { printf "\x27, \x27" } { printf "%s", $0 }')'"
-echo "Toolchain at ${go_root}:"
+printf '%s\n' "Toolchain at ${go_root}:"
 awk '{ print "  " $0 }' <<< "$toolchain"
 (cd "$src/agent-source-code" && build "$go_bin" mod verify > /dev/null) || die "go mod verify failed"
 mod_print="$(cd "$src/agent-source-code" && build "$go_bin" mod edit -print)" || die "could not read agent-source-code/go.mod at ${want_sha} with go mod edit"
@@ -483,7 +485,7 @@ if [ -e "$kit_bundle" ]; then
 else
   [ ! -s "$embedded_bundle" ] || die "agent-source-code/internal/release/keys.bundle at ${want_sha} is not empty, but the kit has no keys.bundle"
 fi
-echo "Signing key ${pub}"
+printf '%s\n' "Signing key ${pub}"
 
 cleangit fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || die "could not fetch the release tags from ${remote}"
 if [ -n "$rec_commit" ]; then
@@ -524,40 +526,42 @@ review_file="$work/review-${tag}.txt"
 {
   if [ -n "$review_tag" ]; then
     range="${review_base}..${want_sha}"
-    echo "==> Review baseline: ${review_tag} (${review_base}, committed ${review_date}); signing ${want_sha}"
-    echo "==> ${review_count} commits change agent-source-code from ${review_tag} to ${want_sha}"
-    [ "$first_release" = false ] || echo "==> --first-release: this baseline is the latest published vX.Y.Z on GitHub; check it is the release you expect"
-    echo "==> Toolchain at ${go_root}:"
+    printf '%s\n' "==> Review baseline: ${review_tag} (${review_base}, committed ${review_date}); signing ${want_sha}"
+    commits_change="commits change"
+    [ "$review_count" != 1 ] || commits_change="commit changes"
+    printf '%s\n' "==> ${review_count} ${commits_change} agent-source-code from ${review_tag} to ${want_sha}"
+    [ "$first_release" = false ] || printf '%s\n' "==> --first-release: this baseline is the latest published vX.Y.Z on GitHub; check it is the release you expect"
+    printf '%s\n' "==> Toolchain at ${go_root}:"
     awk '{ print "  " $0 }' <<< "$toolchain"
-    echo "==> Dependency changes: agent-source-code/go.mod"
+    printf '%s\n' "==> Dependency changes: agent-source-code/go.mod"
     review_diff "$range" -- agent-source-code/go.mod
-    echo "==> Dependency changes: module versions added (+), removed (-) or with a changed hash (~) in agent-source-code/go.sum"
+    printf '%s\n' "==> Dependency changes: module versions added (+), removed (-) or with a changed hash (~) in agent-source-code/go.sum"
     sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text "$range" -- agent-source-code/go.sum \
       | awk '/^[-+][^-+]/ { k = substr($1, 2) " " $2; seen[k] = seen[k] substr($1, 1, 1) }
         END { for (k in seen) { if (index(seen[k], "+") && index(seen[k], "-")) print "~ " k " (hash changed)"; else print substr(seen[k], 1, 1) " " k } }' \
       | LC_ALL=C sort | LC_ALL=C cat -v
-    echo "==> Everything else compiled into the agent: agent-source-code/"
+    printf '%s\n' "==> Everything else compiled into the agent: agent-source-code/"
     review_diff "$range" -- agent-source-code ':(exclude)agent-source-code/go.mod' ':(exclude)agent-source-code/go.sum'
-    echo "==> The rest of the repository (every changed path)"
+    printf '%s\n' "==> The rest of the repository (every changed path)"
     review_diff --name-status --no-renames "$range" -- . ':(exclude)agent-source-code'
   else
-    echo "==> Toolchain at ${go_root}:"
+    printf '%s\n' "==> Toolchain at ${go_root}:"
     awk '{ print "  " $0 }' <<< "$toolchain"
-    echo "==> No published vX.Y.Z release (pre-releases are not baselines); review all of agent-source-code/ at ${want_sha} before confirming"
+    printf '%s\n' "==> No published vX.Y.Z release (pre-releases are not baselines); review all of agent-source-code/ at ${want_sha} before confirming"
   fi
-  echo "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
+  printf '%s\n' "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     grep -qxF "$f" <<< "$tracked" || continue
-    echo "--- ${f}"
+    printf '%s\n' "--- ${f}"
     LC_ALL=C cat -v "$src/$f"
   done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"
 } > "$review_file"
-echo "==> The review is in ${review_file} ($(wc -l < "$review_file" | tr -d ' ') lines)"
+printf '%s\n' "==> The review is in ${review_file} ($(wc -l < "$review_file" | tr -d ' ') lines)"
 if [ -t 1 ]; then
   env -i PATH=/usr/bin:/bin TERM="${TERM:-dumb}" LESSSECURE=1 /usr/bin/less "$review_file" || die "could not show ${review_file}"
 else
-  echo "Read ${review_file} in full before confirming."
+  printf '%s\n' "Read ${review_file} in full before confirming."
 fi
 printf 'Type the first 12 characters of %s to confirm you read the whole review and to sign it: ' "$want_sha"
 read -r answer || die "no confirmation"
@@ -576,7 +580,7 @@ fi
 targets="linux/amd64 linux/arm64 linux/386 linux/arm freebsd/amd64 freebsd/arm64 freebsd/386 freebsd/arm windows/amd64 windows/arm64"
 mkdir -p "$work/agents" "$work/sigs/agents" "$work/sigs/ssg" "$work/ssg-content" "$work/check"
 expected=""
-echo "==> Building agents ${version} with ${have_go}"
+printf '%s\n' "==> Building agents ${version} with ${have_go}"
 for target in $targets; do
   goos="${target%/*}"; goarch="${target#*/}"
   suffix=""; [ "$goos" = "windows" ] && suffix=".exe"
@@ -593,7 +597,7 @@ done
   || die "the built agents are not exactly the expected set"
 [ -z "$(sgit status --porcelain --ignored)" ] || die "the build modified the checkout"
 
-echo "==> Checking the key lists linked into the agent"
+printf '%s\n' "==> Checking the key lists linked into the agent"
 mkdir -p "$work/analysis"
 (cd "$src/agent-source-code" && build GOOS=linux GOARCH=amd64 "$go_bin" build -trimpath -buildvcs=true \
   -ldflags="-X patchmon-agent/internal/pkgversion.Version=${version}" \
@@ -604,9 +608,9 @@ linked_list() { printf '%s\n' "$linked" | awk -v l="$1" '$1 == l { print $2 }' |
 [ "$(linked_list root)" = "$pinned_roots" ] || die "the root keys linked into the agent at ${want_sha} are not exactly ${root_pin}"
 if printf '%s\n' "$linked" | grep -qxE 'list (edge|preview)'; then die "the agent at ${want_sha} links an edge or preview key list"; fi
 [ -z "$(sgit status --porcelain --ignored)" ] || die "the analysis build modified the checkout"
-echo "Linked key lists match the pins"
+printf '%s\n' "Linked key lists match the pins"
 
-echo "==> Checking the agents"
+printf '%s\n' "==> Checking the agents"
 bins=""
 for name in $expected; do
   f="$work/agents/$name"
@@ -634,7 +638,7 @@ for name in $expected; do
   bins="${bins} ${f}"
 done
 
-echo "==> Fetching SCAP content"
+printf '%s\n' "==> Fetching SCAP content"
 if [ -z "$ssg_pin" ]; then
   pin_file="$src/docker/ssg-release.pin"
   [ -f "$pin_file" ] && [ ! -L "$pin_file" ] || die "docker/ssg-release.pin is missing at ${want_sha}"
@@ -649,16 +653,16 @@ ssg_version="$("$signer" ssg-fetch --version "$ssg_pin" --sha512 "$ssg_pin_sha51
 source_line="$(head -n 1 "$work/ssg/.ssg-source")"
 zip_sha="${source_line#"scap-security-guide-${ssg_version}.zip sha256 "}"
 [ "$zip_sha" != "$source_line" ] && [[ "$zip_sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid SCAP source record"
-echo "SCAP content ${ssg_version}, zip sha256 ${zip_sha}"
+printf '%s\n' "SCAP content ${ssg_version}, zip sha256 ${zip_sha}"
 cp "$work"/ssg/ssg-*-ds.xml "$work/ssg/.ssg-version" "$work/ssg/.ssg-source" "$work/ssg-content/"
 
-echo "==> Signing"
+printf '%s\n' "==> Signing"
 # shellcheck disable=SC2086
 "$signer" sign --key-file "$seed_file" --channel release --version "$version" $bins
 "$signer" sign-ssg --key-file "$seed_file" --channel release --version "$ssg_version" "$work"/ssg/ssg-*-ds.xml
 # shellcheck disable=SC2086
 "$signer" verify --channel release --key "$pub" $bins "$work"/ssg/ssg-*-ds.xml > /dev/null
-echo "Verified every signature against ${pub}"
+printf '%s\n' "Verified every signature against ${pub}"
 
 cp "$work"/agents/*.sig "$work/sigs/agents/"
 cp "$work"/ssg/*.sig "$work/sigs/ssg/"
@@ -673,7 +677,7 @@ if tar -tzf "$ssg_archive" | grep -Evx '\./|\./ssg-[a-z0-9]+-ds\.xml|\./\.ssg-ve
   die "the SCAP content archive has unexpected entries"
 fi
 
-echo "==> Uploading to the ${tag} draft"
+printf '%s\n' "==> Uploading to the ${tag} draft"
 uploads="$bins $ssg_archive $sig_archive"
 if [ -e "$kit_bundle" ]; then
   cp "$kit_bundle" "$work/keys.bundle"
@@ -682,11 +686,11 @@ fi
 # shellcheck disable=SC2086
 gh release upload "$tag" -R "$repo" --clobber $uploads
 
-echo "==> Starting the publish run"
+printf '%s\n' "==> Starting the publish run"
 last="$(last_run_id docker.yml)"
 out="$(gh workflow run docker.yml -R "$repo" --ref "$tag" -f push=true -f release_publish=true)"
 run_id="$(find_run docker.yml "$last" "$out")"
-echo "Publish run ${run_id}"
+printf '%s\n' "Publish run ${run_id}"
 gh run watch "$run_id" -R "$repo" --exit-status > /dev/null || die "publish run ${run_id} failed; the draft is left unpublished"
 require_jobs "$run_id" "Verify the locally signed release" "Build release image" "Generate release SBOMs" \
   "Publish release binaries, checksums and provenance"
@@ -709,7 +713,7 @@ check_assets() {
     = "$(printf '%s\n' "$want_assets" | LC_ALL=C sort)" ] || die "the draft's assets are not exactly the expected set"
 }
 
-echo "==> Checking the draft"
+printf '%s\n' "==> Checking the draft"
 [ "$(draft_release_id)" = "$release_id" ] || die "the draft release for ${tag} changed during the run"
 check_tag
 check_assets
@@ -739,21 +743,21 @@ for f in $checked; do
   [ "$(sha256_of "$work/check/$f")" = "$(sha256_of "$work/$f")" ] || die "the uploaded $f differs from the local build"
 done
 
-echo "==> Tagging the release image"
+printf '%s\n' "==> Tagging the release image"
 mkdir -p "$work/digest"
 gh run download "$run_id" -R "$repo" -n release-image-digest -D "$work/digest"
 [ -f "$work/digest/digest" ] && [ ! -L "$work/digest/digest" ] || die "run ${run_id} has no image digest"
 digest="$(head -n 1 "$work/digest/digest")"
 [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "run ${run_id} recorded an invalid image digest"
-echo "Image ${digest}"
+printf '%s\n' "Image ${digest}"
 last="$(last_run_id release-promote.yml)"
 out="$(gh workflow run release-promote.yml -R "$repo" --ref "$tag" -f digest="$digest")"
 promote_id="$(find_run release-promote.yml "$last" "$out")"
-echo "Promote run ${promote_id}"
+printf '%s\n' "Promote run ${promote_id}"
 gh run watch "$promote_id" -R "$repo" --exit-status > /dev/null || die "promote run ${promote_id} failed; the draft is left unpublished"
 require_jobs "$promote_id" "Tag the release image"
 
-echo "==> Publishing ${tag}"
+printf '%s\n' "==> Publishing ${tag}"
 [ "$(draft_release_id)" = "$release_id" ] || die "the draft release for ${tag} changed during the promote run"
 check_tag
 check_assets
@@ -780,4 +784,4 @@ fi
 mv -f "$record_tmp" "$record" \
   || die "${tag} is published, but ${record} could not be replaced, so it still names the release before; ${by_hand}"
 sync || die "${tag} is recorded, but the kit directory could not be flushed to disk; check ${record} says 'tag ${tag}' before the next release"
-echo "Recorded ${tag} (${want_sha}) in ${record}"
+printf '%s\n' "Recorded ${tag} (${want_sha}) in ${record}"

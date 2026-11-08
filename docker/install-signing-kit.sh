@@ -4,13 +4,16 @@
 # It shows the kit sources changed since the installed kit (all of them on a first install), then installs on confirmation.
 set -euo pipefail
 set +x
-case "$-" in *p*) ;; *) echo "error: run $0 directly, not through bash, so it starts as /bin/bash -p" >&2; exit 1 ;; esac
-unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+case "$-" in *p*) ;; *) printf '%s\n' "error: run $0 directly, not through bash, so it starts as /bin/bash -p" >&2; exit 1 ;; esac
+die() { printf '%s\n' "error: $*" >&2; exit 1; }
 for v in $(compgen -e); do
-  case "$v" in GIT_*) unset "$v" ;; esac
+  case "$v" in
+    LD_* | DYLD_*) die "$v is set, which loads code into this shell and every tool it starts; nothing was installed. Run it from a clean login shell without $v" ;;
+    HOME | PATH | TERM | USER | LOGNAME | TMPDIR | SSH_AUTH_SOCK | PATCHMON_RELEASE_SIGNING_DIR) ;;
+    *) unset "$v" 2> /dev/null || die "could not unset $v; run it from a clean login shell" ;;
+  esac
 done
-
-die() { echo "error: $*" >&2; exit 1; }
+export LC_ALL=C LANG=C
 case ":${PATH:-}:" in *::*) die "PATH has an empty entry, which runs commands from the current directory; remove it" ;; esac
 IFS=: read -r -a path_dirs <<< "$PATH"
 for d in "${path_dirs[@]}"; do
@@ -124,11 +127,11 @@ if [ -n "$installed" ]; then
     base="$installed"
     if ! cleangit merge-base --is-ancestor "$installed" "$sha"; then
       [ "$allow_downgrade" = true ] || die "${sha} is not a descendant of the installed kit ${installed}; pass --allow-downgrade to install it anyway"
-      echo "warning: installing ${sha}, which is not a descendant of the installed kit ${installed}" >&2
+      printf '%s\n' "warning: installing ${sha}, which is not a descendant of the installed kit ${installed}" >&2
     fi
   else
     [ "$allow_downgrade" = true ] || die "the installed kit ${installed} is not in this clone, so there is nothing to compare ${sha} with; pass --allow-downgrade to review every kit source instead"
-    echo "warning: the installed kit ${installed} is not in this clone; showing every kit source at ${sha}" >&2
+    printf '%s\n' "warning: the installed kit ${installed} is not in this clone; showing every kit source at ${sha}" >&2
   fi
 fi
 
@@ -207,13 +210,13 @@ done <<< "$deps"
 review_file="$work/review-kit.txt"
 {
   if [ -n "$base" ]; then
-    echo "==> Changes to the signing kit sources from the installed kit ${base} to ${sha}"
+    printf '%s\n' "==> Changes to the signing kit sources from the installed kit ${base} to ${sha}"
     # shellcheck disable=SC2086
     cleangit --no-pager diff --no-color --no-ext-diff --no-textconv --text "${base}..${sha}" -- $review_paths | LC_ALL=C cat -v
   else
-    echo "==> No installed kit to compare with; every signing kit source at ${sha}"
+    printf '%s\n' "==> No installed kit to compare with; every signing kit source at ${sha}"
     while IFS= read -r p; do
-      echo "--- ${p}"
+      printf '%s\n' "--- ${p}"
       LC_ALL=C cat -v "$src/$p"
     done <<< "$paths"
   fi
@@ -234,11 +237,11 @@ cp "$src/docker/install-signing-kit.sh" "$work/install-signing-kit.sh"
 chmod 700 "$work/patchmon-sign" "$work/sign-release.sh" "$work/install-signing-kit.sh"
 
 {
-  echo "commit ${sha}"
-  echo "go ${have_go}"
-  echo "sha256 patchmon-sign $(sha256_of "$work/patchmon-sign")"
-  echo "sha256 sign-release.sh $(sha256_of "$work/sign-release.sh")"
-  echo "sha256 install-signing-kit.sh $(sha256_of "$work/install-signing-kit.sh")"
+  printf '%s\n' "commit ${sha}"
+  printf '%s\n' "go ${have_go}"
+  printf '%s\n' "sha256 patchmon-sign $(sha256_of "$work/patchmon-sign")"
+  printf '%s\n' "sha256 sign-release.sh $(sha256_of "$work/sign-release.sh")"
+  printf '%s\n' "sha256 install-signing-kit.sh $(sha256_of "$work/install-signing-kit.sh")"
 } > "$work/kit.manifest"
 chmod 600 "$work/kit.manifest"
 
@@ -248,7 +251,7 @@ mv -f "$stage/patchmon-sign" "$kit/patchmon-sign"
 mv -f "$stage/sign-release.sh" "$kit/sign-release.sh"
 mv -f "$stage/install-signing-kit.sh" "$kit/install-signing-kit.sh"
 mv -f "$stage/kit.manifest" "$kit/kit.manifest"
-echo "Installed the signing kit from ${sha} (${have_go}, ${go_bin}) into ${kit}"
+printf '%s\n' "Installed the signing kit from ${sha} (${have_go}, ${go_bin}) into ${kit}"
 cat "$kit/kit.manifest"
 
 pin_from_source() {
@@ -258,9 +261,9 @@ pin_from_source() {
     "$src/agent-source-code/internal/release/$3" \
     | sed -n 's/^[[:space:]]*"\([A-Za-z0-9+/]\{43\}=\)",[[:space:]]*$/\1/p' > "$pin"
   chmod 600 "$pin"
-  echo "Wrote ${pin} from ${var} at ${sha}; check it lists exactly the keys you hold:"
+  printf '%s\n' "Wrote ${pin} from ${var} at ${sha}; check it lists exactly the keys you hold:"
   cat "$pin"
-  [ -s "$pin" ] || echo "warning: ${pin} is empty, so sign-release.sh refuses to run until it lists the key"
+  [ -s "$pin" ] || printf '%s\n' "warning: ${pin} is empty, so sign-release.sh refuses to run until it lists the key"
 }
 pin_from_source productionKeyList production-keys.pin release.go
 pin_from_source rootKeyList root-keys.pin roots.go
