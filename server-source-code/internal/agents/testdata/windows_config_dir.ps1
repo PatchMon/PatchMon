@@ -231,6 +231,131 @@ if ($Remover) {
     Check (-not ($rtext -match 'Configuration files: Removed"') -and -not ($rtext -match 'Log files: Removed"') -and $rtext -match 'Configuration files: \$configResult' -and $rtext -match 'Log files: \$logsResult') "the uninstaller summary reports what happened, not a fixed Removed"
     Check ((Test-ConfigDirTrusted -Path $rcfg) -and -not (Test-ConfigDirTrusted -Path (Join-Path $root "nope"))) "log and backup cleanup runs only in a privileged-owned real directory"
 
+    $summaryFns = @("Remove-ConfigAndLogs", "Invoke-ConfigRemoval", "Remove-AgentService", "Remove-AgentBinaries", "Remove-FromMachinePath", "Get-MachinePath", "Set-MachinePath")
+    $missing = @($summaryFns | Where-Object { -not $rdefs.Functions.ContainsKey($_) })
+    Check ($missing.Count -eq 0) "the uninstaller derives its summary from functions the harness can drive (missing: $($missing -join ', '))"
+    if ($missing.Count -eq 0) {
+        Check ($rtext -match 'Windows Service: \$serviceResult' -and $rtext -match 'System PATH: \$pathResult' -and $rtext -match 'Agent binaries: \$binaryResult') "the service, PATH and binary summary lines print what happened"
+        $script:keep = @{}
+        $script:treeThrows = $null
+        Set-AclStub $rdefs Remove-TreeNoFollow {
+            $script:out.Add("remove $Path")
+            if ($script:treeThrows) { throw [System.UnauthorizedAccessException]::new($script:treeThrows) }
+            $all = $true
+            foreach ($e in @([System.IO.Directory]::GetFileSystemEntries($Path))) {
+                if ($script:keep.ContainsKey([System.IO.Path]::GetFileName($e))) { $Left.Add($e); $all = $false } else { [System.IO.File]::Delete($e) }
+            }
+            if ($all) { [System.IO.Directory]::Delete($Path) } else { $Left.Add($Path) }
+            return $all }
+        $script:locked = @{}
+        function Remove-Item {
+            param([string]$LiteralPath, [switch]$Force)
+            if ($script:locked.ContainsKey([System.IO.Path]::GetFileName($LiteralPath))) { throw [System.IO.IOException]::new("The process cannot access the file because it is being used by another process.") }
+            [System.IO.File]::Delete($LiteralPath)
+        }
+        function Start-Sleep { }
+        $slog = Join-Path $rcfg "patchmon-agent.log"
+        $sold1 = Join-Path $rcfg "patchmon-agent.log.old.1"
+        $sold2 = Join-Path $rcfg "patchmon-agent.log.old.2"
+        function Reset-SummaryCase {
+            if (Test-Path -LiteralPath $rcfg) { [System.IO.Directory]::Delete($rcfg, $true) }
+            [void][System.IO.Directory]::CreateDirectory($rcfg)
+            foreach ($n in @("config.yml", "user.yml", "patchmon-agent.log", "patchmon-agent.log.old.1", "patchmon-agent.log.old.2")) { Set-Content -LiteralPath (Join-Path $rcfg $n) -Value "x" }
+            $script:keep = @{}; $script:locked = @{}; $script:treeThrows = $null; $script:owners.Clear(); $script:out.Clear()
+        }
+        function Invoke-Summary([bool]$Config, [bool]$Logs) { return Remove-ConfigAndLogs -Path $rcfg -Config $Config -Logs $Logs -HelperLoaded $true }
+
+        Reset-SummaryCase
+        $script:treeThrows = "Access to the path is denied."
+        try { $r = Invoke-Summary $true $false } catch { $r = @{ Config = "threw: $($_.Exception.Message)"; Logs = "" } }
+        Check ($r.Config -eq "Left in place: Access to the path is denied." -and $r.Logs -like "Left in place: could not delete*$slog*") "a removal that throws reports the config dir left in place with the reason (got: $($r.Config) | $($r.Logs))"
+
+        Reset-SummaryCase
+        $r = Invoke-Summary $true $false
+        Check ($r.Config -eq "Removed" -and $r.Logs -eq "Removed with the configuration directory") "-RemoveConfig alone reports the logs as removed with the directory (got: $($r.Logs))"
+
+        Reset-SummaryCase
+        $script:keep["user.yml"] = $true
+        $r = Invoke-Summary $true $true
+        Check ($r.Config -like "Partly removed:*" -and $r.Logs -eq "Removed with the configuration directory") "a partly removed trusted dir reports the logs the tree removal deleted (got: $($r.Logs))"
+
+        Reset-SummaryCase
+        $script:keep["user.yml"] = $true; $script:keep["patchmon-agent.log"] = $true
+        $r = Invoke-Summary $true $false
+        Check ($r.Logs -eq "Partly removed: could not delete $slog") "-RemoveConfig alone names a log the tree removal could not delete (got: $($r.Logs))"
+
+        Reset-SummaryCase
+        $script:locked["patchmon-agent.log"] = $true; $script:locked["patchmon-agent.log.old.1"] = $true
+        $r = Invoke-Summary $false $true
+        Check ($r.Config -eq "Preserved" -and $r.Logs -eq "Partly removed: could not delete $slog, $sold1" -and -not (Test-Path -LiteralPath $sold2)) "a locked log and a locked backup are both reported, neither overwrites the other (got: $($r.Logs))"
+
+        Reset-SummaryCase
+        $script:locked["patchmon-agent.log"] = $true; $script:locked["patchmon-agent.log.old.1"] = $true; $script:locked["patchmon-agent.log.old.2"] = $true
+        $r = Invoke-Summary $false $true
+        Check ($r.Logs -like "Left in place: could not delete*") "logs none of which could be deleted are left in place (got: $($r.Logs))"
+
+        Reset-SummaryCase
+        $r = Invoke-Summary $false $false
+        Check ($r.Config -eq "Preserved" -and $r.Logs -eq "Preserved" -and (Test-Path -LiteralPath $slog)) "no flags preserves both"
+
+        Reset-SummaryCase
+        $script:owners[$rcfg] = "S-1-5-21-1-2-3-1001"
+        $r = Invoke-Summary $false $true
+        Check ($r.Logs -like "Left in place:*not a directory that only SYSTEM and Administrators own" -and (Test-Path -LiteralPath $slog)) "logs in a user-owned dir are left in place with the reason"
+        [System.IO.Directory]::Delete($rcfg, $true)
+        $r = Invoke-Summary $true $true
+        Check ($r.Config -eq "Not found" -and $r.Logs -eq "Not found") "an absent config dir reports both as not found"
+        $script:owners.Clear()
+
+        $serviceName = "PatchMonAgent"
+        $script:svc = $null; $script:svcStuck = $false; $script:svcStopThrows = $false
+        function Get-Service { param([string]$Name) return $script:svc }
+        function Stop-Service { param([string]$Name, [switch]$Force) if ($script:svcStopThrows) { throw "Cannot stop service" }; $script:svc = [pscustomobject]@{ Status = "Stopped" } }
+        function sc.exe { if ($args[0] -eq "delete" -and -not $script:svcStuck) { $script:svc = $null } }
+        $r = Remove-AgentService
+        Check ($r -eq "Not found") "a missing service is reported as not found"
+        $script:svc = [pscustomobject]@{ Status = "Running" }
+        $r = Remove-AgentService
+        Check ($r -eq "Removed" -and $null -eq $script:svc) "a running service is stopped, deleted and reported removed"
+        $script:svc = [pscustomobject]@{ Status = "Running" }; $script:svcStuck = $true
+        $r = Remove-AgentService
+        Check ($r -eq "Still present: PatchMonAgent was not deleted (status: Stopped)") "a service that survives deletion is reported still present (got: $r)"
+        $script:svcStopThrows = $true; $script:svc = [pscustomobject]@{ Status = "Running" }
+        $r = Remove-AgentService
+        Check ($r -eq "Still present: Cannot stop service") "a service error is reported with the service still present (got: $r)"
+
+        $idir = Join-Path $root "Program Files PatchMon"
+        $script:machinePath = "C:\Windows;C:\Tools"
+        Set-Stub $rdefs Get-MachinePath { return $script:machinePath }
+        Set-Stub $rdefs Set-MachinePath { if ($script:pathSetThrows) { throw "Requested registry access is not allowed." }; if (-not $script:pathSetIgnored) { $script:machinePath = $Value } }
+        $script:pathSetThrows = $false; $script:pathSetIgnored = $false
+        $r = Remove-FromMachinePath -Dir $idir
+        Check ($r -eq "Not found" -and $script:machinePath -eq "C:\Windows;C:\Tools") "PATH without the install dir is reported as not found"
+        $script:machinePath = "C:\Windows;$idir\;C:\Tools"
+        $r = Remove-FromMachinePath -Dir $idir
+        Check ($r -eq "Removed" -and $script:machinePath -eq "C:\Windows;C:\Tools") "the install dir is removed from PATH, trailing separator included (got: $r, $($script:machinePath))"
+        $script:machinePath = "C:\Windows;$idir"; $script:pathSetIgnored = $true
+        $r = Remove-FromMachinePath -Dir $idir
+        Check ($r -like "Still present:*") "a PATH write that did not take is reported still present"
+        $script:pathSetIgnored = $false; $script:pathSetThrows = $true
+        $r = Remove-FromMachinePath -Dir $idir
+        Check ($r -eq "Still present: Requested registry access is not allowed.") "a PATH write that throws is reported with the reason (got: $r)"
+
+        [void][System.IO.Directory]::CreateDirectory($idir)
+        $r = Remove-AgentBinaries -Dir $idir
+        Check ($r -eq "Not found") "no binaries is reported as not found"
+        $exe = Join-Path $idir "patchmon-agent.exe"; $bak = Join-Path $idir "patchmon-agent.exe.backup.20261108"
+        Set-Content -LiteralPath $exe -Value "x"; Set-Content -LiteralPath $bak -Value "x"
+        $script:locked = @{ "patchmon-agent.exe.backup.20261108" = $true }
+        $r = Remove-AgentBinaries -Dir $idir
+        Check ($r -eq "Partly removed: could not delete $bak" -and -not (Test-Path -LiteralPath $exe)) "a backup binary that could not be deleted is reported, not ignored (got: $r)"
+        $script:locked = @{}
+        $r = Remove-AgentBinaries -Dir $idir
+        Check ($r -eq "Removed" -and -not (Test-Path -LiteralPath $bak)) "binaries that were all deleted are reported removed"
+
+        foreach ($f in @("Remove-Item", "Start-Sleep", "Get-Service", "Stop-Service", "sc.exe")) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath "function:\$f" -ErrorAction SilentlyContinue }
+    }
+
     $iSrc = $text.IndexOf("`$PatchMonAclSource = @'"); $rSrc = $rtext.IndexOf("`$PatchMonAclSource = @'")
     $iEnd = $text.IndexOf("'@", $iSrc); $rEnd = $rtext.IndexOf("'@", $rSrc)
     Check ($iSrc -ge 0 -and $rSrc -ge 0 -and $text.Substring($iSrc, $iEnd - $iSrc) -ceq $rtext.Substring($rSrc, $rEnd - $rSrc)) "installer and uninstaller carry the same C# helper"

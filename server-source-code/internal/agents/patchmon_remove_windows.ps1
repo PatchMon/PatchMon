@@ -401,23 +401,26 @@ function Test-ConfigDirTrusted {
     return $null -ne $state -and $PrivilegedSids -contains $state
 }
 
-Write-Host ""
-Write-Info "Starting PatchMon Agent Removal..."
-Write-Host ""
+function Get-RemovalResult {
+    param([int]$Total, [Parameter(Mandatory = $true)] [AllowEmptyCollection()] [string[]]$Left)
+    if ($Total -eq 0) { return "Not found" }
+    if ($Left.Count -eq 0) { return "Removed" }
+    $names = $Left -join ", "
+    if ($Left.Count -ge $Total) { return "Left in place: could not delete $names" }
+    return "Partly removed: could not delete $names"
+}
 
-# Step 1: Stop and remove Windows Service
-Write-Info "Stopping PatchMon service..."
-$serviceStopped = $false
-
-try {
-    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-    if ($service) {
+function Remove-AgentService {
+    try {
+        $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+        if (-not $service) {
+            Write-Info "Windows Service not found"
+            return "Not found"
+        }
         if ($service.Status -eq "Running") {
             Write-Warn "Service is running. Stopping it now..."
             Stop-Service -Name $serviceName -Force -ErrorAction Stop
             Start-Sleep -Seconds 2
-
-            # Verify it stopped
             $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
             if ($service.Status -eq "Running") {
                 Write-Warn "Service is STILL RUNNING after stop command! Attempting force stop..."
@@ -426,30 +429,197 @@ try {
             } else {
                 Write-Success "Service stopped successfully"
             }
-            $serviceStopped = $true
         } else {
             Write-Info "Service exists but is not running (Status: $($service.Status))"
-            $serviceStopped = $true
         }
-
-        # Remove the service
         Write-Info "Removing Windows Service..."
         & sc.exe delete $serviceName 2>&1 | Out-Null
         Start-Sleep -Seconds 2
-
-        # Verify service was removed
         $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
         if (-not $service) {
             Write-Success "Service removed successfully"
+            return "Removed"
+        }
+        Write-Warn "Service still exists after deletion attempt"
+        return "Still present: $serviceName was not deleted (status: $($service.Status))"
+    } catch {
+        $reason = $_.Exception.Message
+        Write-Warn "Error managing service: $reason"
+        if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+            return "Still present: $reason"
+        }
+        return "Not present after an error: $reason"
+    }
+}
+
+function Remove-AgentBinaries {
+    param([Parameter(Mandatory = $true)] [string]$Dir)
+    $targets = [System.Collections.Generic.List[string]]::new()
+    $binaryPath = Join-Path $Dir "patchmon-agent.exe"
+    if (Test-Path -LiteralPath $binaryPath) {
+        $targets.Add($binaryPath)
+    } else {
+        Write-Info "Agent binary not found at: $binaryPath"
+    }
+    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Filter "patchmon-agent*.backup.*" -ErrorAction SilentlyContinue)) { $targets.Add($f.FullName) }
+    if ($targets.Count -eq 0) {
+        Write-Info "No agent binaries found to remove"
+        return "Not found"
+    }
+    if (Get-Process -Name "patchmon-agent" -ErrorAction SilentlyContinue) {
+        Write-Warn "Binary is in use by a process, waiting..."
+        Start-Sleep -Seconds 3
+    }
+    $left = [System.Collections.Generic.List[string]]::new()
+    foreach ($t in $targets) {
+        Write-Warn "Removing: $t"
+        try {
+            Remove-Item -LiteralPath $t -Force -ErrorAction Stop
+        } catch {
+            Write-Warn "Failed to remove ${t}: $($_.Exception.Message)"
+        }
+        if (Test-Path -LiteralPath $t) { $left.Add($t) }
+    }
+    if ($left.Count -gt 0) {
+        Write-Warn "You may need to manually delete: $($left -join ', ')"
+    } else {
+        Write-Success "Agent binaries removed"
+    }
+    return Get-RemovalResult -Total $targets.Count -Left $left
+}
+
+function Get-MachinePath {
+    return [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::Machine)
+}
+
+function Set-MachinePath {
+    param([string]$Value)
+    [Environment]::SetEnvironmentVariable("Path", $Value, [EnvironmentVariableTarget]::Machine)
+}
+
+function Test-PathEntry {
+    param([string]$Entry, [string]$Dir)
+    return $Entry.Trim().TrimEnd('\') -eq $Dir.TrimEnd('\')
+}
+
+function Remove-FromMachinePath {
+    param([Parameter(Mandatory = $true)] [string]$Dir)
+    try {
+        $entries = @("$(Get-MachinePath)" -split ';')
+        if (-not @($entries | Where-Object { Test-PathEntry -Entry $_ -Dir $Dir })) {
+            Write-Info "PatchMon not found in system PATH"
+            return "Not found"
+        }
+        Write-Warn "Removing PatchMon from system PATH..."
+        Set-MachinePath -Value (@($entries | Where-Object { -not (Test-PathEntry -Entry $_ -Dir $Dir) }) -join ';')
+        if (@("$(Get-MachinePath)" -split ';' | Where-Object { Test-PathEntry -Entry $_ -Dir $Dir })) {
+            Write-Warn "$Dir is still in the system PATH"
+            return "Still present: $Dir is still in the system PATH"
+        }
+        Write-Success "Removed from PATH"
+        return "Removed"
+    } catch {
+        $reason = $_.Exception.Message
+        Write-Warn "Failed to remove from PATH: $reason"
+        return "Still present: $reason"
+    }
+}
+
+function Invoke-ConfigRemoval {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    try {
+        return Remove-ConfigDir -Path $Path
+    } catch {
+        $reason = $_.Exception.Message
+        Write-Warn "Could not remove ${Path}: $reason"
+        return "Left in place: $reason"
+    }
+}
+
+function Get-AgentLogFiles {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    $found = [System.Collections.Generic.List[string]]::new()
+    $log = Join-Path $Path "patchmon-agent.log"
+    if (Test-Path -LiteralPath $log -PathType Leaf) { $found.Add($log) }
+    foreach ($f in @(Get-ChildItem -LiteralPath $Path -Filter "patchmon-agent.log.old.*" -File -ErrorAction SilentlyContinue)) { $found.Add($f.FullName) }
+    return $found
+}
+
+function Get-LogsResult {
+    param(
+        [Parameter(Mandatory = $true)] [AllowEmptyCollection()] [string[]]$Before,
+        [Parameter(Mandatory = $true)] [AllowEmptyCollection()] [string[]]$AfterConfig,
+        [Parameter(Mandatory = $true)] [AllowEmptyCollection()] [string[]]$Now,
+        [bool]$Requested,
+        [string]$Untrusted
+    )
+    if (-not $Requested) { return "Preserved" }
+    if ($Untrusted) { return "Left in place: $Untrusted" }
+    $all = @(@($Before) + @($AfterConfig) | Select-Object -Unique)
+    if ($all.Count -eq 0) { return "Not found" }
+    if ($Now.Count -eq 0 -and $AfterConfig.Count -eq 0) { return "Removed with the configuration directory" }
+    return Get-RemovalResult -Total $all.Count -Left $Now
+}
+
+function Remove-ConfigAndLogs {
+    param([Parameter(Mandatory = $true)] [string]$Path, [bool]$Config, [bool]$Logs, [bool]$HelperLoaded)
+    $before = @()
+    if ($HelperLoaded -and (Test-ConfigDirTrusted -Path $Path)) { $before = @(Get-AgentLogFiles -Path $Path) }
+
+    $configResult = "Preserved"
+    if ($Config) {
+        Write-Info "Removing configuration files..."
+        if ($HelperLoaded) {
+            $configResult = Invoke-ConfigRemoval -Path $Path
         } else {
-            Write-Warn "Service still exists after deletion attempt"
+            $configResult = "Left in place: the helper that deletes without following links could not be loaded"
         }
     } else {
-        Write-Info "Windows Service not found"
+        Write-Info "Configuration files preserved (use -RemoveConfig to remove)"
+        if (Test-Path -LiteralPath $Path) {
+            Write-Host "   Location: $Path" -ForegroundColor Gray
+        }
     }
-} catch {
-    Write-Warn "Error managing service: $_"
+
+    $trusted = $HelperLoaded -and (Test-ConfigDirTrusted -Path $Path)
+    $afterConfig = @()
+    if ($trusted) { $afterConfig = @(Get-AgentLogFiles -Path $Path) }
+    if ($Logs -and $trusted) {
+        Write-Info "Removing log files..."
+        foreach ($f in $afterConfig) {
+            try {
+                Remove-Item -LiteralPath $f -Force -ErrorAction Stop
+                Write-Success "Removed log file: $f"
+            } catch {
+                Write-Warn "Failed to remove log file ${f}: $($_.Exception.Message)"
+            }
+        }
+    } elseif (-not $Logs) {
+        Write-Info "Log files preserved (use -RemoveLogs to remove)"
+    }
+    $now = @()
+    if ($trusted) { $now = @(Get-AgentLogFiles -Path $Path) }
+
+    $untrusted = ""
+    if (-not $trusted -and (Test-Path -LiteralPath $Path)) {
+        if ($HelperLoaded) {
+            $untrusted = "$Path is not a directory that only SYSTEM and Administrators own"
+        } else {
+            $untrusted = "the helper that deletes without following links could not be loaded"
+        }
+        if ($Logs) { Write-Warn "Log files left in place: $untrusted" }
+    }
+    $logsResult = Get-LogsResult -Before $before -AfterConfig $afterConfig -Now $now -Requested ($Config -or $Logs) -Untrusted $untrusted
+    return @{ Config = $configResult; Logs = $logsResult; Trusted = $trusted }
 }
+
+Write-Host ""
+Write-Info "Starting PatchMon Agent Removal..."
+Write-Host ""
+
+# Step 1: Stop and remove Windows Service
+Write-Info "Stopping PatchMon service..."
+$serviceResult = Remove-AgentService
 
 # Step 2: Stop any running agent processes
 Write-Info "Stopping any running PatchMon processes..."
@@ -470,64 +640,13 @@ if ($processes) {
     Write-Info "No running PatchMon processes found"
 }
 
-# Step 3: Remove agent binary
+# Step 3: Remove agent binaries
 Write-Info "Removing agent binaries..."
-$binaryRemoved = $false
-$binaryResult = "Not found"
-
-$binaryPath = Join-Path $InstallPath "patchmon-agent.exe"
-if (Test-Path $binaryPath) {
-    Write-Warn "Removing agent binary: $binaryPath"
-    try {
-        $process = Get-Process -Name "patchmon-agent" -ErrorAction SilentlyContinue
-        if ($process) {
-            Write-Warn "Binary is in use by a process, waiting..."
-            Start-Sleep -Seconds 3
-        }
-        Remove-Item -Path $binaryPath -Force -ErrorAction Stop
-        Write-Success "Binary removed"
-        $binaryRemoved = $true
-    } catch {
-        Write-Warn "Failed to remove binary: $_"
-        Write-Warn "You may need to manually delete: $binaryPath"
-        $binaryResult = "Left in place: $binaryPath could not be deleted"
-    }
-} else {
-    Write-Info "Agent binary not found at: $binaryPath"
-}
-
-# Remove backup binaries
-$backupBinaries = Get-ChildItem -Path $InstallPath -Filter "patchmon-agent*.backup.*" -ErrorAction SilentlyContinue
-if ($backupBinaries) {
-    Write-Warn "Removing $($backupBinaries.Count) backup binary file(s)..."
-    $backupBinaries | Remove-Item -Force -ErrorAction SilentlyContinue
-    $binaryRemoved = $true
-}
-
-if ($binaryRemoved -and $binaryResult -eq "Not found") {
-    $binaryResult = "Removed"
-}
-if ($binaryRemoved) {
-    Write-Success "Agent binaries removed"
-} else {
-    Write-Info "No agent binaries found to remove"
-}
+$binaryResult = Remove-AgentBinaries -Dir $InstallPath
 
 # Step 4: Remove from PATH
 Write-Info "Removing PatchMon from system PATH..."
-try {
-    $currentPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::Machine)
-    if ($currentPath -like "*$InstallPath*") {
-        Write-Warn "Removing PatchMon from system PATH..."
-        $newPath = ($currentPath -split ';' | Where-Object { $_ -ne $InstallPath }) -join ';'
-        [Environment]::SetEnvironmentVariable("Path", $newPath, [EnvironmentVariableTarget]::Machine)
-        Write-Success "Removed from PATH"
-    } else {
-        Write-Info "PatchMon not found in system PATH"
-    }
-} catch {
-    Write-Warn "Failed to remove from PATH: $_"
-}
+$pathResult = Remove-FromMachinePath -Dir $InstallPath
 
 # Step 5: Remove installation directory (if empty or RemoveAll)
 Write-Info "Checking installation directory..."
@@ -562,81 +681,24 @@ try {
     Write-Warn "Leaving $ConfigPath in place. Check its contents and delete it by hand"
 }
 
-$configResult = "Preserved"
-if ($RemoveConfig) {
-    Write-Info "Removing configuration files..."
-    if ($helperLoaded) {
-        $configResult = Remove-ConfigDir -Path $ConfigPath
-    } else {
-        $configResult = "Left in place: the helper that deletes without following links could not be loaded"
-    }
-} else {
-    Write-Info "Configuration files preserved (use -RemoveConfig to remove)"
-    if (Test-Path $ConfigPath) {
-        Write-Host "   Location: $ConfigPath" -ForegroundColor Gray
-    }
-}
-$configDirTrusted = $helperLoaded -and (Test-ConfigDirTrusted -Path $ConfigPath)
-
-# Step 7: Remove log files (optional)
-$logsResult = "Preserved"
-if ($RemoveLogs -and -not $configDirTrusted) {
-    if (Test-Path -LiteralPath $ConfigPath) {
-        Write-Warn "Log files left in place: $ConfigPath is not a directory that only SYSTEM and Administrators own"
-        $logsResult = "Left in place: $ConfigPath is not a directory that only SYSTEM and Administrators own"
-    } elseif ($configResult -like "Removed*") {
-        $logsResult = "Removed with the configuration directory"
-    } else {
-        $logsResult = "Not found"
-    }
-} elseif ($RemoveLogs) {
-    Write-Info "Removing log files..."
-    $logsResult = "Not found"
-    $logPath = Join-Path $ConfigPath "patchmon-agent.log"
-    if (Test-Path -LiteralPath $logPath) {
-        Write-Warn "Removing log file: $logPath"
-        try {
-            Remove-Item -LiteralPath $logPath -Force -ErrorAction Stop
-            Write-Success "Log file removed"
-            $logsResult = "Removed"
-        } catch {
-            Write-Warn "Failed to remove log file: $_"
-            $logsResult = "Left in place: $logPath could not be deleted"
-        }
-    } else {
-        Write-Info "Log file not found"
-    }
-
-    # Remove log backups
-    $logBackups = Get-ChildItem -Path $ConfigPath -Filter "patchmon-agent.log.old.*" -ErrorAction SilentlyContinue
-    if ($logBackups) {
-        Write-Warn "Removing $($logBackups.Count) log backup file(s)..."
-        $logBackups | Remove-Item -Force -ErrorAction SilentlyContinue
-        $remaining = @(Get-ChildItem -Path $ConfigPath -Filter "patchmon-agent.log.old.*" -ErrorAction SilentlyContinue)
-        if ($remaining.Count -gt 0) {
-            Write-Warn "$($remaining.Count) log backup file(s) could not be deleted"
-            $logsResult = "Partly removed: $($remaining.Count) log backup file(s) could not be deleted"
-        } elseif ($logsResult -eq "Not found") {
-            $logsResult = "Removed"
-        }
-    }
-} else {
-    Write-Info "Log files preserved (use -RemoveLogs to remove)"
-}
+$removal = Remove-ConfigAndLogs -Path $ConfigPath -Config ([bool]$RemoveConfig) -Logs ([bool]$RemoveLogs) -HelperLoaded $helperLoaded
+$configResult = $removal.Config
+$logsResult = $removal.Logs
+$configDirTrusted = $removal.Trusted
 
 # Step 8: Clean up backup files in config directory (if RemoveConfig or RemoveAll)
 if (($RemoveConfig -or $RemoveAll) -and $configDirTrusted) {
     Write-Info "Checking for backup files..."
-    $backupFiles = @()
-
-    if (Test-Path $ConfigPath) {
-        $backupFiles += Get-ChildItem -Path $ConfigPath -Filter "*.backup.*" -ErrorAction SilentlyContinue
-    }
-
+    $backupFiles = @(Get-ChildItem -LiteralPath $ConfigPath -Filter "*.backup.*" -ErrorAction SilentlyContinue)
     if ($backupFiles.Count -gt 0) {
         Write-Warn "Removing $($backupFiles.Count) backup file(s)..."
         $backupFiles | Remove-Item -Force -ErrorAction SilentlyContinue
-        Write-Success "Backup files removed"
+        $remaining = @(Get-ChildItem -LiteralPath $ConfigPath -Filter "*.backup.*" -ErrorAction SilentlyContinue)
+        if ($remaining.Count -gt 0) {
+            Write-Warn "$($remaining.Count) backup file(s) could not be deleted from $ConfigPath"
+        } else {
+            Write-Success "Backup files removed"
+        }
     } else {
         Write-Info "No backup files found"
     }
@@ -647,9 +709,9 @@ Write-Host ""
 Write-Success "Removal process complete!"
 Write-Host ""
 Write-Info "Summary of actions taken:"
-Write-Host "  - Windows Service: Stopped and removed" -ForegroundColor Gray
+Write-Host "  - Windows Service: $serviceResult" -ForegroundColor Gray
 Write-Host "  - Agent binaries: $binaryResult" -ForegroundColor Gray
-Write-Host "  - System PATH: Updated" -ForegroundColor Gray
+Write-Host "  - System PATH: $pathResult" -ForegroundColor Gray
 Write-Host "  - Configuration files: $configResult" -ForegroundColor Gray
 Write-Host "  - Log files: $logsResult" -ForegroundColor Gray
 
