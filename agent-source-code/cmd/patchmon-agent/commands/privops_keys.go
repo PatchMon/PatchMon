@@ -34,7 +34,7 @@ func applyKeyBundle(bundle string) (any, error) {
 		return nil, fmt.Errorf("key bundle refused: %w", err)
 	}
 	if changed {
-		logger.WithField("chain", chain).WithField("serial", serial).Info("helper: accepted a new key bundle")
+		logger.WithField("chain", chain).WithField("serial", serial).Info("key store: accepted a new key bundle")
 	}
 	return map[string]any{"chain": chain, "serial": serial, "changed": changed}, nil
 }
