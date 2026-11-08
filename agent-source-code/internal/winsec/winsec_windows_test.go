@@ -30,7 +30,6 @@ func TestPrivateDirDescriptor(t *testing.T) {
 		"O:BAD:P(A;OICI;FA;;;SY)(A;OICIIO;FA;;;BU)",
 		"O:BAD:P(A;OICI;FA;;;SY)(XA;;FA;;;BU;(Member_of {SID(BA)}))",
 		"O:BAD:P(A;OICI;FA;;;SY)(OA;;FA;;;BU)",
-		"O:BAD:P(A;OICI;FA;;;SY)(OA;;FA;;;BA)",
 	} {
 		sd, err := windows.SecurityDescriptorFromString(bad)
 		if err != nil {
@@ -39,6 +38,26 @@ func TestPrivateDirDescriptor(t *testing.T) {
 		if checkPrivateDescriptor(sd, true) == nil {
 			t.Errorf("%s passed the check", bad)
 		}
+	}
+
+	const objectACE = "O:BAD:P(A;OICI;FA;;;SY)(OA;;FA;bf967aba-0de6-11d0-a285-00aa003049e2;;BA)"
+	sd, err = windows.SecurityDescriptorFromString(objectACE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if err := windows.GetAce(dacl, 1, &ace); err != nil {
+		t.Fatal(err)
+	}
+	if ace.Header.AceType != aceAllowedObject {
+		t.Fatalf("%s parsed to ACE type %#x, want an object ACE", objectACE, ace.Header.AceType)
+	}
+	if checkPrivateDescriptor(sd, true) == nil {
+		t.Errorf("%s passed the check", objectACE)
 	}
 }
 
