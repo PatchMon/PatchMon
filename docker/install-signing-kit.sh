@@ -270,7 +270,11 @@ done <<< "$compiled"
 unseen=""
 while IFS= read -r p; do
   case "$p" in agent-source-code/cmd/patchmon-sign/* | agent-source-code/internal/release/* | agent-source-code/internal/pkgversion/*) ;; *) continue ;; esac
-  grep -qxF -- "$src/$p" <<< "$go_seen" || unseen="${unseen}${p}"$'\n'
+  grep -qxF -- "$src/$p" <<< "$go_seen" && continue
+  case "/$p" in
+    */_* | */.* | */testdata/*) unseen="${unseen}${p} (Go ignores it by name: a file or directory starting with _ or ., or a testdata directory)"$'\n' ;;
+    *) unseen="${unseen}${p}"$'\n' ;;
+  esac
 done <<< "$paths"
 [ -z "$unseen" ] || die "these reviewed kit sources at ${sha} are not files of the packages patchmon-sign is built from: $(printf '%s' "$unseen" | LC_ALL=C cat -v)"
 
