@@ -498,3 +498,21 @@ func TestStateIsSavedWithItsFormat(t *testing.T) {
 		t.Fatal("the current format was reported as newer")
 	}
 }
+
+func TestNewerStateWithACaseVariantRevokedFieldFailsClosed(t *testing.T) {
+	_, rootPub := key(t)
+	_, revoked := key(t)
+	s := store(t, rootPub)
+	body := `{"format":99,"chains":[],"REVOKED":["` + revoked + `"]}`
+	writeState(t, s, body)
+	if _, err := s.Trusted(); err == nil {
+		t.Fatal("a state whose revocations sit under a case variant of revoked was trusted")
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir, stateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != body {
+		t.Fatalf("the state was rewritten: %s", data)
+	}
+}

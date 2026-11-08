@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -131,6 +132,11 @@ func (s Store) addRevocations(l loaded, revoked []string) (bool, error) {
 	if err := json.Unmarshal(l.raw, &fields); err != nil {
 		return false, err
 	}
+	for k := range fields {
+		if k != "revoked" && strings.EqualFold(k, "revoked") {
+			return false, fmt.Errorf("the helper's key state has a %q field, which would hide its revocations", k)
+		}
+	}
 	var have []string
 	if r, ok := fields["revoked"]; ok {
 		if err := json.Unmarshal(r, &have); err != nil {
@@ -163,7 +169,23 @@ func (s Store) addRevocations(l loaded, revoked []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, s.writeFile(stateFile, data)
+	if err := s.writeFile(stateFile, data); err != nil {
+		return false, err
+	}
+	back, err := s.load()
+	if err != nil {
+		return true, err
+	}
+	stored := map[string]bool{}
+	for _, k := range back.st.Revoked {
+		stored[k] = true
+	}
+	for _, k := range out {
+		if !stored[k] {
+			return true, fmt.Errorf("the helper's key state did not keep the revocation of %s", k)
+		}
+	}
+	return true, nil
 }
 
 // WrittenByNewerRelease reports whether keys.state carries a format this release does not know.
