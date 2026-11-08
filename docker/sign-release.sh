@@ -5,6 +5,9 @@
 set -euo pipefail
 set +x
 unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+for v in $(compgen -e); do
+  case "$v" in GIT_*) unset "$v" ;; esac
+done
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -63,7 +66,10 @@ private_file() {
   case "$(mode_of "$1")" in *[2367]? | *[2367]) die "$1 must not be writable by group or others" ;; esac
 }
 sha256_of() { shasum -a 256 "$1" | awk '{ print $1 }'; }
-cleangit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null "$@"; }
+cleangit() {
+  env -i PATH="$PATH" HOME="$build_home" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null "$@"
+}
 [ -d "$kit" ] && [ ! -L "$kit" ] || die "$kit is missing; install the kit with docker/install-signing-kit.sh"
 kit="$(cd "$kit" && pwd -P)"
 [ "$(owner_of "$kit")" = "$(id -u)" ] || die "$kit must be owned by you"
@@ -107,6 +113,14 @@ else
   tar_create() { tar --no-xattrs --owner=0 --group=0 --numeric-owner -czf "$@"; }
 fi
 
+work="$(mktemp -d)"
+work="$(cd "$work" && pwd -P)"
+record_tmp=""
+bundle_tmp=""
+trap 'rm -rf "$work"; rm -f "$record_tmp" "$bundle_tmp"' EXIT
+
+build_home="$work/home"
+mkdir -m 700 "$build_home"
 git_dir="$(cleangit rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon PRO clone"
 remote=""
 for r in $(cleangit remote); do
@@ -118,12 +132,6 @@ for r in $(cleangit remote); do
   esac
 done
 [ -n "$remote" ] || die "no git remote points at github.com/${repo}"
-
-work="$(mktemp -d)"
-work="$(cd "$work" && pwd -P)"
-record_tmp=""
-bundle_tmp=""
-trap 'rm -rf "$work"; rm -f "$record_tmp" "$bundle_tmp"' EXIT
 
 draft_release_id() {
   local found
@@ -261,7 +269,7 @@ fi
 echo "==> Checking out ${want_sha}"
 src="$work/src"
 sgit() { cleangit -C "$src" "$@"; }
-cleangit clone --quiet --shared --no-checkout "$git_dir" "$src"
+cleangit clone --quiet --template= --shared --no-checkout "$git_dir" "$src"
 sgit -c advice.detachedHead=false checkout --quiet --detach "$want_sha"
 [ "$(sgit rev-parse HEAD)" = "$want_sha" ] || die "checkout is not at ${want_sha}"
 [ -z "$(sgit status --porcelain --ignored)" ] || die "checkout is not clean"
@@ -281,8 +289,6 @@ while IFS= read -r f; do
 done <<< "$attr_files"
 
 go_dirs="$(env -i PATH="$PATH" HOME="$HOME" GOENV=off GOTOOLCHAIN=local go env GOPATH GOMODCACHE GOCACHE)" || die "could not run go env"
-build_home="$work/home"
-mkdir -m 700 "$build_home"
 build() {
   env -i PATH="$PATH" HOME="$build_home" TMPDIR="${TMPDIR:-/tmp}" \
     GOPATH="$(sed -n 1p <<< "$go_dirs")" GOMODCACHE="$(sed -n 2p <<< "$go_dirs")" GOCACHE="$(sed -n 3p <<< "$go_dirs")" \
