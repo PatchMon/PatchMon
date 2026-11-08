@@ -331,7 +331,7 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 		if deferred, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
 			logger.WithField("reason", err.Error()).Info("PatchMon agent update not applied")
 		} else if err != nil {
-			logger.WithError(err).Warn("PatchMon agent update failed, but data was sent successfully")
+			logger.WithError(err).Warn("PatchMon agent update failed; the agent keeps running its current version, and data was sent successfully")
 		} else if !deferred {
 			logger.Info("PatchMon agent update completed successfully")
 			// updateAgent() will exit the process after restart, so we won't reach here
@@ -375,7 +375,7 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 				if deferred, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
 					logger.WithField("reason", err.Error()).Info("PatchMon agent update not applied")
 				} else if err != nil {
-					logger.WithError(err).Warn("PatchMon agent update failed, but data was sent successfully")
+					logger.WithError(err).Warn("PatchMon agent update failed; the agent keeps running its current version, and data was sent successfully")
 				} else if !deferred {
 					logger.Info("PatchMon agent update completed successfully")
 					// updateAgent() will exit after restart, so this won't be reached

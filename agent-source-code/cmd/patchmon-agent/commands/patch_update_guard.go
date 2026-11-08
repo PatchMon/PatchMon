@@ -45,7 +45,7 @@ func beginPatchRun() (end func(), ok bool) {
 			if err := runAgentUpdate(); errors.Is(err, errUpdateSkipped) {
 				logger.WithField("reason", err.Error()).Info("Deferred agent update not applied")
 			} else if err != nil {
-				logger.WithError(err).Warn("Deferred agent update failed")
+				logger.WithError(err).Warn("Deferred agent update failed; the agent keeps running its current version")
 			}
 		}
 	}, true

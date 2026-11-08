@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"runtime"
+	"strings"
 	"testing"
 
 	"patchmon-agent/internal/pkgversion"
@@ -49,8 +50,12 @@ func TestUpdateAgentVerifiesTheSignatureBeforeInstalling(t *testing.T) {
 	c := newInProcessCase(t, "2.1.7")
 	sig := c.sign(t, runtime.GOOS, runtime.GOARCH, "2.2.0", c.data)
 	stubUpdateOffer(t, &ServerVersionInfo{LatestVersion: "2.2.0", HasUpdate: true, Hash: hashOf(c.data), Signature: sig}, c.data)
-	if err := updateAgent(); !errors.Is(err, errKeyNotTrusted) {
+	err := updateAgent()
+	if !errors.Is(err, errKeyNotTrusted) {
 		t.Fatalf("err = %v, want the unendorsed key refused", err)
+	}
+	if errors.Is(err, errUpdateSkipped) || !strings.Contains(err.Error(), "signature was rejected") {
+		t.Fatalf("err = %v, want a failure that names the rejected signature, not a skipped update", err)
 	}
 }
 

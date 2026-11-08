@@ -317,7 +317,7 @@ func verifyDownloadedAgent(data []byte, signature string, keys release.Trust, go
 		return sig, fmt.Errorf("update refused: signed version %s is older than the running %s", sig.Version, running)
 	}
 	if err := sig.Verify(keys); err != nil {
-		return sig, fmt.Errorf("update refused: %w: %w", errKeyNotTrusted, err)
+		return sig, fmt.Errorf("update refused, the release signature was rejected: %w: %w", errKeyNotTrusted, err)
 	}
 	return sig, nil
 }
