@@ -36,6 +36,7 @@ if [ -n "$ssg_pin" ] || [ -n "$ssg_pin_sha512" ]; then
   [[ "$ssg_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--ssg-version must be X.Y.Z and needs --ssg-sha512"
   [[ "$ssg_pin_sha512" =~ ^[0-9a-f]{128}$ ]] || die "--ssg-sha512 must be the 128-character sha512 of the zip and needs --ssg-version"
 fi
+[ -t 0 ] || die "stdin is not a terminal; signing needs an operator to read the review and confirm"
 version="${tag#v}"
 prerelease=false
 case "$version" in *-*) prerelease=true ;; esac
@@ -489,10 +490,9 @@ review_file="$work/review-${tag}.txt"
     LC_ALL=C cat -v "$src/$f"
   done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"
 } > "$review_file"
-[ -t 0 ] || die "stdin is not a terminal; signing needs an operator to read the review and confirm"
 echo "==> The review is in ${review_file} ($(wc -l < "$review_file" | tr -d ' ') lines)"
 if [ -t 1 ]; then
-  LESSSECURE=1 LESSOPEN='' LESSCLOSE='' less -R "$review_file" || die "could not show ${review_file}"
+  LESS='' LESSSECURE=1 LESSOPEN='' LESSCLOSE='' less "$review_file" || die "could not show ${review_file}"
 else
   echo "Read ${review_file} in full before confirming."
 fi
