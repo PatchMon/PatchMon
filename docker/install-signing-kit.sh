@@ -120,6 +120,19 @@ cleangit clone --quiet --template= --shared --no-checkout "$git_dir" "$src"
 sgit -c advice.detachedHead=false checkout --quiet --detach "$sha"
 [ "$(sgit rev-parse HEAD)" = "$sha" ] || die "checkout is not at ${sha}"
 [ -z "$(sgit status --porcelain --ignored)" ] || die "checkout is not clean"
+[ "$(sgit ls-files -z | LC_ALL=C tr -d '\0 -~' | wc -c | tr -d ' ')" = "0" ] \
+  || die "a path at ${sha} has a byte outside printable ASCII; rename it"
+# shellcheck disable=SC2086
+listing="$(sgit ls-files -s -z -- $review_paths | tr '\0' '\n')"
+[ -n "$listing" ] || die "the signing kit sources are missing at ${sha}"
+odd="$(awk '$1 != "100644" && $1 != "100755"' <<< "$listing")"
+[ -z "$odd" ] || die "these signing kit sources at ${sha} are not regular files: $(printf '%s\n' "$odd" | cut -f2- | LC_ALL=C cat -v)"
+paths="$(cut -f2- <<< "$listing")"
+while IFS= read -r p; do
+  [ -f "$src/$p" ] && [ ! -L "$src/$p" ] || die "$p at ${sha} is not a regular file"
+done <<< "$paths"
+[ "$(sgit hash-object --no-filters --stdin-paths <<< "$paths")" = "$(awk '{ print $2 }' <<< "$listing")" ] \
+  || die "the checkout of ${sha} differs from the committed bytes; a .gitattributes rule changes the signing kit sources on checkout"
 
 go_path="$(dirname "$go_bin"):/usr/bin:/bin"
 go_dirs="$(cd "$work" && env -i PATH="$go_path" HOME="$HOME" GOENV=off GOTOOLCHAIN=local "$go_bin" env GOPATH GOMODCACHE)" || die "could not run go env"
