@@ -156,10 +156,15 @@ while IFS= read -r p; do
 done <<< "$paths"
 [ "$(sgit hash-object --no-filters --stdin-paths <<< "$paths")" = "$(awk '{ print $2 }' <<< "$listing")" ] \
   || die "the checkout of ${sha} differs from the committed bytes; a .gitattributes rule changes the signing kit sources on checkout"
-# shellcheck disable=SC2086
-binaries="$(sgit diff --numstat --no-renames "$(sgit hash-object -t tree /dev/null)" "$sha" -- $review_paths \
-  | awk -F'\t' '$1 == "-" && $3 != "agent-source-code/internal/release/keys.bundle" { print $3 }')"
-[ -z "$binaries" ] || die "these signing kit sources at ${sha} are binary, which the review cannot show: $(printf '%s\n' "$binaries" | LC_ALL=C cat -v)"
+kinds="$(grep -vxE 'agent-source-code/(cmd/patchmon-sign|internal/release|internal/pkgversion)/.*\.go|agent-source-code/internal/release/keys\.bundle|agent-source-code/go\.(mod|sum)|docker/(sign-release|install-signing-kit)\.sh' <<< "$paths" || true)"
+[ -z "$kinds" ] || die "the signing kit packages may hold only .go files and internal/release/keys.bundle; these at ${sha} are other files: $(printf '%s\n' "$kinds" | LC_ALL=C cat -v)"
+attrs="$(sgit check-attr -a --stdin <<< "$paths" | grep -vE ': (text: (set|auto)|eol: lf)$' || true)"
+[ -z "$attrs" ] || die "a .gitattributes rule at ${sha} sets attributes other than text and eol=lf on the signing kit sources: $(printf '%s\n' "$attrs" | LC_ALL=C cat -v)"
+while IFS= read -r p; do
+  [ "$p" != agent-source-code/internal/release/keys.bundle ] || continue
+  [ "$(sgit cat-file blob "${sha}:${p}" | tr -d '\000' | wc -c | tr -d ' ')" = "$(sgit cat-file -s "${sha}:${p}")" ] \
+    || die "${p} at ${sha} contains a NUL byte, which the review cannot show"
+done <<< "$paths"
 
 go_path="$(dirname "$go_bin"):/usr/bin:/bin"
 go_dirs="$(cd "$work" && env -i PATH="$go_path" HOME="$HOME" GOENV=off GOTOOLCHAIN=local "$go_bin" env GOPATH GOMODCACHE)" || die "could not run go env"

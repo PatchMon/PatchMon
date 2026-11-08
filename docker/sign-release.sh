@@ -522,6 +522,12 @@ huge="$(sgit ls-tree -r -l "$want_sha" -- agent-source-code | CHANGED="$changed"
   BEGIN { n = split(ENVIRON["CHANGED"], a, "\n"); for (i = 1; i <= n; i++) c[a[i]] = 1 }
   { split($1, m, " "); if (c[$2] && m[4] + 0 > 1048576) print $2 }')"
 [ -z "$huge" ] || die "files over 1 MiB changed in agent-source-code since the review baseline: $(printf '%s\n' "$huge" | LC_ALL=C cat -v)"
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  [[ "$p" =~ ^agent-source-code/packaging/macos/app/Resources/[A-Za-z0-9_.-]+\.(pdf|png|icns)$ ]] && continue
+  [ "$(sgit cat-file blob "${want_sha}:${p}" | tr -d '\000' | wc -c | tr -d ' ')" = "$(sgit cat-file -s "${want_sha}:${p}")" ] \
+    || die "${p} changed in agent-source-code since the review baseline and contains a NUL byte, which the review cannot show"
+done <<< "$changed"
 review_file="$work/review-${tag}.txt"
 {
   if [ -n "$review_tag" ]; then
