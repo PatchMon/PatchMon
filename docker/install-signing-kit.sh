@@ -1,9 +1,10 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Installs the release signing kit from a reviewed commit on main: install-signing-kit.sh [--repo OWNER/REPO] <reviewed-sha>
 # Run it from a PatchMon PRO clone; once a kit is installed, only the kit's own copy of this script updates it.
 # It shows the kit sources changed since the installed kit (all of them on a first install), then installs on confirmation.
 set -euo pipefail
 set +x
+case "$-" in *p*) ;; *) echo "error: run $0 directly, not through bash, so it starts as /bin/bash -p" >&2; exit 1 ;; esac
 unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 for v in $(compgen -e); do
   case "$v" in GIT_*) unset "$v" ;; esac

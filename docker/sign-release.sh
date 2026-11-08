@@ -1,9 +1,10 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Builds and signs a PatchMon PRO release on this machine, then publishes it. Runs only as the
 # copy docker/install-signing-kit.sh installs; run it from a PatchMon PRO clone:
 #   ~/.patchmon-release-signing/sign-release.sh [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] <tag> <expected-commit-sha>
 set -euo pipefail
 set +x
+case "$-" in *p*) ;; *) echo "error: run $0 directly, not through bash, so it starts as /bin/bash -p" >&2; exit 1 ;; esac
 unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 for v in $(compgen -e); do
   case "$v" in GIT_*) unset "$v" ;; esac
