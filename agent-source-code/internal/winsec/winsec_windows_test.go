@@ -78,23 +78,6 @@ func TestCreatePrivateDirRefusesAnExistingDir(t *testing.T) {
 	}
 }
 
-func TestSecureDirHealsAnExistingDir(t *testing.T) {
-	requireWindowsIntegration(t)
-	dir := filepath.Join(t.TempDir(), "data")
-	if err := os.Mkdir(dir, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifySecureDir(dir); err == nil {
-		t.Fatal("an inherited, user-writable directory passed verification before healing")
-	}
-	if err := secureDir(dir); err != nil {
-		t.Fatalf("secureDir: %v (the test must run elevated)", err)
-	}
-	if err := VerifySecureDir(dir); err != nil {
-		t.Errorf("directory not secure after healing: %v", err)
-	}
-}
-
 func TestDeniesAreAllowedInAPrivateDescriptor(t *testing.T) {
 	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(D;;FA;;;BU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
 	if err != nil {
@@ -113,6 +96,8 @@ func TestAgentDirLabel(t *testing.T) {
 		privateDirSDDL + "S:(ML;;NW;;;ME)":       false,
 		privateDirSDDL + "S:(ML;;NW;;;LW)":       false,
 		privateDirSDDL + "S:(ML;OICIIO;NW;;;HI)": false,
+		privateDirSDDL + "S:(ML;ID;NW;;;HI)":     false,
+		privateDirSDDL + "S:(ML;ID;NW;;;SI)":     false,
 	} {
 		sd, err := windows.SecurityDescriptorFromString(sddl)
 		if err != nil {
@@ -121,40 +106,6 @@ func TestAgentDirLabel(t *testing.T) {
 		if got := checkAgentLabel(sd) == nil; got != want {
 			t.Errorf("%s: accepted=%v, want %v", sddl, got, want)
 		}
-	}
-}
-
-func TestEnsureAgentDirReplacesADirItDidNotCreate(t *testing.T) {
-	requireWindowsIntegration(t)
-	dir := filepath.Join(t.TempDir(), "keys")
-	if err := CreatePrivateDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	planted := filepath.Join(dir, "planted")
-	if err := os.WriteFile(planted, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyAgentDir(dir); err == nil {
-		t.Fatal("a directory without the agent's label passed")
-	}
-	if err := EnsureAgentDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(planted); !os.IsNotExist(err) {
-		t.Fatalf("planted file survived: %v", err)
-	}
-	if err := VerifyAgentDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	kept := filepath.Join(dir, "kept")
-	if err := os.WriteFile(kept, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureAgentDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(kept); err != nil {
-		t.Fatalf("the agent's own directory was replaced: %v", err)
 	}
 }
 

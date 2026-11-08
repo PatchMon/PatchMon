@@ -1,59 +1,59 @@
 package keystore
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
-
-	"golang.org/x/sys/windows"
 
 	"patchmon-agent/internal/winsec"
 )
 
-func checkOwned(path string, info fs.FileInfo, _ int) error {
-	if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
-		return fmt.Errorf("%s is a link", path)
-	}
-	var err error
-	if info.IsDir() {
-		err = winsec.VerifyAgentDir(path)
-	} else if err = winsec.VerifyPrivateFile(path); err != nil && winsec.RepairFileOwner(path) == nil {
-		err = nil
+func (s Store) readFile(name string, limit int64, replace bool) ([]byte, bool, error) {
+	parent, err := winsec.OpenDataDir(filepath.Dir(s.Dir), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("%s is not private to SYSTEM and Administrators: %w", path, err)
+		return nil, false, err
 	}
-	return nil
-}
-
-func makeDir(dir string) error {
-	return winsec.EnsureAgentDir(dir)
-}
-
-func replaceUntrustedDir(dir string, cause error) error {
-	if err := winsec.EnsureAgentDir(dir); err != nil {
-		return fmt.Errorf("%w; replacing it failed: %v", cause, err)
-	}
-	return nil
-}
-
-func createTemp(dir, prefix string) (*os.File, error) {
-	for range 100 {
-		var b [8]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			return nil, err
+	defer func() { _ = parent.Close() }()
+	base := filepath.Base(s.Dir)
+	dir, err := parent.OpenAgentDir(base)
+	switch {
+	case err == nil:
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case winsec.IsUntrusted(err) && replace:
+		d, rerr := parent.EnsureAgentDir(base)
+		if rerr != nil {
+			return nil, false, fmt.Errorf("%w; replacing it failed: %v", err, rerr)
 		}
-		f, err := winsec.CreatePrivateFile(filepath.Join(dir, prefix+hex.EncodeToString(b[:])))
-		if errors.Is(err, windows.ERROR_FILE_EXISTS) {
-			continue
-		}
-		return f, err
+		return nil, false, d.Close()
+	default:
+		return nil, false, err
 	}
-	return nil, errors.New("could not create a temporary file in " + dir)
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadPrivateFile(name, limit)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return data, true, nil
 }
 
-func syncDir(string) error { return nil }
+func (s Store) writeFile(name string, data []byte) error {
+	parent, err := winsec.OpenDataDir(filepath.Dir(s.Dir), true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	dir, err := parent.EnsureAgentDir(filepath.Base(s.Dir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.WritePrivateFile(name, data)
+}

@@ -10,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -204,42 +202,11 @@ type loaded struct {
 
 func (s Store) load() (loaded, error) {
 	var st release.KeyState
-	info, err := os.Lstat(s.Dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return loaded{}, nil
-	}
-	if err != nil {
+	data, found, err := s.readFile(stateFile, maxStateBytes, true)
+	if err != nil || !found {
 		return loaded{}, err
-	}
-	if !info.IsDir() {
-		err = fmt.Errorf("%s is not a directory", s.Dir)
-	} else {
-		err = checkOwned(s.Dir, info, s.UID)
-	}
-	if err != nil {
-		if err := replaceUntrustedDir(s.Dir, err); err != nil {
-			return loaded{}, err
-		}
-		return loaded{}, nil
 	}
 	p := filepath.Join(s.Dir, stateFile)
-	info, err = os.Lstat(p)
-	if errors.Is(err, fs.ErrNotExist) {
-		return loaded{}, nil
-	}
-	if err != nil {
-		return loaded{}, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > maxStateBytes {
-		return loaded{}, fmt.Errorf("%s is not a regular file", p)
-	}
-	if err := checkOwned(p, info, s.UID); err != nil {
-		return loaded{}, err
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return loaded{}, err
-	}
 	var raw storedState
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return loaded{}, fmt.Errorf("%s does not parse: %w", p, err)
@@ -313,57 +280,12 @@ func (s Store) save(st release.KeyState) error {
 	return s.writeFile(stateFile, data)
 }
 
-func (s Store) writeFile(name string, data []byte) error {
-	if err := makeDir(s.Dir); err != nil {
-		return err
-	}
-	info, err := os.Lstat(s.Dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", s.Dir)
-	}
-	if err := checkOwned(s.Dir, info, s.UID); err != nil {
-		return err
-	}
-	tmp, err := createTemp(s.Dir, "."+name+"-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(s.Dir, name)); err != nil {
-		return err
-	}
-	return syncDir(s.Dir)
-}
-
 // LastFetch returns when revocation_url was last fetched, or the zero time.
 func (s Store) LastFetch() time.Time {
 	mu.Lock()
 	defer mu.Unlock()
-	info, err := os.Lstat(s.Dir)
-	if err != nil || !info.IsDir() || checkOwned(s.Dir, info, s.UID) != nil {
-		return time.Time{}
-	}
-	p := filepath.Join(s.Dir, lastFetchFile)
-	info, err = os.Lstat(p)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 || checkOwned(p, info, s.UID) != nil {
-		return time.Time{}
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
+	data, found, err := s.readFile(lastFetchFile, 64, false)
+	if err != nil || !found {
 		return time.Time{}
 	}
 	t, err := time.Parse(time.RFC3339, string(bytes.TrimSpace(data)))

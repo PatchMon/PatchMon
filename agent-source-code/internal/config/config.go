@@ -1133,18 +1133,18 @@ func (m *Manager) setupDirectories() error {
 		filepath.Dir(m.config.LogFile),
 	}
 
+	// Windows ignores file modes, so the standard data directory is created, or checked, with an ACL for SYSTEM and
+	// Administrators before MkdirAll could create it with inherited permissions. A no-op off Windows.
+	if m.config.CredentialsFile == DefaultCredentialsFileWindows {
+		if err := winsec.EnsureDataDir(); err != nil {
+			return fmt.Errorf("error securing data directory: %w", err)
+		}
+	}
+
 	for _, dir := range dirs {
 		// Use 0750 - owner full access, group read/execute, no world access
 		if err := os.MkdirAll(dir, 0750); err != nil {
 			return fmt.Errorf("error creating directory %s: %w", dir, err)
-		}
-	}
-
-	// Windows ignores file modes, so lock the standard data directory to SYSTEM
-	// and Administrators by ACL. Guarded to the default path; a no-op off Windows.
-	if m.config.CredentialsFile == DefaultCredentialsFileWindows {
-		if err := winsec.EnsureDataDir(); err != nil {
-			return fmt.Errorf("error securing data directory: %w", err)
 		}
 	}
 

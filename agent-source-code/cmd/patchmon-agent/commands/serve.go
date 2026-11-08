@@ -233,10 +233,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 		return fmt.Errorf("config file %s could not be read, refusing to start on defaults: %w", cfgManager.GetConfigFile(), err)
 	}
 
-	// Re-lock the Windows data directory on every start so installs that predate
-	// the ACL hardening stop exposing credentials. A no-op off Windows.
 	if err := winsec.EnsureDataDir(); err != nil {
-		logger.WithError(err).Error("Failed to secure agent data directory")
+		logger.WithError(err).Error("Refusing to start: the agent data directory is not one only SYSTEM and Administrators control. Move it aside and run the installer again")
+		return fmt.Errorf("refusing to start with an untrusted data directory: %w", err)
 	}
 
 	// When running as Windows service, allow a brief delay for system initialization

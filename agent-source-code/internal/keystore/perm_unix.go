@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -21,30 +22,79 @@ func checkOwned(path string, info fs.FileInfo, uid int) error {
 	return nil
 }
 
-func makeDir(dir string) error {
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+func (s Store) readFile(name string, limit int64, _ bool) ([]byte, bool, error) {
+	info, err := os.Lstat(s.Dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.IsDir() {
+		return nil, false, fmt.Errorf("%s is not a directory", s.Dir)
+	}
+	if err := checkOwned(s.Dir, info, s.UID); err != nil {
+		return nil, false, err
+	}
+	p := filepath.Join(s.Dir, name)
+	info, err = os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, false, fmt.Errorf("%s is not a regular file", p)
+	}
+	if err := checkOwned(p, info, s.UID); err != nil {
+		return nil, false, err
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return nil, false, err
+	}
+	return data, true, nil
+}
+
+func (s Store) writeFile(name string, data []byte) error {
+	if err := os.Mkdir(s.Dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	return nil
-}
-
-func replaceUntrustedDir(_ string, cause error) error { return cause }
-
-func createTemp(dir, prefix string) (*os.File, error) {
-	f, err := os.CreateTemp(dir, prefix+"*")
+	info, err := os.Lstat(s.Dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-		return nil, err
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", s.Dir)
 	}
-	return f, nil
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	if err := checkOwned(s.Dir, info, s.UID); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.Dir, "."+name+"-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(s.Dir, name)); err != nil {
+		return err
+	}
+	d, err := os.Open(s.Dir)
 	if err != nil {
 		return err
 	}

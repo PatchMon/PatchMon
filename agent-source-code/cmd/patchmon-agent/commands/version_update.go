@@ -268,7 +268,7 @@ func updateAgent() error {
 	// into the locked install directory.
 	tempPath := executablePath + ".new"
 	if runtime.GOOS == "windows" {
-		dir, dirErr := winsec.SecureUpdateDir()
+		dir, dirErr := winsec.SecureAgentDir("update")
 		if dirErr != nil {
 			return fmt.Errorf("failed to prepare update directory: %w", dirErr)
 		}
@@ -277,7 +277,7 @@ func updateAgent() error {
 	// Never write into an existing file: macOS kills a process exec'd from a
 	// signed binary whose pages were modified in place.
 	_ = os.Remove(tempPath)
-	if err := os.WriteFile(tempPath, newAgentData, 0755); err != nil {
+	if err := writeStagedFile(tempPath, newAgentData, 0755); err != nil {
 		return fmt.Errorf("failed to write new agent: %w", err)
 	}
 	if runtime.GOOS == "darwin" {
@@ -398,6 +398,13 @@ func psQuote(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
+func writeStagedFile(path string, data []byte, perm os.FileMode) error {
+	if runtime.GOOS == "windows" {
+		return winsec.WriteNewFile(path, data)
+	}
+	return os.WriteFile(path, data, perm)
+}
+
 // updateAgentWindows handles the Windows-specific update path.
 //
 // On Windows, os.Rename cannot overwrite a running executable because the SCM
@@ -408,7 +415,7 @@ func psQuote(s string) string {
 //  3. Launch that script detached so it outlives this process.
 //  4. Exit immediately — the script takes over.
 func updateAgentWindows(executablePath, tempPath, newVersion string) error {
-	dir, err := winsec.SecureUpdateDir()
+	dir, err := winsec.SecureAgentDir("update")
 	if err != nil {
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to prepare update directory: %w", err)
@@ -440,7 +447,7 @@ try {
 }
 `, serviceName, psQuote(tempPath), psQuote(executablePath), serviceName, psQuote(tempPath))
 
-	if err := os.WriteFile(psScriptPath, []byte(psScript), 0600); err != nil {
+	if err := winsec.WriteNewFile(psScriptPath, []byte(psScript)); err != nil {
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to write Windows update script: %w", err)
 	}
@@ -838,7 +845,7 @@ func restartService(_ string, _ string) error {
 	// This branch is a safety net; the primary Windows update path goes through
 	// updateAgentWindows() before restartService is ever called.
 	if runtime.GOOS == "windows" {
-		dir, dirErr := winsec.SecureUpdateDir()
+		dir, dirErr := winsec.SecureAgentDir("update")
 		if dirErr != nil {
 			logger.WithError(dirErr).Error("Failed to prepare update directory for restart script")
 			os.Exit(0)
@@ -852,7 +859,7 @@ Start-Sleep -Seconds 2
 Start-Service -Name '%s'
 Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 `, serviceName, serviceName)
-		if err := os.WriteFile(psScriptPath, []byte(psScript), 0600); err != nil {
+		if err := winsec.WriteNewFile(psScriptPath, []byte(psScript)); err != nil {
 			logger.WithError(err).Error("Failed to write Windows restart script")
 			os.Exit(0)
 			return nil

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -27,7 +28,11 @@ func windowsStore(t *testing.T) (Store, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Store{Dir: filepath.Join(t.TempDir(), "keys"), Roots: func() []ed25519.PublicKey { return []ed25519.PublicKey{pub} }}, priv.Seed()
+	parent := filepath.Join(t.TempDir(), "PatchMon")
+	if err := winsec.CreateAgentDir(parent); err != nil {
+		t.Fatal(err)
+	}
+	return Store{Dir: filepath.Join(parent, "keys"), Roots: func() []ed25519.PublicKey { return []ed25519.PublicKey{pub} }}, priv.Seed()
 }
 
 func revokeBundle(t *testing.T, root []byte, serial uint64) ([]byte, string) {
@@ -137,29 +142,70 @@ func TestWindowsStoreWritesKeyStateOwnedByAdministrators(t *testing.T) {
 	}
 }
 
-func TestWindowsStoreRepairsTheOwnerOfItsOwnFile(t *testing.T) {
-	requireWindowsIntegration(t)
-	s, root := windowsStore(t)
-	b, k := revokeBundle(t, root, 1)
-	if _, _, _, err := s.Apply(b); err != nil {
-		t.Fatal(err)
-	}
+func setOwnerToTestUser(t *testing.T, path string) {
+	t.Helper()
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(s.Dir, stateFile)
-	if err := windows.SetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, user.User.Sid, nil, nil, nil); err != nil {
+	if user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+		t.Skip("the test account is SYSTEM")
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, user.User.Sid, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if winsec.VerifyPrivateFile(p) == nil {
-		t.Skip("the test account is a privileged SID, so there is nothing to repair")
+}
+
+func TestWindowsStoreRefusesKeyStateAUserOwns(t *testing.T) {
+	requireWindowsIntegration(t)
+	s, root := windowsStore(t)
+	b, _ := revokeBundle(t, root, 1)
+	if _, _, _, err := s.Apply(b); err != nil {
+		t.Fatal(err)
 	}
-	st, err := s.Load()
-	if err != nil || len(st.Revoked) != 1 || st.Revoked[0] != k {
-		t.Fatalf("state=%+v err=%v", st, err)
+	p := filepath.Join(s.Dir, stateFile)
+	setOwnerToTestUser(t, p)
+	if _, err := s.Load(); err == nil {
+		t.Fatal("keys.state owned by a user was trusted")
 	}
-	if err := winsec.VerifyPrivateFile(p); err != nil {
-		t.Fatalf("owner not repaired: %v", err)
+	if !winsec.IsPlainDir(s.Dir) {
+		t.Fatal("the agent's own directory was replaced over one file")
+	}
+}
+
+func TestWindowsStoreRefusesAParentAUserOwns(t *testing.T) {
+	requireWindowsIntegration(t)
+	s, root := windowsStore(t)
+	b, _ := revokeBundle(t, root, 1)
+	if _, _, _, err := s.Apply(b); err != nil {
+		t.Fatal(err)
+	}
+	setOwnerToTestUser(t, filepath.Dir(s.Dir))
+	if _, err := s.Load(); !winsec.IsUntrusted(err) {
+		t.Fatalf("a parent a user owns: err=%v", err)
+	}
+	if _, _, _, err := s.Apply(b); err == nil {
+		t.Fatal("a bundle was recorded under a parent a user owns")
+	}
+}
+
+func TestWindowsStoreReplacesAJunction(t *testing.T) {
+	requireWindowsIntegration(t)
+	s, root := windowsStore(t)
+	target := filepath.Join(filepath.Dir(filepath.Dir(s.Dir)), "elsewhere")
+	if err := winsec.CreateAgentDir(target); err != nil {
+		t.Fatal(err)
+	}
+	planted := Store{Dir: filepath.Join(target, "keys"), Roots: s.Roots}
+	if err := winsec.CreateAgentDir(planted.Dir); err != nil {
+		t.Fatal(err)
+	}
+	plantedState(t, planted)
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", s.Dir, planted.Dir).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v: %s", err, out)
+	}
+	assertReplaced(t, s, root)
+	if _, err := os.Stat(filepath.Join(planted.Dir, stateFile)); err != nil {
+		t.Fatalf("the junction's target was changed: %v", err)
 	}
 }

@@ -6,10 +6,14 @@
 package winsec
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -41,6 +45,32 @@ const (
 	highIntegrityRID         = 0x3000
 )
 
+const (
+	fileAddFile         = 0x2
+	fileAddSubdirectory = 0x4
+	dirAccess           = windows.READ_CONTROL | windows.SYNCHRONIZE | windows.FILE_READ_ATTRIBUTES |
+		windows.FILE_LIST_DIRECTORY | windows.FILE_TRAVERSE | fileAddFile | fileAddSubdirectory
+	shareNoDelete = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
+)
+
+// UntrustedError reports that an existing object failed the agent's checks, as opposed to an error reading it.
+type UntrustedError struct {
+	Path   string
+	Reason string
+}
+
+func (e *UntrustedError) Error() string { return e.Path + ": " + e.Reason }
+
+func untrusted(path, format string, a ...any) error {
+	return &UntrustedError{Path: path, Reason: fmt.Sprintf(format, a...)}
+}
+
+// IsUntrusted reports whether err is a definite verdict that an object is not the agent's, rather than a failure to check it.
+func IsUntrusted(err error) bool {
+	var u *UntrustedError
+	return errors.As(err, &u)
+}
+
 func dataDir() string {
 	base := os.Getenv("ProgramData")
 	if base == "" {
@@ -49,52 +79,407 @@ func dataDir() string {
 	return filepath.Join(base, "PatchMon")
 }
 
-// EnsureDataDir creates %ProgramData%\PatchMon locked to SYSTEM and
-// Administrators, or re-applies that lock to the existing directory so installs
-// that predate the hardening self-heal on the next service start.
+// Dir is a directory opened without following a reparse point and checked through its handle. The handle does not
+// share delete access, so while it is open the directory cannot be renamed or removed.
+type Dir struct {
+	h    windows.Handle
+	path string
+}
+
+// Path is the path the directory was opened by.
+func (d *Dir) Path() string { return d.path }
+
+// Close releases the handle.
+func (d *Dir) Close() error { return windows.CloseHandle(d.h) }
+
+// EnsureDataDir creates %ProgramData%\PatchMon for SYSTEM and Administrators with a High integrity label, or checks
+// the existing one with OpenDataDir. It fails for a directory the agent must not use.
 func EnsureDataDir() error {
-	return secureDir(dataDir())
+	d, err := OpenDataDir(dataDir(), true)
+	if err != nil {
+		return err
+	}
+	return d.Close()
 }
 
-// secureDir creates dir granting full control to SYSTEM and Administrators only,
-// or heals an existing plain directory to that state. The parent must exist. A
-// reparse point in dir's place is refused, never followed.
-func secureDir(dir string) error {
-	switch err := createDir(dir, privateDirSDDL); {
-	case err == nil:
+// OpenDataDir opens path, which must be a real directory owned by SYSTEM, Administrators or TrustedInstaller, and
+// restores a missing private DACL or High label on that object only. With create, a missing path is created.
+func OpenDataDir(path string, create bool) (*Dir, error) {
+	if create {
+		if err := createDir(path, agentDirSDDL); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return nil, fmt.Errorf("create %s: %w", path, err)
+		}
+	}
+	h, err := openPath(path, dirAccess|windows.WRITE_DAC|windows.WRITE_OWNER)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+		}
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	d := &Dir{h: h, path: path}
+	if err := d.restore(); err != nil {
+		_ = d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *Dir) restore() error {
+	if err := checkDirAttributes(d.h, d.path); err != nil {
+		return err
+	}
+	sd, err := windows.GetSecurityInfo(d.h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the permissions of %s: %w", d.path, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	if !isPrivilegedSID(owner) {
+		return untrusted(d.path, "it is owned by %s, so an administrator may not have created it", owner.String())
+	}
+	if checkPrivateDACL(sd, true) == nil && checkAgentLabel(sd) == nil {
 		return nil
-	case errors.Is(err, windows.ERROR_ALREADY_EXISTS):
-	default:
-		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	if !IsPlainDir(dir) {
-		return fmt.Errorf("%s is a link or not a directory", dir)
+	want, err := windows.SecurityDescriptorFromString(agentDirSDDL)
+	if err != nil {
+		return err
 	}
-	if err := applyPrivateDir(dir); err != nil {
-		return fmt.Errorf("harden %s: %w", dir, err)
+	if err := windows.SetKernelObjectSecurity(d.h, windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION, want); err != nil {
+		return fmt.Errorf("lock %s: %w", d.path, err)
 	}
-	return VerifySecureDir(dir)
+	return checkAgentHandle(d.h, d.path)
 }
 
-// SecureUpdateDir returns %ProgramData%\PatchMon\update, a directory only SYSTEM
-// and Administrators can write, for staging the replacement binary and update
-// script. The service runs as LocalSystem, so a predictable user-writable
-// staging path lets a local user swap the payload between its hash check and
-// launch, landing as SYSTEM. An existing update directory that fails the
-// EnsureAgentDir check is discarded and recreated rather than trusted.
-func SecureUpdateDir() (string, error) {
-	if err := EnsureDataDir(); err != nil {
+// OpenTrustedDir opens path without following a reparse point and returns it only if it is a real directory with a
+// privileged owner, a protected DACL for privileged accounts only, and an explicit High integrity label.
+func OpenTrustedDir(path string) (*Dir, error) {
+	h, err := openPath(path, dirAccess)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+		}
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if err := checkAgentHandle(h, path); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, err
+	}
+	return &Dir{h: h, path: path}, nil
+}
+
+// SecureAgentDir returns %ProgramData%\PatchMon\<name> after EnsureDataDir and EnsureAgentDir, for staging the
+// replacement binary, update scripts or winget's TEMP, which LocalSystem later runs or reads.
+func SecureAgentDir(name string) (string, error) {
+	parent, err := OpenDataDir(dataDir(), true)
+	if err != nil {
 		return "", err
 	}
-	parent := dataDir()
-	if err := VerifyOwner(parent); err != nil {
-		return "", fmt.Errorf("%s: %w", parent, err)
-	}
-	dir := filepath.Join(parent, "update")
-	if err := EnsureAgentDir(dir); err != nil {
+	defer func() { _ = parent.Close() }()
+	d, err := parent.EnsureAgentDir(name)
+	if err != nil {
 		return "", err
 	}
-	return dir, nil
+	path := d.Path()
+	if err := d.Close(); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// OpenAgentDir opens the directory name inside d without following a reparse point. It returns fs.ErrNotExist when
+// there is none and an UntrustedError when it is not one the agent created.
+func (d *Dir) OpenAgentDir(name string) (*Dir, error) {
+	path, err := d.child(name)
+	if err != nil {
+		return nil, err
+	}
+	h, err := ntOpen(d.h, name, dirAccess, shareNoDelete, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
+	switch {
+	case err == nil:
+	case isNotFound(err):
+		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	case errors.Is(err, windows.STATUS_NOT_A_DIRECTORY):
+		return nil, untrusted(path, "it is not a directory")
+	default:
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if err := checkAgentHandle(h, path); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, err
+	}
+	return &Dir{h: h, path: path}, nil
+}
+
+// EnsureAgentDir creates name inside d with the agent's labelled descriptor, or keeps one OpenAgentDir accepts. One it
+// refuses is moved aside and replaced, never re-permissioned; a failure to check it is returned and nothing is moved.
+func (d *Dir) EnsureAgentDir(name string) (*Dir, error) {
+	c, err := d.createAgentDir(name)
+	if err == nil || !errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) {
+		return c, err
+	}
+	c, err = d.OpenAgentDir(name)
+	if err == nil || !IsUntrusted(err) {
+		return c, err
+	}
+	if derr := d.discard(name); derr != nil {
+		return nil, fmt.Errorf("%w; moving it aside failed: %v", err, derr)
+	}
+	return d.createAgentDir(name)
+}
+
+func (d *Dir) createAgentDir(name string) (*Dir, error) {
+	path, err := d.child(name)
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.SecurityDescriptorFromString(agentDirSDDL)
+	if err != nil {
+		return nil, err
+	}
+	h, err := ntOpen(d.h, name, dirAccess, shareNoDelete, windows.FILE_CREATE, windows.FILE_DIRECTORY_FILE, sd)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkAgentHandle(h, path); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, fmt.Errorf("%s failed verification after creation: %w", path, err)
+	}
+	return &Dir{h: h, path: path}, nil
+}
+
+// discard never deletes recursively: a tree another account may still write to cannot be deleted without racing it,
+// so a non-empty directory is only renamed aside.
+func (d *Dir) discard(name string) error {
+	h, err := ntOpen(d.h, name, windows.DELETE|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, 0, nil)
+	if err != nil {
+		if isNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	if err := renameAt(h, d.h, fmt.Sprintf("%s.untrusted-%d", name, time.Now().UnixNano()), false); err != nil {
+		return err
+	}
+	_ = deleteOnClose(h)
+	return nil
+}
+
+// ReadPrivateFile reads name inside d from the no-follow handle it checked: a regular file of at most limit bytes,
+// owned by a privileged account and granting no one else access. It returns fs.ErrNotExist when there is none.
+func (d *Dir) ReadPrivateFile(name string, limit int64) ([]byte, error) {
+	path, err := d.child(name)
+	if err != nil {
+		return nil, err
+	}
+	h, err := ntOpen(d.h, name, windows.FILE_GENERIC_READ, windows.FILE_SHARE_READ, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
+	switch {
+	case err == nil:
+	case isNotFound(err):
+		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	case errors.Is(err, windows.STATUS_FILE_IS_A_DIRECTORY):
+		return nil, untrusted(path, "it is not a regular file")
+	default:
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var fi windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
+		return nil, err
+	}
+	size := int64(fi.FileSizeHigh)<<32 | int64(fi.FileSizeLow)
+	if fi.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 || size > limit {
+		return nil, untrusted(path, "it is not a regular file")
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, fmt.Errorf("read the permissions of %s: %w", path, err)
+	}
+	if err := checkPrivateDescriptor(sd, false); err != nil {
+		return nil, untrusted(path, "it is not private to SYSTEM and Administrators: %v", err)
+	}
+	buf := make([]byte, limit+1)
+	n := 0
+	for n < len(buf) {
+		var got uint32
+		if err := windows.ReadFile(h, buf[n:], &got, nil); err != nil {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		if got == 0 {
+			break
+		}
+		n += int(got)
+	}
+	if int64(n) > limit {
+		return nil, untrusted(path, "it is not a regular file")
+	}
+	return buf[:n], nil
+}
+
+// WritePrivateFile replaces the file name inside d. The data goes to a new file created inside d with
+// privateFileSDDL, which is then renamed over name relative to d's handle.
+func (d *Dir) WritePrivateFile(name string, data []byte) error {
+	if _, err := d.child(name); err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString(privateFileSDDL)
+	if err != nil {
+		return err
+	}
+	var h windows.Handle
+	for i := 0; ; i++ {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return err
+		}
+		h, err = ntOpen(d.h, "."+name+"-"+hex.EncodeToString(b[:]), windows.FILE_GENERIC_WRITE|windows.DELETE, 0, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE, sd)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) || i >= 100 {
+			return fmt.Errorf("create a temporary file in %s: %w", d.path, err)
+		}
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	err = writeAll(h, data)
+	if err == nil {
+		err = windows.FlushFileBuffers(h)
+	}
+	if err == nil {
+		err = renameAt(h, d.h, name, true)
+	}
+	if err != nil {
+		_ = deleteOnClose(h)
+		return fmt.Errorf("write %s: %w", filepath.Join(d.path, name), err)
+	}
+	return nil
+}
+
+func writeAll(h windows.Handle, data []byte) error {
+	for len(data) > 0 {
+		var n uint32
+		if err := windows.WriteFile(h, data, &n, nil); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func (d *Dir) child(name string) (string, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
+		return "", fmt.Errorf("%q is not a plain file name", name)
+	}
+	return filepath.Join(d.path, name), nil
+}
+
+func openPath(path string, access uint32) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	return windows.CreateFile(p, access, shareNoDelete, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+}
+
+func ntOpen(root windows.Handle, name string, access, share, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
+	objName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	oa := windows.OBJECT_ATTRIBUTES{RootDirectory: root, ObjectName: objName, Attributes: windows.OBJ_CASE_INSENSITIVE, SecurityDescriptor: sd}
+	oa.Length = uint32(unsafe.Sizeof(oa))
+	var h windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&h, access|windows.SYNCHRONIZE, &oa, &iosb, nil, windows.FILE_ATTRIBUTE_NORMAL, share, disposition,
+		options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	return h, nil
+}
+
+type fileRenameInformation struct {
+	ReplaceIfExists uint32
+	RootDirectory   windows.Handle
+	FileNameLength  uint32
+	FileName        [1]uint16
+}
+
+func renameAt(h, root windows.Handle, name string, replace bool) error {
+	u16, err := windows.UTF16FromString(name)
+	if err != nil {
+		return err
+	}
+	u16 = u16[:len(u16)-1]
+	var info fileRenameInformation
+	size := int(unsafe.Offsetof(info.FileName)) + 2*len(u16)
+	if size < int(unsafe.Sizeof(info)) {
+		size = int(unsafe.Sizeof(info))
+	}
+	buf := make([]uint64, (size+7)/8)
+	p := (*fileRenameInformation)(unsafe.Pointer(&buf[0]))
+	if replace {
+		p.ReplaceIfExists = 1
+	}
+	p.RootDirectory = root
+	p.FileNameLength = uint32(2 * len(u16))
+	copy(unsafe.Slice(&p.FileName[0], len(u16)), u16)
+	var iosb windows.IO_STATUS_BLOCK
+	return windows.NtSetInformationFile(h, &iosb, (*byte)(unsafe.Pointer(&buf[0])), uint32(size), windows.FileRenameInformation)
+}
+
+func deleteOnClose(h windows.Handle) error {
+	del := byte(1)
+	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &del, 1)
+}
+
+func isNotFound(err error) bool {
+	return errors.Is(err, windows.STATUS_OBJECT_NAME_NOT_FOUND) || errors.Is(err, windows.STATUS_OBJECT_PATH_NOT_FOUND) ||
+		errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND)
+}
+
+func checkDirAttributes(h windows.Handle, path string) error {
+	var fi windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
+		return fmt.Errorf("read the attributes of %s: %w", path, err)
+	}
+	if fi.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return untrusted(path, "it is a link or other reparse point")
+	}
+	if fi.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return untrusted(path, "it is not a directory")
+	}
+	return nil
+}
+
+func checkAgentHandle(h windows.Handle, path string) error {
+	if err := checkDirAttributes(h, path); err != nil {
+		return err
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the permissions of %s: %w", path, err)
+	}
+	if err := checkPrivateDescriptor(sd, true); err != nil {
+		return untrusted(path, "%v", err)
+	}
+	if err := checkAgentLabel(sd); err != nil {
+		return untrusted(path, "%v", err)
+	}
+	return nil
+}
+
+// VerifyAgentDir reports an error unless path is a real directory with a privileged owner, a protected DACL for
+// privileged accounts only, and an explicit High (or higher) integrity label, checked through one handle.
+func VerifyAgentDir(path string) error {
+	d, err := OpenTrustedDir(path)
+	if err != nil {
+		return err
+	}
+	return d.Close()
 }
 
 // IsPlainDir reports whether path is a real directory and not a symlink,
@@ -131,51 +516,10 @@ func createDir(path, sddl string) error {
 	return windows.CreateDirectory(p, &sa)
 }
 
-// applyPrivateDir re-applies privateDirSDDL's owner and protected DACL to an
-// existing directory, detaching it from inheritance so a permissive parent
-// cannot widen it again.
-func applyPrivateDir(path string) error {
-	sd, err := windows.SecurityDescriptorFromString(privateDirSDDL)
-	if err != nil {
-		return err
-	}
-	owner, _, err := sd.Owner()
-	if err != nil {
-		return err
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(
-		path,
-		windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		owner, nil, dacl, nil,
-	)
-}
-
 func isPrivilegedSID(sid *windows.SID) bool {
 	return sid != nil && (sid.IsWellKnown(windows.WinLocalSystemSid) ||
 		sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) ||
 		sid.String() == trustedInstallerSID)
-}
-
-// VerifyOwner reports an error unless path is owned by SYSTEM, Administrators or
-// TrustedInstaller.
-func VerifyOwner(path string) error {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
-		return err
-	}
-	owner, _, err := sd.Owner()
-	if err != nil {
-		return err
-	}
-	if !isPrivilegedSID(owner) {
-		return fmt.Errorf("owned by %s", owner.String())
-	}
-	return nil
 }
 
 // VerifySecureDir reports an error unless path is owned by SYSTEM,
@@ -248,22 +592,6 @@ func checkPrivateDACL(sd *windows.SECURITY_DESCRIPTOR, protected bool) error {
 	return nil
 }
 
-// VerifyAgentDir reports an error unless path is a plain directory that passes
-// VerifySecureDir and carries the High (or higher) integrity label CreateAgentDir sets.
-func VerifyAgentDir(path string) error {
-	if !IsPlainDir(path) {
-		return errors.New("it is a link or not a directory")
-	}
-	if err := VerifySecureDir(path); err != nil {
-		return err
-	}
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION)
-	if err != nil {
-		return err
-	}
-	return checkAgentLabel(sd)
-}
-
 func checkAgentLabel(sd *windows.SECURITY_DESCRIPTOR) error {
 	sacl, _, err := sd.SACL()
 	if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
@@ -275,7 +603,7 @@ func checkAgentLabel(sd *windows.SECURITY_DESCRIPTOR) error {
 			if err := windows.GetAce(sacl, i, &ace); err != nil {
 				return err
 			}
-			if ace.Header.AceType != aceMandatoryLabel || ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			if ace.Header.AceType != aceMandatoryLabel || ace.Header.AceFlags&(windows.INHERIT_ONLY_ACE|windows.INHERITED_ACE) != 0 {
 				continue
 			}
 			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
@@ -284,50 +612,11 @@ func checkAgentLabel(sd *windows.SECURITY_DESCRIPTOR) error {
 			}
 		}
 	}
-	return errors.New("it has no High integrity label, so the agent did not create it")
-}
-
-// EnsureAgentDir creates path with CreateAgentDir, keeps an existing directory only if
-// VerifyAgentDir accepts it, and otherwise discards it and creates a new one. It never
-// re-owns or re-permissions an existing directory, so nothing planted before it is adopted.
-func EnsureAgentDir(path string) error {
-	switch err := CreateAgentDir(path); {
-	case err == nil:
-	case errors.Is(err, windows.ERROR_ALREADY_EXISTS):
-		if VerifyAgentDir(path) == nil {
-			return nil
-		}
-		if err := discard(path); err != nil {
-			return err
-		}
-		if err := CreateAgentDir(path); err != nil {
-			return fmt.Errorf("recreate %s: %w", path, err)
-		}
-	default:
-		return fmt.Errorf("create %s: %w", path, err)
-	}
-	if err := VerifyAgentDir(path); err != nil {
-		return fmt.Errorf("%s failed verification: %w", path, err)
-	}
-	return nil
-}
-
-// discard removes path, or renames it aside when its entries cannot be deleted.
-// RemoveAll deletes a reparse point itself without descending into its target.
-func discard(path string) error {
-	if os.RemoveAll(path) == nil {
-		return nil
-	}
-	aside := fmt.Sprintf("%s.untrusted-%d", path, time.Now().UnixNano())
-	if err := os.Rename(path, aside); err != nil {
-		return fmt.Errorf("remove untrusted %s: %w", path, err)
-	}
-	_ = os.RemoveAll(aside)
-	return nil
+	return errors.New("it has no High integrity label of its own, so the agent did not create it")
 }
 
 // CreatePrivateFile creates a new file owned by Administrators whose protected DACL
-// grants only SYSTEM and Administrators. An existing file is never opened.
+// grants only SYSTEM and Administrators. An existing file or link is never opened.
 func CreatePrivateFile(path string) (*os.File, error) {
 	sd, err := windows.SecurityDescriptorFromString(privateFileSDDL)
 	if err != nil {
@@ -345,30 +634,20 @@ func CreatePrivateFile(path string) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 
-// RepairFileOwner sets the owner of path to Administrators when its DACL already
-// grants only privileged accounts. Callers must first establish, with VerifyAgentDir
-// on the containing directory, that only SYSTEM or Administrators can have created it.
-func RepairFileOwner(path string) error {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+// WriteNewFile writes data to a file CreatePrivateFile creates at path.
+func WriteNewFile(path string, data []byte) error {
+	f, err := CreatePrivateFile(path)
 	if err != nil {
 		return err
 	}
-	if err := checkPrivateDACL(sd, false); err != nil {
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
 		return err
 	}
-	owner, _, err := sd.Owner()
-	if err != nil {
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
 		return err
 	}
-	if isPrivilegedSID(owner) {
-		return nil
-	}
-	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
-	if err != nil {
-		return err
-	}
-	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, admins, nil, nil, nil); err != nil {
-		return fmt.Errorf("set owner of %s: %w", path, err)
-	}
-	return VerifyPrivateFile(path)
+	return nil
 }
