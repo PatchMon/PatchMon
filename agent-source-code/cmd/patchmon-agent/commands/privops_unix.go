@@ -278,9 +278,12 @@ func pollRevocationURL(ctx context.Context, client *http.Client, url string, eve
 const revocationPollInterval = 6 * time.Hour
 
 func startKeyState(ctx context.Context) {
-	if st, err := helperKeyStore().Load(); err != nil {
+	if st, skipped, err := helperKeyStore().LoadReport(); err != nil {
 		logger.WithError(err).Error("helper: the key state cannot be trusted; updates and SCAP content installs are refused until it is fixed")
 	} else {
+		if skipped != nil {
+			logger.WithField("reason", logutil.Sanitize(skipped.Error())).Warn("helper: the key bundle built into this agent was not fully applied")
+		}
 		logger.WithField("serials", st.Chains).WithField("revoked", len(st.Revoked)).WithField("endorsed", len(st.Endorsed)).Info("helper: key state")
 	}
 	if helperKeyStore().WrittenByNewerRelease() {

@@ -329,7 +329,7 @@ var bundleRoots = release.RootPublicKeys
 // bundleTrust is only a pre-check; the helper decides with its own stored key state.
 func bundleTrust(bundle string) release.Trust {
 	tr := release.Trusted()
-	st, err := release.KeyState{}.WithFloor(release.EmbeddedBundle(), bundleRoots())
+	st, _, err := release.KeyState{}.WithFloor(release.EmbeddedBundle(), bundleRoots())
 	if err != nil {
 		logger.WithError(err).Warn("The key bundle built into this agent was ignored")
 		st = release.KeyState{}

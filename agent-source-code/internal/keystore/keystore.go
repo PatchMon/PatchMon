@@ -84,15 +84,22 @@ func (s Store) embedded() []byte {
 // older release later installed keeps the revocations. A missing directory or file starts from that bundle; anything
 // untrusted is an error.
 func (s Store) Load() (release.KeyState, error) {
+	st, _, err := s.LoadReport()
+	return st, err
+}
+
+// LoadReport is Load that also returns why the built-in bundle applied only its revocations, if it did.
+func (s Store) LoadReport() (st release.KeyState, floorSkipped error, err error) {
 	mu.Lock()
 	defer mu.Unlock()
 	c, err := s.current()
-	return c.st, err
+	return c.st, c.floor, err
 }
 
 type currentState struct {
-	st   release.KeyState
-	file loaded
+	st    release.KeyState
+	file  loaded
+	floor error
 }
 
 func (s Store) current() (currentState, error) {
@@ -100,8 +107,8 @@ func (s Store) current() (currentState, error) {
 	if err != nil {
 		return currentState{st: l.st, file: l}, err
 	}
-	st, err := l.st.WithFloor(s.embedded(), s.roots())
-	c := currentState{st: st, file: l}
+	st, floor, err := l.st.WithFloor(s.embedded(), s.roots())
+	c := currentState{st: st, file: l, floor: floor}
 	if err != nil {
 		return c, err
 	}

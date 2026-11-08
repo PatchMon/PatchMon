@@ -19,31 +19,34 @@ func EmbeddedBundle() []byte {
 }
 
 // WithFloor applies a built-in release-chain bundle newer than st's release chain, so a reset state keeps its
-// revocations and an older bundle cannot be replayed; its revocations merge even when the rest cannot apply.
-func (st KeyState) WithFloor(bundle []byte, roots []ed25519.PublicKey) (KeyState, error) {
+// revocations and an older bundle cannot be replayed; skipped says why only its revocations merged, if so.
+func (st KeyState) WithFloor(bundle []byte, roots []ed25519.PublicKey) (next KeyState, skipped error, err error) {
 	if len(bundle) == 0 {
-		return st, nil
+		return st, nil, nil
 	}
 	b, err := ParseBundle(bundle)
 	if err != nil {
-		return st, fmt.Errorf("the key bundle built into this agent: %w", err)
+		return st, nil, fmt.Errorf("the key bundle built into this agent: %w", err)
 	}
 	root, err := b.SignedBy(roots)
 	if err != nil {
-		return st, fmt.Errorf("the key bundle built into this agent: %w", err)
+		return st, nil, fmt.Errorf("the key bundle built into this agent: %w", err)
 	}
 	if b.Chain != TrackRelease {
-		return st, errors.New("the key bundle built into this agent is not on the release chain")
+		return st, nil, errors.New("the key bundle built into this agent is not on the release chain")
 	}
-	next, err := st.Apply(b, root, roots)
+	next, err = st.Apply(b, root, roots)
 	if err == nil {
-		return next, nil
+		return next, nil, nil
 	}
 	merged := st.withRevocations(b)
 	if len(merged.Revoked)+len(merged.Endorsed) > MaxStateEntries {
-		return st, fmt.Errorf("the key bundle built into this agent (release chain, serial %d): %w", b.Serial, err)
+		return st, nil, fmt.Errorf("the key bundle built into this agent (release chain, serial %d): %w", b.Serial, err)
 	}
-	return merged, nil
+	if !errors.Is(err, ErrStaleBundle) && !errors.Is(err, ErrSameBundle) {
+		skipped = fmt.Errorf("the key bundle built into this agent (release chain, serial %d) applied only its revocations: %w", b.Serial, err)
+	}
+	return merged, skipped, nil
 }
 
 func (st KeyState) withRevocations(b Bundle) KeyState {

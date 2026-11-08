@@ -373,6 +373,9 @@ func TestConflictingBuiltInBundleStillAppliesItsRevocations(t *testing.T) {
 	s.Embedded = func() []byte {
 		return bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: k}, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: other})
 	}
+	if _, skipped, err := s.LoadReport(); err != nil || !errors.Is(skipped, release.ErrConflictingBundle) {
+		t.Fatalf("the conflict was not reported: skipped=%v err=%v", skipped, err)
+	}
 	tr, err := s.Trusted()
 	if err != nil || !tr.Revoked[k] {
 		t.Fatalf("trust %+v %v", tr.Revoked, err)

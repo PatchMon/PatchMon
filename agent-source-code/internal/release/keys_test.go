@@ -522,7 +522,7 @@ func TestAnOlderRootFirstSeenLaterCannotLockOutTheNewerRoot(t *testing.T) {
 	_, added := newKey(t)
 	roots := rootsOf(r1, r2)
 	endorseK := Statement{Op: OpEndorse, Track: TrackRelease, Key: k, MinVersion: "2.0.0"}
-	st, err := KeyState{}.WithFloor(signedBundle(t, r2, 1, endorseK), roots)
+	st, _, err := KeyState{}.WithFloor(signedBundle(t, r2, 1, endorseK), roots)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +544,7 @@ func TestAnOlderRootFirstSeenLaterCannotLockOutTheNewerRoot(t *testing.T) {
 			t.Fatalf("the newer root did not take over every endorsement: %+v", st.Endorsed)
 		}
 	}
-	if got, err := st.WithFloor(signedBundle(t, r2, 2, Statement{Op: OpEndorse, Track: TrackRelease, Key: k, MinVersion: "2.1.0"}, Statement{Op: OpEndorse, Track: TrackRelease, Key: added}), roots); err != nil || got.Serial(TrackRelease, rootOf(r2)) != 2 {
+	if got, _, err := st.WithFloor(signedBundle(t, r2, 2, Statement{Op: OpEndorse, Track: TrackRelease, Key: k, MinVersion: "2.1.0"}, Statement{Op: OpEndorse, Track: TrackRelease, Key: added}), roots); err != nil || got.Serial(TrackRelease, rootOf(r2)) != 2 {
 		t.Fatalf("a release embedding the newer root's serial 2: %v", err)
 	}
 	raised, _ := ParseBundle(signedBundle(t, r1, 41, Statement{Op: OpEndorse, Track: TrackRelease, Key: k, MinVersion: "2.2.0"}))
@@ -582,7 +582,7 @@ func TestARemovedOrOlderRootCannotSquatAKey(t *testing.T) {
 	}
 	floor := signedBundle(t, r1, 1, Statement{Op: OpEndorse, Track: TrackRelease, Key: k, MinVersion: "2.0.0"})
 	for name, roots := range map[string][]ed25519.PublicKey{"older root listed": rootsOf(r0, r1), "older root removed": rootsOf(r1)} {
-		got, err := st.WithFloor(floor, roots)
+		got, _, err := st.WithFloor(floor, roots)
 		if e := endorsementOf(got, k); err != nil || e.MinVersion != "2.0.0" || e.Root != EncodePublicKey(rootOf(r1)) {
 			t.Fatalf("%s: %+v %v", name, got.Endorsed, err)
 		}
@@ -608,7 +608,7 @@ func TestAnOlderRootIsSkippedWhereANewerRootDecided(t *testing.T) {
 		Statement{Op: OpEndorse, Track: TrackRelease, Key: j},
 		Statement{Op: OpEndorse, Track: TrackRelease, Key: k, MinVersion: "2.0.0"},
 		Statement{Op: OpEndorse, Track: TrackRelease, Key: added})
-	st, err = st.WithFloor(embedded, roots)
+	st, _, err = st.WithFloor(embedded, roots)
 	if err != nil {
 		t.Fatalf("the older root's built-in bundle: %v", err)
 	}
