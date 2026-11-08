@@ -75,6 +75,7 @@ signer="$kit/patchmon-sign"
 manifest="$kit/kit.manifest"
 keys_pin="$kit/production-keys.pin"
 root_pin="$kit/root-keys.pin"
+team_pin="$kit/apple-team.pin"
 kit_bundle="$kit/keys.bundle"
 record="$kit/release.record"
 record_bundle="$kit/shipped-release.bundle"
@@ -88,6 +89,7 @@ for tool in tar shasum awk sed cmp sync readlink dirname basename stat mktemp fi
 done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
 [ -x /bin/pwd ] || die "/bin/pwd is required"
+[ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/codesign ] || die "releases include the macOS agents, which are checked with /usr/bin/codesign; sign on a Mac"
 [ ! -t 1 ] || [ -x /usr/bin/less ] || die "/usr/bin/less is required to show the review"
 real_path() {
   local p="$1" t n=0
@@ -121,8 +123,8 @@ cleangit() {
 kit="$(cd "$kit" && pwd -P)"
 [ "$(owner_of "$kit")" = "$(id -u)" ] || die "$kit must be owned by you"
 [ "$(mode_of "$kit")" = "700" ] || die "$kit must be mode 700"
-for f in "$seed_file" "$signer" "$manifest" "$keys_pin" "$root_pin"; do private_file "$f"; done
-for f in "$seed_file" "$keys_pin" "$root_pin"; do
+for f in "$seed_file" "$signer" "$manifest" "$keys_pin" "$root_pin" "$team_pin"; do private_file "$f"; done
+for f in "$seed_file" "$keys_pin" "$root_pin" "$team_pin"; do
   [ "$(mode_of "$f")" = "600" ] || die "$f must be mode 600"
 done
 
@@ -146,6 +148,10 @@ read_pin() {
 }
 pinned_keys="$(read_pin "$keys_pin")"
 pinned_roots="$(read_pin "$root_pin")"
+apple_team="$(cat "$team_pin")"
+[[ "$apple_team" =~ ^[A-Z0-9]{10}$ ]] || die "$team_pin must hold the 10-character Apple Developer Team ID that codesigns the macOS agents"
+darwin_req="identifier \"net.patchmon.agent\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"${apple_team}\""
+darwin_team="TeamIdentifier=${apple_team}"
 root_args=""
 while IFS= read -r k; do root_args="${root_args} --root ${k}"; done <<< "$pinned_roots"
 if [ -e "$kit_bundle" ]; then
@@ -618,7 +624,8 @@ if [ -e "$kit_bundle" ]; then
   done
 fi
 
-targets="linux/amd64 linux/arm64 linux/386 linux/arm freebsd/amd64 freebsd/arm64 freebsd/386 freebsd/arm windows/amd64 windows/arm64"
+targets="linux/amd64 linux/arm64 linux/386 linux/arm freebsd/amd64 freebsd/arm64 freebsd/386 freebsd/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64"
+darwin_names="patchmon-agent-darwin-amd64 patchmon-agent-darwin-arm64"
 mkdir -p "$work/agents" "$work/sigs/agents" "$work/sigs/ssg" "$work/ssg-content" "$work/check"
 expected=""
 printf '%s\n' "==> Building agents ${version} with ${have_go}"
@@ -677,6 +684,44 @@ for name in $expected; do
     if grep -aqF "$k" "$f"; then die "$name contains an edge or preview key"; fi
   done
   bins="${bins} ${f}"
+done
+
+printf '%s\n' "==> Codesigning the darwin agents on GitHub"
+mkdir -p "$work/darwin-local" "$work/darwin-ci" "$work/darwin-cmp"
+for name in $darwin_names; do mv "$work/agents/$name" "$work/darwin-local/$name"; done
+last="$(last_run_id release-macos.yml)"
+out="$(gh workflow run release-macos.yml -R "$repo" --ref "$tag")"
+mac_run="$(find_run release-macos.yml "$last" "$out")"
+printf '%s\n' "macOS run ${mac_run}"
+gh run watch "$mac_run" -R "$repo" --exit-status > /dev/null || die "macOS run ${mac_run} failed; nothing was signed"
+require_jobs "$mac_run" "Build and codesign the darwin agents"
+gh run download "$mac_run" -R "$repo" -n darwin-release-agents -D "$work/darwin-ci"
+[ "$(cd "$work/darwin-ci" && find . -mindepth 1 | sed "s|^\./||" | LC_ALL=C sort)" = "$(tr ' ' '\n' <<< "$darwin_names" | LC_ALL=C sort)" ] \
+  || die "the artefact of macOS run ${mac_run} is not exactly ${darwin_names}"
+printf '%s\n' "==> Checking the codesigned darwin agents against the local build"
+for name in $darwin_names; do
+  f="$work/darwin-ci/$name"
+  case "$name" in *-arm64) arch=arm64 ;; *) arch=x86_64 ;; esac
+  [ -f "$f" ] && [ ! -L "$f" ] || die "$name from run ${mac_run} is not a regular file"
+  /usr/bin/codesign --verify --strict -R "=${darwin_req}" "$f" 2> /dev/null \
+    || die "$name from run ${mac_run} fails strict validation or is not signed as net.patchmon.agent by Developer ID team ${apple_team}"
+  info="$(/usr/bin/codesign -d --verbose=2 "$f" 2>&1)" || die "could not read the code signature of $name"
+  grep -qx "Identifier=net.patchmon.agent" <<< "$info" || die "$name is not signed as net.patchmon.agent"
+  grep -qxF "$darwin_team" <<< "$info" || die "$name is not signed by team ${apple_team}"
+  grep -qxF "Format=Mach-O thin (${arch})" <<< "$info" || die "$name is not a thin ${arch} Mach-O"
+  grep -Eq '^CodeDirectory .* flags=0x[0-9a-f]+\([^)]*runtime' <<< "$info" || die "$name is not signed with the hardened runtime"
+  ents="$(/usr/bin/codesign -d --entitlements - "$f" 2> /dev/null)" || die "could not read the entitlements of $name"
+  [ -z "$ents" ] || die "$name from run ${mac_run} carries entitlements"
+  cp "$f" "$work/darwin-cmp/$name.ci"
+  cp "$work/darwin-local/$name" "$work/darwin-cmp/$name.local"
+  /usr/bin/codesign --force --sign - "$work/darwin-cmp/$name.local" 2> /dev/null || die "could not ad-hoc sign the local $name"
+  for c in local ci; do
+    /usr/bin/codesign --remove-signature "$work/darwin-cmp/$name.$c" || die "could not remove the code signature from the $c $name"
+  done
+  cmp -s "$work/darwin-cmp/$name.local" "$work/darwin-cmp/$name.ci" \
+    || die "$name from run ${mac_run} differs from the local build of ${want_sha} beyond its code signature"
+  cp "$f" "$work/agents/$name"
+  printf '%s\n' "${name}: Developer ID ${apple_team}, hardened runtime, no entitlements, same bytes as the local build without the code signature"
 done
 
 printf '%s\n' "==> Fetching SCAP content"
@@ -762,7 +807,7 @@ gh release download "$tag" -R "$repo" -D "$work/check" \
   -p 'patchmon-agent-*' -p 'patchmon-server-linux-*' -p SHA256SUMS \
   -p "ssg-content-${tag}.tar.gz" -p "release-signatures-${tag}.tar.gz" -p keys.bundle
 sums="$work/check/SHA256SUMS"
-[ "$(awk 'END { print NR }' "$sums")" = "14" ] || die "SHA256SUMS does not have exactly 14 lines"
+[ "$(awk 'END { print NR }' "$sums")" = "16" ] || die "SHA256SUMS does not have exactly 16 lines"
 sum_for() {
   local n
   n="$(awk -v f="$1" '$2 == f || $2 == "*" f { c++ } END { print c + 0 }' "$sums")"

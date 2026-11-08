@@ -29,6 +29,7 @@ var shippedTargets = []string{
 	"linux/amd64", "linux/arm64", "linux/386", "linux/arm",
 	"freebsd/amd64", "freebsd/arm64", "freebsd/386", "freebsd/arm",
 	"windows/amd64", "windows/arm64",
+	"darwin/amd64", "darwin/arm64",
 }
 
 // unsafeAllowed lists the agent files that may import unsafe.

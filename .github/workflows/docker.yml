@@ -186,7 +186,7 @@ jobs:
             echo "::error::RootKeys is empty at ${GITHUB_SHA}; releases are refused until the root key is in the source"; exit 1
           fi
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$in" \
-            -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' \
+            -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' -p 'patchmon-agent-darwin-*' \
             -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle
           prev_tag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
@@ -222,7 +222,7 @@ jobs:
           ssg_version="$(head -n 1 "$in/ssg/.ssg-version")"
           printf '%s\n' "$ssg_version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
           bins=()
-          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe; do
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
             n="patchmon-agent-${target}"
             [ -f "$in/$n" ] && [ ! -L "$in/$n" ] || { echo "::error::${n} is missing from the release"; exit 1; }
             [ -f "$in/sigs/agents/$n.sig" ] || { echo "::error::${n} has no signature"; exit 1; }
@@ -374,7 +374,7 @@ jobs:
     runs-on: macos-latest
     continue-on-error: true
     if: |
-      github.repository == 'PatchMon/PatchMon' &&
+      github.repository == 'PatchMon/PatchMon' && !inputs.release_publish &&
       (github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
       contains(join(github.event.pull_request.labels.*.name, ', '), 'approved-for-build'))
@@ -1120,7 +1120,7 @@ jobs:
           set -euo pipefail
           printf '%s\n' "$SSG_VERSION_IN" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
           src="$RUNNER_TEMP/release-verified"
-          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe; do
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
             for n in "patchmon-agent-${target}" "patchmon-agent-${target}.sig"; do
               [ -f "$src/agents/$n" ] && [ ! -L "$src/agents/$n" ] || { echo "::error::missing verified $n"; exit 1; }
               cp "$src/agents/$n" agents-prebuilt/
@@ -1141,7 +1141,7 @@ jobs:
           set -euo pipefail
           (cd .ci-trusted-verify/agent-source-code && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
           bins=()
-          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe; do
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
             bins+=("agents-prebuilt/patchmon-agent-${target}")
           done
           ds=(ssg-prebuilt/ssg-*-ds.xml)
@@ -1306,7 +1306,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe; do
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
             n="patchmon-agent-${target}"
             for f in "$n" "$n.sig"; do
               src="$RUNNER_TEMP/release-verified/agents/$f"
@@ -1321,35 +1321,13 @@ jobs:
           name: server-binaries
           path: dist/
 
-      # Absent when the macOS job refused to build unsigned artefacts, and in PRO.
-      - name: Download darwin agent binaries
-        if: github.repository == 'PatchMon/PatchMon'
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: agent-darwin-binaries
-          path: ${{ runner.temp }}/darwin/
-
-      - name: Stage darwin agents by exact name
-        if: github.repository == 'PatchMon/PatchMon'
-        run: |
-          for n in patchmon-agent-darwin-arm64 patchmon-agent-darwin-amd64; do
-            if [ -f "$RUNNER_TEMP/darwin/$n" ] && [ ! -L "$RUNNER_TEMP/darwin/$n" ]; then cp "$RUNNER_TEMP/darwin/$n" dist/; fi
-          done
-
       - name: Verify binaries
         working-directory: dist
         run: |
           set -euo pipefail
-          darwin=$(find . -maxdepth 1 -name 'patchmon-agent-darwin-*' | wc -l)
-          case "$darwin" in
-            0) echo "::warning::No signed darwin agent binaries; this release ships without macOS." ;;
-            2) ;;
-            *) echo "::error::expected 0 or 2 darwin binaries, found ${darwin}"; exit 1 ;;
-          esac
-          expected=$((14 + darwin))
+          expected=16
           found=$(find . -maxdepth 1 -name 'patchmon-*' ! -name '*.sig' | wc -l)
-          for f in patchmon-agent-linux-* patchmon-agent-freebsd-* patchmon-agent-windows-*; do
+          for f in patchmon-agent-*; do
             case "$f" in *.sig) continue ;; esac
             [ -f "$f.sig" ] || { echo "::error::${f} has no release signature"; exit 1; }
           done
@@ -1394,7 +1372,7 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: dist
         run: |
-          sha256sum patchmon-* > SHA256SUMS
+          find . -maxdepth 1 -name 'patchmon-*' ! -name '*.sig' | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
 
       - name: Attest binary provenance

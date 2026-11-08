@@ -1,0 +1,93 @@
+name: Codesign release macOS agents
+
+# Dispatched on the release tag by docker/sign-release.sh, which rebuilds these agents locally and signs them only if they match.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  darwin:
+    name: Build and codesign the darwin agents
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: 'agent-source-code/go.mod'
+          cache: false
+
+      - name: Build the darwin agents as sign-release.sh does
+        working-directory: agent-source-code
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || { echo "::error::not a release tag"; exit 1; }
+          want="go$(go mod edit -json | sed -n 's/^[[:space:]]*"Go": "\(.*\)",*$/\1/p')"
+          [ "$(go env GOVERSION)" = "$want" ] || { echo "::error::go is $(go env GOVERSION), go.mod needs ${want}"; exit 1; }
+          [ -z "$(git status --porcelain --ignored)" ] || { echo "::error::the checkout is not clean"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/darwin"
+          for arch in amd64 arm64; do
+            env GOOS=darwin GOARCH="$arch" GOENV=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOWORK=off CGO_ENABLED=0 \
+              GOFIPS140=off GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org GOAMD64=v1 GOARM64=v8.0 GO386=sse2 \
+              go build -trimpath -buildvcs=true \
+              -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=${TAG#v}" \
+              -o "$RUNNER_TEMP/darwin/patchmon-agent-darwin-${arch}" ./cmd/patchmon-agent
+          done
+          [ -z "$(git status --porcelain --ignored)" ] || { echo "::error::the build modified the checkout"; exit 1; }
+
+      - name: Codesign with the Developer ID
+        env:
+          APP_P12: ${{ secrets.MACOS_DEVELOPER_ID_APP_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$APP_P12" ] && [ -n "$CERT_PASSWORD" ] || { echo "::error::the Developer ID Application secrets are not set"; exit 1; }
+          KEYCHAIN="$RUNNER_TEMP/patchmon-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          echo "SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          ( umask 077; printf '%s' "$APP_P12" | base64 --decode > "$RUNNER_TEMP/app.p12" )
+          security import "$RUNNER_TEMP/app.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/app.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          APP_ID="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+          [ -n "$APP_ID" ] || { echo "::error::no Developer ID Application identity in the imported certificate"; exit 1; }
+          for arch in amd64 arm64; do
+            f="$RUNNER_TEMP/darwin/patchmon-agent-darwin-${arch}"
+            codesign --force --options runtime --timestamp --identifier net.patchmon.agent --sign "$APP_ID" "$f"
+            codesign --verify --strict "$f"
+          done
+          codesign -dv "$RUNNER_TEMP"/darwin/* 2>&1 | grep -E '^(Executable|Identifier|Format|Authority|TeamIdentifier|CodeDirectory)'
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/app.p12"
+          if [ -n "${SIGNING_KEYCHAIN:-}" ]; then
+            security delete-keychain "$SIGNING_KEYCHAIN" || true
+          fi
+
+      - name: Upload the codesigned darwin agents
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-release-agents
+          path: ${{ runner.temp }}/darwin/
+          if-no-files-found: error
