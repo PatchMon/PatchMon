@@ -6,19 +6,34 @@ set -euo pipefail
 set +x
 case "$-" in *p*) ;; *) printf '%s\n' "error: run $0 directly, not through bash, so it starts as /bin/bash -p" >&2; exit 1 ;; esac
 die() { printf '%s\n' "error: $*" >&2; exit 1; }
+keep_names=(HOME PATH TERM USER LOGNAME TMPDIR SSH_AUTH_SOCK PATCHMON_RELEASE_SIGNING_DIR GH_TOKEN GITHUB_TOKEN DBUS_SESSION_BUS_ADDRESS)
+rerun="${PATCHMON_SIGNING_RERUN:-}"
 for v in $(compgen -e); do
   case "$v" in
     LD_* | DYLD_*) die "$v is set, which loads code into this shell and every tool it starts; nothing was signed. Run it from a clean login shell without $v" ;;
+    BASH_XTRACEFD) die "BASH_XTRACEFD is set, which hands this script's trace to an inherited file descriptor; nothing was signed. Run it from a clean login shell without it" ;;
     PATCHMON_AGENT_TRUSTED_KEY | AGENT_TRUSTED_KEY) die "unset $v before building a release" ;;
-    HOME | PATH | TERM | USER | LOGNAME | TMPDIR | SSH_AUTH_SOCK | PATCHMON_RELEASE_SIGNING_DIR | GH_TOKEN | GITHUB_TOKEN | DBUS_SESSION_BUS_ADDRESS) ;;
-    *) unset "$v" 2> /dev/null || die "could not unset $v; run it from a clean login shell" ;;
+  esac
+  case " ${keep_names[*]} " in
+    *" $v "*) ;;
+    *) unset "$v" 2> /dev/null || true ;;
   esac
 done
+env_left="$(/usr/bin/env -0 | /usr/bin/tr '\0\n' '\n?')" || die "could not list the environment"
+if [ "$(/usr/bin/grep -cvE "^($(IFS='|'; printf '%s' "${keep_names[*]}")|_)=" <<< "$env_left" || true)" != 0 ]; then
+  [ -z "$rerun" ] || die "the environment still holds names other than ${keep_names[*]} after restarting with only those; nothing was signed"
+  keep=(PATCHMON_SIGNING_RERUN=1)
+  for v in "${keep_names[@]}"; do [ -z "${!v+x}" ] || keep+=("$v=${!v}"); done
+  exec /usr/bin/env -i "${keep[@]}" /bin/bash -p "$0" "$@"
+fi
 export LC_ALL=C LANG=C
 case ":${PATH:-}:" in *::*) die "PATH has an empty entry, which runs commands from the current directory; remove it" ;; esac
 IFS=: read -r -a path_dirs <<< "$PATH"
 for d in "${path_dirs[@]}"; do
   case "$d" in /*) ;; *) die "PATH entry '${d}' is not absolute; remove it" ;; esac
+done
+for v in HOME TMPDIR PATCHMON_RELEASE_SIGNING_DIR; do
+  case "${!v:-/}" in /*) ;; *) die "$v is not an absolute path" ;; esac
 done
 
 usage="usage: $0 [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] [--first-release] <tag> <expected-commit-sha>"
