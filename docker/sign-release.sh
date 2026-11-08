@@ -537,7 +537,7 @@ review_file="$work/review-${tag}.txt"
 } > "$review_file"
 echo "==> The review is in ${review_file} ($(wc -l < "$review_file" | tr -d ' ') lines)"
 if [ -t 1 ]; then
-  LESS='' LESSSECURE=1 LESSOPEN='' LESSCLOSE='' less "$review_file" || die "could not show ${review_file}"
+  env -i PATH=/usr/bin:/bin TERM="${TERM:-dumb}" LESSSECURE=1 less "$review_file" || die "could not show ${review_file}"
 else
   echo "Read ${review_file} in full before confirming."
 fi
