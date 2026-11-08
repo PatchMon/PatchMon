@@ -16,7 +16,11 @@ var helperKeyStore = keystore.Default
 const darwinRequiresReleaseSignature = false
 
 func releaseSignatureRequired(goos string) bool {
-	return goos != "darwin" || darwinRequiresReleaseSignature
+	return signatureRequiredFor(goos, darwinRequiresReleaseSignature)
+}
+
+func signatureRequiredFor(goos string, darwinRequired bool) bool {
+	return goos != "darwin" || darwinRequired
 }
 
 func applyKeyBundle(bundle string) (any, error) {

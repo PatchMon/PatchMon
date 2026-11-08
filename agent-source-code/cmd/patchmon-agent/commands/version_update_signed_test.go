@@ -188,12 +188,17 @@ func TestUnsignedServerIsRefusedOncePerVersion(t *testing.T) {
 }
 
 func TestReleaseSignatureRequiredPerPlatform(t *testing.T) {
-	for _, goos := range []string{"linux", "freebsd", "windows"} {
-		if !releaseSignatureRequired(goos) {
-			t.Errorf("%s updates without a release signature", goos)
+	for _, darwinRequired := range []bool{false, true} {
+		for _, goos := range []string{"linux", "freebsd", "windows"} {
+			if !signatureRequiredFor(goos, darwinRequired) {
+				t.Errorf("%s updates without a release signature (darwin gate %v)", goos, darwinRequired)
+			}
+		}
+		if signatureRequiredFor("darwin", darwinRequired) != darwinRequired {
+			t.Errorf("darwin does not follow the gate set to %v", darwinRequired)
 		}
 	}
 	if releaseSignatureRequired("darwin") != darwinRequiresReleaseSignature {
-		t.Error("darwin does not follow darwinRequiresReleaseSignature")
+		t.Error("releaseSignatureRequired ignores darwinRequiresReleaseSignature")
 	}
 }
