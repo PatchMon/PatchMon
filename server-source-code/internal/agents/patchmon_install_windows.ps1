@@ -172,15 +172,34 @@ Write-Host "Creating configuration directory..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Force -Path $ConfigPath | Out-Null
 
 # Lock the config dir to SYSTEM and Administrators before any secret is written.
-# (OI)(CI) makes config.yml/credentials.yml inherit the lock; /T /C heals an older install.
+# The agent's own directories are never re-owned here: that would make a folder a user planted look like the agent's.
 Write-Host "Securing configuration directory..." -ForegroundColor Yellow
+$agentDirs = @("keys", "update", "winget-tmp")
 try {
-    & icacls $ConfigPath /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T /C | Out-Null
+    & icacls $ConfigPath /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /C | Out-Null
     $grantExit = $LASTEXITCODE
-    & icacls $ConfigPath /setowner "*S-1-5-32-544" /T /C | Out-Null
+    & icacls $ConfigPath /setowner "*S-1-5-32-544" /C | Out-Null
     if ($grantExit -ne 0 -or $LASTEXITCODE -ne 0) { throw "icacls reported a non-zero exit" }
+    Get-ChildItem -LiteralPath $ConfigPath -Force | Where-Object { $agentDirs -notcontains $_.Name -and $_.Name -notlike "*.untrusted-*" } | ForEach-Object {
+        & icacls $_.FullName /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T /C | Out-Null
+        $grantExit = $LASTEXITCODE
+        & icacls $_.FullName /setowner "*S-1-5-32-544" /T /C | Out-Null
+        if ($grantExit -ne 0 -or $LASTEXITCODE -ne 0) { throw "icacls reported a non-zero exit" }
+    }
 } catch {
     Write-Warning "Could not fully secure $ConfigPath. Credentials may be readable by other local users until permissions are corrected."
+}
+if (-not (Get-Service -Name "PatchMonAgent" -ErrorAction SilentlyContinue)) {
+    foreach ($name in $agentDirs) {
+        $p = Join-Path $ConfigPath $name
+        if (Test-Path -LiteralPath $p) {
+            try {
+                Rename-Item -LiteralPath $p -NewName ("$name.untrusted-" + [guid]::NewGuid().ToString("N")) -Force -ErrorAction Stop
+            } catch {
+                Write-Warning "Could not move aside $p, which existed before the agent was installed. The agent will not trust it."
+            }
+        }
+    }
 }
 
 # Download the binary from the server
