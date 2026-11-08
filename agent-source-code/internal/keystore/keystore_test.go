@@ -6,11 +6,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -415,13 +417,15 @@ func TestStateFromAnotherVersionLoadsAndOrdersRootsByTheBuild(t *testing.T) {
 	}
 }
 
-func TestStateFromANewerFormatIsUsedButNeverOverwritten(t *testing.T) {
+func TestStateFromANewerFormatTakesOnlyRevocations(t *testing.T) {
 	rootSeed, rootPub := key(t)
 	_, revoked := key(t)
 	_, floorRevoked := key(t)
+	_, endorsed := key(t)
+	_, sent := key(t)
+	_, newKey := key(t)
 	s := store(t, rootPub)
-	body := `{"format":99,"chains":[],"revoked":["` + revoked + `"],"endorsed":[],"something_new":true}`
-	writeState(t, s, body)
+	writeState(t, s, `{"format":99,"chains":[],"revoked":["`+revoked+`"],"endorsed":[{"track":"release","key":"`+endorsed+`","root":"`+rootPub+`"}],"something_new":{"nested":[1,"two"]}}`)
 	s.Embedded = func() []byte {
 		return bundle(t, rootSeed, 1, release.Statement{Op: release.OpRevoke, Key: floorRevoked})
 	}
@@ -432,11 +436,48 @@ func TestStateFromANewerFormatIsUsedButNeverOverwritten(t *testing.T) {
 	if !s.WrittenByNewerRelease() {
 		t.Fatal("a newer format was not reported")
 	}
-	if _, _, changed, err := s.Apply(bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: floorRevoked})); !errors.Is(err, ErrNewerState) || changed {
-		t.Fatalf("changed=%v err=%v", changed, err)
+	_, serial, changed, err := s.Apply(bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: endorsed}, release.Statement{Op: release.OpRevoke, Key: sent}, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: newKey}))
+	if !errors.Is(err, ErrNewerState) || !changed || serial != 1 {
+		t.Fatalf("serial=%d changed=%v err=%v", serial, changed, err)
 	}
-	if data, err := os.ReadFile(filepath.Join(s.Dir, stateFile)); err != nil || string(data) != body {
-		t.Fatalf("a newer state was overwritten: %s %v", data, err)
+	s.Embedded = func() []byte { return nil }
+	tr, err = s.Trusted()
+	if err != nil || !tr.Revoked[endorsed] || !tr.Revoked[sent] || !tr.Revoked[floorRevoked] || !tr.Revoked[revoked] {
+		t.Fatalf("a revocation sent to a rolled-back host was not kept: %+v %v", tr.Revoked, err)
+	}
+	for _, p := range tr.Release {
+		if release.EncodePublicKey(p) == newKey {
+			t.Fatal("an endorsement was recorded over a newer state")
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir, stateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["format"] != float64(99) || !reflect.DeepEqual(got["something_new"], map[string]any{"nested": []any{float64(1), "two"}}) ||
+		!reflect.DeepEqual(got["chains"], []any{}) || len(got["endorsed"].([]any)) != 1 || len(got["revoked"].([]any)) != 4 {
+		t.Fatalf("the newer state was not kept as written apart from its revocations: %s", data)
+	}
+	if _, _, changed, err := s.Apply(bundle(t, rootSeed, 2, release.Statement{Op: release.OpRevoke, Key: sent})); !errors.Is(err, ErrNewerState) || changed {
+		t.Fatalf("a bundle with nothing new: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestStateWithoutAFormatIsRewrittenWithOne(t *testing.T) {
+	_, rootPub := key(t)
+	_, revoked := key(t)
+	s := store(t, rootPub)
+	writeState(t, s, `{"chains":[],"revoked":["`+revoked+`"],"endorsed":[]}`)
+	if _, err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir, stateFile))
+	if err != nil || !strings.HasPrefix(string(data), `{"format":1,`) || !strings.Contains(string(data), revoked) {
+		t.Fatalf("saved %s %v", data, err)
 	}
 }
 

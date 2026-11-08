@@ -229,6 +229,9 @@ func applyKeyBundle(bundle string) (any, error) {
 	if errors.Is(err, release.ErrStaleBundle) {
 		return map[string]any{"chain": chain, "serial": serial, "changed": false, "stale": true}, nil
 	}
+	if errors.Is(err, keystore.ErrNewerState) {
+		return nil, fmt.Errorf("key bundle only partly recorded (changed=%v): %w", changed, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("key bundle refused: %w", err)
 	}

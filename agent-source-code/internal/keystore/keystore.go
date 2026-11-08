@@ -37,8 +37,8 @@ const (
 
 var mu sync.Mutex
 
-// ErrNewerState refuses to record a bundle over a key state a newer release wrote.
-var ErrNewerState = errors.New("keys.state was written by a newer agent release; this release uses it read-only and does not record new key bundles")
+// ErrNewerState reports that only a bundle's revocations were recorded, because a newer release wrote keys.state.
+var ErrNewerState = errors.New("keys.state was written by a newer agent release; this release records only the revocations of new key bundles")
 
 // Store is a key state directory that must be owned by UID and closed to everyone else.
 type Store struct {
@@ -86,33 +86,85 @@ func (s Store) embedded() []byte {
 func (s Store) Load() (release.KeyState, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	st, _, err := s.current()
-	return st, err
+	c, err := s.current()
+	return c.st, err
 }
 
-func (s Store) current() (release.KeyState, bool, error) {
-	stored, upgraded, newer, err := s.load()
+type currentState struct {
+	st   release.KeyState
+	file loaded
+}
+
+func (s Store) current() (currentState, error) {
+	l, err := s.load()
 	if err != nil {
-		return stored, newer, err
+		return currentState{st: l.st, file: l}, err
 	}
-	st, err := stored.WithFloor(s.embedded(), s.roots())
+	st, err := l.st.WithFloor(s.embedded(), s.roots())
+	c := currentState{st: st, file: l}
 	if err != nil {
-		return st, newer, err
+		return c, err
 	}
-	if !newer && (upgraded || !sameState(st, stored)) {
+	switch {
+	case l.newer:
+		if _, err := s.addRevocations(l, st.Revoked); err != nil {
+			return c, fmt.Errorf("could not record the helper's key state: %w", err)
+		}
+	case l.upgraded || !sameState(st, l.st):
 		if err := s.save(st); err != nil {
-			return st, newer, fmt.Errorf("could not record the helper's key state: %w", err)
+			return c, fmt.Errorf("could not record the helper's key state: %w", err)
 		}
 	}
-	return st, newer, nil
+	return c, nil
+}
+
+// addRevocations adds revocations to a keys.state a newer release wrote, keeping every other field as it was.
+func (s Store) addRevocations(l loaded, revoked []string) (bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(l.raw, &fields); err != nil {
+		return false, err
+	}
+	var have []string
+	if r, ok := fields["revoked"]; ok {
+		if err := json.Unmarshal(r, &have); err != nil {
+			return false, err
+		}
+	}
+	seen := map[string]bool{}
+	for _, k := range have {
+		seen[k] = true
+	}
+	out := append([]string{}, have...)
+	for _, k := range revoked {
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	if len(out) == len(have) {
+		return false, nil
+	}
+	if len(out)+len(l.st.Endorsed) > release.MaxStateEntries {
+		return false, fmt.Errorf("the revocations would leave more than %d keys in the helper's state", release.MaxStateEntries)
+	}
+	enc, err := json.Marshal(out)
+	if err != nil {
+		return false, err
+	}
+	fields["revoked"] = enc
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return false, err
+	}
+	return true, s.writeFile(stateFile, data)
 }
 
 // WrittenByNewerRelease reports whether keys.state carries a format this release does not know.
 func (s Store) WrittenByNewerRelease() bool {
 	mu.Lock()
 	defer mu.Unlock()
-	_, _, newer, err := s.load()
-	return err == nil && newer
+	l, err := s.load()
+	return err == nil && l.newer
 }
 
 func sameState(a, b release.KeyState) bool {
@@ -122,7 +174,7 @@ func sameState(a, b release.KeyState) bool {
 }
 
 // storedState also reads the older shapes listed in the design notes. Unknown fields are ignored, so a field
-// whose loss would weaken trust needs a format bump.
+// whose loss would weaken trust belongs in a separate file, and existing fields keep their shape.
 type storedState struct {
 	Format   int                   `json:"format"`
 	Serial   *uint64               `json:"serial"`
@@ -131,59 +183,64 @@ type storedState struct {
 	Endorsed []release.Endorsement `json:"endorsed"`
 }
 
-func (s Store) load() (release.KeyState, bool, bool, error) {
+type loaded struct {
+	st       release.KeyState
+	raw      []byte
+	upgraded bool
+	newer    bool
+}
+
+func (s Store) load() (loaded, error) {
 	var st release.KeyState
 	info, err := os.Lstat(s.Dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return st, false, false, nil
+		return loaded{}, nil
 	}
 	if err != nil {
-		return st, false, false, err
+		return loaded{}, err
 	}
 	if !info.IsDir() {
-		return st, false, false, fmt.Errorf("%s is not a directory", s.Dir)
+		return loaded{}, fmt.Errorf("%s is not a directory", s.Dir)
 	}
 	if err := checkOwned(info, s.UID, s.Dir); err != nil {
-		return st, false, false, err
+		return loaded{}, err
 	}
 	p := filepath.Join(s.Dir, stateFile)
 	info, err = os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return st, false, false, nil
+		return loaded{}, nil
 	}
 	if err != nil {
-		return st, false, false, err
+		return loaded{}, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxStateBytes {
-		return st, false, false, fmt.Errorf("%s is not a regular file", p)
+		return loaded{}, fmt.Errorf("%s is not a regular file", p)
 	}
 	if err := checkOwned(info, s.UID, p); err != nil {
-		return st, false, false, err
+		return loaded{}, err
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
-		return st, false, false, err
+		return loaded{}, err
 	}
 	var raw storedState
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return release.KeyState{}, false, false, fmt.Errorf("%s does not parse: %w", p, err)
+		return loaded{}, fmt.Errorf("%s does not parse: %w", p, err)
 	}
 	st.Revoked, st.Endorsed = raw.Revoked, raw.Endorsed
 	chains := bytes.TrimSpace(raw.Chains)
-	upgraded := false
+	upgraded := raw.Format < stateFormat
 	switch {
 	case raw.Serial != nil && len(chains) > 0:
-		return release.KeyState{}, false, false, fmt.Errorf("%s mixes two state formats", p)
+		return loaded{}, fmt.Errorf("%s mixes two state formats", p)
 	case raw.Serial != nil:
-		upgraded = true
 	case len(chains) > 0 && chains[0] == '{':
-		upgraded = true
 		var old map[string]struct {
 			Serial uint64 `json:"serial"`
 			Digest string `json:"digest"`
 		}
 		if err := json.Unmarshal(chains, &old); err != nil {
-			return release.KeyState{}, false, false, fmt.Errorf("%s does not parse: %w", p, err)
+			return loaded{}, fmt.Errorf("%s does not parse: %w", p, err)
 		}
 		if roots := s.roots(); len(roots) == 1 {
 			names := make([]string, 0, len(old))
@@ -197,17 +254,17 @@ func (s Store) load() (release.KeyState, bool, bool, error) {
 		}
 	case len(chains) > 0 && !bytes.Equal(chains, []byte("null")):
 		if err := json.Unmarshal(chains, &st.Chains); err != nil {
-			return release.KeyState{}, false, false, fmt.Errorf("%s does not parse: %w", p, err)
+			return loaded{}, fmt.Errorf("%s does not parse: %w", p, err)
 		}
 	}
 	for _, k := range st.Revoked {
 		if _, err := release.ParsePublicKey(k); err != nil {
-			return release.KeyState{}, false, false, fmt.Errorf("%s has an invalid revoked key", p)
+			return loaded{}, fmt.Errorf("%s has an invalid revoked key", p)
 		}
 	}
 	for _, e := range st.Endorsed {
 		if _, err := release.ParsePublicKey(e.Key); err != nil {
-			return release.KeyState{}, false, false, fmt.Errorf("%s has an invalid endorsed key", p)
+			return loaded{}, fmt.Errorf("%s has an invalid endorsed key", p)
 		}
 	}
 	seen := map[string]bool{}
@@ -216,14 +273,14 @@ func (s Store) load() (release.KeyState, bool, bool, error) {
 		_, rootErr := release.ParsePublicKey(c.Root)
 		valid := c.Chain == release.TrackRelease || c.Chain == release.TrackEdge || c.Chain == release.TrackPreview
 		if !valid || rootErr != nil || c.Serial == 0 || err != nil || len(digest) != 32 || seen[c.Chain+" "+c.Root] {
-			return release.KeyState{}, false, false, fmt.Errorf("%s has an invalid chain entry", p)
+			return loaded{}, fmt.Errorf("%s has an invalid chain entry", p)
 		}
 		seen[c.Chain+" "+c.Root] = true
 	}
 	if len(st.Revoked)+len(st.Endorsed) > release.MaxStateEntries || len(st.Chains) > release.MaxStateEntries {
-		return release.KeyState{}, false, false, fmt.Errorf("%s holds more than %d keys", p, release.MaxStateEntries)
+		return loaded{}, fmt.Errorf("%s holds more than %d keys", p, release.MaxStateEntries)
 	}
-	return st, upgraded, raw.Format > stateFormat, nil
+	return loaded{st: st, raw: data, upgraded: upgraded, newer: raw.Format > stateFormat}, nil
 }
 
 type savedState struct {
@@ -334,10 +391,11 @@ func (s Store) Apply(data []byte) (string, uint64, bool, error) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	st, newer, err := s.current()
+	c, err := s.current()
 	if err != nil {
 		return b.Chain, 0, false, err
 	}
+	st := c.st
 	next, err := st.Apply(b, root, s.roots())
 	if errors.Is(err, release.ErrSameBundle) {
 		return b.Chain, st.Serial(b.Chain, root), false, nil
@@ -345,8 +403,12 @@ func (s Store) Apply(data []byte) (string, uint64, bool, error) {
 	if err != nil {
 		return b.Chain, st.Serial(b.Chain, root), false, err
 	}
-	if newer {
-		return b.Chain, st.Serial(b.Chain, root), false, ErrNewerState
+	if c.file.newer {
+		added, err := s.addRevocations(c.file, next.Revoked)
+		if err != nil {
+			return b.Chain, st.Serial(b.Chain, root), false, err
+		}
+		return b.Chain, st.Serial(b.Chain, root), added, ErrNewerState
 	}
 	if err := s.save(next); err != nil {
 		return b.Chain, st.Serial(b.Chain, root), false, err
