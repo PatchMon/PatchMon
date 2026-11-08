@@ -693,7 +693,10 @@ last="$(last_run_id release-macos.yml)"
 out="$(gh workflow run release-macos.yml -R "$repo" --ref "$tag")"
 mac_run="$(find_run release-macos.yml "$last" "$out")"
 printf '%s\n' "macOS run ${mac_run}"
-gh run watch "$mac_run" -R "$repo" --exit-status > /dev/null || die "macOS run ${mac_run} failed; nothing was signed"
+rc=0
+/usr/bin/perl -e 'alarm shift; exec @ARGV or die' 3600 "$gh_bin" run watch "$mac_run" -R "$repo" --exit-status > /dev/null || rc=$?
+[ "$rc" != 142 ] || die "macOS run ${mac_run} did not finish within 60 minutes; nothing was signed and the draft is untouched. Check the run, then start again"
+[ "$rc" = 0 ] || die "macOS run ${mac_run} failed; nothing was signed"
 require_jobs "$mac_run" "Build and codesign the darwin agents"
 gh run download "$mac_run" -R "$repo" -n darwin-release-agents -D "$work/darwin-ci"
 [ "$(cd "$work/darwin-ci" && find . -mindepth 1 | sed "s|^\./||" | LC_ALL=C sort)" = "$(tr ' ' '\n' <<< "$darwin_names" | LC_ALL=C sort)" ] \
@@ -705,20 +708,26 @@ for name in $darwin_names; do
   [ -f "$f" ] && [ ! -L "$f" ] || die "$name from run ${mac_run} is not a regular file"
   /usr/bin/codesign --verify --strict -R "=${darwin_req}" "$f" 2> /dev/null \
     || die "$name from run ${mac_run} fails strict validation or is not signed as net.patchmon.agent by Developer ID team ${apple_team}"
-  info="$(/usr/bin/codesign -d --verbose=2 "$f" 2>&1)" || die "could not read the code signature of $name"
+  info="$(/usr/bin/codesign -d --verbose=4 "$f" 2>&1)" || die "could not read the code signature of $name"
   grep -qx "Identifier=net.patchmon.agent" <<< "$info" || die "$name is not signed as net.patchmon.agent"
   grep -qxF "$darwin_team" <<< "$info" || die "$name is not signed by team ${apple_team}"
   grep -qxF "Format=Mach-O thin (${arch})" <<< "$info" || die "$name is not a thin ${arch} Mach-O"
   grep -Eq '^CodeDirectory .* flags=0x[0-9a-f]+\([^)]*runtime' <<< "$info" || die "$name is not signed with the hardened runtime"
+  [ "$(grep '^Executable Segment flags=' <<< "$info" || true)" = "Executable Segment flags=0x1" ] \
+    || die "$name does not have executable segment flags 0x1"
+  ci_runtime="$(sed -n 's/^Runtime Version=//p' <<< "$info")"
   ents="$(/usr/bin/codesign -d --entitlements - "$f" 2> /dev/null)" || die "could not read the entitlements of $name"
   [ -z "$ents" ] || die "$name from run ${mac_run} carries entitlements"
   cp "$f" "$work/darwin-cmp/$name.ci"
   cp "$work/darwin-local/$name" "$work/darwin-cmp/$name.local"
-  /usr/bin/codesign --force --sign - "$work/darwin-cmp/$name.local" 2> /dev/null || die "could not ad-hoc sign the local $name"
+  /usr/bin/codesign --force --options runtime --sign - "$work/darwin-cmp/$name.local" 2> /dev/null || die "could not ad-hoc sign the local $name"
+  local_runtime="$(/usr/bin/codesign -d --verbose=4 "$work/darwin-cmp/$name.local" 2>&1 | sed -n 's/^Runtime Version=//p')"
+  [ -n "$local_runtime" ] && [ "$ci_runtime" = "$local_runtime" ] \
+    || die "$name from run ${mac_run} has runtime version '${ci_runtime}', the local build '${local_runtime}'"
   for c in local ci; do
     /usr/bin/codesign --remove-signature "$work/darwin-cmp/$name.$c" || die "could not remove the code signature from the $c $name"
   done
-  cmp -s "$work/darwin-cmp/$name.local" "$work/darwin-cmp/$name.ci" \
+  "$signer" darwin-compare "$arch" "$f" "$work/darwin-cmp/$name.ci" "$work/darwin-cmp/$name.local" \
     || die "$name from run ${mac_run} differs from the local build of ${want_sha} beyond its code signature"
   cp "$f" "$work/agents/$name"
   printf '%s\n' "${name}: Developer ID ${apple_team}, hardened runtime, no entitlements, same bytes as the local build without the code signature"

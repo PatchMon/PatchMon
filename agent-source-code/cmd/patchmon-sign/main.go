@@ -40,7 +40,10 @@ const usage = `usage:
                                             check a bundle against the given root keys, or RootKeys
   patchmon-sign key-refs <agent-source-code>
                                             refuse any use of the key lists outside their declaring files
-  patchmon-sign binary-keys <agent>         print the key lists linked into an unstripped linux/amd64 agent, without running it`
+  patchmon-sign binary-keys <agent>         print the key lists linked into an unstripped linux/amd64 agent, without running it
+  patchmon-sign darwin-compare arm64|x86_64 <codesigned> <ci-stripped> <local-stripped>
+                                            check the codesigned agent's __LINKEDIT and compare the two stripped agents
+                                            with only the __LINKEDIT vmsize field ignored`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -75,6 +78,8 @@ func main() {
 		err = keyRefs(os.Args[2:])
 	case "binary-keys":
 		err = binaryKeys(os.Args[2:])
+	case "darwin-compare":
+		err = darwinCompare(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
