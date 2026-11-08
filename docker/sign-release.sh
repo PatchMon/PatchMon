@@ -87,6 +87,7 @@ for tool in tar shasum awk sed cmp sync readlink dirname basename stat mktemp fi
   command -v "$tool" > /dev/null || die "$tool is required in /usr/bin or /bin"
 done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
+[ -x /bin/pwd ] || die "/bin/pwd is required"
 [ ! -t 1 ] || [ -x /usr/bin/less ] || die "/usr/bin/less is required to show the review"
 real_path() {
   local p="$1" t n=0
@@ -318,15 +319,23 @@ cleangit clone --quiet --template= --shared --no-checkout "$git_dir" "$src"
 sgit -c advice.detachedHead=false checkout --quiet --detach "$want_sha"
 [ "$(sgit rev-parse HEAD)" = "$want_sha" ] || die "checkout is not at ${want_sha}"
 [ -z "$(sgit status --porcelain --ignored)" ] || die "checkout is not clean"
-[ "$(sgit ls-files -z | LC_ALL=C tr -d '\0 -~' | wc -c | tr -d ' ')" = "0" ] \
-  || die "a path at ${want_sha} has a byte outside printable ASCII; rename it"
-tracked="$(sgit ls-files | LC_ALL=C sort)"
+sgit ls-files -z > "$work/names"
+[ "$(tr -d '\0 -~' < "$work/names" | wc -c | tr -d ' ')" = "0" ] || die "a path at ${want_sha} has a byte outside printable ASCII; rename it"
+tracked="$(tr '\0' '\n' < "$work/names" | sort)"
+bad="$(grep -iE '^(agent-source-code|docker)/' <<< "$tracked" | grep -vE '^[A-Za-z0-9._/-]+$' || true)"
+[ -z "$bad" ] || die "paths under agent-source-code/ and docker/ at ${want_sha} may use only A-Z a-z 0-9 . _ / and -; rename these: $(printf '%s\n' "$bad" | cat -v)"
 odd="$(sgit ls-files -s -- agent-source-code | awk '$1 != "100644" && $1 != "100755"' | cut -f2-)"
 [ -z "$odd" ] || die "these paths under agent-source-code at ${want_sha} are not regular files (symlinks or submodules): $(printf '%s\n' "$odd" | LC_ALL=C cat -v)"
-case_dups="$(printf '%s\n' "$tracked" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sort | uniq -d)"
-[ -z "$case_dups" ] || die "paths at ${want_sha} differ only in case: $(printf '%s\n' "$case_dups" | LC_ALL=C cat -v)"
+case_dups="$(awk -F/ '{ p = $1; print p; for (i = 2; i <= NF; i++) { p = p "/" $i; print p } }' <<< "$tracked" \
+  | sort -u | tr '[:upper:]' '[:lower:]' | sort | uniq -d)"
+[ -z "$case_dups" ] || die "paths at ${want_sha} differ only in case, which a case-insensitive checkout merges: $(printf '%s\n' "$case_dups" | LC_ALL=C cat -v)"
 on_disk="$(cd "$src" && find . -path ./.git -prune -o ! -type d -print | sed 's|^\./||' | LC_ALL=C sort)"
-[ "$tracked" = "$on_disk" ] || die "the files checked out at ${want_sha} are not exactly the tracked files"
+[ "$tracked" = "$on_disk" ] || die "the files checked out at ${want_sha} are not exactly the tracked files, with the same case"
+for f in agent-source-code/go.mod agent-source-code/go.sum agent-source-code/internal/release/release.go agent-source-code/internal/release/roots.go \
+  agent-source-code/internal/release/edgekeys.go agent-source-code/internal/release/previewkeys.go agent-source-code/internal/release/keys.bundle; do
+  grep -qxF "$f" <<< "$tracked" || die "${f} is not tracked at ${want_sha} under exactly that name"
+done
+[ -n "$ssg_pin" ] || grep -qxF docker/ssg-release.pin <<< "$tracked" || die "docker/ssg-release.pin is not tracked at ${want_sha} under exactly that name"
 attr_files="$(printf '%s\n' "$tracked" | grep -iE '(^|/)\.gitattributes$' || true)"
 root_attrs='* text=auto
 *.js text eol=lf
