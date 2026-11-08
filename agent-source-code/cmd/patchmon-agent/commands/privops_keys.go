@@ -12,6 +12,13 @@ import (
 
 var helperKeyStore = keystore.Default
 
+// darwinRequiresReleaseSignature stays false until darwin agents are Ed25519-signed at release.
+const darwinRequiresReleaseSignature = false
+
+func releaseSignatureRequired(goos string) bool {
+	return goos != "darwin" || darwinRequiresReleaseSignature
+}
+
 func applyKeyBundle(bundle string) (any, error) {
 	chain, serial, changed, err := helperKeyStore().Apply([]byte(bundle))
 	if errors.Is(err, release.ErrStaleBundle) {

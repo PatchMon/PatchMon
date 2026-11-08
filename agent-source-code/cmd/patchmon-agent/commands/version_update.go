@@ -190,7 +190,8 @@ func updateAgent() error {
 		}
 	}
 
-	if !signedUpdateOffered(versionInfo) {
+	signed := releaseSignatureRequired(runtime.GOOS)
+	if signed && !signedUpdateOffered(versionInfo) {
 		return nil
 	}
 
@@ -227,11 +228,14 @@ func updateAgent() error {
 		return updateAgentViaHelper(newAgentData, versionInfo.Signature, versionInfo.KeyBundle)
 	}
 
-	sig, err := verifyUpdateInProcess(newAgentData, versionInfo.Signature, versionInfo.KeyBundle)
-	if err != nil {
-		return err
+	newVersion := strings.TrimPrefix(versionInfo.LatestVersion, "v")
+	if signed {
+		sig, err := verifyUpdateInProcess(newAgentData, versionInfo.Signature, versionInfo.KeyBundle)
+		if err != nil {
+			return err
+		}
+		newVersion = sig.Version
 	}
-	newVersion := sig.Version
 	logger.WithField("current", currentVersion).WithField("new", newVersion).Info("Proceeding with update")
 
 	// Clean up old backups before creating new one (keep only last 3)
@@ -269,7 +273,8 @@ func updateAgent() error {
 		}
 	}
 
-	if err := validateNewAgent(tempPath, newVersion); err != nil {
+	newVersion, err = validateNewAgent(tempPath, newVersion, signed)
+	if err != nil {
 		return err
 	}
 
@@ -325,7 +330,7 @@ func updateAgent() error {
 	return nil // Unreachable, but satisfies function signature
 }
 
-func validateNewAgent(tempPath, newVersion string) error {
+func validateNewAgent(tempPath, newVersion string, signed bool) (string, error) {
 	// Verify the new executable works and check its version.
 	// Bounded: this contacts the server, and a hang here strands the host with
 	// the backup taken and the replacement not yet renamed into place.
@@ -339,7 +344,7 @@ func validateNewAgent(tempPath, newVersion string) error {
 		if removeErr := os.Remove(tempPath); removeErr != nil {
 			logger.WithError(removeErr).Warn("Failed to remove temporary file after validation failure")
 		}
-		return fmt.Errorf("new agent executable is invalid: %w", testErr)
+		return newVersion, fmt.Errorf("new agent executable is invalid: %w", testErr)
 	}
 	logger.Debug("New executable validation passed")
 
@@ -354,11 +359,16 @@ func validateNewAgent(tempPath, newVersion string) error {
 	if m := agentVersionOutputRe.FindStringSubmatch(string(versionOutput)); versionErr == nil && len(m) >= 2 {
 		reported = m[1]
 	}
-	if reported != newVersion {
+	switch {
+	case reported == newVersion:
+	case signed:
 		_ = os.Remove(tempPath)
-		return fmt.Errorf("update refused: the binary reports version %q but is signed as %s", reported, newVersion)
+		return newVersion, fmt.Errorf("update refused: the binary reports version %q but is signed as %s", reported, newVersion)
+	case reported != "":
+		logger.WithField("expected", logutil.Sanitize(newVersion)).WithField("actual", logutil.Sanitize(reported)).Warn("Downloaded binary version mismatch - this may indicate server issue, but proceeding")
+		newVersion = reported
 	}
-	return nil
+	return newVersion, nil
 }
 
 // serviceName is the Windows service name. Declared here rather than in the

@@ -186,3 +186,14 @@ func TestUnsignedServerIsRefusedOncePerVersion(t *testing.T) {
 		t.Fatal("a signed offer was refused before download")
 	}
 }
+
+func TestReleaseSignatureRequiredPerPlatform(t *testing.T) {
+	for _, goos := range []string{"linux", "freebsd", "windows"} {
+		if !releaseSignatureRequired(goos) {
+			t.Errorf("%s updates without a release signature", goos)
+		}
+	}
+	if releaseSignatureRequired("darwin") != darwinRequiresReleaseSignature {
+		t.Error("darwin does not follow darwinRequiresReleaseSignature")
+	}
+}
