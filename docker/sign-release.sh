@@ -280,12 +280,104 @@ case_dups="$(printf '%s\n' "$tracked" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC
 [ -z "$case_dups" ] || die "paths at ${want_sha} differ only in case: $(printf '%s\n' "$case_dups" | LC_ALL=C cat -v)"
 on_disk="$(cd "$src" && find . -path ./.git -prune -o ! -type d -print | sed 's|^\./||' | LC_ALL=C sort)"
 [ "$tracked" = "$on_disk" ] || die "the files checked out at ${want_sha} are not exactly the tracked files"
-attr_files="$(printf '%s\n' "$tracked" | grep -E '(^|/)\.gitattributes$' || true)"
+attr_files="$(printf '%s\n' "$tracked" | grep -iE '(^|/)\.gitattributes$' || true)"
+root_attrs='* text=auto
+*.js text eol=lf
+*.jsx text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.json text eol=lf
+*.jsonc text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.prisma text eol=lf
+*.sql text eol=lf
+*.sh text eol=lf
+*.bash text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.xml text eol=lf
+*.svg text eol=lf
+*.txt text eol=lf
+*.env text eol=lf
+*.env.* text eol=lf
+*.config.js text eol=lf
+*.config.ts text eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.pdf binary
+*.zip binary
+*.tar.gz binary
+*.gz binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary
+SHA256SUMS text eol=lf
+package-lock.json text eol=lf
+yarn.lock text eol=lf
+pnpm-lock.yaml text eol=lf'
+agent_attrs='* text=auto
+*.go text eol=lf
+*.mod text eol=lf
+*.sum text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+*.bash text eol=lf
+Makefile text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.tar binary
+*.gz binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.gitignore text eol=lf
+*.gitattributes text eol=lf'
 while IFS= read -r f; do
   [ -n "$f" ] || continue
-  if [ -n "$(awk '!/^[[:space:]]*#/' "$src/$f" | grep -Ew 'filter|working-tree-encoding|ident' || true)" ]; then
-    die "$f at ${want_sha} sets filter, working-tree-encoding or ident, which make the checkout differ from the reviewed text"
-  fi
+  [ -f "$src/$f" ] && [ ! -L "$src/$f" ] || die "$f at ${want_sha} is not a regular file"
+  attr_lines="$(awk '!/^[[:space:]]*(#|$)/ { $1 = $1; print }' "$src/$f")"
+  case "$(printf '%s' "$f" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in
+    .gitattributes) allowed="$root_attrs" ;;
+    agent-source-code/.gitattributes) allowed="$agent_attrs" ;;
+    agent-source-code/*) die "$f at ${want_sha} sets attributes inside agent-source-code; only agent-source-code/.gitattributes may, from the list in sign-release.sh" ;;
+    *)
+      if [ -n "$(grep -Ew 'filter|working-tree-encoding|ident' <<< "$attr_lines" || true)" ]; then
+        die "$f at ${want_sha} sets filter, working-tree-encoding or ident, which make the checkout differ from the reviewed text"
+      fi
+      continue
+      ;;
+  esac
+  while IFS= read -r l; do
+    [ -z "$l" ] || grep -qxF -- "$l" <<< "$allowed" \
+      || die "$f at ${want_sha} has the attribute line '$(printf '%s' "$l" | LC_ALL=C cat -v)', which sign-release.sh does not allow; checkout attributes can change the bytes built into the agent"
+  done <<< "$attr_lines"
 done <<< "$attr_files"
 
 go_dirs="$(env -i PATH="$PATH" HOME="$HOME" GOENV=off GOTOOLCHAIN=local go env GOPATH GOMODCACHE GOCACHE)" || die "could not run go env"
