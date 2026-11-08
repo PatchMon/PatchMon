@@ -10,6 +10,11 @@ for v in $(compgen -e); do
 done
 
 die() { echo "error: $*" >&2; exit 1; }
+case ":${PATH:-}:" in *::*) die "PATH has an empty entry, which runs commands from the current directory; remove it" ;; esac
+IFS=: read -r -a path_dirs <<< "$PATH"
+for d in "${path_dirs[@]}"; do
+  case "$d" in /*) ;; *) die "PATH entry '${d}' is not absolute; remove it" ;; esac
+done
 
 usage="usage: $0 [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] [--first-release] <tag> <expected-commit-sha>"
 repo="PatchMon/PatchMon"
@@ -52,9 +57,24 @@ record_bundle="$kit/shipped-release.bundle"
 
 [ -z "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] && [ -z "${AGENT_TRUSTED_KEY:-}" ] \
   || die "unset PATCHMON_AGENT_TRUSTED_KEY and AGENT_TRUSTED_KEY before building a release"
-for tool in gh go git tar shasum awk cmp less sync; do
+for tool in gh go git tar shasum awk cmp less sync readlink dirname basename; do
   command -v "$tool" > /dev/null || die "$tool is required"
 done
+for tool in /usr/bin/git /usr/bin/less; do
+  [ -x "$tool" ] || die "$tool is required"
+done
+real_path() {
+  local p="$1" t n=0
+  while [ -L "$p" ]; do
+    n=$((n + 1))
+    [ "$n" -le 40 ] || return 1
+    t="$(readlink "$p")"
+    case "$t" in /*) p="$t" ;; *) p="$(dirname "$p")/$t" ;; esac
+  done
+  printf '%s/%s\n' "$(cd "$(dirname "$p")" && pwd -P)" "$(basename "$p")"
+}
+go_bin="$(real_path "$(command -v go)")" || die "could not resolve go on PATH"
+[ -f "$go_bin" ] && [ -x "$go_bin" ] || die "${go_bin} is not an executable file"
 
 if [ "$(uname -s)" = "Darwin" ]; then
   mode_of() { stat -f %Lp "$1"; }; owner_of() { stat -f %u "$1"; }
@@ -68,8 +88,8 @@ private_file() {
 }
 sha256_of() { shasum -a 256 "$1" | awk '{ print $1 }'; }
 cleangit() {
-  env -i PATH="$PATH" HOME="$build_home" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null "$@"
+  env -i PATH=/usr/bin:/bin HOME="$build_home" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 /usr/bin/git -c core.attributesFile=/dev/null "$@"
 }
 [ -d "$kit" ] && [ ! -L "$kit" ] || die "$kit is missing; install the kit with docker/install-signing-kit.sh"
 kit="$(cd "$kit" && pwd -P)"
@@ -381,24 +401,24 @@ while IFS= read -r f; do
   done <<< "$attr_lines"
 done <<< "$attr_files"
 
-go_dirs="$(env -i PATH="$PATH" HOME="$HOME" GOENV=off GOTOOLCHAIN=local go env GOPATH GOMODCACHE)" || die "could not run go env"
+go_path="$(dirname "$go_bin"):/usr/bin:/bin"
+go_dirs="$(cd "$work" && env -i PATH="$go_path" HOME="$HOME" GOENV=off GOTOOLCHAIN=local "$go_bin" env GOPATH GOMODCACHE)" || die "could not run go env"
 mkdir -m 700 "$work/gocache"
 build() {
-  env -i PATH="$PATH" HOME="$build_home" TMPDIR="${TMPDIR:-/tmp}" \
+  env -i PATH="$go_path" HOME="$build_home" TMPDIR="${TMPDIR:-/tmp}" \
     GOPATH="$(sed -n 1p <<< "$go_dirs")" GOMODCACHE="$(sed -n 2p <<< "$go_dirs")" GOCACHE="$work/gocache" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
     GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
 }
-want_go="$(cd "$src/agent-source-code" && build go mod edit -json | awk -F'"' '$2 == "Go" { print "go" $4; exit }')" \
+want_go="$(cd "$src/agent-source-code" && build "$go_bin" mod edit -json | awk -F'"' '$2 == "Go" { print "go" $4; exit }')" \
   || die "could not read agent-source-code/go.mod at ${want_sha} with go mod edit"
 [[ "$want_go" =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "could not read the Go version from agent-source-code/go.mod at ${want_sha}"
-have_go="$(cd "$work" && build go env GOVERSION)" || die "could not run go env"
+have_go="$(cd "$work" && build "$go_bin" env GOVERSION)" || die "could not run go env"
 [ "$have_go" = "$want_go" ] || die "go on PATH is ${have_go}; the release needs ${want_go} (what CI uses). Put that toolchain first on PATH"
-go_bin="$(command -v go)"
-go_line="$(cd "$work" && build go version)" || die "could not run go version"
+go_line="$(cd "$work" && build "$go_bin" version)" || die "could not run go version"
 go_sha="$(sha256_of "$go_bin")"
 echo "Toolchain: ${go_line}; ${go_bin} sha256 ${go_sha}"
-(cd "$src/agent-source-code" && build go mod verify > /dev/null) || die "go mod verify failed"
+(cd "$src/agent-source-code" && build "$go_bin" mod verify > /dev/null) || die "go mod verify failed"
 
 pub="$("$signer" public-key --key-file "$seed_file")"
 [[ "$pub" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "could not derive the public key from the seed"
@@ -520,7 +540,7 @@ for target in $targets; do
   name="patchmon-agent-${goos}-${goarch}${suffix}"
   set -- GOOS="$goos" GOARCH="$goarch"
   [ "$goarch" = "arm" ] && set -- "$@" GOARM=6
-  (cd "$src/agent-source-code" && build "$@" go build -trimpath -buildvcs=true \
+  (cd "$src/agent-source-code" && build "$@" "$go_bin" build -trimpath -buildvcs=true \
     -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=${version}" \
     -o "$work/agents/$name" ./cmd/patchmon-agent)
   expected="${expected}${name}"$'\n'
@@ -532,7 +552,7 @@ done
 
 echo "==> Checking the key lists linked into the agent"
 mkdir -p "$work/analysis"
-(cd "$src/agent-source-code" && build GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=true \
+(cd "$src/agent-source-code" && build GOOS=linux GOARCH=amd64 "$go_bin" build -trimpath -buildvcs=true \
   -ldflags="-X patchmon-agent/internal/pkgversion.Version=${version}" \
   -o "$work/analysis/patchmon-agent" ./cmd/patchmon-agent)
 linked="$("$signer" binary-keys "$work/analysis/patchmon-agent")" || die "could not read the key lists linked into the agent at ${want_sha}"
@@ -548,7 +568,7 @@ bins=""
 for name in $expected; do
   f="$work/agents/$name"
   [ -f "$f" ] && [ ! -L "$f" ] || die "$name is not a regular file"
-  info="$(go version -m "$f")" || die "$name has no Go build information"
+  info="$(cd "$work" && build "$go_bin" version -m "$f")" || die "$name has no Go build information"
   has() { printf '%s\n' "$info" | grep -qx $'\tbuild\t'"$1"; }
   if printf '%s\n' "$info" | grep -q $'\tbuild\t-tags='; then die "$name was built with build tags"; fi
   has "vcs.revision=${want_sha}" || die "$name does not record ${want_sha}"
