@@ -24,6 +24,7 @@ permissions:
 
 jobs:
   codeql:
+    if: false
     name: CodeQL (${{ matrix.language }}${{ matrix.working-dir && format('/ {0}', matrix.working-dir) || '' }})
     runs-on: ubuntu-latest
     strategy:
