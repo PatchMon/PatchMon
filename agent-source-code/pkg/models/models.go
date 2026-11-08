@@ -277,7 +277,8 @@ type VersionResponse struct {
 
 // UpdateIntervalResponse represents update interval response
 type UpdateIntervalResponse struct {
-	UpdateInterval int `json:"updateInterval"`
+	UpdateInterval    int   `json:"updateInterval"`
+	AptDisableRetries *bool `json:"aptDisableRetries"`
 }
 
 // AgentTimestampResponse represents agent timestamp response
@@ -411,6 +412,7 @@ type Config struct {
 	APKSecDB                  APKSecDBConfig          `yaml:"apk_secdb" mapstructure:"apk_secdb"`
 	AppStore                  AppStoreConfig          `yaml:"app_store" mapstructure:"app_store"`
 	MacOS                     MacOSConfig             `yaml:"macos" mapstructure:"macos"`
+	Apt                       AptConfig               `yaml:"apt" mapstructure:"apt"`
 	HostID                    string                  `yaml:"host_id" mapstructure:"host_id"`
 	ConfigVersion             string                  `yaml:"config_version" mapstructure:"config_version"`
 }
@@ -428,6 +430,12 @@ type AppStoreConfig struct {
 // APKSecDBConfig controls the Alpine secdb lookup that flags security updates.
 type APKSecDBConfig struct {
 	Enabled *bool `yaml:"enabled" mapstructure:"enabled"`
+}
+
+// AptConfig controls apt-specific patching behaviour on Debian/Ubuntu hosts.
+type AptConfig struct {
+	// nil means true.
+	DisableRetries *bool `yaml:"disable_retries" mapstructure:"disable_retries"`
 }
 
 // DockerUpdateCheckConfig controls the agent-side Docker image update check.
