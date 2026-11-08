@@ -395,7 +395,13 @@ config_check=$(sh -c "
     fi
 " 2>/dev/null || echo "error")
 
-if [ "$config_check" = "ping_success" ]; then
+root_conversion_requested() {
+    [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] && [ -f "$1/.privsep" ] && [ ! -L "$1/.privsep" ]
+}
+
+if [ "$config_check" = "ping_success" ] && root_conversion_requested /etc/patchmon; then
+    info "PATCHMON_RUN_AS_ROOT=1 on a host whose agent runs as patchmon: reinstalling to run it as root"
+elif [ "$config_check" = "ping_success" ]; then
     success "Host already enrolled and agent ping successful - nothing to do"
     exit 0
 elif [ "$config_check" = "ping_failed" ]; then

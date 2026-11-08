@@ -780,6 +780,10 @@ echo ""
 success "Dependencies installation completed"
 echo ""
 
+root_conversion_requested() {
+    [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] && [ -f "$1/.privsep" ] && [ ! -L "$1/.privsep" ]
+}
+
 # A host whose agent already runs as patchmon keeps that unless PATCHMON_RUN_AS_ROOT=1 is given
 PRIVSEP_HOST=0
 if [ -f /etc/patchmon/.privsep ] && [ ! -L /etc/patchmon/.privsep ] && [ "${PATCHMON_RUN_AS_ROOT:-0}" != "1" ]; then
@@ -814,12 +818,17 @@ if [ -f /etc/patchmon/config.yml ] && [ -f /etc/patchmon/credentials.yml ]; then
         
         if /usr/local/bin/patchmon-agent ping >/dev/null 2>&1; then
             success "Agent is already configured and ping successful"
-            info "Existing configuration is working - skipping installation"
-            info ""
-            info "If you want to reinstall, remove the configuration files first:"
-            info "  sudo rm -f /etc/patchmon/config.yml /etc/patchmon/credentials.yml"
-            echo ""
-            exit 0
+            if root_conversion_requested /etc/patchmon; then
+                info "PATCHMON_RUN_AS_ROOT=1 on a host whose agent runs as patchmon: reinstalling to run it as root"
+                echo ""
+            else
+                info "Existing configuration is working - skipping installation"
+                info ""
+                info "If you want to reinstall, remove the configuration files first:"
+                info "  sudo rm -f /etc/patchmon/config.yml /etc/patchmon/credentials.yml"
+                echo ""
+                exit 0
+            fi
         else
             warning "Agent configuration exists but ping failed"
             warning "Will move existing configuration and reinstall"
@@ -1046,6 +1055,13 @@ revert_privsep() {
     done
     chmod 0755 /etc/patchmon
     rm -f /etc/patchmon/.privsep
+    if [ "$1" = "systemd" ]; then
+        systemctl disable --now patchmon-helper.socket >/dev/null 2>&1 || true
+        systemctl disable --now patchmon-helper.service >/dev/null 2>&1 || true
+    elif [ "$1" = "openrc" ] && [ -f /etc/init.d/patchmon-helper ]; then
+        rc-service patchmon-helper stop >/dev/null 2>&1 || true
+        rc-update del patchmon-helper default >/dev/null 2>&1 || true
+    fi
 }
 
 start_existing_service() {
@@ -1064,7 +1080,7 @@ harden_agent() {
     if [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ]; then
         write_run_as_root_policy
         if [ -f /etc/patchmon/.privsep ] && [ ! -L /etc/patchmon/.privsep ]; then
-            revert_privsep
+            revert_privsep "$1"
         fi
         info "PATCHMON_RUN_AS_ROOT=1: the agent will run as root"
         return 0
