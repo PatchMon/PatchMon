@@ -12,8 +12,7 @@ import (
 
 var helperKeyStore = keystore.Default
 
-// darwinRequiresReleaseSignature stays false until darwin agents are Ed25519-signed at release.
-const darwinRequiresReleaseSignature = false
+const darwinRequiresReleaseSignature = true
 
 func releaseSignatureRequired(goos string) bool {
 	return signatureRequiredFor(goos, darwinRequiresReleaseSignature)

@@ -201,4 +201,33 @@ func TestReleaseSignatureRequiredPerPlatform(t *testing.T) {
 	if releaseSignatureRequired("darwin") != darwinRequiresReleaseSignature {
 		t.Error("releaseSignatureRequired ignores darwinRequiresReleaseSignature")
 	}
+	if !releaseSignatureRequired("darwin") {
+		t.Error("darwin agents update without a release signature")
+	}
+}
+
+func TestDarwinReleaseSignatureVerifiesOnlyOnItsPlatform(t *testing.T) {
+	requireKeyStoreWrites(t)
+	f := newKeyFixture(t)
+	priv, key := newSigningKey(t)
+	trust := bundleTrust(f.bundle(t, 1, release.Statement{Op: release.OpEndorse, Track: release.TrackRelease, Key: key}))
+	data := []byte("codesigned darwin agent")
+	sum := sha256.Sum256(data)
+	for _, arch := range []string{"arm64", "amd64"} {
+		s, err := release.Sign(priv.Seed(), release.TrackRelease, "darwin", arch, "2.2.0", hex.EncodeToString(sum[:]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := string(s.Marshal())
+		got, err := verifyDownloadedAgent(data, sig, trust, "darwin", arch, "2.1.7")
+		if err != nil || got.Version != "2.2.0" {
+			t.Fatalf("darwin/%s: version=%q err=%v", arch, got.Version, err)
+		}
+		if _, err := verifyDownloadedAgent(data, sig, trust, "linux", arch, "2.1.7"); err == nil || !strings.Contains(err.Error(), "signed for darwin/"+arch) {
+			t.Fatalf("darwin/%s signature accepted on linux: %v", arch, err)
+		}
+		if _, err := verifyDownloadedAgent(append([]byte("x"), data...), sig, trust, "darwin", arch, "2.1.7"); err == nil {
+			t.Fatalf("darwin/%s: changed bytes accepted", arch)
+		}
+	}
 }
