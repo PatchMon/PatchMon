@@ -21,9 +21,12 @@ for v in $(compgen -e); do
 done
 env_left="$(/usr/bin/env -0 | /usr/bin/tr '\0\n' '\n?')" || die "could not list the environment"
 if [ "$(/usr/bin/grep -cvE "^($(IFS='|'; printf '%s' "${keep_names[*]}")|_)=" <<< "$env_left" || true)" != 0 ]; then
-  [ -z "$rerun" ] || die "the environment still holds names other than ${keep_names[*]} after restarting with only those; nothing was signed"
+  [ -z "$rerun" ] || die "the environment holds names other than ${keep_names[*]} while PATCHMON_SIGNING_RERUN is set; nothing was signed. If you set PATCHMON_SIGNING_RERUN yourself, unset it and run again"
   keep=(PATCHMON_SIGNING_RERUN=1)
-  for v in "${keep_names[@]}"; do [ -z "${!v+x}" ] || keep+=("$v=${!v}"); done
+  exported=" $(compgen -e | /usr/bin/tr '\n' ' ') "
+  for v in "${keep_names[@]}"; do
+    case "$exported" in *" $v "*) keep+=("$v=${!v}") ;; esac
+  done
   exec /usr/bin/env -i "${keep[@]}" /bin/bash -p "$0" "$@"
 fi
 export LC_ALL=C LANG=C
@@ -32,8 +35,9 @@ IFS=: read -r -a path_dirs <<< "$PATH"
 for d in "${path_dirs[@]}"; do
   case "$d" in /*) ;; *) die "PATH entry '${d}' is not absolute; remove it" ;; esac
 done
+[ -n "${HOME:-}" ] || die "HOME is not set"
 for v in HOME TMPDIR PATCHMON_RELEASE_SIGNING_DIR; do
-  case "${!v:-/}" in /*) ;; *) die "$v is not an absolute path" ;; esac
+  [ -z "${!v+x}" ] || case "${!v}" in /*) ;; *) die "$v is empty or not an absolute path" ;; esac
 done
 
 usage="usage: $0 [--repo OWNER/REPO] [--ssg-version X.Y.Z --ssg-sha512 HEX] [--first-release] <tag> <expected-commit-sha>"
