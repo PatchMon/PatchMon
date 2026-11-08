@@ -34,12 +34,21 @@ const (
 	CronFilePath = "/etc/cron.d/patchmon-agent"
 )
 
-// Windows default paths
-const (
-	DefaultConfigFileWindows      = "C:\\ProgramData\\PatchMon\\config.yml"
-	DefaultCredentialsFileWindows = "C:\\ProgramData\\PatchMon\\credentials.yml"
-	DefaultLogFileWindows         = "C:\\ProgramData\\PatchMon\\patchmon-agent.log"
+// Windows default paths, under %ProgramData%\PatchMon as winsec resolves it.
+var (
+	DefaultConfigFileWindows      = WindowsDataDir() + `\config.yml`
+	DefaultCredentialsFileWindows = WindowsDataDir() + `\credentials.yml`
+	DefaultLogFileWindows         = WindowsDataDir() + `\patchmon-agent.log`
 )
+
+// WindowsDataDir is %ProgramData%\PatchMon, falling back to C:\ProgramData when the variable is unset.
+func WindowsDataDir() string {
+	base := os.Getenv("ProgramData")
+	if base == "" {
+		base = `C:\ProgramData`
+	}
+	return strings.TrimRight(base, `\`) + `\PatchMon`
+}
 
 // DefaultLogFileDarwin is the macOS log path.
 const DefaultLogFileDarwin = "/Library/Logs/PatchMon/agent.log"

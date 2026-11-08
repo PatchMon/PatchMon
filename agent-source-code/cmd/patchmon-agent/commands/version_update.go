@@ -775,7 +775,7 @@ func cleanupOldBackups(executablePath string) {
 func checkRecentUpdate() error {
 	updateMarkerPath := "/etc/patchmon/.last_update_timestamp"
 	if runtime.GOOS == "windows" {
-		updateMarkerPath = `C:\ProgramData\PatchMon\.last_update_timestamp`
+		updateMarkerPath = config.WindowsDataDir() + `\.last_update_timestamp`
 	}
 
 	// Check if marker file exists
@@ -807,8 +807,8 @@ func markRecentUpdate() {
 	updateMarkerPath := "/etc/patchmon/.last_update_timestamp"
 	markerDir := "/etc/patchmon"
 	if runtime.GOOS == "windows" {
-		updateMarkerPath = `C:\ProgramData\PatchMon\.last_update_timestamp`
-		markerDir = `C:\ProgramData\PatchMon`
+		markerDir = config.WindowsDataDir()
+		updateMarkerPath = markerDir + `\.last_update_timestamp`
 	}
 
 	// SECURITY: restrictive on Unix. On Windows the mode is not applied, so
