@@ -147,12 +147,11 @@ remote=""
 for r in $(cleangit remote); do
   case "$(cleangit remote get-url "$r")" in
     "git@github.com:${repo}.git" | "git@github.com:${repo}" | \
-    "https://github.com/${repo}.git" | "https://github.com/${repo}" | \
     "ssh://git@github.com/${repo}.git" | "ssh://git@github.com/${repo}")
       remote="$r"; break ;;
   esac
 done
-[ -n "$remote" ] || die "no git remote points at github.com/${repo}"
+[ -n "$remote" ] || die "no SSH git remote points at github.com/${repo}; the signing clone must fetch over SSH (git@github.com:${repo}.git)"
 
 draft_release_id() {
   local found
@@ -477,7 +476,7 @@ else
 fi
 echo "Signing key ${pub}"
 
-cleangit fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || true
+cleangit fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || die "could not fetch the release tags from ${remote}"
 if [ -n "$rec_commit" ]; then
   review_tag="$rec_tag"
 else
