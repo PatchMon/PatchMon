@@ -62,7 +62,7 @@ gh_bin="$(command -v gh)" || die "gh is required"
 go_on_path="$(command -v go)" || die "go is required"
 export PATH=/usr/bin:/bin
 gh() { "$gh_bin" "$@"; }
-for tool in tar shasum awk sed cmp sync readlink dirname basename stat mktemp find grep sort uniq tr wc head seq cut; do
+for tool in tar shasum awk sed cmp sync readlink dirname basename stat mktemp find grep sort uniq tr wc head tail seq cut; do
   command -v "$tool" > /dev/null || die "$tool is required in /usr/bin or /bin"
 done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
@@ -500,8 +500,14 @@ if [ -n "$review_tag" ]; then
   [[ "$review_tag" =~ $tag_re ]] || die "unexpected release tag ${review_tag}"
   if [ -n "$rec_commit" ]; then review_base="$rec_commit"; else review_base="$(tag_commit "$review_tag")"; fi
   sgit cat-file -e "${review_base}^{commit}" 2> /dev/null || die "${review_base} (${review_tag}) is not in this clone; fetch it first"
-  [ -n "$rec_commit" ] || [ "$review_base" != "$want_sha" ] \
-    || die "the review baseline ${review_tag} from GitHub's release list is ${want_sha} itself, so the review would show nothing"
+  sgit merge-base --is-ancestor "$review_base" "$want_sha" \
+    || die "the review baseline ${review_tag} (${review_base}) is not an ancestor of ${want_sha}"
+  if [ -z "$rec_commit" ]; then
+    [ "$(sgit rev-parse "${review_base}:agent-source-code")" != "$(sgit rev-parse "${want_sha}:agent-source-code")" ] \
+      || die "agent-source-code at the review baseline ${review_tag} (${review_base}) is the same tree as at ${want_sha}, so the review would show nothing"
+  fi
+  review_date="$(sgit show -s --format=%cI "$review_base")"
+  review_count="$(sgit rev-list --count "${review_base}..${want_sha}" -- agent-source-code)"
 else
   review_base="$(sgit hash-object -t tree /dev/null)"
 fi
@@ -518,7 +524,9 @@ review_file="$work/review-${tag}.txt"
 {
   if [ -n "$review_tag" ]; then
     range="${review_base}..${want_sha}"
-    echo "==> Review baseline: ${review_tag} (${review_base}); signing ${want_sha}"
+    echo "==> Review baseline: ${review_tag} (${review_base}, committed ${review_date}); signing ${want_sha}"
+    echo "==> ${review_count} commits change agent-source-code from ${review_tag} to ${want_sha}"
+    [ "$first_release" = false ] || echo "==> --first-release: this baseline is the latest published vX.Y.Z on GitHub; check it is the release you expect"
     echo "==> Toolchain at ${go_root}:"
     awk '{ print "  " $0 }' <<< "$toolchain"
     echo "==> Dependency changes: agent-source-code/go.mod"
@@ -535,7 +543,7 @@ review_file="$work/review-${tag}.txt"
   else
     echo "==> Toolchain at ${go_root}:"
     awk '{ print "  " $0 }' <<< "$toolchain"
-    echo "==> No published release yet; review all of agent-source-code/ at ${want_sha} before confirming"
+    echo "==> No published vX.Y.Z release (pre-releases are not baselines); review all of agent-source-code/ at ${want_sha} before confirming"
   fi
   echo "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
   while IFS= read -r f; do
