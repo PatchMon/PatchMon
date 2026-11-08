@@ -197,6 +197,13 @@ public static class PatchMonAcl
         finally { CloseHandle(h); }
     }
 
+    public static bool OwnedByPrivileged(string path)
+    {
+        IntPtr h = Open(path, ReadControl | FileReadAttributes);
+        try { return IsPrivileged(Read(h).Owner); }
+        finally { CloseHandle(h); }
+    }
+
     public static bool LabelIsHigh(byte[] sd)
     {
         if (sd == null || sd.Length < 20 || (BitConverter.ToUInt16(sd, 2) & 0x8010) != 0x8010) return false;
@@ -351,7 +358,7 @@ function Get-PathState {
 }
 
 function Remove-TreeNoFollow {
-    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [System.Collections.Generic.List[string]]$Left)
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [AllowEmptyCollection()] [System.Collections.Generic.List[string]]$Left)
     return [PatchMonAcl]::RemovePrivateTree($Path, $Left)
 }
 
@@ -360,31 +367,32 @@ function Remove-ConfigDir {
     $state = Get-PathState -Path $Path
     if ($null -eq $state) {
         Write-Info "Configuration directory not found"
-        return
+        return "Not found"
     }
     if ($state -eq "reparse" -or $state -eq "file") {
         $left = [System.Collections.Generic.List[string]]::new()
         if (Remove-TreeNoFollow -Path $Path -Left $left) {
             Write-Success "Removed $Path, which was a link or a file and not the agent's directory; nothing it pointed to was touched"
-        } else {
-            Write-Warn "Could not remove $Path, which is a link or a file and not the agent's directory. Delete it by hand"
+            return "Not the agent's directory: $Path was a link or file, removed without touching what it pointed to"
         }
-        return
+        Write-Warn "Could not remove $Path, which is a link or a file and not the agent's directory. Delete it by hand"
+        return "Left in place: $Path is a link or file that could not be removed"
     }
     if ($PrivilegedSids -notcontains $state) {
         Write-Warn "Left $Path in place: SYSTEM or Administrators do not own it, so another account may have created it. Check its contents and delete it by hand"
-        return
+        return "Left in place: SYSTEM or Administrators do not own $Path"
     }
     Write-Warn "Removing configuration directory: $Path"
     $left = [System.Collections.Generic.List[string]]::new()
     if (Remove-TreeNoFollow -Path $Path -Left $left) {
         Write-Success "Configuration directory removed"
-        return
+        return "Removed"
     }
     Write-Warn "Some of $Path was left in place because another account can change it, so it cannot be deleted safely. Links inside were removed without following them. Check these and delete them by hand:"
     foreach ($item in $left) {
         Write-Host "   $item" -ForegroundColor Gray
     }
+    return "Partly removed: $($left.Count) item(s) another account can change were left in place (listed above)"
 }
 
 function Test-ConfigDirTrusted {
@@ -465,6 +473,7 @@ if ($processes) {
 # Step 3: Remove agent binary
 Write-Info "Removing agent binaries..."
 $binaryRemoved = $false
+$binaryResult = "Not found"
 
 $binaryPath = Join-Path $InstallPath "patchmon-agent.exe"
 if (Test-Path $binaryPath) {
@@ -481,6 +490,7 @@ if (Test-Path $binaryPath) {
     } catch {
         Write-Warn "Failed to remove binary: $_"
         Write-Warn "You may need to manually delete: $binaryPath"
+        $binaryResult = "Left in place: $binaryPath could not be deleted"
     }
 } else {
     Write-Info "Agent binary not found at: $binaryPath"
@@ -494,6 +504,9 @@ if ($backupBinaries) {
     $binaryRemoved = $true
 }
 
+if ($binaryRemoved -and $binaryResult -eq "Not found") {
+    $binaryResult = "Removed"
+}
 if ($binaryRemoved) {
     Write-Success "Agent binaries removed"
 } else {
@@ -549,10 +562,13 @@ try {
     Write-Warn "Leaving $ConfigPath in place. Check its contents and delete it by hand"
 }
 
+$configResult = "Preserved"
 if ($RemoveConfig) {
     Write-Info "Removing configuration files..."
     if ($helperLoaded) {
-        Remove-ConfigDir -Path $ConfigPath
+        $configResult = Remove-ConfigDir -Path $ConfigPath
+    } else {
+        $configResult = "Left in place: the helper that deletes without following links could not be loaded"
     }
 } else {
     Write-Info "Configuration files preserved (use -RemoveConfig to remove)"
@@ -563,20 +579,29 @@ if ($RemoveConfig) {
 $configDirTrusted = $helperLoaded -and (Test-ConfigDirTrusted -Path $ConfigPath)
 
 # Step 7: Remove log files (optional)
+$logsResult = "Preserved"
 if ($RemoveLogs -and -not $configDirTrusted) {
-    if (Test-Path $ConfigPath) {
+    if (Test-Path -LiteralPath $ConfigPath) {
         Write-Warn "Log files left in place: $ConfigPath is not a directory that only SYSTEM and Administrators own"
+        $logsResult = "Left in place: $ConfigPath is not a directory that only SYSTEM and Administrators own"
+    } elseif ($configResult -like "Removed*") {
+        $logsResult = "Removed with the configuration directory"
+    } else {
+        $logsResult = "Not found"
     }
 } elseif ($RemoveLogs) {
     Write-Info "Removing log files..."
+    $logsResult = "Not found"
     $logPath = Join-Path $ConfigPath "patchmon-agent.log"
-    if (Test-Path $logPath) {
+    if (Test-Path -LiteralPath $logPath) {
         Write-Warn "Removing log file: $logPath"
         try {
-            Remove-Item -Path $logPath -Force -ErrorAction Stop
+            Remove-Item -LiteralPath $logPath -Force -ErrorAction Stop
             Write-Success "Log file removed"
+            $logsResult = "Removed"
         } catch {
             Write-Warn "Failed to remove log file: $_"
+            $logsResult = "Left in place: $logPath could not be deleted"
         }
     } else {
         Write-Info "Log file not found"
@@ -587,6 +612,13 @@ if ($RemoveLogs -and -not $configDirTrusted) {
     if ($logBackups) {
         Write-Warn "Removing $($logBackups.Count) log backup file(s)..."
         $logBackups | Remove-Item -Force -ErrorAction SilentlyContinue
+        $remaining = @(Get-ChildItem -Path $ConfigPath -Filter "patchmon-agent.log.old.*" -ErrorAction SilentlyContinue)
+        if ($remaining.Count -gt 0) {
+            Write-Warn "$($remaining.Count) log backup file(s) could not be deleted"
+            $logsResult = "Partly removed: $($remaining.Count) log backup file(s) could not be deleted"
+        } elseif ($logsResult -eq "Not found") {
+            $logsResult = "Removed"
+        }
     }
 } else {
     Write-Info "Log files preserved (use -RemoveLogs to remove)"
@@ -616,18 +648,10 @@ Write-Success "Removal process complete!"
 Write-Host ""
 Write-Info "Summary of actions taken:"
 Write-Host "  - Windows Service: Stopped and removed" -ForegroundColor Gray
-Write-Host "  - Agent binaries: Removed" -ForegroundColor Gray
+Write-Host "  - Agent binaries: $binaryResult" -ForegroundColor Gray
 Write-Host "  - System PATH: Updated" -ForegroundColor Gray
-if ($RemoveConfig) {
-    Write-Host "  - Configuration files: Removed" -ForegroundColor Gray
-} else {
-    Write-Host "  - Configuration files: Preserved" -ForegroundColor Gray
-}
-if ($RemoveLogs) {
-    Write-Host "  - Log files: Removed" -ForegroundColor Gray
-} else {
-    Write-Host "  - Log files: Preserved" -ForegroundColor Gray
-}
+Write-Host "  - Configuration files: $configResult" -ForegroundColor Gray
+Write-Host "  - Log files: $logsResult" -ForegroundColor Gray
 
 if (-not $RemoveAll) {
     Write-Host ""

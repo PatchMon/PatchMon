@@ -225,6 +225,13 @@ public static class PatchMonAcl
         finally { CloseHandle(h); }
     }
 
+    public static bool OwnedByPrivileged(string path)
+    {
+        IntPtr h = Open(path, ReadControl | FileReadAttributes);
+        try { return IsPrivileged(Read(h).Owner); }
+        finally { CloseHandle(h); }
+    }
+
     public static bool LabelIsHigh(byte[] sd)
     {
         if (sd == null || sd.Length < 20 || (BitConverter.ToUInt16(sd, 2) & 0x8010) != 0x8010) return false;
@@ -398,12 +405,18 @@ function New-SecureDirectory {
     [PatchMonAcl]::CreateDirectory($Path, $Sddl)
 }
 
+function Test-PrivilegedOwner {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::OwnedByPrivileged($Path)
+}
+
 function Remove-TreeIfPrivate {
     param([Parameter(Mandatory = $true)] [string]$Path)
     return [PatchMonAcl]::RemovePrivateTree($Path)
 }
 
 $UnlabelledVerdict = "it has no integrity label, so an earlier installer may have adopted a folder a local user created"
+$MovedThisRun = [System.Collections.Generic.List[string]]::new()
 
 function Get-ConfigDirVerdict {
     param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [bool]$FirstInstall)
@@ -442,6 +455,7 @@ function Protect-ConfigEntry {
         $aside = Join-Path $Root ([System.IO.Path]::GetFileName($Path) + ".untrusted-" + [guid]::NewGuid().ToString("N"))
         try {
             Move-PathNoFollow -Path $Path -Destination $aside
+            $script:MovedThisRun.Add($aside)
             Write-Warning "Moved $Path to $aside because SYSTEM or Administrators do not own it."
         } catch {
             Write-Warning "Could not move $Path aside, and SYSTEM or Administrators do not own it: $($_.Exception.Message)"
@@ -496,7 +510,13 @@ function Remove-UntrustedLeftovers {
     $leftovers = @([System.IO.Directory]::GetFileSystemEntries($parent, "$leaf.untrusted-*"))
     $leftovers += @([System.IO.Directory]::GetFileSystemEntries($Path, "*.untrusted-*"))
     foreach ($leftover in $leftovers) {
-        if ($leftover -eq $Keep) { continue }
+        if ($leftover -eq $Keep -or $script:MovedThisRun -contains $leftover) { continue }
+        $privileged = $false
+        try { $privileged = Test-PrivilegedOwner -Path $leftover } catch { $privileged = $false }
+        if (-not $privileged) {
+            Write-Warning "Left $leftover in place: SYSTEM or Administrators do not own it, so it is not deleted. Check its contents and delete it by hand."
+            continue
+        }
         if (Remove-TreeIfPrivate -Path $leftover) {
             Write-Host "Removed $leftover, left by an earlier install." -ForegroundColor Gray
         } else {
@@ -607,7 +627,11 @@ try {
     Invoke-WebRequest -Uri $downloadURL -OutFile $tempPath -Headers $headers -UseBasicParsing -TimeoutSec 300
     Write-Host "Download completed." -ForegroundColor Green
 } catch {
-    Write-Error "Failed to download agent binary from server: $_"
+    if ($APIID -and $APIKey) {
+        Write-Error "Failed to download agent binary from server: $_"
+    } else {
+        Write-Error "Failed to download agent binary from server: $_ API credentials are required. Run the install command from PatchMon, which carries an enrolment token."
+    }
     exit 1
 }
 
