@@ -53,7 +53,7 @@ sha="$1"
 kit="${PATCHMON_RELEASE_SIGNING_DIR:-$HOME/.patchmon-release-signing}"
 go_on_path="$(command -v go)" || die "go is required"
 export PATH=/usr/bin:/bin
-for tool in awk shasum sed cut tr wc readlink dirname basename stat mktemp cp mv; do
+for tool in awk shasum sed cut tr wc grep sort readlink dirname basename stat mktemp cp mv; do
   command -v "$tool" > /dev/null || die "$tool is required in /usr/bin or /bin"
 done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
@@ -160,6 +160,7 @@ sgit -c advice.detachedHead=false checkout --quiet --detach "$sha"
   || die "a path at ${sha} has a byte outside printable ASCII; rename it"
 sign_pkgs="agent-source-code/cmd/patchmon-sign agent-source-code/internal/release agent-source-code/internal/pkgversion"
 review_paths="${sign_pkgs} agent-source-code/go.mod agent-source-code/go.sum docker/sign-release.sh docker/install-signing-kit.sh"
+kit_re='^(agent-source-code/(cmd/patchmon-sign|internal/release|internal/pkgversion)(/.*)?|agent-source-code/go\.(mod|sum)|docker/(sign-release|install-signing-kit)\.sh)$'
 # shellcheck disable=SC2086
 listing="$(sgit ls-files -s -z -- $review_paths | tr '\0' '\n')"
 [ -n "$listing" ] || die "the signing kit sources are missing at ${sha}"
@@ -231,8 +232,17 @@ review_file="$work/review-kit.txt"
 {
   if [ -n "$base" ]; then
     printf '%s\n' "==> Changes to the signing kit sources from the installed kit ${base} to ${sha}"
-    # shellcheck disable=SC2086
-    cleangit --no-pager diff --no-color --no-ext-diff --no-textconv --text "${base}..${sha}" -- $review_paths | LC_ALL=C cat -v
+    all_changed="$(sgit diff --name-only --no-renames "$base" "$sha")" || die "could not list the files changed from ${base} to ${sha}"
+    kit_changed="$(grep -E "$kit_re" <<< "$all_changed" || true)"
+    if [ -z "$kit_changed" ]; then
+      printf '%s\n' "==> No signing kit source changed from ${base} to ${sha}"
+    else
+      # shellcheck disable=SC2086
+      sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text --no-renames "${base}..${sha}" -- $review_paths > "$work/kit.diff"
+      [ "$(grep '^diff --git ' "$work/kit.diff" | LC_ALL=C sort || true)" = "$(awk '{ print "diff --git a/" $0 " b/" $0 }' <<< "$kit_changed" | LC_ALL=C sort)" ] \
+        || die "the review of ${base} to ${sha} does not show every changed signing kit source; nothing was installed"
+      LC_ALL=C cat -v "$work/kit.diff"
+    fi
   else
     printf '%s\n' "==> No installed kit to compare with; every signing kit source at ${sha}"
     while IFS= read -r p; do
