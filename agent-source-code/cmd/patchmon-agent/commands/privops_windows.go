@@ -13,10 +13,6 @@ func installStagedAgent(context.Context, string, string) (any, error) {
 
 func startKeyState(context.Context) {}
 
-func applyKeyBundle(string) (any, error) {
-	return nil, errors.New("key bundles are only applied by the Linux helper")
-}
-
 func scheduleAgentRestart() error {
 	return errors.New("helper restarts are only available on Linux")
 }

@@ -26,14 +26,7 @@ import (
 )
 
 func installStagedAgent(ctx context.Context, signature, keyBundle string) (any, error) {
-	if keyBundle != "" {
-		if _, err := applyKeyBundle(keyBundle); errors.Is(err, keystore.ErrNewerState) {
-			logger.WithError(err).Warn("helper: recorded revocations only from the key bundle sent with the update")
-		} else if err != nil {
-			logger.WithError(err).Warn("helper: the key bundle sent with the update was not applied")
-		}
-	}
-	keys, err := helperKeyStore().Trusted()
+	keys, err := storedTrust(keyBundle, "helper: ")
 	if err != nil {
 		return nil, fmt.Errorf("update refused: %w", err)
 	}
@@ -222,25 +215,6 @@ func runRestartLater(name string, args []string) {
 		}
 		go func() { _ = cmd.Wait() }()
 	})
-}
-
-var helperKeyStore = keystore.Default
-
-func applyKeyBundle(bundle string) (any, error) {
-	chain, serial, changed, err := helperKeyStore().Apply([]byte(bundle))
-	if errors.Is(err, release.ErrStaleBundle) {
-		return map[string]any{"chain": chain, "serial": serial, "changed": false, "stale": true}, nil
-	}
-	if errors.Is(err, keystore.ErrNewerState) {
-		return nil, fmt.Errorf("key bundle only partly recorded (changed=%v): %w", changed, err)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("key bundle refused: %w", err)
-	}
-	if changed {
-		logger.WithField("chain", chain).WithField("serial", serial).Info("helper: accepted a new key bundle")
-	}
-	return map[string]any{"chain": chain, "serial": serial, "changed": changed}, nil
 }
 
 // pollRevocationURL fetches at most once per interval across helper restarts; the systemd helper exits when idle.

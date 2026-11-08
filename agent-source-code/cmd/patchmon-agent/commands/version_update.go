@@ -178,7 +178,7 @@ func updateAgent() error {
 	logger.Debug("Checking server for latest version...")
 	versionInfo, err := getServerVersionInfo()
 	if err != nil {
-		logger.WithError(err).Warn("Failed to get version info, proceeding with update anyway")
+		logger.WithError(err).Warn("Failed to get version info")
 	} else {
 		latestVersion := strings.TrimPrefix(versionInfo.LatestVersion, "v")
 		logger.WithField("current", currentVersion).WithField("latest", latestVersion).Debug("Version check")
@@ -190,7 +190,7 @@ func updateAgent() error {
 		}
 	}
 
-	if useHelper() && !signedUpdateOffered(versionInfo) {
+	if !signedUpdateOffered(versionInfo) {
 		return nil
 	}
 
@@ -223,18 +223,16 @@ func updateAgent() error {
 	}
 	logger.WithField("hash", actualHash).Info("Binary integrity verified successfully")
 
-	// Get the new version from server version info (more reliable than parsing binary output)
-	newVersion := currentVersion // Default to current if we can't determine
-	if versionInfo != nil && versionInfo.LatestVersion != "" {
-		newVersion = strings.TrimPrefix(versionInfo.LatestVersion, "v")
-	}
-
-	logger.WithField("current", currentVersion).WithField("new", newVersion).Info("Proceeding with update")
-	logger.Info("Using downloaded agent binary...")
-
 	if useHelper() {
 		return updateAgentViaHelper(newAgentData, versionInfo.Signature, versionInfo.KeyBundle)
 	}
+
+	sig, err := verifyUpdateInProcess(newAgentData, versionInfo.Signature, versionInfo.KeyBundle)
+	if err != nil {
+		return err
+	}
+	newVersion := sig.Version
+	logger.WithField("current", currentVersion).WithField("new", newVersion).Info("Proceeding with update")
 
 	// Clean up old backups before creating new one (keep only last 3)
 	cleanupOldBackups(executablePath)
@@ -271,8 +269,7 @@ func updateAgent() error {
 		}
 	}
 
-	newVersion, err = validateNewAgent(tempPath, newVersion)
-	if err != nil {
+	if err := validateNewAgent(tempPath, newVersion); err != nil {
 		return err
 	}
 
@@ -328,7 +325,7 @@ func updateAgent() error {
 	return nil // Unreachable, but satisfies function signature
 }
 
-func validateNewAgent(tempPath, newVersion string) (string, error) {
+func validateNewAgent(tempPath, newVersion string) error {
 	// Verify the new executable works and check its version.
 	// Bounded: this contacts the server, and a hang here strands the host with
 	// the backup taken and the replacement not yet renamed into place.
@@ -342,42 +339,26 @@ func validateNewAgent(tempPath, newVersion string) (string, error) {
 		if removeErr := os.Remove(tempPath); removeErr != nil {
 			logger.WithError(removeErr).Warn("Failed to remove temporary file after validation failure")
 		}
-		return newVersion, fmt.Errorf("new agent executable is invalid: %w", testErr)
+		return fmt.Errorf("new agent executable is invalid: %w", testErr)
 	}
 	logger.Debug("New executable validation passed")
 
-	// Verify the downloaded binary version matches expected version.
 	// The binary only exposes --version (cobra's version flag); there is no
 	// "version" subcommand, and asking for one silently skipped this check.
-	logger.Debug("Verifying downloaded binary version...")
 	versionCtx, versionCancel := context.WithTimeout(context.Background(), versionCheckTimeout)
 	versionCmd := exec.CommandContext(versionCtx, tempPath, "--version")
 	versionCmd.Env = os.Environ()
 	versionOutput, versionErr := versionCmd.CombinedOutput()
 	versionCancel()
-	if versionErr == nil {
-		versionStr := ""
-		if m := agentVersionOutputRe.FindStringSubmatch(string(versionOutput)); len(m) >= 2 {
-			versionStr = m[1]
-		}
-
-		switch {
-		case versionStr == "":
-			logger.Debug("Could not parse version from downloaded binary (non-critical)")
-		case versionStr != newVersion:
-			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-				"expected": newVersion,
-				"actual":   versionStr,
-			})).Warn("Downloaded binary version mismatch - this may indicate server issue, but proceeding")
-			// Prefer what the binary reports over what the server advertised.
-			newVersion = versionStr
-		default:
-			logger.WithField("version", versionStr).Debug("Downloaded binary version verified")
-		}
-	} else {
-		logger.WithError(versionErr).Debug("Could not verify binary version (non-critical)")
+	reported := ""
+	if m := agentVersionOutputRe.FindStringSubmatch(string(versionOutput)); versionErr == nil && len(m) >= 2 {
+		reported = m[1]
 	}
-	return newVersion, nil
+	if reported != newVersion {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("update refused: the binary reports version %q but is signed as %s", reported, newVersion)
+	}
+	return nil
 }
 
 // serviceName is the Windows service name. Declared here rather than in the

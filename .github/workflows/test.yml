@@ -502,6 +502,15 @@ jobs:
           PATCHMON_WINDOWS_INTEGRATION: "1"
         run: go test -count=1 -timeout 30m -v ./internal/packages/... ./internal/winexec/... ./internal/repositories/... ./internal/system/...
 
+      - name: Run elevated key store tests
+        working-directory: agent-source-code
+        env:
+          PATCHMON_WINDOWS_INTEGRATION: "1"
+        shell: bash
+        run: |
+          go test -count=1 -v ./internal/keystore/...
+          go test -count=1 -v -run 'InProcessUpdate' ./cmd/patchmon-agent/commands/
+
       - name: Build agent binary
         working-directory: agent-source-code
         env:

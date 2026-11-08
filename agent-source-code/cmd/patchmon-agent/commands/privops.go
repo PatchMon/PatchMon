@@ -272,8 +272,8 @@ func cacheRefreshConfig() packages.CacheRefreshConfig {
 
 var unsignedUpdateLogged sync.Map
 
-// signedUpdateOffered reports whether an agent running as patchmon may download the
-// offered update; it logs the reason it may not once per offered version.
+// signedUpdateOffered reports whether the agent may download the offered update; it
+// logs the reason it may not once per offered version.
 func signedUpdateOffered(info *ServerVersionInfo) bool {
 	reason := ""
 	switch {
@@ -358,11 +358,11 @@ func bundleTrust(bundle string) release.Trust {
 
 var offeredBundles sync.Map
 
-// offerKeyBundle passes the server's key bundle to the helper until the helper has taken it.
 var bundleWarned sync.Map
 
+// offerKeyBundle records the server's key bundle, through the helper when there is one, until it has been taken.
 func offerKeyBundle(bundle string) {
-	if bundle == "" || !useHelper() {
+	if bundle == "" {
 		return
 	}
 	offerKeyBundleTo(privRunner(), bundle)
@@ -381,7 +381,7 @@ func offerKeyBundleTo(runner privileged.Runner, bundle string) {
 	defer cancel()
 	if _, err := runner.Run(ctx, &privileged.Request{Op: privileged.OpTrustUpdate, KeyBundle: bundle}, nil, nil); err != nil {
 		if _, seen := bundleWarned.LoadOrStore(digest, true); !seen {
-			logger.WithError(err).WithField("chain", b.Chain).WithField("serial", b.Serial).Warn("Privileged helper did not accept the server's key bundle; if it reports an untrusted key state, see the operator guide")
+			logger.WithError(err).WithField("chain", b.Chain).WithField("serial", b.Serial).Warn("The server's key bundle was not recorded; if the error reports an untrusted key state, see the operator guide")
 		}
 		return
 	}
