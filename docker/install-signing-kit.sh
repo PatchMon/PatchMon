@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Installs the release signing kit from a reviewed commit on main: docker/install-signing-kit.sh [--repo OWNER/REPO] <reviewed-sha>
-# Run it from a PatchMon PRO clone. It shows what changed since the installed kit (or the last release tag), asks you to
-# confirm, then builds patchmon-sign and copies sign-release.sh from that commit into the kit directory.
+# Installs the release signing kit from a reviewed commit on main: install-signing-kit.sh [--repo OWNER/REPO] <reviewed-sha>
+# Run it from a PatchMon PRO clone; once a kit is installed, only the kit's own copy of this script updates it.
+# It shows the kit sources changed since the installed kit (all of them on a first install), then installs on confirmation.
 set -euo pipefail
 set +x
 unset GH_HOST GH_REPO GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
@@ -32,8 +32,10 @@ sha="$1"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "the reviewed commit must be a full 40-character sha"
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "--repo must be OWNER/REPO"
 kit="${PATCHMON_RELEASE_SIGNING_DIR:-$HOME/.patchmon-release-signing}"
-for tool in go awk shasum sed readlink dirname basename; do
-  command -v "$tool" > /dev/null || die "$tool is required"
+go_on_path="$(command -v go)" || die "go is required"
+export PATH=/usr/bin:/bin
+for tool in awk shasum sed cut tr wc readlink dirname basename stat mktemp; do
+  command -v "$tool" > /dev/null || die "$tool is required in /usr/bin or /bin"
 done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
 real_path() {
@@ -46,14 +48,20 @@ real_path() {
   done
   printf '%s/%s\n' "$(cd "$(dirname "$p")" && pwd -P)" "$(basename "$p")"
 }
-go_bin="$(real_path "$(command -v go)")" || die "could not resolve go on PATH"
+go_bin="$(real_path "$go_on_path")" || die "could not resolve go on PATH"
 [ -f "$go_bin" ] && [ -x "$go_bin" ] || die "${go_bin} is not an executable file"
 
 if [ "$(uname -s)" = "Darwin" ]; then
-  owner_of() { stat -f %u "$1"; }
+  mode_of() { stat -f %Lp "$1"; }; owner_of() { stat -f %u "$1"; }
 else
-  owner_of() { stat -c %u "$1"; }
+  mode_of() { stat -c %a "$1"; }; owner_of() { stat -c %u "$1"; }
 fi
+private_file() {
+  [ -f "$1" ] && [ ! -L "$1" ] || die "$1 is missing or not a regular file"
+  [ "$(owner_of "$1")" = "$(id -u)" ] || die "$1 must be owned by you"
+  case "$(mode_of "$1")" in *[2367]? | *[2367]) die "$1 must not be writable by group or others" ;; esac
+}
+sha256_of() { shasum -a 256 "$1" | awk '{ print $1 }'; }
 if [ -e "$kit" ]; then
   [ -d "$kit" ] && [ ! -L "$kit" ] || die "$kit is not a directory"
   [ "$(owner_of "$kit")" = "$(id -u)" ] || die "$kit must be owned by you"
@@ -61,6 +69,24 @@ else
   mkdir -m 700 "$kit"
 fi
 chmod 700 "$kit"
+kit="$(cd "$kit" && pwd -P)"
+
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+installed=""
+self_in_kit=false
+if [ -e "$kit/kit.manifest" ]; then
+  private_file "$kit/kit.manifest"
+  installed="$(awk '$1 == "commit" { print $2 }' "$kit/kit.manifest")"
+  [[ "$installed" =~ ^[0-9a-f]{40}$ ]] || die "$kit/kit.manifest has no valid commit line"
+  kit_installer_sum="$(awk '$1 == "sha256" && $2 == "install-signing-kit.sh" { print $3 }' "$kit/kit.manifest")"
+  if [ -n "$kit_installer_sum" ]; then
+    [ "$self" = "$kit/install-signing-kit.sh" ] \
+      || die "a kit is installed in ${kit}; update it with its own installer, ${kit}/install-signing-kit.sh, not ${self}"
+    private_file "$self"
+    [ "$(sha256_of "$self")" = "$kit_installer_sum" ] || die "$self does not match $kit/kit.manifest"
+    self_in_kit=true
+  fi
+fi
 
 work="$(mktemp -d)"
 work="$(cd "$work" && pwd -P)"
@@ -85,34 +111,24 @@ done
 cleangit fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main" || die "could not fetch main from ${remote}"
 cleangit cat-file -e "${sha}^{commit}" 2> /dev/null || die "${sha} is not in ${remote}/main"
 cleangit merge-base --is-ancestor "$sha" "refs/remotes/${remote}/main" || die "${sha} is not on ${repo} main"
+if [ "$self_in_kit" = false ]; then
+  [ "$(sha256_of "$self")" = "$(cleangit cat-file blob "${sha}:docker/install-signing-kit.sh" | shasum -a 256 | awk '{ print $1 }')" ] \
+    || die "${self} is not docker/install-signing-kit.sh at ${sha}; with no kit installed, run the installer of the commit you reviewed"
+fi
 
-installed=""
-if [ -f "$kit/kit.manifest" ] && [ ! -L "$kit/kit.manifest" ]; then
-  installed="$(awk '$1 == "commit" { print $2 }' "$kit/kit.manifest")"
-  [[ "$installed" =~ ^[0-9a-f]{40}$ ]] || installed=""
-fi
 base=""
-if [ -n "$installed" ] && cleangit cat-file -e "${installed}^{commit}" 2> /dev/null; then
-  base="$installed"
-  if ! cleangit merge-base --is-ancestor "$installed" "$sha"; then
-    [ "$allow_downgrade" = true ] || die "${sha} is not a descendant of the installed kit ${installed}; pass --allow-downgrade to install it anyway"
-    echo "warning: installing ${sha}, which is not a descendant of the installed kit ${installed}" >&2
+if [ -n "$installed" ]; then
+  if cleangit cat-file -e "${installed}^{commit}" 2> /dev/null; then
+    base="$installed"
+    if ! cleangit merge-base --is-ancestor "$installed" "$sha"; then
+      [ "$allow_downgrade" = true ] || die "${sha} is not a descendant of the installed kit ${installed}; pass --allow-downgrade to install it anyway"
+      echo "warning: installing ${sha}, which is not a descendant of the installed kit ${installed}" >&2
+    fi
+  else
+    [ "$allow_downgrade" = true ] || die "the installed kit ${installed} is not in this clone, so there is nothing to compare ${sha} with; pass --allow-downgrade to review every kit source instead"
+    echo "warning: the installed kit ${installed} is not in this clone; showing every kit source at ${sha}" >&2
   fi
-else
-  cleangit fetch --quiet --no-tags "$remote" "+refs/tags/v*:refs/tags/v*" || die "could not fetch the release tags from ${remote}"
-  base="$(cleangit describe --tags --abbrev=0 --match 'v*' "$sha" 2> /dev/null || true)"
 fi
-review_paths="agent-source-code/cmd/patchmon-sign agent-source-code/internal/release agent-source-code/internal/pkgversion agent-source-code/go.mod agent-source-code/go.sum docker/sign-release.sh"
-if [ -n "$base" ]; then
-  echo "==> Changes to the signing kit sources from ${base} to ${sha}"
-  # shellcheck disable=SC2086
-  cleangit --no-pager diff --no-color --no-ext-diff --no-textconv --text "${base}..${sha}" -- $review_paths | LC_ALL=C cat -v
-else
-  echo "==> No installed kit or release tag to compare with; review these sources at ${sha}: ${review_paths}"
-fi
-printf 'Type the first 12 characters of %s to install it: ' "$sha"
-read -r answer || die "no confirmation"
-[ "$answer" = "${sha:0:12}" ] || die "confirmation did not match; nothing installed"
 
 src="$work/src"
 sgit() { cleangit -C "$src" "$@"; }
@@ -122,6 +138,8 @@ sgit -c advice.detachedHead=false checkout --quiet --detach "$sha"
 [ -z "$(sgit status --porcelain --ignored)" ] || die "checkout is not clean"
 [ "$(sgit ls-files -z | LC_ALL=C tr -d '\0 -~' | wc -c | tr -d ' ')" = "0" ] \
   || die "a path at ${sha} has a byte outside printable ASCII; rename it"
+sign_pkgs="agent-source-code/cmd/patchmon-sign agent-source-code/internal/release agent-source-code/internal/pkgversion"
+review_paths="${sign_pkgs} agent-source-code/go.mod agent-source-code/go.sum docker/sign-release.sh docker/install-signing-kit.sh"
 # shellcheck disable=SC2086
 listing="$(sgit ls-files -s -z -- $review_paths | tr '\0' '\n')"
 [ -n "$listing" ] || die "the signing kit sources are missing at ${sha}"
@@ -164,23 +182,63 @@ go_env="$(cd "$work" && build "$go_bin" env "${env_names[@]}")" || die "could no
   || die "go env ${env_names[*]} is not what the kit build sets. It shows:
 $(printf '%s\n' "$go_env" | LC_ALL=C cat -v)"
 (cd "$src/agent-source-code" && build "$go_bin" mod verify > /dev/null) || die "go mod verify failed"
+deps="$(cd "$src/agent-source-code" && build "$go_bin" list -deps \
+  -f '{{if not .Standard}}{{if .Module}}{{.Module.Main}}{{else}}none{{end}} {{.Dir}}{{end}}' ./cmd/patchmon-sign)" \
+  || die "could not list the packages patchmon-sign is built from"
+outside=""
+while read -r main dir; do
+  [ -n "$main$dir" ] || continue
+  ok=false
+  if [ "$main" = true ]; then
+    for p in $sign_pkgs; do
+      case "$dir" in "$src/$p" | "$src/$p"/*) ok=true ;; esac
+    done
+  fi
+  [ "$ok" = true ] || outside="${outside}${dir}"$'\n'
+done <<< "$deps"
+[ -z "$outside" ] || die "patchmon-sign at ${sha} is built from packages outside the reviewed kit sources (${sign_pkgs}): $(printf '%s\n' "${outside//$src\//}" | LC_ALL=C cat -v)"
+
+review_file="$work/review-kit.txt"
+{
+  if [ -n "$base" ]; then
+    echo "==> Changes to the signing kit sources from the installed kit ${base} to ${sha}"
+    # shellcheck disable=SC2086
+    cleangit --no-pager diff --no-color --no-ext-diff --no-textconv --text "${base}..${sha}" -- $review_paths | LC_ALL=C cat -v
+  else
+    echo "==> No installed kit to compare with; every signing kit source at ${sha}"
+    while IFS= read -r p; do
+      echo "--- ${p}"
+      LC_ALL=C cat -v "$src/$p"
+    done <<< "$paths"
+  fi
+} > "$review_file"
+if [ -t 1 ] && [ -x /usr/bin/less ]; then
+  env -i PATH=/usr/bin:/bin TERM="${TERM:-dumb}" LESSSECURE=1 /usr/bin/less "$review_file" || die "could not show ${review_file}"
+else
+  cat "$review_file"
+fi
+printf 'Type the first 12 characters of %s to install it: ' "$sha"
+read -r answer || die "no confirmation"
+[ "$answer" = "${sha:0:12}" ] || die "confirmation did not match; nothing installed"
+
 (cd "$src/agent-source-code" && build "$go_bin" build -trimpath -buildvcs=true -o "$work/patchmon-sign" ./cmd/patchmon-sign)
 [ -z "$(sgit status --porcelain --ignored)" ] || die "the build modified the checkout"
 cp "$src/docker/sign-release.sh" "$work/sign-release.sh"
-chmod 700 "$work/patchmon-sign" "$work/sign-release.sh"
+cp "$src/docker/install-signing-kit.sh" "$work/install-signing-kit.sh"
+chmod 700 "$work/patchmon-sign" "$work/sign-release.sh" "$work/install-signing-kit.sh"
 
-sign_sum="$(shasum -a 256 "$work/patchmon-sign" | awk '{ print $1 }')"
-script_sum="$(shasum -a 256 "$work/sign-release.sh" | awk '{ print $1 }')"
 {
   echo "commit ${sha}"
   echo "go ${have_go}"
-  echo "sha256 patchmon-sign ${sign_sum}"
-  echo "sha256 sign-release.sh ${script_sum}"
+  echo "sha256 patchmon-sign $(sha256_of "$work/patchmon-sign")"
+  echo "sha256 sign-release.sh $(sha256_of "$work/sign-release.sh")"
+  echo "sha256 install-signing-kit.sh $(sha256_of "$work/install-signing-kit.sh")"
 } > "$work/kit.manifest"
 chmod 600 "$work/kit.manifest"
 
 mv -f "$work/patchmon-sign" "$kit/patchmon-sign"
 mv -f "$work/sign-release.sh" "$kit/sign-release.sh"
+mv -f "$work/install-signing-kit.sh" "$kit/install-signing-kit.sh"
 mv -f "$work/kit.manifest" "$kit/kit.manifest"
 echo "Installed the signing kit from ${sha} (${have_go}, ${go_bin}) into ${kit}"
 cat "$kit/kit.manifest"
