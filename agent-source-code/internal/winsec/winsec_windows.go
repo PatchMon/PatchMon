@@ -53,22 +53,8 @@ const (
 	shareNoDelete = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE
 )
 
-// UntrustedError reports that an existing object failed the agent's checks, as opposed to an error reading it.
-type UntrustedError struct {
-	Path   string
-	Reason string
-}
-
-func (e *UntrustedError) Error() string { return e.Path + ": " + e.Reason }
-
 func untrusted(path, format string, a ...any) error {
 	return &UntrustedError{Path: path, Reason: fmt.Sprintf(format, a...)}
-}
-
-// IsUntrusted reports whether err is a definite verdict that an object is not the agent's, rather than a failure to check it.
-func IsUntrusted(err error) bool {
-	var u *UntrustedError
-	return errors.As(err, &u)
 }
 
 func dataDir() string {
@@ -102,15 +88,32 @@ func EnsureDataDir() error {
 	return d.Close()
 }
 
-// OpenDataDir opens path, which must be a real directory owned by SYSTEM, Administrators or TrustedInstaller, and
-// restores a missing private DACL or High label on that object only. With create, a missing path is created.
+// DataDirLabelled reports whether %ProgramData%\PatchMon carries its own High integrity label. The agent never adds
+// one, so an unlabelled directory was created by an installer older than the one that sets it, and only the
+// installer can rebuild it.
+func DataDirLabelled() (bool, error) {
+	d, err := OpenDataDir(dataDir(), false)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = d.Close() }()
+	sd, err := windows.GetSecurityInfo(d.h, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION)
+	if err != nil {
+		return false, fmt.Errorf("read the label of %s: %w", d.path, err)
+	}
+	return checkAgentLabel(sd) == nil, nil
+}
+
+// OpenDataDir opens path, which must be a real directory owned by SYSTEM, Administrators or TrustedInstaller. A
+// missing private DACL is applied through the handle and inherited by everything inside; a missing label is not added.
+// With create, a missing path is created with the label.
 func OpenDataDir(path string, create bool) (*Dir, error) {
 	if create {
 		if err := createDir(path, agentDirSDDL); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 			return nil, fmt.Errorf("create %s: %w", path, err)
 		}
 	}
-	h, err := openPath(path, dirAccess|windows.WRITE_DAC|windows.WRITE_OWNER)
+	h, err := openPath(path, dirAccess|windows.WRITE_DAC)
 	if err != nil {
 		if isNotFound(err) {
 			return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
@@ -126,12 +129,15 @@ func OpenDataDir(path string, create bool) (*Dir, error) {
 }
 
 func (d *Dir) restore() error {
+	if err := checkDataDirHandle(d.h, d.path); err == nil || !IsUntrusted(err) {
+		return err
+	}
 	if err := checkDirAttributes(d.h, d.path); err != nil {
 		return err
 	}
-	sd, err := windows.GetSecurityInfo(d.h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION)
+	sd, err := windows.GetSecurityInfo(d.h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
-		return fmt.Errorf("read the permissions of %s: %w", d.path, err)
+		return fmt.Errorf("read the owner of %s: %w", d.path, err)
 	}
 	owner, _, err := sd.Owner()
 	if err != nil {
@@ -140,17 +146,37 @@ func (d *Dir) restore() error {
 	if !isPrivilegedSID(owner) {
 		return untrusted(d.path, "it is owned by %s, so an administrator may not have created it", owner.String())
 	}
-	if checkPrivateDACL(sd, true) == nil && checkAgentLabel(sd) == nil {
-		return nil
-	}
-	want, err := windows.SecurityDescriptorFromString(agentDirSDDL)
+	want, err := windows.SecurityDescriptorFromString(privateDirSDDL)
 	if err != nil {
 		return err
 	}
-	if err := windows.SetKernelObjectSecurity(d.h, windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION, want); err != nil {
-		return fmt.Errorf("lock %s: %w", d.path, err)
+	dacl, _, err := want.DACL()
+	if err != nil {
+		return err
 	}
-	return checkAgentHandle(d.h, d.path)
+	// A child that refuses the propagated DACL must not keep the agent from starting once the directory itself is locked.
+	setErr := windows.SetSecurityInfo(d.h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	if err := checkDataDirHandle(d.h, d.path); err != nil {
+		if setErr != nil {
+			return fmt.Errorf("lock %s: %w", d.path, setErr)
+		}
+		return err
+	}
+	return nil
+}
+
+func checkDataDirHandle(h windows.Handle, path string) error {
+	if err := checkDirAttributes(h, path); err != nil {
+		return err
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read the permissions of %s: %w", path, err)
+	}
+	if err := checkPrivateDescriptor(sd, true); err != nil {
+		return untrusted(path, "%v", err)
+	}
+	return nil
 }
 
 // OpenTrustedDir opens path without following a reparse point and returns it only if it is a real directory with a

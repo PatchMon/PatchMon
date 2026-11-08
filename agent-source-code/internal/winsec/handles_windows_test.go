@@ -53,10 +53,14 @@ func TestOpenDataDirCreatesALabelledDir(t *testing.T) {
 	}
 }
 
-func TestOpenDataDirLocksAnAdministratorsDirWithoutLabel(t *testing.T) {
+func TestOpenDataDirLocksAnAdministratorsDirWithoutLabelling(t *testing.T) {
 	requireWindowsIntegration(t)
 	dir := filepath.Join(t.TempDir(), "PatchMon")
 	if err := os.Mkdir(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(dir, "credentials.yml")
+	if err := os.WriteFile(child, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
@@ -74,8 +78,45 @@ func TestOpenDataDirLocksAnAdministratorsDirWithoutLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = d.Close()
-	if err := VerifyAgentDir(dir); err != nil {
+	if err := VerifySecureDir(dir); err != nil {
 		t.Fatalf("not locked: %v", err)
+	}
+	if !IsUntrusted(VerifyAgentDir(dir)) {
+		t.Fatal("the agent added a label to a directory it did not create")
+	}
+	sd, err := windows.GetNamedSecurityInfo(child, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivateDACL(sd, false); err != nil {
+		t.Fatalf("the private DACL did not reach a file inside: %v", err)
+	}
+}
+
+func TestDataDirLabelledReportsAMissingLabel(t *testing.T) {
+	requireWindowsIntegration(t)
+	t.Setenv("ProgramData", t.TempDir())
+	if err := os.Mkdir(dataDir(), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(dataDir(), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, admins, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if labelled, err := DataDirLabelled(); err != nil || labelled {
+		t.Fatalf("an installer-less directory: labelled=%v err=%v", labelled, err)
+	}
+	if err := os.Remove(dataDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureDataDir(); err != nil {
+		t.Fatal(err)
+	}
+	if labelled, err := DataDirLabelled(); err != nil || !labelled {
+		t.Fatalf("a directory the agent created: labelled=%v err=%v", labelled, err)
 	}
 }
 

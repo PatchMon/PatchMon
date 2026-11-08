@@ -234,8 +234,18 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	}
 
 	if err := winsec.EnsureDataDir(); err != nil {
-		logger.WithError(err).Error("Refusing to start: the agent data directory is not one only SYSTEM and Administrators control. Move it aside and run the installer again")
-		return fmt.Errorf("refusing to start with an untrusted data directory: %w", err)
+		var u *winsec.UntrustedError
+		if errors.As(err, &u) {
+			logger.WithField("path", u.Path).WithField("reason", u.Reason).Error("Refusing to start: the agent data directory is not one only SYSTEM and Administrators control. " +
+				"Run the PatchMon install command again: it moves the directory aside and rebuilds it. Moving it aside discards credentials.yml, so use an install command from PatchMon, which carries a new enrolment token")
+			return fmt.Errorf("refusing to start with an untrusted data directory: %w", err)
+		}
+		logger.WithError(err).Error("Refusing to start: the agent data directory could not be opened or checked")
+		return fmt.Errorf("could not check the agent data directory: %w", err)
+	}
+	if labelled, err := winsec.DataDirLabelled(); err == nil && !labelled {
+		logger.Warn("The agent data directory was created by an older installer and has no integrity label, so the agent cannot tell whether a local user created it first. " +
+			"Run the PatchMon install command again to rebuild it")
 	}
 
 	// When running as Windows service, allow a brief delay for system initialization

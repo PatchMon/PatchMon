@@ -10,6 +10,9 @@ import "errors"
 // EnsureDataDir is a no-op on platforms other than Windows.
 func EnsureDataDir() error { return nil }
 
+// DataDirLabelled is always true on platforms other than Windows.
+func DataDirLabelled() (bool, error) { return true, nil }
+
 // SecureAgentDir is Windows-only; other platforms replace the binary in place
 // with os.Rename and stage nothing outside the install directory.
 func SecureAgentDir(string) (string, error) {
