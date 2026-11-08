@@ -57,10 +57,11 @@ sha="$1"
 kit="${PATCHMON_RELEASE_SIGNING_DIR:-$HOME/.patchmon-release-signing}"
 go_on_path="$(command -v go)" || die "go is required"
 export PATH=/usr/bin:/bin
-for tool in awk shasum sed cut tr wc grep sort readlink dirname basename stat mktemp cp mv; do
+for tool in awk shasum sed cut tr wc grep sort uniq paste find readlink dirname basename stat mktemp cp mv; do
   command -v "$tool" > /dev/null || die "$tool is required in /usr/bin or /bin"
 done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
+[ -x /bin/pwd ] || die "/bin/pwd is required"
 real_path() {
   local p="$1" t n=0
   while [ -L "$p" ]; do
@@ -157,20 +158,38 @@ fi
 src="$work/src"
 sgit() { cleangit -C "$src" "$@"; }
 cleangit clone --quiet --template= --shared --no-checkout "$git_dir" "$src"
+tree_names() {
+  local names bad dups
+  sgit ls-tree -r -z --name-only "$1" > "$work/names" || die "could not list the files at $1"
+  [ "$(tr -d '\0 -~' < "$work/names" | wc -c | tr -d ' ')" = "0" ] || die "a path at $1 has a byte outside printable ASCII; rename it"
+  names="$(tr '\0' '\n' < "$work/names")"
+  bad="$(grep -iE '^(agent-source-code|docker)/' <<< "$names" | grep -vE '^[A-Za-z0-9._/-]+$' || true)"
+  [ -z "$bad" ] || die "paths under agent-source-code/ and docker/ at $1 may use only A-Z a-z 0-9 . _ / and -; rename these: $(printf '%s\n' "$bad" | cat -v)"
+  dups="$(awk -F/ '{ p = $1; print p; for (i = 2; i <= NF; i++) { p = p "/" $i; print p } }' <<< "$names" \
+    | sort -u | tr '[:upper:]' '[:lower:]' | sort | uniq -d)"
+  [ -z "$dups" ] || die "paths at $1 differ only in case, which a case-insensitive checkout merges: $(printf '%s\n' "$dups" | cat -v)"
+  printf '%s\n' "$names"
+}
+[ -z "$base" ] || tree_names "$base" > /dev/null
+tracked="$(tree_names "$sha")"
 sgit -c advice.detachedHead=false checkout --quiet --detach "$sha"
 [ "$(sgit rev-parse HEAD)" = "$sha" ] || die "checkout is not at ${sha}"
 [ -z "$(sgit status --porcelain --ignored)" ] || die "checkout is not clean"
-[ "$(sgit ls-files -z | LC_ALL=C tr -d '\0 -~' | wc -c | tr -d ' ')" = "0" ] \
-  || die "a path at ${sha} has a byte outside printable ASCII; rename it"
+src_true="$(cd "$src" && /bin/pwd -P)"
+on_disk="$(cd "$src" && find . -path ./.git -prune -o ! -type d -print | sed 's|^\./||' | sort)"
+[ "$(sort <<< "$tracked")" = "$on_disk" ] || die "the files checked out at ${sha} are not exactly the tracked files, with the same case; nothing was installed"
 sign_pkgs="agent-source-code/cmd/patchmon-sign agent-source-code/internal/release agent-source-code/internal/pkgversion"
 review_paths="${sign_pkgs} agent-source-code/go.mod agent-source-code/go.sum docker/sign-release.sh docker/install-signing-kit.sh"
-kit_re='^(agent-source-code/(cmd/patchmon-sign|internal/release|internal/pkgversion)(/.*)?|agent-source-code/go\.(mod|sum)|docker/(sign-release|install-signing-kit)\.sh)$'
 # shellcheck disable=SC2086
 listing="$(sgit ls-files -s -z -- $review_paths | tr '\0' '\n')"
 [ -n "$listing" ] || die "the signing kit sources are missing at ${sha}"
 odd="$(awk '$1 != "100644" && $1 != "100755"' <<< "$listing")"
 [ -z "$odd" ] || die "these signing kit sources at ${sha} are not regular files: $(printf '%s\n' "$odd" | cut -f2- | LC_ALL=C cat -v)"
 paths="$(cut -f2- <<< "$listing")"
+for p in agent-source-code/go.mod agent-source-code/go.sum docker/sign-release.sh docker/install-signing-kit.sh \
+  agent-source-code/internal/release/release.go agent-source-code/internal/release/roots.go; do
+  grep -qxF "$p" <<< "$paths" || die "${p} is not tracked at ${sha} under exactly that name"
+done
 while IFS= read -r p; do
   [ -f "$src/$p" ] && [ ! -L "$src/$p" ] || die "$p at ${sha} is not a regular file"
 done <<< "$paths"
@@ -178,7 +197,7 @@ done <<< "$paths"
   || die "the checkout of ${sha} differs from the committed bytes; a .gitattributes rule changes the signing kit sources on checkout"
 kinds="$(grep -vxE 'agent-source-code/(cmd/patchmon-sign|internal/release|internal/pkgversion)/.*\.go|agent-source-code/internal/release/keys\.bundle|agent-source-code/go\.(mod|sum)|docker/(sign-release|install-signing-kit)\.sh' <<< "$paths" || true)"
 [ -z "$kinds" ] || die "the signing kit packages may hold only .go files and internal/release/keys.bundle; these at ${sha} are other files: $(printf '%s\n' "$kinds" | LC_ALL=C cat -v)"
-attrs="$(sgit check-attr -a --stdin <<< "$paths" | grep -vE ': (text: (set|auto)|eol: lf)$' || true)"
+attrs="$(tr '\n' '\0' <<< "$paths" | sgit check-attr -z -a --stdin | tr '\0' '\n' | paste - - - | grep -vE $'\t(text\t(set|auto)|eol\tlf)$' || true)"
 [ -z "$attrs" ] || die "a .gitattributes rule at ${sha} sets attributes other than text and eol=lf on the signing kit sources: $(printf '%s\n' "$attrs" | LC_ALL=C cat -v)"
 while IFS= read -r p; do
   [ "$p" != agent-source-code/internal/release/keys.bundle ] || continue
@@ -231,22 +250,54 @@ while read -r main dir; do
   [ "$ok" = true ] || outside="${outside}${dir}"$'\n'
 done <<< "$deps"
 [ -z "$outside" ] || die "patchmon-sign at ${sha} is built from packages outside the reviewed kit sources (${sign_pkgs}): $(printf '%s\n' "${outside//$src\//}" | LC_ALL=C cat -v)"
+pkg_files() {
+  local t="{{if not .Standard}}{{\$d := .Dir}}" f
+  for f in "$@"; do t="${t}{{range .${f}}}{{\$d}}/{{.}}{{\"\\n\"}}{{end}}"; done
+  (cd "$src/agent-source-code" && build "$go_bin" list -deps -f "${t}{{end}}" ./cmd/patchmon-sign) || die "could not list the files patchmon-sign is built from"
+}
+compiled="$(pkg_files GoFiles CgoFiles CFiles CXXFiles MFiles HFiles FFiles SFiles SwigFiles SwigCXXFiles SysoFiles EmbedFiles)"
+go_seen="$(printf '%s\n%s\n' "$compiled" "$(pkg_files TestGoFiles XTestGoFiles IgnoredGoFiles IgnoredOtherFiles InvalidGoFiles)")"
+unreviewed=""
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  rel="${f#"$src/"}"
+  if [ "$rel" = "$f" ] || ! grep -qxF -- "$rel" <<< "$paths"; then unreviewed="${unreviewed}${rel}"$'\n'; continue; fi
+  d="$(cd "$(dirname "$f")" && /bin/pwd -P)" || die "could not resolve the directory of ${rel}"
+  b="$(basename "$f")"
+  [ "$d/$b" = "$src_true/$rel" ] && [ -n "$(find "$d" -mindepth 1 -maxdepth 1 -name "$b")" ] || unreviewed="${unreviewed}${rel}"$'\n'
+done <<< "$compiled"
+[ -z "$unreviewed" ] || die "patchmon-sign at ${sha} compiles files that are not reviewed kit sources under exactly that name: $(printf '%s' "$unreviewed" | LC_ALL=C cat -v)"
+unseen=""
+while IFS= read -r p; do
+  case "$p" in agent-source-code/cmd/patchmon-sign/* | agent-source-code/internal/release/* | agent-source-code/internal/pkgversion/*) ;; *) continue ;; esac
+  grep -qxF -- "$src/$p" <<< "$go_seen" || unseen="${unseen}${p}"$'\n'
+done <<< "$paths"
+[ -z "$unseen" ] || die "these reviewed kit sources at ${sha} are not files of the packages patchmon-sign is built from: $(printf '%s' "$unseen" | LC_ALL=C cat -v)"
 
 review_file="$work/review-kit.txt"
 {
   if [ -n "$base" ]; then
     printf '%s\n' "==> Changes to the signing kit sources from the installed kit ${base} to ${sha}"
-    all_changed="$(sgit diff --name-only --no-renames "$base" "$sha")" || die "could not list the files changed from ${base} to ${sha}"
-    kit_changed="$(grep -E "$kit_re" <<< "$all_changed" || true)"
-    if [ -z "$kit_changed" ]; then
-      printf '%s\n' "==> No signing kit source changed from ${base} to ${sha}"
-    else
-      # shellcheck disable=SC2086
-      sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text --no-renames "${base}..${sha}" -- $review_paths > "$work/kit.diff"
-      [ "$(grep '^diff --git ' "$work/kit.diff" | LC_ALL=C sort || true)" = "$(awk '{ print "diff --git a/" $0 " b/" $0 }' <<< "$kit_changed" | LC_ALL=C sort)" ] \
-        || die "the review of ${base} to ${sha} does not show every changed signing kit source; nothing was installed"
-      LC_ALL=C cat -v "$work/kit.diff"
-    fi
+    kit_rc=0
+    # shellcheck disable=SC2086
+    sgit diff --quiet --no-ext-diff --no-renames "$base" "$sha" -- $review_paths || kit_rc=$?
+    # shellcheck disable=SC2086
+    kit_changed="$(sgit diff --name-only -z --no-renames "$base" "$sha" -- $review_paths | tr '\0' '\n')" \
+      || die "could not list the kit sources changed from ${base} to ${sha}"
+    case "$kit_rc:$([ -n "$kit_changed" ] && echo changed)" in
+      0:) printf '%s\n' "==> No signing kit source changed from ${base} to ${sha}" ;;
+      1:changed)
+        # shellcheck disable=SC2086
+        base_odd="$(sgit ls-tree -r "$base" -- $review_paths | awk '$1 != "100644" && $1 != "100755"' | cut -f2-)"
+        [ -z "$base_odd" ] || die "these signing kit sources at the installed kit ${base} are not regular files (symlinks or submodules), so the review cannot show their change; nothing was installed: $(printf '%s\n' "$base_odd" | cat -v)"
+        # shellcheck disable=SC2086
+        sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text --no-renames "${base}..${sha}" -- $review_paths > "$work/kit.diff"
+        [ "$(grep '^diff --git ' "$work/kit.diff" | sort -u || true)" = "$(awk '{ print "diff --git a/" $0 " b/" $0 }' <<< "$kit_changed" | sort -u)" ] \
+          || die "the review of ${base} to ${sha} does not show every changed signing kit source; nothing was installed"
+        LC_ALL=C cat -v "$work/kit.diff"
+        ;;
+      *) die "could not tell whether the signing kit sources changed from ${base} to ${sha}; nothing was installed" ;;
+    esac
   else
     printf '%s\n' "==> No installed kit to compare with; every signing kit source at ${sha}"
     while IFS= read -r p; do
