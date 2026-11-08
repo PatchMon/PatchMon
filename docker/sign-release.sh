@@ -408,7 +408,8 @@ build() {
   env -i PATH="$go_path" HOME="$build_home" TMPDIR="${TMPDIR:-/tmp}" \
     GOPATH="$(sed -n 1p <<< "$go_dirs")" GOMODCACHE="$(sed -n 2p <<< "$go_dirs")" GOCACHE="$work/gocache" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 \
-    GOENV=off GOTOOLCHAIN=local GOFLAGS= GOWORK=off CGO_ENABLED=0 "$@"
+    GOENV=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOWORK=off CGO_ENABLED=0 GOFIPS140=off \
+    GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org GOAMD64=v1 GOARM64=v8.0 GO386=sse2 "$@"
 }
 want_go="$(cd "$src/agent-source-code" && build "$go_bin" mod edit -json | awk -F'"' '$2 == "Go" { print "go" $4; exit }')" \
   || die "could not read agent-source-code/go.mod at ${want_sha} with go mod edit"
@@ -416,8 +417,30 @@ want_go="$(cd "$src/agent-source-code" && build "$go_bin" mod edit -json | awk -
 have_go="$(cd "$work" && build "$go_bin" env GOVERSION)" || die "could not run go env"
 [ "$have_go" = "$want_go" ] || die "go on PATH is ${have_go}; the release needs ${want_go} (what CI uses). Put that toolchain first on PATH"
 go_line="$(cd "$work" && build "$go_bin" version)" || die "could not run go version"
-go_sha="$(sha256_of "$go_bin")"
-echo "Toolchain: ${go_line}; ${go_bin} sha256 ${go_sha}"
+go_locs="$(cd "$work" && build "$go_bin" env GOROOT GOTOOLDIR)" || die "could not run go env"
+go_root="$(sed -n 1p <<< "$go_locs")"
+go_tools="$(sed -n 2p <<< "$go_locs")"
+[ "$(real_path "$go_root/bin/go")" = "$go_bin" ] || die "${go_bin} is not ${go_root}/bin/go; put the toolchain's own bin directory first on PATH"
+[ -f "$go_root/go.env" ] && [ ! -L "$go_root/go.env" ] || die "${go_root}/go.env is missing or not a regular file"
+while IFS= read -r l || [ -n "$l" ]; do
+  case "$l" in
+    "" | "#"* | GOPROXY=https://proxy.golang.org,direct | GOSUMDB=sum.golang.org | GOTOOLCHAIN=auto | GOTOOLCHAIN=local) ;;
+    *) die "${go_root}/go.env sets '$(printf '%s' "$l" | LC_ALL=C cat -v)'; build releases with an unmodified Go distribution" ;;
+  esac
+done < "$go_root/go.env"
+env_names=(GOFLAGS GOEXPERIMENT GOPROXY GOSUMDB GONOSUMDB GOINSECURE GOPRIVATE GONOPROXY GOTOOLCHAIN GOFIPS140)
+go_env="$(cd "$work" && build "$go_bin" env "${env_names[@]}")" || die "could not run go env"
+[ "$go_env" = $'-mod=readonly\n\nhttps://proxy.golang.org,direct\nsum.golang.org\n\n\n\n\nlocal\noff' ] \
+  || die "go env ${env_names[*]} is not what the release build sets. It shows:
+$(printf '%s\n' "$go_env" | LC_ALL=C cat -v)"
+toolchain="go ${go_line#go version }"
+for f in "go:$go_root/bin/go" "go.env:$go_root/go.env" "compile:$go_tools/compile" "link:$go_tools/link" "asm:$go_tools/asm"; do
+  [ -f "${f#*:}" ] && [ ! -L "${f#*:}" ] || die "${f#*:} is missing or not a regular file"
+  toolchain="${toolchain}"$'\n'"${f%%:*}-sha256 $(sha256_of "${f#*:}")"
+done
+toolchain_quoted="'$(printf '%s' "$toolchain" | awk 'NR > 1 { printf "\x27, \x27" } { printf "%s", $0 }')'"
+echo "Toolchain at ${go_root}:"
+awk '{ print "  " $0 }' <<< "$toolchain"
 (cd "$src/agent-source-code" && build "$go_bin" mod verify > /dev/null) || die "go mod verify failed"
 
 pub="$("$signer" public-key --key-file "$seed_file")"
@@ -486,7 +509,8 @@ review_file="$work/review-${tag}.txt"
   if [ -n "$review_tag" ]; then
     range="${review_base}..${want_sha}"
     echo "==> Review baseline: ${review_tag} (${review_base}); signing ${want_sha}"
-    echo "==> Toolchain: ${go_line}; ${go_bin} sha256 ${go_sha}"
+    echo "==> Toolchain at ${go_root}:"
+    awk '{ print "  " $0 }' <<< "$toolchain"
     echo "==> Dependency changes: agent-source-code/go.mod"
     review_diff "$range" -- agent-source-code/go.mod
     echo "==> Dependency changes: module versions added (+), removed (-) or with a changed hash (~) in agent-source-code/go.sum"
@@ -499,7 +523,8 @@ review_file="$work/review-${tag}.txt"
     echo "==> The rest of the repository (every changed path)"
     review_diff --name-status --no-renames "$range" -- . ':(exclude)agent-source-code'
   else
-    echo "==> Toolchain: ${go_line}; ${go_bin} sha256 ${go_sha}"
+    echo "==> Toolchain at ${go_root}:"
+    awk '{ print "  " $0 }' <<< "$toolchain"
     echo "==> No published release yet; review all of agent-source-code/ at ${want_sha} before confirming"
   fi
   echo "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
@@ -716,7 +741,7 @@ check_tag
 check_assets
 gh api -X PATCH "repos/${repo}/releases/${release_id}" -F draft=false --jq '"Published \(.html_url)"'
 
-final_count="$(published_count)" || die "${tag} is published, but the published releases could not be counted. Write ${record} (mode 600) by hand with the lines 'tag ${tag}', 'commit ${want_sha}', 'published <published release count>' and 'bundle <sha256 of ${kit_bundle}, or none>', and copy ${kit_bundle} to ${record_bundle} when the release shipped one"
+final_count="$(published_count)" || die "${tag} is published, but the published releases could not be counted. Write ${record} (mode 600) by hand with the lines 'tag ${tag}', 'commit ${want_sha}', 'published <published release count>', 'bundle <sha256 of ${kit_bundle}, or none>', ${toolchain_quoted}, and copy ${kit_bundle} to ${record_bundle} when the release shipped one"
 shipped=none
 if [ -e "$kit_bundle" ]; then
   shipped="$(sha256_of "$kit_bundle")"
@@ -726,9 +751,9 @@ if [ -e "$kit_bundle" ]; then
   [ "$(sha256_of "$bundle_tmp")" = "$shipped" ] || die "could not copy $kit_bundle"
 fi
 record_tmp="$(mktemp "$kit/.release.record.XXXXXX")"
-printf 'tag %s\ncommit %s\npublished %s\nbundle %s\ngo %s\ngo-sha256 %s\n' "$tag" "$want_sha" "$final_count" "$shipped" "${go_line#go version }" "$go_sha" > "$record_tmp"
+printf 'tag %s\ncommit %s\npublished %s\nbundle %s\n%s\n' "$tag" "$want_sha" "$final_count" "$shipped" "$toolchain" > "$record_tmp"
 chmod 600 "$record_tmp"
-by_hand="write ${record} (mode 600) by hand with the lines 'tag ${tag}', 'commit ${want_sha}', 'published ${final_count}' and 'bundle ${shipped}'"
+by_hand="write ${record} (mode 600) by hand with the lines 'tag ${tag}', 'commit ${want_sha}', 'published ${final_count}', 'bundle ${shipped}', ${toolchain_quoted}"
 sync || die "${tag} is published, but the signing record could not be flushed to disk; ${by_hand}, and copy ${kit_bundle} to ${record_bundle} when the bundle line is not none"
 if [ "$shipped" != none ]; then
   mv -f "$bundle_tmp" "$record_bundle" \
