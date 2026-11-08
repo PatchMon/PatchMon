@@ -490,7 +490,7 @@ if [ -n "$rec_commit" ]; then
 else
   review_tag="$(gh api --paginate "repos/${repo}/releases?per_page=100" \
     --jq '.[] | select(.draft == false) | "\(.published_at) \(.tag_name)"' \
-    | LC_ALL=C sort -r | awk -v t="$tag" '$2 != t { print $2; exit }')"
+    | LC_ALL=C sort -r | awk -v t="$tag" '$2 != t && $2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2; exit }')"
 fi
 review_diff() {
   sgit --no-pager diff --no-color --no-ext-diff --no-textconv --text "$@" | LC_ALL=C cat -v
@@ -499,6 +499,8 @@ if [ -n "$review_tag" ]; then
   [[ "$review_tag" =~ $tag_re ]] || die "unexpected release tag ${review_tag}"
   if [ -n "$rec_commit" ]; then review_base="$rec_commit"; else review_base="$(tag_commit "$review_tag")"; fi
   sgit cat-file -e "${review_base}^{commit}" 2> /dev/null || die "${review_base} (${review_tag}) is not in this clone; fetch it first"
+  [ -n "$rec_commit" ] || [ "$review_base" != "$want_sha" ] \
+    || die "the review baseline ${review_tag} from GitHub's release list is ${want_sha} itself, so the review would show nothing"
 else
   review_base="$(sgit hash-object -t tree /dev/null)"
 fi
