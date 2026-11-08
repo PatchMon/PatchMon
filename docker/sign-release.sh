@@ -57,12 +57,15 @@ record_bundle="$kit/shipped-release.bundle"
 
 [ -z "${PATCHMON_AGENT_TRUSTED_KEY:-}" ] && [ -z "${AGENT_TRUSTED_KEY:-}" ] \
   || die "unset PATCHMON_AGENT_TRUSTED_KEY and AGENT_TRUSTED_KEY before building a release"
-for tool in gh go git tar shasum awk cmp less sync readlink dirname basename; do
-  command -v "$tool" > /dev/null || die "$tool is required"
+gh_bin="$(command -v gh)" || die "gh is required"
+go_on_path="$(command -v go)" || die "go is required"
+export PATH=/usr/bin:/bin
+gh() { "$gh_bin" "$@"; }
+for tool in tar shasum awk sed cmp sync readlink dirname basename stat mktemp find grep sort uniq tr wc head seq cut; do
+  command -v "$tool" > /dev/null || die "$tool is required in /usr/bin or /bin"
 done
-for tool in /usr/bin/git /usr/bin/less; do
-  [ -x "$tool" ] || die "$tool is required"
-done
+[ -x /usr/bin/git ] || die "/usr/bin/git is required"
+[ ! -t 1 ] || [ -x /usr/bin/less ] || die "/usr/bin/less is required to show the review"
 real_path() {
   local p="$1" t n=0
   while [ -L "$p" ]; do
@@ -73,7 +76,7 @@ real_path() {
   done
   printf '%s/%s\n' "$(cd "$(dirname "$p")" && pwd -P)" "$(basename "$p")"
 }
-go_bin="$(real_path "$(command -v go)")" || die "could not resolve go on PATH"
+go_bin="$(real_path "$go_on_path")" || die "could not resolve go on PATH"
 [ -f "$go_bin" ] && [ -x "$go_bin" ] || die "${go_bin} is not an executable file"
 
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -278,7 +281,7 @@ else
   fi
 fi
 
-cleangit fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main"
+cleangit fetch --quiet --no-tags "$remote" "+refs/heads/main:refs/remotes/${remote}/main" || die "could not fetch main from ${remote}"
 cleangit cat-file -e "${want_sha}^{commit}" 2> /dev/null || die "${want_sha} is not in ${remote}/main"
 cleangit merge-base --is-ancestor "$want_sha" "refs/remotes/${remote}/main" || die "${want_sha} is not on ${repo} main"
 if [ -n "$rec_commit" ]; then
@@ -296,6 +299,8 @@ sgit -c advice.detachedHead=false checkout --quiet --detach "$want_sha"
 [ "$(sgit ls-files -z | LC_ALL=C tr -d '\0 -~' | wc -c | tr -d ' ')" = "0" ] \
   || die "a path at ${want_sha} has a byte outside printable ASCII; rename it"
 tracked="$(sgit ls-files | LC_ALL=C sort)"
+odd="$(sgit ls-files -s -- agent-source-code | awk '$1 != "100644" && $1 != "100755"' | cut -f2-)"
+[ -z "$odd" ] || die "these paths under agent-source-code at ${want_sha} are not regular files (symlinks or submodules): $(printf '%s\n' "$odd" | LC_ALL=C cat -v)"
 case_dups="$(printf '%s\n' "$tracked" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sort | uniq -d)"
 [ -z "$case_dups" ] || die "paths at ${want_sha} differ only in case: $(printf '%s\n' "$case_dups" | LC_ALL=C cat -v)"
 on_disk="$(cd "$src" && find . -path ./.git -prune -o ! -type d -print | sed 's|^\./||' | LC_ALL=C sort)"
@@ -441,6 +446,9 @@ toolchain_quoted="'$(printf '%s' "$toolchain" | awk 'NR > 1 { printf "\x27, \x27
 echo "Toolchain at ${go_root}:"
 awk '{ print "  " $0 }' <<< "$toolchain"
 (cd "$src/agent-source-code" && build "$go_bin" mod verify > /dev/null) || die "go mod verify failed"
+mod_print="$(cd "$src/agent-source-code" && build "$go_bin" mod edit -print)" || die "could not read agent-source-code/go.mod at ${want_sha} with go mod edit"
+local_replace="$(awk '{ sub(/\/\/.*/, "") } /=>/ { r = $0; sub(/.*=>[[:space:]]*/, "", r); sub(/[[:space:]]+$/, "", r); n = split(r, f, /[[:space:]]+/); if (n == 1 || f[1] ~ /^"?(\.|\/)/) print }' <<< "$mod_print")"
+[ -z "$local_replace" ] || die "agent-source-code/go.mod at ${want_sha} replaces a module with a local directory, which the review shows only as file names: $(printf '%s\n' "$local_replace" | LC_ALL=C cat -v)"
 
 pub="$("$signer" public-key --key-file "$seed_file")"
 [[ "$pub" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "could not derive the public key from the seed"
@@ -536,7 +544,7 @@ review_file="$work/review-${tag}.txt"
 } > "$review_file"
 echo "==> The review is in ${review_file} ($(wc -l < "$review_file" | tr -d ' ') lines)"
 if [ -t 1 ]; then
-  env -i PATH=/usr/bin:/bin TERM="${TERM:-dumb}" LESSSECURE=1 less "$review_file" || die "could not show ${review_file}"
+  env -i PATH=/usr/bin:/bin TERM="${TERM:-dumb}" LESSSECURE=1 /usr/bin/less "$review_file" || die "could not show ${review_file}"
 else
   echo "Read ${review_file} in full before confirming."
 fi
