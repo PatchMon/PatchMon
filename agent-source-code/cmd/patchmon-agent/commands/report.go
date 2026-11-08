@@ -328,7 +328,9 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 		}).Info("PatchMon agent update detected")
 
 		logger.Info("Automatically updating PatchMon agent to latest version...")
-		if deferred, err := updateAgentUnlessPatching(); err != nil {
+		if deferred, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+			logger.WithField("reason", err.Error()).Info("PatchMon agent update not applied")
+		} else if err != nil {
 			logger.WithError(err).Warn("PatchMon agent update failed, but data was sent successfully")
 		} else if !deferred {
 			logger.Info("PatchMon agent update completed successfully")
@@ -370,7 +372,9 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 					"latest":  versionInfo.LatestVersion,
 				}).Info("Update available, automatically updating...")
 
-				if deferred, err := updateAgentUnlessPatching(); err != nil {
+				if deferred, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+					logger.WithField("reason", err.Error()).Info("PatchMon agent update not applied")
+				} else if err != nil {
 					logger.WithError(err).Warn("PatchMon agent update failed, but data was sent successfully")
 				} else if !deferred {
 					logger.Info("PatchMon agent update completed successfully")

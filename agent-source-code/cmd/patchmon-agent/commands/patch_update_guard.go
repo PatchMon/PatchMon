@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -41,7 +42,9 @@ func beginPatchRun() (end func(), ok bool) {
 		patchUpdateMu.Unlock()
 		if apply {
 			logger.Info("Patch run finished, applying the deferred agent update")
-			if err := runAgentUpdate(); err != nil {
+			if err := runAgentUpdate(); errors.Is(err, errUpdateSkipped) {
+				logger.WithField("reason", err.Error()).Info("Deferred agent update not applied")
+			} else if err != nil {
 				logger.WithError(err).Warn("Deferred agent update failed")
 			}
 		}

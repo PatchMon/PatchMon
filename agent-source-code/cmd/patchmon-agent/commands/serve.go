@@ -504,7 +504,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					logger.WithError(err).Warn("report_now failed")
 				}
 			case "update_agent":
-				if _, err := updateAgentUnlessPatching(); err != nil {
+				if _, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+					logger.WithField("reason", err.Error()).Info("update_agent: update not applied")
+				} else if err != nil {
 					logger.WithError(err).Warn("update_agent failed")
 				}
 			case "refresh_integration_status":

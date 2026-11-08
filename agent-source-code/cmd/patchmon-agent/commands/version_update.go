@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -97,7 +98,10 @@ var updateAgentCmd = &cobra.Command{
 			return err
 		}
 
-		return updateAgent()
+		if err := updateAgent(); !errors.Is(err, errAgentCurrent) {
+			return err
+		}
+		return nil
 	},
 }
 
@@ -139,6 +143,16 @@ func checkVersion() error {
 // rename over the same live binary.
 var updateInFlight atomic.Bool
 
+// errUpdateSkipped is returned when no update was installed and none should be retried until the server's offer changes.
+var errUpdateSkipped = errors.New("agent update not applied")
+
+var errAgentCurrent = fmt.Errorf("%w: the agent is already at the latest version", errUpdateSkipped)
+
+var (
+	serverVersionInfo = getServerVersionInfo
+	latestBinary      = getLatestBinaryFromServer
+)
+
 func updateAgent() error {
 	if !updateInFlight.CompareAndSwap(false, true) {
 		return fmt.Errorf("update skipped: another update is already in progress")
@@ -176,7 +190,7 @@ func updateAgent() error {
 
 	// First, check server version info to see if update is needed
 	logger.Debug("Checking server for latest version...")
-	versionInfo, err := getServerVersionInfo()
+	versionInfo, err := serverVersionInfo()
 	if err != nil {
 		logger.WithError(err).Warn("Failed to get version info")
 	} else {
@@ -186,17 +200,17 @@ func updateAgent() error {
 		// Check if update is actually needed
 		if currentVersion == latestVersion && !versionInfo.HasUpdate {
 			logger.WithField("version", currentVersion).Info("Agent is already at the latest version, skipping update")
-			return nil
+			return errAgentCurrent
 		}
 	}
 
 	signed := releaseSignatureRequired(runtime.GOOS)
 	if signed && !signedUpdateOffered(versionInfo) {
-		return nil
+		return fmt.Errorf("%w: the server offered no signed release", errUpdateSkipped)
 	}
 
 	// Get latest binary info from server
-	binaryInfo, err := getLatestBinaryFromServer()
+	binaryInfo, err := latestBinary()
 	if err != nil {
 		return fmt.Errorf("failed to get latest binary information: %w", err)
 	}
