@@ -20,6 +20,7 @@ import (
 const (
 	helperCmdName      = "helper"
 	releaseKeysCmdName = "release-keys"
+	killUserCmdName    = "kill-user-processes"
 )
 
 var (
@@ -38,7 +39,7 @@ var rootCmd = &cobra.Command{
 
 A monitoring agent that sends package information to PatchMon.`,
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
-		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName {
+		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName || cmd.Name() == killUserCmdName {
 			initialiseHelperLogger()
 			return
 		}
