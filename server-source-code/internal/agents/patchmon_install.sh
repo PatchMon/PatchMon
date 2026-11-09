@@ -1167,7 +1167,7 @@ write_run_as_root_policy() {
 fresh_root_copy() {
     _fr_tmp=$(mktemp -d "${1%/*}/.install.$$.XXXXXX") || return 1
     _fr_new="$_fr_tmp/${1##*/}"
-    if (umask 077 && cp -- "$1" "$_fr_new") && chown 0:0 "$_fr_new" && chmod 600 "$_fr_new" && mv -f -- "$_fr_new" "${1%/*}/"; then
+    if (umask 077 && cp -- "$1" "$_fr_new") && chown 0:0 "$_fr_new" && chmod "${2:-600}" "$_fr_new" && mv -f -- "$_fr_new" "${1%/*}/"; then
         rmdir -- "$_fr_tmp"
         return 0
     fi
@@ -1176,7 +1176,26 @@ fresh_root_copy() {
     return 1
 }
 
-# Locks each directory to root before reading it, so nothing in it can be swapped, then keeps only singly linked files and directories.
+# The root agent must never start on a file the agent user could still write, so a file that cannot be copied goes.
+drop_unhandable() {
+    case $1 in
+        /etc/patchmon/config.yml|/etc/patchmon/credentials.yml)
+            if ! { chown -h 0:0 "$1" 2>/dev/null && chmod 600 "$1" 2>/dev/null; }; then
+                rm -f -- "$1"
+            fi
+            error "Could not replace $1 with a root-owned copy (is the disk full?). Free some space and run the installer again."
+            ;;
+    esac
+    if rm -f -- "$1"; then
+        warning "Removed $1 because a root-owned copy of it could not be made."
+    elif chown -h 0:0 "$1" && chmod go-rwx "$1"; then
+        warning "Could not copy or remove $1, so it was handed to root in place; check it."
+    else
+        warning "Could not copy, remove or hand $1 to root; remove it by hand."
+    fi
+}
+
+# Locks each directory to root before reading it, so nothing in it can be swapped, then keeps only directories and fresh copies of singly linked files.
 reown_root() {
     _ro_ls=$(ls -ldn -- "$1" 2>/dev/null) || return 0
     case $(printf '%s\n' "$_ro_ls" | awk 'NR == 1 { print substr($1, 1, 1) }') in d) ;; *) return 0 ;; esac
@@ -1184,18 +1203,10 @@ reown_root() {
     chmod go-w "$1" || return 0
     for _ro in "$1"/* "$1"/.[!.]* "$1"/..?*; do
         _ro_ls=$(ls -ldn -- "$_ro" 2>/dev/null) || continue
-        case $(printf '%s\n' "$_ro_ls" | awk 'NR == 1 { print substr($1, 1, 1), $2 }') in
-            "- 1")
-                case $_ro in
-                    /etc/patchmon/config.yml|/etc/patchmon/credentials.yml|/etc/patchmon/*.backup.*)
-                        fresh_root_copy "$_ro" || warning "Could not replace $_ro with a root-owned copy; check it and fix its owner by hand."
-                        ;;
-                    *)
-                        if ! { chown -h 0:0 "$_ro" && chmod go-rwx "$_ro"; }; then
-                            warning "Could not hand $_ro to root; check it and fix its owner by hand."
-                        fi
-                        ;;
-                esac
+        case $(printf '%s\n' "$_ro_ls" | awk 'NR == 1 { print substr($1, 1, 1), $2, substr($1, 4, 1) }') in
+            "- 1 "*)
+                case $_ro_ls in ???[xs]*) _ro_perm=700 ;; *) _ro_perm=600 ;; esac
+                fresh_root_copy "$_ro" "$_ro_perm" || drop_unhandable "$_ro"
                 ;;
             "d "*)
                 if [ "$2" -gt 0 ]; then
@@ -1215,22 +1226,70 @@ reown_root() {
     done
 }
 
-stop_patchmon_processes() {
-    _kp_uid=$(id -u patchmon 2>/dev/null) || return 0
-    case $_kp_uid in ""|0|*[!0-9]*) return 0 ;; esac
-    if command -v pkill >/dev/null 2>&1; then
-        pkill -KILL -U "$_kp_uid" 2>/dev/null || true
+# kill -1 sent as the user itself is the only stop a process that keeps forking cannot outrun; the PID scans are a fallback.
+kill_uid_processes() {
+    if [ -x /usr/local/bin/patchmon-agent ] && ! /usr/local/bin/patchmon-agent kill-user-processes --uid "$1" >/dev/null 2>&1; then
+        warning "Could not stop every process of uid $1 at once; stopping the ones still running one by one."
     fi
-    for _kp_st in /proc/[0-9]*/status; do
-        if awk -v u="$_kp_uid" '/^Uid:/ { for (i = 2; i <= 5; i++) if ($i == u) f = 1 } END { exit !f }' "$_kp_st" 2>/dev/null; then
-            _kp_pid=${_kp_st%/status}
-            kill -KILL "${_kp_pid##*/}" 2>/dev/null || true
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -KILL -U "$1" 2>/dev/null || true
+    fi
+    for _ku_st in /proc/[0-9]*/status; do
+        if awk -v u="$1" '/^Uid:/ { if ($2 == u || $4 == u) f = 1 } END { exit !f }' "$_ku_st" 2>/dev/null; then
+            _ku_pid=${_ku_st%/status}
+            kill -KILL "${_ku_pid##*/}" 2>/dev/null || true
         fi
     done
 }
 
+# Denies cron and at to the user before killing, so nothing it still runs can schedule itself again; the deny entries stay.
+stop_patchmon_processes() {
+    _kp_uid=$(id -u patchmon 2>/dev/null) || _kp_uid=""
+    for _kp_ref in /var/lib/patchmon /etc/patchmon/logs; do
+        case $_kp_uid in ""|0|*[!0-9]*) ;; *) break ;; esac
+        _kp_ls=$(ls -ldn -- "$_kp_ref" 2>/dev/null) || continue
+        _kp_uid=$(printf '%s\n' "$_kp_ls" | awk 'NR == 1 { print $3 }')
+        case $_kp_uid in ""|0|*[!0-9]*) continue ;; esac
+        if command -v getent >/dev/null 2>&1; then
+            _kp_name=$(getent passwd "$_kp_uid" 2>/dev/null | cut -d: -f1) || _kp_name=""
+        else
+            _kp_name=$(awk -F: -v u="$_kp_uid" '$3 == u { print $1; exit }' /etc/passwd 2>/dev/null) || _kp_name=""
+        fi
+        case $_kp_name in ""|patchmon) ;; *) _kp_uid="" ;; esac
+    done
+    case $_kp_uid in ""|0|*[!0-9]*) return 0 ;; esac
+    if id patchmon >/dev/null 2>&1; then
+        for _kp_deny in /etc/cron.deny /etc/at.deny; do
+            if [ ! -L "$_kp_deny" ] && ! grep -qx patchmon "$_kp_deny" 2>/dev/null; then
+                (umask 022 && printf 'patchmon\n' >> "$_kp_deny") 2>/dev/null || warning "Could not add patchmon to $_kp_deny."
+            fi
+        done
+        if command -v usermod >/dev/null 2>&1; then
+            usermod -L -e 1 patchmon >/dev/null 2>&1 || true
+        fi
+    fi
+    kill_uid_processes "$_kp_uid"
+    if id patchmon >/dev/null 2>&1 && command -v crontab >/dev/null 2>&1; then
+        crontab -r -u patchmon >/dev/null 2>&1 || true
+    fi
+    rm -f -- /var/spool/cron/crontabs/patchmon /var/spool/cron/patchmon /var/spool/cron/tabs/patchmon
+    if command -v atq >/dev/null 2>&1 && command -v atrm >/dev/null 2>&1; then
+        atq 2>/dev/null | while read -r _kp_job _kp_rest; do
+            case $_kp_rest in *" patchmon") atrm "$_kp_job" 2>/dev/null || true ;; esac
+        done
+    fi
+    kill_uid_processes "$_kp_uid"
+}
+
 revert_privsep() {
     info "Returning this host to an agent that runs as root..."
+    if [ "$1" = "systemd" ]; then
+        systemctl disable --now patchmon-helper.socket >/dev/null 2>&1 || true
+        systemctl disable --now patchmon-helper.service >/dev/null 2>&1 || true
+    elif [ "$1" = "openrc" ] && [ -f /etc/init.d/patchmon-helper ]; then
+        rc-service patchmon-helper stop >/dev/null 2>&1 || true
+        rc-update del patchmon-helper default >/dev/null 2>&1 || true
+    fi
     if [ -d /etc/patchmon ] && [ ! -L /etc/patchmon ]; then
         chmod 0755 /etc/patchmon
     fi
@@ -1239,13 +1298,6 @@ revert_privsep() {
     reown_root /var/lib/patchmon 2
     reown_root /var/cache/patchmon 1
     rm -f /etc/patchmon/.privsep
-    if [ "$1" = "systemd" ]; then
-        systemctl disable --now patchmon-helper.socket >/dev/null 2>&1 || true
-        systemctl disable --now patchmon-helper.service >/dev/null 2>&1 || true
-    elif [ "$1" = "openrc" ] && [ -f /etc/init.d/patchmon-helper ]; then
-        rc-service patchmon-helper stop >/dev/null 2>&1 || true
-        rc-update del patchmon-helper default >/dev/null 2>&1 || true
-    fi
 }
 
 start_existing_service() {

@@ -132,6 +132,7 @@ func TestAutoEnrolScriptConvertsWorkingPrivsepHostToRoot(t *testing.T) {
 func TestRevertPrivsepStopsHelper(t *testing.T) {
 	fn := extractShellFunc(t, PatchmonInstallScript, "revert_privsep")
 	stubs := logStubs + "chown() { :; }\nchmod() { :; }\nrm() { :; }\n"
+	after := "stop\nreown /etc/patchmon 1\nreown /var/lib/patchmon 2\nreown /var/cache/patchmon 1\n"
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {
 			bin := t.TempDir()
@@ -142,7 +143,7 @@ func TestRevertPrivsepStopsHelper(t *testing.T) {
 				}
 			}
 			initDir := t.TempDir()
-			src := stubs + "PATH=\"" + bin + ":$PATH\"\n" + strings.ReplaceAll(fn, "/etc/init.d/patchmon-helper", filepath.Join(initDir, "patchmon-helper"))
+			src := stubs + "stop_patchmon_processes() { echo stop >> \"" + log + "\"; }\nreown_root() { echo \"reown $*\" >> \"" + log + "\"; }\n" + "PATH=\"" + bin + ":$PATH\"\n" + strings.ReplaceAll(fn, "/etc/init.d/patchmon-helper", filepath.Join(initDir, "patchmon-helper"))
 			calls := func(arg string) string {
 				t.Helper()
 				_ = os.Remove(log)
@@ -151,20 +152,20 @@ func TestRevertPrivsepStopsHelper(t *testing.T) {
 				return string(b)
 			}
 
-			if got, want := calls("systemd"), "systemctl disable --now patchmon-helper.socket\nsystemctl disable --now patchmon-helper.service\n"; got != want {
+			if got, want := calls("systemd"), "systemctl disable --now patchmon-helper.socket\nsystemctl disable --now patchmon-helper.service\n"+after; got != want {
 				t.Errorf("systemd: calls = %q, want %q", got, want)
 			}
-			if got := calls("openrc"); got != "" {
-				t.Errorf("openrc without a helper script: calls = %q, want none", got)
+			if got := calls("openrc"); got != after {
+				t.Errorf("openrc without a helper script: calls = %q, want %q", got, after)
 			}
 			if err := os.WriteFile(filepath.Join(initDir, "patchmon-helper"), nil, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if got, want := calls("openrc"), "rc-service patchmon-helper stop\nrc-update del patchmon-helper default\n"; got != want {
+			if got, want := calls("openrc"), "rc-service patchmon-helper stop\nrc-update del patchmon-helper default\n"+after; got != want {
 				t.Errorf("openrc: calls = %q, want %q", got, want)
 			}
-			if got := calls("cron"); got != "" {
-				t.Errorf("no init system: calls = %q, want none", got)
+			if got := calls("cron"); got != after {
+				t.Errorf("no init system: calls = %q, want %q", got, after)
 			}
 		})
 	}
@@ -1387,7 +1388,17 @@ func TestReownRootOnlyKeepsSinglyLinkedFilesAndDirectories(t *testing.T) {
 			if err := os.Chmod(dir, 0o1770|os.ModeSticky); err != nil {
 				t.Fatal(err)
 			}
-			before, _ := os.Lstat(filepath.Join(dir, "config.yml"))
+			mkf(filepath.Join(dir, "known_hosts"), 999, 0o600)
+			mkf(filepath.Join(dir, "tool"), 999, 0o755)
+			inodes := map[string]os.FileInfo{}
+			for _, n := range []string{"config.yml", "known_hosts", "state", "tool", filepath.Join("logs", "old.log")} {
+				fi, err := os.Lstat(filepath.Join(dir, n))
+				if err != nil {
+					t.Fatal(err)
+				}
+				inodes[n] = fi
+			}
+			before := inodes["config.yml"]
 			src := strings.ReplaceAll(fn, "/etc/patchmon", dir) + `reown_root "$1" 1`
 			out := runShell(t, sh, src, dir)
 			stat := func(p string) (os.FileInfo, *syscall.Stat_t) {
@@ -1413,6 +1424,14 @@ func TestReownRootOnlyKeepsSinglyLinkedFilesAndDirectories(t *testing.T) {
 			if os.SameFile(before, after) {
 				t.Error("config.yml was chowned in place instead of copied to a new inode")
 			}
+			for n, fi := range inodes {
+				if now, _ := stat(filepath.Join(dir, n)); os.SameFile(fi, now) {
+					t.Errorf("%s was handed back in place instead of as a fresh copy", n)
+				}
+			}
+			if fi, _ := stat(filepath.Join(dir, "tool")); fi.Mode().Perm() != 0o700 {
+				t.Errorf("tool mode = %v, want 0700", fi.Mode())
+			}
 			if b, _ := os.ReadFile(filepath.Join(dir, "config.yml")); string(b) != "x" {
 				t.Errorf("config.yml content = %q", b)
 			}
@@ -1433,6 +1452,104 @@ func TestReownRootOnlyKeepsSinglyLinkedFilesAndDirectories(t *testing.T) {
 				}
 			}
 			noPrivateDirsLeft(t, dir)
+		})
+	}
+}
+
+func TestStopPatchmonProcessesUsesARecordedUIDAndNeverRoot(t *testing.T) {
+	if os.Getuid() != 0 || runtime.GOOS != "linux" {
+		t.Skip("needs root on Linux: the fallback scans and kills by uid")
+	}
+	if err := exec.Command("id", "-u", "patchmon").Run(); err == nil {
+		t.Skip("a patchmon user exists here")
+	}
+	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "kill_uid_processes") + extractShellFunc(t, PatchmonInstallScript, "stop_patchmon_processes")
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			log := filepath.Join(dir, "calls.log")
+			agent := filepath.Join(dir, "patchmon-agent")
+			if err := os.WriteFile(agent, []byte("#!/bin/sh\necho \"agent $*\" >> \""+log+"\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			state := filepath.Join(dir, "var-lib-patchmon")
+			if err := os.Mkdir(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			src := strings.NewReplacer("/usr/local/bin/patchmon-agent", agent, "/var/lib/patchmon", state, "/etc/patchmon/logs", filepath.Join(dir, "none")).Replace(fn) + "stop_patchmon_processes"
+			run := func() string {
+				t.Helper()
+				_ = os.Remove(log)
+				runShell(t, sh, src)
+				b, _ := os.ReadFile(log)
+				return string(b)
+			}
+			if got := run(); got != "" {
+				t.Errorf("a root-owned state directory: calls = %q, want none", got)
+			}
+			if err := os.Chown(state, 54321, 54321); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := run(), "agent kill-user-processes --uid 54321\nagent kill-user-processes --uid 54321\n"; got != want {
+				t.Errorf("a recorded uid: calls = %q, want %q", got, want)
+			}
+			if err := os.Chown(state, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if got := run(); got != "" {
+				t.Errorf("a recorded uid that now belongs to another account: calls = %q, want none", got)
+			}
+		})
+	}
+}
+
+func TestReownRootDropsAFileItCannotCopy(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root to change owners")
+	}
+	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "fresh_root_copy") + extractShellFunc(t, PatchmonInstallScript, "drop_unhandable") + extractShellFunc(t, PatchmonInstallScript, "reown_root")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "cp"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			state := filepath.Join(dir, "state")
+			if err := os.WriteFile(state, []byte("x"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(state, 999, 999); err != nil {
+				t.Fatal(err)
+			}
+			src := "PATH=" + bin + ":$PATH\n" + strings.ReplaceAll(fn, "/etc/patchmon", filepath.Join(dir, "etc"))
+			out := runShell(t, sh, src+`reown_root "$1" 1`, dir)
+			if _, err := os.Lstat(state); err == nil {
+				t.Errorf("a file that could not be copied was kept: %s", out)
+			}
+			if !strings.Contains(out, "Removed "+state) {
+				t.Errorf("no warning naming the removed file: %s", out)
+			}
+			etc := filepath.Join(dir, "etc")
+			if err := os.Mkdir(etc, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cfg := filepath.Join(etc, "config.yml")
+			if err := os.WriteFile(cfg, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(cfg, 999, 999); err != nil {
+				t.Fatal(err)
+			}
+			res, err := exec.Command(sh, "-c", src+`reown_root "$1" 1; echo after`, "_", etc).CombinedOutput()
+			if err == nil || !strings.Contains(string(res), "ERR Could not replace "+cfg) || strings.Contains(string(res), "after") {
+				t.Errorf("config.yml that could not be copied did not stop the installer: %v %s", err, res)
+			}
+			if fi, err := os.Lstat(cfg); err == nil {
+				if st := fi.Sys().(*syscall.Stat_t); st.Uid != 0 || fi.Mode().Perm() != 0o600 {
+					t.Errorf("config.yml left as uid %d mode %v, want root 0600", st.Uid, fi.Mode())
+				}
+			}
 		})
 	}
 }
