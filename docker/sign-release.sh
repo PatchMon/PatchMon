@@ -742,7 +742,8 @@ done
 pkg_name=PatchMonAgent.pkg
 printf '%s\n' "==> Checking ${pkg_name} from macOS run ${mac_run}"
 mkdir -p "$work/pkg-ci" "$work/pkg"
-gh run download "$mac_run" -R "$repo" -n darwin-release-pkg -D "$work/pkg-ci"
+gh run download "$mac_run" -R "$repo" -n darwin-release-pkg -D "$work/pkg-ci" \
+  || die "could not download artefact darwin-release-pkg from macOS run ${mac_run}; nothing was signed"
 [ "$(cd "$work/pkg-ci" && find . -mindepth 1 | sed "s|^\./||")" = "$pkg_name" ] \
   || die "the pkg artefact of macOS run ${mac_run} is not exactly ${pkg_name}"
 pkg="$work/pkg/$pkg_name"
