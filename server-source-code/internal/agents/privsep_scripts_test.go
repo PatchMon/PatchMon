@@ -1553,3 +1553,46 @@ func TestReownRootDropsAFileItCannotCopy(t *testing.T) {
 		})
 	}
 }
+
+func TestDenyCronUserOnlyAppendsToAnExistingDenyFile(t *testing.T) {
+	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "deny_cron_user")
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			cron, at := filepath.Join(dir, "cron.deny"), filepath.Join(dir, "at.deny")
+			src := strings.NewReplacer("/etc/cron.deny", cron, "/etc/at.deny", at).Replace(fn) + "deny_cron_user patchmon"
+			runShell(t, sh, src)
+			for _, p := range []string{cron, at} {
+				if _, err := os.Lstat(p); err == nil {
+					t.Errorf("%s was created", filepath.Base(p))
+				}
+			}
+			if err := os.WriteFile(cron, []byte("guest"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(at, []byte("daemon\npatchmon\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runShell(t, sh, src)
+			runShell(t, sh, src)
+			if b, _ := os.ReadFile(cron); string(b) != "guest\npatchmon\n" {
+				t.Errorf("cron.deny = %q, want %q", b, "guest\npatchmon\n")
+			}
+			if b, _ := os.ReadFile(at); string(b) != "daemon\npatchmon\n" {
+				t.Errorf("at.deny = %q, want it unchanged", b)
+			}
+			target := filepath.Join(dir, "target")
+			if err := os.WriteFile(target, []byte("x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(at)
+			if err := os.Symlink(target, at); err != nil {
+				t.Fatal(err)
+			}
+			runShell(t, sh, src)
+			if b, _ := os.ReadFile(target); string(b) != "x\n" {
+				t.Errorf("written through a symlinked at.deny: %q", b)
+			}
+		})
+	}
+}

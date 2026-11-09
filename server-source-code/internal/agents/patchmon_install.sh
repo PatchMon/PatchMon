@@ -1242,6 +1242,21 @@ kill_uid_processes() {
     done
 }
 
+# Only adds to a deny file that already exists: creating one would turn a root-only cron or at into one for everyone else.
+deny_cron_user() {
+    for _du in /etc/cron.deny /etc/at.deny; do
+        owned_entry - "$_du" || continue
+        if grep -qx "$1" "$_du" 2>/dev/null; then
+            continue
+        fi
+        _du_nl=""
+        if [ -s "$_du" ] && [ -n "$(tail -c 1 "$_du")" ]; then
+            _du_nl='\n'
+        fi
+        printf '%b%s\n' "$_du_nl" "$1" >> "$_du" 2>/dev/null || warning "Could not add $1 to $_du."
+    done
+}
+
 # Denies cron and at to the user before killing, so nothing it still runs can schedule itself again; the deny entries stay.
 stop_patchmon_processes() {
     _kp_uid=$(id -u patchmon 2>/dev/null) || _kp_uid=""
@@ -1259,13 +1274,12 @@ stop_patchmon_processes() {
     done
     case $_kp_uid in ""|0|*[!0-9]*) return 0 ;; esac
     if id patchmon >/dev/null 2>&1; then
-        for _kp_deny in /etc/cron.deny /etc/at.deny; do
-            if [ ! -L "$_kp_deny" ] && ! grep -qx patchmon "$_kp_deny" 2>/dev/null; then
-                (umask 022 && printf 'patchmon\n' >> "$_kp_deny") 2>/dev/null || warning "Could not add patchmon to $_kp_deny."
-            fi
-        done
+        deny_cron_user patchmon
         if command -v usermod >/dev/null 2>&1; then
             usermod -L -e 1 patchmon >/dev/null 2>&1 || true
+        elif command -v passwd >/dev/null 2>&1; then
+            passwd -l patchmon >/dev/null 2>&1 || true
+            warning "usermod is not available, so the patchmon account was locked but not expired."
         fi
     fi
     kill_uid_processes "$_kp_uid"
