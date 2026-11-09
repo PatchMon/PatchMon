@@ -9,6 +9,7 @@
 #     SIGN_INSTALLER_IDENTITY="Developer ID Installer: Example Ltd (TEAMID)" \
 #     NOTARY_PROFILE=patchmon-notary ./build-pkg.sh
 #   VERSION=2.1.0 BINARIES_ONLY=1 ./build-pkg.sh   # signed per-arch binaries in agent-source-code/build/ only
+#   VERSION=2.1.0 PREBUILT_DIR=dir ./build-pkg.sh  # joins dir/patchmon-agent-darwin-{arm64,amd64} as signed, without rebuilding or re-signing
 #
 # Notarisation also accepts an App Store Connect API key instead of a keychain
 # profile: NOTARY_KEY (path to .p8), NOTARY_KEY_ID, NOTARY_ISSUER.
@@ -38,6 +39,7 @@ NOTARY_KEY_ID="${NOTARY_KEY_ID:-}"
 NOTARY_ISSUER="${NOTARY_ISSUER:-}"
 SKIP_APP="${SKIP_APP:-0}"
 BINARIES_ONLY="${BINARIES_ONLY:-0}"
+PREBUILT_DIR="${PREBUILT_DIR:-}"
 
 [ "$(uname -s)" = "Darwin" ] || die "must run on macOS (needs lipo, codesign, pkgbuild, productbuild)"
 [ -n "$VERSION" ] || die "VERSION is required, e.g. VERSION=2.1.0"
@@ -55,7 +57,14 @@ if [ -n "$NOTARY_PROFILE" ] || [ -n "$NOTARY_KEY" ]; then
     fi
 fi
 
-for tool in go make lipo codesign pkgbuild pkgutil productbuild plutil ditto xattr perl; do
+if [ -n "$PREBUILT_DIR" ]; then
+    [ "$BINARIES_ONLY" != "1" ] || die "PREBUILT_DIR and BINARIES_ONLY cannot be combined"
+    [ -d "$PREBUILT_DIR" ] || die "PREBUILT_DIR '$PREBUILT_DIR' is not a directory"
+    BUILD_TOOLS=""
+else
+    BUILD_TOOLS="go make"
+fi
+for tool in $BUILD_TOOLS lipo codesign pkgbuild pkgutil productbuild plutil ditto xattr perl; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
 done
 
@@ -72,30 +81,44 @@ sign_binary() {
     codesign --verify --strict "$1"
 }
 
-if [ -n "$SIGN_APP_IDENTITY" ]; then
-    echo "==> Signing agent binaries with Developer ID"
-else
-    echo "==> Ad-hoc signing agent binaries (no SIGN_APP_IDENTITY)"
-fi
-
-echo "==> Building darwin agent binaries ($VERSION)"
-make -C "$AGENT_DIR" build-darwin VERSION="$VERSION"
-# The per-arch binaries are what self-update serves, so they carry the same
-# identity as the universal one in the pkg.
-for arch in arm64 amd64; do
-    sign_binary "$AGENT_DIR/build/patchmon-agent-darwin-$arch"
-done
-if [ "$BINARIES_ONLY" = "1" ]; then
-    echo "==> BINARIES_ONLY=1: signed binaries in $AGENT_DIR/build"
-    exit 0
-fi
-
 BIN="$WORK/patchmon-agent"
-lipo -create -output "$BIN" \
-    "$AGENT_DIR/build/patchmon-agent-darwin-arm64" \
-    "$AGENT_DIR/build/patchmon-agent-darwin-amd64"
-lipo -info "$BIN"
-sign_binary "$BIN"
+if [ -n "$PREBUILT_DIR" ]; then
+    echo "==> Joining the signed binaries in $PREBUILT_DIR"
+    for arch in arm64 amd64; do
+        [ -f "$PREBUILT_DIR/patchmon-agent-darwin-$arch" ] || die "$PREBUILT_DIR/patchmon-agent-darwin-$arch is missing"
+        codesign --verify --strict "$PREBUILT_DIR/patchmon-agent-darwin-$arch"
+    done
+    # Not re-signed: docker/sign-release.sh requires each slice to be byte-identical to the released per-arch binary.
+    lipo -create -output "$BIN" \
+        "$PREBUILT_DIR/patchmon-agent-darwin-arm64" \
+        "$PREBUILT_DIR/patchmon-agent-darwin-amd64"
+    lipo -info "$BIN"
+    codesign --verify --strict "$BIN"
+else
+    if [ -n "$SIGN_APP_IDENTITY" ]; then
+        echo "==> Signing agent binaries with Developer ID"
+    else
+        echo "==> Ad-hoc signing agent binaries (no SIGN_APP_IDENTITY)"
+    fi
+
+    echo "==> Building darwin agent binaries ($VERSION)"
+    make -C "$AGENT_DIR" build-darwin VERSION="$VERSION"
+    # The per-arch binaries are what self-update serves, so they carry the same
+    # identity as the universal one in the pkg.
+    for arch in arm64 amd64; do
+        sign_binary "$AGENT_DIR/build/patchmon-agent-darwin-$arch"
+    done
+    if [ "$BINARIES_ONLY" = "1" ]; then
+        echo "==> BINARIES_ONLY=1: signed binaries in $AGENT_DIR/build"
+        exit 0
+    fi
+
+    lipo -create -output "$BIN" \
+        "$AGENT_DIR/build/patchmon-agent-darwin-arm64" \
+        "$AGENT_DIR/build/patchmon-agent-darwin-amd64"
+    lipo -info "$BIN"
+    sign_binary "$BIN"
+fi
 
 mkdir -p "$OUT_DIR" "$WORK/pkgs"
 
