@@ -3539,7 +3539,9 @@ If the status panel shows **Partial Installation**, some scanners are present an
 
 When the server is upgraded to a newer PatchMon version with newer bundled SSG content, existing hosts may still have older content cached locally.
 
-You do not normally need to do anything. A daily check compares each host's reported SSG version against the version bundled with the server and pushes an upgrade to any host that is behind, so the fleet converges on its own within a day of a server upgrade.
+You do not normally need to do anything. The server compares each compliance-enabled host's reported SSG version with the version bundled on the server and pushes an upgrade to any host that is behind. It does this when the host's agent connects (30 to 90 seconds after), at server startup, and once a day, so after a server upgrade the fleet normally converges within minutes. A host must have the OpenSCAP scanner installed to be included.
+
+On the host's **Compliance** tab, **SSG content on this host** is the version the agent last reported; "(synced from PatchMon)" means it came from this server rather than the OS package. When it is older than the server's copy, the tab also shows **SSG bundled on server** and a warning.
 
 To push it to one host sooner:
 
@@ -3548,7 +3550,7 @@ To push it to one host sooner:
 
 Re-running **Install Scanner** from Host Detail also re-syncs content from the server as part of the install.
 
-The Compliance Settings page always shows the currently-active server-side SSG version under **OpenSCAP Content → SSG *x.y.z***.
+The Compliance Settings page always shows the server's own SSG version under **OpenSCAP Content → Bundled on server: SSG *x.y.z***. That is what the server offers to hosts, not what any one host has installed.
 
 ---
 

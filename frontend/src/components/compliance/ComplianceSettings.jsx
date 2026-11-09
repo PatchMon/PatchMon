@@ -232,8 +232,8 @@ const ComplianceSettings = () => {
 						{(serverSSGInfo?.version || ssgFileCount > 0) && (
 							<span className="text-xs text-secondary-400 dark:text-secondary-500">
 								{serverSSGInfo.version
-									? `SSG ${serverSSGInfo.version}`
-									: "SSG version unknown"}
+									? `Bundled on server: SSG ${serverSSGInfo.version}`
+									: "Bundled on server: SSG version unknown"}
 								{ssgFileCount > 0 &&
 									` · ${ssgFileCount} file${ssgFileCount !== 1 ? "s" : ""}`}
 							</span>
