@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1139,10 +1140,11 @@ func TestWriteRunAsRootPolicy(t *testing.T) {
 			if err := os.Link(secret, policy); err != nil {
 				t.Fatal(err)
 			}
-			runShell(t, sh, src)
-			b, _ := os.ReadFile(policy)
-			if strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), "run_as_root: true") {
-				t.Errorf("hard-linked policy: %q", b)
+			if out, err := exec.Command(sh, "-c", src+"; echo after").CombinedOutput(); err == nil || !strings.Contains(string(out), "ERR") || strings.Contains(string(out), "after") {
+				t.Errorf("hard-linked policy was not refused: %v %s", err, out)
+			}
+			if fi, err := os.Lstat(policy); err != nil || fi.Sys().(*syscall.Stat_t).Nlink != 2 {
+				t.Errorf("hard-linked policy replaced: %v %v", fi, err)
 			}
 			if b, _ := os.ReadFile(secret); string(b) != "SECRET\n" {
 				t.Errorf("hard-link target changed: %q", b)
@@ -1155,6 +1157,106 @@ func TestWriteRunAsRootPolicy(t *testing.T) {
 						t.Errorf("left %s", e.Name())
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestPrivateDirectoryCleanupNeverRecurses(t *testing.T) {
+	install := extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "sweep_private_dirs")
+	for _, sh := range shells(t) {
+		for form, pi := range identityScripts(t) {
+			t.Run(filepath.Base(sh)+"/"+form, func(t *testing.T) {
+				dir := t.TempDir()
+				victim := t.TempDir()
+				if err := os.WriteFile(filepath.Join(victim, "target"), []byte("keep"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				mk := func(rel string) string {
+					t.Helper()
+					p := filepath.Join(dir, rel)
+					if err := os.MkdirAll(p, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(p, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					return p
+				}
+				for _, d := range []string{".move.1.a/config.yml", ".identity.1.b/sub", ".stub.1.c/sub", ".install.1.d/sub"} {
+					if err := os.Symlink(victim, filepath.Join(mk(d), "link")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				orig := filepath.Join(mk(".move.1.e"), "config.yml.backup.1")
+				if err := os.WriteFile(orig, []byte("original"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(mk(".identity.1.f"), "f"), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				live := mk(".move." + strconv.Itoa(os.Getpid()) + ".g")
+
+				out := runShell(t, sh, logStubs+install+`sweep_private_dirs "$1"`, dir)
+				runShell(t, sh, pi+`patchmon_identity "$1" >/dev/null`, dir)
+
+				if b, err := os.ReadFile(filepath.Join(victim, "target")); err != nil || string(b) != "keep" {
+					t.Fatalf("victim touched: %q %v", b, err)
+				}
+				for _, d := range []string{".move.1.a", ".identity.1.b", ".stub.1.c", ".install.1.d"} {
+					if _, err := os.Lstat(filepath.Join(dir, d)); err != nil {
+						t.Errorf("%s holding a directory was removed", d)
+					}
+				}
+				if b, err := os.ReadFile(orig); err != nil || string(b) != "original" {
+					t.Errorf("moved-aside original removed: %v", err)
+				}
+				if _, err := os.Lstat(filepath.Join(dir, ".identity.1.f")); err == nil {
+					t.Error("stale .identity holding only its link was not swept")
+				}
+				if _, err := os.Lstat(live); err != nil {
+					t.Error("private directory of a running process was swept")
+				}
+				if !strings.Contains(out, "WARN Left") {
+					t.Errorf("no warning for a directory left in place: %s", out)
+				}
+			})
+		}
+	}
+}
+
+func TestMoveAsideOnlyMovesARegularFile(t *testing.T) {
+	fn := extractShellFunc(t, PatchmonInstallScript, "move_aside")
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			for name, plant := range map[string]func(string) error{
+				"directory": func(p string) error { return os.Mkdir(p, 0o700) },
+				"symlink":   func(p string) error { return os.Symlink("/etc/hosts", p) },
+				"fifo":      func(p string) error { return syscall.Mkfifo(p, 0o600) },
+				"hard link": func(p string) error {
+					if err := os.WriteFile(p+".other", []byte("x"), 0o600); err != nil {
+						return err
+					}
+					return os.Link(p+".other", p)
+				},
+			} {
+				dir := t.TempDir()
+				src := filepath.Join(dir, "config.yml")
+				if err := plant(src); err != nil {
+					t.Fatal(err)
+				}
+				before, _ := os.Lstat(src)
+				if out, err := exec.Command(sh, "-c", fn+`move_aside "$1/config.yml" config.yml.backup.1`, "_", dir).CombinedOutput(); err == nil {
+					t.Errorf("%s: move_aside succeeded: %s", name, out)
+				}
+				after, err := os.Lstat(src)
+				if err != nil || after.Mode().Type() != before.Mode().Type() {
+					t.Errorf("%s: not put back: %v", name, err)
+				}
+				if _, err := os.Lstat(filepath.Join(dir, "config.yml.backup.1")); err == nil {
+					t.Errorf("%s: backup created", name)
+				}
+				noPrivateDirsLeft(t, dir)
 			}
 		})
 	}

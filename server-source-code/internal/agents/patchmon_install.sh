@@ -344,12 +344,17 @@ prune_backups() {
 
 # Renames $1 to $2 in the same directory through a private one, so a link planted at $2 is never followed.
 move_aside() {
-    _ma_tmp=$(mktemp -d "${1%/*}/.move.XXXXXX") || return 1
+    _ma_tmp=$(mktemp -d "${1%/*}/.move.$$.XXXXXX") || return 1
     mv -- "$1" "$_ma_tmp/$2" || { rmdir -- "$_ma_tmp" 2>/dev/null || true; return 1; }
-    if mv -f -- "$_ma_tmp/$2" "${1%/*}/"; then
-        rmdir -- "$_ma_tmp"
-        return 0
-    fi
+    _ma_ls=$(ls -ldn -- "$_ma_tmp/$2" 2>/dev/null) || _ma_ls=""
+    case $(printf '%s\n' "$_ma_ls" | awk 'NR == 1 { print substr($1, 1, 1), $2 }') in
+        "- 1")
+            if mv -f -- "$_ma_tmp/$2" "${1%/*}/"; then
+                rmdir -- "$_ma_tmp"
+                return 0
+            fi
+            ;;
+    esac
     if mv -- "$_ma_tmp/$2" "$_ma_tmp/${1##*/}" && mv -f -- "$_ma_tmp/${1##*/}" "${1%/*}/"; then
         rmdir -- "$_ma_tmp" 2>/dev/null || true
     fi
@@ -394,12 +399,22 @@ EOT
     esac
 }
 
+# Never recursive: a directory left inside belongs to someone else and is kept. Names carry the PID of the run that made them.
 sweep_private_dirs() {
     owned_entry dt "$1" || return 0
     for _sp in "$1"/.identity.* "$1"/.stub.* "$1"/.move.* "$1"/.install.* "$1"/.policy.*; do
-        if owned_entry p "$_sp"; then
-            rm -rf -- "$_sp"
-        fi
+        owned_entry p "$_sp" || continue
+        _sp_pid=${_sp##*/}
+        _sp_pid=${_sp_pid#.*.}
+        _sp_pid=${_sp_pid%%.*}
+        case $_sp_pid in ""|*[!0-9]*) ;; *) if kill -0 "$_sp_pid" 2>/dev/null; then continue; fi ;; esac
+        case ${_sp##*/} in
+            .identity.*) rm -f -- "$_sp/f" ;;
+            .stub.*) rm -f -- "$_sp/config.yml" ;;
+            .install.*) rm -f -- "$_sp/config.yml" "$_sp/credentials.yml" ;;
+            .policy.*) rm -f -- "$_sp/policy.yaml" ;;
+        esac
+        rmdir -- "$_sp" 2>/dev/null || warning "Left $_sp in place because it is not empty; check what is in it and remove it by hand."
     done
 }
 
@@ -951,12 +966,13 @@ install_file() {
     if [ -d "$1" ]; then
         error "$1 is a directory; refusing to replace it. Remove it and run the installer again."
     fi
-    _tmp=$(mktemp -d /etc/patchmon/.install.XXXXXX) || error "Cannot create a temporary directory in /etc/patchmon"
+    _tmp=$(mktemp -d "/etc/patchmon/.install.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     cat > "$_tmp/${1##*/}"
     chown 0:0 "$_tmp/${1##*/}"
     chmod "$2" "$_tmp/${1##*/}"
     if ! mv -f -- "$_tmp/${1##*/}" "${1%/*}/"; then
-        rm -rf -- "$_tmp"
+        rm -f -- "$_tmp/${1##*/}"
+        rmdir -- "$_tmp" 2>/dev/null || true
         error "Could not replace $1. Remove it and run the installer again."
     fi
     rmdir -- "$_tmp"
@@ -1089,7 +1105,10 @@ fi
 write_run_as_root_policy() {
     _policy=/etc/patchmon/policy.yaml
     refuse_symlink "$_policy"
-    _pdir=$(mktemp -d /etc/patchmon/.policy.XXXXXX) || error "Cannot create a temporary directory in /etc/patchmon"
+    if [ -e "$_policy" ] && ! owned_entry - "$_policy"; then
+        error "$_policy is not a regular file owned by root with a single link, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
+    fi
+    _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
     if owned_entry - "$_policy" && grep -q '^run_as_root:' "$_policy"; then
         sed 's/^run_as_root:.*/run_as_root: true/' "$_policy" > "$_ptmp"
@@ -1102,7 +1121,8 @@ write_run_as_root_policy() {
     chown 0:0 "$_ptmp"
     chmod 644 "$_ptmp"
     if ! mv -f -- "$_ptmp" /etc/patchmon/; then
-        rm -rf -- "$_pdir"
+        rm -f -- "$_ptmp"
+        rmdir -- "$_pdir" 2>/dev/null || true
         error "Could not replace $_policy. Remove it and run the installer again."
     fi
     rmdir -- "$_pdir"

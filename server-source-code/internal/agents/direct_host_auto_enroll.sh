@@ -72,12 +72,19 @@ patchmon_identity() (
         for _pi_old in "$_pi_dir"/.identity.* "$_pi_dir"/.stub.*; do
             _pi_o=$(ls -ldn -- "$_pi_old" 2>/dev/null) || continue
             case $(printf '%s\n' "$_pi_o" | awk 'NR == 1 { print $3, $1 }') in
-                "$_pi_me "drwx------*) rm -rf -- "$_pi_old" ;;
+                "$_pi_me "drwx------*) ;;
+                *) continue ;;
             esac
+            _pi_pid=${_pi_old##*/}
+            _pi_pid=${_pi_pid#.*.}
+            _pi_pid=${_pi_pid%%.*}
+            case $_pi_pid in ""|*[!0-9]*) ;; *) if kill -0 "$_pi_pid" 2>/dev/null; then continue; fi ;; esac
+            rm -f -- "$_pi_old/f" "$_pi_old/config.yml"
+            rmdir -- "$_pi_old" 2>/dev/null || echo "Left $_pi_old in place because it is not empty" >&2
         done
-        trap 'if [ -n "$_pi_priv" ]; then rm -rf -- "$_pi_priv"; fi' EXIT
+        trap 'if [ -n "$_pi_priv" ]; then rm -f -- "$_pi_priv/f"; rmdir -- "$_pi_priv" 2>/dev/null; fi' EXIT
         trap 'exit 130' INT TERM HUP
-        _pi_priv=$(mktemp -d "$_pi_dir/.identity.XXXXXX" 2>/dev/null) || _pi_priv=""
+        _pi_priv=$(mktemp -d "$_pi_dir/.identity.$$.XXXXXX" 2>/dev/null) || _pi_priv=""
     fi
     _pi_id=""
     _pi_key=""
@@ -194,11 +201,12 @@ write_stub_config() {
     fi
     case "$3" in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
     mkdir -p "$1" || return 0
-    _ws_tmp=$(mktemp -d "$1/.stub.XXXXXX" 2>/dev/null) || return 0
+    _ws_tmp=$(mktemp -d "$1/.stub.$$.XXXXXX" 2>/dev/null) || return 0
     if (umask 077 && printf 'patchmon_server: "%s"\nhost_id: "%s"\n' "$2" "$3" > "$_ws_tmp/config.yml"); then
         mv -f -- "$_ws_tmp/config.yml" "$1/" 2>/dev/null || true
     fi
-    rm -rf -- "$_ws_tmp"
+    rm -f -- "$_ws_tmp/config.yml"
+    rmdir -- "$_ws_tmp" 2>/dev/null || true
     return 0
 }
 
