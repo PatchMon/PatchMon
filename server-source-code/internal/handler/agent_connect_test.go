@@ -73,3 +73,31 @@ func TestCatchUpReportDelaySpreadsAcrossHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentBehind(t *testing.T) {
+	v := func(s string) *string { return &s }
+	tests := []struct {
+		name    string
+		status  string
+		agent   *string
+		bundled string
+		want    bool
+	}{
+		{"older release", store.StatusActive, v("2.1.50"), "2.1.51", true},
+		{"v-prefixed agent", store.StatusActive, v("v2.1.50"), "2.1.51", true},
+		{"same version", store.StatusActive, v("2.1.51"), "2.1.51", false},
+		{"agent newer than the bundle is never downgraded", store.StatusActive, v("2.1.52"), "2.1.51", false},
+		{"rc agent below its release", store.StatusActive, v("2.1.51-rc.231"), "2.1.51", true},
+		{"unknown agent version", store.StatusActive, nil, "2.1.51", false},
+		{"blank agent version", store.StatusActive, v(" "), "2.1.51", false},
+		{"no bundled binary", store.StatusActive, v("2.1.50"), "", false},
+		{"pending host", "pending", v("2.1.50"), "2.1.51", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := agentBehind(tt.status, tt.agent, tt.bundled); got != tt.want {
+				t.Errorf("agentBehind(%q, %v, %q) = %v, want %v", tt.status, tt.agent, tt.bundled, got, tt.want)
+			}
+		})
+	}
+}

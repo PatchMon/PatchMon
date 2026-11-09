@@ -5550,10 +5550,11 @@ sudo systemctl restart patchmon-agent  # restart to apply changes
 
 #### How Auto-Update Works
 
-The agent checks for updates in two ways:
+The agent checks for updates in three ways:
 
-1. **After each report**: the agent queries the server for the latest version and updates automatically if one is available
-2. **Server-initiated**: the server can push an `update_agent` command via WebSocket
+1. **After a full report**: the agent queries the server for the latest version and updates automatically if one is available. A host whose inventory has not changed sends a full report at startup and then once every 24 check-ins (once a day at the default 60-minute interval); the check-ins in between are lightweight and do not check for updates.
+2. **On reconnect**: when an agent's WebSocket connects and the agent is older than the binary the server bundles, the server sends it an `update_agent` command 30 to 90 seconds later. Upgrading the server restarts it, so every connected agent is offered the new version within a few minutes. The server and per-host auto-update settings, and any running patch run, are respected.
+3. **Force update**: **Force Agent Version Upgrade** on the host detail page sends the same command immediately, regardless of the auto-update settings.
 
 When an update is detected:
 1. The new binary is downloaded from the PatchMon server

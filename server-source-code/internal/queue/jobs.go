@@ -129,7 +129,33 @@ func NewSSGUpgradeTask(p SSGUpgradePayload) (*asynq.Task, error) {
 	return asynq.NewTask(TypeSSGUpgrade, payload,
 		asynq.Queue(QueueCompliance),
 		asynq.MaxRetry(3),
-		asynq.TaskID("ssg-upgrade-"+p.HostID),
+		asynq.Unique(SSGUpgradeUniqueTTL),
+	), nil
+}
+
+// SSGUpgradeUniqueTTL must stay a Unique TTL, not a TaskID: an archived task keeps its ID for the 90-day archive retention.
+const SSGUpgradeUniqueTTL = 15 * time.Minute
+
+// ReconnectUniqueTTL bounds how often a flapping agent can be nudged on reconnect.
+const ReconnectUniqueTTL = 15 * time.Minute
+
+// SSGUpdateCheckPayload scopes an ssg-update-check to one context and, optionally, one host.
+type SSGUpdateCheckPayload struct {
+	Host   string `json:"host,omitempty"`
+	HostID string `json:"host_id,omitempty"`
+}
+
+// NewHostSSGUpdateCheckTask checks one reconnecting host's SSG content against the server's.
+func NewHostSSGUpdateCheckTask(host, hostID string, delay time.Duration) (*asynq.Task, error) {
+	payload, err := json.Marshal(SSGUpdateCheckPayload{Host: host, HostID: hostID})
+	if err != nil {
+		return nil, err
+	}
+	return asynq.NewTask(TypeSSGUpdateCheck, payload,
+		asynq.Queue(QueueSSGUpdateCheck),
+		asynq.MaxRetry(1),
+		asynq.Unique(ReconnectUniqueTTL),
+		asynq.ProcessIn(delay),
 	), nil
 }
 
@@ -273,6 +299,21 @@ func NewUpdateAgentTask(apiID, host string, bypassSettings bool) (*asynq.Task, e
 		return nil, err
 	}
 	return asynq.NewTask(TypeUpdateAgent, payload, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3)), nil
+}
+
+// NewReconnectAgentUpdateTask offers the bundled agent to a reconnecting host that runs an older one, subject to the
+// server and host auto-update settings.
+func NewReconnectAgentUpdateTask(apiID, host string, delay time.Duration) (*asynq.Task, error) {
+	payload, err := json.Marshal(UpdateAgentPayload{ApiID: apiID, Host: host})
+	if err != nil {
+		return nil, err
+	}
+	return asynq.NewTask(TypeUpdateAgent, payload,
+		asynq.Queue(QueueAgentCommands),
+		asynq.MaxRetry(1),
+		asynq.Unique(ReconnectUniqueTTL),
+		asynq.ProcessIn(delay),
+	), nil
 }
 
 // AutomationRetention keeps completed automation tasks in Redis for 7 days for dashboard visibility.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"hash/fnv"
 	"log/slog"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
@@ -13,6 +15,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -20,9 +23,22 @@ import (
 // Spreads catch-up reports on a fleet-wide reconnect; report_now uploads a full report.
 const catchUpJitterWindow = 60 * time.Second
 
+// Reconnect nudges wait for the agent's own startup work before they land.
+const reconnectNudgeBaseDelay = 30 * time.Second
+
+// Serialised so a fleet reconnecting at once hashes the bundled binary once, not once per agent.
+var bundledVersionMu sync.Mutex
+
+func bundledAgentVersion(ctx context.Context) string {
+	bundledVersionMu.Lock()
+	defer bundledVersionMu.Unlock()
+	return util.GetCurrentAgentVersionFromBinary(ctx, util.GetAgentsDir())
+}
+
 // NewAgentConnectHandler returns an OnAgentConnect callback that resolves host_down
 // alerts when an agent's WebSocket reconnects, expedites any queued compliance
-// scan for that host, and pulls a report from a host that has missed its cadence.
+// scan for that host, pulls a report from a host that has missed its cadence,
+// and offers newer agent and SSG content to a host that is behind this server.
 func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, queueInspector *asynq.Inspector, integrationStatus *store.IntegrationStatusStore, emit *notifications.Emitter, log *slog.Logger) OnAgentConnect {
 	return func(ctx context.Context, apiID string) {
 		d := db.DB(ctx)
@@ -34,6 +50,9 @@ func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, q
 					expediteScannerInstall(ctx, queueInspector, integrationStatus, apiID, host.ID, log)
 				}
 				requestCatchUpReport(ctx, db, queueClient, apiID, host.Status, host.LastUpdate, log)
+				delay := reconnectNudgeBaseDelay + catchUpReportDelay(apiID)
+				offerAgentUpdate(ctx, queueClient, apiID, host.Status, host.AgentVersion, bundledAgentVersion(ctx), delay, log)
+				requestSSGCheck(ctx, queueClient, host.ID, host.Status, host.ComplianceEnabled, delay, log)
 			}
 		}
 
@@ -66,6 +85,48 @@ func expediteScannerInstall(ctx context.Context, queueInspector *asynq.Inspector
 	}
 	if err := queueInspector.RunTask(queue.QueueCompliance, jobID); err == nil {
 		log.Info("agent connect: expedited queued scanner install", "api_id", apiID, "host_id", hostID)
+	}
+}
+
+// Agents check for updates only after a full report, which a steady host sends once a day, so without this a server
+// upgrade reaches most agents up to a day later.
+func offerAgentUpdate(ctx context.Context, queueClient *asynq.Client, apiID, status string, agentVersion *string, bundled string, delay time.Duration, log *slog.Logger) {
+	if !agentBehind(status, agentVersion, bundled) {
+		return
+	}
+	task, err := queue.NewReconnectAgentUpdateTask(apiID, hostctx.TenantHostKey(ctx), delay)
+	if err != nil {
+		log.Debug("agent connect: failed to build agent update task", "api_id", apiID, "error", err)
+		return
+	}
+	if _, err := queueClient.Enqueue(task); err != nil {
+		if !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+			log.Debug("agent connect: failed to enqueue agent update", "api_id", apiID, "error", err)
+		}
+		return
+	}
+	log.Info("agent connect: offered agent update", "api_id", apiID, "agent_version", *agentVersion, "bundled_version", bundled)
+}
+
+func agentBehind(status string, agentVersion *string, bundled string) bool {
+	if status != store.StatusActive || agentVersion == nil || bundled == "" {
+		return false
+	}
+	current := strings.TrimPrefix(strings.TrimSpace(*agentVersion), "v")
+	return current != "" && util.CompareVersions(strings.TrimPrefix(bundled, "v"), current) > 0
+}
+
+func requestSSGCheck(ctx context.Context, queueClient *asynq.Client, hostID, status string, complianceEnabled bool, delay time.Duration, log *slog.Logger) {
+	if !complianceEnabled || status != store.StatusActive {
+		return
+	}
+	task, err := queue.NewHostSSGUpdateCheckTask(hostctx.TenantHostKey(ctx), hostID, delay)
+	if err != nil {
+		log.Debug("agent connect: failed to build SSG check task", "host_id", hostID, "error", err)
+		return
+	}
+	if _, err := queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		log.Debug("agent connect: failed to enqueue SSG check", "host_id", hostID, "error", err)
 	}
 }
 
