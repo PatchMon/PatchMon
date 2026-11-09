@@ -399,15 +399,50 @@ EOT
     esac
 }
 
-# Never recursive: a directory left inside belongs to someone else and is kept. Names carry the PID of the run that made them.
+# Never recursive: a directory left inside belongs to someone else and is kept. A live PID in the name keeps a directory only if it is under five minutes old and that process started before it.
 sweep_private_dirs() {
     owned_entry dt "$1" || return 0
     for _sp in "$1"/.identity.* "$1"/.stub.* "$1"/.move.* "$1"/.install.* "$1"/.policy.*; do
         owned_entry p "$_sp" || continue
-        _sp_pid=${_sp##*/}
-        _sp_pid=${_sp_pid#.*.}
-        _sp_pid=${_sp_pid%%.*}
-        case $_sp_pid in ""|*[!0-9]*) ;; *) if kill -0 "$_sp_pid" 2>/dev/null; then continue; fi ;; esac
+        _pu_live=""
+        _pu_pid=${_sp##*/}
+        _pu_pid=${_pu_pid#.*.}
+        _pu_pid=${_pu_pid%%.*}
+        case $_pu_pid in
+            ""|*[!0-9]*) ;;
+            *)
+                if [ "$_pu_pid" != "$$" ] && kill -0 "$_pu_pid" 2>/dev/null; then
+                    _pu_live=1
+                    _pu_now=$(date +%s 2>/dev/null) || _pu_now=""
+                    case $_pu_now in
+                        ""|*[!0-9]*) ;;
+                        *)
+                            _pu_since=$((_pu_now - 300))
+                            _pu_ticks=$(sed 's/.*) //' "/proc/$_pu_pid/stat" 2>/dev/null | awk '{ print $20 }') || _pu_ticks=""
+                            _pu_up=$(awk '{ print int($1) }' /proc/uptime 2>/dev/null) || _pu_up=""
+                            _pu_hz=$(getconf CLK_TCK 2>/dev/null) || _pu_hz=100
+                            case "$_pu_ticks:$_pu_up:$_pu_hz" in
+                                *[!0-9:]*|:*|*::*|*:) ;;
+                                *)
+                                    _pu_start=$((_pu_now - _pu_up + _pu_ticks / _pu_hz - 2))
+                                    if [ "$_pu_start" -gt "$_pu_since" ]; then _pu_since=$_pu_start; fi
+                                    ;;
+                            esac
+                            _pu_stamp=$(date -d "@$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null) || _pu_stamp=""
+                            _pu_mark=$(mktemp 2>/dev/null) || _pu_mark=""
+                            if [ -n "$_pu_stamp" ] && [ -n "$_pu_mark" ] && touch -t "$_pu_stamp" "$_pu_mark" 2>/dev/null && [ "$_sp" -ot "$_pu_mark" ]; then
+                                _pu_live=""
+                            fi
+                            if [ -n "$_pu_mark" ]; then rm -f -- "$_pu_mark"; fi
+                            ;;
+                    esac
+                fi
+                ;;
+        esac
+        if [ -n "$_pu_live" ]; then
+            warning "Skipped $_sp: process $_pu_pid, which may have created it, is still running. Remove it by hand once that run has finished."
+            continue
+        fi
         case ${_sp##*/} in
             .identity.*) rm -f -- "$_sp/f" ;;
             .stub.*) rm -f -- "$_sp/config.yml" ;;
@@ -1128,14 +1163,36 @@ write_run_as_root_policy() {
     rmdir -- "$_pdir"
 }
 
+# Locks each directory to root before reading it, so nothing in it can be swapped, then hands back only singly linked files.
+reown_root() {
+    _ro_ls=$(ls -ldn -- "$1" 2>/dev/null) || return 0
+    case $(printf '%s\n' "$_ro_ls" | awk 'NR == 1 { print substr($1, 1, 1) }') in d) ;; *) return 0 ;; esac
+    chown -h 0:0 "$1" || return 0
+    chmod go-w "$1" || return 0
+    for _ro in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        _ro_ls=$(ls -ldn -- "$_ro" 2>/dev/null) || continue
+        case $(printf '%s\n' "$_ro_ls" | awk 'NR == 1 { print substr($1, 1, 1), $2 }') in
+            "- 1"|"l "*) chown -h 0:0 "$_ro" || true ;;
+            "d "*)
+                if [ "$2" -gt 0 ]; then
+                    reown_root "$_ro" $(($2 - 1))
+                else
+                    warning "Left the owner of $_ro as it is; check it and change it by hand."
+                fi
+                ;;
+            *) warning "Left the owner of $_ro as it is because it is not a regular file with a single link; check it and change it by hand." ;;
+        esac
+    done
+}
+
 revert_privsep() {
     info "Returning this host to an agent that runs as root..."
+    if [ -d /etc/patchmon ] && [ ! -L /etc/patchmon ]; then
+        chmod 0755 /etc/patchmon
+    fi
     for _dir in /etc/patchmon /var/lib/patchmon /var/cache/patchmon; do
-        if [ -d "$_dir" ] && [ ! -L "$_dir" ]; then
-            chown -hR 0:0 "$_dir"
-        fi
+        reown_root "$_dir" 1
     done
-    chmod 0755 /etc/patchmon
     rm -f /etc/patchmon/.privsep
     if [ "$1" = "systemd" ]; then
         systemctl disable --now patchmon-helper.socket >/dev/null 2>&1 || true

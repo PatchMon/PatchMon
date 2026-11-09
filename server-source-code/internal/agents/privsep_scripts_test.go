@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1183,16 +1184,16 @@ func TestPrivateDirectoryCleanupNeverRecurses(t *testing.T) {
 					}
 					return p
 				}
-				for _, d := range []string{".move.1.a/config.yml", ".identity.1.b/sub", ".stub.1.c/sub", ".install.1.d/sub"} {
+				for _, d := range []string{".move.x.a/config.yml", ".identity.x.b/sub", ".stub.x.c/sub", ".install.x.d/sub"} {
 					if err := os.Symlink(victim, filepath.Join(mk(d), "link")); err != nil {
 						t.Fatal(err)
 					}
 				}
-				orig := filepath.Join(mk(".move.1.e"), "config.yml.backup.1")
+				orig := filepath.Join(mk(".move.x.e"), "config.yml.backup.1")
 				if err := os.WriteFile(orig, []byte("original"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(mk(".identity.1.f"), "f"), []byte("x"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(mk(".identity.x.f"), "f"), []byte("x"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				live := mk(".move." + strconv.Itoa(os.Getpid()) + ".g")
@@ -1203,7 +1204,7 @@ func TestPrivateDirectoryCleanupNeverRecurses(t *testing.T) {
 				if b, err := os.ReadFile(filepath.Join(victim, "target")); err != nil || string(b) != "keep" {
 					t.Fatalf("victim touched: %q %v", b, err)
 				}
-				for _, d := range []string{".move.1.a", ".identity.1.b", ".stub.1.c", ".install.1.d"} {
+				for _, d := range []string{".move.x.a", ".identity.x.b", ".stub.x.c", ".install.x.d"} {
 					if _, err := os.Lstat(filepath.Join(dir, d)); err != nil {
 						t.Errorf("%s holding a directory was removed", d)
 					}
@@ -1211,7 +1212,7 @@ func TestPrivateDirectoryCleanupNeverRecurses(t *testing.T) {
 				if b, err := os.ReadFile(orig); err != nil || string(b) != "original" {
 					t.Errorf("moved-aside original removed: %v", err)
 				}
-				if _, err := os.Lstat(filepath.Join(dir, ".identity.1.f")); err == nil {
+				if _, err := os.Lstat(filepath.Join(dir, ".identity.x.f")); err == nil {
 					t.Error("stale .identity holding only its link was not swept")
 				}
 				if _, err := os.Lstat(live); err != nil {
@@ -1257,6 +1258,147 @@ func TestMoveAsideOnlyMovesARegularFile(t *testing.T) {
 					t.Errorf("%s: backup created", name)
 				}
 				noPrivateDirsLeft(t, dir)
+			}
+		})
+	}
+}
+
+func TestSweepsTreatReusedOrOldPIDsAsStale(t *testing.T) {
+	install := logStubs + extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "sweep_private_dirs")
+	for _, sh := range shells(t) {
+		for form, pi := range identityScripts(t) {
+			t.Run(filepath.Base(sh)+"/"+form, func(t *testing.T) {
+				sweeps := map[string]string{
+					"installer": install + `sweep_private_dirs "$1"`,
+					"identity":  pi + `patchmon_identity "$1" >/dev/null`,
+				}
+				for name, sweep := range sweeps {
+					dir := t.TempDir()
+					cred := filepath.Join(dir, "credentials.yml")
+					if err := os.WriteFile(cred, []byte("api_id: patchmon_ok\napi_key: okkey\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					before := exec.Command("sleep", "60")
+					if err := before.Start(); err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = before.Process.Kill(); _ = before.Wait() }()
+					mk := func(pid int, age time.Duration) string {
+						t.Helper()
+						p := filepath.Join(dir, ".identity."+strconv.Itoa(pid)+"."+strconv.Itoa(int(age.Seconds())))
+						if err := os.Mkdir(p, 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Link(cred, filepath.Join(p, "f")); err != nil {
+							t.Fatal(err)
+						}
+						ts := time.Now().Add(-age)
+						if err := os.Chtimes(p, ts, ts); err != nil {
+							t.Fatal(err)
+						}
+						return p
+					}
+					fresh := mk(before.Process.Pid, 0)
+					old := mk(before.Process.Pid, 10*time.Minute)
+					var reused string
+					if runtime.GOOS == "linux" {
+						reused = mk(os.Getpid(), 0)
+						ts := time.Now().Add(-time.Hour * 24 * 365)
+						_ = os.Chtimes(reused, ts, ts)
+					}
+					src := `mkdir -m 700 "$1/.identity.$$.self" && ln "$1/credentials.yml" "$1/.identity.$$.self/f" && ` + sweep
+					out, err := exec.Command(sh, "-c", src, "_", dir).CombinedOutput()
+					if err != nil {
+						t.Fatalf("%s: %v\n%s", name, err, out)
+					}
+					if _, err := os.Lstat(old); err == nil {
+						t.Errorf("%s: a ten-minute-old directory of a live PID was kept", name)
+					}
+					if _, err := os.Lstat(fresh); err != nil {
+						t.Errorf("%s: a fresh directory of a live PID was swept", name)
+					}
+					if !strings.Contains(string(out), "Skipped "+fresh) {
+						t.Errorf("%s: no warning naming the skipped directory: %s", name, out)
+					}
+					entries, _ := os.ReadDir(dir)
+					for _, e := range entries {
+						if strings.HasSuffix(e.Name(), ".self") {
+							t.Errorf("%s: a directory carrying this run's own PID was kept", name)
+						}
+					}
+					if reused != "" {
+						if _, err := os.Lstat(reused); err == nil {
+							t.Errorf("%s: a directory older than its PID's process was kept", name)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestReownRootOnlyHandsBackSinglyLinkedFiles(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root to change owners")
+	}
+	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "reown_root")
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			elsewhere := t.TempDir()
+			foreign := filepath.Join(elsewhere, "alice")
+			mkf := func(p string, uid int) {
+				t.Helper()
+				if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Lchown(p, uid, uid); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mkf(foreign, 998)
+			mkf(filepath.Join(dir, "config.yml"), 999)
+			if err := os.Link(foreign, filepath.Join(dir, "planted")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "logs"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			mkf(filepath.Join(dir, "logs", "patchmon-agent.log"), 999)
+			if err := os.MkdirAll(filepath.Join(dir, "logs", "deep"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			mkf(filepath.Join(dir, "logs", "deep", "x"), 999)
+			if err := os.Symlink(foreign, filepath.Join(dir, "link")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Lchown(filepath.Join(dir, "link"), 999, 999); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{dir, filepath.Join(dir, "logs"), filepath.Join(dir, "logs", "deep")} {
+				if err := os.Chown(p, 999, 999); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := runShell(t, sh, fn+`reown_root "$1" 1`, dir)
+			uid := func(p string) int {
+				fi, err := os.Lstat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return int(fi.Sys().(*syscall.Stat_t).Uid)
+			}
+			for p, want := range map[string]int{
+				dir: 0, filepath.Join(dir, "config.yml"): 0, filepath.Join(dir, "logs"): 0,
+				filepath.Join(dir, "logs", "patchmon-agent.log"): 0, filepath.Join(dir, "link"): 0,
+				foreign: 998, filepath.Join(dir, "logs", "deep"): 999, filepath.Join(dir, "logs", "deep", "x"): 999,
+			} {
+				if got := uid(p); got != want {
+					t.Errorf("%s owner = %d, want %d", p, got, want)
+				}
+			}
+			if !strings.Contains(out, "planted") || !strings.Contains(out, "deep") {
+				t.Errorf("no warning for entries left alone: %s", out)
 			}
 		})
 	}

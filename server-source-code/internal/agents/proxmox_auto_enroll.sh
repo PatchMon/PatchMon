@@ -171,10 +171,45 @@ patchmon_identity() (
                 "$_pi_me "drwx------*) ;;
                 *) continue ;;
             esac
-            _pi_pid=${_pi_old##*/}
-            _pi_pid=${_pi_pid#.*.}
-            _pi_pid=${_pi_pid%%.*}
-            case $_pi_pid in ""|*[!0-9]*) ;; *) if kill -0 "$_pi_pid" 2>/dev/null; then continue; fi ;; esac
+            _pu_live=""
+            _pu_pid=${_pi_old##*/}
+            _pu_pid=${_pu_pid#.*.}
+            _pu_pid=${_pu_pid%%.*}
+            case $_pu_pid in
+                ""|*[!0-9]*) ;;
+                *)
+                    if [ "$_pu_pid" != "$$" ] && kill -0 "$_pu_pid" 2>/dev/null; then
+                        _pu_live=1
+                        _pu_now=$(date +%s 2>/dev/null) || _pu_now=""
+                        case $_pu_now in
+                            ""|*[!0-9]*) ;;
+                            *)
+                                _pu_since=$((_pu_now - 300))
+                                _pu_ticks=$(sed 's/.*) //' "/proc/$_pu_pid/stat" 2>/dev/null | awk '{ print $20 }') || _pu_ticks=""
+                                _pu_up=$(awk '{ print int($1) }' /proc/uptime 2>/dev/null) || _pu_up=""
+                                _pu_hz=$(getconf CLK_TCK 2>/dev/null) || _pu_hz=100
+                                case "$_pu_ticks:$_pu_up:$_pu_hz" in
+                                    *[!0-9:]*|:*|*::*|*:) ;;
+                                    *)
+                                        _pu_start=$((_pu_now - _pu_up + _pu_ticks / _pu_hz - 2))
+                                        if [ "$_pu_start" -gt "$_pu_since" ]; then _pu_since=$_pu_start; fi
+                                        ;;
+                                esac
+                                _pu_stamp=$(date -d "@$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null) || _pu_stamp=""
+                                _pu_mark=$(mktemp 2>/dev/null) || _pu_mark=""
+                                if [ -n "$_pu_stamp" ] && [ -n "$_pu_mark" ] && touch -t "$_pu_stamp" "$_pu_mark" 2>/dev/null && [ "$_pi_old" -ot "$_pu_mark" ]; then
+                                    _pu_live=""
+                                fi
+                                if [ -n "$_pu_mark" ]; then rm -f -- "$_pu_mark"; fi
+                                ;;
+                        esac
+                    fi
+                    ;;
+            esac
+            if [ -n "$_pu_live" ]; then
+                echo "Skipped $_pi_old: process $_pu_pid, which may have created it, is still running" >&2
+                continue
+            fi
             rm -f -- "$_pi_old/f" "$_pi_old/config.yml"
             rmdir -- "$_pi_old" 2>/dev/null || echo "Left $_pi_old in place because it is not empty" >&2
         done
