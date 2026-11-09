@@ -54,6 +54,7 @@ const renderLogin = () =>
 const root = (container) => container.firstChild;
 
 const fillAndSubmit = async () => {
+	await act(async () => {});
 	fireEvent.change(screen.getByLabelText("Username or Email"), {
 		target: { name: "username", value: "admin" },
 	});
