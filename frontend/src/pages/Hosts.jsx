@@ -45,9 +45,12 @@ import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
+import ScrollFades from "../components/ui/ScrollFades";
 import StatPill from "../components/ui/StatPill";
+import { useToast } from "../contexts/ToastContext";
 import { useAllHosts } from "../hooks/useAllHosts";
 import {
+	HOSTS_COLUMN_BLANK,
 	HOSTS_SORT_FIELDS,
 	useHostsUrlFilters,
 } from "../hooks/useHostsUrlFilters";
@@ -68,6 +71,13 @@ import {
 	userPreferencesAPI,
 } from "../utils/api";
 import { deriveReportingState } from "../utils/hostStatus";
+import {
+	downloadCsv,
+	fetchAllHostsForExport,
+	hostsExportFilename,
+	hostsToCsv,
+} from "../utils/hostsExport";
+import { getOSDisplayName } from "../utils/osIcons.jsx";
 import { invalidateHostScope } from "../utils/queryScopes";
 
 // Everything the page renders, not just the table: the stat cards, the filter
@@ -92,7 +102,55 @@ const WS_STATUS_BATCH_SIZE = 200;
 // filter it, then paginate the filtered result ourselves. The cap bounds that
 // fetch; when the fleet exceeds it the UI says so rather than quietly showing a
 // partial list.
-const LIVE_FILTER_FETCH_LIMIT = 1000;
+const LIVE_FILTER_FETCH_LIMIT = 500;
+
+const COLUMN_FILTERS = {
+	host: { kind: "text", param: "fName" },
+	hostname: { kind: "text", param: "fHostname", allowBlank: true },
+	ip: { kind: "text", param: "fIp", allowBlank: true },
+	notes: { kind: "text", param: "fNotes", allowBlank: true },
+	group: { kind: "list", param: "fGroup", facet: "group" },
+	os: { kind: "list", param: "fOs", facet: "os" },
+	os_version: { kind: "list", param: "fOsVersion", facet: "os_version" },
+	agent_version: {
+		kind: "list",
+		param: "fAgentVersion",
+		facet: "agent_version",
+	},
+	config_version: {
+		kind: "list",
+		param: "fConfigVersion",
+		facet: "config_version",
+	},
+	ssg_version: { kind: "list", param: "fSsgVersion", facet: "ssg_version" },
+	auto_update: { kind: "list", param: "fAutoUpdate", facet: "auto_update" },
+	needs_reboot: { kind: "list", param: "fNeedsReboot", facet: "needs_reboot" },
+	integrations: {
+		kind: "list",
+		param: "fIntegrations",
+		facet: "integrations",
+	},
+};
+
+const FIXED_VALUE_LABELS = {
+	auto_update: { true: "On", false: "Off" },
+	needs_reboot: { true: "Required", false: "Not required" },
+	integrations: { docker: "Docker", compliance: "Compliance", none: "None" },
+};
+
+const REPORTING_OPTIONS = [
+	{ value: "all", label: "All" },
+	{ value: "reporting", label: "Reporting" },
+	{ value: "overdue", label: "Overdue" },
+	{ value: "stale", label: "Stale" },
+	{ value: "awaiting", label: "Awaiting report" },
+];
+
+const CONNECTION_OPTIONS = [
+	{ value: "all", label: "All" },
+	{ value: "connected", label: "Connected" },
+	{ value: "offline", label: "Offline" },
+];
 
 const ROW_INTERACTIVE_SELECTOR =
 	'a, button, input, select, textarea, label, summary, [role="switch"], [role="button"], [role="menuitem"], [role="option"], [role="tooltip"], [contenteditable="true"]';
@@ -171,8 +229,16 @@ const Hosts = () => {
 		osVersionFilter,
 		groupBy,
 		hideStale,
+		columnFilters: urlColumnFilters,
 		updateFilters,
 	} = useHostsUrlFilters();
+	const columnFiltersKey = JSON.stringify(urlColumnFilters);
+	const columnFilters = useMemo(
+		() => JSON.parse(columnFiltersKey),
+		[columnFiltersKey],
+	);
+	const toast = useToast();
+	const [isExporting, setIsExporting] = useState(false);
 	const [showFilters, setShowFilters] = useState(false);
 	const filtersRef = useRef(null);
 	const filtersButtonRef = useRef(null);
@@ -467,10 +533,12 @@ const Hosts = () => {
 		}
 		if (searchParams.get("reboot") === "true") params.reboot = "true";
 		if (hideStale) params.hideStale = "true";
+		Object.assign(params, columnFilters);
 		params.sort = HOSTS_SORT_FIELDS[sortField] || "last_update";
 		params.order = sortDirection;
 		return params;
 	}, [
+		columnFilters,
 		debouncedSearch,
 		groupFilter,
 		osFilter,
@@ -552,6 +620,7 @@ const Hosts = () => {
 		selected: searchParams.get("selected") || "",
 		reboot: searchParams.get("reboot") || "",
 		hideStale,
+		columns: columnFiltersKey,
 		sortField,
 		sortDirection,
 		pageSize: pageSizeSetting,
@@ -1123,14 +1192,11 @@ const Hosts = () => {
 	// dropdowns match what the user sees in the Reporting and Connection pills.
 	// Done here rather than in the predicate above so the pill colours and the
 	// filter logic stay in lock-step.
-	const filteredHosts = useMemo(() => {
-		if (!reportingFilterActive && !connectionFilterActive) {
-			return filteredAndSortedHosts;
-		}
-		return filteredAndSortedHosts.filter((host) => {
+	const matchesLiveFilters = useCallback(
+		(host, statusMap) => {
 			// Treat missing WS data as "assume connected" so the dropdowns
 			// match the pills, which use the same convention.
-			const wsEntry = wsStatusMap[host.api_id];
+			const wsEntry = statusMap[host.api_id];
 			const wsConnectedOrUnknown =
 				wsEntry === undefined || wsEntry?.connected === true;
 			if (
@@ -1147,15 +1213,28 @@ const Hosts = () => {
 					updateIntervalMinutes,
 				) === statusFilter
 			);
-		});
+		},
+		[
+			reportingFilterActive,
+			connectionFilterActive,
+			connectionFilter,
+			statusFilter,
+			updateIntervalMinutes,
+		],
+	);
+	const filteredHosts = useMemo(() => {
+		if (!reportingFilterActive && !connectionFilterActive) {
+			return filteredAndSortedHosts;
+		}
+		return filteredAndSortedHosts.filter((host) =>
+			matchesLiveFilters(host, wsStatusMap),
+		);
 	}, [
 		filteredAndSortedHosts,
 		reportingFilterActive,
 		connectionFilterActive,
-		connectionFilter,
-		statusFilter,
+		matchesLiveFilters,
 		wsStatusMap,
-		updateIntervalMinutes,
 	]);
 
 	// Pagination is derived AFTER the client-side filters so the footer count,
@@ -1372,6 +1451,124 @@ const Hosts = () => {
 		[columnConfig],
 	);
 
+	const facetParams = useMemo(() => {
+		const { sort: _sort, order: _order, ...rest } = hostsFilterParams;
+		return rest;
+	}, [hostsFilterParams]);
+
+	const columnValueLabel = useCallback(
+		(columnId, value) => {
+			if (value === HOSTS_COLUMN_BLANK) return "(Blanks)";
+			if (columnId === "group") {
+				if (value === "~none") return "No group";
+				return hostGroups?.find((g) => g.id === value)?.name ?? value;
+			}
+			if (columnId === "os") return getOSDisplayName(value);
+			return FIXED_VALUE_LABELS[columnId]?.[value] ?? value;
+		},
+		[hostGroups],
+	);
+
+	const filterFor = useCallback(
+		(columnId) => {
+			if (columnId === "status") {
+				return {
+					kind: "choice",
+					options: REPORTING_OPTIONS,
+					value: statusFilter || "all",
+					active: Boolean(statusFilter && statusFilter !== "all"),
+					note: `Reporting depends on live connection state, so it is applied in your browser to the first ${LIVE_FILTER_FETCH_LIMIT.toLocaleString()} hosts matching the other filters.`,
+					onChange: (value) =>
+						updateFilters(
+							value === "all" ? { status: "", filter: "" } : { status: value },
+						),
+					onClear: () => updateFilters({ status: "", filter: "" }),
+				};
+			}
+			if (columnId === "ws_status") {
+				return {
+					kind: "choice",
+					options: CONNECTION_OPTIONS,
+					value: connectionFilter || "all",
+					active: Boolean(connectionFilter && connectionFilter !== "all"),
+					note: `Connection is live state, so it is applied in your browser to the first ${LIVE_FILTER_FETCH_LIMIT.toLocaleString()} hosts matching the other filters.`,
+					onChange: (value) => updateFilters({ connection: value }),
+					onClear: () => updateFilters({ connection: "" }),
+				};
+			}
+			const def = COLUMN_FILTERS[columnId];
+			if (!def) return null;
+			const current = columnFilters[def.param];
+			if (def.kind === "text") {
+				return {
+					kind: "text",
+					allowBlank: def.allowBlank,
+					value: current || "",
+					active: Boolean(current),
+					onChange: (value) => updateFilters({ [def.param]: value }),
+					onClear: () => updateFilters({ [def.param]: "" }),
+				};
+			}
+			return {
+				kind: "list",
+				facet: def.facet,
+				param: def.param,
+				selected: current || [],
+				active: Boolean(current?.length),
+				labelFor: (value) => columnValueLabel(columnId, value),
+				onChange: (values) => updateFilters({ [def.param]: values }),
+				onClear: () => updateFilters({ [def.param]: [] }),
+			};
+		},
+		[
+			columnFilters,
+			columnValueLabel,
+			connectionFilter,
+			statusFilter,
+			updateFilters,
+		],
+	);
+
+	const handleExport = async () => {
+		if (isExporting) return;
+		setIsExporting(true);
+		try {
+			const { items, total } = await fetchAllHostsForExport(
+				(params) => dashboardAPI.getHosts(params).then((res) => res.data),
+				hostsFilterParams,
+			);
+			const needsLiveState =
+				liveFilterActive ||
+				columns.some((c) => c.id === "ws_status" || c.id === "status");
+			const statusMap = needsLiveState
+				? await fetchWsStatusBatches(items.map((h) => h.api_id).filter(Boolean))
+				: {};
+			const rows = liveFilterActive
+				? items.filter((host) => matchesLiveFilters(host, statusMap))
+				: items;
+			downloadCsv(
+				hostsToCsv(rows, columns, {
+					wsStatusMap: statusMap,
+					updateIntervalMinutes,
+				}),
+				hostsExportFilename(),
+			);
+			if (items.length < total) {
+				toast.warning(
+					`Exported the first ${items.length.toLocaleString()} of ${total.toLocaleString()} hosts.`,
+				);
+			} else {
+				toast.success(
+					`Exported ${rows.length.toLocaleString()} ${rows.length === 1 ? "host" : "hosts"}.`,
+				);
+			}
+		} catch (_err) {
+			toast.error("Could not export hosts. Try again.");
+		} finally {
+			setIsExporting(false);
+		}
+	};
+
 	const globalAutoUpdate = Boolean(settings?.auto_update);
 	const onRename = useStableCallback((hostId, friendlyName) =>
 		updateFriendlyNameMutation.mutate({ hostId, friendlyName }),
@@ -1541,6 +1738,31 @@ const Hosts = () => {
 				label: `Version: ${osVersionFilter}`,
 				clear: () => updateFilters({ osVersionFilter: "" }),
 			},
+		...Object.entries(COLUMN_FILTERS)
+			.filter(([, def]) => columnFilters[def.param])
+			.map(([columnId, def]) => {
+				const value = columnFilters[def.param];
+				const columnLabel =
+					default_column_config.find((c) => c.id === columnId)?.label ??
+					columnId;
+				let summary;
+				if (def.kind === "text") {
+					summary =
+						value === HOSTS_COLUMN_BLANK ? "(Blanks)" : `contains "${value}"`;
+				} else {
+					const names = value.map((v) => columnValueLabel(columnId, v));
+					summary =
+						names.length > 3
+							? `${names.slice(0, 3).join(", ")} +${names.length - 3} more`
+							: names.join(", ");
+				}
+				return {
+					key: def.param,
+					label: `${columnLabel}: ${summary}`,
+					clear: () =>
+						updateFilters({ [def.param]: def.kind === "text" ? "" : [] }),
+				};
+			}),
 	].filter(Boolean);
 
 	const filtersPanel = (
@@ -1759,6 +1981,21 @@ const Hosts = () => {
 					<AlertTriangle className="h-4 w-4 flex-shrink-0" />
 					<span className="hidden xl:inline">Hide Stale</span>
 				</button>
+				<button
+					type="button"
+					onClick={handleExport}
+					disabled={isExporting}
+					aria-label="Export hosts as CSV"
+					title="Export the hosts matching your filters, with the visible columns, as CSV"
+					className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm disabled:opacity-60 disabled:cursor-wait"
+				>
+					{isExporting ? (
+						<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
+					) : (
+						<Download className="h-4 w-4 flex-shrink-0" />
+					)}
+					<span className="hidden xl:inline">Export</span>
+				</button>
 			</div>
 		</div>
 	);
@@ -1952,37 +2189,46 @@ const Hosts = () => {
 								</p>
 							</div>
 						) : (
-							<div ref={scrollerRef} className="md:h-full overflow-auto">
+							<div className="relative md:h-full">
 								<div
-									className="group/hosts space-y-6"
-									data-selecting={selectedHosts.length > 0 ? "true" : "false"}
-									onClick={handleRowClick}
+									ref={scrollerRef}
+									data-hosts-scroller=""
+									className="md:h-full overflow-auto rounded-xl"
 								>
-									{Object.entries(groupedHosts).map(
-										([groupName, groupHosts]) => (
-											<HostsGroupSection
-												key={groupName}
-												groupName={groupName}
-												groupHosts={groupHosts}
-												showHeader={groupBy !== "none"}
-												windowed={isAllMode}
-												scrollerRef={scrollerRef}
-												columns={columns}
-												selectedHostsSet={selectedHostsSet}
-												wsStatusMap={wsStatusMap}
-												tickNow={tickBucketNow}
-												rowCtx={rowCtx}
-												sortField={sortField}
-												sortDirection={sortDirection}
-												onSort={handleSort}
-												onSelectAll={handleSelectAll}
-												selectAllLabel={selectAllLabel}
-												onWindowIds={chunkedAll ? handleWindowIds : undefined}
-												resetKey={paginationResetSignature}
-											/>
-										),
-									)}
+									<div
+										className="group/hosts space-y-6 md:w-fit md:min-w-full"
+										data-selecting={selectedHosts.length > 0 ? "true" : "false"}
+										onClick={handleRowClick}
+									>
+										{Object.entries(groupedHosts).map(
+											([groupName, groupHosts]) => (
+												<HostsGroupSection
+													key={groupName}
+													groupName={groupName}
+													groupHosts={groupHosts}
+													showHeader={groupBy !== "none"}
+													windowed={isAllMode}
+													scrollerRef={scrollerRef}
+													columns={columns}
+													selectedHostsSet={selectedHostsSet}
+													wsStatusMap={wsStatusMap}
+													tickNow={tickBucketNow}
+													rowCtx={rowCtx}
+													sortField={sortField}
+													sortDirection={sortDirection}
+													onSort={handleSort}
+													onSelectAll={handleSelectAll}
+													selectAllLabel={selectAllLabel}
+													onWindowIds={chunkedAll ? handleWindowIds : undefined}
+													resetKey={paginationResetSignature}
+													filterFor={filterFor}
+													facetParams={facetParams}
+												/>
+											),
+										)}
+									</div>
 								</div>
+								<ScrollFades scrollerRef={scrollerRef} />
 							</div>
 						)}
 					</div>

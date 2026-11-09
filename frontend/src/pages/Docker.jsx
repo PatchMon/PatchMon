@@ -17,7 +17,7 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import UpdateStatusBadge, {
 	RecreateNeededBadge,
@@ -29,7 +29,9 @@ import PageHeader, {
 } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
+import ScrollFades from "../components/ui/ScrollFades";
 import StatPill from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
@@ -68,6 +70,7 @@ const DOCKER_TABS = [
 const DEFAULT_SORT_FIELD = { containers: "status", images: "repository" };
 
 const Docker = () => {
+	const tabScrollerRef = useRef(null);
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const { canManageDocker } = useAuth();
@@ -895,1203 +898,1206 @@ const Docker = () => {
 				</div>
 
 				{/* Tab Content */}
-				<div className="p-4 flex-1 overflow-auto">
-					{/* Stacks Tab */}
-					{activeTab === "stacks" &&
-						(containersLoading ? (
-							<div className="text-center py-8">
-								<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600 mx-auto" />
-								<p className="text-secondary-500 dark:text-white mt-2">
-									Loading stacks...
-								</p>
-							</div>
-						) : (
-							<StacksView
-								containers={filteredContainers}
-								getStatusBadge={getStatusBadge}
-							/>
-						))}
+				<div className="relative flex-1 min-h-0 flex flex-col">
+					<div ref={tabScrollerRef} className="p-4 flex-1 overflow-auto">
+						{/* Stacks Tab */}
+						{activeTab === "stacks" &&
+							(containersLoading ? (
+								<div className="text-center py-8">
+									<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600 mx-auto" />
+									<p className="text-secondary-500 dark:text-white mt-2">
+										Loading stacks...
+									</p>
+								</div>
+							) : (
+								<StacksView
+									containers={filteredContainers}
+									getStatusBadge={getStatusBadge}
+								/>
+							))}
 
-					{/* Containers Tab */}
-					{activeTab === "containers" &&
-						(containersLoading ? (
-							<div className="text-center py-8">
-								<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
-								<p className="mt-2 text-sm text-secondary-500">
-									Loading containers...
-								</p>
-							</div>
-						) : filteredContainers.length === 0 ? (
-							<div className="text-center py-8">
-								<Container className="h-12 w-12 mx-auto text-secondary-400" />
-								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-									No containers found
-								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
-									{searchTerm
-										? "Try adjusting your search filters"
-										: "No Docker containers detected on any hosts"}
-								</p>
-							</div>
-						) : (
-							<>
-								{/* Mobile Card Layout */}
-								<div className="md:hidden space-y-3 pb-4">
-									{filteredContainers.map((container) => (
-										<div key={container.id} className="card p-4 space-y-3">
-											{/* Container Name */}
-											<Link
-												to={`/docker/containers/${container.id}`}
-												className="flex items-center gap-3"
-											>
-												<Container className="h-5 w-5 text-secondary-400 flex-shrink-0" />
-												<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
-													{container.name}
-												</div>
-											</Link>
-
-											{/* Status */}
-											<div className="flex items-center gap-2">
-												{getStatusBadge(container.status)}
-											</div>
-
-											{/* Image and Host Info */}
-											<div className="space-y-2 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-												<div className="text-sm">
-													<span className="text-secondary-500 dark:text-white">
-														Image:&nbsp;
-													</span>
-													<span className="text-secondary-900 dark:text-white font-mono text-sm">
-														{container.image_name}:{container.image_tag}
-													</span>
-												</div>
-												<div className="text-sm">
-													<span className="text-secondary-500 dark:text-white">
-														Host:&nbsp;
-													</span>
-													<Link
-														to={`/hosts/${container.host_id}`}
-														className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400"
-													>
-														{container.host?.friendly_name ||
-															container.host?.hostname ||
-															"Unknown"}
-													</Link>
-												</div>
-											</div>
-
-											{/* Actions */}
-											<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+						{/* Containers Tab */}
+						{activeTab === "containers" &&
+							(containersLoading ? (
+								<div className="text-center py-8">
+									<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
+									<p className="mt-2 text-sm text-secondary-500">
+										Loading containers...
+									</p>
+								</div>
+							) : filteredContainers.length === 0 ? (
+								<div className="text-center py-8">
+									<Container className="h-12 w-12 mx-auto text-secondary-400" />
+									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
+										No containers found
+									</h3>
+									<p className="mt-1 text-sm text-secondary-500">
+										{searchTerm
+											? "Try adjusting your search filters"
+											: "No Docker containers detected on any hosts"}
+									</p>
+								</div>
+							) : (
+								<>
+									{/* Mobile Card Layout */}
+									<div className="md:hidden space-y-3 pb-4">
+										{filteredContainers.map((container) => (
+											<div key={container.id} className="card p-4 space-y-3">
+												{/* Container Name */}
 												<Link
 													to={`/docker/containers/${container.id}`}
-													className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
-													title="View details"
+													className="flex items-center gap-3"
 												>
-													<ExternalLink className="h-4 w-4" />
-													View
+													<Container className="h-5 w-5 text-secondary-400 flex-shrink-0" />
+													<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
+														{container.name}
+													</div>
 												</Link>
-												<button
-													type="button"
-													onClick={() => setDeleteContainerModal(container)}
-													className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 text-sm"
-													title="Delete container from inventory"
-												>
-													<Trash2 className="h-4 w-4" />
-													Delete
-												</button>
-											</div>
-										</div>
-									))}
-								</div>
 
-								{/* Desktop Table Layout */}
-								<div className="hidden md:block table-shell">
-									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-										<thead className="bg-secondary-50 dark:bg-secondary-700">
-											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("name")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Container Name
-														{getSortIcon("name")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("image")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Image
-														{getSortIcon("image")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("status")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Status
-														{getSortIcon("status")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("host")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Host
-														{getSortIcon("host")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													Actions
-												</th>
-											</tr>
-										</thead>
-										<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-											{filteredContainers.map((container) => (
-												<tr
-													key={container.id}
-													className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
-												>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<div className="flex items-center gap-2">
-															<Container className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
-															<Link
-																to={`/docker/containers/${container.id}`}
-																className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
-															>
-																{container.name}
-															</Link>
-														</div>
-													</td>
-													<td className="px-4 py-2">
-														<div className="text-sm text-secondary-900 dark:text-white">
+												{/* Status */}
+												<div className="flex items-center gap-2">
+													{getStatusBadge(container.status)}
+												</div>
+
+												{/* Image and Host Info */}
+												<div className="space-y-2 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<div className="text-sm">
+														<span className="text-secondary-500 dark:text-white">
+															Image:&nbsp;
+														</span>
+														<span className="text-secondary-900 dark:text-white font-mono text-sm">
 															{container.image_name}:{container.image_tag}
-														</div>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center">
-														{getStatusBadge(container.status)}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
+														</span>
+													</div>
+													<div className="text-sm">
+														<span className="text-secondary-500 dark:text-white">
+															Host:&nbsp;
+														</span>
 														<Link
 															to={`/hosts/${container.host_id}`}
-															className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+															className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400"
 														>
 															{container.host?.friendly_name ||
 																container.host?.hostname ||
 																"Unknown"}
 														</Link>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center">
-														<div className="flex items-center justify-center gap-3">
+													</div>
+												</div>
+
+												{/* Actions */}
+												<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<Link
+														to={`/docker/containers/${container.id}`}
+														className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
+														title="View details"
+													>
+														<ExternalLink className="h-4 w-4" />
+														View
+													</Link>
+													<button
+														type="button"
+														onClick={() => setDeleteContainerModal(container)}
+														className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 text-sm"
+														title="Delete container from inventory"
+													>
+														<Trash2 className="h-4 w-4" />
+														Delete
+													</button>
+												</div>
+											</div>
+										))}
+									</div>
+
+									{/* Desktop Table Layout */}
+									<TableShell flow className="hidden md:block">
+										<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+											<thead className="bg-secondary-50 dark:bg-secondary-700">
+												<tr>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("name")}
+															className="th-sort"
+														>
+															Container Name
+															{getSortIcon("name")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("image")}
+															className="th-sort"
+														>
+															Image
+															{getSortIcon("image")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("status")}
+															className="th-sort"
+														>
+															Status
+															{getSortIcon("status")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("host")}
+															className="th-sort"
+														>
+															Host
+															{getSortIcon("host")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														Actions
+													</th>
+												</tr>
+											</thead>
+											<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
+												{filteredContainers.map((container) => (
+													<tr
+														key={container.id}
+														className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+													>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<div className="flex items-center gap-2">
+																<Container className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
+																<Link
+																	to={`/docker/containers/${container.id}`}
+																	className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
+																>
+																	{container.name}
+																</Link>
+															</div>
+														</td>
+														<td className="px-4 py-2">
+															<div className="text-sm text-secondary-900 dark:text-white">
+																{container.image_name}:{container.image_tag}
+															</div>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center">
+															{getStatusBadge(container.status)}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
 															<Link
-																to={`/docker/containers/${container.id}`}
+																to={`/hosts/${container.host_id}`}
+																className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+															>
+																{container.host?.friendly_name ||
+																	container.host?.hostname ||
+																	"Unknown"}
+															</Link>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center">
+															<div className="flex items-center justify-center gap-3">
+																<Link
+																	to={`/docker/containers/${container.id}`}
+																	className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1"
+																	title="View details"
+																>
+																	<ExternalLink className="h-4 w-4" />
+																</Link>
+																<button
+																	type="button"
+																	onClick={() =>
+																		setDeleteContainerModal(container)
+																	}
+																	className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center"
+																	title="Delete container from inventory"
+																>
+																	<Trash2 className="h-4 w-4" />
+																</button>
+															</div>
+														</td>
+													</tr>
+												))}
+											</tbody>
+										</table>
+									</TableShell>
+								</>
+							))}
+
+						{/* Images Tab */}
+						{activeTab === "images" &&
+							(imagesLoading ? (
+								<div className="text-center py-8">
+									<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
+									<p className="mt-2 text-sm text-secondary-500">
+										Loading images...
+									</p>
+								</div>
+							) : filteredImages.length === 0 ? (
+								<div className="text-center py-8">
+									<Package className="h-12 w-12 mx-auto text-secondary-400" />
+									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
+										No images found
+									</h3>
+									<p className="mt-1 text-sm text-secondary-500">
+										{searchTerm || updatesFilter !== "all"
+											? "Try adjusting your search filters"
+											: "No Docker images detected"}
+									</p>
+								</div>
+							) : (
+								<>
+									{/* Mobile Card Layout */}
+									<div className="md:hidden space-y-3 pb-4">
+										{filteredImages.map((image) => (
+											<div key={image.id} className="card p-4 space-y-3">
+												{/* Repository and Tag */}
+												<Link
+													to={`/docker/images/${image.id}`}
+													className="flex items-center gap-3"
+												>
+													<Package className="h-5 w-5 text-secondary-400 flex-shrink-0" />
+													<div className="flex-1 min-w-0">
+														<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
+															{image.repository}
+														</div>
+														<div className="text-sm text-secondary-500 dark:text-white truncate">
+															Tag: {image.tag}
+														</div>
+													</div>
+												</Link>
+
+												{/* Source and Updates Status */}
+												<div className="flex items-center justify-between gap-2">
+													<div>
+														{getSourceBadge(image.source, image.repository)}
+													</div>
+													<div className="flex flex-wrap items-center gap-1">
+														<UpdateStatusBadge
+															status={image.update_status}
+															checkedAt={image.update_check?.checked_at}
+															reason={image.update_check?.reason}
+														/>
+														<RecreateNeededBadge
+															count={image.containers_needing_recreate}
+														/>
+													</div>
+												</div>
+
+												{/* Containers Count */}
+												<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<div className="text-sm">
+														<span className="text-secondary-500 dark:text-white">
+															Containers:&nbsp;
+														</span>
+														<span className="text-secondary-900 dark:text-white font-semibold">
+															{image._count?.docker_containers || 0}
+														</span>
+													</div>
+												</div>
+
+												{/* Actions */}
+												<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<Link
+														to={`/docker/images/${image.id}`}
+														className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
+														title="View details"
+													>
+														<ExternalLink className="h-4 w-4" />
+														View
+													</Link>
+													<button
+														type="button"
+														onClick={() => setDeleteImageModal(image)}
+														className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 text-sm"
+														title="Delete image from inventory"
+													>
+														<Trash2 className="h-4 w-4" />
+														Delete
+													</button>
+												</div>
+											</div>
+										))}
+									</div>
+
+									{/* Desktop Table Layout */}
+									<TableShell flow className="hidden md:block">
+										<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+											<thead className="bg-secondary-50 dark:bg-secondary-700">
+												<tr>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+														<button
+															type="button"
+															onClick={() => handleSort("repository")}
+															className="th-sort"
+														>
+															Repository
+															{getSortIcon("repository")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+														<button
+															type="button"
+															onClick={() => handleSort("tag")}
+															className="th-sort"
+														>
+															Tag
+															{getSortIcon("tag")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+														Source
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+														<button
+															type="button"
+															onClick={() => handleSort("containers")}
+															className="th-sort"
+														>
+															Containers
+															{getSortIcon("containers")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+														Updates
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+														Actions
+													</th>
+												</tr>
+											</thead>
+											<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
+												{filteredImages.map((image) => (
+													<tr
+														key={image.id}
+														className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+													>
+														<td className="px-4 py-2 whitespace-nowrap max-w-xs">
+															<div className="flex items-center gap-2 min-w-0">
+																<Package className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
+																<Link
+																	to={`/docker/images/${image.id}`}
+																	className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
+																	title={image.repository}
+																>
+																	{image.repository}
+																</Link>
+															</div>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<span
+																className="badge-secondary font-mono max-w-[12rem] truncate inline-block align-middle"
+																title={image.tag}
+															>
+																{image.tag}
+															</span>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															{getSourceBadge(image.source, image.repository)}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
+															{image._count?.docker_containers || 0}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<div className="flex flex-wrap items-center gap-1">
+																<UpdateStatusBadge
+																	status={image.update_status}
+																	checkedAt={image.update_check?.checked_at}
+																	reason={image.update_check?.reason}
+																/>
+																<RecreateNeededBadge
+																	count={image.containers_needing_recreate}
+																/>
+															</div>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<div className="flex items-center gap-3">
+																<Link
+																	to={`/docker/images/${image.id}`}
+																	className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center"
+																	title="View details"
+																>
+																	<ExternalLink className="h-4 w-4" />
+																</Link>
+																<button
+																	type="button"
+																	onClick={() => setDeleteImageModal(image)}
+																	className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center"
+																	title="Delete image from inventory"
+																>
+																	<Trash2 className="h-4 w-4" />
+																</button>
+															</div>
+														</td>
+													</tr>
+												))}
+											</tbody>
+										</table>
+									</TableShell>
+								</>
+							))}
+
+						{/* Hosts Tab */}
+						{activeTab === "hosts" &&
+							(hostsLoading ? (
+								<div className="text-center py-8">
+									<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
+									<p className="mt-2 text-sm text-secondary-500">
+										Loading hosts...
+									</p>
+								</div>
+							) : hostsError ? (
+								<div className="text-center py-8">
+									<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
+									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
+										Failed to load hosts
+									</h3>
+									<p className="mt-1 text-sm text-secondary-500">
+										{formatError(hostsErrorDetail)}
+									</p>
+									<button
+										type="button"
+										onClick={() => refetchHosts()}
+										className="mt-4 btn-outline inline-flex items-center gap-2"
+									>
+										<RefreshCw className="h-4 w-4" />
+										Retry
+									</button>
+								</div>
+							) : filteredHosts.length === 0 ? (
+								<div className="text-center py-8">
+									<Server className="h-12 w-12 mx-auto text-secondary-400" />
+									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
+										No hosts found
+									</h3>
+									<p className="mt-1 text-sm text-secondary-500">
+										{searchTerm
+											? "Try adjusting your search filters"
+											: "No hosts with Docker detected"}
+									</p>
+								</div>
+							) : (
+								<>
+									{/* Mobile Card Layout */}
+									<div className="md:hidden space-y-3 pb-4">
+										{filteredHosts.map((host) => (
+											<div key={host.id} className="card p-4 space-y-3">
+												{/* Host Name */}
+												<Link
+													to={`/hosts/${host.id}`}
+													className="flex items-center gap-3"
+												>
+													<Server className="h-5 w-5 text-secondary-400 flex-shrink-0" />
+													<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
+														{host.friendly_name || host.hostname}
+													</div>
+												</Link>
+
+												{/* Stats */}
+												<div className="grid grid-cols-3 gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<div className="text-center">
+														<div className="text-xs text-secondary-500 dark:text-white">
+															Containers
+														</div>
+														<div className="text-base font-semibold text-secondary-900 dark:text-white">
+															{host.dockerStats?.totalContainers || 0}
+														</div>
+													</div>
+													<div className="text-center">
+														<div className="text-xs text-secondary-500 dark:text-white">
+															Running
+														</div>
+														<div className="text-base font-semibold text-green-600 dark:text-green-400">
+															{host.dockerStats?.runningContainers || 0}
+														</div>
+													</div>
+													<div className="text-center">
+														<div className="text-xs text-secondary-500 dark:text-white">
+															Images
+														</div>
+														<div className="text-base font-semibold text-secondary-900 dark:text-white">
+															{host.dockerStats?.totalImages || 0}
+														</div>
+													</div>
+												</div>
+
+												{/* Actions */}
+												<div className="flex items-center justify-end pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<Link
+														to={`/hosts/${host.id}`}
+														className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
+														title="View details"
+													>
+														<ExternalLink className="h-4 w-4" />
+														View
+													</Link>
+												</div>
+											</div>
+										))}
+									</div>
+
+									{/* Desktop Table Layout */}
+									<TableShell flow className="hidden md:block">
+										<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+											<thead className="bg-secondary-50 dark:bg-secondary-700">
+												<tr>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("name")}
+															className="th-sort"
+														>
+															Host Name
+															{getSortIcon("name")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("containers")}
+															className="th-sort"
+														>
+															Containers
+															{getSortIcon("containers")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														Running
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("images")}
+															className="th-sort"
+														>
+															Images
+															{getSortIcon("images")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														Actions
+													</th>
+												</tr>
+											</thead>
+											<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
+												{filteredHosts.map((host) => (
+													<tr
+														key={host.id}
+														className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+													>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<div className="flex items-center gap-2">
+																<Server className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
+																<Link
+																	to={`/hosts/${host.id}`}
+																	className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
+																>
+																	{host.friendly_name || host.hostname}
+																</Link>
+															</div>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
+															{host.dockerStats?.totalContainers || 0}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-green-600 dark:text-green-400 font-medium">
+															{host.dockerStats?.runningContainers || 0}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
+															{host.dockerStats?.totalImages || 0}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center">
+															<Link
+																to={`/hosts/${host.id}`}
 																className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1"
 																title="View details"
 															>
 																<ExternalLink className="h-4 w-4" />
 															</Link>
-															<button
-																type="button"
-																onClick={() =>
-																	setDeleteContainerModal(container)
-																}
-																className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center"
-																title="Delete container from inventory"
-															>
-																<Trash2 className="h-4 w-4" />
-															</button>
-														</div>
-													</td>
-												</tr>
-											))}
-										</tbody>
-									</table>
+														</td>
+													</tr>
+												))}
+											</tbody>
+										</table>
+									</TableShell>
+								</>
+							))}
+
+						{/* Volumes Tab */}
+						{activeTab === "volumes" &&
+							(volumesLoading ? (
+								<div className="text-center py-8">
+									<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
+									<p className="mt-2 text-sm text-secondary-500">
+										Loading volumes...
+									</p>
 								</div>
-							</>
-						))}
-
-					{/* Images Tab */}
-					{activeTab === "images" &&
-						(imagesLoading ? (
-							<div className="text-center py-8">
-								<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
-								<p className="mt-2 text-sm text-secondary-500">
-									Loading images...
-								</p>
-							</div>
-						) : filteredImages.length === 0 ? (
-							<div className="text-center py-8">
-								<Package className="h-12 w-12 mx-auto text-secondary-400" />
-								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-									No images found
-								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
-									{searchTerm || updatesFilter !== "all"
-										? "Try adjusting your search filters"
-										: "No Docker images detected"}
-								</p>
-							</div>
-						) : (
-							<>
-								{/* Mobile Card Layout */}
-								<div className="md:hidden space-y-3 pb-4">
-									{filteredImages.map((image) => (
-										<div key={image.id} className="card p-4 space-y-3">
-											{/* Repository and Tag */}
-											<Link
-												to={`/docker/images/${image.id}`}
-												className="flex items-center gap-3"
-											>
-												<Package className="h-5 w-5 text-secondary-400 flex-shrink-0" />
-												<div className="flex-1 min-w-0">
-													<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
-														{image.repository}
-													</div>
-													<div className="text-sm text-secondary-500 dark:text-white truncate">
-														Tag: {image.tag}
-													</div>
-												</div>
-											</Link>
-
-											{/* Source and Updates Status */}
-											<div className="flex items-center justify-between gap-2">
-												<div>
-													{getSourceBadge(image.source, image.repository)}
-												</div>
-												<div className="flex flex-wrap items-center gap-1">
-													<UpdateStatusBadge
-														status={image.update_status}
-														checkedAt={image.update_check?.checked_at}
-														reason={image.update_check?.reason}
-													/>
-													<RecreateNeededBadge
-														count={image.containers_needing_recreate}
-													/>
-												</div>
-											</div>
-
-											{/* Containers Count */}
-											<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600">
-												<div className="text-sm">
-													<span className="text-secondary-500 dark:text-white">
-														Containers:&nbsp;
-													</span>
-													<span className="text-secondary-900 dark:text-white font-semibold">
-														{image._count?.docker_containers || 0}
-													</span>
-												</div>
-											</div>
-
-											{/* Actions */}
-											<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-												<Link
-													to={`/docker/images/${image.id}`}
-													className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
-													title="View details"
-												>
-													<ExternalLink className="h-4 w-4" />
-													View
-												</Link>
-												<button
-													type="button"
-													onClick={() => setDeleteImageModal(image)}
-													className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 text-sm"
-													title="Delete image from inventory"
-												>
-													<Trash2 className="h-4 w-4" />
-													Delete
-												</button>
-											</div>
-										</div>
-									))}
+							) : volumesError ? (
+								<div className="text-center py-8">
+									<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
+									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
+										Failed to load volumes
+									</h3>
+									<p className="mt-1 text-sm text-secondary-500">
+										{formatError(volumesErrorDetail)}
+									</p>
+									<button
+										type="button"
+										onClick={() => refetchVolumes()}
+										className="mt-4 btn-outline inline-flex items-center gap-2"
+									>
+										<RefreshCw className="h-4 w-4" />
+										Retry
+									</button>
 								</div>
-
-								{/* Desktop Table Layout */}
-								<div className="hidden md:block table-shell">
-									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-										<thead className="bg-secondary-50 dark:bg-secondary-700">
-											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
-													<button
-														type="button"
-														onClick={() => handleSort("repository")}
-														className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
-													>
-														Repository
-														{getSortIcon("repository")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
-													<button
-														type="button"
-														onClick={() => handleSort("tag")}
-														className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
-													>
-														Tag
-														{getSortIcon("tag")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
-													Source
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
-													<button
-														type="button"
-														onClick={() => handleSort("containers")}
-														className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
-													>
-														Containers
-														{getSortIcon("containers")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
-													Updates
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
-													Actions
-												</th>
-											</tr>
-										</thead>
-										<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-											{filteredImages.map((image) => (
-												<tr
-													key={image.id}
-													className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
-												>
-													<td className="px-4 py-2 whitespace-nowrap max-w-xs">
-														<div className="flex items-center gap-2 min-w-0">
-															<Package className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
-															<Link
-																to={`/docker/images/${image.id}`}
-																className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
-																title={image.repository}
-															>
-																{image.repository}
-															</Link>
-														</div>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<span
-															className="badge-secondary font-mono max-w-[12rem] truncate inline-block align-middle"
-															title={image.tag}
-														>
-															{image.tag}
-														</span>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
-														{getSourceBadge(image.source, image.repository)}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
-														{image._count?.docker_containers || 0}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<div className="flex flex-wrap items-center gap-1">
-															<UpdateStatusBadge
-																status={image.update_status}
-																checkedAt={image.update_check?.checked_at}
-																reason={image.update_check?.reason}
-															/>
-															<RecreateNeededBadge
-																count={image.containers_needing_recreate}
-															/>
-														</div>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<div className="flex items-center gap-3">
-															<Link
-																to={`/docker/images/${image.id}`}
-																className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center"
-																title="View details"
-															>
-																<ExternalLink className="h-4 w-4" />
-															</Link>
-															<button
-																type="button"
-																onClick={() => setDeleteImageModal(image)}
-																className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center"
-																title="Delete image from inventory"
-															>
-																<Trash2 className="h-4 w-4" />
-															</button>
-														</div>
-													</td>
-												</tr>
-											))}
-										</tbody>
-									</table>
+							) : filteredVolumes.length === 0 ? (
+								<div className="text-center py-8">
+									<HardDrive className="h-12 w-12 mx-auto text-secondary-400" />
+									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
+										No volumes found
+									</h3>
+									<p className="mt-1 text-sm text-secondary-500">
+										{searchTerm
+											? "Try adjusting your search filters"
+											: "No Docker volumes detected"}
+									</p>
 								</div>
-							</>
-						))}
-
-					{/* Hosts Tab */}
-					{activeTab === "hosts" &&
-						(hostsLoading ? (
-							<div className="text-center py-8">
-								<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
-								<p className="mt-2 text-sm text-secondary-500">
-									Loading hosts...
-								</p>
-							</div>
-						) : hostsError ? (
-							<div className="text-center py-8">
-								<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
-								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-									Failed to load hosts
-								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
-									{formatError(hostsErrorDetail)}
-								</p>
-								<button
-									type="button"
-									onClick={() => refetchHosts()}
-									className="mt-4 btn-outline inline-flex items-center gap-2"
-								>
-									<RefreshCw className="h-4 w-4" />
-									Retry
-								</button>
-							</div>
-						) : filteredHosts.length === 0 ? (
-							<div className="text-center py-8">
-								<Server className="h-12 w-12 mx-auto text-secondary-400" />
-								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-									No hosts found
-								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
-									{searchTerm
-										? "Try adjusting your search filters"
-										: "No hosts with Docker detected"}
-								</p>
-							</div>
-						) : (
-							<>
-								{/* Mobile Card Layout */}
-								<div className="md:hidden space-y-3 pb-4">
-									{filteredHosts.map((host) => (
-										<div key={host.id} className="card p-4 space-y-3">
-											{/* Host Name */}
-											<Link
-												to={`/hosts/${host.id}`}
-												className="flex items-center gap-3"
-											>
-												<Server className="h-5 w-5 text-secondary-400 flex-shrink-0" />
-												<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
-													{host.friendly_name || host.hostname}
-												</div>
-											</Link>
-
-											{/* Stats */}
-											<div className="grid grid-cols-3 gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-												<div className="text-center">
-													<div className="text-xs text-secondary-500 dark:text-white">
-														Containers
-													</div>
-													<div className="text-base font-semibold text-secondary-900 dark:text-white">
-														{host.dockerStats?.totalContainers || 0}
-													</div>
-												</div>
-												<div className="text-center">
-													<div className="text-xs text-secondary-500 dark:text-white">
-														Running
-													</div>
-													<div className="text-base font-semibold text-green-600 dark:text-green-400">
-														{host.dockerStats?.runningContainers || 0}
-													</div>
-												</div>
-												<div className="text-center">
-													<div className="text-xs text-secondary-500 dark:text-white">
-														Images
-													</div>
-													<div className="text-base font-semibold text-secondary-900 dark:text-white">
-														{host.dockerStats?.totalImages || 0}
-													</div>
-												</div>
-											</div>
-
-											{/* Actions */}
-											<div className="flex items-center justify-end pt-2 border-t border-secondary-200 dark:border-secondary-600">
-												<Link
-													to={`/hosts/${host.id}`}
-													className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
-													title="View details"
-												>
-													<ExternalLink className="h-4 w-4" />
-													View
-												</Link>
-											</div>
-										</div>
-									))}
-								</div>
-
-								{/* Desktop Table Layout */}
-								<div className="hidden md:block table-shell">
-									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-										<thead className="bg-secondary-50 dark:bg-secondary-700">
-											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("name")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Host Name
-														{getSortIcon("name")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("containers")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Containers
-														{getSortIcon("containers")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													Running
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("images")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Images
-														{getSortIcon("images")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													Actions
-												</th>
-											</tr>
-										</thead>
-										<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-											{filteredHosts.map((host) => (
-												<tr
-													key={host.id}
-													className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
-												>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<div className="flex items-center gap-2">
-															<Server className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
-															<Link
-																to={`/hosts/${host.id}`}
-																className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
-															>
-																{host.friendly_name || host.hostname}
-															</Link>
-														</div>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
-														{host.dockerStats?.totalContainers || 0}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-green-600 dark:text-green-400 font-medium">
-														{host.dockerStats?.runningContainers || 0}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
-														{host.dockerStats?.totalImages || 0}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center">
-														<Link
-															to={`/hosts/${host.id}`}
-															className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1"
-															title="View details"
-														>
-															<ExternalLink className="h-4 w-4" />
-														</Link>
-													</td>
-												</tr>
-											))}
-										</tbody>
-									</table>
-								</div>
-							</>
-						))}
-
-					{/* Volumes Tab */}
-					{activeTab === "volumes" &&
-						(volumesLoading ? (
-							<div className="text-center py-8">
-								<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
-								<p className="mt-2 text-sm text-secondary-500">
-									Loading volumes...
-								</p>
-							</div>
-						) : volumesError ? (
-							<div className="text-center py-8">
-								<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
-								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-									Failed to load volumes
-								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
-									{formatError(volumesErrorDetail)}
-								</p>
-								<button
-									type="button"
-									onClick={() => refetchVolumes()}
-									className="mt-4 btn-outline inline-flex items-center gap-2"
-								>
-									<RefreshCw className="h-4 w-4" />
-									Retry
-								</button>
-							</div>
-						) : filteredVolumes.length === 0 ? (
-							<div className="text-center py-8">
-								<HardDrive className="h-12 w-12 mx-auto text-secondary-400" />
-								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-									No volumes found
-								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
-									{searchTerm
-										? "Try adjusting your search filters"
-										: "No Docker volumes detected"}
-								</p>
-							</div>
-						) : (
-							<>
-								{/* Mobile Card Layout */}
-								<div className="md:hidden space-y-3 pb-4">
-									{filteredVolumes.map((volume) => (
-										<div key={volume.id} className="card p-4 space-y-3">
-											{/* Volume Name */}
-											<Link
-												to={`/docker/volumes/${volume.id}`}
-												className="flex items-center gap-3"
-											>
-												<HardDrive className="h-5 w-5 text-secondary-400 flex-shrink-0" />
-												<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
-													{volume.name}
-												</div>
-											</Link>
-
-											{/* Driver and In Use Status */}
-											<div className="flex items-center justify-between gap-2">
-												<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-													{volume.driver}
-												</span>
-												{volume.ref_count > 0 ? (
-													<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-														{volume.ref_count} container
-														{volume.ref_count !== 1 ? "s" : ""}
-													</span>
-												) : (
-													<span className="text-xs text-secondary-400 dark:text-white">
-														Unused
-													</span>
-												)}
-											</div>
-
-											{/* Size and Host Info */}
-											<div className="space-y-2 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-												{volume.size_bytes && (
-													<div className="text-sm">
-														<span className="text-secondary-500 dark:text-white">
-															Size:&nbsp;
-														</span>
-														<span className="text-secondary-900 dark:text-white">
-															{(
-																Number(volume.size_bytes) /
-																1024 /
-																1024 /
-																1024
-															).toFixed(2)}{" "}
-															GB
-														</span>
-													</div>
-												)}
-												<div className="text-sm">
-													<span className="text-secondary-500 dark:text-white">
-														Host:&nbsp;
-													</span>
-													<Link
-														to={`/hosts/${volume.host_id}`}
-														className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400"
-													>
-														{volume.hosts?.friendly_name ||
-															volume.hosts?.hostname ||
-															"Unknown"}
-													</Link>
-												</div>
-											</div>
-
-											{/* Actions */}
-											<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+							) : (
+								<>
+									{/* Mobile Card Layout */}
+									<div className="md:hidden space-y-3 pb-4">
+										{filteredVolumes.map((volume) => (
+											<div key={volume.id} className="card p-4 space-y-3">
+												{/* Volume Name */}
 												<Link
 													to={`/docker/volumes/${volume.id}`}
-													className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
-													title="View details"
+													className="flex items-center gap-3"
 												>
-													<ExternalLink className="h-4 w-4" />
-													View
+													<HardDrive className="h-5 w-5 text-secondary-400 flex-shrink-0" />
+													<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
+														{volume.name}
+													</div>
 												</Link>
-												<button
-													type="button"
-													onClick={() => setDeleteVolumeModal(volume)}
-													className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 text-sm"
-													title="Delete from inventory"
-												>
-													<Trash2 className="h-4 w-4" />
-													Delete
-												</button>
-											</div>
-										</div>
-									))}
-								</div>
 
-								{/* Desktop Table Layout */}
-								<div className="hidden md:block table-shell">
-									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-										<thead className="bg-secondary-50 dark:bg-secondary-700">
-											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("name")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Volume Name
-														{getSortIcon("name")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("driver")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Driver
-														{getSortIcon("driver")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("size")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Size
-														{getSortIcon("size")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("ref_count")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														In Use
-														{getSortIcon("ref_count")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("host")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Host
-														{getSortIcon("host")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													Actions
-												</th>
-											</tr>
-										</thead>
-										<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-											{filteredVolumes.map((volume) => (
-												<tr
-													key={volume.id}
-													className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
-												>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<div className="flex items-center gap-2">
-															<HardDrive className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
-															<Link
-																to={`/docker/volumes/${volume.id}`}
-																className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
-															>
-																{volume.name}
-															</Link>
-														</div>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-															{volume.driver}
+												{/* Driver and In Use Status */}
+												<div className="flex items-center justify-between gap-2">
+													<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
+														{volume.driver}
+													</span>
+													{volume.ref_count > 0 ? (
+														<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+															{volume.ref_count} container
+															{volume.ref_count !== 1 ? "s" : ""}
 														</span>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
-														{volume.size_bytes
-															? `${(Number(volume.size_bytes) / 1024 / 1024 / 1024).toFixed(2)} GB`
-															: "-"}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
-														{volume.ref_count > 0 ? (
-															<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-																{volume.ref_count} container
-																{volume.ref_count !== 1 ? "s" : ""}
+													) : (
+														<span className="text-xs text-secondary-400 dark:text-white">
+															Unused
+														</span>
+													)}
+												</div>
+
+												{/* Size and Host Info */}
+												<div className="space-y-2 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													{volume.size_bytes && (
+														<div className="text-sm">
+															<span className="text-secondary-500 dark:text-white">
+																Size:&nbsp;
 															</span>
-														) : (
-															<span className="text-secondary-400 dark:text-white">
-																Unused
+															<span className="text-secondary-900 dark:text-white">
+																{(
+																	Number(volume.size_bytes) /
+																	1024 /
+																	1024 /
+																	1024
+																).toFixed(2)}{" "}
+																GB
 															</span>
-														)}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
+														</div>
+													)}
+													<div className="text-sm">
+														<span className="text-secondary-500 dark:text-white">
+															Host:&nbsp;
+														</span>
 														<Link
 															to={`/hosts/${volume.host_id}`}
-															className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+															className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400"
 														>
 															{volume.hosts?.friendly_name ||
 																volume.hosts?.hostname ||
 																"Unknown"}
 														</Link>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center">
-														<div className="flex items-center justify-center gap-2">
-															<Link
-																to={`/docker/volumes/${volume.id}`}
-																className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1"
-																title="View details"
-															>
-																<ExternalLink className="h-4 w-4" />
-															</Link>
-															<button
-																type="button"
-																onClick={() => setDeleteVolumeModal(volume)}
-																className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"
-																title="Delete from inventory"
-															>
-																<Trash2 className="h-4 w-4" />
-															</button>
-														</div>
-													</td>
-												</tr>
-											))}
-										</tbody>
-									</table>
-								</div>
-							</>
-						))}
-
-					{/* Networks Tab */}
-					{activeTab === "networks" &&
-						(networksLoading ? (
-							<div className="text-center py-8">
-								<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
-								<p className="mt-2 text-sm text-secondary-500">
-									Loading networks...
-								</p>
-							</div>
-						) : networksError ? (
-							<div className="text-center py-8">
-								<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
-								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-									Failed to load networks
-								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
-									{formatError(networksErrorDetail)}
-								</p>
-								<button
-									type="button"
-									onClick={() => refetchNetworks()}
-									className="mt-4 btn-outline inline-flex items-center gap-2"
-								>
-									<RefreshCw className="h-4 w-4" />
-									Retry
-								</button>
-							</div>
-						) : filteredNetworks.length === 0 ? (
-							<div className="text-center py-8">
-								<Network className="h-12 w-12 mx-auto text-secondary-400" />
-								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-									No networks found
-								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
-									{searchTerm
-										? "Try adjusting your search filters"
-										: "No Docker networks detected"}
-								</p>
-							</div>
-						) : (
-							<>
-								{/* Mobile Card Layout */}
-								<div className="md:hidden space-y-3 pb-4">
-									{filteredNetworks.map((network) => (
-										<div key={network.id} className="card p-4 space-y-3">
-											{/* Network Name */}
-											<Link
-												to={`/docker/networks/${network.id}`}
-												className="flex items-center gap-3"
-											>
-												<Network className="h-5 w-5 text-secondary-400 flex-shrink-0" />
-												<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
-													{network.name}
+													</div>
 												</div>
-											</Link>
 
-											{/* Driver, Scope, and Containers */}
-											<div className="flex flex-wrap items-center gap-2">
-												<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-													{network.driver}
-												</span>
-												<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200">
-													{network.scope}
-												</span>
-												{network.container_count > 0 && (
-													<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-														{network.container_count} container
-														{network.container_count !== 1 ? "s" : ""}
-													</span>
-												)}
-											</div>
-
-											{/* Flags */}
-											{(network.internal ||
-												network.ipv6_enabled ||
-												network.ingress) && (
-												<div className="flex items-center gap-1">
-													{network.internal && (
-														<span
-															className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200"
-															title="Internal"
-														>
-															I
-														</span>
-													)}
-													{network.ipv6_enabled && (
-														<span
-															className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200"
-															title="IPv6 Enabled"
-														>
-															6
-														</span>
-													)}
-													{network.ingress && (
-														<span
-															className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-															title="Swarm Ingress"
-														>
-															S
-														</span>
-													)}
-												</div>
-											)}
-
-											{/* Host Info */}
-											<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600">
-												<div className="text-sm">
-													<span className="text-secondary-500 dark:text-white">
-														Host:&nbsp;
-													</span>
+												{/* Actions */}
+												<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 													<Link
-														to={`/hosts/${network.host_id}`}
-														className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400"
+														to={`/docker/volumes/${volume.id}`}
+														className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
+														title="View details"
 													>
-														{network.hosts?.friendly_name ||
-															network.hosts?.hostname ||
-															"Unknown"}
+														<ExternalLink className="h-4 w-4" />
+														View
 													</Link>
+													<button
+														type="button"
+														onClick={() => setDeleteVolumeModal(volume)}
+														className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 text-sm"
+														title="Delete from inventory"
+													>
+														<Trash2 className="h-4 w-4" />
+														Delete
+													</button>
 												</div>
 											</div>
+										))}
+									</div>
 
-											{/* Actions */}
-											<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+									{/* Desktop Table Layout */}
+									<TableShell flow className="hidden md:block">
+										<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+											<thead className="bg-secondary-50 dark:bg-secondary-700">
+												<tr>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("name")}
+															className="th-sort"
+														>
+															Volume Name
+															{getSortIcon("name")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("driver")}
+															className="th-sort"
+														>
+															Driver
+															{getSortIcon("driver")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("size")}
+															className="th-sort"
+														>
+															Size
+															{getSortIcon("size")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("ref_count")}
+															className="th-sort"
+														>
+															In Use
+															{getSortIcon("ref_count")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("host")}
+															className="th-sort"
+														>
+															Host
+															{getSortIcon("host")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														Actions
+													</th>
+												</tr>
+											</thead>
+											<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
+												{filteredVolumes.map((volume) => (
+													<tr
+														key={volume.id}
+														className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+													>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<div className="flex items-center gap-2">
+																<HardDrive className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
+																<Link
+																	to={`/docker/volumes/${volume.id}`}
+																	className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
+																>
+																	{volume.name}
+																</Link>
+															</div>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
+																{volume.driver}
+															</span>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
+															{volume.size_bytes
+																? `${(Number(volume.size_bytes) / 1024 / 1024 / 1024).toFixed(2)} GB`
+																: "-"}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
+															{volume.ref_count > 0 ? (
+																<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+																	{volume.ref_count} container
+																	{volume.ref_count !== 1 ? "s" : ""}
+																</span>
+															) : (
+																<span className="text-secondary-400 dark:text-white">
+																	Unused
+																</span>
+															)}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<Link
+																to={`/hosts/${volume.host_id}`}
+																className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+															>
+																{volume.hosts?.friendly_name ||
+																	volume.hosts?.hostname ||
+																	"Unknown"}
+															</Link>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center">
+															<div className="flex items-center justify-center gap-2">
+																<Link
+																	to={`/docker/volumes/${volume.id}`}
+																	className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1"
+																	title="View details"
+																>
+																	<ExternalLink className="h-4 w-4" />
+																</Link>
+																<button
+																	type="button"
+																	onClick={() => setDeleteVolumeModal(volume)}
+																	className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"
+																	title="Delete from inventory"
+																>
+																	<Trash2 className="h-4 w-4" />
+																</button>
+															</div>
+														</td>
+													</tr>
+												))}
+											</tbody>
+										</table>
+									</TableShell>
+								</>
+							))}
+
+						{/* Networks Tab */}
+						{activeTab === "networks" &&
+							(networksLoading ? (
+								<div className="text-center py-8">
+									<RefreshCw className="h-8 w-8 animate-spin mx-auto text-secondary-400" />
+									<p className="mt-2 text-sm text-secondary-500">
+										Loading networks...
+									</p>
+								</div>
+							) : networksError ? (
+								<div className="text-center py-8">
+									<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
+									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
+										Failed to load networks
+									</h3>
+									<p className="mt-1 text-sm text-secondary-500">
+										{formatError(networksErrorDetail)}
+									</p>
+									<button
+										type="button"
+										onClick={() => refetchNetworks()}
+										className="mt-4 btn-outline inline-flex items-center gap-2"
+									>
+										<RefreshCw className="h-4 w-4" />
+										Retry
+									</button>
+								</div>
+							) : filteredNetworks.length === 0 ? (
+								<div className="text-center py-8">
+									<Network className="h-12 w-12 mx-auto text-secondary-400" />
+									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
+										No networks found
+									</h3>
+									<p className="mt-1 text-sm text-secondary-500">
+										{searchTerm
+											? "Try adjusting your search filters"
+											: "No Docker networks detected"}
+									</p>
+								</div>
+							) : (
+								<>
+									{/* Mobile Card Layout */}
+									<div className="md:hidden space-y-3 pb-4">
+										{filteredNetworks.map((network) => (
+											<div key={network.id} className="card p-4 space-y-3">
+												{/* Network Name */}
 												<Link
 													to={`/docker/networks/${network.id}`}
-													className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
-													title="View details"
+													className="flex items-center gap-3"
 												>
-													<ExternalLink className="h-4 w-4" />
-													View
+													<Network className="h-5 w-5 text-secondary-400 flex-shrink-0" />
+													<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 truncate">
+														{network.name}
+													</div>
 												</Link>
-												<button
-													type="button"
-													onClick={() => setDeleteNetworkModal(network)}
-													className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 text-sm"
-													title="Delete from inventory"
-												>
-													<Trash2 className="h-4 w-4" />
-													Delete
-												</button>
-											</div>
-										</div>
-									))}
-								</div>
 
-								{/* Desktop Table Layout */}
-								<div className="hidden md:block table-shell">
-									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-										<thead className="bg-secondary-50 dark:bg-secondary-700">
-											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("name")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Network Name
-														{getSortIcon("name")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("driver")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Driver
-														{getSortIcon("driver")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													Scope
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("containers")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Containers
-														{getSortIcon("containers")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													Flags
-												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
-													<button
-														type="button"
-														onClick={() => handleSort("host")}
-														className="flex items-center gap-2 hover:text-secondary-700"
-													>
-														Host
-														{getSortIcon("host")}
-													</button>
-												</th>
-												<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
-													Actions
-												</th>
-											</tr>
-										</thead>
-										<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-											{filteredNetworks.map((network) => (
-												<tr
-													key={network.id}
-													className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
-												>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<div className="flex items-center gap-2">
-															<Network className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
-															<Link
-																to={`/docker/networks/${network.id}`}
-																className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
+												{/* Driver, Scope, and Containers */}
+												<div className="flex flex-wrap items-center gap-2">
+													<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
+														{network.driver}
+													</span>
+													<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200">
+														{network.scope}
+													</span>
+													{network.container_count > 0 && (
+														<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+															{network.container_count} container
+															{network.container_count !== 1 ? "s" : ""}
+														</span>
+													)}
+												</div>
+
+												{/* Flags */}
+												{(network.internal ||
+													network.ipv6_enabled ||
+													network.ingress) && (
+													<div className="flex items-center gap-1">
+														{network.internal && (
+															<span
+																className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200"
+																title="Internal"
 															>
-																{network.name}
-															</Link>
-														</div>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
-														<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-															{network.driver}
-														</span>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center">
-														<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200">
-															{network.scope}
-														</span>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
-														{network.container_count > 0 ? (
-															<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-																{network.container_count}
-															</span>
-														) : (
-															<span className="text-secondary-400 dark:text-white">
-																0
+																I
 															</span>
 														)}
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center">
-														<div className="flex items-center justify-center gap-1">
-															{network.internal && (
-																<span
-																	className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200"
-																	title="Internal"
-																>
-																	I
-																</span>
-															)}
-															{network.ipv6_enabled && (
-																<span
-																	className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200"
-																	title="IPv6 Enabled"
-																>
-																	6
-																</span>
-															)}
-															{network.ingress && (
-																<span
-																	className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-																	title="Swarm Ingress"
-																>
-																	S
-																</span>
-															)}
-															{!network.internal &&
-																!network.ipv6_enabled &&
-																!network.ingress && (
-																	<span className="text-secondary-400 dark:text-white text-xs">
-																		-
-																	</span>
-																)}
-														</div>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap">
+														{network.ipv6_enabled && (
+															<span
+																className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200"
+																title="IPv6 Enabled"
+															>
+																6
+															</span>
+														)}
+														{network.ingress && (
+															<span
+																className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
+																title="Swarm Ingress"
+															>
+																S
+															</span>
+														)}
+													</div>
+												)}
+
+												{/* Host Info */}
+												<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<div className="text-sm">
+														<span className="text-secondary-500 dark:text-white">
+															Host:&nbsp;
+														</span>
 														<Link
 															to={`/hosts/${network.host_id}`}
-															className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+															className="text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400"
 														>
 															{network.hosts?.friendly_name ||
 																network.hosts?.hostname ||
 																"Unknown"}
 														</Link>
-													</td>
-													<td className="px-4 py-2 whitespace-nowrap text-center">
-														<div className="flex items-center justify-center gap-2">
-															<Link
-																to={`/docker/networks/${network.id}`}
-																className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1"
-																title="View details"
-															>
-																<ExternalLink className="h-4 w-4" />
-															</Link>
-															<button
-																type="button"
-																onClick={() => setDeleteNetworkModal(network)}
-																className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"
-																title="Delete from inventory"
-															>
-																<Trash2 className="h-4 w-4" />
-															</button>
-														</div>
-													</td>
+													</div>
+												</div>
+
+												{/* Actions */}
+												<div className="flex items-center justify-end gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
+													<Link
+														to={`/docker/networks/${network.id}`}
+														className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1 text-sm"
+														title="View details"
+													>
+														<ExternalLink className="h-4 w-4" />
+														View
+													</Link>
+													<button
+														type="button"
+														onClick={() => setDeleteNetworkModal(network)}
+														className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 text-sm"
+														title="Delete from inventory"
+													>
+														<Trash2 className="h-4 w-4" />
+														Delete
+													</button>
+												</div>
+											</div>
+										))}
+									</div>
+
+									{/* Desktop Table Layout */}
+									<TableShell flow className="hidden md:block">
+										<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+											<thead className="bg-secondary-50 dark:bg-secondary-700">
+												<tr>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("name")}
+															className="th-sort"
+														>
+															Network Name
+															{getSortIcon("name")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("driver")}
+															className="th-sort"
+														>
+															Driver
+															{getSortIcon("driver")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														Scope
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("containers")}
+															className="th-sort"
+														>
+															Containers
+															{getSortIcon("containers")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														Flags
+													</th>
+													<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+														<button
+															type="button"
+															onClick={() => handleSort("host")}
+															className="th-sort"
+														>
+															Host
+															{getSortIcon("host")}
+														</button>
+													</th>
+													<th className="px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white">
+														Actions
+													</th>
 												</tr>
-											))}
-										</tbody>
-									</table>
-								</div>
-							</>
-						))}
+											</thead>
+											<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
+												{filteredNetworks.map((network) => (
+													<tr
+														key={network.id}
+														className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+													>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<div className="flex items-center gap-2">
+																<Network className="h-4 w-4 text-secondary-400 dark:text-white flex-shrink-0" />
+																<Link
+																	to={`/docker/networks/${network.id}`}
+																	className="text-sm font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 truncate"
+																>
+																	{network.name}
+																</Link>
+															</div>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
+																{network.driver}
+															</span>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center">
+															<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200">
+																{network.scope}
+															</span>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center text-sm text-secondary-900 dark:text-white">
+															{network.container_count > 0 ? (
+																<span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+																	{network.container_count}
+																</span>
+															) : (
+																<span className="text-secondary-400 dark:text-white">
+																	0
+																</span>
+															)}
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center">
+															<div className="flex items-center justify-center gap-1">
+																{network.internal && (
+																	<span
+																		className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200"
+																		title="Internal"
+																	>
+																		I
+																	</span>
+																)}
+																{network.ipv6_enabled && (
+																	<span
+																		className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200"
+																		title="IPv6 Enabled"
+																	>
+																		6
+																	</span>
+																)}
+																{network.ingress && (
+																	<span
+																		className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
+																		title="Swarm Ingress"
+																	>
+																		S
+																	</span>
+																)}
+																{!network.internal &&
+																	!network.ipv6_enabled &&
+																	!network.ingress && (
+																		<span className="text-secondary-400 dark:text-white text-xs">
+																			-
+																		</span>
+																	)}
+															</div>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap">
+															<Link
+																to={`/hosts/${network.host_id}`}
+																className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+															>
+																{network.hosts?.friendly_name ||
+																	network.hosts?.hostname ||
+																	"Unknown"}
+															</Link>
+														</td>
+														<td className="px-4 py-2 whitespace-nowrap text-center">
+															<div className="flex items-center justify-center gap-2">
+																<Link
+																	to={`/docker/networks/${network.id}`}
+																	className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 inline-flex items-center gap-1"
+																	title="View details"
+																>
+																	<ExternalLink className="h-4 w-4" />
+																</Link>
+																<button
+																	type="button"
+																	onClick={() => setDeleteNetworkModal(network)}
+																	className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"
+																	title="Delete from inventory"
+																>
+																	<Trash2 className="h-4 w-4" />
+																</button>
+															</div>
+														</td>
+													</tr>
+												))}
+											</tbody>
+										</table>
+									</TableShell>
+								</>
+							))}
+					</div>
+					<ScrollFades scrollerRef={tabScrollerRef} />
 				</div>
 			</div>
 
@@ -2442,7 +2448,7 @@ function StacksView({ containers, getStatusBadge }) {
 			</div>
 
 			{/* Desktop table */}
-			<div className="hidden md:block table-shell">
+			<TableShell flow className="hidden md:block">
 				<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
@@ -2527,7 +2533,10 @@ function StacksView({ containers, getStatusBadge }) {
 									{isExpanded && (
 										<tr>
 											<td colSpan={5} className="p-0">
-												<div className="table-shell bg-secondary-50 dark:bg-secondary-700/30 border-t border-secondary-200 dark:border-secondary-600">
+												<TableShell
+													unbounded
+													className="bg-secondary-50 dark:bg-secondary-700/30 border-t border-secondary-200 dark:border-secondary-600"
+												>
 													<table className="min-w-full">
 														<tbody className="divide-y divide-secondary-100 dark:divide-secondary-700">
 															{stackContainers.map((container) => (
@@ -2563,7 +2572,7 @@ function StacksView({ containers, getStatusBadge }) {
 															))}
 														</tbody>
 													</table>
-												</div>
+												</TableShell>
 											</td>
 										</tr>
 									)}
@@ -2625,7 +2634,7 @@ function StacksView({ containers, getStatusBadge }) {
 						)}
 					</tbody>
 				</table>
-			</div>
+			</TableShell>
 
 			{/* Mobile cards */}
 			<div className="md:hidden space-y-3 pb-4">

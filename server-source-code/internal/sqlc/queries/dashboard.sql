@@ -111,6 +111,28 @@ WITH base_hosts AS (
         sqlc.narg('filter')::text IS DISTINCT FROM 'selected'
         OR h.id = ANY(sqlc.arg('selected_ids')::text[])
     )
+    AND (COALESCE(cardinality(sqlc.arg('f_os')::text[]), 0) = 0 OR lower(h.os_type) = ANY(sqlc.arg('f_os')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_os_version')::text[]), 0) = 0 OR COALESCE(h.os_version, '') = ANY(sqlc.arg('f_os_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_agent_version')::text[]), 0) = 0 OR COALESCE(h.agent_version, '') = ANY(sqlc.arg('f_agent_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_config_version')::text[]), 0) = 0 OR COALESCE(h.config_version, '') = ANY(sqlc.arg('f_config_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_ssg_version')::text[]), 0) = 0 OR COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ANY(sqlc.arg('f_ssg_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_auto_update')::boolean[]), 0) = 0 OR h.auto_update = ANY(sqlc.arg('f_auto_update')::boolean[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_needs_reboot')::boolean[]), 0) = 0 OR COALESCE(h.needs_reboot, false) = ANY(sqlc.arg('f_needs_reboot')::boolean[]))
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_group')::text[]), 0) = 0
+        OR EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = ANY(sqlc.arg('f_group')::text[]))
+        OR ('~none' = ANY(sqlc.arg('f_group')::text[]) AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+    )
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_integrations')::text[]), 0) = 0
+        OR ('docker' = ANY(sqlc.arg('f_integrations')::text[]) AND h.docker_enabled)
+        OR ('compliance' = ANY(sqlc.arg('f_integrations')::text[]) AND h.compliance_enabled)
+        OR ('none' = ANY(sqlc.arg('f_integrations')::text[]) AND NOT h.docker_enabled AND NOT h.compliance_enabled)
+    )
+    AND (sqlc.narg('f_name')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('f_name') || '%')
+    AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
+    AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
+    AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
 ),
 hp_counts AS (
     SELECT hp.host_id,
@@ -258,6 +280,28 @@ WITH base_hosts AS (
         sqlc.narg('filter')::text IS DISTINCT FROM 'selected'
         OR h.id = ANY(sqlc.arg('selected_ids')::text[])
     )
+    AND (COALESCE(cardinality(sqlc.arg('f_os')::text[]), 0) = 0 OR lower(h.os_type) = ANY(sqlc.arg('f_os')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_os_version')::text[]), 0) = 0 OR COALESCE(h.os_version, '') = ANY(sqlc.arg('f_os_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_agent_version')::text[]), 0) = 0 OR COALESCE(h.agent_version, '') = ANY(sqlc.arg('f_agent_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_config_version')::text[]), 0) = 0 OR COALESCE(h.config_version, '') = ANY(sqlc.arg('f_config_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_ssg_version')::text[]), 0) = 0 OR COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ANY(sqlc.arg('f_ssg_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_auto_update')::boolean[]), 0) = 0 OR h.auto_update = ANY(sqlc.arg('f_auto_update')::boolean[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_needs_reboot')::boolean[]), 0) = 0 OR COALESCE(h.needs_reboot, false) = ANY(sqlc.arg('f_needs_reboot')::boolean[]))
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_group')::text[]), 0) = 0
+        OR EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = ANY(sqlc.arg('f_group')::text[]))
+        OR ('~none' = ANY(sqlc.arg('f_group')::text[]) AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+    )
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_integrations')::text[]), 0) = 0
+        OR ('docker' = ANY(sqlc.arg('f_integrations')::text[]) AND h.docker_enabled)
+        OR ('compliance' = ANY(sqlc.arg('f_integrations')::text[]) AND h.compliance_enabled)
+        OR ('none' = ANY(sqlc.arg('f_integrations')::text[]) AND NOT h.docker_enabled AND NOT h.compliance_enabled)
+    )
+    AND (sqlc.narg('f_name')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('f_name') || '%')
+    AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
+    AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
+    AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
 ),
 filtered_hosts AS (
     SELECT *
@@ -400,6 +444,28 @@ WITH base_hosts AS (
         sqlc.narg('filter')::text IS DISTINCT FROM 'selected'
         OR h.id = ANY(sqlc.arg('selected_ids')::text[])
     )
+    AND (COALESCE(cardinality(sqlc.arg('f_os')::text[]), 0) = 0 OR lower(h.os_type) = ANY(sqlc.arg('f_os')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_os_version')::text[]), 0) = 0 OR COALESCE(h.os_version, '') = ANY(sqlc.arg('f_os_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_agent_version')::text[]), 0) = 0 OR COALESCE(h.agent_version, '') = ANY(sqlc.arg('f_agent_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_config_version')::text[]), 0) = 0 OR COALESCE(h.config_version, '') = ANY(sqlc.arg('f_config_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_ssg_version')::text[]), 0) = 0 OR COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ANY(sqlc.arg('f_ssg_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_auto_update')::boolean[]), 0) = 0 OR h.auto_update = ANY(sqlc.arg('f_auto_update')::boolean[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_needs_reboot')::boolean[]), 0) = 0 OR COALESCE(h.needs_reboot, false) = ANY(sqlc.arg('f_needs_reboot')::boolean[]))
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_group')::text[]), 0) = 0
+        OR EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = ANY(sqlc.arg('f_group')::text[]))
+        OR ('~none' = ANY(sqlc.arg('f_group')::text[]) AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+    )
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_integrations')::text[]), 0) = 0
+        OR ('docker' = ANY(sqlc.arg('f_integrations')::text[]) AND h.docker_enabled)
+        OR ('compliance' = ANY(sqlc.arg('f_integrations')::text[]) AND h.compliance_enabled)
+        OR ('none' = ANY(sqlc.arg('f_integrations')::text[]) AND NOT h.docker_enabled AND NOT h.compliance_enabled)
+    )
+    AND (sqlc.narg('f_name')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('f_name') || '%')
+    AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
+    AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
+    AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
 ),
 filtered_hosts AS (
     SELECT bh.id,
@@ -432,6 +498,121 @@ WHERE (
 )
 AND (sqlc.arg('reboot_only')::boolean = false OR needs_reboot = true)
 AND (sqlc.arg('hide_stale')::boolean = false OR is_stale = false);
+
+-- name: GetHostColumnFacet :many
+-- Distinct values of one host column with their counts, under the same
+-- filter set as CountHostsForList. The caller clears the column's own filter.
+WITH base_hosts AS (
+    SELECT h.id, h.status, h.last_update, h.needs_reboot, h.os_type, h.os_version, h.agent_version,
+        h.config_version, h.auto_update, h.docker_enabled, h.compliance_enabled,
+        h.compliance_scanner_status->'scanner_info'->>'ssg_version' AS ssg_version
+    FROM hosts h
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%')
+    AND (
+        sqlc.narg('group')::text IS NULL
+        OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+        OR (sqlc.narg('group') != 'ungrouped' AND EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = sqlc.narg('group')))
+    )
+    AND (sqlc.narg('status')::text IS NULL OR h.status = sqlc.narg('status'))
+    AND (sqlc.narg('os')::text IS NULL OR h.os_type ILIKE sqlc.narg('os'))
+    AND (sqlc.narg('os_version')::text IS NULL OR h.os_version ILIKE sqlc.narg('os_version'))
+    AND (
+        sqlc.narg('filter')::text IS DISTINCT FROM 'selected'
+        OR h.id = ANY(sqlc.arg('selected_ids')::text[])
+    )
+    AND (COALESCE(cardinality(sqlc.arg('f_os')::text[]), 0) = 0 OR lower(h.os_type) = ANY(sqlc.arg('f_os')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_os_version')::text[]), 0) = 0 OR COALESCE(h.os_version, '') = ANY(sqlc.arg('f_os_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_agent_version')::text[]), 0) = 0 OR COALESCE(h.agent_version, '') = ANY(sqlc.arg('f_agent_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_config_version')::text[]), 0) = 0 OR COALESCE(h.config_version, '') = ANY(sqlc.arg('f_config_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_ssg_version')::text[]), 0) = 0 OR COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ANY(sqlc.arg('f_ssg_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_auto_update')::boolean[]), 0) = 0 OR h.auto_update = ANY(sqlc.arg('f_auto_update')::boolean[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_needs_reboot')::boolean[]), 0) = 0 OR COALESCE(h.needs_reboot, false) = ANY(sqlc.arg('f_needs_reboot')::boolean[]))
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_group')::text[]), 0) = 0
+        OR EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = ANY(sqlc.arg('f_group')::text[]))
+        OR ('~none' = ANY(sqlc.arg('f_group')::text[]) AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+    )
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_integrations')::text[]), 0) = 0
+        OR ('docker' = ANY(sqlc.arg('f_integrations')::text[]) AND h.docker_enabled)
+        OR ('compliance' = ANY(sqlc.arg('f_integrations')::text[]) AND h.compliance_enabled)
+        OR ('none' = ANY(sqlc.arg('f_integrations')::text[]) AND NOT h.docker_enabled AND NOT h.compliance_enabled)
+    )
+    AND (sqlc.narg('f_name')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('f_name') || '%')
+    AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
+    AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
+    AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+),
+filtered_hosts AS (
+    SELECT bh.*,
+           (bh.status = 'active' AND bh.last_update < sqlc.arg('stale_threshold')::timestamp) AS is_stale,
+           CASE
+               WHEN bh.status = 'active' AND bh.last_update < sqlc.arg('stale_threshold')::timestamp THEN 'inactive'
+               ELSE bh.status
+           END AS effective_status
+    FROM base_hosts bh
+),
+matching AS (
+    SELECT *
+    FROM filtered_hosts
+    WHERE (
+        sqlc.narg('filter')::text IS NULL
+        OR (sqlc.narg('filter') = 'needsUpdates' AND EXISTS (
+            SELECT 1 FROM host_packages hp WHERE hp.host_id = filtered_hosts.id AND hp.needs_update
+        ))
+        OR (sqlc.narg('filter') = 'inactive' AND effective_status = 'inactive')
+        OR (sqlc.narg('filter') = 'upToDate' AND is_stale = false AND EXISTS (
+            SELECT 1 FROM host_packages hp WHERE hp.host_id = filtered_hosts.id
+        ) AND NOT EXISTS (
+            SELECT 1 FROM host_packages hp WHERE hp.host_id = filtered_hosts.id AND hp.needs_update
+        ))
+        OR (sqlc.narg('filter') = 'awaitingData' AND NOT EXISTS (
+            SELECT 1 FROM host_packages hp WHERE hp.host_id = filtered_hosts.id
+        ))
+        OR (sqlc.narg('filter') = 'stale' AND is_stale = true)
+        OR (sqlc.narg('filter') = 'selected')
+    )
+    AND (sqlc.arg('reboot_only')::boolean = false OR needs_reboot = true)
+    AND (sqlc.arg('hide_stale')::boolean = false OR is_stale = false)
+),
+facet_values AS (
+    SELECT CASE sqlc.arg('facet_column')::text
+            WHEN 'os' THEN lower(m.os_type)
+            WHEN 'os_version' THEN COALESCE(m.os_version, '')
+            WHEN 'agent_version' THEN COALESCE(m.agent_version, '')
+            WHEN 'config_version' THEN COALESCE(m.config_version, '')
+            WHEN 'ssg_version' THEN COALESCE(m.ssg_version, '')
+            WHEN 'auto_update' THEN m.auto_update::text
+            WHEN 'needs_reboot' THEN COALESCE(m.needs_reboot, false)::text
+        END AS value,
+        NULL::text AS label
+    FROM matching m
+    WHERE sqlc.arg('facet_column')::text NOT IN ('group', 'integrations')
+    UNION ALL
+    SELECT COALESCE(hgm.host_group_id, '~none') AS value, COALESCE(hg.name, 'No group') AS label
+    FROM matching m
+    LEFT JOIN host_group_memberships hgm ON hgm.host_id = m.id
+    LEFT JOIN host_groups hg ON hg.id = hgm.host_group_id
+    WHERE sqlc.arg('facet_column')::text = 'group'
+    UNION ALL
+    SELECT x.value, NULL::text AS label
+    FROM matching m
+    CROSS JOIN LATERAL (VALUES
+        (CASE WHEN m.docker_enabled THEN 'docker' END),
+        (CASE WHEN m.compliance_enabled THEN 'compliance' END),
+        (CASE WHEN NOT m.docker_enabled AND NOT m.compliance_enabled THEN 'none' END)
+    ) AS x(value)
+    WHERE sqlc.arg('facet_column')::text = 'integrations' AND x.value IS NOT NULL
+)
+SELECT fv.value::text AS value,
+       COUNT(*)::int AS count,
+       (COUNT(*) OVER ())::int AS distinct_count
+FROM facet_values fv
+WHERE fv.value IS NOT NULL
+  AND (sqlc.narg('facet_search')::text IS NULL OR COALESCE(fv.label, fv.value) ILIKE '%' || sqlc.narg('facet_search') || '%')
+GROUP BY fv.value
+ORDER BY COUNT(*) DESC, fv.value ASC
+LIMIT sqlc.arg('facet_limit')::int;
 
 -- name: GetHostCounts :one
 -- Cheap host-only counts for the sidebar / navbar widgets. Replaces the

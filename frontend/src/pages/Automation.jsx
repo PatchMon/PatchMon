@@ -14,6 +14,7 @@ import CountUp from "../components/glass/CountUp";
 import PageStats from "../components/layout/PageStats";
 import InfoTooltip from "../components/ui/InfoTooltip";
 import StatPill from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
 import { useToast } from "../contexts/ToastContext";
 import api, { getGlobalTimezone } from "../utils/api";
 
@@ -664,7 +665,7 @@ const Automation = () => {
 						</div>
 
 						{/* Desktop Table Layout */}
-						<div className="hidden md:block table-shell">
+						<TableShell className="hidden md:block">
 							<table className="w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -679,7 +680,7 @@ const Automation = () => {
 												<button
 													type="button"
 													onClick={() => handleSort(col.field)}
-													className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+													className="th-sort"
 												>
 													{col.label}
 													{getSortIcon(col.field)}
@@ -751,7 +752,7 @@ const Automation = () => {
 									))}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					</>
 				)}
 			</div>

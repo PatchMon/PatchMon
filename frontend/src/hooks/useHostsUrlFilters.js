@@ -26,7 +26,38 @@ const CONNECTION_FILTERS = ["all", "connected", "offline"];
 const GROUP_BY_OPTIONS = ["none", "group", "status", "os"];
 const STATUS_IMPLIED_BY_FILTER = { stale: "stale", upToDate: "reporting" };
 
+export const HOSTS_COLUMN_LIST_PARAMS = [
+	"fOs",
+	"fOsVersion",
+	"fAgentVersion",
+	"fConfigVersion",
+	"fSsgVersion",
+	"fGroup",
+	"fIntegrations",
+	"fAutoUpdate",
+	"fNeedsReboot",
+];
+
+export const HOSTS_COLUMN_TEXT_PARAMS = ["fName", "fHostname", "fIp", "fNotes"];
+
+export const HOSTS_COLUMN_BLANK = "~blank";
+
+export const readHostsColumnFilters = (searchParams) => {
+	const filters = {};
+	for (const key of HOSTS_COLUMN_LIST_PARAMS) {
+		const values = searchParams.getAll(key).filter((v) => v !== "");
+		if (values.length > 0) filters[key] = values;
+	}
+	for (const key of HOSTS_COLUMN_TEXT_PARAMS) {
+		const value = (searchParams.get(key) || "").trim();
+		if (value) filters[key] = value;
+	}
+	return filters;
+};
+
 export const HOSTS_FILTER_PARAMS = [
+	...HOSTS_COLUMN_LIST_PARAMS,
+	...HOSTS_COLUMN_TEXT_PARAMS,
 	"search",
 	"group",
 	"status",
@@ -76,6 +107,7 @@ export const readHostsFilters = (searchParams) => {
 		hideStale: searchParams.get("hideStale") === "true",
 		sortField: Object.hasOwn(HOSTS_SORT_FIELDS, sort) ? sort : "hostname",
 		sortDirection: searchParams.get("order") === "desc" ? "desc" : "asc",
+		columnFilters: readHostsColumnFilters(searchParams),
 	};
 };
 
@@ -85,6 +117,13 @@ export const applyHostsFilterChanges = (current, changes, { clear } = {}) => {
 		for (const key of HOSTS_FILTER_PARAMS) next.delete(key);
 	}
 	for (const [key, value] of Object.entries(changes)) {
+		if (Array.isArray(value)) {
+			next.delete(key);
+			for (const item of new Set(value.map(String))) {
+				if (item !== "") next.append(key, item);
+			}
+			continue;
+		}
 		const text = value === undefined || value === null ? "" : String(value);
 		if (text === "" || text === DEFAULTS[key]) next.delete(key);
 		else next.set(key, text);

@@ -71,6 +71,7 @@ import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import EmphasisFrame from "../components/ui/EmphasisFrame";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { getRequiredTier } from "../constants/tiers";
@@ -4242,7 +4243,7 @@ const HostDetail = () => {
 														No containers found
 													</p>
 												) : (
-													<div className="table-shell">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4348,7 +4349,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4361,7 +4362,7 @@ const HostDetail = () => {
 														No images found
 													</p>
 												) : (
-													<div className="table-shell">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4423,7 +4424,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4436,7 +4437,7 @@ const HostDetail = () => {
 														No volumes found
 													</p>
 												) : (
-													<div className="table-shell">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4479,7 +4480,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4492,7 +4493,7 @@ const HostDetail = () => {
 														No networks found
 													</p>
 												) : (
-													<div className="table-shell">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4534,7 +4535,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4585,7 +4586,7 @@ const HostDetail = () => {
 								)}
 								{(patchingRunsData?.runs?.length ?? 0) > 0 && (
 									<div className="card overflow-hidden">
-										<div className="table-shell">
+										<TableShell>
 											<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 												<thead className="bg-secondary-50 dark:bg-secondary-700">
 													<tr>
@@ -4601,7 +4602,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Status
 																{patchingRunsSortField === "status" ? (
@@ -4624,7 +4625,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Started
 																{patchingRunsSortField === "started_at" ? (
@@ -4647,7 +4648,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Completed
 																{patchingRunsSortField === "completed_at" ? (
@@ -4718,7 +4719,7 @@ const HostDetail = () => {
 													))}
 												</tbody>
 											</table>
-										</div>
+										</TableShell>
 										{(patchingRunsData?.pagination?.total ?? 0) > 0 && (
 											<div className="flex items-center justify-between px-6 py-3 bg-white dark:bg-secondary-800 border-t border-secondary-200 dark:border-secondary-600">
 												<div className="flex items-center gap-4">

@@ -110,17 +110,32 @@ api.interceptors.response.use(
 	},
 );
 
+export const toQueryString = (params = {}) => {
+	const search = new URLSearchParams();
+	for (const [key, value] of Object.entries(params)) {
+		if (value === undefined || value === null) continue;
+		if (Array.isArray(value)) {
+			for (const item of value) search.append(key, String(item));
+		} else {
+			search.append(key, String(value));
+		}
+	}
+	return search.toString();
+};
+
 // Dashboard API
 export const dashboardAPI = {
 	getStats: () => api.get("/dashboard/stats"),
 	getNavigationStats: () => api.get("/dashboard/navigation-stats"),
 	getHosts: (params = {}, config) => {
-		const queryString = new URLSearchParams(params).toString();
+		const queryString = toQueryString(params);
 		return api.get(
 			`/dashboard/hosts${queryString ? `?${queryString}` : ""}`,
 			config,
 		);
 	},
+	getHostFacets: (params = {}, config) =>
+		api.get(`/dashboard/hosts/facets?${toQueryString(params)}`, config),
 	getHostOptions: (params = {}) => api.get("/hosts/options", { params }),
 	// Cheap host counts for the sidebar / navbar widgets — runs as a single
 	// COUNT query against `hosts`, returns sub-millisecond. Lets the

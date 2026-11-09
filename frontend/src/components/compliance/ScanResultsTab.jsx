@@ -20,6 +20,7 @@ import {
 	profileTypeBadgeClass,
 	profileTypeLabel,
 } from "../../utils/complianceProfiles";
+import TableShell from "../ui/TableShell";
 
 const SEVERITY_COLORS = {
 	critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
@@ -319,7 +320,7 @@ const ScanResultsTab = ({
 							</div>
 						</div>
 					)}
-					<div className="table-shell">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
@@ -438,7 +439,7 @@ const ScanResultsTab = ({
 								))}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 
 					{/* Pagination - always visible when results exist */}
 					<div className="flex items-center justify-between px-4 py-3 border-t border-secondary-200 dark:border-secondary-700">

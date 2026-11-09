@@ -39,7 +39,7 @@ describe("RunItemsCard", () => {
 		expect(cards).toHaveLength(2);
 
 		const table = rows[0].closest("table");
-		expect(table.parentElement).toHaveClass("hidden", "md:block");
+		expect(table.closest(".table-frame")).toHaveClass("hidden", "md:block");
 		expect(cards[0].parentElement).toHaveClass("md:hidden");
 
 		for (const view of [rows[0], cards[0]]) {
