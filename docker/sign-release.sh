@@ -779,11 +779,13 @@ for f in scripts/preinstall:"${agent_pkg}/Scripts/preinstall" scripts/postinstal
   resources/welcome.txt:Resources/welcome.txt resources/readme.txt:Resources/readme.txt resources/conclusion.txt:Resources/conclusion.txt; do
   cmp -s "$macos_src/${f%%:*}" "$work/pkg/x/${f#*:}" || die "${f#*:} in ${pkg_name} is not agent-source-code/packaging/macos/${f%%:*} at ${want_sha}"
 done
-if grep -Eiq '<script|[[:space:]]script[[:space:]]*=|installation-check|allow-external-scripts' "$work/pkg/x/Distribution"; then
-  die "the Distribution of ${pkg_name} runs installer JavaScript"
-fi
-[ "$(sed -n 's|.*<pkg-ref [^>]*>\([^<]*\)</pkg-ref>.*|\1|p' "$work/pkg/x/Distribution" | LC_ALL=C sort)" = "#${agent_pkg}"$'\n'"#${app_pkg}" ] \
-  || die "the Distribution of ${pkg_name} does not install exactly ${agent_pkg} and ${app_pkg}"
+xml_flat() { tr '\n\t' '  ' | sed -E 's/>[[:space:]]+</></g; s/^[[:space:]]+//; s/[[:space:]]+$//'; }
+dist_bundles="<pkg-ref id=\"net.patchmon.agent.app.pkg\"><bundle-version><bundle CFBundleShortVersionString=\"${version}\" CFBundleVersion=\"${version%%-*}\" id=\"net.patchmon.agent.app\" path=\"PatchMon Agent.app\"/></bundle-version></pkg-ref><pkg-ref id=\"net.patchmon.agent.pkg\"><bundle-version/></pkg-ref>"
+dist_want="$(sed "s/@VERSION@/${version}/g" "$macos_src/distribution.xml" | xml_flat | sed "s|</installer-gui-script>\$|${dist_bundles}</installer-gui-script>|")"
+dist_got="$(xml_flat < "$work/pkg/x/Distribution" \
+  | sed -E 's/^(<\?xml version="1\.0" encoding="utf-8") standalone="yes"\?>/\1?>/; s/ installKBytes="[0-9]+" updateKBytes="[0-9]+">#/>/g')"
+[ "$dist_got" = "$dist_want" ] \
+  || die "the Distribution of ${pkg_name} is not agent-source-code/packaging/macos/distribution.xml at ${want_sha} as productbuild writes it"
 for c in "${agent_pkg}:net.patchmon.agent.pkg:/usr/local/libexec/patchmon" "${app_pkg}:net.patchmon.agent.app.pkg:/Applications"; do
   IFS=: read -r c_dir c_id c_loc <<< "$c"
   info_line="$(grep -o '<pkg-info [^>]*>' "$work/pkg/x/${c_dir}/PackageInfo")" || die "${c_dir} in ${pkg_name} has no pkg-info"

@@ -36,6 +36,9 @@ case "$(basename "$0")" in
     [ -f "$d/gatekeeper-rejects" ] && { echo "$4: rejected"; exit 3; }
     printf '%s\n' "$4: accepted" 'source=Notarized Developer ID' "origin=Developer ID Installer: Example Ltd ($(cat "$d/pkg-team"))" ;;
   installer) [ ! -f "$d/installer-fails" ] ;;
+  mktemp)
+    if [ -f "$d/loose-tmp" ]; then mkdir -m 755 "$d/bin/.patchmon-pkg.loose"; echo "$d/bin/.patchmon-pkg.loose"; exit 0; fi
+    PATH=/usr/bin:/bin exec mktemp "$@" ;;
   patchmon-agent) : ;;
 esac
 `
@@ -61,6 +64,7 @@ func TestDarwinInstallApp(t *testing.T) {
 		{name: "Gatekeeper rejects", setup: map[string]string{"gatekeeper-rejects": ""}, note: "Gatekeeper does not accept"},
 		{name: "ad-hoc signed agent", setup: map[string]string{"agent-team": "-"}, note: "not signed with a Developer ID"},
 		{name: "Installer fails", setup: map[string]string{"installer-fails": ""}, note: "Installer failed", installer: true, restart: true},
+		{name: "download directory others can enter", setup: map[string]string{"loose-tmp": ""}, note: "is not a private directory"},
 	}
 	for _, sh := range shells(t) {
 		for _, tc := range cases {
@@ -70,7 +74,7 @@ func TestDarwinInstallApp(t *testing.T) {
 				if err := os.Mkdir(bin, 0o755); err != nil {
 					t.Fatal(err)
 				}
-				for _, n := range []string{"codesign", "curl", "pkgutil", "spctl", "installer", "patchmon-agent"} {
+				for _, n := range []string{"codesign", "curl", "pkgutil", "spctl", "installer", "mktemp", "patchmon-agent"} {
 					if err := os.WriteFile(filepath.Join(bin, n), []byte(darwinAppStubs), 0o755); err != nil {
 						t.Fatal(err)
 					}
@@ -87,7 +91,11 @@ func TestDarwinInstallApp(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				src := "PATH=" + bin + ":$PATH\nAPI_ID=id API_KEY=key PATCHMON_URL=https://pm.example CURL_FLAGS=\nTMPDIR=" + dir + "\n" + fn +
+				userTmp := filepath.Join(dir, "user-tmp")
+				if err := os.Mkdir(userTmp, 0o777); err != nil {
+					t.Fatal(err)
+				}
+				src := "PATH=" + bin + ":$PATH\nAPI_ID=id API_KEY=key PATCHMON_URL=https://pm.example CURL_FLAGS=\nTMPDIR=" + userTmp + "\n" + fn +
 					`if darwin_install_app "$1"; then echo RESULT=ok; else echo "RESULT=fail NOTE=$DARWIN_APP_NOTE"; fi` + "\n"
 				out, err := exec.Command(sh, "-c", src, "_", filepath.Join(bin, "patchmon-agent")).CombinedOutput()
 				if err != nil {
@@ -107,8 +115,19 @@ func TestDarwinInstallApp(t *testing.T) {
 				if strings.Contains(string(calls), "key") {
 					t.Errorf("API key reached a command line:\n%s", calls)
 				}
-				if left, _ := filepath.Glob(filepath.Join(dir, "patchmon-pkg.*")); len(left) != 0 {
+				if left, _ := filepath.Glob(filepath.Join(bin, ".patchmon-pkg.*")); len(left) != 0 && !strings.Contains(tc.name, "others can enter") {
 					t.Errorf("temporary directory left behind: %v", left)
+				}
+				if used, _ := os.ReadDir(userTmp); len(used) != 0 {
+					t.Errorf("TMPDIR was used: %v", used)
+				}
+				for _, line := range strings.Split(string(calls), "\n") {
+					if strings.HasPrefix(line, "curl ") && !strings.Contains(line, " -o "+bin+"/.patchmon-pkg.") {
+						t.Errorf("package not downloaded into the agent directory: %s", line)
+					}
+				}
+				if strings.Contains(tc.name, "others can enter") && strings.Contains(string(calls), "curl ") {
+					t.Errorf("downloaded into a directory others can enter:\n%s", calls)
 				}
 			})
 		}

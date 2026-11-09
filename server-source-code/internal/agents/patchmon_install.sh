@@ -145,7 +145,12 @@ darwin_install_app() {
         DARWIN_APP_NOTE="the agent binary is not signed with a Developer ID, so the installer package cannot be matched to it"
         return 1
     fi
-    _pkgdir=$(mktemp -d "${TMPDIR:-/tmp}/patchmon-pkg.XXXXXX") || { DARWIN_APP_NOTE="could not create a temporary directory"; return 1; }
+    # Never TMPDIR: installer runs the pkg as root, so no other user may be able to swap it after the checks.
+    _pkgdir=$(mktemp -d "${_agent%/*}/.patchmon-pkg.XXXXXX") || { DARWIN_APP_NOTE="could not create a temporary directory"; return 1; }
+    if [ -L "$_pkgdir" ] || [ ! -d "$_pkgdir" ] || [ -z "$(find "$_pkgdir" -maxdepth 0 -user "$(id -u)" -perm 700 2>/dev/null)" ]; then
+        DARWIN_APP_NOTE="the temporary directory $_pkgdir is not a private directory owned by $(id -un)"
+        return 1
+    fi
     _pkg="$_pkgdir/PatchMonAgent.pkg"
     _code=$(printf 'X-API-ID: %s\nX-API-KEY: %s\n' "$API_ID" "$API_KEY" | curl $CURL_FLAGS -sS -H @- -o "$_pkg" -w '%{http_code}' \
         "$PATCHMON_URL/api/v1/hosts/agent/download?os=darwin&format=pkg" 2>/dev/null) || _code=""
@@ -283,6 +288,10 @@ install_darwin() {
     _app_line="   • Menu bar app: /Applications/PatchMon Agent.app"
     if darwin_install_app "$_bin"; then
         info "Installed the menu bar app from PatchMonAgent.pkg"
+        _pkg_version=$("$_bin" --version 2>/dev/null | awk '{print $NF}')
+        if [ "$_pkg_version" != "$AGENT_VERSION" ]; then
+            warning "PatchMonAgent.pkg carried agent ${_pkg_version:-of an unknown version}, not the downloaded $AGENT_VERSION. Agent ${_pkg_version:-unknown} is now installed."
+        fi
     else
         warning "The menu bar app was not installed: $DARWIN_APP_NOTE. The agent is installed and running."
         _app_line="   • Menu bar app: not installed ($DARWIN_APP_NOTE)"
