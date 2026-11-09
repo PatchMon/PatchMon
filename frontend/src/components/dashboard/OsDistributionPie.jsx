@@ -1,8 +1,8 @@
-import { ArrowLeft } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, List } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import FitChart from "../charts/FitChart";
-import { ChartCardHeader } from "../ui/CardLinkIcon";
+import CardLinkIcon, { ChartCardHeader } from "../ui/CardLinkIcon";
 import { formatHosts, topOsSlices } from "./osDistributionGroups";
 
 const SLICE_COLOURS = [
@@ -25,14 +25,24 @@ const OsDistributionPie = ({ distribution, chart, options }) => {
 	const othersIndex = others.length > 0 ? slices.length : -1;
 	const othersLabel = `And ${others.length} others`;
 
+	const backRef = useRef(null);
+	const listButtonRef = useRef(null);
+	const focusAfterToggle = useRef(false);
+
 	useEffect(() => {
-		if (!showOthers) return undefined;
-		const onKey = (event) => {
-			if (event.key === "Escape") setShowOthers(false);
-		};
-		document.addEventListener("keydown", onKey);
-		return () => document.removeEventListener("keydown", onKey);
+		if (!focusAfterToggle.current) return;
+		focusAfterToggle.current = false;
+		(showOthers ? backRef : listButtonRef).current?.focus();
 	}, [showOthers]);
+
+	const openOthers = () => {
+		focusAfterToggle.current = true;
+		setShowOthers(true);
+	};
+	const closeOthers = () => {
+		focusAfterToggle.current = true;
+		setShowOthers(false);
+	};
 
 	useEffect(() => {
 		if (others.length === 0) setShowOthers(false);
@@ -69,7 +79,7 @@ const OsDistributionPie = ({ distribution, chart, options }) => {
 			if (elements.length === 0) return;
 			const index = elements[0].index;
 			if (index === othersIndex) {
-				setShowOthers(true);
+				openOthers();
 				return;
 			}
 			const href = slices[index]?.href;
@@ -85,17 +95,34 @@ const OsDistributionPie = ({ distribution, chart, options }) => {
 		index === othersIndex
 			? {
 					label: `${othersLabel}: list the remaining operating systems`,
-					onClick: () => setShowOthers(true),
+					onClick: openOthers,
 				}
 			: null;
 
 	return (
-		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
+		<div
+			className="card p-4 sm:p-6 w-full h-full flex flex-col"
+			onKeyDown={(event) => {
+				if (showOthers && event.key === "Escape" && !event.defaultPrevented) {
+					event.preventDefault();
+					closeOthers();
+				}
+			}}
+		>
 			<ChartCardHeader title="OS Distribution">
+				{others.length > 0 && !showOthers ? (
+					<CardLinkIcon
+						icon={List}
+						buttonRef={listButtonRef}
+						onClick={openOthers}
+						label={`List the ${others.length} other operating systems`}
+					/>
+				) : null}
 				{showOthers ? (
 					<button
+						ref={backRef}
 						type="button"
-						onClick={() => setShowOthers(false)}
+						onClick={closeOthers}
 						aria-label="Back to chart"
 						className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 -my-2 sm:-my-1 px-2 rounded-lg text-sm font-medium text-primary-700 hover:bg-secondary-100 dark:text-primary-300 dark:hover:bg-secondary-700/60"
 					>

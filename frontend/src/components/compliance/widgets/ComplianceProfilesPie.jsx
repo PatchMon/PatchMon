@@ -1,11 +1,8 @@
-import { Link } from "react-router-dom";
+import { formatHosts } from "../../dashboard/osDistributionGroups";
 import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 const ROW_CLASS =
-	"relative flex w-full min-h-[44px] sm:min-h-[36px] items-center gap-3 overflow-hidden rounded-lg bg-secondary-100 dark:bg-secondary-700/50 text-left hover:ring-2 hover:ring-primary-300 dark:hover:ring-primary-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 transition-shadow";
-
-const formatHosts = (count) =>
-	`${count.toLocaleString("en-GB")} ${count === 1 ? "host" : "hosts"}`;
+	"relative flex w-full min-h-[36px] items-center gap-3 overflow-hidden rounded-lg bg-secondary-100 dark:bg-secondary-700/50";
 
 const ComplianceProfilesPie = ({ data, onTabChange }) => {
 	const rows = (data?.profile_distribution || [])
@@ -41,6 +38,7 @@ const ComplianceProfilesPie = ({ data, onTabChange }) => {
 			</span>
 			<span className="relative flex-shrink-0 pr-3 text-sm font-semibold tabular-nums text-secondary-900 dark:text-white">
 				{row.count.toLocaleString("en-GB")}
+				<span className="sr-only">{row.count === 1 ? " host" : " hosts"}</span>
 			</span>
 		</>
 	);
@@ -51,37 +49,18 @@ const ComplianceProfilesPie = ({ data, onTabChange }) => {
 			<div className="flex-1 min-h-0">
 				{rows.length > 0 ? (
 					<ul
-						className="flex flex-col gap-1.5 h-full overflow-y-auto pr-1"
+						className="flex flex-col gap-1.5 h-full max-h-72 overflow-y-auto pr-1"
 						aria-label="Hosts by compliance profile"
 					>
-						{rows.map((row) => {
-							const label = `${row.name}: ${formatHosts(row.count)}, view scan results`;
-							return (
-								<li key={row.key}>
-									{onTabChange ? (
-										<button
-											type="button"
-											onClick={() => onTabChange("scan-results")}
-											aria-label={label}
-											title={`${row.name}: ${formatHosts(row.count)}`}
-											className={ROW_CLASS}
-										>
-											{rowContent(row)}
-										</button>
-									) : (
-										<Link
-											to="/compliance"
-											state={{ complianceTab: "scan-results" }}
-											aria-label={label}
-											title={`${row.name}: ${formatHosts(row.count)}`}
-											className={ROW_CLASS}
-										>
-											{rowContent(row)}
-										</Link>
-									)}
-								</li>
-							);
-						})}
+						{rows.map((row) => (
+							<li
+								key={row.key}
+								className={ROW_CLASS}
+								title={`${row.name}: ${formatHosts(row.count)}`}
+							>
+								{rowContent(row)}
+							</li>
+						))}
 					</ul>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">

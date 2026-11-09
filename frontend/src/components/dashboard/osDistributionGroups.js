@@ -178,7 +178,7 @@ export const groupOsDistribution = (items, { maxFamilies = 6 } = {}) => {
 	return { total, max, rows, collapsedFamilies: rest.length };
 };
 
-export const TOP_OS_SLICES = 5;
+const TOP_OS_SLICES = 5;
 
 export const topOsSlices = (items, limit = TOP_OS_SLICES) => {
 	const all = (Array.isArray(items) ? items : [])

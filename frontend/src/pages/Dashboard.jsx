@@ -817,7 +817,6 @@ const Dashboard = () => {
 		return "fullwidth"; // Default to full width
 	};
 
-	// Tailwind grid-cols classes so they are included in the bundle (2–5 columns)
 	const GRID_COLS_CLASS = {
 		2: "lg:grid-cols-2",
 		3: "lg:grid-cols-3",
