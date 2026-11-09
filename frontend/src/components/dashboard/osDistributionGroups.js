@@ -177,3 +177,24 @@ export const groupOsDistribution = (items, { maxFamilies = 6 } = {}) => {
 	const max = rows.reduce((m, r) => Math.max(m, r.total), 0);
 	return { total, max, rows, collapsedFamilies: rest.length };
 };
+
+export const TOP_OS_SLICES = 5;
+
+export const topOsSlices = (items, limit = TOP_OS_SLICES) => {
+	const all = (Array.isArray(items) ? items : [])
+		.map((item) => {
+			const count = Number(item?.count) || 0;
+			const osType = (item?.os_type || item?.name || "").trim();
+			const label = (item?.name || "").trim() || osType || UNKNOWN_FAMILY;
+			return {
+				key: `${osType}::${item?.os_version ?? ""}::${label}`,
+				label,
+				count,
+				href: osType ? buildOsHostsHref(osType, item?.os_version) : null,
+			};
+		})
+		.filter((slice) => slice.count > 0)
+		.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+	if (all.length <= limit + 1) return { slices: all, others: [] };
+	return { slices: all.slice(0, limit), others: all.slice(limit) };
+};
