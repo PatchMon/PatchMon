@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"io"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,7 +27,7 @@ func newKeyFixture(t *testing.T) *keyFixture {
 		t.Fatal(err)
 	}
 	f := &keyFixture{rootSeed: priv.Seed(), rootPub: pub}
-	f.store = keystore.Store{Dir: filepath.Join(t.TempDir(), "helper"), UID: os.Getuid(), Roots: func() []ed25519.PublicKey { return []ed25519.PublicKey{pub} }}
+	f.store = keystore.Store{Dir: keyStoreDir(t), UID: os.Getuid(), Roots: func() []ed25519.PublicKey { return []ed25519.PublicKey{pub} }}
 	prevStore, prevRoots, prevLogger := helperKeyStore, bundleRoots, logger
 	helperKeyStore = func() keystore.Store { return f.store }
 	bundleRoots = func() []ed25519.PublicKey { return []ed25519.PublicKey{pub} }
