@@ -302,6 +302,13 @@ func (h *SettingsHandler) resolvedConfigFor(ctx context.Context, s *models.Setti
 	return config.ResolveConfig(ctx, h.cfg, s)
 }
 
+func (h *SettingsHandler) loginPageVersion(showGithubVersion bool) string {
+	if !showGithubVersion || h.cfg == nil {
+		return ""
+	}
+	return h.cfg.Version
+}
+
 // GetLoginSettings handles GET /settings/login-settings (public, used by login screen and first-time admin setup).
 // Includes has_admin_users and oidc fields for first-time setup flow (replaces /auth/check-admin-users).
 func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Request) {
@@ -311,19 +318,16 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 		// Still check users table for admin existence - do not assume hasAdminUsers=false.
 		hasAdminUsers := false
 		if h.users != nil {
-			if count, countErr := h.users.CountAdmins(r.Context()); countErr == nil {
-				hasAdminUsers = count > 0
+			if done, doneErr := h.users.SetupCompleted(r.Context()); doneErr == nil {
+				hasAdminUsers = done
 			}
-		}
-		currentVersion := ""
-		if h.cfg != nil {
-			currentVersion = h.cfg.Version
 		}
 		// In admin/multi-context mode, always hide GitHub version info on login.
 		showGithubVersionFallback := true
 		if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "") {
 			showGithubVersionFallback = false
 		}
+		currentVersion := h.loginPageVersion(showGithubVersionFallback)
 		showNewsletter := h.cfg == nil || !h.cfg.AdminMode
 		adminMode := h.cfg != nil && h.cfg.AdminMode
 		JSON(w, http.StatusOK, map[string]interface{}{
@@ -354,16 +358,11 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 	hasAdminUsers := false
 	canBypassWelcome := false
 	if h.users != nil {
-		count, err := h.users.CountAdmins(r.Context())
+		done, err := h.users.SetupCompleted(r.Context())
 		if err == nil {
-			hasAdminUsers = count > 0
-			canBypassWelcome = s.OidcEnabled && s.OidcAutoCreateUsers && count == 0
+			hasAdminUsers = done
+			canBypassWelcome = s.OidcEnabled && s.OidcAutoCreateUsers && !done
 		}
-	}
-
-	currentVersion := ""
-	if h.cfg != nil {
-		currentVersion = h.cfg.Version
 	}
 
 	// In admin/multi-context mode, always hide GitHub version info on the login page —
@@ -372,6 +371,7 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 	if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "") {
 		showGithubVersion = false
 	}
+	currentVersion := h.loginPageVersion(showGithubVersion)
 
 	showNewsletter := h.cfg == nil || !h.cfg.AdminMode
 	adminMode := h.cfg != nil && h.cfg.AdminMode

@@ -327,7 +327,11 @@ verify_datetime
 prune_backups() {
     _nl='
 '
-    find "$1" -maxdepth 1 -type f -name "$2" ! -name "*${_nl}*" 2>/dev/null | sort -r | tail -n +4 | while IFS= read -r _old; do
+    for _f in "$1"/$2; do
+        [ -f "$_f" ] && [ ! -L "$_f" ] || continue
+        case $_f in *"$_nl"*) continue ;; esac
+        printf '%s\n' "$_f"
+    done | sort -r | tail -n +4 | while IFS= read -r _old; do
         rm -f -- "$_old"
     done
 }
