@@ -12,6 +12,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { useHasMacHosts } from "../../hooks/useHasMacHosts";
 import { settingsAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import TableShell from "../ui/TableShell";
 
 const SUPPORTED_PROFILES = [
 	{ os: "Ubuntu", profiles: "CIS Level 1 Server, CIS Level 2 Server" },
@@ -305,7 +306,7 @@ const ComplianceSettings = () => {
 						<h4 className="text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider mb-2">
 							Supported OS & Profiles
 						</h4>
-						<div className="table-shell">
+						<TableShell>
 							<table className="min-w-full text-xs">
 								<thead>
 									<tr className="border-b border-secondary-200 dark:border-secondary-700">
@@ -330,7 +331,7 @@ const ComplianceSettings = () => {
 									))}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					</div>
 				)}
 			</div>

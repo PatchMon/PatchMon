@@ -58,3 +58,12 @@ export const hostsAllQuery = (params) => ({
 	refetchOnWindowFocus: false,
 	refetchOnReconnect: false,
 });
+
+export const hostFacetQuery = (column, params, search) => ({
+	queryKey: ["hosts", "facets", column, params, search],
+	queryFn: ({ signal }) =>
+		dashboardAPI
+			.getHostFacets({ ...params, column, q: search || undefined }, { signal })
+			.then((res) => res.data),
+	staleTime: 30 * 1000,
+});

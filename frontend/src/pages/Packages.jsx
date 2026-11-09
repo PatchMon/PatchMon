@@ -43,6 +43,7 @@ import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../components/macos/macSourceSegmen
 import PatchWizard from "../components/PatchWizard";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
@@ -1588,7 +1589,7 @@ const Packages = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="table-shell hidden md:block h-full overflow-auto">
+								<TableShell className="hidden md:block h-full">
 									<table className="w-full min-w-[60rem] table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 											<tr>
@@ -1622,7 +1623,7 @@ const Packages = () => {
 															<button
 																type="button"
 																onClick={() => handleSort(column.id)}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200 transition-colors"
+																className="th-sort"
 															>
 																{column.label}
 																{getSortIcon(column.id)}
@@ -1684,7 +1685,7 @@ const Packages = () => {
 											})}
 										</tbody>
 									</table>
-								</div>
+								</TableShell>
 							</>
 						)}
 					</div>

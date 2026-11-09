@@ -36,6 +36,7 @@ import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, repositoryAPI } from "../utils/api";
 import { getOSIcon } from "../utils/osIcons.jsx";
@@ -944,7 +945,7 @@ const Repositories = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block h-full overflow-auto table-shell">
+								<TableShell className="hidden md:block h-full">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 											<tr>
@@ -957,7 +958,7 @@ const Repositories = () => {
 															<button
 																type="button"
 																onClick={() => handleSort(column.id)}
-																className="flex items-center justify-start gap-1 hover:text-secondary-700 dark:hover:text-secondary-200 transition-colors"
+																className="th-sort"
 															>
 																{column.label}
 																{getSortIcon(column.id)}
@@ -990,7 +991,7 @@ const Repositories = () => {
 											))}
 										</tbody>
 									</table>
-								</div>
+								</TableShell>
 							</>
 						)}
 					</div>

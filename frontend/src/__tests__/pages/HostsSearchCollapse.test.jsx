@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
@@ -68,9 +69,11 @@ const renderAt = (entry) => {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter initialEntries={[entry]}>
-				<Hosts />
-			</MemoryRouter>
+			<ToastProvider>
+				<MemoryRouter initialEntries={[entry]}>
+					<Hosts />
+				</MemoryRouter>
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 };
