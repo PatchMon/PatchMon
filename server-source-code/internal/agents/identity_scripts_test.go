@@ -12,13 +12,18 @@ import (
 func extractShellFunc(t *testing.T, script []byte, name string) string {
 	t.Helper()
 	s := string(script)
+	open, closing := "{", "\n}\n"
 	start := strings.Index(s, name+"() {")
+	if start < 0 {
+		open, closing = "(", "\n)\n"
+		start = strings.Index(s, name+"() (")
+	}
 	if start < 0 {
 		t.Fatalf("%s not found", name)
 	}
-	end := strings.Index(s[start:], "\n}\n")
+	end := strings.Index(s[start:], closing)
 	if end < 0 {
-		t.Fatalf("%s has no closing brace", name)
+		t.Fatalf("%s has no closing %s", name, open)
 	}
 	return s[start : start+end+3]
 }

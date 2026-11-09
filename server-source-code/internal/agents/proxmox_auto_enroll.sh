@@ -152,22 +152,35 @@ derive_machine_id() {
 }
 
 # Run inside containers through pct exec, so keep these POSIX sh; the node re-checks their output
-patchmon_identity() {
+patchmon_identity() (
     _pi_dir="${1:-/etc/patchmon}"
     _pi_me=$(id -u)
+    _pi_os=$(uname -s 2>/dev/null) || _pi_os=""
     _pi_priv=""
+    _pi_strict=""
     _pi_ls=$(ls -ldn -- "$_pi_dir" 2>/dev/null) || _pi_ls=""
     case $(printf '%s\n' "$_pi_ls" | awk 'NR == 1 { print $3, $1 }') in
-        "$_pi_me "d????-??-?*|"$_pi_me "d????????[tT]*)
-            _pi_priv=$(mktemp -d "$_pi_dir/.identity.XXXXXX" 2>/dev/null) || _pi_priv=""
-            ;;
+        "$_pi_me "d????-??-?*) _pi_strict=1 ;;
+        "$_pi_me "d????????[tT]*) ;;
+        *) _pi_dir="" ;;
     esac
+    if [ -n "$_pi_dir" ]; then
+        for _pi_old in "$_pi_dir"/.identity.* "$_pi_dir"/.stub.*; do
+            _pi_o=$(ls -ldn -- "$_pi_old" 2>/dev/null) || continue
+            case $(printf '%s\n' "$_pi_o" | awk 'NR == 1 { print $3, $1 }') in
+                "$_pi_me "drwx------*) rm -rf -- "$_pi_old" ;;
+            esac
+        done
+        trap 'if [ -n "$_pi_priv" ]; then rm -rf -- "$_pi_priv"; fi' EXIT
+        trap 'exit 130' INT TERM HUP
+        _pi_priv=$(mktemp -d "$_pi_dir/.identity.XXXXXX" 2>/dev/null) || _pi_priv=""
+    fi
     _pi_id=""
     _pi_key=""
     _pi_host=""
     _pi_server=""
     for _pi_kind in credentials config; do
-        [ -n "$_pi_priv" ] || break
+        [ -n "$_pi_priv" ] || [ -n "$_pi_strict" ] || break
         set --
         for _pi_file in "$_pi_dir/$_pi_kind".yml.backup.*; do
             case ${_pi_file##*.backup.} in ""|*[!0-9_]*) continue ;; esac
@@ -178,12 +191,15 @@ patchmon_identity() {
                 _pi_e=$(ls -ldn -- "$_pi_file" 2>/dev/null) || exit 1
                 _pi_e=$(printf '%s\n' "$_pi_e" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
                 case $_pi_e in ("- 1 "*) ;; (*) exit 1 ;; esac
-                rm -f -- "$_pi_priv/f" || exit 1
-                ln -P -- "$_pi_file" "$_pi_priv/f" 2>/dev/null || ln -- "$_pi_file" "$_pi_priv/f" 2>/dev/null || exit 1
-                _pi_p=$(ls -ldn -- "$_pi_priv/f" 2>/dev/null) || exit 1
-                _pi_p=$(printf '%s\n' "$_pi_p" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
-                [ "$_pi_p" = "- 2 ${_pi_e##* }" ] || exit 1
-                exec dd bs=65536 count=1 < "$_pi_priv/f" 2>/dev/null
+                if [ -n "$_pi_priv" ] && rm -f -- "$_pi_priv/f" &&
+                    { ln -P -- "$_pi_file" "$_pi_priv/f" 2>/dev/null || { [ "$_pi_os" = Linux ] && ln -- "$_pi_file" "$_pi_priv/f" 2>/dev/null; }; }; then
+                    _pi_p=$(ls -ldn -- "$_pi_priv/f" 2>/dev/null) || exit 1
+                    _pi_p=$(printf '%s\n' "$_pi_p" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
+                    [ "$_pi_p" = "- 2 ${_pi_e##* }" ] || exit 1
+                    exec dd bs=65536 count=1 < "$_pi_priv/f" 2>/dev/null
+                fi
+                [ -n "$_pi_strict" ] && [ "${_pi_e##* }" = "$_pi_me" ] || exit 1
+                exec dd bs=65536 count=1 < "$_pi_file" 2>/dev/null
             ) || continue
             if [ "$_pi_kind" = credentials ]; then
                 _pi_id=$(printf '%s\n' "$_pi_text" | sed -n 's/^api_id:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
@@ -201,15 +217,12 @@ patchmon_identity() {
             fi
         done
     done
-    if [ -n "$_pi_priv" ]; then
-        rm -rf -- "$_pi_priv"
-    fi
     case "$_pi_id" in *[!A-Za-z0-9_]*) _pi_id="" ;; esac
     case "$_pi_key" in *[!A-Za-z0-9]*) _pi_key="" ;; esac
     case "$_pi_host" in *[!A-Za-z0-9-]*) _pi_host="" ;; esac
     case "$_pi_server" in *[!A-Za-z0-9:/._-]*) _pi_server="" ;; esac
     printf 'api_id=%s\napi_key=%s\nhost_id=%s\nserver=%s\n' "$_pi_id" "$_pi_key" "$_pi_host" "$_pi_server"
-}
+)
 
 identity_value() {
     _iv=$(printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1)

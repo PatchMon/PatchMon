@@ -844,6 +844,10 @@ func TestMoveAsideNeverMovesIntoAPlantedDirectory(t *testing.T) {
 			if entries, _ := os.ReadDir(filepath.Join(dir, "real-dir.yml")); len(entries) != 0 {
 				t.Errorf("moved into a real directory: %v", entries)
 			}
+			if b, err := os.ReadFile(filepath.Join(dir, "c2")); err != nil || string(b) != "c2" {
+				t.Errorf("original not put back after a failed move: %q, %v", b, err)
+			}
+			noPrivateDirsLeft(t, dir)
 		})
 	}
 }
@@ -935,6 +939,222 @@ func TestPruneBackupsKeepsThreePerOwner(t *testing.T) {
 			}
 			if _, err := os.Lstat(filepath.Join(dir, "config.yml.backup.99990101_000000")); err == nil {
 				t.Error("oldest planted backup kept")
+			}
+		})
+	}
+}
+
+func stubBin(t *testing.T, scripts map[string]string) string {
+	t.Helper()
+	bin := t.TempDir()
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin
+}
+
+func TestPatchmonIdentityFallsBackOnlyWhereNoOneElseCanWrite(t *testing.T) {
+	realLn, err := exec.LookPath("ln")
+	if err != nil {
+		t.Skip("no ln")
+	}
+	const ok = "api_id=patchmon_ok\napi_key=okkey\nhost_id=ok-host\nserver=https://pm\n"
+	const none = "api_id=\napi_key=\nhost_id=\nserver=\n"
+	failures := map[string]string{
+		"ln fails":     stubBin(t, map[string]string{"ln": "exit 1"}),
+		"mktemp fails": stubBin(t, map[string]string{"mktemp": "exit 1"}),
+	}
+	following := stubBin(t, map[string]string{"ln": `[ "$1" = -P ] && exit 1; exec ` + realLn + ` "$@"`})
+	for _, sh := range shells(t) {
+		for form, fn := range identityScripts(t) {
+			t.Run(filepath.Base(sh)+"/"+form, func(t *testing.T) {
+				for name, bin := range failures {
+					for _, c := range []struct {
+						mode os.FileMode
+						want string
+					}{{0o700, ok}, {0o755, ok}, {0o777 | os.ModeSticky, none}, {0o770 | os.ModeSticky, none}} {
+						dir := t.TempDir()
+						if err := os.WriteFile(filepath.Join(dir, "credentials.yml"), []byte("api_id: patchmon_ok\napi_key: okkey\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte("patchmon_server: https://pm\nhost_id: ok-host\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Chmod(dir, c.mode); err != nil {
+							t.Fatal(err)
+						}
+						src := "PATH=" + bin + ":$PATH\n" + fn + `patchmon_identity "$1"`
+						if got := runShellTimeout(t, 20*time.Second, sh, src, dir); got != c.want {
+							t.Errorf("%s, %v: got %q, want %q", name, c.mode, got, c.want)
+						}
+						noPrivateDirsLeft(t, dir)
+						if c.want == ok {
+							_ = os.Remove(filepath.Join(dir, "credentials.yml"))
+							if err := os.Symlink(filepath.Join(dir, "config.yml"), filepath.Join(dir, "credentials.yml")); err != nil {
+								t.Fatal(err)
+							}
+							if got := runShellTimeout(t, 20*time.Second, sh, src, dir); strings.Contains(got, "api_id=patchmon") {
+								t.Errorf("%s, %v: fallback read through a symlink: %q", name, c.mode, got)
+							}
+						}
+					}
+				}
+				for osName, want := range map[string]string{"Linux": ok, "FreeBSD": none, "Darwin": none} {
+					dir := t.TempDir()
+					if err := os.WriteFile(filepath.Join(dir, "credentials.yml"), []byte("api_id: patchmon_ok\napi_key: okkey\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte("patchmon_server: https://pm\nhost_id: ok-host\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(dir, 0o777|os.ModeSticky); err != nil {
+						t.Fatal(err)
+					}
+					src := "PATH=" + following + ":$PATH\nuname() { echo " + osName + "; }\n" + fn + `patchmon_identity "$1"`
+					if got := runShellTimeout(t, 20*time.Second, sh, src, dir); got != want {
+						t.Errorf("ln without -P on %s: got %q, want %q", osName, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPatchmonIdentitySweepsAndCleansUpPrivateDirectories(t *testing.T) {
+	for _, sh := range shells(t) {
+		for form, fn := range identityScripts(t) {
+			t.Run(filepath.Base(sh)+"/"+form, func(t *testing.T) {
+				dir := t.TempDir()
+				cred := filepath.Join(dir, "credentials.yml")
+				if err := os.WriteFile(cred, []byte("api_id: patchmon_ok\napi_key: okkey\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				for _, d := range []string{".identity.stale1", ".stub.stale2"} {
+					if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Link(cred, filepath.Join(dir, ".identity.stale1", "f")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(dir, ".identity.open"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if got := runShell(t, sh, fn+`patchmon_identity "$1"`, dir); !strings.Contains(got, "patchmon_ok") {
+					t.Fatalf("stale hard link blocked the read: %q", got)
+				}
+				for _, d := range []string{".identity.stale1", ".stub.stale2"} {
+					if _, err := os.Lstat(filepath.Join(dir, d)); err == nil {
+						t.Errorf("%s not swept", d)
+					}
+				}
+				if _, err := os.Lstat(filepath.Join(dir, ".identity.open")); err != nil {
+					t.Error("a directory that is not 0700 was swept")
+				}
+				_ = os.Remove(filepath.Join(dir, ".identity.open"))
+
+				bin := stubBin(t, map[string]string{"dd": "sleep 30"})
+				cmd := exec.Command(sh, "-c", "PATH="+bin+":$PATH\n"+fn+`patchmon_identity "$1"`, "_", dir)
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					entries, _ := os.ReadDir(dir)
+					found := false
+					for _, e := range entries {
+						if strings.HasPrefix(e.Name(), ".identity.") {
+							found = true
+						}
+					}
+					if found || time.Now().After(deadline) {
+						break
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				time.Sleep(200 * time.Millisecond)
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+				_ = cmd.Wait()
+				time.Sleep(200 * time.Millisecond)
+				noPrivateDirsLeft(t, dir)
+			})
+		}
+	}
+}
+
+func TestSweepPrivateDirs(t *testing.T) {
+	fn := extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "sweep_private_dirs")
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			for name, mode := range map[string]os.FileMode{".move.a": 0o700, ".install.b": 0o700, ".policy.c": 0o700, ".identity.d": 0o700, ".stub.e": 0o700, ".move.open": 0o755, "keep": 0o700} {
+				if err := os.Mkdir(filepath.Join(dir, name), mode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".install.file"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), filepath.Join(dir, ".move.link")); err != nil {
+				t.Fatal(err)
+			}
+			runShell(t, sh, fn+`sweep_private_dirs "$1"`, dir)
+			var left []string
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				left = append(left, e.Name())
+			}
+			if got := strings.Join(left, " "); got != ".install.file .move.link .move.open keep" {
+				t.Errorf("left %q", got)
+			}
+		})
+	}
+}
+
+func TestWriteRunAsRootPolicy(t *testing.T) {
+	fn := extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") + extractShellFunc(t, PatchmonInstallScript, "write_run_as_root_policy")
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			src := logStubs + "chown() { :; }\n" + strings.ReplaceAll(fn, "/etc/patchmon", dir) + "write_run_as_root_policy"
+			policy := filepath.Join(dir, "policy.yaml")
+			if err := os.WriteFile(policy, []byte("mode: full\nrun_as_root: false\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runShell(t, sh, src)
+			if b, _ := os.ReadFile(policy); string(b) != "mode: full\nrun_as_root: true\n" {
+				t.Errorf("updated policy = %q", b)
+			}
+			secret := filepath.Join(t.TempDir(), "secret")
+			if err := os.WriteFile(secret, []byte("SECRET\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(policy)
+			if err := os.Link(secret, policy); err != nil {
+				t.Fatal(err)
+			}
+			runShell(t, sh, src)
+			b, _ := os.ReadFile(policy)
+			if strings.Contains(string(b), "SECRET") || !strings.Contains(string(b), "run_as_root: true") {
+				t.Errorf("hard-linked policy: %q", b)
+			}
+			if b, _ := os.ReadFile(secret); string(b) != "SECRET\n" {
+				t.Errorf("hard-link target changed: %q", b)
+			}
+			noPrivateDirsLeft(t, dir)
+			for _, n := range []string{".policy."} {
+				entries, _ := os.ReadDir(dir)
+				for _, e := range entries {
+					if strings.HasPrefix(e.Name(), n) {
+						t.Errorf("left %s", e.Name())
+					}
+				}
 			}
 		})
 	}

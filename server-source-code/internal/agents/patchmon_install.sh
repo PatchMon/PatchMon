@@ -345,11 +345,14 @@ prune_backups() {
 # Renames $1 to $2 in the same directory through a private one, so a link planted at $2 is never followed.
 move_aside() {
     _ma_tmp=$(mktemp -d "${1%/*}/.move.XXXXXX") || return 1
-    if mv -- "$1" "$_ma_tmp/$2" && mv -f -- "$_ma_tmp/$2" "${1%/*}/"; then
+    mv -- "$1" "$_ma_tmp/$2" || { rmdir -- "$_ma_tmp" 2>/dev/null || true; return 1; }
+    if mv -f -- "$_ma_tmp/$2" "${1%/*}/"; then
         rmdir -- "$_ma_tmp"
         return 0
     fi
-    rmdir -- "$_ma_tmp" 2>/dev/null || true
+    if mv -- "$_ma_tmp/$2" "$_ma_tmp/${1##*/}" && mv -f -- "$_ma_tmp/${1##*/}" "${1%/*}/"; then
+        rmdir -- "$_ma_tmp" 2>/dev/null || true
+    fi
     return 1
 }
 
@@ -386,9 +389,18 @@ EOT
     [ "$_oe_uid" = "$(id -u)" ] || return 1
     case $1:$_oe_mode in
         -:-*) [ "$_oe_links" = 1 ] ;;
-        d:d????-??-?*|dt:d????-??-?*|dt:d????????[tT]*) ;;
+        d:d????-??-?*|dt:d????-??-?*|dt:d????????[tT]*|p:drwx------*) ;;
         *) return 1 ;;
     esac
+}
+
+sweep_private_dirs() {
+    owned_entry dt "$1" || return 0
+    for _sp in "$1"/.identity.* "$1"/.stub.* "$1"/.move.* "$1"/.install.* "$1"/.policy.*; do
+        if owned_entry p "$_sp"; then
+            rm -rf -- "$_sp"
+        fi
+    done
 }
 
 # Generate or retrieve machine ID
@@ -509,6 +521,7 @@ if [ "$FORCE_INSTALL" = "true" ]; then
 fi
 
 # Get unique machine ID for this host
+sweep_private_dirs /etc/patchmon
 MACHINE_ID=$(get_machine_id)
 export MACHINE_ID
 
@@ -1076,10 +1089,11 @@ fi
 write_run_as_root_policy() {
     _policy=/etc/patchmon/policy.yaml
     refuse_symlink "$_policy"
-    _ptmp=$(mktemp /etc/patchmon/.policy.XXXXXX) || error "Cannot create a temporary file in /etc/patchmon"
-    if [ -f "$_policy" ] && grep -q '^run_as_root:' "$_policy"; then
+    _pdir=$(mktemp -d /etc/patchmon/.policy.XXXXXX) || error "Cannot create a temporary directory in /etc/patchmon"
+    _ptmp="$_pdir/policy.yaml"
+    if owned_entry - "$_policy" && grep -q '^run_as_root:' "$_policy"; then
         sed 's/^run_as_root:.*/run_as_root: true/' "$_policy" > "$_ptmp"
-    elif [ -f "$_policy" ]; then
+    elif owned_entry - "$_policy"; then
         cat "$_policy" > "$_ptmp"
         printf '\nrun_as_root: true\n' >> "$_ptmp"
     else
@@ -1087,7 +1101,11 @@ write_run_as_root_policy() {
     fi
     chown 0:0 "$_ptmp"
     chmod 644 "$_ptmp"
-    mv -f "$_ptmp" "$_policy"
+    if ! mv -f -- "$_ptmp" /etc/patchmon/; then
+        rm -rf -- "$_pdir"
+        error "Could not replace $_policy. Remove it and run the installer again."
+    fi
+    rmdir -- "$_pdir"
 }
 
 revert_privsep() {
@@ -1137,7 +1155,7 @@ harden_agent() {
         fi
     elif [ "$PRIVSEP_HOST" = "1" ]; then
         warning "Privilege separation could not be re-applied (see the harden output above). The agent service still runs as patchmon; it was not switched to root."
-        if chown patchmon:patchmon /etc/patchmon/config.yml /etc/patchmon/credentials.yml &&
+        if chown -h patchmon:patchmon /etc/patchmon/config.yml /etc/patchmon/credentials.yml &&
             chmod 600 /etc/patchmon/config.yml /etc/patchmon/credentials.yml; then
             start_existing_service "$1"
             error "The agent service was started again as patchmon with the newly written configuration. Fix the problem harden reported, then run the installer again."
