@@ -66,6 +66,7 @@ func killAllAsSelf() error {
 	return nil
 }
 
+// processesOf counts processes whose real or saved uid is uid: exactly the ones kill(-1) sent as uid reaches.
 func processesOf(uid uint32) (int, bool) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -84,12 +85,9 @@ func processesOf(uid uint32) (int, bool) {
 		seen = true
 		s := bufio.NewScanner(f)
 		for s.Scan() {
-			if fields := strings.Fields(s.Text()); len(fields) > 1 && fields[0] == "Uid:" {
-				for _, id := range fields[1:] {
-					if id == want {
-						n++
-						break
-					}
+			if fields := strings.Fields(s.Text()); len(fields) > 3 && fields[0] == "Uid:" {
+				if fields[1] == want || fields[3] == want {
+					n++
 				}
 				break
 			}

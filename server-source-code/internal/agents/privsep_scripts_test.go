@@ -1463,7 +1463,7 @@ func TestStopPatchmonProcessesUsesARecordedUIDAndNeverRoot(t *testing.T) {
 	if err := exec.Command("id", "-u", "patchmon").Run(); err == nil {
 		t.Skip("a patchmon user exists here")
 	}
-	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "stop_patchmon_processes")
+	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "kill_uid_processes") + extractShellFunc(t, PatchmonInstallScript, "stop_patchmon_processes")
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {
 			dir := t.TempDir()
@@ -1490,8 +1490,65 @@ func TestStopPatchmonProcessesUsesARecordedUIDAndNeverRoot(t *testing.T) {
 			if err := os.Chown(state, 54321, 54321); err != nil {
 				t.Fatal(err)
 			}
-			if got := run(); got != "agent kill-user-processes --uid 54321\n" {
-				t.Errorf("a recorded uid: calls = %q", got)
+			if got, want := run(), "agent kill-user-processes --uid 54321\nagent kill-user-processes --uid 54321\n"; got != want {
+				t.Errorf("a recorded uid: calls = %q, want %q", got, want)
+			}
+			if err := os.Chown(state, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if got := run(); got != "" {
+				t.Errorf("a recorded uid that now belongs to another account: calls = %q, want none", got)
+			}
+		})
+	}
+}
+
+func TestReownRootDropsAFileItCannotCopy(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root to change owners")
+	}
+	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "fresh_root_copy") + extractShellFunc(t, PatchmonInstallScript, "drop_unhandable") + extractShellFunc(t, PatchmonInstallScript, "reown_root")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "cp"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			state := filepath.Join(dir, "state")
+			if err := os.WriteFile(state, []byte("x"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(state, 999, 999); err != nil {
+				t.Fatal(err)
+			}
+			src := "PATH=" + bin + ":$PATH\n" + strings.ReplaceAll(fn, "/etc/patchmon", filepath.Join(dir, "etc"))
+			out := runShell(t, sh, src+`reown_root "$1" 1`, dir)
+			if _, err := os.Lstat(state); err == nil {
+				t.Errorf("a file that could not be copied was kept: %s", out)
+			}
+			if !strings.Contains(out, "Removed "+state) {
+				t.Errorf("no warning naming the removed file: %s", out)
+			}
+			etc := filepath.Join(dir, "etc")
+			if err := os.Mkdir(etc, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cfg := filepath.Join(etc, "config.yml")
+			if err := os.WriteFile(cfg, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(cfg, 999, 999); err != nil {
+				t.Fatal(err)
+			}
+			res, err := exec.Command(sh, "-c", src+`reown_root "$1" 1; echo after`, "_", etc).CombinedOutput()
+			if err == nil || !strings.Contains(string(res), "ERR Could not replace "+cfg) || strings.Contains(string(res), "after") {
+				t.Errorf("config.yml that could not be copied did not stop the installer: %v %s", err, res)
+			}
+			if fi, err := os.Lstat(cfg); err == nil {
+				if st := fi.Sys().(*syscall.Stat_t); st.Uid != 0 || fi.Mode().Perm() != 0o600 {
+					t.Errorf("config.yml left as uid %d mode %v, want root 0600", st.Uid, fi.Mode())
+				}
 			}
 		})
 	}

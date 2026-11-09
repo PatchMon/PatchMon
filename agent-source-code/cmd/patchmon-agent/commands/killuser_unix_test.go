@@ -14,6 +14,9 @@ import (
 )
 
 func TestKillUserHelperProcess(t *testing.T) {
+	if os.Getenv("PATCHMON_KILL_HELPER") == "euid" {
+		becomeRootWithEffectiveUID(54321)
+	}
 	if os.Getenv("PATCHMON_KILL_HELPER") != "1" {
 		t.Skip("helper process for TestKillUserProcessesStopsAForkingLoop")
 	}
