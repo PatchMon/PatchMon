@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 
+	eemigrations "github.com/PatchMon/PatchMon/server-source-code/ee/migrations"
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
@@ -22,9 +24,23 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Run applies all pending migrations using embedded SQL files.
+const eeMigrationsTable = "ee_schema_migrations"
+
+type migrationSource struct {
+	label string
+	fsys  fs.FS
+	dir   string
+	table string
+}
+
+var (
+	coreSource = migrationSource{label: "core", fsys: migrationsFS, dir: "migrations"}
+	eeSource   = migrationSource{label: "ee", fsys: eemigrations.FS, dir: ".", table: eeMigrationsTable}
+)
+
+// Run applies all pending core migrations, then all pending EE migrations,
+// using embedded SQL files. EE migrations run whether or not a licence is present.
 // Logs to the provided logger and always prints migration status to stdout.
-// Returns an error if migrations fail.
 // ErrNoChange is treated as success (already up to date).
 func Run(databaseURL string, log *slog.Logger) error {
 	if databaseURL == "" {
@@ -36,24 +52,26 @@ func Run(databaseURL string, log *slog.Logger) error {
 	_, _ = fmt.Fprintln(os.Stdout, "[migrate] running migrations from embedded binary")
 	log.Info("running migrations", "path", "embedded")
 
-	source, err := iofs.New(migrationsFS, "migrations")
-	if err != nil {
-		return fmt.Errorf("create embedded migrate source: %w", err)
-	}
-
-	m, err := migrate.NewWithSourceInstance("iofs", source, databaseURL)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			return errors.New("create migrate instance: invalid database URL")
+	for _, src := range []migrationSource{coreSource, eeSource} {
+		if err := runSource(src, databaseURL, log); err != nil {
+			return err
 		}
-		return fmt.Errorf("create migrate instance: %w", err)
+	}
+	return nil
+}
+
+func runSource(src migrationSource, databaseURL string, log *slog.Logger) error {
+	m, err := openSource(src, databaseURL)
+	if err != nil {
+		return err
 	}
 	defer func() { _, _ = m.Close() }()
 
+	databaseURL, _ = withMigrationsTable(databaseURL, src.table)
+
 	upErr := m.Up()
 	if upErr != nil && upErr != migrate.ErrNoChange {
-		fmt.Fprintf(os.Stderr, "[migrate] failed: %v\n", upErr)
+		fmt.Fprintf(os.Stderr, "[migrate] %s failed: %v\n", src.label, upErr)
 		var dirty migrate.ErrDirty
 		if errors.As(upErr, &dirty) {
 			reportDirtyRecovery(os.Stderr, databaseURL, dirty.Version)
@@ -64,39 +82,82 @@ func Run(databaseURL string, log *slog.Logger) error {
 			// exactly the point the operator needs the guidance repeated.
 			forgetDirtyRecovery(databaseURL)
 		}
-		return fmt.Errorf("migration up: %w", upErr)
+		return fmt.Errorf("migration up (%s): %w", src.label, upErr)
 	}
 
 	forgetDirtyRecovery(databaseURL)
 
 	if upErr == migrate.ErrNoChange {
-		_, _ = fmt.Fprintln(os.Stdout, "[migrate] already up to date")
-		log.Info("migrations: already up to date")
+		_, _ = fmt.Fprintf(os.Stdout, "[migrate] %s already up to date\n", src.label)
+		log.Info("migrations: already up to date", "source", src.label)
 		return nil
 	}
 
 	version, _, _ := m.Version()
-	msg := fmt.Sprintf("[migrate] applied successfully (version %d)", version)
-	_, _ = fmt.Fprintln(os.Stdout, msg)
-	log.Info("migrations applied successfully", "version", version)
+	_, _ = fmt.Fprintf(os.Stdout, "[migrate] %s applied successfully (version %d)\n", src.label, version)
+	log.Info("migrations applied successfully", "source", src.label, "version", version)
 	return nil
 }
 
-// Open returns a migrate instance using embedded migrations, for use by the CLI (up/down/force/version).
+// Open returns a migrate instance for the core migrations, for use by the CLI (up/down/force/version).
 // Caller must call m.Close() when done.
 func Open(databaseURL string) (*migrate.Migrate, error) {
+	return openSource(coreSource, databaseURL)
+}
+
+// OpenEE returns a migrate instance for the EE migrations, tracked in ee_schema_migrations.
+// Caller must call m.Close() when done.
+func OpenEE(databaseURL string) (*migrate.Migrate, error) {
+	return openSource(eeSource, databaseURL)
+}
+
+func openSource(src migrationSource, databaseURL string) (*migrate.Migrate, error) {
 	if databaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required for migrations")
 	}
 
-	databaseURL = EnsureSSLMode(databaseURL)
-
-	source, err := iofs.New(migrationsFS, "migrations")
+	databaseURL, err := withMigrationsTable(EnsureSSLMode(databaseURL), src.table)
 	if err != nil {
-		return nil, fmt.Errorf("create embedded migrate source: %w", err)
+		return nil, err
 	}
 
-	return migrate.NewWithSourceInstance("iofs", source, databaseURL)
+	source, err := iofs.New(src.fsys, src.dir)
+	if err != nil {
+		return nil, fmt.Errorf("create embedded %s migrate source: %w", src.label, err)
+	}
+
+	m, err := migrate.NewWithSourceInstance("iofs", source, databaseURL)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return nil, errors.New("create migrate instance: invalid database URL")
+		}
+		return nil, fmt.Errorf("create %s migrate instance: %w", src.label, err)
+	}
+	return m, nil
+}
+
+func withMigrationsTable(databaseURL, table string) (string, error) {
+	if table == "" {
+		return databaseURL, nil
+	}
+	u, err := url.Parse(databaseURL)
+	if err != nil || u.Scheme == "" {
+		return "", errors.New("create migrate instance: invalid database URL")
+	}
+	q := u.Query()
+	q.Set("x-migrations-table", table)
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+func migrationsTableName(databaseURL string) string {
+	if u, err := url.Parse(databaseURL); err == nil {
+		if t := u.Query().Get("x-migrations-table"); t != "" {
+			return t
+		}
+	}
+	return "schema_migrations"
 }
 
 // dirtyRecoveryReported tracks the dirty version already reported per database,
@@ -145,9 +206,10 @@ func dirtyRecoveryMessage(databaseURL string, version int) string {
 	// the marker clean but pointing at a migration that does not exist, which is
 	// harder to recover from than the dirty state. Clearing the table is what
 	// `migrate force -1` does and is the only way back from a dirty first migration.
-	recovery := fmt.Sprintf("UPDATE schema_migrations SET version = %d, dirty = false;", version-1)
+	table := migrationsTableName(databaseURL)
+	recovery := fmt.Sprintf("UPDATE %s SET version = %d, dirty = false;", table, version-1)
 	if version <= 1 {
-		recovery = "DELETE FROM schema_migrations;"
+		recovery = fmt.Sprintf("DELETE FROM %s;", table)
 	}
 
 	return fmt.Sprintf(`
