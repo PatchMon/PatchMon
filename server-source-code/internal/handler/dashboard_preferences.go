@@ -43,6 +43,19 @@ var defaultGridLayout = struct {
 	ChartsColumns: 4,
 }
 
+const (
+	minLayoutColumns = 2
+	maxStatsColumns  = 6
+	maxChartsColumns = 5
+)
+
+func layoutColumns(requested *int, maxCols, fallback int) int {
+	if requested == nil || *requested < minLayoutColumns || *requested > maxCols {
+		return fallback
+	}
+	return *requested
+}
+
 // Default card layout (matches Node DEFAULT_CARD_LAYOUT exactly).
 var defaultCardLayout = []struct {
 	CardID             string
@@ -275,14 +288,8 @@ func (h *DashboardPreferencesHandler) UpdateLayout(w http.ResponseWriter, r *htt
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	statsCols := defaultGridLayout.StatsColumns
-	chartsCols := defaultGridLayout.ChartsColumns
-	if req.StatsColumns != nil && *req.StatsColumns >= 2 && *req.StatsColumns <= 6 {
-		statsCols = *req.StatsColumns
-	}
-	if req.ChartsColumns != nil && *req.ChartsColumns >= 2 && *req.ChartsColumns <= 4 {
-		chartsCols = *req.ChartsColumns
-	}
+	statsCols := layoutColumns(req.StatsColumns, maxStatsColumns, defaultGridLayout.StatsColumns)
+	chartsCols := layoutColumns(req.ChartsColumns, maxChartsColumns, defaultGridLayout.ChartsColumns)
 	layout := &models.DashboardLayout{
 		UserID:        userID,
 		StatsColumns:  statsCols,

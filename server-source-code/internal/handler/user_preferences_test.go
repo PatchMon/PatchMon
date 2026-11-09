@@ -70,10 +70,10 @@ func TestPreferencesResponseDefaults(t *testing.T) {
 		wantStyle    string
 		wantReduceMo bool
 	}{
-		{"unset", ``, "classic", false},
-		{"empty object", `{}`, "classic", false},
-		{"json null", `null`, "classic", false},
-		{"unknown style", `{"ui_style":"frosted","reduce_motion":"yes"}`, "classic", false},
+		{"unset", ``, "glass", false},
+		{"empty object", `{}`, "glass", false},
+		{"json null", `null`, "glass", false},
+		{"unknown style", `{"ui_style":"frosted","reduce_motion":"yes"}`, "glass", false},
 		{"set", `{"ui_style":"glass","reduce_motion":true}`, "glass", true},
 	}
 	for _, tc := range cases {
@@ -132,7 +132,7 @@ func TestUserPreferencesHandler(t *testing.T) {
 
 	t.Run("defaults in GET when unset", func(t *testing.T) {
 		code, out := do(t, h.Get, http.MethodGet, mkUser(t, ""), "")
-		if code != http.StatusOK || out["ui_style"] != "classic" || out["reduce_motion"] != false {
+		if code != http.StatusOK || out["ui_style"] != "glass" || out["reduce_motion"] != false {
 			t.Errorf("got %d %v", code, out)
 		}
 	})
@@ -147,7 +147,7 @@ func TestUserPreferencesHandler(t *testing.T) {
 		{"valid glass", `{"ui_style":"glass"}`, http.StatusOK, "glass", false},
 		{"valid classic", `{"ui_style":"classic"}`, http.StatusOK, "classic", false},
 		{"invalid style", `{"ui_style":"frosted"}`, http.StatusBadRequest, "", false},
-		{"reduce motion only", `{"reduce_motion":true}`, http.StatusOK, "classic", true},
+		{"reduce motion only", `{"reduce_motion":true}`, http.StatusOK, "glass", true},
 		{"reduce motion not a bool", `{"reduce_motion":"true"}`, http.StatusBadRequest, "", false},
 	}
 	for _, tc := range patches {

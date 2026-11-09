@@ -143,7 +143,7 @@ func uiStyleFrom(prefs map[string]interface{}) string {
 	if s, ok := prefs["ui_style"].(string); ok && (s == uiStyleClassic || s == uiStyleGlass) {
 		return s
 	}
-	return uiStyleClassic
+	return uiStyleGlass
 }
 
 func reduceMotionFrom(prefs map[string]interface{}) bool {
