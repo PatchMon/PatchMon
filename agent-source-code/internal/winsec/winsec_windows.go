@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -633,8 +634,10 @@ func checkAgentLabel(sd *windows.SECURITY_DESCRIPTOR) error {
 				continue
 			}
 			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-			if sid.IdentifierAuthority() == windows.SECURITY_MANDATORY_LABEL_AUTHORITY && sid.SubAuthorityCount() == 1 && sid.SubAuthority(0) >= highIntegrityRID {
-				return nil
+			if rid, ok := strings.CutPrefix(sid.String(), "S-1-16-"); ok {
+				if n, err := strconv.ParseUint(rid, 10, 32); err == nil && n >= highIntegrityRID {
+					return nil
+				}
 			}
 		}
 	}

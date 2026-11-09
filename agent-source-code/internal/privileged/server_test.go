@@ -60,7 +60,9 @@ func startHelper(t *testing.T, policy string, peer uint32, h Handler) *testHelpe
 	go func() { th.done <- srv.Serve(ctx, ln) }()
 	t.Cleanup(func() {
 		cancel()
-		<-th.done
+		if err := <-th.done; err != nil {
+			t.Logf("helper server stopped: %v", err)
+		}
 	})
 	return th
 }
