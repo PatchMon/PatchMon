@@ -323,7 +323,7 @@ verify_datetime() {
 # Run datetime verification
 verify_datetime
 
-# Keeps the newest three regular files matching $2 in $1; names carry a sortable timestamp.
+# Keeps the newest three regular files per owner matching $2 in $1; names carry a sortable timestamp.
 prune_backups() {
     (
         _nl='
@@ -332,10 +332,11 @@ prune_backups() {
         cd -P -- "$1" 2>/dev/null || exit 0
         [ "$(pwd -P)" = "${_parent%/}/${1##*/}" ] || exit 0
         for _f in ./$2; do
-            [ -f "$_f" ] && [ ! -L "$_f" ] || continue
             case $_f in *"$_nl"*) continue ;; esac
-            printf '%s\n' "${_f#./}"
-        done | sort -r | tail -n +4 | while IFS= read -r _old; do
+            _o=$(ls -ldn -- "$_f" 2>/dev/null)
+            _o=$(printf '%s\n' "$_o" | awk '{ print substr($1, 1, 1), $3 }')
+            case $_o in "- "*) printf '%s/%s\n' "${_o#- }" "${_f#./}" ;; esac
+        done | sort -r | awk -F/ '++n[$1] > 3 { print substr($0, length($1) + 2) }' | while IFS= read -r _old; do
             rm -f -- "./$_old" || :
         done
     )
@@ -368,11 +369,15 @@ cleanup_old_files
 # One lstat, so the entry cannot be swapped between the type and owner checks
 owned_entry() {
     _oe_ls=$(ls -ldn -- "$2" 2>/dev/null) || return 1
-    read -r _oe_mode _oe_links _oe_uid _oe_rest <<EOF
+    read -r _oe_mode _oe_links _oe_uid _oe_rest <<EOT
 $_oe_ls
-EOF
-    case $_oe_mode in "$1"*) ;; *) return 1 ;; esac
-    [ "$_oe_uid" = "$(id -u)" ]
+EOT
+    [ "$_oe_uid" = "$(id -u)" ] || return 1
+    case $1:$_oe_mode in
+        -:-*) [ "$_oe_links" = 1 ] ;;
+        d:d????-??-?*|dt:d????-??-?*|dt:d????????[tT]*) ;;
+        *) return 1 ;;
+    esac
 }
 
 # Generate or retrieve machine ID
@@ -381,6 +386,7 @@ get_machine_id() {
         ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/"IOPlatformUUID"/ { print $4; exit }'
         return
     fi
+    _mid_conv=""
     if [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then
         if [ -f /etc/hostid ]; then
             cat /etc/hostid
@@ -392,13 +398,12 @@ get_machine_id() {
             return
         fi
     else
-        _mid_conv=/etc/patchmon/machine-id
-        if [ -f /etc/patchmon/.privsep ] && owned_entry - "$_mid_conv"; then
-            _mid=$(head -n 1 "$_mid_conv" 2>/dev/null | tr -d '[:space:]')
-            if [ -n "$_mid" ]; then
-                echo "$_mid"
-                return
-            fi
+        if owned_entry dt /etc/patchmon && owned_entry - /etc/patchmon/machine-id; then
+            _mid_conv=$(head -n 1 /etc/patchmon/machine-id 2>/dev/null | tr -d '[:space:]')
+        fi
+        if [ -n "$_mid_conv" ] && [ -f /etc/patchmon/.privsep ]; then
+            echo "$_mid_conv"
+            return
         fi
         for _mid_file in /etc/machine-id /var/lib/dbus/machine-id; do
             _mid=$(head -n 1 "$_mid_file" 2>/dev/null | tr -d '[:space:]')
@@ -411,8 +416,13 @@ get_machine_id() {
     # Reruns must send the same ID, or the server cannot match this machine to its host
     _mid_store=/var/lib/patchmon/machine-id
     _mid=""
-    if owned_entry - "$_mid_store"; then
-        _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+    if owned_entry d "${_mid_store%/*}"; then
+        if owned_entry - "$_mid_store"; then
+            _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+        fi
+    elif [ -n "$_mid_conv" ]; then
+        echo "$_mid_conv"
+        return
     fi
     if [ -z "$_mid" ]; then
         if [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then

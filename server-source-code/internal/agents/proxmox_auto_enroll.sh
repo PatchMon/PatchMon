@@ -154,26 +154,50 @@ derive_machine_id() {
 # Run inside containers through pct exec, so keep these POSIX sh; the node re-checks their output
 patchmon_identity() {
     _pi_dir="${1:-/etc/patchmon}"
+    _pi_me=$(id -u)
+    _pi_safe=""
+    _pi_ls=$(ls -ldn -- "$_pi_dir" 2>/dev/null)
+    case $(printf '%s\n' "$_pi_ls" | awk '{ print $3, $1 }') in
+        "$_pi_me "d????-??-?*|"$_pi_me "d????????[tT]*) _pi_safe=1 ;;
+    esac
     _pi_id=""
     _pi_key=""
     _pi_host=""
-    for _pi_file in "$_pi_dir/credentials.yml" $(ls -t "$_pi_dir"/credentials.yml.backup.* 2>/dev/null); do
-        [ -f "$_pi_file" ] || continue
-        _pi_id=$(sed -n 's/^api_id:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        _pi_key=$(sed -n 's/^api_key:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        if [ -n "$_pi_id" ] && [ -n "$_pi_key" ]; then
-            break
-        fi
-        _pi_id=""
-        _pi_key=""
-    done
     _pi_server=""
-    for _pi_file in "$_pi_dir/config.yml" $(ls -t "$_pi_dir"/config.yml.backup.* 2>/dev/null); do
-        [ -f "$_pi_file" ] || continue
-        _pi_server=$(sed -n 's/^patchmon_server:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        [ -n "$_pi_server" ] || continue
-        _pi_host=$(sed -n 's/^host_id:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        break
+    for _pi_kind in credentials config; do
+        set --
+        for _pi_file in "$_pi_dir/$_pi_kind".yml.backup.*; do set -- "$_pi_file" "$@"; done
+        for _pi_file in "$_pi_dir/$_pi_kind.yml" "$@"; do
+            _pi_text=$(
+                _pi_e=$(ls -ldin -- "$_pi_file" 2>/dev/null)
+                _pi_e=$(printf '%s\n' "$_pi_e" | awk '{ print $1, substr($2, 1, 1), $3, $4 }')
+                case $_pi_e in (*" - 1 "*) ;; (*) exit 1 ;; esac
+                if [ -n "$_pi_safe" ] && [ "${_pi_e##* }" = "$_pi_me" ]; then
+                    exec dd bs=65536 count=1 < "$_pi_file" 2>/dev/null
+                fi
+                { exec 3< "$_pi_file"; } 2>/dev/null || exit 1
+                _pi_e=$(ls -ldin -- "$_pi_file" 2>/dev/null)
+                _pi_e=$(printf '%s\n' "$_pi_e" | awk '{ print $1, substr($2, 1, 1), $3, $4 }')
+                case $_pi_e in (*" - 1 "*) ;; (*) exit 1 ;; esac
+                _pi_f=$(ls -lLdin /dev/fd/3 2>/dev/null)
+                [ "$(printf '%s\n' "$_pi_f" | awk '{ print $1, substr($2, 1, 1), $3, $4 }')" = "$_pi_e" ] || exit 1
+                exec dd bs=65536 count=1 <&3 2>/dev/null
+            ) || continue
+            if [ "$_pi_kind" = credentials ]; then
+                _pi_id=$(printf '%s\n' "$_pi_text" | sed -n 's/^api_id:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                _pi_key=$(printf '%s\n' "$_pi_text" | sed -n 's/^api_key:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                if [ -n "$_pi_id" ] && [ -n "$_pi_key" ]; then
+                    break
+                fi
+                _pi_id=""
+                _pi_key=""
+            else
+                _pi_server=$(printf '%s\n' "$_pi_text" | sed -n 's/^patchmon_server:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                [ -n "$_pi_server" ] || continue
+                _pi_host=$(printf '%s\n' "$_pi_text" | sed -n 's/^host_id:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                break
+            fi
+        done
     done
     case "$_pi_id" in *[!A-Za-z0-9_]*) _pi_id="" ;; esac
     case "$_pi_key" in *[!A-Za-z0-9]*) _pi_key="" ;; esac
@@ -211,11 +235,16 @@ enrol_outcome() {
 set_aside_identity() {
     _sa_dir="${1:-/etc/patchmon}"
     _sa_to="$_sa_dir/pre-force-new-$(date +%Y%m%d_%H%M%S)"
+    _sa_made=""
     for _sa_f in "$_sa_dir"/config.yml "$_sa_dir"/config.yml.backup.* "$_sa_dir"/credentials.yml "$_sa_dir"/credentials.yml.backup.*; do
         [ -f "$_sa_f" ] || continue
-        mkdir -p "$_sa_to" && chmod 700 "$_sa_to" && mv "$_sa_f" "$_sa_to/" || return 1
+        if [ -z "$_sa_made" ]; then
+            mkdir -m 700 -- "$_sa_to" || return 1
+            _sa_made=1
+        fi
+        mv "$_sa_f" "$_sa_to/" || return 1
     done
-    if [ -d "$_sa_to" ]; then
+    if [ -n "$_sa_made" ]; then
         printf '%s\n' "$_sa_to"
     fi
     return 0
