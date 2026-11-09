@@ -136,7 +136,7 @@ func NewSSGUpgradeTask(p SSGUpgradePayload) (*asynq.Task, error) {
 // SSGUpgradeUniqueTTL must stay a Unique TTL, not a TaskID: an archived task keeps its ID for the 90-day archive retention.
 const SSGUpgradeUniqueTTL = 15 * time.Minute
 
-// ReconnectUniqueTTL bounds how often a flapping agent can be nudged on reconnect.
+// ReconnectUniqueTTL deduplicates reconnect nudges for a host while one is still waiting to run.
 const ReconnectUniqueTTL = 15 * time.Minute
 
 // SSGUpdateCheckPayload scopes an ssg-update-check to one context and, optionally, one host.
@@ -152,7 +152,7 @@ func NewHostSSGUpdateCheckTask(host, hostID string, delay time.Duration) (*asynq
 		return nil, err
 	}
 	return asynq.NewTask(TypeSSGUpdateCheck, payload,
-		asynq.Queue(QueueSSGUpdateCheck),
+		asynq.Queue(QueueCompliance),
 		asynq.MaxRetry(1),
 		asynq.Unique(ReconnectUniqueTTL),
 		asynq.ProcessIn(delay),

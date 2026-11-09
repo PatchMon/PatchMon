@@ -5132,6 +5132,7 @@ const HostDetail = () => {
 												!!(hostSSG || info?.content_package);
 											const ssgBehind =
 												usesSSG &&
+												complianceSetupStatus?.status?.enabled !== false &&
 												!!info?.openscap_version &&
 												ssgContentBehind(hostSSG, serverSSG);
 											const details = [
@@ -5149,12 +5150,10 @@ const HostDetail = () => {
 														? `${hostSSG} (synced from PatchMon)`
 														: info.content_package || hostSSG,
 												},
-												usesSSG &&
-													serverSSG &&
-													serverSSG !== hostSSG && {
-														label: "SSG bundled on server",
-														value: serverSSG,
-													},
+												ssgBehind && {
+													label: "SSG bundled on server",
+													value: serverSSG,
+												},
 												info?.content_file && {
 													label: "Content file in use",
 													value: info.content_file,

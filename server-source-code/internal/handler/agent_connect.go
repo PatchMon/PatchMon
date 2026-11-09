@@ -5,6 +5,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -26,13 +27,48 @@ const catchUpJitterWindow = 60 * time.Second
 // Reconnect nudges wait for the agent's own startup work before they land.
 const reconnectNudgeBaseDelay = 30 * time.Second
 
-// Serialised so a fleet reconnecting at once hashes the bundled binary once, not once per agent.
+// Spreads agent downloads after a server restart; one process serves every context's agents.
+const agentUpdateJitterWindow = 10 * time.Minute
+
+// Serialised so a fleet reconnecting at once hashes each bundled binary once, not once per agent.
 var bundledVersionMu sync.Mutex
 
-func bundledAgentVersion(ctx context.Context) string {
+// bundledAgentVersion is the oldest version among the binaries bundled for osName, so the binary the agent fetches
+// for its own architecture is never older than what was compared; "" when any of them cannot be read.
+func bundledAgentVersion(ctx context.Context, osName string) string {
 	bundledVersionMu.Lock()
 	defer bundledVersionMu.Unlock()
-	return util.GetCurrentAgentVersionFromBinary(ctx, util.GetAgentsDir())
+	dir := util.GetAgentsDir()
+	oldest := ""
+	for _, arch := range util.SupportedAgentArches(osName) {
+		name, _ := util.AgentBinaryName(osName, arch)
+		path, err := util.SafePathUnderBase(dir, name)
+		if err != nil {
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		v := util.GetVersionFromBinaryPath(ctx, path)
+		if v == "" {
+			return ""
+		}
+		if oldest == "" || util.CompareVersions(v, oldest) < 0 {
+			oldest = v
+		}
+	}
+	return oldest
+}
+
+func serverAutoUpdate(ctx context.Context, d *database.DB) bool {
+	settings, err := d.Queries.GetFirstSettings(ctx)
+	return err == nil && settings.AutoUpdate
+}
+
+func agentUpdateDelay(apiID string) time.Duration {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(apiID))
+	return reconnectNudgeBaseDelay + time.Duration(h.Sum32()%uint32(agentUpdateJitterWindow/time.Second))*time.Second
 }
 
 // NewAgentConnectHandler returns an OnAgentConnect callback that resolves host_down
@@ -50,9 +86,11 @@ func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, q
 					expediteScannerInstall(ctx, queueInspector, integrationStatus, apiID, host.ID, log)
 				}
 				requestCatchUpReport(ctx, db, queueClient, apiID, host.Status, host.LastUpdate, log)
-				delay := reconnectNudgeBaseDelay + catchUpReportDelay(apiID)
-				offerAgentUpdate(ctx, queueClient, apiID, host.Status, host.AgentVersion, bundledAgentVersion(ctx), delay, log)
-				requestSSGCheck(ctx, queueClient, host.ID, host.Status, host.ComplianceEnabled, delay, log)
+				if host.AutoUpdate && serverAutoUpdate(ctx, d) {
+					bundled := bundledAgentVersion(ctx, inferHostOS(host.ExpectedPlatform, host.OsType))
+					offerAgentUpdate(ctx, queueClient, apiID, host.Status, host.AgentVersion, bundled, agentUpdateDelay(apiID), log)
+				}
+				requestSSGCheck(ctx, queueClient, host.ID, host.Status, host.ComplianceEnabled, reconnectNudgeBaseDelay+catchUpReportDelay(apiID), log)
 			}
 		}
 
@@ -89,7 +127,7 @@ func expediteScannerInstall(ctx context.Context, queueInspector *asynq.Inspector
 }
 
 // Agents check for updates only after a full report, which a steady host sends once a day, so without this a server
-// upgrade reaches most agents up to a day later.
+// upgrade reaches most agents up to a day later. The worker re-checks the settings and patch-run guard before sending.
 func offerAgentUpdate(ctx context.Context, queueClient *asynq.Client, apiID, status string, agentVersion *string, bundled string, delay time.Duration, log *slog.Logger) {
 	if !agentBehind(status, agentVersion, bundled) {
 		return
@@ -105,7 +143,7 @@ func offerAgentUpdate(ctx context.Context, queueClient *asynq.Client, apiID, sta
 		}
 		return
 	}
-	log.Info("agent connect: offered agent update", "api_id", apiID, "agent_version", *agentVersion, "bundled_version", bundled)
+	log.Debug("agent connect: offered agent update", "api_id", apiID, "agent_version", *agentVersion, "bundled_version", bundled)
 }
 
 func agentBehind(status string, agentVersion *string, bundled string) bool {

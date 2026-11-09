@@ -60,7 +60,7 @@ func newMiniredisClient(t *testing.T) (*miniredis.Miniredis, *asynq.Client, *asy
 	return mr, c, in
 }
 
-func TestSSGUpgradeDedupesWhilePendingAndDoesNotLatchWhenArchived(t *testing.T) {
+func TestSSGUpgradeDedupesWhilePendingAndAnArchivedTaskExpires(t *testing.T) {
 	mr, client, inspector := newMiniredisClient(t)
 	p := SSGUpgradePayload{HostID: "host-1", ApiID: "patchmon_abc", SSGVersion: "0.1.82"}
 

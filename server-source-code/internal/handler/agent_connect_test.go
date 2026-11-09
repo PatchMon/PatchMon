@@ -101,3 +101,28 @@ func TestAgentBehind(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentUpdateDelayWaitsAndSpreads(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for i := 0; i < 500; i++ {
+		id := fmt.Sprintf("patchmon_%04d", i)
+		d := agentUpdateDelay(id)
+		if d < reconnectNudgeBaseDelay || d >= reconnectNudgeBaseDelay+agentUpdateJitterWindow {
+			t.Fatalf("agentUpdateDelay(%q) = %v, want within [%v, %v)", id, d, reconnectNudgeBaseDelay, reconnectNudgeBaseDelay+agentUpdateJitterWindow)
+		}
+		if agentUpdateDelay(id) != d {
+			t.Fatalf("agentUpdateDelay(%q) is not deterministic", id)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 300 {
+		t.Errorf("500 hosts landed on only %d distinct delays; a restart would bunch the downloads", len(seen))
+	}
+}
+
+func TestBundledAgentVersionWithNoBinaries(t *testing.T) {
+	t.Setenv("AGENT_BINARIES_DIR", t.TempDir())
+	if got := bundledAgentVersion(t.Context(), "windows"); got != "" {
+		t.Errorf("bundledAgentVersion with an empty agents directory = %q, want empty so no host is nudged", got)
+	}
+}
