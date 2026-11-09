@@ -27,6 +27,8 @@ import {
 const PANEL_WIDTH = 288;
 const PANEL_HEIGHT = 380;
 const SEARCH_DEBOUNCE_MS = 400;
+const MAX_SELECTED = 50;
+const MAX_TEXT = 200;
 
 export const BLANK_LABEL = "(Blanks)";
 
@@ -39,7 +41,15 @@ const useDebounced = (value, delay) => {
 	return debounced;
 };
 
-const OptionButton = ({ checked, radio, onClick, label, count, muted }) => {
+const OptionButton = ({
+	checked,
+	radio,
+	onClick,
+	label,
+	count,
+	muted,
+	disabled,
+}) => {
 	const Icon = radio
 		? checked
 			? CircleDot
@@ -52,7 +62,8 @@ const OptionButton = ({ checked, radio, onClick, label, count, muted }) => {
 			type="button"
 			aria-pressed={checked}
 			onClick={onClick}
-			className="flex w-full items-center gap-2 rounded-md px-2 min-h-[44px] sm:min-h-[32px] text-left text-sm text-secondary-900 dark:text-white hover:bg-secondary-100 dark:hover:bg-secondary-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+			disabled={disabled}
+			className="flex w-full items-center gap-2 disabled:cursor-not-allowed disabled:opacity-50 rounded-md px-2 min-h-[44px] sm:min-h-[32px] text-left text-sm text-secondary-900 dark:text-white hover:bg-secondary-100 dark:hover:bg-secondary-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
 		>
 			<Icon
 				className={`h-4 w-4 flex-shrink-0 ${checked ? "text-primary-600 dark:text-primary-400" : "text-secondary-400"}`}
@@ -81,13 +92,12 @@ const ListBody = ({
 	setSearch,
 }) => {
 	const debouncedSearch = useDebounced(search.trim(), SEARCH_DEBOUNCE_MS);
-	const serverSearch = config.localSearch ? "" : debouncedSearch;
 	const otherFilters = useMemo(() => {
 		const { [config.param]: _own, ...rest } = facetParams || {};
 		return rest;
 	}, [facetParams, config.param]);
 	const { data, isFetching, isError } = useQuery({
-		...hostFacetQuery(config.facet, otherFilters, serverSearch),
+		...hostFacetQuery(config.facet, otherFilters, debouncedSearch),
 		enabled: open,
 		placeholderData: keepPreviousData,
 	});
@@ -98,10 +108,11 @@ const ListBody = ({
 	const labelFor = (token) =>
 		token === HOSTS_COLUMN_BLANK ? BLANK_LABEL : config.labelFor(token);
 
-	const needle = config.localSearch ? debouncedSearch.toLowerCase() : "";
-	const options = (data?.values || [])
-		.map((v) => ({ token: toToken(v.value), count: v.count }))
-		.filter((o) => !needle || labelFor(o.token).toLowerCase().includes(needle));
+	const options = (data?.values || []).map((v) => ({
+		token: toToken(v.value),
+		count: v.count,
+	}));
+	const atLimit = selected.length >= MAX_SELECTED;
 	const listed = new Set(options.map((o) => o.token));
 	const missingSelected = selected
 		.filter((token) => !listed.has(token))
@@ -124,6 +135,7 @@ const ListBody = ({
 					type="search"
 					value={search}
 					onChange={(e) => setSearch(e.target.value)}
+					maxLength={100}
 					placeholder="Search values"
 					aria-label={`Search ${label} values`}
 					className="input pl-8 min-h-[44px] sm:min-h-0"
@@ -151,6 +163,7 @@ const ListBody = ({
 						<OptionButton
 							key={o.token}
 							checked={selectedSet.has(o.token)}
+							disabled={atLimit && !selectedSet.has(o.token)}
 							onClick={() => toggle(o.token)}
 							label={labelFor(o.token)}
 							count={o.count}
@@ -159,6 +172,11 @@ const ListBody = ({
 					))
 				)}
 			</fieldset>
+			{atLimit && (
+				<p className="text-xs text-secondary-500 dark:text-secondary-400">
+					You can pick up to {MAX_SELECTED} values in one column.
+				</p>
+			)}
 			{data?.truncated && (
 				<p className="text-xs text-secondary-500 dark:text-secondary-400">
 					Showing the {data.values.length} most common of{" "}
@@ -169,7 +187,7 @@ const ListBody = ({
 	);
 };
 
-const TextBody = ({ config, label, inputRef }) => {
+const TextBody = ({ config, label, inputRef, discardRef, onSubmit }) => {
 	const isBlank = config.value === HOSTS_COLUMN_BLANK;
 	const [text, setText] = useState(isBlank ? "" : config.value || "");
 	const onChangeRef = useRef(config.onChange);
@@ -187,6 +205,18 @@ const TextBody = ({ config, label, inputRef }) => {
 		return () => clearTimeout(timer);
 	}, [text, isBlank]);
 
+	const pending = useRef({ text, isBlank });
+	pending.current = { text, isBlank };
+	useEffect(
+		() => () => {
+			const { text: latest, isBlank: blank } = pending.current;
+			const trimmed = latest.trim();
+			if (blank || discardRef.current || trimmed === lastSent.current) return;
+			onChangeRef.current(trimmed);
+		},
+		[discardRef],
+	);
+
 	return (
 		<>
 			<div className="relative">
@@ -197,6 +227,13 @@ const TextBody = ({ config, label, inputRef }) => {
 					value={text}
 					disabled={isBlank}
 					onChange={(e) => setText(e.target.value)}
+					onKeyDown={(e) => {
+						if (e.key === "Enter") {
+							e.preventDefault();
+							onSubmit();
+						}
+					}}
+					maxLength={MAX_TEXT}
 					placeholder={`${label} contains`}
 					aria-label={`${label} contains`}
 					className="input pl-8 min-h-[44px] sm:min-h-0 disabled:opacity-60"
@@ -243,6 +280,8 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 	const triggerRef = useRef(null);
 	const panelRef = useRef(null);
 	const inputRef = useRef(null);
+	const focusedRef = useRef(false);
+	const discardRef = useRef(false);
 	const panelId = useId();
 
 	const place = useCallback(() => {
@@ -262,6 +301,8 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 	const close = useCallback((returnFocus = true) => {
 		setOpen(false);
 		setSearch("");
+		setPosition(null);
+		focusedRef.current = false;
 		if (returnFocus) triggerRef.current?.focus();
 	}, []);
 
@@ -282,6 +323,18 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 				e.preventDefault();
 				e.stopPropagation();
 				close();
+				return;
+			}
+			if (e.key !== "Tab" || !panelRef.current) return;
+			const focusable = [
+				...panelRef.current.querySelectorAll(
+					"button:not(:disabled), input:not(:disabled)",
+				),
+			];
+			const edge = e.shiftKey ? focusable[0] : focusable.at(-1);
+			if (document.activeElement === edge) {
+				e.preventDefault();
+				close();
 			}
 		};
 		document.addEventListener("mousedown", onPointer);
@@ -299,7 +352,8 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 	}, [open, place, close]);
 
 	useEffect(() => {
-		if (!open || !position) return;
+		if (!open || !position || focusedRef.current) return;
+		focusedRef.current = true;
 		const target =
 			inputRef.current ?? panelRef.current?.querySelector("button");
 		target?.focus();
@@ -312,7 +366,14 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 			<button
 				ref={triggerRef}
 				type="button"
-				onClick={() => (open ? close() : setOpen(true))}
+				onClick={() => {
+					if (open) {
+						close();
+						return;
+					}
+					discardRef.current = false;
+					setOpen(true);
+				}}
 				aria-label={
 					config.active ? `Filter ${label} (active)` : `Filter ${label}`
 				}
@@ -363,7 +424,13 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 							/>
 						)}
 						{config.kind === "text" && (
-							<TextBody config={config} label={label} inputRef={inputRef} />
+							<TextBody
+								config={config}
+								label={label}
+								inputRef={inputRef}
+								discardRef={discardRef}
+								onSubmit={() => close()}
+							/>
 						)}
 						{config.kind === "choice" && (
 							<ChoiceBody config={config} label={label} />
@@ -372,6 +439,7 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 							<button
 								type="button"
 								onClick={() => {
+									discardRef.current = true;
 									config.onClear();
 									close();
 								}}

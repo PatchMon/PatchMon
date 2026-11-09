@@ -584,16 +584,18 @@ facet_values AS (
             WHEN 'ssg_version' THEN COALESCE(m.ssg_version, '')
             WHEN 'auto_update' THEN m.auto_update::text
             WHEN 'needs_reboot' THEN COALESCE(m.needs_reboot, false)::text
-        END AS value
+        END AS value,
+        NULL::text AS label
     FROM matching m
     WHERE sqlc.arg('facet_column')::text NOT IN ('group', 'integrations')
     UNION ALL
-    SELECT COALESCE(hgm.host_group_id, '~none') AS value
+    SELECT COALESCE(hgm.host_group_id, '~none') AS value, COALESCE(hg.name, 'No group') AS label
     FROM matching m
     LEFT JOIN host_group_memberships hgm ON hgm.host_id = m.id
+    LEFT JOIN host_groups hg ON hg.id = hgm.host_group_id
     WHERE sqlc.arg('facet_column')::text = 'group'
     UNION ALL
-    SELECT x.value
+    SELECT x.value, NULL::text AS label
     FROM matching m
     CROSS JOIN LATERAL (VALUES
         (CASE WHEN m.docker_enabled THEN 'docker' END),
@@ -607,7 +609,7 @@ SELECT fv.value::text AS value,
        (COUNT(*) OVER ())::int AS distinct_count
 FROM facet_values fv
 WHERE fv.value IS NOT NULL
-  AND (sqlc.narg('facet_search')::text IS NULL OR fv.value ILIKE '%' || sqlc.narg('facet_search') || '%')
+  AND (sqlc.narg('facet_search')::text IS NULL OR COALESCE(fv.label, fv.value) ILIKE '%' || sqlc.narg('facet_search') || '%')
 GROUP BY fv.value
 ORDER BY COUNT(*) DESC, fv.value ASC
 LIMIT sqlc.arg('facet_limit')::int;

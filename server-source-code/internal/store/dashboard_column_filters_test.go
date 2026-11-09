@@ -134,6 +134,8 @@ func TestHostColumnFacet(t *testing.T) {
 	assert("integrations", facet("integrations", HostColumnFilters{}, ""), map[string]int{"docker": 2, "compliance": 2, "none": 1})
 	assert("reboot treats NULL as false", facet("needs_reboot", HostColumnFilters{}, ""), map[string]int{"true": 1, "false": 3})
 	assert("search narrows values", facet("os_version", HostColumnFilters{}, "04"), map[string]int{"24.04": 1, "22.04": 1})
+	assert("group search matches names", facet("group", HostColumnFilters{}, "db"), map[string]int{"colf-g2": 1})
+	assert("group search matches no group", facet("group", HostColumnFilters{}, "no gr"), map[string]int{"~none": 2})
 
 	if _, err := s.GetHostColumnFacet(ctx, "hostname", "", 50, HostsListParams{}); err == nil {
 		t.Fatal("unsupported column must be rejected")

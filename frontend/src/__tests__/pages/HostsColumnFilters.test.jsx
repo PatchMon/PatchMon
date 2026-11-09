@@ -195,7 +195,7 @@ describe("Hosts column header filters", () => {
 		).toBeInTheDocument();
 	});
 
-	it("labels groups by name and filters them in the browser", async () => {
+	it("labels groups by name and searches them on the server", async () => {
 		renderAt("/hosts");
 		await screen.findAllByText("web-01");
 		fireEvent.click(screen.getByRole("button", { name: "Filter Group" }));
@@ -205,10 +205,66 @@ describe("Hosts column header filters", () => {
 		fireEvent.change(within(dialog).getByRole("searchbox"), {
 			target: { value: "no" },
 		});
-		await waitFor(() => expect(within(dialog).queryByText("Web")).toBeNull());
-		expect(within(dialog).getByText("No group")).toBeInTheDocument();
-		const call = dashboardAPI.getHostFacets.mock.calls.at(-1)[0];
-		expect(call.q).toBeUndefined();
+		await waitFor(
+			() =>
+				expect(dashboardAPI.getHostFacets.mock.calls.at(-1)[0].q).toBe("no"),
+			{ timeout: 2000 },
+		);
+		expect(dashboardAPI.getHostFacets.mock.calls.at(-1)[0].column).toBe(
+			"group",
+		);
+	});
+
+	it("applies text typed just before Done or Enter", async () => {
+		renderAt("/hosts");
+		await screen.findAllByText("web-01");
+		fireEvent.click(screen.getByRole("button", { name: "Filter Name" }));
+		let dialog = await screen.findByRole("dialog", { name: "Filter Name" });
+		fireEvent.change(within(dialog).getByRole("searchbox"), {
+			target: { value: "alpha" },
+		});
+		fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+		await waitFor(() => expect(params().get("fName")).toBe("alpha"));
+
+		fireEvent.click(
+			screen.getByRole("button", { name: "Filter Name (active)" }),
+		);
+		dialog = await screen.findByRole("dialog", { name: "Filter Name" });
+		const box = within(dialog).getByRole("searchbox");
+		fireEvent.change(box, { target: { value: "beta" } });
+		fireEvent.keyDown(box, { key: "Enter" });
+		await waitFor(() => expect(params().get("fName")).toBe("beta"));
+		expect(screen.queryByRole("dialog", { name: "Filter Name" })).toBeNull();
+	});
+
+	it("does not reapply pending text after Clear", async () => {
+		renderAt("/hosts?fName=alpha");
+		await screen.findAllByText("web-01");
+		fireEvent.click(
+			screen.getByRole("button", { name: "Filter Name (active)" }),
+		);
+		const dialog = await screen.findByRole("dialog", { name: "Filter Name" });
+		fireEvent.change(within(dialog).getByRole("searchbox"), {
+			target: { value: "gamma" },
+		});
+		fireEvent.click(within(dialog).getByRole("button", { name: "Clear" }));
+		await waitFor(() => expect(params().get("fName")).toBeNull());
+		await new Promise((r) => setTimeout(r, 500));
+		expect(params().get("fName")).toBeNull();
+	});
+
+	it("keeps focus where the user put it when the page scrolls", async () => {
+		renderAt("/hosts");
+		await screen.findAllByText("web-01");
+		fireEvent.click(screen.getByRole("button", { name: "Filter OS" }));
+		const dialog = await screen.findByRole("dialog", { name: "Filter OS" });
+		const option = await within(dialog).findByRole("button", {
+			name: /Debian/,
+		});
+		option.focus();
+		fireEvent.scroll(window);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(document.activeElement).toBe(option);
 	});
 
 	it("debounces a text filter and supports blanks only", async () => {

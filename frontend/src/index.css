@@ -46,7 +46,7 @@
 	.table-shell-flow {
 		overflow: clip;
 		max-height: none;
-		width: max-content;
+		width: fit-content;
 		min-width: 100%;
 	}
 

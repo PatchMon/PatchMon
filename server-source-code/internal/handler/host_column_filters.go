@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -18,6 +19,17 @@ const (
 
 var errHostColumnFilter = errors.New("invalid column filter")
 
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func hostColumnValues(q url.Values, key string, normalise func(string) (string, bool)) ([]string, error) {
 	raw := q[key]
 	if len(raw) == 0 {
@@ -30,7 +42,7 @@ func hostColumnValues(q url.Values, key string, normalise func(string) (string, 
 	seen := make(map[string]struct{}, len(raw))
 	for _, v := range raw {
 		v = strings.TrimSpace(v)
-		if len(v) > hostColumnFilterMaxValueLen {
+		if len(v) > hostColumnFilterMaxValueLen || !utf8.ValidString(v) {
 			return nil, errHostColumnFilter
 		}
 		if v == hostColumnBlankValue {
@@ -76,7 +88,7 @@ func hostColumnContains(q url.Values, key string, allowBlank bool) (*string, err
 		return nil, nil
 	}
 	v := strings.TrimSpace(q.Get(key))
-	if len(v) > hostColumnFilterMaxValueLen {
+	if len(v) > hostColumnFilterMaxValueLen || !utf8.ValidString(v) {
 		return nil, errHostColumnFilter
 	}
 	if v == hostColumnBlankValue {
@@ -167,9 +179,10 @@ func (h *DashboardHandler) HostFacets(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	search := strings.TrimSpace(q.Get("q"))
-	if len(search) > 100 {
-		search = search[:100]
+	search := truncateUTF8(strings.TrimSpace(q.Get("q")), 100)
+	if !utf8.ValidString(search) {
+		Error(w, http.StatusBadRequest, "Invalid search text")
+		return
 	}
 	res, err := h.dashboard.GetHostColumnFacet(r.Context(), column, escapeLikePattern(search), parseIntQuery(r, "limit", 50), params)
 	if err != nil {

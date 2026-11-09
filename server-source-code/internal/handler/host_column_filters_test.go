@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseHostColumnFilters(t *testing.T) {
@@ -52,14 +53,16 @@ func TestParseHostColumnFiltersRejects(t *testing.T) {
 		tooMany[i] = string(rune('a' + i%26))
 	}
 	cases := map[string]url.Values{
-		"bad bool":          {"fAutoUpdate": {"yes"}},
-		"blank bool":        {"fNeedsReboot": {"~blank"}},
-		"bad integration":   {"fIntegrations": {"kubernetes"}},
-		"blank group":       {"fGroup": {"~blank"}},
-		"blank name":        {"fName": {"~blank"}},
-		"too many values":   {"fOs": tooMany},
-		"value too long":    {"fOsVersion": {strings.Repeat("x", hostColumnFilterMaxValueLen+1)}},
-		"contains too long": {"fNotes": {strings.Repeat("x", hostColumnFilterMaxValueLen+1)}},
+		"bad bool":            {"fAutoUpdate": {"yes"}},
+		"blank bool":          {"fNeedsReboot": {"~blank"}},
+		"bad integration":     {"fIntegrations": {"kubernetes"}},
+		"blank group":         {"fGroup": {"~blank"}},
+		"blank name":          {"fName": {"~blank"}},
+		"too many values":     {"fOs": tooMany},
+		"value too long":      {"fOsVersion": {strings.Repeat("x", hostColumnFilterMaxValueLen+1)}},
+		"contains too long":   {"fNotes": {strings.Repeat("x", hostColumnFilterMaxValueLen+1)}},
+		"invalid utf-8 value": {"fOsVersion": {"\xff"}},
+		"invalid utf-8 text":  {"fName": {"\xff"}},
 	}
 	for name, q := range cases {
 		if _, err := parseHostColumnFilters(q); err == nil {
@@ -75,11 +78,24 @@ func TestHostFacetsRejectsUnknownColumn(t *testing.T) {
 		"/dashboard/hosts/facets?column=hostname",
 		"/dashboard/hosts/facets?column=os&fAutoUpdate=maybe",
 		"/dashboard/hosts/facets?column=os&sort=bogus",
+		"/dashboard/hosts/facets?column=os&q=%FF",
+		"/dashboard/hosts/facets?column=os&search=%FF",
 	} {
 		rec := httptest.NewRecorder()
 		h.HostFacets(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", target, rec.Code)
 		}
+	}
+}
+
+func TestTruncateUTF8KeepsWholeRunes(t *testing.T) {
+	s := "a" + strings.Repeat("é", 60)
+	got := truncateUTF8(s, 100)
+	if len(got) > 100 || !utf8.ValidString(got) || !strings.HasPrefix(s, got) {
+		t.Fatalf("got %d bytes, valid=%v", len(got), utf8.ValidString(got))
+	}
+	if truncateUTF8("short", 100) != "short" {
+		t.Fatal("short strings must be unchanged")
 	}
 }

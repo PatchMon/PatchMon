@@ -109,7 +109,7 @@ const COLUMN_FILTERS = {
 	hostname: { kind: "text", param: "fHostname", allowBlank: true },
 	ip: { kind: "text", param: "fIp", allowBlank: true },
 	notes: { kind: "text", param: "fNotes", allowBlank: true },
-	group: { kind: "list", param: "fGroup", facet: "group", localSearch: true },
+	group: { kind: "list", param: "fGroup", facet: "group" },
 	os: { kind: "list", param: "fOs", facet: "os" },
 	os_version: { kind: "list", param: "fOsVersion", facet: "os_version" },
 	agent_version: {
@@ -1513,7 +1513,6 @@ const Hosts = () => {
 				kind: "list",
 				facet: def.facet,
 				param: def.param,
-				localSearch: Boolean(def.localSearch),
 				selected: current || [],
 				active: Boolean(current?.length),
 				labelFor: (value) => columnValueLabel(columnId, value),
@@ -2197,7 +2196,7 @@ const Hosts = () => {
 									className="md:h-full overflow-auto rounded-xl"
 								>
 									<div
-										className="group/hosts space-y-6 md:w-max md:min-w-full"
+										className="group/hosts space-y-6 md:w-fit md:min-w-full"
 										data-selecting={selectedHosts.length > 0 ? "true" : "false"}
 										onClick={handleRowClick}
 									>

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -158,9 +159,10 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 // hostsListParamsFromQuery parses the parameters shared by the hosts list and
 // its facets; on a bad parameter it writes the 400 itself and returns false.
 func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsListParams, bool) {
-	search := q.Get("search")
-	if len(search) > 200 {
-		search = search[:200]
+	search := truncateUTF8(q.Get("search"), 200)
+	if !utf8.ValidString(search) {
+		Error(w, http.StatusBadRequest, "Invalid search text")
+		return store.HostsListParams{}, false
 	}
 	filter := q.Get("filter")
 	if !validHostsListFilter(filter) {
