@@ -570,7 +570,7 @@ To move an enrolled Mac to another server or host record, use **Re-enrol…** in
 
 An enrolment code needs the host's plaintext API key, so it is only available while the key is on screen: in the wizard straight after the host is created, or in **Deploy Agent** after **Regenerate**. Without it the section reads "An enrolment code needs this host's API key, which is only available straight after the host is created. Regenerate the credentials to get a code." If the server has no installer package, the download says so; use the Terminal method instead.
 
-**Terminal.** Copy the command and run it in Terminal on the Mac. It asks for an administrator password and installs the agent without the menu bar app. Like the other install commands it is valid for 5 minutes.
+**Terminal.** Copy the command and run it in Terminal on the Mac. It asks for an administrator password and installs the agent, plus the menu bar app when the server has the installer package. If the package is missing or fails its signature checks, the agent is still installed and the script says why the app was not. Like the other install commands it is valid for 5 minutes.
 
 **Fleet / MDM.** For many Macs, create a direct host auto-enrolment token and download its macOS configuration profile (see [macOS configuration profiles](#macos-configuration-profile)). Deploy the profile and the package through your MDM, or install the package silently with `sudo installer -pkg PatchMonAgent.pkg -target /`.
 

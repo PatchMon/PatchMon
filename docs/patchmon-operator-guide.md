@@ -3985,8 +3985,9 @@ The script:
 4. Enrols with a bootstrap token embedded in the script. The command is valid for **5 minutes**; if enrolment fails, copy a fresh command from PatchMon and run it again.
 5. Installs and starts the LaunchDaemon (`patchmon-agent service install`).
 6. Creates a convenience symlink at `/usr/local/bin/patchmon-agent`, but only when `/usr/local/bin` is owned by root and not writable by group or others. On Macs where Homebrew owns `/usr/local/bin` (typical on Intel) there is no symlink; use the full path.
+7. Installs the **PatchMon Agent** menu bar app when the server has `PatchMonAgent.pkg`. It downloads the package and installs it only if `pkgutil --check-signature` shows a notarised Developer ID Installer signature from the same Apple team that signed the agent binary, and Gatekeeper (`spctl -a -t install`) accepts it. The package replaces the agent binary with its universal build, restarts the service and opens the app for the logged-in user; the enrolment from step 4 is kept, so the app shows the Mac as enrolled. When there is no package, or any check fails, the script keeps the agent it installed, prints why the app was not installed, and finishes successfully. You can install `PatchMonAgent.pkg` later to add the app.
 
-This method does not install the menu bar app, and the `--force` flag does not apply.
+The `--force` flag does not apply to this method.
 
 The direct host auto-enrolment command from **Settings → Integrations** also works on macOS when run with `sudo`.
 
