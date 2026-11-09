@@ -19,6 +19,7 @@ const (
 	launchdPlistPath = "/Library/LaunchDaemons/net.patchmon.agent.plist"
 	macAgentBinary   = "/usr/local/libexec/patchmon/patchmon-agent"
 	launchdLogPath   = "/Library/Logs/PatchMon/launchd.log"
+	macAppBundleID   = "net.patchmon.agent.app"
 )
 
 var serviceCmd = &cobra.Command{
@@ -154,9 +155,25 @@ func renderLaunchdPlist(binary string) string {
 	<string>` + launchdLogPath + `</string>
 	<key>StandardErrorPath</key>
 	<string>` + launchdLogPath + `</string>
-</dict>
+` + launchdAssociatedBlock + `</dict>
 </plist>
 `
+}
+
+const launchdAssociatedBlock = `	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>` + macAppBundleID + `</string>
+	</array>
+`
+
+// migrateLaunchdPlist returns the current plist when current is exactly what an
+// earlier agent rendered for binary, which lacked AssociatedBundleIdentifiers.
+func migrateLaunchdPlist(current []byte, binary string) ([]byte, bool) {
+	want := renderLaunchdPlist(binary)
+	if string(current) != strings.Replace(want, launchdAssociatedBlock, "", 1) {
+		return nil, false
+	}
+	return []byte(want), true
 }
 
 var (

@@ -4018,7 +4018,7 @@ Only **direct host** auto-enrolment tokens can produce a macOS profile.
 
 #### The "Background Items Added" notification
 
-When the LaunchDaemon is installed, macOS shows a **Background Items Added** notification naming PatchMon. This is expected: the agent runs as a system LaunchDaemon. The item appears in **System Settings → General → Login Items** under **Allow in the Background**. If a user switches it off, macOS stops running the agent.
+When the LaunchDaemon is installed, macOS shows a **Background Items Added** notification naming PatchMon. This is expected: the agent runs as a system LaunchDaemon. The item appears in **System Settings → General → Login Items** under **Allow in the Background**; the plist associates it with the PatchMon Agent app (`AssociatedBundleIdentifiers`). If a user switches it off, macOS stops running the agent.
 
 A profile deployed through MDM pre-approves the item through its managed login items payload, so users are not prompted and cannot switch it off.
 
@@ -5202,6 +5202,7 @@ On macOS the agent runs as a system LaunchDaemon with the label `net.patchmon.ag
 | `RunAtLoad` / `KeepAlive` | Both true: starts at boot and is restarted if it exits |
 | `ThrottleInterval` | 10 seconds between restarts |
 | Standard output and error | `/Library/Logs/PatchMon/launchd.log` |
+| `AssociatedBundleIdentifiers` | `net.patchmon.agent.app`, the bundle **Login Items** associates the service with. An agent upgraded from an older version adds the key to a plist it wrote itself when the service starts; macOS reads it the next time the service is loaded, for example after a restart |
 
 `service install` refuses to run if the binary or any directory above it is a symlink, is not owned by root, or is writable by group or others.
 

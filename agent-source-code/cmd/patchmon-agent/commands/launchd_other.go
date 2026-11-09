@@ -16,4 +16,6 @@ func launchdKickstartIfInstalled() error { return nil }
 
 func launchdRestartSelf() {}
 
+func launchdMigratePlist() {}
+
 func verifyCodeSignature(_, _ string) error { return errLaunchdUnsupported }
