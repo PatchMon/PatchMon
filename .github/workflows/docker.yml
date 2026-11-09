@@ -387,10 +387,10 @@ jobs:
     runs-on: macos-latest
     continue-on-error: true
     if: |
-      github.repository == 'PatchMon/PatchMon' && !inputs.release_publish &&
-      (github.event_name != 'pull_request_target' ||
+      !inputs.release_publish && (
+      github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
-      contains(join(github.event.pull_request.labels.*.name, ', '), 'approved-for-build'))
+      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
     env:
       AGENT_EDGE_KEYS: ${{ github.ref_type != 'tag' && github.event_name != 'pull_request_target' && '1' || '' }}
       AGENT_PREVIEW_KEYS: ${{ github.ref_type != 'tag' && github.event_name == 'pull_request_target' && '1' || '' }}
@@ -402,6 +402,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve version
         id: ctx
@@ -769,7 +770,6 @@ jobs:
 
       # Optional: the image ships without macOS artefacts if the macOS job failed.
       - name: Download darwin agent binaries
-        if: github.repository == 'PatchMon/PatchMon'
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
@@ -777,7 +777,6 @@ jobs:
           path: ${{ runner.temp }}/darwin/
 
       - name: Download macOS package
-        if: github.repository == 'PatchMon/PatchMon'
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
@@ -785,7 +784,6 @@ jobs:
           path: ${{ runner.temp }}/darwin/
 
       - name: Stage darwin artefacts by exact name
-        if: github.repository == 'PatchMon/PatchMon'
         run: |
           for n in patchmon-agent-darwin-arm64 patchmon-agent-darwin-amd64 PatchMonAgent.pkg; do
             if [ -f "$RUNNER_TEMP/darwin/$n" ] && [ ! -L "$RUNNER_TEMP/darwin/$n" ]; then cp "$RUNNER_TEMP/darwin/$n" agents-prebuilt/; fi
