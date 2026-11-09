@@ -325,15 +325,20 @@ verify_datetime
 
 # Keeps the newest three regular files matching $2 in $1; names carry a sortable timestamp.
 prune_backups() {
-    _nl='
+    (
+        _nl='
 '
-    for _f in "$1"/$2; do
-        [ -f "$_f" ] && [ ! -L "$_f" ] || continue
-        case $_f in *"$_nl"*) continue ;; esac
-        printf '%s\n' "$_f"
-    done | sort -r | tail -n +4 | while IFS= read -r _old; do
-        rm -f -- "$_old"
-    done
+        _parent=$(cd -P -- "${1%/*}/" 2>/dev/null && pwd -P) || exit 0
+        cd -P -- "$1" 2>/dev/null || exit 0
+        [ "$(pwd -P)" = "${_parent%/}/${1##*/}" ] || exit 0
+        for _f in ./$2; do
+            [ -f "$_f" ] && [ ! -L "$_f" ] || continue
+            case $_f in *"$_nl"*) continue ;; esac
+            printf '%s\n' "${_f#./}"
+        done | sort -r | tail -n +4 | while IFS= read -r _old; do
+            rm -f -- "./$_old" || :
+        done
+    )
 }
 
 # Clean up old files (keep only last 3 of each type)
@@ -360,6 +365,16 @@ cleanup_old_files() {
 # Run cleanup at start
 cleanup_old_files
 
+# One lstat, so the entry cannot be swapped between the type and owner checks
+owned_entry() {
+    _oe_ls=$(ls -ldn -- "$2" 2>/dev/null) || return 1
+    read -r _oe_mode _oe_links _oe_uid _oe_rest <<EOF
+$_oe_ls
+EOF
+    case $_oe_mode in "$1"*) ;; *) return 1 ;; esac
+    [ "$_oe_uid" = "$(id -u)" ]
+}
+
 # Generate or retrieve machine ID
 get_machine_id() {
     if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
@@ -378,7 +393,7 @@ get_machine_id() {
         fi
     else
         _mid_conv=/etc/patchmon/machine-id
-        if [ -f /etc/patchmon/.privsep ] && [ -n "$(find "$_mid_conv" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+        if [ -f /etc/patchmon/.privsep ] && owned_entry - "$_mid_conv"; then
             _mid=$(head -n 1 "$_mid_conv" 2>/dev/null | tr -d '[:space:]')
             if [ -n "$_mid" ]; then
                 echo "$_mid"
@@ -396,7 +411,7 @@ get_machine_id() {
     # Reruns must send the same ID, or the server cannot match this machine to its host
     _mid_store=/var/lib/patchmon/machine-id
     _mid=""
-    if [ -n "$(find "$_mid_store" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+    if owned_entry - "$_mid_store"; then
         _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
     fi
     if [ -z "$_mid" ]; then
@@ -406,10 +421,10 @@ get_machine_id() {
             _mid=$( (cat /sys/class/dmi/id/product_uuid || cat /proc/sys/kernel/random/uuid) 2>/dev/null | tr -d '[:space:]')
             [ -n "$_mid" ] && _mid="patchmon-$_mid"
         fi
-        if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null && [ -n "$(find "${_mid_store%/*}" -prune -type d -user "$(id -u)" 2>/dev/null)" ]; then
+        if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null && owned_entry d "${_mid_store%/*}"; then
             (umask 077; set -C; printf '%s\n' "$_mid" > "$_mid_store") 2>/dev/null || true
             _mid_saved=""
-            if [ -n "$(find "$_mid_store" -prune -type f -user "$(id -u)" 2>/dev/null)" ]; then
+            if owned_entry - "$_mid_store"; then
                 _mid_saved=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
             fi
             if [ -n "$_mid_saved" ]; then _mid=$_mid_saved; fi
