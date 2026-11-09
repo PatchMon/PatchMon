@@ -342,6 +342,17 @@ prune_backups() {
     )
 }
 
+# Renames $1 to $2 in the same directory through a private one, so a link planted at $2 is never followed.
+move_aside() {
+    _ma_tmp=$(mktemp -d "${1%/*}/.move.XXXXXX") || return 1
+    if mv -- "$1" "$_ma_tmp/$2" && mv -f -- "$_ma_tmp/$2" "${1%/*}/"; then
+        rmdir -- "$_ma_tmp"
+        return 0
+    fi
+    rmdir -- "$_ma_tmp" 2>/dev/null || true
+    return 1
+}
+
 # Clean up old files (keep only last 3 of each type)
 cleanup_old_files() {
     # Clean up old credential backups
@@ -392,7 +403,7 @@ get_machine_id() {
             cat /etc/hostid
             return
         fi
-        _uuid=$(sysctl -n kern.hostuuid 2>/dev/null)
+        _uuid=$(sysctl -n kern.hostuuid 2>/dev/null) || _uuid=""
         if [ -n "$_uuid" ]; then
             echo "$_uuid"
             return
@@ -885,7 +896,7 @@ if [ -f "/etc/patchmon/config.yml" ]; then
     prune_backups /etc/patchmon 'config.yml.backup.*'
     
     # Move existing file out of the way
-    mv /etc/patchmon/config.yml /etc/patchmon/config.yml.backup.$(date +%Y%m%d_%H%M%S)
+    move_aside /etc/patchmon/config.yml "config.yml.backup.$(date +%Y%m%d_%H%M%S)" || error "Could not move the existing config.yml aside"
     info "Moved existing config to: /etc/patchmon/config.yml.backup.$(date +%Y%m%d_%H%M%S)"
 fi
 
@@ -898,7 +909,7 @@ if [ -f "/etc/patchmon/credentials.yml" ]; then
     prune_backups /etc/patchmon 'credentials.yml.backup.*'
     
     # Move existing file out of the way
-    mv /etc/patchmon/credentials.yml /etc/patchmon/credentials.yml.backup.$(date +%Y%m%d_%H%M%S)
+    move_aside /etc/patchmon/credentials.yml "credentials.yml.backup.$(date +%Y%m%d_%H%M%S)" || error "Could not move the existing credentials.yml aside"
     info "Moved existing credentials to: /etc/patchmon/credentials.yml.backup.$(date +%Y%m%d_%H%M%S)"
 fi
 
@@ -921,17 +932,21 @@ refuse_symlink() {
     fi
 }
 
-# Writes stdin to $1 through a temporary file in /etc/patchmon, never through a symlink.
+# Moves into the directory, so a link or directory planted at $1 is replaced or refused, never followed.
 install_file() {
     refuse_symlink "$1"
     if [ -d "$1" ]; then
         error "$1 is a directory; refusing to replace it. Remove it and run the installer again."
     fi
-    _tmp=$(mktemp /etc/patchmon/.install.XXXXXX) || error "Cannot create a temporary file in /etc/patchmon"
-    cat > "$_tmp"
-    chown 0:0 "$_tmp"
-    chmod "$2" "$_tmp"
-    mv -f "$_tmp" "$1"
+    _tmp=$(mktemp -d /etc/patchmon/.install.XXXXXX) || error "Cannot create a temporary directory in /etc/patchmon"
+    cat > "$_tmp/${1##*/}"
+    chown 0:0 "$_tmp/${1##*/}"
+    chmod "$2" "$_tmp/${1##*/}"
+    if ! mv -f -- "$_tmp/${1##*/}" "${1%/*}/"; then
+        rm -rf -- "$_tmp"
+        error "Could not replace $1. Remove it and run the installer again."
+    fi
+    rmdir -- "$_tmp"
 }
 
 # Create main config file
@@ -1040,13 +1055,13 @@ info "Setting up log directory..."
 # Create log directory if it doesn't exist
 mkdir -p /etc/patchmon/logs
 
-# Handle existing log files
-if [ -f "/etc/patchmon/logs/patchmon-agent.log" ]; then
+# Handle existing log files; under privilege separation the agent owns the log directory, so root leaves it alone
+if [ -f "/etc/patchmon/logs/patchmon-agent.log" ] && owned_entry d /etc/patchmon/logs; then
     warning "Existing log file found at /etc/patchmon/logs/patchmon-agent.log"
     warning "Rotating log file for fresh start"
     
     # Rotate the log file
-    mv /etc/patchmon/logs/patchmon-agent.log /etc/patchmon/logs/patchmon-agent.log.old.$(date +%Y%m%d_%H%M%S)
+    move_aside /etc/patchmon/logs/patchmon-agent.log "patchmon-agent.log.old.$(date +%Y%m%d_%H%M%S)" || warning "Could not rotate the existing log file"
     info "Log file rotated to: /etc/patchmon/logs/patchmon-agent.log.old.$(date +%Y%m%d_%H%M%S)"
 fi
 

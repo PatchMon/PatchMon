@@ -59,33 +59,35 @@ json_escape() {
 patchmon_identity() {
     _pi_dir="${1:-/etc/patchmon}"
     _pi_me=$(id -u)
-    _pi_safe=""
-    _pi_ls=$(ls -ldn -- "$_pi_dir" 2>/dev/null)
-    case $(printf '%s\n' "$_pi_ls" | awk '{ print $3, $1 }') in
-        "$_pi_me "d????-??-?*|"$_pi_me "d????????[tT]*) _pi_safe=1 ;;
+    _pi_priv=""
+    _pi_ls=$(ls -ldn -- "$_pi_dir" 2>/dev/null) || _pi_ls=""
+    case $(printf '%s\n' "$_pi_ls" | awk 'NR == 1 { print $3, $1 }') in
+        "$_pi_me "d????-??-?*|"$_pi_me "d????????[tT]*)
+            _pi_priv=$(mktemp -d "$_pi_dir/.identity.XXXXXX" 2>/dev/null) || _pi_priv=""
+            ;;
     esac
     _pi_id=""
     _pi_key=""
     _pi_host=""
     _pi_server=""
     for _pi_kind in credentials config; do
+        [ -n "$_pi_priv" ] || break
         set --
-        for _pi_file in "$_pi_dir/$_pi_kind".yml.backup.*; do set -- "$_pi_file" "$@"; done
+        for _pi_file in "$_pi_dir/$_pi_kind".yml.backup.*; do
+            case ${_pi_file##*.backup.} in ""|*[!0-9_]*) continue ;; esac
+            set -- "$_pi_file" "$@"
+        done
         for _pi_file in "$_pi_dir/$_pi_kind.yml" "$@"; do
             _pi_text=$(
-                _pi_e=$(ls -ldin -- "$_pi_file" 2>/dev/null)
-                _pi_e=$(printf '%s\n' "$_pi_e" | awk '{ print $1, substr($2, 1, 1), $3, $4 }')
-                case $_pi_e in (*" - 1 "*) ;; (*) exit 1 ;; esac
-                if [ -n "$_pi_safe" ] && [ "${_pi_e##* }" = "$_pi_me" ]; then
-                    exec dd bs=65536 count=1 < "$_pi_file" 2>/dev/null
-                fi
-                { exec 3< "$_pi_file"; } 2>/dev/null || exit 1
-                _pi_e=$(ls -ldin -- "$_pi_file" 2>/dev/null)
-                _pi_e=$(printf '%s\n' "$_pi_e" | awk '{ print $1, substr($2, 1, 1), $3, $4 }')
-                case $_pi_e in (*" - 1 "*) ;; (*) exit 1 ;; esac
-                _pi_f=$(ls -lLdin /dev/fd/3 2>/dev/null)
-                [ "$(printf '%s\n' "$_pi_f" | awk '{ print $1, substr($2, 1, 1), $3, $4 }')" = "$_pi_e" ] || exit 1
-                exec dd bs=65536 count=1 <&3 2>/dev/null
+                _pi_e=$(ls -ldn -- "$_pi_file" 2>/dev/null) || exit 1
+                _pi_e=$(printf '%s\n' "$_pi_e" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
+                case $_pi_e in ("- 1 "*) ;; (*) exit 1 ;; esac
+                rm -f -- "$_pi_priv/f" || exit 1
+                ln -P -- "$_pi_file" "$_pi_priv/f" 2>/dev/null || ln -- "$_pi_file" "$_pi_priv/f" 2>/dev/null || exit 1
+                _pi_p=$(ls -ldn -- "$_pi_priv/f" 2>/dev/null) || exit 1
+                _pi_p=$(printf '%s\n' "$_pi_p" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
+                [ "$_pi_p" = "- 2 ${_pi_e##* }" ] || exit 1
+                exec dd bs=65536 count=1 < "$_pi_priv/f" 2>/dev/null
             ) || continue
             if [ "$_pi_kind" = credentials ]; then
                 _pi_id=$(printf '%s\n' "$_pi_text" | sed -n 's/^api_id:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
@@ -103,6 +105,9 @@ patchmon_identity() {
             fi
         done
     done
+    if [ -n "$_pi_priv" ]; then
+        rm -rf -- "$_pi_priv"
+    fi
     case "$_pi_id" in *[!A-Za-z0-9_]*) _pi_id="" ;; esac
     case "$_pi_key" in *[!A-Za-z0-9]*) _pi_key="" ;; esac
     case "$_pi_host" in *[!A-Za-z0-9-]*) _pi_host="" ;; esac
@@ -171,10 +176,17 @@ restore_identity() {
 }
 
 write_stub_config() {
-    [ -f "$1/config.yml" ] && return 0
+    if [ -e "$1/config.yml" ] || [ -L "$1/config.yml" ]; then
+        return 0
+    fi
     case "$3" in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
     mkdir -p "$1" || return 0
-    (umask 077 && printf 'patchmon_server: "%s"\nhost_id: "%s"\n' "$2" "$3" > "$1/config.yml") || true
+    _ws_tmp=$(mktemp -d "$1/.stub.XXXXXX" 2>/dev/null) || return 0
+    if (umask 077 && printf 'patchmon_server: "%s"\nhost_id: "%s"\n' "$2" "$3" > "$_ws_tmp/config.yml"); then
+        mv -f -- "$_ws_tmp/config.yml" "$1/" 2>/dev/null || true
+    fi
+    rm -rf -- "$_ws_tmp"
+    return 0
 }
 
 # ===== BANNER =====
@@ -275,7 +287,7 @@ get_machine_id() {
             cat /etc/hostid
             return
         fi
-        _uuid=$(sysctl -n kern.hostuuid 2>/dev/null)
+        _uuid=$(sysctl -n kern.hostuuid 2>/dev/null) || _uuid=""
         if [ -n "$_uuid" ]; then
             echo "$_uuid"
             return
