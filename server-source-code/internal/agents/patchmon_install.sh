@@ -135,6 +135,55 @@ darwin_install_refused() {
     [ "$_pinned" != "$_target" ]
 }
 
+# Installs PatchMonAgent.pkg (the menu bar app) when the server has one signed and notarised
+# by the agent's own Developer ID team. On failure DARWIN_APP_NOTE says why; the agent stays installed.
+darwin_install_app() {
+    _agent="$1"
+    DARWIN_APP_NOTE=""
+    _team=$(codesign -dv --verbose=2 "$_agent" 2>&1 | sed -n 's/^TeamIdentifier=\([A-Z0-9]\{10\}\)$/\1/p')
+    if [ -z "$_team" ] || ! codesign --verify --strict "$_agent" >/dev/null 2>&1; then
+        DARWIN_APP_NOTE="the agent binary is not signed with a Developer ID, so the installer package cannot be matched to it"
+        return 1
+    fi
+    # Never TMPDIR: installer runs the pkg as root, so no other user may be able to swap it after the checks.
+    _pkgdir=$(mktemp -d "${_agent%/*}/.patchmon-pkg.XXXXXX") || { DARWIN_APP_NOTE="could not create a temporary directory"; return 1; }
+    if [ -L "$_pkgdir" ] || [ ! -d "$_pkgdir" ] || [ -z "$(find "$_pkgdir" -maxdepth 0 -user "$(id -u)" -perm 700 2>/dev/null)" ]; then
+        DARWIN_APP_NOTE="the temporary directory $_pkgdir is not a private directory owned by $(id -un)"
+        return 1
+    fi
+    _pkg="$_pkgdir/PatchMonAgent.pkg"
+    _code=$(printf 'X-API-ID: %s\nX-API-KEY: %s\n' "$API_ID" "$API_KEY" | curl $CURL_FLAGS -sS -H @- -o "$_pkg" -w '%{http_code}' \
+        "$PATCHMON_URL/api/v1/hosts/agent/download?os=darwin&format=pkg" 2>/dev/null) || _code=""
+    case "$_code" in
+        200) ;;
+        404) DARWIN_APP_NOTE="the server has no macOS installer package" ;;
+        *) DARWIN_APP_NOTE="the installer package could not be downloaded (HTTP ${_code:-error})" ;;
+    esac
+    if [ -z "$DARWIN_APP_NOTE" ]; then
+        _sig=$(pkgutil --check-signature "$_pkg" 2>&1 | sed 's/^[[:space:]]*//') || _sig=""
+        if ! printf '%s\n' "$_sig" | grep -qx 'Status: signed by a developer certificate issued by Apple for distribution' \
+            || ! printf '%s\n' "$_sig" | grep -qx 'Notarization: trusted by the Apple notary service' \
+            || ! printf '%s\n' "$_sig" | grep -qx "1\. Developer ID Installer: .* ($_team)" \
+            || ! printf '%s\n' "$_sig" | grep -qx '2\. Developer ID Certification Authority' \
+            || ! printf '%s\n' "$_sig" | grep -qx '3\. Apple Root CA'; then
+            DARWIN_APP_NOTE="the installer package is not a notarised Developer ID Installer package from team $_team, the agent's team"
+        fi
+    fi
+    if [ -z "$DARWIN_APP_NOTE" ]; then
+        _gk=$(spctl -a -vv -t install "$_pkg" 2>&1) || _gk=""
+        if ! printf '%s\n' "$_gk" | grep -qx 'source=Notarized Developer ID' \
+            || ! printf '%s\n' "$_gk" | grep -qx "origin=Developer ID Installer: .* ($_team)"; then
+            DARWIN_APP_NOTE="Gatekeeper does not accept the installer package"
+        fi
+    fi
+    if [ -z "$DARWIN_APP_NOTE" ] && ! installer -pkg "$_pkg" -target / >/dev/null 2>&1; then
+        DARWIN_APP_NOTE="Installer failed to install the package"
+        "$_agent" service install >/dev/null 2>&1 || warning "Failed to restart the LaunchDaemon. Check: $_agent service status"
+    fi
+    rm -rf "$_pkgdir"
+    [ -z "$DARWIN_APP_NOTE" ]
+}
+
 install_darwin() {
     _label="net.patchmon.agent"
     _bin_dir="/usr/local/libexec/patchmon"
@@ -235,12 +284,26 @@ install_darwin() {
         ln -sf "$_bin" "$_link" && info "Linked $_link -> $_bin"
     fi
 
+    info "Installing the PatchMon Agent menu bar app..."
+    _app_line="   • Menu bar app: /Applications/PatchMon Agent.app"
+    if darwin_install_app "$_bin"; then
+        info "Installed the menu bar app from PatchMonAgent.pkg"
+        _pkg_version=$("$_bin" --version 2>/dev/null | awk '{print $NF}')
+        if [ "$_pkg_version" != "$AGENT_VERSION" ]; then
+            warning "PatchMonAgent.pkg carried agent ${_pkg_version:-of an unknown version}, not the downloaded $AGENT_VERSION. Agent ${_pkg_version:-unknown} is now installed."
+        fi
+    else
+        warning "The menu bar app was not installed: $DARWIN_APP_NOTE. The agent is installed and running."
+        _app_line="   • Menu bar app: not installed ($DARWIN_APP_NOTE)"
+    fi
+
     success "PatchMon Agent installation completed successfully!"
     echo ""
     printf "%b\n" "${GREEN}Installation Summary:${NC}"
     echo "   • Agent binary: $_bin"
     echo "   • Configuration directory: /etc/patchmon"
     echo "   • LaunchDaemon: /Library/LaunchDaemons/$_label.plist"
+    echo "$_app_line"
     echo "   • Logs: /Library/Logs/PatchMon/agent.log"
     echo "   • Architecture: $ARCHITECTURE"
     if [ "$PATCHMON_MAC_TOOLS" = "1" ]; then

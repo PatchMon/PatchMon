@@ -222,8 +222,11 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 
 // runServiceLoop is the main service loop. stopCh signals shutdown (nil = run forever on Unix)
 func runServiceLoop(stopCh <-chan struct{}) error {
-	if runtime.GOOS == "darwin" && !waitForMacOSEnrolment(stopCh) {
-		return nil
+	if runtime.GOOS == "darwin" {
+		launchdMigratePlist()
+		if !waitForMacOSEnrolment(stopCh) {
+			return nil
+		}
 	}
 
 	// Starting on defaults when the file is present but unparseable means an

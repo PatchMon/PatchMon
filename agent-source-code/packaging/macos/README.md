@@ -14,6 +14,9 @@ VERSION=2.1.0 SKIP_APP=1 ./build-pkg.sh
 # Only the signed per-arch binaries (agent-source-code/build/patchmon-agent-darwin-*), as CI uses for self-update
 VERSION=2.1.0 BINARIES_ONLY=1 ./build-pkg.sh
 
+# From already signed dir/patchmon-agent-darwin-{arm64,amd64}, joined as they are (release-macos.yml)
+VERSION=2.1.0 PREBUILT_DIR=dir ./build-pkg.sh
+
 # Signed and notarised
 VERSION=2.1.0 \
   SIGN_APP_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" \
@@ -36,7 +39,7 @@ Instead of `NOTARY_PROFILE`, CI passes an App Store Connect API key with `NOTARY
 
    or with an App Store Connect API key: `--key AuthKey_XXXX.p8 --key-id <id> --issuer <issuer-uuid>`.
 
-## CI secrets (`docker.yml` job `build-macos-pkg`)
+## CI secrets (`docker.yml` job `build-macos-pkg`, and `release-macos.yml` for releases)
 
 | Secret | Content |
 |---|---|

@@ -187,7 +187,8 @@ jobs:
           fi
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$in" \
             -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' -p 'patchmon-agent-darwin-*' \
-            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle
+            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle \
+            -p PatchMonAgent.pkg -p PatchMonAgent.pkg.sig
           prev_tag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
             | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
@@ -229,6 +230,14 @@ jobs:
             cp "$in/$n" "$in/sigs/agents/$n.sig" "$out/agents/"
             bins+=("$out/agents/$n")
           done
+          for n in PatchMonAgent.pkg PatchMonAgent.pkg.sig; do
+            [ -f "$in/$n" ] && [ ! -L "$in/$n" ] || { echo "::error::${n} is missing from the release"; exit 1; }
+            cp "$in/$n" "$out/agents/"
+          done
+          for field in "os: darwin" "arch: pkg" "version: ${GITHUB_REF_NAME#v}"; do
+            grep -qxF "$field" "$out/agents/PatchMonAgent.pkg.sig" || { echo "::error::PatchMonAgent.pkg.sig does not have '${field}'"; exit 1; }
+          done
+          bins+=("$out/agents/PatchMonAgent.pkg")
           for f in "$in"/ssg/ssg-*-ds.xml; do
             n="$(basename "$f")"
             [ -f "$in/sigs/ssg/$n.sig" ] || { echo "::error::${n} has no signature"; exit 1; }
@@ -1143,6 +1152,10 @@ jobs:
             n="$(basename "$f")"
             printf '%s\n' "$n" | grep -Eqx 'ssg-[a-z0-9]+-ds\.xml(\.sig)?' && cp "$f" ssg-prebuilt/
           done
+          for n in PatchMonAgent.pkg PatchMonAgent.pkg.sig; do
+            [ -f "$src/agents/$n" ] && [ ! -L "$src/agents/$n" ] || { echo "::error::missing verified $n"; exit 1; }
+            cp "$src/agents/$n" agents-prebuilt/
+          done
           if [ -f "$src/agents/keys.bundle" ] && [ ! -L "$src/agents/keys.bundle" ]; then
             cp "$src/agents/keys.bundle" agents-prebuilt/keys.bundle
           fi
@@ -1157,6 +1170,7 @@ jobs:
           for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
             bins+=("agents-prebuilt/patchmon-agent-${target}")
           done
+          bins+=(agents-prebuilt/PatchMonAgent.pkg)
           ds=(ssg-prebuilt/ssg-*-ds.xml)
           [ -f "${ds[0]}" ] || { echo "::error::no datastreams staged"; exit 1; }
           for f in "${ds[@]}"; do [ -f "$f.sig" ] || { echo "::error::$f has no signature"; exit 1; }; done
@@ -1211,6 +1225,18 @@ jobs:
           no-cache: true
           provenance: false
           outputs: type=image,name=${{ steps.img.outputs.ghcr }},push-by-digest=true,name-canonical=true,push=true,compression=gzip,force-compression=true
+
+      - name: Check the image carries the verified macOS package
+        env:
+          IMAGE: ${{ steps.img.outputs.ghcr }}@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull --quiet --platform linux/amd64 "$IMAGE" > /dev/null
+          cid="$(docker create --platform linux/amd64 "$IMAGE")"
+          docker cp "$cid:/app/agents/PatchMonAgent.pkg" "$RUNNER_TEMP/image-PatchMonAgent.pkg"
+          docker rm "$cid" > /dev/null
+          cmp -s "$RUNNER_TEMP/image-PatchMonAgent.pkg" agents-prebuilt/PatchMonAgent.pkg \
+            || { echo "::error::/app/agents/PatchMonAgent.pkg in the release image is not the verified package"; exit 1; }
 
       - name: Log out of GHCR
         if: always()
@@ -1327,6 +1353,11 @@ jobs:
               cp "$src" dist/
             done
           done
+          for f in PatchMonAgent.pkg PatchMonAgent.pkg.sig; do
+            src="$RUNNER_TEMP/release-verified/agents/$f"
+            [ -f "$src" ] && [ ! -L "$src" ] || { echo "::error::missing verified $f"; exit 1; }
+            cp "$src" dist/
+          done
 
       - name: Download server binaries
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -1371,6 +1402,8 @@ jobs:
             fi
           done
           file patchmon-*
+          [ -f PatchMonAgent.pkg.sig ] || { echo "::error::PatchMonAgent.pkg has no release signature"; exit 1; }
+          file PatchMonAgent.pkg | grep -q 'xar archive' || { echo "::error::PatchMonAgent.pkg is not a xar archive: $(file PatchMonAgent.pkg)"; exit 1; }
 
       # Proves the binaries actually execute, not merely that they are the
       # right shape. Only the native arch can run on the runner.
@@ -1385,20 +1418,22 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: dist
         run: |
-          find . -maxdepth 1 -name 'patchmon-*' ! -name '*.sig' | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+          find . -maxdepth 1 \( -name 'patchmon-*' -o -name PatchMonAgent.pkg \) ! -name '*.sig' | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
 
       - name: Attest binary provenance
         if: github.repository == 'PatchMon/PatchMon'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: 'dist/patchmon-*'
+          subject-path: |
+            dist/patchmon-*
+            dist/PatchMonAgent.pkg
 
       # Never publishes: docker/sign-release.sh publishes the draft with a user token so release workflows fire.
       - name: Upload binaries, checksums and SBOM to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/patchmon-* dist/SHA256SUMS sbom-source.cdx.json
+        run: gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/patchmon-* dist/PatchMonAgent.pkg dist/PatchMonAgent.pkg.sig dist/SHA256SUMS sbom-source.cdx.json
 
   deploy-pmon:
     name: Deploy release (canary)

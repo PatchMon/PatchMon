@@ -52,24 +52,31 @@ jobs:
       - name: Codesign with the Developer ID
         env:
           APP_P12: ${{ secrets.MACOS_DEVELOPER_ID_APP_P12 }}
+          INSTALLER_P12: ${{ secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 }}
           CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
           set -euo pipefail
-          [ -n "$APP_P12" ] && [ -n "$CERT_PASSWORD" ] || { echo "::error::the Developer ID Application secrets are not set"; exit 1; }
+          [ -n "$APP_P12" ] && [ -n "$INSTALLER_P12" ] && [ -n "$CERT_PASSWORD" ] || { echo "::error::the Developer ID Application and Installer secrets are not set"; exit 1; }
           KEYCHAIN="$RUNNER_TEMP/patchmon-signing.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
           echo "SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          ( umask 077; printf '%s' "$APP_P12" | base64 --decode > "$RUNNER_TEMP/app.p12" )
-          security import "$RUNNER_TEMP/app.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/app.p12"
+          for name in app installer; do
+            case "$name" in app) p12="$APP_P12" ;; installer) p12="$INSTALLER_P12" ;; esac
+            ( umask 077; printf '%s' "$p12" | base64 --decode > "$RUNNER_TEMP/$name.p12" )
+            security import "$RUNNER_TEMP/$name.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+            rm -f "$RUNNER_TEMP/$name.p12"
+          done
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
           # shellcheck disable=SC2046
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           APP_ID="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
+          INSTALLER_ID="$(security find-identity -v -p basic "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Installer: .*\)"$/\1/p' | head -n 1)"
           [ -n "$APP_ID" ] || { echo "::error::no Developer ID Application identity in the imported certificate"; exit 1; }
+          [ -n "$INSTALLER_ID" ] || { echo "::error::no Developer ID Installer identity in the imported certificate"; exit 1; }
+          { echo "SIGN_APP_IDENTITY=$APP_ID"; echo "SIGN_INSTALLER_IDENTITY=$INSTALLER_ID"; } >> "$GITHUB_ENV"
           for arch in amd64 arm64; do
             f="$RUNNER_TEMP/darwin/patchmon-agent-darwin-${arch}"
             codesign --force --options runtime --timestamp --identifier net.patchmon.agent --sign "$APP_ID" "$f"
@@ -77,10 +84,28 @@ jobs:
           done
           codesign -dv "$RUNNER_TEMP"/darwin/* 2>&1 | grep -E '^(Executable|Identifier|Format|Authority|TeamIdentifier|CodeDirectory)'
 
+      - name: Build, sign and notarise PatchMonAgent.pkg from the codesigned agents
+        env:
+          TAG: ${{ github.ref_name }}
+          KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEY_P8" ] && [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ] || { echo "::error::the notary secrets are not set"; exit 1; }
+          ( umask 077; printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/notary.p8" )
+          before="$(shasum -a 256 "$RUNNER_TEMP"/darwin/*)"
+          VERSION="${TAG#v}" PREBUILT_DIR="$RUNNER_TEMP/darwin" NOTARY_KEY="$RUNNER_TEMP/notary.p8" \
+            ./agent-source-code/packaging/macos/build-pkg.sh
+          rm -f "$RUNNER_TEMP/notary.p8"
+          [ "$(shasum -a 256 "$RUNNER_TEMP"/darwin/*)" = "$before" ] || { echo "::error::building the pkg changed the codesigned agents"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/pkg"
+          cp agent-source-code/packaging/macos/build/PatchMonAgent.pkg "$RUNNER_TEMP/pkg/PatchMonAgent.pkg"
+
       - name: Remove signing material
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/app.p12"
+          rm -f "$RUNNER_TEMP/app.p12" "$RUNNER_TEMP/installer.p12" "$RUNNER_TEMP/notary.p8"
           if [ -n "${SIGNING_KEYCHAIN:-}" ]; then
             security delete-keychain "$SIGNING_KEYCHAIN" || true
           fi
@@ -90,4 +115,11 @@ jobs:
         with:
           name: darwin-release-agents
           path: ${{ runner.temp }}/darwin/
+          if-no-files-found: error
+
+      - name: Upload the notarised package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-release-pkg
+          path: ${{ runner.temp }}/pkg/PatchMonAgent.pkg
           if-no-files-found: error
