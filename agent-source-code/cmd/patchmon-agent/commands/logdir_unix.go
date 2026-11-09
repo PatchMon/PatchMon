@@ -16,7 +16,21 @@ func logDirForeignOwned(dir string) bool {
 		return false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return !ok || st.Uid != 0 || info.Mode()&os.ModeSymlink != 0
+	return !ok || st.Uid != 0 || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o022 != 0
+}
+
+// logFileUnsafe reports a log file root must not open: anything but a missing file or a
+// root-owned regular file with one link, so a planted symlink, FIFO or hard link is never followed.
+func logFileUnsafe(path string) bool {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return true
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return !ok || st.Uid != 0 || st.Nlink != 1
 }
 
 // openOwnedNoFollow opens a file the agent keeps beside its config without following a

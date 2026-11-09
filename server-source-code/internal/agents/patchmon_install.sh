@@ -428,9 +428,9 @@ sweep_private_dirs() {
                                     if [ "$_pu_start" -gt "$_pu_since" ]; then _pu_since=$_pu_start; fi
                                     ;;
                             esac
-                            _pu_stamp=$(date -d "@$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null) || _pu_stamp=""
+                            _pu_stamp=$(TZ=UTC0 date -d "@$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null || TZ=UTC0 date -r "$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null) || _pu_stamp=""
                             _pu_mark=$(mktemp 2>/dev/null) || _pu_mark=""
-                            if [ -n "$_pu_stamp" ] && [ -n "$_pu_mark" ] && touch -t "$_pu_stamp" "$_pu_mark" 2>/dev/null && [ "$_sp" -ot "$_pu_mark" ]; then
+                            if [ -n "$_pu_stamp" ] && [ -n "$_pu_mark" ] && TZ=UTC0 touch -t "$_pu_stamp" "$_pu_mark" 2>/dev/null && [ "$_sp" -ot "$_pu_mark" ]; then
                                 _pu_live=""
                             fi
                             if [ -n "$_pu_mark" ]; then rm -f -- "$_pu_mark"; fi
@@ -1163,7 +1163,20 @@ write_run_as_root_policy() {
     rmdir -- "$_pdir"
 }
 
-# Locks each directory to root before reading it, so nothing in it can be swapped, then hands back only singly linked files.
+# Copies $1 to a fresh root-owned inode in the same directory, so no descriptor opened on the old one can write to it.
+fresh_root_copy() {
+    _fr_tmp=$(mktemp -d "${1%/*}/.install.$$.XXXXXX") || return 1
+    _fr_new="$_fr_tmp/${1##*/}"
+    if (umask 077 && cp -- "$1" "$_fr_new") && chown 0:0 "$_fr_new" && chmod 600 "$_fr_new" && mv -f -- "$_fr_new" "${1%/*}/"; then
+        rmdir -- "$_fr_tmp"
+        return 0
+    fi
+    rm -f -- "$_fr_new"
+    rmdir -- "$_fr_tmp" 2>/dev/null || true
+    return 1
+}
+
+# Locks each directory to root before reading it, so nothing in it can be swapped, then keeps only singly linked files and directories.
 reown_root() {
     _ro_ls=$(ls -ldn -- "$1" 2>/dev/null) || return 0
     case $(printf '%s\n' "$_ro_ls" | awk 'NR == 1 { print substr($1, 1, 1) }') in d) ;; *) return 0 ;; esac
@@ -1172,7 +1185,18 @@ reown_root() {
     for _ro in "$1"/* "$1"/.[!.]* "$1"/..?*; do
         _ro_ls=$(ls -ldn -- "$_ro" 2>/dev/null) || continue
         case $(printf '%s\n' "$_ro_ls" | awk 'NR == 1 { print substr($1, 1, 1), $2 }') in
-            "- 1"|"l "*) chown -h 0:0 "$_ro" || true ;;
+            "- 1")
+                case $_ro in
+                    /etc/patchmon/config.yml|/etc/patchmon/credentials.yml|/etc/patchmon/*.backup.*)
+                        fresh_root_copy "$_ro" || warning "Could not replace $_ro with a root-owned copy; check it and fix its owner by hand."
+                        ;;
+                    *)
+                        if ! { chown -h 0:0 "$_ro" && chmod go-rwx "$_ro"; }; then
+                            warning "Could not hand $_ro to root; check it and fix its owner by hand."
+                        fi
+                        ;;
+                esac
+                ;;
             "d "*)
                 if [ "$2" -gt 0 ]; then
                     reown_root "$_ro" $(($2 - 1))
@@ -1180,8 +1204,28 @@ reown_root() {
                     warning "Left the owner of $_ro as it is; check it and change it by hand."
                 fi
                 ;;
-            *) warning "Left the owner of $_ro as it is because it is not a regular file with a single link; check it and change it by hand." ;;
+            *)
+                if rm -f -- "$_ro"; then
+                    warning "Removed $_ro because it is not a regular file with a single link."
+                else
+                    warning "Could not remove $_ro, which is not a regular file with a single link; remove it by hand."
+                fi
+                ;;
         esac
+    done
+}
+
+stop_patchmon_processes() {
+    _kp_uid=$(id -u patchmon 2>/dev/null) || return 0
+    case $_kp_uid in ""|0|*[!0-9]*) return 0 ;; esac
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -KILL -U "$_kp_uid" 2>/dev/null || true
+    fi
+    for _kp_st in /proc/[0-9]*/status; do
+        if awk -v u="$_kp_uid" '/^Uid:/ { for (i = 2; i <= 5; i++) if ($i == u) f = 1 } END { exit !f }' "$_kp_st" 2>/dev/null; then
+            _kp_pid=${_kp_st%/status}
+            kill -KILL "${_kp_pid##*/}" 2>/dev/null || true
+        fi
     done
 }
 
@@ -1190,9 +1234,10 @@ revert_privsep() {
     if [ -d /etc/patchmon ] && [ ! -L /etc/patchmon ]; then
         chmod 0755 /etc/patchmon
     fi
-    for _dir in /etc/patchmon /var/lib/patchmon /var/cache/patchmon; do
-        reown_root "$_dir" 1
-    done
+    stop_patchmon_processes
+    reown_root /etc/patchmon 1
+    reown_root /var/lib/patchmon 2
+    reown_root /var/cache/patchmon 1
     rm -f /etc/patchmon/.privsep
     if [ "$1" = "systemd" ]; then
         systemctl disable --now patchmon-helper.socket >/dev/null 2>&1 || true

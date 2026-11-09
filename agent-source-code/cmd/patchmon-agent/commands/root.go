@@ -105,7 +105,7 @@ func initialiseAgent() {
 	}
 	// SECURITY: Use 0750 for log directory (no world access)
 	_ = os.MkdirAll(filepath.Dir(logFile), 0750)
-	if os.Geteuid() == 0 && logDirForeignOwned(filepath.Dir(logFile)) {
+	if os.Geteuid() == 0 && (logDirForeignOwned(filepath.Dir(logFile)) || logFileUnsafe(logFile)) {
 		logger.SetOutput(os.Stderr)
 		return
 	}

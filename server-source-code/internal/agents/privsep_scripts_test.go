@@ -1337,69 +1337,102 @@ func TestSweepsTreatReusedOrOldPIDsAsStale(t *testing.T) {
 	}
 }
 
-func TestReownRootOnlyHandsBackSinglyLinkedFiles(t *testing.T) {
+func TestReownRootOnlyKeepsSinglyLinkedFilesAndDirectories(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("needs root to change owners")
 	}
-	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "reown_root")
+	fn := logStubs + extractShellFunc(t, PatchmonInstallScript, "fresh_root_copy") + extractShellFunc(t, PatchmonInstallScript, "reown_root")
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {
 			dir := t.TempDir()
 			elsewhere := t.TempDir()
 			foreign := filepath.Join(elsewhere, "alice")
-			mkf := func(p string, uid int) {
+			mkf := func(p string, uid int, mode os.FileMode) {
 				t.Helper()
-				if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				if err := os.WriteFile(p, []byte("x"), mode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(p, mode); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.Lchown(p, uid, uid); err != nil {
 					t.Fatal(err)
 				}
 			}
-			mkf(foreign, 998)
-			mkf(filepath.Join(dir, "config.yml"), 999)
+			mkf(foreign, 998, 0o600)
+			mkf(filepath.Join(dir, "config.yml"), 999, 0o666)
+			mkf(filepath.Join(dir, "state"), 999, 0o666)
 			if err := os.Link(foreign, filepath.Join(dir, "planted")); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o666); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Mkdir(filepath.Join(dir, "logs"), 0o750); err != nil {
 				t.Fatal(err)
 			}
-			mkf(filepath.Join(dir, "logs", "patchmon-agent.log"), 999)
+			if err := os.Symlink("/etc/profile.d/zz-planted.sh", filepath.Join(dir, "logs", "patchmon-agent.log")); err != nil {
+				t.Fatal(err)
+			}
+			mkf(filepath.Join(dir, "logs", "old.log"), 999, 0o644)
 			if err := os.MkdirAll(filepath.Join(dir, "logs", "deep"), 0o750); err != nil {
 				t.Fatal(err)
 			}
-			mkf(filepath.Join(dir, "logs", "deep", "x"), 999)
-			if err := os.Symlink(foreign, filepath.Join(dir, "link")); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Lchown(filepath.Join(dir, "link"), 999, 999); err != nil {
-				t.Fatal(err)
-			}
+			mkf(filepath.Join(dir, "logs", "deep", "x"), 999, 0o600)
 			for _, p := range []string{dir, filepath.Join(dir, "logs"), filepath.Join(dir, "logs", "deep")} {
 				if err := os.Chown(p, 999, 999); err != nil {
 					t.Fatal(err)
 				}
 			}
-			out := runShell(t, sh, fn+`reown_root "$1" 1`, dir)
-			uid := func(p string) int {
+			if err := os.Chmod(dir, 0o1770|os.ModeSticky); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.Lstat(filepath.Join(dir, "config.yml"))
+			src := strings.ReplaceAll(fn, "/etc/patchmon", dir) + `reown_root "$1" 1`
+			out := runShell(t, sh, src, dir)
+			stat := func(p string) (os.FileInfo, *syscall.Stat_t) {
+				t.Helper()
 				fi, err := os.Lstat(p)
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("%s: %v", p, err)
 				}
-				return int(fi.Sys().(*syscall.Stat_t).Uid)
+				return fi, fi.Sys().(*syscall.Stat_t)
 			}
-			for p, want := range map[string]int{
-				dir: 0, filepath.Join(dir, "config.yml"): 0, filepath.Join(dir, "logs"): 0,
-				filepath.Join(dir, "logs", "patchmon-agent.log"): 0, filepath.Join(dir, "link"): 0,
-				foreign: 998, filepath.Join(dir, "logs", "deep"): 999, filepath.Join(dir, "logs", "deep", "x"): 999,
-			} {
-				if got := uid(p); got != want {
-					t.Errorf("%s owner = %d, want %d", p, got, want)
+			for _, p := range []string{dir, filepath.Join(dir, "logs"), filepath.Join(dir, "config.yml"), filepath.Join(dir, "state"), filepath.Join(dir, "logs", "old.log")} {
+				fi, st := stat(p)
+				if st.Uid != 0 || fi.Mode().Perm()&0o022 != 0 {
+					t.Errorf("%s: uid %d mode %v, want root and no group or other write", p, st.Uid, fi.Mode())
 				}
 			}
-			if !strings.Contains(out, "planted") || !strings.Contains(out, "deep") {
-				t.Errorf("no warning for entries left alone: %s", out)
+			for _, p := range []string{filepath.Join(dir, "state"), filepath.Join(dir, "config.yml"), filepath.Join(dir, "logs", "old.log")} {
+				if fi, _ := stat(p); fi.Mode().Perm()&0o077 != 0 {
+					t.Errorf("%s keeps group or other access: %v", p, fi.Mode())
+				}
 			}
+			after, _ := stat(filepath.Join(dir, "config.yml"))
+			if os.SameFile(before, after) {
+				t.Error("config.yml was chowned in place instead of copied to a new inode")
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, "config.yml")); string(b) != "x" {
+				t.Errorf("config.yml content = %q", b)
+			}
+			for _, p := range []string{"planted", "fifo", filepath.Join("logs", "patchmon-agent.log")} {
+				if _, err := os.Lstat(filepath.Join(dir, p)); err == nil {
+					t.Errorf("%s was kept", p)
+				}
+			}
+			if _, st := stat(foreign); st.Uid != 998 {
+				t.Errorf("the hard-link target changed owner to %d", st.Uid)
+			}
+			if _, st := stat(filepath.Join(dir, "logs", "deep")); st.Uid != 999 {
+				t.Error("a directory below the depth limit was changed")
+			}
+			for _, w := range []string{"planted", "fifo", "patchmon-agent.log", "deep"} {
+				if !strings.Contains(out, w) {
+					t.Errorf("no warning naming %s: %s", w, out)
+				}
+			}
+			noPrivateDirsLeft(t, dir)
 		})
 	}
 }

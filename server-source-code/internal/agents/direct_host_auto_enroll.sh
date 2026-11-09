@@ -99,9 +99,9 @@ patchmon_identity() (
                                         if [ "$_pu_start" -gt "$_pu_since" ]; then _pu_since=$_pu_start; fi
                                         ;;
                                 esac
-                                _pu_stamp=$(date -d "@$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null) || _pu_stamp=""
+                                _pu_stamp=$(TZ=UTC0 date -d "@$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null || TZ=UTC0 date -r "$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null) || _pu_stamp=""
                                 _pu_mark=$(mktemp 2>/dev/null) || _pu_mark=""
-                                if [ -n "$_pu_stamp" ] && [ -n "$_pu_mark" ] && touch -t "$_pu_stamp" "$_pu_mark" 2>/dev/null && [ "$_pi_old" -ot "$_pu_mark" ]; then
+                                if [ -n "$_pu_stamp" ] && [ -n "$_pu_mark" ] && TZ=UTC0 touch -t "$_pu_stamp" "$_pu_mark" 2>/dev/null && [ "$_pi_old" -ot "$_pu_mark" ]; then
                                     _pu_live=""
                                 fi
                                 if [ -n "$_pu_mark" ]; then rm -f -- "$_pu_mark"; fi
