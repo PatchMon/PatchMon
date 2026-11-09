@@ -1547,6 +1547,14 @@ func (h *ComplianceHandler) UpgradeSSG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := h.queueClient.Enqueue(task)
+	if errors.Is(err, asynq.ErrDuplicateTask) {
+		JSON(w, http.StatusOK, map[string]interface{}{
+			"success": true,
+			"message": "SSG upgrade already queued",
+			"version": ssgVersion,
+		})
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to enqueue SSG upgrade")
 		return

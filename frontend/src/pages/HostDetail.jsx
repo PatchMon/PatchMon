@@ -106,6 +106,7 @@ import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { getRemoteAccessTabs } from "../utils/remoteAccessTabs";
+import { ssgContentBehind } from "../utils/ssgVersion";
 import AgentActivityTab from "./hostdetail/AgentActivityTab";
 import CredentialsModal from "./hostdetail/CredentialsModal";
 import DeleteConfirmationModal from "./hostdetail/DeleteConfirmationModal";
@@ -776,6 +777,13 @@ const HostDetail = () => {
 			// whether the scanning tools are still installed on the host.
 			enabled: !!hostId && hasModule("compliance"),
 		});
+	const { data: serverSSGInfo } = useQuery({
+		queryKey: ["server-ssg-info"],
+		queryFn: () => complianceAPI.getSSGInfo(),
+		staleTime: 30 * 60 * 1000,
+		enabled: !!hostId && hasModule("compliance"),
+		retry: false,
+	});
 	const selectedComplianceProfileName =
 		complianceProfileId === "all"
 			? "All Profiles"
@@ -5118,6 +5126,16 @@ const HostDetail = () => {
 										</div>
 										{(() => {
 											const info = complianceSetupStatus?.status?.scanner_info;
+											const hostSSG = info?.ssg_version || "";
+											const serverSSG = serverSSGInfo?.version || "";
+											const usesSSG =
+												!info?.mscp_version &&
+												!!(hostSSG || info?.content_package);
+											const ssgBehind =
+												usesSSG &&
+												complianceSetupStatus?.status?.enabled !== false &&
+												!!info?.openscap_version &&
+												ssgContentBehind(hostSSG, serverSSG);
 											const details = [
 												info?.mscp_version && {
 													label: "mSCP content",
@@ -5127,17 +5145,25 @@ const HostDetail = () => {
 													label: "OpenSCAP",
 													value: info.openscap_version,
 												},
-												(info?.content_package || info?.ssg_version) && {
-													label: "SSG content",
-													value: info.content_package || info.ssg_version,
+												usesSSG && {
+													label: "SSG content on this host",
+													value: info.content_package?.endsWith("(server)")
+														? `${hostSSG} (synced from PatchMon)`
+														: info.content_package || hostSSG,
+												},
+												ssgBehind && {
+													label: "SSG bundled on server",
+													value: serverSSG,
 												},
 												info?.content_file && {
-													label: "Content file on server",
+													label: "Content file in use",
 													value: info.content_file,
 													breakAll: true,
 												},
 											].filter(Boolean);
 											const warnings = [
+												ssgBehind &&
+													`This host has SSG ${hostSSG || "content of unknown version"}; the server bundles ${serverSSG}. The server offers the newer content when the agent reconnects and at its daily SSG check.`,
 												info?.ssg_needs_upgrade &&
 													(info.ssg_upgrade_message ||
 														"SSG upgrade recommended"),
