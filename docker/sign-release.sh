@@ -90,6 +90,12 @@ done
 [ -x /usr/bin/git ] || die "/usr/bin/git is required"
 [ -x /bin/pwd ] || die "/bin/pwd is required"
 [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/codesign ] || die "releases include the macOS agents, which are checked with /usr/bin/codesign; sign on a Mac"
+for tool in /usr/sbin/pkgutil /usr/sbin/spctl /usr/bin/xcrun /usr/bin/lipo /usr/bin/plutil; do
+  [ -x "$tool" ] || die "$tool is required to check PatchMonAgent.pkg"
+done
+for tool in stapler lipo; do
+  /usr/bin/xcrun --find "$tool" > /dev/null 2>&1 || die "${tool} needs the Xcode command line tools; install them with xcode-select --install"
+done
 [ ! -t 1 ] || [ -x /usr/bin/less ] || die "/usr/bin/less is required to show the review"
 real_path() {
   local p="$1" t n=0
@@ -733,6 +739,80 @@ for name in $darwin_names; do
   printf '%s\n' "${name}: Developer ID ${apple_team}, hardened runtime, no entitlements, same bytes as the local build without the code signature"
 done
 
+pkg_name=PatchMonAgent.pkg
+printf '%s\n' "==> Checking ${pkg_name} from macOS run ${mac_run}"
+mkdir -p "$work/pkg-ci" "$work/pkg"
+gh run download "$mac_run" -R "$repo" -n darwin-release-pkg -D "$work/pkg-ci"
+[ "$(cd "$work/pkg-ci" && find . -mindepth 1 | sed "s|^\./||")" = "$pkg_name" ] \
+  || die "the pkg artefact of macOS run ${mac_run} is not exactly ${pkg_name}"
+pkg="$work/pkg/$pkg_name"
+[ -f "$work/pkg-ci/$pkg_name" ] && [ ! -L "$work/pkg-ci/$pkg_name" ] || die "${pkg_name} from run ${mac_run} is not a regular file"
+cp "$work/pkg-ci/$pkg_name" "$pkg"
+pkg_sig="$(/usr/sbin/pkgutil --check-signature "$pkg" 2>&1 | sed 's/^[[:space:]]*//')" || die "${pkg_name} from run ${mac_run} fails pkgutil --check-signature"
+grep -qx 'Status: signed by a developer certificate issued by Apple for distribution' <<< "$pkg_sig" \
+  || die "${pkg_name} is not signed with a Developer ID certificate"
+grep -qx 'Notarization: trusted by the Apple notary service' <<< "$pkg_sig" || die "${pkg_name} is not notarised"
+grep -q '^Signed with a trusted timestamp on: ' <<< "$pkg_sig" || die "${pkg_name} has no trusted timestamp"
+pkg_chain="$(sed -n 's/^\([0-9][0-9]*\)\. /\1 /p' <<< "$pkg_sig")"
+[ "$(sed -n 2,3p <<< "$pkg_chain")" = $'2 Developer ID Certification Authority\n3 Apple Root CA' ] && [ "$(wc -l <<< "$pkg_chain" | tr -d ' ')" = 3 ] \
+  && [[ "$(head -n 1 <<< "$pkg_chain")" =~ ^1\ Developer\ ID\ Installer:\ .*\ \(${apple_team}\)$ ]] \
+  || die "${pkg_name} is not signed by a Developer ID Installer certificate of team ${apple_team}"
+/usr/bin/xcrun stapler validate "$pkg" > /dev/null 2>&1 || die "${pkg_name} has no valid stapled notarisation ticket"
+pkg_gk="$(/usr/sbin/spctl -a -vv -t install "$pkg" 2>&1)" || die "Gatekeeper rejects ${pkg_name}"
+grep -qx 'source=Notarized Developer ID' <<< "$pkg_gk" || die "Gatekeeper does not accept ${pkg_name} as notarised Developer ID (are Gatekeeper assessments disabled?)"
+grep -qx "origin=Developer ID Installer: .* (${apple_team})" <<< "$pkg_gk" \
+  || die "Gatekeeper does not accept ${pkg_name} as signed by team ${apple_team}"
+/usr/sbin/pkgutil --expand-full "$pkg" "$work/pkg/x" > /dev/null || die "could not expand ${pkg_name}"
+[ -z "$(find "$work/pkg/x" ! -type f ! -type d)" ] || die "${pkg_name} contains something other than regular files and directories"
+agent_pkg="PatchMonAgent-component.pkg"
+app_pkg="PatchMonAgentApp-component.pkg"
+app_path="${app_pkg}/Payload/PatchMon Agent.app"
+pkg_layout="$(printf '%s\n' Distribution Resources Resources/conclusion.txt Resources/readme.txt Resources/welcome.txt \
+  "$agent_pkg" "${agent_pkg}/Bom" "${agent_pkg}/PackageInfo" "${agent_pkg}/Payload" "${agent_pkg}/Payload/patchmon-agent" \
+  "${agent_pkg}/Scripts" "${agent_pkg}/Scripts/postinstall" "${agent_pkg}/Scripts/preinstall" \
+  "$app_pkg" "${app_pkg}/Bom" "${app_pkg}/PackageInfo" "${app_pkg}/Payload" "$app_path" | LC_ALL=C sort)"
+[ "$(cd "$work/pkg/x" && find . -mindepth 1 -path "./${app_path}/*" -prune -o -print | sed 's|^\./||' | LC_ALL=C sort)" = "$pkg_layout" ] \
+  || die "${pkg_name} does not hold exactly the agent component, the app component and the installer texts"
+macos_src="$src/agent-source-code/packaging/macos"
+for f in scripts/preinstall:"${agent_pkg}/Scripts/preinstall" scripts/postinstall:"${agent_pkg}/Scripts/postinstall" \
+  resources/welcome.txt:Resources/welcome.txt resources/readme.txt:Resources/readme.txt resources/conclusion.txt:Resources/conclusion.txt; do
+  cmp -s "$macos_src/${f%%:*}" "$work/pkg/x/${f#*:}" || die "${f#*:} in ${pkg_name} is not agent-source-code/packaging/macos/${f%%:*} at ${want_sha}"
+done
+if grep -Eiq '<script|[[:space:]]script[[:space:]]*=|installation-check|allow-external-scripts' "$work/pkg/x/Distribution"; then
+  die "the Distribution of ${pkg_name} runs installer JavaScript"
+fi
+[ "$(sed -n 's|.*<pkg-ref [^>]*>\([^<]*\)</pkg-ref>.*|\1|p' "$work/pkg/x/Distribution" | LC_ALL=C sort)" = "#${agent_pkg}"$'\n'"#${app_pkg}" ] \
+  || die "the Distribution of ${pkg_name} does not install exactly ${agent_pkg} and ${app_pkg}"
+for c in "${agent_pkg}:net.patchmon.agent.pkg:/usr/local/libexec/patchmon" "${app_pkg}:net.patchmon.agent.app.pkg:/Applications"; do
+  IFS=: read -r c_dir c_id c_loc <<< "$c"
+  info_line="$(grep -o '<pkg-info [^>]*>' "$work/pkg/x/${c_dir}/PackageInfo")" || die "${c_dir} in ${pkg_name} has no pkg-info"
+  for a in "identifier=\"${c_id}\"" "version=\"${version}\"" "install-location=\"${c_loc}\""; do
+    grep -qF " ${a}" <<< "$info_line" || die "${c_dir} in ${pkg_name} does not have ${a}"
+  done
+done
+fat="$work/pkg/x/${agent_pkg}/Payload/patchmon-agent"
+[ "$(/usr/bin/lipo -archs "$fat" 2> /dev/null | tr ' ' '\n' | awk 'NF' | LC_ALL=C sort | tr '\n' ' ')" = "arm64 x86_64 " ] \
+  || die "the agent in ${pkg_name} is not a universal binary of exactly arm64 and x86_64"
+for arch in arm64 x86_64; do
+  case "$arch" in arm64) name=patchmon-agent-darwin-arm64 ;; *) name=patchmon-agent-darwin-amd64 ;; esac
+  /usr/bin/lipo -thin "$arch" -output "$work/pkg/slice-${arch}" "$fat" || die "could not extract the ${arch} slice from the agent in ${pkg_name}"
+  cmp -s "$work/pkg/slice-${arch}" "$work/agents/$name" || die "the ${arch} slice of the agent in ${pkg_name} is not exactly the checked ${name}"
+done
+app="$work/pkg/x/${app_path}"
+app_req="identifier \"net.patchmon.agent.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"${apple_team}\""
+/usr/bin/codesign --verify --deep --strict -R "=${app_req}" "$app" 2> /dev/null \
+  || die "PatchMon Agent.app in ${pkg_name} fails strict validation or is not signed as net.patchmon.agent.app by Developer ID team ${apple_team}"
+for arch in arm64 x86_64; do
+  info="$(/usr/bin/codesign -d --verbose=4 --arch "$arch" "$app" 2>&1)" || die "could not read the ${arch} code signature of PatchMon Agent.app"
+  grep -qxF "$darwin_team" <<< "$info" || die "PatchMon Agent.app (${arch}) is not signed by team ${apple_team}"
+  grep -Eq '^CodeDirectory .* flags=0x[0-9a-f]+\([^)]*runtime' <<< "$info" || die "PatchMon Agent.app (${arch}) is not signed with the hardened runtime"
+done
+ents="$(/usr/bin/codesign -d --entitlements - "$app" 2> /dev/null)" || die "could not read the entitlements of PatchMon Agent.app"
+[ -z "$ents" ] || die "PatchMon Agent.app in ${pkg_name} carries entitlements"
+[ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist" 2> /dev/null)" = "$version" ] \
+  || die "PatchMon Agent.app in ${pkg_name} is not version ${version}"
+printf '%s\n' "${pkg_name}: Developer ID Installer ${apple_team}, notarised and stapled, agent is the checked darwin agents, scripts and texts match ${want_sha}, app signed by ${apple_team} with the hardened runtime"
+
 printf '%s\n' "==> Fetching SCAP content"
 if [ -z "$ssg_pin" ]; then
   pin_file="$src/docker/ssg-release.pin"
@@ -755,8 +835,9 @@ printf '%s\n' "==> Signing"
 # shellcheck disable=SC2086
 "$signer" sign --key-file "$seed_file" --channel release --version "$version" $bins
 "$signer" sign-ssg --key-file "$seed_file" --channel release --version "$ssg_version" "$work"/ssg/ssg-*-ds.xml
+"$signer" sign --key-file "$seed_file" --channel release --version "$version" --os darwin --arch pkg "$pkg"
 # shellcheck disable=SC2086
-"$signer" verify --channel release --key "$pub" $bins "$work"/ssg/ssg-*-ds.xml > /dev/null
+"$signer" verify --channel release --key "$pub" $bins "$pkg" "$work"/ssg/ssg-*-ds.xml > /dev/null
 printf '%s\n' "Verified every signature against ${pub}"
 
 cp "$work"/agents/*.sig "$work/sigs/agents/"
@@ -773,7 +854,7 @@ if tar -tzf "$ssg_archive" | grep -Evx '\./|\./ssg-[a-z0-9]+-ds\.xml|\./\.ssg-ve
 fi
 
 printf '%s\n' "==> Uploading to the ${tag} draft"
-uploads="$bins $ssg_archive $sig_archive"
+uploads="$bins $pkg ${pkg}.sig $ssg_archive $sig_archive"
 if [ -e "$kit_bundle" ]; then
   cp "$kit_bundle" "$work/keys.bundle"
   uploads="$uploads $work/keys.bundle"
@@ -793,7 +874,9 @@ require_jobs "$run_id" "Verify the locally signed release" "Build release image"
 want_assets="SHA256SUMS
 sbom-source.cdx.json
 release-signatures-${tag}.tar.gz
-ssg-content-${tag}.tar.gz"
+ssg-content-${tag}.tar.gz
+${pkg_name}
+${pkg_name}.sig"
 servers=""
 for name in $expected; do
   want_assets="${want_assets}"$'\n'"${name}"$'\n'"${name}.sig"
@@ -814,9 +897,9 @@ check_tag
 check_assets
 gh release download "$tag" -R "$repo" -D "$work/check" \
   -p 'patchmon-agent-*' -p 'patchmon-server-linux-*' -p SHA256SUMS \
-  -p "ssg-content-${tag}.tar.gz" -p "release-signatures-${tag}.tar.gz" -p keys.bundle
+  -p "ssg-content-${tag}.tar.gz" -p "release-signatures-${tag}.tar.gz" -p keys.bundle -p "$pkg_name" -p "${pkg_name}.sig"
 sums="$work/check/SHA256SUMS"
-[ "$(awk 'END { print NR }' "$sums")" = "16" ] || die "SHA256SUMS does not have exactly 16 lines"
+[ "$(awk 'END { print NR }' "$sums")" = "17" ] || die "SHA256SUMS does not have exactly 17 lines"
 sum_for() {
   local n
   n="$(awk -v f="$1" '$2 == f || $2 == "*" f { c++ } END { print c + 0 }' "$sums")"
@@ -832,6 +915,10 @@ done
 for name in $servers; do
   [ "$(sum_for "$name")" = "$(sha256_of "$work/check/$name")" ] || die "the uploaded $name does not match SHA256SUMS"
 done
+pkg_sum="$(sha256_of "$pkg")"
+[ "$(sha256_of "$work/check/$pkg_name")" = "$pkg_sum" ] || die "the uploaded ${pkg_name} differs from the checked one"
+[ "$(sha256_of "$work/check/${pkg_name}.sig")" = "$(sha256_of "${pkg}.sig")" ] || die "the uploaded ${pkg_name}.sig differs from the local signature"
+[ "$(sum_for "$pkg_name")" = "$pkg_sum" ] || die "SHA256SUMS does not match the checked ${pkg_name}"
 checked="ssg-content-${tag}.tar.gz release-signatures-${tag}.tar.gz"
 [ -e "$kit_bundle" ] && checked="$checked keys.bundle"
 for f in $checked; do
