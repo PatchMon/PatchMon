@@ -357,8 +357,9 @@ func (c *Client) SendComplianceData(ctx context.Context, payload *models.Complia
 
 // SSGVersionResponse represents the server's response to GET /compliance/ssg-version.
 type SSGVersionResponse struct {
-	Version string   `json:"version"`
-	Files   []string `json:"files"`
+	Version    string            `json:"version"`
+	Files      []string          `json:"files"`
+	Signatures map[string]string `json:"signatures,omitempty"`
 }
 
 // GetSSGVersion fetches the server's embedded SSG version and available content files.

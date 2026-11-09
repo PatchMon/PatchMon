@@ -21,7 +21,14 @@ import (
 func TestMain(m *testing.M) {
 	logger = logrus.New()
 	logger.SetOutput(io.Discard)
-	os.Exit(m.Run())
+	markerDir, err := os.MkdirTemp("", "patchmon-marker-")
+	if err != nil {
+		panic(err)
+	}
+	updateMarkerDir = func() string { return markerDir }
+	code := m.Run()
+	_ = os.RemoveAll(markerDir)
+	os.Exit(code)
 }
 
 // TestNewWSDialer guards the dialer defaults. A zero-value gorilla Dialer sets

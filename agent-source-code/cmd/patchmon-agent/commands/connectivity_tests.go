@@ -15,7 +15,7 @@ var pingCmd = &cobra.Command{
 	Short: "Test connectivity and credentials",
 	Long:  "Test connectivity to the PatchMon server and validate API credentials.",
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 

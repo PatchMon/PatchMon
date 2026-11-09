@@ -30,6 +30,7 @@ import (
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/internal/winsec"
@@ -43,10 +44,14 @@ import (
 
 // serveCmd runs the agent as a long-lived service
 var serveCmd = &cobra.Command{
-	Use:   "serve",
-	Short: "Run the agent as a service with async updates",
+	Use:          "serve",
+	Short:        "Run the agent as a service with async updates",
+	SilenceUsage: true,
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
+			return err
+		}
+		if err := refuseRootOnConvertedHost(true); err != nil {
 			return err
 		}
 		return runAsService()
@@ -97,7 +102,7 @@ func ensureAgentKnownHostsFile(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create known_hosts dir: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := openOwnedNoFollow(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create known_hosts file: %w", err)
 	}
@@ -107,7 +112,7 @@ func ensureAgentKnownHostsFile(path string) error {
 func appendAgentKnownHost(path, hostname string, key ssh.PublicKey) error {
 	agentKnownHostsAppendMu.Lock()
 	defer agentKnownHostsAppendMu.Unlock()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := openOwnedNoFollow(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -228,10 +233,19 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 		return fmt.Errorf("config file %s could not be read, refusing to start on defaults: %w", cfgManager.GetConfigFile(), err)
 	}
 
-	// Re-lock the Windows data directory on every start so installs that predate
-	// the ACL hardening stop exposing credentials. A no-op off Windows.
 	if err := winsec.EnsureDataDir(); err != nil {
-		logger.WithError(err).Error("Failed to secure agent data directory")
+		var u *winsec.UntrustedError
+		if errors.As(err, &u) {
+			logger.WithField("path", u.Path).WithField("reason", u.Reason).Error("Refusing to start: the agent data directory is not one only SYSTEM and Administrators control. " +
+				"Run the PatchMon install command again: it moves the directory aside and rebuilds it. Moving it aside discards credentials.yml, so use an install command from PatchMon, which carries a new enrolment token")
+			return fmt.Errorf("refusing to start with an untrusted data directory: %w", err)
+		}
+		logger.WithError(err).Error("Refusing to start: the agent data directory could not be opened or checked")
+		return fmt.Errorf("could not check the agent data directory: %w", err)
+	}
+	if labelled, err := winsec.DataDirLabelled(); err == nil && !labelled {
+		logger.Warn("The agent data directory was created by an older installer and has no integrity label, so the agent cannot tell whether a local user created it first. " +
+			"Run the PatchMon install command again to rebuild it")
 	}
 
 	// When running as Windows service, allow a brief delay for system initialization
@@ -499,8 +513,10 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					logger.WithError(err).Warn("report_now failed")
 				}
 			case "update_agent":
-				if _, err := updateAgentUnlessPatching(); err != nil {
-					logger.WithError(err).Warn("update_agent failed")
+				if _, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+					logger.WithField("reason", err.Error()).Info("update_agent: update not applied")
+				} else if err != nil {
+					logger.WithError(err).Warn("update_agent failed; the agent keeps running its current version")
 				}
 			case "refresh_integration_status":
 				logger.Info("Refreshing integration status on server request...")
@@ -761,7 +777,13 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 
 // ssgClientAdapter adapts the agent HTTP client to the SSGContentDownloader interface.
 type ssgClientAdapter struct {
-	c *client.Client
+	c          *client.Client
+	signatures map[string]string
+	force      bool
+}
+
+func (a *ssgClientAdapter) ForceSSGInstall() bool {
+	return a.force
 }
 
 func (a *ssgClientAdapter) GetSSGVersion(ctx context.Context) (string, []string, error) {
@@ -769,7 +791,12 @@ func (a *ssgClientAdapter) GetSSGVersion(ctx context.Context) (string, []string,
 	if err != nil {
 		return "", nil, err
 	}
+	a.signatures = resp.Signatures
 	return resp.Version, resp.Files, nil
+}
+
+func (a *ssgClientAdapter) SSGSignature(filename string) string {
+	return a.signatures[filename]
 }
 
 func (a *ssgClientAdapter) DownloadSSGContent(ctx context.Context, filename, destPath string) error {
@@ -782,6 +809,10 @@ func (a *ssgClientAdapter) DownloadSSGContent(ctx context.Context, filename, des
 // A server with no content is reported as a failure rather than worked around,
 // so the operator sees it in the UI instead of the fleet silently drifting.
 func upgradeSSGContent(targetVersion string) error {
+	return upgradeSSGContentWith(targetVersion, false)
+}
+
+func upgradeSSGContentWith(targetVersion string, force bool) error {
 	if runtime.GOOS == "darwin" {
 		logger.Info("SSG content is not used on macOS; ignoring upgrade_ssg")
 		return nil
@@ -789,7 +820,7 @@ func upgradeSSGContent(targetVersion string) error {
 	httpClient := client.New(cfgManager, logger)
 	complianceInteg := compliance.New(logger)
 
-	downloader := &ssgClientAdapter{c: httpClient}
+	downloader := &ssgClientAdapter{c: httpClient, force: force}
 	if err := complianceInteg.UpgradeSSGContentFromServer(downloader, targetVersion); err != nil {
 		logger.WithError(err).Warn("SSG content upgrade from the PatchMon server failed")
 		sendComplianceSetupStatus(httpClient, "failed", fmt.Sprintf("SSG content upgrade failed: %v", err))
@@ -1463,13 +1494,13 @@ type wsMsg struct {
 // These prevent command injection by ensuring only safe characters are allowed
 var (
 	// Profile IDs: alphanumeric, underscores, dots, hyphens (e.g., xccdf_org.ssgproject.content_profile_level1_server)
-	validProfileIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
+	validProfileIDPattern = privileged.ProfileIDPattern
 	// Rule IDs: same as profile IDs (e.g., xccdf_org.ssgproject.content_rule_audit_rules_...)
-	validRuleIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
+	validRuleIDPattern = privileged.RuleIDPattern
 	// APT package names. The hyphen must stay escaped: unescaped between two
 	// characters it becomes a RANGE and admits / \ ; : and more, which apt
 	// would read as a path to a local .deb.
-	validAptPackagePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+\-]*$`)
+	validAptPackagePattern = privileged.PackageNamePattern
 	// Docker image names: alphanumeric, slashes, colons, dots, hyphens, underscores (e.g., ubuntu:22.04, myregistry.io/app:v1)
 	validDockerImagePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-/:@]*$`)
 	// Docker container names: alphanumeric, underscores, hyphens (e.g., my-container, container_1)
@@ -2530,7 +2561,7 @@ var patchStepWaitDelay = 30 * time.Second
 // rather than interleaved chronologically. The sink mixes both pipes at
 // arbitrary byte boundaries, which is fine for a terminal view but splices
 // lines together, so anything parsing the result must read this copy.
-func runStreamingPatchStep(ctx context.Context, sink *streamSink, env []string, name string, args ...string) (string, error) {
+func runStreamingPatchStep(ctx context.Context, sink patchSink, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = env
 	return runStreamingPatchCmd(sink, cmd)
@@ -2538,7 +2569,7 @@ func runStreamingPatchStep(ctx context.Context, sink *streamSink, env []string, 
 
 // runStreamingPatchCmd is runStreamingPatchStep for a command the caller has
 // already built with exec.CommandContext, environment and credentials set.
-func runStreamingPatchCmd(sink *streamSink, cmd *exec.Cmd) (string, error) {
+func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
@@ -2576,7 +2607,7 @@ func runStreamingPatchCmd(sink *streamSink, cmd *exec.Cmd) (string, error) {
 // buffer has one writer and its lines stay whole even though the sink
 // interleaves the two streams.
 type stepStream struct {
-	sink *streamSink
+	sink patchSink
 	buf  strings.Builder
 }
 
@@ -2699,88 +2730,11 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 		MaxAge: cfgManager.GetPackageCacheRefreshMaxAge(),
 	})
 	pkgManager := packageMgr.DetectPackageManager()
-	aptDisableRetries := cfgManager.GetAptDisableRetries()
-
-	if !slices.Contains([]string{"apt", "dnf", "yum", "pkg", "pacman", "apk", "zypper"}, pkgManager) {
-		errMsg := fmt.Sprintf("package manager %q not supported for patching (apt, dnf, yum, pkg, pacman, apk, zypper required)", pkgManager)
-		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", errMsg)
-		return fmt.Errorf("%s", errMsg)
+	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
+	if _, failMsg, err := preparePatch(req); err != nil {
+		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", failMsg)
+		return err
 	}
-	if msg := patchTypeRefusal(pkgManager, patchType, dryRun); msg != "" {
-		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", msg)
-		return errors.New(msg)
-	}
-
-	ucsUpgrade := pkgManager == "apt" && patchType == "patch_all" && packages.IsUCS()
-	ucsRelease := ""
-	if ucsUpgrade {
-		ucsRelease = packages.UCSRelease()
-	}
-
-	var env []string
-	var upgradeBin string
-	var freeBSDUpdateBin string
-	freeBSDPkgTargets := packageNames
-	includeFreeBSDBase := pkgManager == "pkg" && patchType == "patch_all"
-	switch pkgManager {
-	case "apt":
-		if _, err := exec.LookPath("apt-get"); err != nil {
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "apt-get not found: not a Debian/Ubuntu system or apt not installed")
-			return fmt.Errorf("apt-get not found: %w", err)
-		}
-		if ucsUpgrade {
-			if msg := ucsUpgradeRefusal(ucsRelease); msg != "" {
-				_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", msg)
-				return errors.New(msg)
-			}
-		}
-		env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
-		upgradeBin = "apt-get"
-	case "pkg":
-		freeBSDPkgTargets, includeFreeBSDBase = splitFreeBSDPatchTargets(packageNames)
-		upgradeBin = packages.GetPkgBinaryPath()
-		env = append(os.Environ(), "ASSUME_ALWAYS_YES=YES", "PAGER=cat")
-		if includeFreeBSDBase {
-			var err error
-			freeBSDUpdateBin, err = getFreeBSDUpdateBinaryPath()
-			if err != nil {
-				_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "freebsd-update not found: cannot patch FreeBSD base system")
-				return fmt.Errorf("freebsd-update not found: %w", err)
-			}
-		}
-	case "apk":
-		if _, err := exec.LookPath("apk"); err != nil {
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "apk not found: Alpine Linux package manager not installed")
-			return fmt.Errorf("apk not found: %w", err)
-		}
-	case "zypper":
-		if _, err := exec.LookPath("zypper"); err != nil {
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "zypper not found: SUSE package manager not installed")
-			return fmt.Errorf("zypper not found: %w", err)
-		}
-	case "pacman":
-		if _, err := exec.LookPath("pacman"); err != nil {
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "pacman not found: Arch Linux package manager not installed")
-			return fmt.Errorf("pacman not found: %w", err)
-		}
-		upgradeBin = "pacman"
-	default: // dnf, yum
-		if _, err := exec.LookPath(pkgManager); err != nil {
-			errMsg := fmt.Sprintf("%s not found: RHEL/Fedora package manager not installed", pkgManager)
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", errMsg)
-			return fmt.Errorf("%s not found: %w", pkgManager, err)
-		}
-		upgradeBin = pkgManager
-	}
-
-	// Dry-run classification reads the package manager's own wording, so pin the
-	// message locale. Not LC_ALL: that also pins LC_CTYPE, and yum 3 on RHEL 7
-	// and Amazon Linux 2 runs on Python 2.7, which then falls back to ascii and
-	// dies on non-ASCII repo metadata.
-	if env == nil {
-		env = os.Environ()
-	}
-	env = append(env, "LC_MESSAGES=C")
 
 	if err := httpClient.SendPatchOutput(ctx, patchRunID, "started", "", ""); err != nil {
 		logger.WithError(err).Warn("Failed to send patch started to server")
@@ -2790,182 +2744,11 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 	fullOutput.Grow(8192)
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
 
-	// runStep streams a single package-manager command's output and returns
-	// (terminalError, shouldAbort). If isDryRunStep is true, exit-1 from tools
-	// that use it to signal "changes pending" is accepted as success.
-	// lastStepOutput holds the framed output of the step that just ran, for
-	// callers that parse it. Reading the sink instead would splice lines.
-	var lastStepOutput string
-	runStep := func(isDryRunStep bool, errTag, errFmt, name string, args ...string) (error, bool) {
-		sink.WriteString(formatCmd(name, args...))
+	_, stepErr := privRunner().Run(ctx, req, sink, sink)
+	if stepErr != nil && stepErr.Error() == packageNamesRequired && !ownPatchRunner(pkgManager) {
 		sink.Flush()
-		stepOutput, err := runStreamingPatchStep(ctx, sink, env, name, args...)
-		lastStepOutput = stepOutput
-		if err == nil {
-			return nil, false
-		}
-		// Classify this step's own output. An earlier step's diagnostics, such as
-		// pacman reporting a dead mirror it then recovered from, are not this
-		// step's failure.
-		if isDryRunStep && isDryRunExit1Success(err, stepOutput) {
-			return nil, false
-		}
-		logger.WithError(err).Warn(errTag + " failed")
-		sink.WriteString(fmt.Sprintf("\n[%s error] %s\n", errTag, err.Error()))
-		sink.Flush()
-		return fmt.Errorf(errFmt, err), true
-	}
-
-	var stepErr error
-
-	if includeFreeBSDBase {
-		if err, abort := runStep(false, "freebsd-update fetch", "freebsd-update fetch failed: %w", freeBSDUpdateBin, "fetch", "--not-running-from-cron"); abort {
-			stepErr = err
-		}
-		if stepErr == nil && !dryRun && freeBSDUpdateOutputHasPendingUpdates(lastStepOutput) {
-			if err, abort := runStep(false, "freebsd-update install", "freebsd-update install failed: %w", freeBSDUpdateBin, "install"); abort {
-				stepErr = err
-			}
-		}
-	}
-
-	ownRunner := pkgManager == "apk" || pkgManager == "zypper"
-	switch pkgManager {
-	case "apk":
-		stepErr = runPatchAPK(ctx, sink, env, patchType, packageNames, dryRun)
-	case "zypper":
-		stepErr = runPatchZypper(ctx, sink, env, patchType, packageNames, dryRun)
-	}
-
-	needsPkgTransaction := !ownRunner && (pkgManager != "pkg" || patchType == "patch_all" || len(freeBSDPkgTargets) > 0)
-	if stepErr == nil && needsPkgTransaction {
-		// Update package cache
-		switch pkgManager {
-		case "apt":
-			if err, abort := runStep(false, "apt-get update", "apt-get update failed: %w", "apt-get", "update", "-qq"); abort {
-				stepErr = err
-			}
-		case "pkg":
-			if err, abort := runStep(false, "pkg update", "pkg update failed: %w", upgradeBin, "update"); abort {
-				stepErr = err
-			}
-		case "pacman":
-			// No standalone -Sy: a sync without the upgrade is a partial upgrade, and -Syu syncs itself.
-		default:
-			// -y/--assumeyes accepts new GPG key imports non-interactively.
-			// Without it, dnf prompts "Is this ok [y/N]:" for keys like the
-			// PostgreSQL pgdg repo and the patch run hangs/fails.
-			if err, abort := runStep(false, upgradeBin+" makecache", upgradeBin+" makecache failed: %w", upgradeBin, "makecache", "-q", "-y"); abort {
-				stepErr = err
-			}
-		}
-	}
-
-	if stepErr == nil && !ownRunner {
-		if patchType == "patch_all" {
-			switch pkgManager {
-			case "apt":
-				if ucsUpgrade {
-					if dryRun {
-						if err, abort := runStep(false, "apt-get -s dist-upgrade", "apt-get -s dist-upgrade failed: %w", "apt-get", "-s", "dist-upgrade"); abort {
-							stepErr = err
-						}
-					} else if err, abort := runStep(false, "univention-upgrade", "univention-upgrade failed: %w", "univention-upgrade", ucsUpgradeArgs(ucsRelease)...); abort {
-						stepErr = err
-					}
-					break
-				}
-				// --with-new-pkgs makes apt-get match what the collector
-				// measures. Collection runs /usr/bin/apt (see
-				// internal/packages/apt.go), whose upgrade allows new packages;
-				// bare `apt-get upgrade` does not, and keeps back anything
-				// needing one. A kernel ABI bump needs new packages, so without
-				// this flag PatchMon reports the meta-packages as outdated,
-				// applies the patch, installs nothing, and reports them as
-				// outdated again forever.
-				if dryRun {
-					if err, abort := runStep(false, "apt-get -s upgrade", "apt-get -s upgrade failed: %w", "apt-get", aptUpgradeArgs(true, aptDisableRetries)...); abort {
-						stepErr = err
-					}
-				} else {
-					if err, abort := runStep(false, "apt-get upgrade", "apt-get upgrade failed: %w", "apt-get", aptUpgradeArgs(false, aptDisableRetries)...); abort {
-						stepErr = err
-					}
-				}
-			case "pkg":
-				if dryRun {
-					if err, abort := runStep(true, "pkg upgrade -n", "pkg upgrade -n failed: %w", upgradeBin, "upgrade", "-n"); abort {
-						stepErr = err
-					}
-				} else {
-					if err, abort := runStep(false, "pkg upgrade", "pkg upgrade failed: %w", upgradeBin, "upgrade", "-y"); abort {
-						stepErr = err
-					}
-				}
-			case "pacman":
-				if err, abort := runStep(false, "pacman -Syu", "pacman -Syu failed: %w", "pacman", "-Syu", "--noconfirm"); abort {
-					stepErr = err
-				}
-			default: // dnf, yum
-				if dryRun {
-					if err, abort := runStep(true, upgradeBin+" upgrade --assumeno", upgradeBin+" upgrade --assumeno failed: %w", upgradeBin, "upgrade", "--assumeno"); abort {
-						stepErr = err
-					}
-				} else {
-					if err, abort := runStep(false, upgradeBin+" upgrade", upgradeBin+" upgrade failed: %w", upgradeBin, "upgrade", "-y"); abort {
-						stepErr = err
-					}
-				}
-			}
-		} else {
-			if len(packageNames) == 0 {
-				sink.Flush()
-				_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", fullOutput.String(), "package_names required for patch_package")
-				return fmt.Errorf("package_names required for patch_package")
-			}
-			switch pkgManager {
-			case "apt":
-				if dryRun {
-					args := aptOnlyUpgradeArgs(true, aptDisableRetries, packageNames)
-					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", args...); abort {
-						stepErr = err
-					}
-				} else {
-					args := aptOnlyUpgradeArgs(false, aptDisableRetries, packageNames)
-					if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
-						stepErr = err
-					}
-				}
-			case "pkg":
-				if len(freeBSDPkgTargets) > 0 {
-					if dryRun {
-						args := append([]string{"install", "-n"}, freeBSDPkgTargets...)
-						if err, abort := runStep(true, "pkg install -n", "pkg install -n failed: %w", upgradeBin, args...); abort {
-							stepErr = err
-						}
-					} else {
-						args := append([]string{"install", "-y"}, freeBSDPkgTargets...)
-						if err, abort := runStep(false, "pkg install", "pkg install failed: %w", upgradeBin, args...); abort {
-							stepErr = err
-						}
-					}
-				}
-			default: // dnf, yum; pacman is refused above
-				// "install" on an already-installed package is a no-op on
-				// dnf/yum, unlike apt-get install which upgrades it.
-				if dryRun {
-					args := append([]string{"upgrade", "--assumeno"}, packageNames...)
-					if err, abort := runStep(true, upgradeBin+" upgrade --assumeno", upgradeBin+" upgrade --assumeno failed: %w", upgradeBin, args...); abort {
-						stepErr = err
-					}
-				} else {
-					args := append([]string{"upgrade", "-y"}, packageNames...)
-					if err, abort := runStep(false, upgradeBin+" upgrade", upgradeBin+" upgrade failed: %w", upgradeBin, args...); abort {
-						stepErr = err
-					}
-				}
-			}
-		}
+		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", fullOutput.String(), packageNamesRequired)
+		return errors.New(packageNamesRequired)
 	}
 
 	// Drain any remaining buffered output before deciding the final stage.
@@ -3032,6 +2815,277 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 		return errPatchRunStopped
 	}
 	return nil
+}
+
+type patchEnv struct {
+	env                []string
+	upgradeBin         string
+	freeBSDUpdateBin   string
+	freeBSDPkgTargets  []string
+	includeFreeBSDBase bool
+	ucsUpgrade         bool
+	ucsRelease         string
+}
+
+func preparePatch(req *privileged.Request) (patchEnv, string, error) {
+	var pe patchEnv
+	pkgManager, patchType, packageNames, dryRun := req.Manager, patchTypeOf(req), req.Packages, req.DryRun
+
+	if !slices.Contains([]string{"apt", "dnf", "yum", "pkg", "pacman", "apk", "zypper"}, pkgManager) {
+		errMsg := fmt.Sprintf("package manager %q not supported for patching (apt, dnf, yum, pkg, pacman, apk, zypper required)", pkgManager)
+		return pe, errMsg, fmt.Errorf("%s", errMsg)
+	}
+	if msg := patchTypeRefusal(pkgManager, patchType, dryRun); msg != "" {
+		return pe, msg, errors.New(msg)
+	}
+
+	pe.ucsUpgrade = pkgManager == "apt" && patchType == "patch_all" && packages.IsUCS()
+	if pe.ucsUpgrade {
+		pe.ucsRelease = packages.UCSRelease()
+	}
+
+	pe.freeBSDPkgTargets = packageNames
+	pe.includeFreeBSDBase = pkgManager == "pkg" && patchType == "patch_all"
+	switch pkgManager {
+	case "apt":
+		if _, err := exec.LookPath("apt-get"); err != nil {
+			return pe, "apt-get not found: not a Debian/Ubuntu system or apt not installed", fmt.Errorf("apt-get not found: %w", err)
+		}
+		if pe.ucsUpgrade {
+			if msg := ucsUpgradeRefusal(pe.ucsRelease); msg != "" {
+				return pe, msg, errors.New(msg)
+			}
+		}
+		pe.env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+		pe.upgradeBin = "apt-get"
+	case "pkg":
+		pe.freeBSDPkgTargets, pe.includeFreeBSDBase = splitFreeBSDPatchTargets(packageNames)
+		pe.upgradeBin = packages.GetPkgBinaryPath()
+		pe.env = append(os.Environ(), "ASSUME_ALWAYS_YES=YES", "PAGER=cat")
+		if pe.includeFreeBSDBase {
+			var err error
+			pe.freeBSDUpdateBin, err = getFreeBSDUpdateBinaryPath()
+			if err != nil {
+				return pe, "freebsd-update not found: cannot patch FreeBSD base system", fmt.Errorf("freebsd-update not found: %w", err)
+			}
+		}
+	case "apk":
+		if _, err := exec.LookPath("apk"); err != nil {
+			return pe, "apk not found: Alpine Linux package manager not installed", fmt.Errorf("apk not found: %w", err)
+		}
+	case "zypper":
+		if _, err := exec.LookPath("zypper"); err != nil {
+			return pe, "zypper not found: SUSE package manager not installed", fmt.Errorf("zypper not found: %w", err)
+		}
+	case "pacman":
+		if _, err := exec.LookPath("pacman"); err != nil {
+			return pe, "pacman not found: Arch Linux package manager not installed", fmt.Errorf("pacman not found: %w", err)
+		}
+		pe.upgradeBin = "pacman"
+	default: // dnf, yum
+		if _, err := exec.LookPath(pkgManager); err != nil {
+			errMsg := fmt.Sprintf("%s not found: RHEL/Fedora package manager not installed", pkgManager)
+			return pe, errMsg, fmt.Errorf("%s not found: %w", pkgManager, err)
+		}
+		pe.upgradeBin = pkgManager
+	}
+
+	// Dry-run classification reads the package manager's own wording, so pin the
+	// message locale. Not LC_ALL: that also pins LC_CTYPE, and yum 3 on RHEL 7
+	// and Amazon Linux 2 runs on Python 2.7, which then falls back to ascii and
+	// dies on non-ASCII repo metadata.
+	if pe.env == nil {
+		pe.env = os.Environ()
+	}
+	pe.env = append(pe.env, "LC_MESSAGES=C")
+	return pe, "", nil
+}
+
+func runPatchSteps(ctx context.Context, req *privileged.Request, grant privileged.Grant, sink patchSink) error {
+	pe, _, err := preparePatch(req)
+	if err != nil {
+		return err
+	}
+	pkgManager, patchType, packageNames, dryRun, aptDisableRetries := req.Manager, patchTypeOf(req), req.Packages, req.DryRun, req.AptDisableRetries
+
+	// runStep streams a single package-manager command's output and returns
+	// (terminalError, shouldAbort). If isDryRunStep is true, exit-1 from tools
+	// that use it to signal "changes pending" is accepted as success.
+	// lastStepOutput holds the framed output of the step that just ran, for
+	// callers that parse it. Reading the sink instead would splice lines.
+	var lastStepOutput string
+	runStep := func(isDryRunStep bool, errTag, errFmt, name string, args ...string) (error, bool) {
+		sink.WriteString(formatCmd(name, args...))
+		sink.Flush()
+		stepOutput, err := runStreamingPatchStep(ctx, sink, pe.env, name, args...)
+		lastStepOutput = stepOutput
+		if err == nil {
+			return nil, false
+		}
+		// Classify this step's own output. An earlier step's diagnostics, such as
+		// pacman reporting a dead mirror it then recovered from, are not this
+		// step's failure.
+		if isDryRunStep && isDryRunExit1Success(err, stepOutput) {
+			return nil, false
+		}
+		logger.WithError(err).Warn(errTag + " failed")
+		sink.WriteString(fmt.Sprintf("\n[%s error] %s\n", errTag, err.Error()))
+		sink.Flush()
+		return fmt.Errorf(errFmt, err), true
+	}
+
+	var stepErr error
+
+	if pe.includeFreeBSDBase {
+		if err, abort := runStep(false, "freebsd-update fetch", "freebsd-update fetch failed: %w", pe.freeBSDUpdateBin, "fetch", "--not-running-from-cron"); abort {
+			stepErr = err
+		}
+		if stepErr == nil && !dryRun && freeBSDUpdateOutputHasPendingUpdates(lastStepOutput) {
+			if err, abort := runStep(false, "freebsd-update install", "freebsd-update install failed: %w", pe.freeBSDUpdateBin, "install"); abort {
+				stepErr = err
+			}
+		}
+	}
+
+	ownRunner := pkgManager == "apk" || pkgManager == "zypper"
+	switch pkgManager {
+	case "apk":
+		stepErr = runPatchAPK(ctx, sink, pe.env, patchType, packageNames, dryRun)
+	case "zypper":
+		stepErr = runPatchZypper(ctx, sink, pe.env, patchType, packageNames, dryRun)
+	}
+
+	needsPkgTransaction := !ownRunner && (pkgManager != "pkg" || patchType == "patch_all" || len(pe.freeBSDPkgTargets) > 0)
+	if stepErr == nil && needsPkgTransaction {
+		// Update package cache
+		switch pkgManager {
+		case "apt":
+			if err, abort := runStep(false, "apt-get update", "apt-get update failed: %w", "apt-get", "update", "-qq"); abort {
+				stepErr = err
+			}
+		case "pkg":
+			if err, abort := runStep(false, "pkg update", "pkg update failed: %w", pe.upgradeBin, "update"); abort {
+				stepErr = err
+			}
+		case "pacman":
+			// No standalone -Sy: a sync without the upgrade is a partial upgrade, and -Syu syncs itself.
+		default:
+			// -y/--assumeyes accepts new GPG key imports non-interactively.
+			// Without it, dnf prompts "Is this ok [y/N]:" for keys like the
+			// PostgreSQL pgdg repo and the patch run hangs/fails.
+			if err, abort := runStep(false, pe.upgradeBin+" makecache", pe.upgradeBin+" makecache failed: %w", pe.upgradeBin, "makecache", "-q", "-y"); abort {
+				stepErr = err
+			}
+		}
+	}
+
+	if stepErr == nil && !ownRunner {
+		if patchType == "patch_all" {
+			switch pkgManager {
+			case "apt":
+				if pe.ucsUpgrade {
+					if dryRun {
+						if err, abort := runStep(false, "apt-get -s dist-upgrade", "apt-get -s dist-upgrade failed: %w", "apt-get", "-s", "dist-upgrade"); abort {
+							stepErr = err
+						}
+					} else if err, abort := runStep(false, "univention-upgrade", "univention-upgrade failed: %w", "univention-upgrade", ucsUpgradeArgs(pe.ucsRelease)...); abort {
+						stepErr = err
+					}
+					break
+				}
+				// --with-new-pkgs makes apt-get match what the collector
+				// measures. Collection runs /usr/bin/apt (see
+				// internal/packages/apt.go), whose upgrade allows new packages;
+				// bare `apt-get upgrade` does not, and keeps back anything
+				// needing one. A kernel ABI bump needs new packages, so without
+				// this flag PatchMon reports the meta-packages as outdated,
+				// applies the patch, installs nothing, and reports them as
+				// outdated again forever.
+				if dryRun {
+					if err, abort := runStep(false, "apt-get -s upgrade", "apt-get -s upgrade failed: %w", "apt-get", aptUpgradeArgs(true, aptDisableRetries)...); abort {
+						stepErr = err
+					}
+				} else {
+					if err, abort := runStep(false, "apt-get upgrade", "apt-get upgrade failed: %w", "apt-get", aptUpgradeArgs(false, aptDisableRetries)...); abort {
+						stepErr = err
+					}
+				}
+			case "pkg":
+				if dryRun {
+					if err, abort := runStep(true, "pkg upgrade -n", "pkg upgrade -n failed: %w", pe.upgradeBin, "upgrade", "-n"); abort {
+						stepErr = err
+					}
+				} else {
+					if err, abort := runStep(false, "pkg upgrade", "pkg upgrade failed: %w", pe.upgradeBin, "upgrade", "-y"); abort {
+						stepErr = err
+					}
+				}
+			case "pacman":
+				if err, abort := runStep(false, "pacman -Syu", "pacman -Syu failed: %w", "pacman", "-Syu", "--noconfirm"); abort {
+					stepErr = err
+				}
+			default: // dnf, yum
+				if dryRun {
+					if err, abort := runStep(true, pe.upgradeBin+" upgrade --assumeno", pe.upgradeBin+" upgrade --assumeno failed: %w", pe.upgradeBin, dnfUpgradeArgs(true, grant.SecurityOnly, nil)...); abort {
+						stepErr = err
+					}
+				} else {
+					if err, abort := runStep(false, pe.upgradeBin+" upgrade", pe.upgradeBin+" upgrade failed: %w", pe.upgradeBin, dnfUpgradeArgs(false, grant.SecurityOnly, nil)...); abort {
+						stepErr = err
+					}
+				}
+			}
+		} else {
+			if len(packageNames) == 0 {
+				sink.Flush()
+				return errors.New(packageNamesRequired)
+			}
+			switch pkgManager {
+			case "apt":
+				if dryRun {
+					args := aptOnlyUpgradeArgs(true, aptDisableRetries, packageNames)
+					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", args...); abort {
+						stepErr = err
+					}
+				} else {
+					args := aptOnlyUpgradeArgs(false, aptDisableRetries, packageNames)
+					if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
+						stepErr = err
+					}
+				}
+			case "pkg":
+				if len(pe.freeBSDPkgTargets) > 0 {
+					if dryRun {
+						args := append([]string{"install", "-n"}, pe.freeBSDPkgTargets...)
+						if err, abort := runStep(true, "pkg install -n", "pkg install -n failed: %w", pe.upgradeBin, args...); abort {
+							stepErr = err
+						}
+					} else {
+						args := append([]string{"install", "-y"}, pe.freeBSDPkgTargets...)
+						if err, abort := runStep(false, "pkg install", "pkg install failed: %w", pe.upgradeBin, args...); abort {
+							stepErr = err
+						}
+					}
+				}
+			default: // dnf, yum; pacman is refused above
+				// "install" on an already-installed package is a no-op on
+				// dnf/yum, unlike apt-get install which upgrades it.
+				if dryRun {
+					args := dnfUpgradeArgs(true, grant.SecurityOnly, packageNames)
+					if err, abort := runStep(true, pe.upgradeBin+" upgrade --assumeno", pe.upgradeBin+" upgrade --assumeno failed: %w", pe.upgradeBin, args...); abort {
+						stepErr = err
+					}
+				} else {
+					args := dnfUpgradeArgs(false, grant.SecurityOnly, packageNames)
+					if err, abort := runStep(false, pe.upgradeBin+" upgrade", pe.upgradeBin+" upgrade failed: %w", pe.upgradeBin, args...); abort {
+						stepErr = err
+					}
+				}
+			}
+		}
+	}
+
+	return stepErr
 }
 
 // The final stage gets its own deadline, started after the run: a run lasts far longer.

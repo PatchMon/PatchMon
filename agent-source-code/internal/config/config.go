@@ -34,12 +34,21 @@ const (
 	CronFilePath = "/etc/cron.d/patchmon-agent"
 )
 
-// Windows default paths
-const (
-	DefaultConfigFileWindows      = "C:\\ProgramData\\PatchMon\\config.yml"
-	DefaultCredentialsFileWindows = "C:\\ProgramData\\PatchMon\\credentials.yml"
-	DefaultLogFileWindows         = "C:\\ProgramData\\PatchMon\\patchmon-agent.log"
+// Windows default paths, under %ProgramData%\PatchMon as winsec resolves it.
+var (
+	DefaultConfigFileWindows      = WindowsDataDir() + `\config.yml`
+	DefaultCredentialsFileWindows = WindowsDataDir() + `\credentials.yml`
+	DefaultLogFileWindows         = WindowsDataDir() + `\patchmon-agent.log`
 )
+
+// WindowsDataDir is %ProgramData%\PatchMon, falling back to C:\ProgramData when the variable is unset.
+func WindowsDataDir() string {
+	base := os.Getenv("ProgramData")
+	if base == "" {
+		base = `C:\ProgramData`
+	}
+	return strings.TrimRight(base, `\`) + `\PatchMon`
+}
 
 // DefaultLogFileDarwin is the macOS log path.
 const DefaultLogFileDarwin = "/Library/Logs/PatchMon/agent.log"
@@ -160,6 +169,25 @@ func (m *Manager) GetCredentials() *models.Credentials {
 	return m.credentials
 }
 
+// A config file the agent user owns must not choose where root writes logs or reads credentials.
+func (m *Manager) pinPathsIfForeignOwnedLocked() {
+	if os.Geteuid() != 0 {
+		return
+	}
+	if !privsepHost() {
+		info, err := os.Stat(m.configFile)
+		if err != nil {
+			return
+		}
+		if uid, _, ok := fileOwnerUID(info); !ok || uid == 0 {
+			return
+		}
+	}
+	_, credentialsFile, logFile := getDefaultPaths()
+	m.config.LogFile = logFile
+	m.config.CredentialsFile = credentialsFile
+}
+
 // LoadConfig loads configuration from file
 func (m *Manager) LoadConfig() error {
 	m.mu.Lock()
@@ -181,7 +209,11 @@ func (m *Manager) LoadConfig() error {
 	// A concurrent write of this same file locks the open out on Windows. The
 	// file is intact either side of that window, so the read is retried rather
 	// than failing the load.
-	if err := retryTransientFile(v.ReadInConfig); err != nil {
+	read := v.ReadInConfig
+	if privsepHost() {
+		read = func() error { return readConfigNoFollow(v, m.configFile) }
+	}
+	if err := retryTransientFile(read); err != nil {
 		m.loadErr = err
 		return fmt.Errorf("error reading config file: %w", err)
 	}
@@ -203,6 +235,7 @@ func (m *Manager) LoadConfig() error {
 	}
 	m.loadErr = nil
 	m.config = &loaded
+	m.pinPathsIfForeignOwnedLocked()
 
 	// Handle backward compatibility: set defaults for fields that may not exist in older configs
 	// If UpdateInterval is 0 or not set, use default of 60 minutes
@@ -410,6 +443,9 @@ func (m *Manager) SaveCredentials(apiID, apiKey string) error {
 	if err := tmpFile.Chmod(0600); err != nil {
 		return fmt.Errorf("error setting temp file permissions: %w", err)
 	}
+	if err := preserveOwner(tmpPath, m.config.CredentialsFile); err != nil {
+		return fmt.Errorf("error setting temp file owner: %w", err)
+	}
 
 	// Write credentials to temp file
 	if _, err := tmpFile.WriteString(content); err != nil {
@@ -559,6 +595,9 @@ func writeConfigAtomically(v *viper.Viper, path string) error {
 	}
 	if err := os.Chmod(tmpName, mode); err != nil {
 		return fmt.Errorf("error setting temp config permissions: %w", err)
+	}
+	if err := preserveOwner(tmpName, path); err != nil {
+		return fmt.Errorf("error setting temp config owner: %w", err)
 	}
 
 	if err := v.WriteConfigAs(tmpName); err != nil {
@@ -1103,18 +1142,18 @@ func (m *Manager) setupDirectories() error {
 		filepath.Dir(m.config.LogFile),
 	}
 
+	// Windows ignores file modes, so the standard data directory is created, or checked, with an ACL for SYSTEM and
+	// Administrators before MkdirAll could create it with inherited permissions. A no-op off Windows.
+	if m.config.CredentialsFile == DefaultCredentialsFileWindows {
+		if err := winsec.EnsureDataDir(); err != nil {
+			return fmt.Errorf("error securing data directory: %w", err)
+		}
+	}
+
 	for _, dir := range dirs {
 		// Use 0750 - owner full access, group read/execute, no world access
 		if err := os.MkdirAll(dir, 0750); err != nil {
 			return fmt.Errorf("error creating directory %s: %w", dir, err)
-		}
-	}
-
-	// Windows ignores file modes, so lock the standard data directory to SYSTEM
-	// and Administrators by ACL. Guarded to the default path; a no-op off Windows.
-	if m.config.CredentialsFile == DefaultCredentialsFileWindows {
-		if err := winsec.EnsureDataDir(); err != nil {
-			return fmt.Errorf("error securing data directory: %w", err)
 		}
 	}
 

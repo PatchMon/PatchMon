@@ -4202,8 +4202,11 @@ The web SSH terminal works on a Mac in both modes. The Mac needs SSH turned on, 
 | `/etc/patchmon/config.yml` | `C:\ProgramData\PatchMon\config.yml` | Agent configuration |
 | `/etc/patchmon/credentials.yml` | `C:\ProgramData\PatchMon\credentials.yml` | API credentials (`api_id`, `api_key`) |
 | `/etc/patchmon/logs/patchmon-agent.log` | `C:\ProgramData\PatchMon\patchmon-agent.log` | Rolling log file |
+| `/etc/patchmon/policy.yaml` *(Linux)* | | Host policy for the privileged helper |
 | `/etc/systemd/system/patchmon-agent.service` *(systemd)* | | systemd unit |
+| `/etc/systemd/system/patchmon-helper.socket`, `patchmon-helper.service` *(systemd)* | | Privileged helper units |
 | `/etc/init.d/patchmon-agent` *(OpenRC)* | | OpenRC init script |
+| `/etc/init.d/patchmon-helper` *(OpenRC)* | | Privileged helper init script |
 | `/usr/local/etc/rc.d/patchmon_agent` *(FreeBSD)* | | FreeBSD rc.d script |
 | | Windows Service `PatchMonAgent` | Service Control Manager entry |
 
@@ -4378,7 +4381,7 @@ This guide covers everything you need to manage the agent after installation: CL
 | **Credentials file** | `/etc/patchmon/credentials.yml` |
 | **Log file** | `/etc/patchmon/logs/patchmon-agent.log` |
 | **Service name** | `patchmon-agent` (systemd or OpenRC) |
-| **Runs as** | `root` |
+| **Runs as** | `patchmon` on Linux with systemd or OpenRC, with a root helper for privileged work (see [Agent privilege separation](#agent-privilege-separation)). `root` on FreeBSD, on crontab installs, and when `run_as_root: true` is set |
 | **Primary mode** | `patchmon-agent serve` (long-lived service) |
 
 #### Key Facts: Windows
@@ -4414,8 +4417,152 @@ This guide covers everything you need to manage the agent after installation: CL
 
 The binary is not on the `PATH` unless the Terminal installer created the `/usr/local/bin/patchmon-agent` symlink, so the macOS examples in this chapter use the full path. See [Installing on macOS (alpha)](#installing-on-macos).
 
+### Agent Privilege Separation (Linux) {#agent-privilege-separation}
+
+On Linux hosts where the agent is a systemd or OpenRC service, the agent runs as an unprivileged system user, `patchmon`. Everything that needs root goes through a small root helper, `patchmon-helper`, over a local socket. FreeBSD, macOS, Windows and crontab installs keep running the agent as root.
+
+**What runs where**
+
+| Runs as `patchmon` (the agent) | Runs as `root` (the helper) |
+|---|---|
+| WebSocket and HTTP connection to the server | Patch runs and dry runs (`apt-get`, `dnf`, `yum`, `zypper`, `apk`, `pacman`) |
+| Package, repository, hardware, network and system inventory | Package cache refreshes before an inventory report |
+| Docker monitoring (through the `docker` group, when allowed) | OpenSCAP install, scans, remediation and content updates; Docker Bench |
+| SSH terminal and RDP tunnel | Installing a signed agent update and restarting the agent service |
+| Reading and writing `config.yml`, `credentials.yml` and logs | Reading the hardware machine ID (`product_uuid`) |
+
+The helper never accepts a command line. The agent sends a typed request (for example "patch these named packages with apt"), and the helper checks it against the host policy and builds the command itself. Every request and its result is logged.
+
+**How a host is converted**
+
+- **Fresh install:** the install script runs `patchmon-agent harden` before it starts the service.
+- **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand. It only converts when its own service manager started it: systemd, or OpenRC's `supervise-daemon`. On systemd older than 232, such as Amazon Linux 2 and CentOS 7, the agent recognises its service from the `patchmon-agent.service` control group. Running `patchmon-agent serve` by hand from a shell never converts the host. On those older systemd versions the agent's service gets a weaker sandbox: systemd cannot make the whole file system read-only, so `/usr`, `/boot` and `/etc` (apart from `/etc/patchmon`) are read-only but the rest, including `/var`, stays writable by the `patchmon` user's normal permissions, and several of the kernel and namespace restrictions are not available.
+- **Re-running:** `sudo patchmon-agent harden` is safe to run again. If any step fails, the agent service is left running as root and the reason is printed and written to the agent log.
+- **Re-installing:** on a host that is already converted, the install script keeps the `patchmon` service. If `harden` fails there, the script stops with an error instead of switching the agent back to root.
+
+**Root commands on a converted host**
+
+Once a host is converted, `patchmon-agent serve`, `update-agent` and `check-version` refuse to run as root, so a root copy of the agent cannot run beside the service or replace its binary. Manage the agent with `systemctl restart patchmon-agent` or `rc-service patchmon-agent restart`. `harden`, `ping`, `report` and `diagnostics` still work as root and log to the terminal.
+
+**File layout**
+
+| Path | Owner | Mode | Purpose |
+|---|---|---|---|
+| `/usr/local/bin/patchmon-agent` | `root:root` | `0755` | Agent binary. The agent cannot change it |
+| `/etc/patchmon/` | `root:patchmon` | `1770` | Configuration directory. The sticky bit stops the agent deleting or replacing root's files |
+| `/etc/patchmon/config.yml`, `credentials.yml` | `patchmon:patchmon` | `0600` | Agent configuration and API credentials |
+| `/etc/patchmon/logs/` | `patchmon:patchmon` | `0750` | Agent log files |
+| `/etc/patchmon/policy.yaml` | `root:root` | `0644` | Host policy (below) |
+| `/etc/patchmon/machine-id` | `root:patchmon` | `0640` | Machine ID recorded at conversion, used if the helper cannot be reached |
+| `/etc/patchmon/.privsep` | `root:root` | `0644` | Marks a converted host, with the agent version that converted it |
+| `/var/lib/patchmon/` | `patchmon:patchmon` | `0700` | Agent state, including `update/` where updates are staged |
+| `/var/cache/patchmon/apk-secdb/` | `patchmon:patchmon` | `0755` | Alpine security database cache |
+| `/usr/local/share/patchmon/ssg/` | `root:root` | `0755` | SCAP content the PatchMon server supplied, kept apart from the distribution's content |
+| `/run/patchmon/helper.sock` | `root:patchmon` | `0660` | Helper socket |
+| `/etc/systemd/system/patchmon-helper.socket`, `patchmon-helper.service` | `root:root` | `0644` | Helper units (systemd starts the helper on demand) |
+| `/etc/init.d/patchmon-helper` | `root:root` | `0755` | Helper init script (OpenRC) |
+
+**Host policy: `/etc/patchmon/policy.yaml`**
+
+Only root can change this file. The helper reads it on every request, so changes apply straight away, except `allow_docker_socket`: see its row below.
+
+```yaml
+mode: full                  # full | security-only | report-only
+run_as_root: false          # true keeps the agent running as root
+allow_compliance: true      # OpenSCAP install, scans and content updates; Docker Bench
+allow_remediation: true     # OpenSCAP remediation
+allow_docker_socket: false  # add patchmon to the docker group
+allow_remote_scap_fetch: false  # let OpenSCAP fetch remote resources during a scan
+revocation_url: ""              # optional HTTPS URL for signing key revocations
+```
+
+| Key | Default | Effect |
+|---|---|---|
+| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work |
+| `run_as_root` | `false` | `true` skips conversion, so the agent keeps running as root |
+| `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work through the helper. In `security-only` mode, OpenSCAP installs, content updates and Docker Bench need it written explicitly |
+| `allow_remediation` | `true` | Allows OpenSCAP remediation with trusted content (see [Signed SCAP content](#agent-privilege-separation)) |
+| `allow_docker_socket` | `false` | Adds `patchmon` to the `docker` group. Membership of that group is equivalent to root. On an upgraded host it is set to `true` when the Docker integration was already enabled. Group membership is applied when the agent starts, so after setting it to `true` restart the agent (`systemctl restart patchmon-agent`) with the Docker integration enabled. Setting it back to `false` does not remove the membership: run `sudo gpasswd -d patchmon docker` (`sudo delgroup patchmon docker` on Alpine) and restart the agent |
+| `allow_remote_scap_fetch` | `false` | Lets OpenSCAP fetch remote resources that the content references during a scan. Off by default, so a scan uses only local content |
+| `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
+
+If the file is missing, these defaults apply. A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
+
+**Keeping the agent running as root**
+
+- Before installing, pass `PATCHMON_RUN_AS_ROOT=1` to the install script, for example `curl -s <install URL> | sudo PATCHMON_RUN_AS_ROOT=1 sh`. The script writes `run_as_root: true` to `policy.yaml`.
+- Before upgrading an existing host, create `/etc/patchmon/policy.yaml` owned by root with `run_as_root: true`.
+
+Setting `run_as_root: true` on a host that is already converted does not change it back. To return a converted host to a root agent, re-run its install command with `PATCHMON_RUN_AS_ROOT=1`, for example `curl -s <install URL> | sudo PATCHMON_RUN_AS_ROOT=1 sh`. This works with the per-host install command and the auto-enrolment command, and also on a host whose agent is working: the script reinstalls the agent with the host's existing credentials, sets `run_as_root: true`, hands `/etc/patchmon` and the agent's state back to root, and stops and disables the `patchmon-helper` service (and on systemd its socket). The signing key state in `/var/lib/patchmon-helper` is kept, so revocations stay in force. The previous `config.yml` and `credentials.yml` are kept as `.backup.<timestamp>` files in `/etc/patchmon`; a fresh `config.yml` is written, so copy across any settings you had changed in it. The Proxmox auto-enrolment script skips containers that are already enrolled, so run the install command inside the container instead.
+
+If the service manager starts the agent as root on a converted host (for example because the unit file was replaced), the agent converts the host back. If that conversion fails, the agent logs the reason and exits with status 78 rather than running as root, and keeps refusing on every later start until the cause is fixed. systemd does not restart it (`RestartPreventExitStatus=78`); on OpenRC, `supervise-daemon` stops after `respawn_max=5` attempts within `respawn_period=60` seconds. Fix the cause shown in the service log (`journalctl -u patchmon-agent` on systemd) and restart the service with `sudo systemctl restart patchmon-agent` or `sudo rc-service patchmon-agent restart`.
+
+Conversion also checks the user systemd actually runs the agent as. A drop-in under `/etc/systemd/system/patchmon-agent.service.d/` that sets `User=root`, or that gives an `ExecStart=` (or any other `Exec` line) a `+`, `!` or `!!` prefix, which runs that command as root, stops the conversion and leaves the previous unit in place. Remove that drop-in, or set `run_as_root: true` if the agent should run as root.
+
+**Signed updates**
+
+The agent only installs updates that carry a valid release signature, on Linux, FreeBSD, Windows and macOS, whether it runs as `patchmon` or as root. A macOS agent also checks Apple's code signature on the download, as before. The PatchMon server serves the signature (`<binary>.sig`) next to each agent binary. When the server offers no signature, the agent does not download the update at all and logs this once for that version. Otherwise the agent checks the signature against the release keys built into it, and the binary's SHA-256, operating system and architecture, before it writes the download to disk or runs it. The helper then checks all of that again, refuses a version older than the one running, and checks that the new binary reports the signed version before it replaces the old one. An agent running as root makes the same checks itself, against the revocations and endorsements it has stored, and refuses an update whose binary does not report the signed version. An older PatchMon server that sends no signatures cannot update these agents: they keep their current version and log why once per version, so upgrade the server first. Signatures are bound to the PatchMon edition, so a signature made for another edition is never accepted. Builds from `main` and pull request previews are signed with two further keys, one each, that release agents never trust; a `main` build does not trust preview signatures either. A test image therefore cannot update a production agent. An update without a valid signature is refused, and the agent keeps running its current version.
+
+**Signed SCAP content**
+
+On a converted host, the helper only scans or remediates with SCAP content it can trust:
+
+- content the PatchMon server supplied, which must carry a valid signature made with the same release keys. The helper installs it into `/usr/local/share/patchmon/ssg/`, records its SHA-256 in a file only root can read, and checks that hash again before every use; or
+- content a distribution package installed and that the package manager reports as unmodified (`dpkg --verify` or `rpm -V`).
+
+Anything else, such as datastreams an older agent running as root copied into `/usr/share/xml/scap/ssg/content/`, is refused. The agent then fetches signed content from the server and tries again. A server image built without signed content cannot update converted hosts' SCAP content, so their scans report that the content is not trusted. Hosts where the agent runs as root are unchanged.
+
+**How releases are signed**
+
+The release signing key is never stored on GitHub or in CI. A release is prepared as a draft GitHub release with its notes, and its tag is pushed. A maintainer then runs the release signing tool on their own machine. The tool is installed from reviewed source and checks itself against a recorded fingerprint before it runs, and it never runs code from the release being signed: it only compiles it. It checks that the tag points at the expected commit on `main`, builds every Linux, FreeBSD, Windows and macOS agent with the Go version the source names, and checks that the release keys built into that commit are exactly the ones the maintainer has recorded. It refuses any agent that contains a development, edge or preview key. It downloads the SCAP content version pinned in the repository, checks it against both ComplianceAsCode's published checksum and the pinned checksum, refuses the download if it contains links, and signs the agents and datastreams.
+
+The image build verifies every signature against the release keys and stops if any is missing or invalid. It pushes the image without version tags, using a registry credential held in a protected GitHub environment. Before the release is published, the tool checks that the release's files are exactly the expected set and that the agents, signatures and checksums match what it built. Only then are the image's version tags added and the release published. Every agent on the release page, macOS included, has its `.sig` file beside it. macOS agents are built and code signed with PatchMon's Apple Developer ID on GitHub; the release tool rebuilds them from the same source and signs them only when, apart from Apple's code signature and the recorded size of the read-only segment that holds it, they are byte for byte its own build, and when that code signature names PatchMon's Apple team, uses the hardened runtime and grants no entitlements.
+
+The release repository restricts who can create or change release tags, and the image push needs a maintainer's approval.
+
+**Signing key revocation**
+
+Agents trust the release keys built into them. An offline root key, kept on an encrypted drive and never on a build machine, can sign a short list that endorses a new release key or revokes one. The PatchMon server ships the latest list in its image and passes it to agents; the privileged helper checks it against the root keys built into the agent and keeps what it accepts in `/var/lib/patchmon-helper/`, which only root can read. An agent that runs as root checks and keeps the list itself: in the same directory on Linux, in `/etc/patchmon/keys/` on FreeBSD and macOS, and in `C:\ProgramData\PatchMon\keys\` on Windows, which only SYSTEM and Administrators can open. On Windows the agent only uses a `keys` folder it created itself; any other is moved aside or deleted, and the agent starts again from the list built into it. The installer treats `C:\ProgramData\PatchMon` the same way: on a first install, or if the folder is a link, is not owned by SYSTEM or Administrators, or was created by an installer older than this release, it moves the existing folder aside to `C:\ProgramData\PatchMon.untrusted-<id>` and creates a new one. Nothing is copied from the old folder: the configuration is written from the install command and the credentials come from its one-time token, and the agent picks up its integration and schedule settings from the server when it starts. For that case, run the install command from PatchMon; if the installer has no credentials to write, it stops without changing anything. On an upgrade, anything inside the folder that SYSTEM or Administrators do not own is moved aside rather than taken over. The installer stops the PatchMon Agent service before it does any of this; if it reports that it could not move or create the folder, a process (possibly another local account's) is holding or recreating it: end that process and run the installer again. Uninstalling removes the service, so installing again counts as a first install: the previous configuration and key state are moved aside, the configuration is written again from the install command, and the agent starts from the list built into it until the server sends the next one. The next install deletes that copy if only SYSTEM and Administrators can change it; anything else it lists for you to check and delete. A list older than the one already accepted is refused, and a revoked key stays revoked: anything signed with it, an agent update or SCAP content, is refused at any version. The server only passes the list on and cannot create or alter one.
+
+Each list carries everything in the lists before it, so a host that only ever receives the latest one still gets every revocation. Each agent release also has the list that was current when it was built compiled in, so a newly installed host, or one whose key state was reset, starts with every revocation made before that release, and an older list cannot be replayed to it. Lists for release agents and lists for test builds are signed separately and numbered separately, so one can never replace the other. Agents running a release build never trust a test-build key and refuse every test-build list. If the helper ever receives two different lists with the same number, it refuses the second and logs an error rather than ignoring it. When the installed agent's built-in list is newer than what the helper holds, the helper saves it, so installing an older agent release later keeps those revocations.
+
+If you set `revocation_url` in `policy.yaml`, the helper also fetches the list from that HTTPS address, at most once every 6 hours. On systemd hosts the helper only runs while the agent needs it, so the check happens the next time it runs after 6 hours have passed. An agent that runs as root has no helper and does not fetch this address. A redirect to a non-HTTPS address is refused. If a fetch fails, the helper does not retry early: it tries again once the next 6 hours have passed. A host learns of a revocation only through the server, this address, or a newer agent release. A host that installed an update signed with a key before that key was revoked must be reinstalled with the install script.
+
+If the helper reports that its key state cannot be trusted, it refuses agent updates and SCAP content until that is fixed. As root, either make `/var/lib/patchmon-helper` owned by root with mode `0700` and `keys.state` owned by root with mode `0600`, or delete `keys.state`, then restart the helper (`sudo systemctl restart patchmon-helper.socket`, or `sudo rc-service patchmon-helper restart` on OpenRC). After deleting it, the revocations built into the installed agent apply straight away, and the next list the server sends restores anything newer. If the error says the list built into the agent differs from the one this host already accepted with the same number, either install a newer agent release or delete `keys.state` as above. Where the agent runs as root, the same error refuses its updates: fix the directory for that operating system the same way and restart the agent service. On Windows the agent replaces a `keys` folder it did not create by itself, so this error there means it could not check or replace the folder, or that `keys.state` is not owned by SYSTEM or Administrators or grants access to anyone else. Delete `C:\ProgramData\PatchMon\keys\keys.state` as an administrator and restart the PatchMon Agent service. If the agent service does not start and its log says the data directory is untrusted, `C:\ProgramData\PatchMon` is a link or is owned by another account: run the installer again, which moves it aside and creates a new one. If the log warns that the data directory has no integrity label, the folder was created by an older installer; the agent keeps running, and running the install command again rebuilds it. Uninstalling with `-RemoveConfig` deletes `C:\ProgramData\PatchMon` only where SYSTEM and Administrators alone can change it, removes links without following them, and lists anything it left for you to check and delete. It keeps any folder inside that another account can change, with everything in it; a file another account owns inside a folder it deletes is deleted with that folder. Anything inside `C:\ProgramData\PatchMon` that an install moved aside because SYSTEM or Administrators do not own it is listed again by every later install until you delete it.
+
+Removing the agent keeps `/var/lib/patchmon-helper`, so a reinstalled agent keeps the revocations it had already accepted. If the host itself was compromised, delete that directory before reinstalling: its contents can no longer be trusted, and the server's list restores them.
+
+**Release key rotation**
+
+The release public keys are built into the agent, and the root key can endorse new ones. To rotate:
+
+1. Generate the new key pair on the signing machine and add its public key to the agent's list of production keys.
+2. Sign a key list with the root key that endorses the new key, and ship it with the release that is signed with the new key. Agents that already run an older release accept the new key once their helper has the list.
+3. Without that list, an agent cannot verify an update signed only with the new key. Update it by re-running the install script.
+
+**Docker registry logins**
+
+The agent running as `patchmon` cannot read `/root/.docker/config.json`. To check private registries, put a login file the `patchmon` user can read in a directory outside `/home` and `/root`, then set `DOCKER_CONFIG` for the agent with `sudo systemctl edit patchmon-agent` (add `Environment=DOCKER_CONFIG=<directory>` under `[Service]`). Otherwise those images report **Unknown**.
+
+**Troubleshooting**
+
+```bash
+sudo patchmon-agent harden --status          # user, policy, marker, and who the agent runs as
+journalctl -u patchmon-helper                # helper requests and results (systemd)
+sudo tail -f /var/log/patchmon-helper.log    # helper requests and results (OpenRC)
+systemctl status patchmon-helper.socket      # the socket systemd listens on
+ls -l /run/patchmon/helper.sock              # should be srw-rw---- root patchmon
+```
+
+- **A patch run fails with "privileged helper unavailable":** on systemd run `sudo systemctl enable --now patchmon-helper.socket`; on OpenRC run `sudo rc-service patchmon-helper restart`.
+- **A request is refused by host policy:** the message names the `policy.yaml` key or mode. Change the file as root; no restart is needed, except for `allow_docker_socket`.
+- **Updates are refused:** the server has no `.sig` file for the binary, or the binary was not signed with a trusted release key. Check the agent log and, on a converted Linux host, the helper log.
+- **A scan reports that the SCAP content is not trusted:** the server has no signed content for this host's datastream. Use a server image built with signed content, then trigger an SSG update from the host's Compliance tab.
+- **The agent still runs as root after an upgrade:** check the agent log for a `harden` message, fix the cause and run `sudo patchmon-agent harden`.
+
 ### Table of Contents
 
+- [Agent Privilege Separation (Linux)](#agent-privilege-separation)
 - [CLI Command Reference](#cli-command-reference)
 - [Service Management](#service-management)
 - [Viewing Logs](#viewing-logs)
@@ -4431,7 +4578,7 @@ The binary is not on the `PATH` unless the Terminal installer created the `/usr/
 
 All commands must be run with elevated privileges:
 
-- **Linux / FreeBSD**: run as `root` or with `sudo`. The agent will refuse to run without root privileges.
+- **Linux / FreeBSD**: run as `root` or with `sudo`. The agent refuses to run as any other user, except the `patchmon` user it runs as on a converted Linux host.
 - **Windows**: run from an elevated PowerShell or `cmd` prompt (Run as Administrator). The agent requires Administrator rights to read installed-package inventory and manage its own service.
 
 #### Quick Reference
@@ -4778,6 +4925,8 @@ Downloads the latest agent binary from the PatchMon server and performs an in-pl
 8. Cleans up old backups (keeps the last 3)
 9. Restarts the service (systemd or OpenRC) via a helper script
 
+When the agent runs as `patchmon`, steps 5 to 9 are done by the privileged helper, and the update must also carry a valid release signature. See [Agent privilege separation](#agent-privilege-separation).
+
 **Security features:**
 - Binary hash verification is **mandatory**: the agent refuses to update if the server does not provide a hash
 - Hash mismatch (possible tampering) blocks the update
@@ -4848,7 +4997,7 @@ The PatchMon agent runs as a system service managed by **systemd** (most Linux d
 
 ##### Service File Contents
 
-The installer creates this unit file automatically:
+The installer creates this unit file automatically. On a converted host, `patchmon-agent harden` replaces it with a unit that runs the agent as `patchmon` with systemd sandboxing; see [Agent privilege separation](#agent-privilege-separation). The unit below is what a host keeps with `run_as_root: true`:
 
 ```ini
 [Unit]
@@ -4862,6 +5011,7 @@ User=root
 ExecStart=/usr/local/bin/patchmon-agent serve
 Restart=always
 RestartSec=10
+RestartPreventExitStatus=78
 WorkingDirectory=/etc/patchmon
 
 # Logging
@@ -4949,6 +5099,8 @@ sudo journalctl -u patchmon-agent --no-pager > /tmp/patchmon-logs.txt
 ```
 
 ##### Service File Contents
+
+On a converted host the script runs the agent as `command_user="patchmon:patchmon"` and needs the `patchmon-helper` service; see [Agent privilege separation](#agent-privilege-separation). A host with `run_as_root: true` keeps:
 
 ```sh
 #!/sbin/openrc-run
@@ -5164,10 +5316,10 @@ patchmon-agent config show
   ```
 
   Re-running the install script is safe. On a machine managed by AppLocker or WDAC, an unsigned binary in `C:\Program Files\PatchMon` may be blocked by policy instead, which no exclusion will fix; check with `Get-AppLockerPolicy -Effective -Xml`.
-- **`Access is denied` on `config.yml`, `credentials.yml` or `patchmon-agent.log` after re-running the installer.** Installers from 2.1.4 to 2.1.8 left files that already existed in `C:\ProgramData\PatchMon\` with no permissions at all when run over an existing agent, so the agent could not read its config or rotate its log. Re-run the current install command, which resets those files to inherit the directory's permissions, or repair the host by hand from an elevated PowerShell:
+- **`Access is denied` on `config.yml`, `credentials.yml` or `patchmon-agent.log` after re-running the installer.** Installers from 2.1.4 to 2.1.8 left files that already existed in `C:\ProgramData\PatchMon\` with no permissions at all when run over an existing agent, so the agent could not read its config or rotate its log. Re-run the current install command from PatchMon. A folder created by one of those installers has no integrity label, so the current installer moves it aside to `C:\ProgramData\PatchMon.untrusted-<id>` and writes the configuration and credentials again from the install command; it stops before changing the data folder if the command carries no API credentials. Only a folder created by the current installer is kept, and then the installer gives those files back to SYSTEM and Administrators with full control. If the agent still cannot read its files after re-running the installer, repair them by hand from an elevated PowerShell:
 
   ```powershell
-  icacls "C:\ProgramData\PatchMon\*" /reset /C
+  "config.yml", "credentials.yml", "patchmon-agent.log" | ForEach-Object { icacls "C:\ProgramData\PatchMon\$_" /reset /C }
   Restart-Service PatchMonAgent
   ```
 - **Install stops after `Installing agent to ...` with `An object at the specified path C:\Users\XXXXX~1.XXX does not exist`.** Windows PowerShell 5.1 cannot delete a file through an 8.3 short `TEMP` path when the profile folder name contains a dot, such as `C:\Users\j.smith`. The current installer uses the long form of `TEMP`. With an older installer, set `$env:TEMP` and `$env:TMP` to the long path (`(Get-Item $env:TEMP).FullName`) in the same session, then re-run it.
@@ -5844,6 +5996,8 @@ The server-provided removal scripts delete everything the installer wrote:
 | FreeBSD rc.d script at `/usr/local/etc/rc.d/patchmon_agent`, the `patchmon_agent_enable` line in `/etc/rc.conf` and `/etc/rc.conf.local`, and `/var/run/patchmon_agent.pid` | - |
 | Crontab entries containing `patchmon-agent` | - |
 | Agent binary `/usr/local/bin/patchmon-agent` | `C:\Program Files\PatchMon\` |
+| Privileged helper: systemd `patchmon-helper.socket` and `.service`, or OpenRC `/etc/init.d/patchmon-helper`, plus `/run/patchmon/` and `/var/log/patchmon-helper.log` | - |
+| The `patchmon` user and group, when the installer created them | - |
 | Configuration directory `/etc/patchmon/` (config, credentials, logs) | `C:\ProgramData\PatchMon\` |
 | Log file `/var/log/patchmon-agent.log` (legacy path, if present) | - |
 | Backup files (`*.backup.*`), only when `REMOVE_BACKUPS=1` is set | Backup `.exe.backup.*` files |
@@ -5917,7 +6071,7 @@ irm https://patchmon.example.com/api/v1/hosts/remove?os=windows -OutFile patchmo
 | `-InstallPath` | `C:\Program Files\PatchMon` | Override install location (rare). |
 | `-ConfigPath` | `C:\ProgramData\PatchMon` | Override config location (rare). |
 
-By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything.
+By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything. The summary at the end says, for the service, binaries, PATH, configuration and logs, what actually happened: removed, not found, partly removed or left in place, naming what it could not delete and why.
 
 ### Method 2: Manual Removal
 
@@ -5930,10 +6084,11 @@ Use the manual steps when:
 #### Linux: systemd
 
 ```bash
-# 1. Stop and disable the service
+# 1. Stop and disable the service and the privileged helper
 sudo systemctl stop patchmon-agent
 sudo systemctl disable patchmon-agent
-sudo rm -f /etc/systemd/system/patchmon-agent.service
+sudo systemctl disable --now patchmon-helper.socket patchmon-helper.service
+sudo rm -f /etc/systemd/system/patchmon-agent.service /etc/systemd/system/patchmon-helper.socket /etc/systemd/system/patchmon-helper.service
 sudo systemctl daemon-reload
 
 # 2. Kill any stragglers
@@ -5943,8 +6098,9 @@ sudo pkill -f patchmon-agent
 sudo rm -f /usr/local/bin/patchmon-agent
 sudo rm -f /usr/local/bin/patchmon-agent.backup.*
 
-# 4. Remove config, credentials, and logs
-sudo rm -rf /etc/patchmon/
+# 4. Remove config, credentials, logs, staged updates and the patchmon user
+sudo rm -rf /etc/patchmon/ /var/lib/patchmon/update /run/patchmon
+sudo userdel patchmon 2>/dev/null; sudo groupdel patchmon 2>/dev/null
 
 # 5. Remove any stale crontab entries
 crontab -l 2>/dev/null | grep -v "patchmon-agent" | crontab -
@@ -5958,17 +6114,21 @@ ls /etc/patchmon/ 2>/dev/null                   # should be absent
 #### Linux: OpenRC (Alpine)
 
 ```sh
-# 1. Stop, remove from runlevel, delete init script
+# 1. Stop, remove from runlevel, delete init scripts (agent and privileged helper)
 sudo rc-service patchmon-agent stop
 sudo rc-update del patchmon-agent default
 sudo rm -f /etc/init.d/patchmon-agent
+sudo rc-service patchmon-helper stop
+sudo rc-update del patchmon-helper default
+sudo rm -f /etc/init.d/patchmon-helper /var/log/patchmon-helper.log
 
 # 2. Kill any stragglers
 sudo pkill -f patchmon-agent
 
-# 3. Remove binary and config
+# 3. Remove binary, config and the patchmon user
 sudo rm -f /usr/local/bin/patchmon-agent /usr/local/bin/patchmon-agent.backup.*
-sudo rm -rf /etc/patchmon/
+sudo rm -rf /etc/patchmon/ /var/lib/patchmon/update /run/patchmon
+sudo deluser patchmon 2>/dev/null; sudo delgroup patchmon 2>/dev/null
 
 # 4. Verify
 rc-service patchmon-agent status 2>&1 | head -1
@@ -6156,7 +6316,7 @@ The WebSocket status can take up to ~60 seconds to reflect the disconnect. If yo
 
 The PatchMon agent is configured through a YAML file. On Linux the default path is `/etc/patchmon/config.yml`. On Windows it is `C:\ProgramData\PatchMon\config.yml`. This file controls how the agent communicates with the PatchMon server, where logs are stored, which integrations are active, and other runtime behaviour. A separate credentials file stores the host's API authentication details (`/etc/patchmon/credentials.yml` on Linux, `C:\ProgramData\PatchMon\credentials.yml` on Windows).
 
-On Linux, these files are owned by root and set to `600` permissions (read/write by owner only) to protect sensitive information.
+On Linux, these files are set to `600` permissions (read/write by owner only) to protect sensitive information. They are owned by `patchmon` on a host where the agent runs as that user, and by root elsewhere. See [Agent privilege separation](#agent-privilege-separation).
 
 #### File Locations
 
@@ -6166,6 +6326,8 @@ On Linux, these files are owned by root and set to `600` permissions (read/write
 | **Credentials** | Linux: `/etc/patchmon/credentials.yml`  Windows: `C:\ProgramData\PatchMon\credentials.yml` | API ID and API Key for host authentication |
 | **Log File** | Linux: `/etc/patchmon/logs/patchmon-agent.log`  Windows: `C:\ProgramData\PatchMon\patchmon-agent.log`  macOS (alpha): `/Library/Logs/PatchMon/agent.log` | Agent log output |
 | **Cron File** | `/etc/cron.d/patchmon-agent` | Scheduled reporting (fallback for non-systemd systems) |
+| **Host policy** | Linux: `/etc/patchmon/policy.yaml` | Root-owned policy for the privileged helper. The agent never writes it |
+| **Machine ID** | Linux: `/etc/patchmon/machine-id` | Machine ID recorded when the host was converted |
 
 #### Quoting Windows paths
 
@@ -6643,7 +6805,7 @@ A registry served over plain HTTP is only contacted if the Docker daemon on the 
 
 #### Registry credentials
 
-Private registries use the logins already on the host. The agent reads `$DOCKER_CONFIG/config.json` when `DOCKER_CONFIG` is set in the agent's environment, otherwise the root user's `/root/.docker/config.json`, because the agent runs as root. Run `sudo docker login <registry>` on the host so the login lands in that file. Stored logins and identity tokens are supported, as are credential helpers configured with `credHelpers` or `credsStore` (the matching `docker-credential-<name>` program must be on the agent's `PATH`).
+Private registries use the logins already on the host. The agent reads `$DOCKER_CONFIG/config.json` when `DOCKER_CONFIG` is set in the agent's environment, otherwise the root user's `/root/.docker/config.json`. Where the agent runs as root, run `sudo docker login <registry>` on the host so the login lands in that file. Where it runs as `patchmon`, it cannot read `/root`, so set `DOCKER_CONFIG` as described in [Agent privilege separation](#agent-privilege-separation). Stored logins and identity tokens are supported, as are credential helpers configured with `credHelpers` or `credsStore` (the matching `docker-credential-<name>` program must be on the agent's `PATH`).
 
 On Windows the agent runs as a system service, so it does not see a desktop user's `~/.docker/config.json`. Point it at the right file by setting `DOCKER_CONFIG` in the agent service's environment, otherwise private registries report **Unknown** because the registry rejected the request.
 
@@ -7904,7 +8066,7 @@ df -h /etc/patchmon
 - **Log directory missing**: `sudo mkdir -p /etc/patchmon/logs && sudo chmod 700 /etc/patchmon/logs`.
 - **`log_file` points elsewhere**: run `sudo patchmon-agent config show` and check the path.
 - **Disk full**: `df -h`. Free space or change `log_file` to a different partition.
-- **Running as the wrong user** (non-standard install): the agent must run as root. See [Permission denied](#permission-denied).
+- **Running as the wrong user** (non-standard install): the agent must run as root, or as `patchmon` on a converted Linux host. See [Permission denied](#permission-denied).
 - **systemd-only logging**: on systemd, the agent logs to both the journal and the file. If the file is empty but `journalctl -u patchmon-agent` has entries, the file may be rotating correctly. Check for `.log.gz` backups.
 
 The agent uses built-in log rotation (10 MB per file, 5 backups, 14-day retention). You do **not** need logrotate.
@@ -7949,14 +8111,15 @@ Any agent command exits immediately with `permission denied` or `this script mus
 
 **Fix:**
 
-- **Linux / FreeBSD:** use `sudo`. The agent reads package databases, writes to `/etc/patchmon/`, and manages the system service; none of which work without root.
+- **Linux / FreeBSD:** use `sudo`. Commands run by hand need root. On a converted Linux host the service itself runs as `patchmon` and reaches root only through the privileged helper; see [Agent privilege separation](#agent-privilege-separation).
 - **Windows:** open PowerShell with **Run as Administrator**. A non-elevated PowerShell cannot read installed-package inventory or manage the `PatchMonAgent` service.
 
 If you are root and still see permission errors, check file ownership:
 
 ```bash
 ls -la /etc/patchmon/config.yml /etc/patchmon/credentials.yml /usr/local/bin/patchmon-agent
-# All three should be owned by root.
+# The binary should be owned by root. The two files are owned by patchmon on a
+# converted Linux host and by root elsewhere.
 ```
 
 **Full details:** [Managing the PatchMon Agent: "Permission Denied" Errors](#permission-denied-errors).
@@ -8190,7 +8353,7 @@ You need both to see the whole picture, because neither one is complete on its o
 
 The npm tree does not appear in the image scan. The web interface is bundled by Vite and then compiled directly into the Go binary, so by the time it reaches the image there is no npm metadata left for a scanner to find. Scanning the source tree is the only way to enumerate those dependencies.
 
-One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. Each image build fetches whichever ComplianceAsCode release is the latest at build time, so two builds of the same PatchMon version can carry different content. To see the version a running image has, open **Security Compliance → Settings → OpenSCAP Content**, which shows it as **SSG *x.y.z***.
+One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. A release image carries the ComplianceAsCode release pinned for that PatchMon release; development builds fetch whichever is the latest at build time. To see the version a running image has, open **Security Compliance → Settings → OpenSCAP Content**, which shows it as **SSG *x.y.z***.
 
 ### Verifying an image you have already pulled
 

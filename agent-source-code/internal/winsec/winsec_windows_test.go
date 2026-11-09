@@ -15,7 +15,7 @@ func TestPrivateDirDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkPrivateDescriptor(sd); err != nil {
+	if err := checkPrivateDescriptor(sd, true); err != nil {
 		t.Fatalf("the agent's own descriptor fails its check: %v", err)
 	}
 	owner, _, _ := sd.Owner()
@@ -27,13 +27,58 @@ func TestPrivateDirDescriptor(t *testing.T) {
 		"O:BUD:P(A;OICI;FA;;;SY)",
 		"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;0x6;;;BU)",
 		"O:BAD:P(A;OICI;FA;;;WD)",
+		"O:BAD:P(A;OICI;FA;;;SY)(A;OICIIO;FA;;;BU)",
+		"O:BAD:P(A;OICI;FA;;;SY)(XA;;FA;;;BU;(Member_of {SID(BA)}))",
+		"O:BAD:P(A;OICI;FA;;;SY)(OA;;FA;;;BU)",
 	} {
 		sd, err := windows.SecurityDescriptorFromString(bad)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if checkPrivateDescriptor(sd) == nil {
+		if checkPrivateDescriptor(sd, true) == nil {
 			t.Errorf("%s passed the check", bad)
+		}
+	}
+
+	const objectACE = "O:BAD:P(A;OICI;FA;;;SY)(OA;;FA;bf967aba-0de6-11d0-a285-00aa003049e2;;BA)"
+	sd, err = windows.SecurityDescriptorFromString(objectACE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if err := windows.GetAce(dacl, 1, &ace); err != nil {
+		t.Fatal(err)
+	}
+	if ace.Header.AceType != aceAllowedObject {
+		t.Fatalf("%s parsed to ACE type %#x, want an object ACE", objectACE, ace.Header.AceType)
+	}
+	if checkPrivateDescriptor(sd, true) == nil {
+		t.Errorf("%s passed the check", objectACE)
+	}
+}
+
+func TestPrivateFileDescriptorMayInherit(t *testing.T) {
+	inherited, err := windows.SecurityDescriptorFromString("O:SYD:(A;ID;FA;;;SY)(A;ID;FA;;;BA)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPrivateDescriptor(inherited, false); err != nil {
+		t.Fatalf("a file inheriting a private DACL failed: %v", err)
+	}
+	if checkPrivateDescriptor(inherited, true) == nil {
+		t.Fatal("an inherited DACL passed the directory check")
+	}
+	for _, bad := range []string{"O:BUD:(A;ID;FA;;;SY)", "O:SYD:(A;ID;FA;;;SY)(A;ID;0x6;;;BU)"} {
+		sd, err := windows.SecurityDescriptorFromString(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checkPrivateDescriptor(sd, false) == nil {
+			t.Errorf("%s passed the file check", bad)
 		}
 	}
 }
@@ -52,19 +97,51 @@ func TestCreatePrivateDirRefusesAnExistingDir(t *testing.T) {
 	}
 }
 
-func TestSecureDirHealsAnExistingDir(t *testing.T) {
-	requireWindowsIntegration(t)
-	dir := filepath.Join(t.TempDir(), "data")
-	if err := os.Mkdir(dir, 0o777); err != nil {
+func TestDeniesAreAllowedInAPrivateDescriptor(t *testing.T) {
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(D;;FA;;;BU)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifySecureDir(dir); err == nil {
-		t.Fatal("an inherited, user-writable directory passed verification before healing")
+	if err := checkPrivateDescriptor(sd, true); err != nil {
+		t.Fatalf("a deny entry made a private descriptor fail: %v", err)
 	}
-	if err := secureDir(dir); err != nil {
-		t.Fatalf("secureDir: %v (the test must run elevated)", err)
+}
+
+func TestAgentDirLabel(t *testing.T) {
+	for sddl, want := range map[string]bool{
+		agentDirSDDL:                             true,
+		privateDirSDDL + "S:(ML;;NW;;;SI)":       true,
+		privateDirSDDL:                           false,
+		privateDirSDDL + "S:(ML;;NW;;;ME)":       false,
+		privateDirSDDL + "S:(ML;;NW;;;LW)":       false,
+		privateDirSDDL + "S:(ML;OICIIO;NW;;;HI)": false,
+		privateDirSDDL + "S:(ML;ID;NW;;;HI)":     false,
+		privateDirSDDL + "S:(ML;ID;NW;;;SI)":     false,
+	} {
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := checkAgentLabel(sd) == nil; got != want {
+			t.Errorf("%s: accepted=%v, want %v", sddl, got, want)
+		}
 	}
-	if err := VerifySecureDir(dir); err != nil {
-		t.Errorf("directory not secure after healing: %v", err)
+}
+
+func TestCreatePrivateFile(t *testing.T) {
+	requireWindowsIntegration(t)
+	p := filepath.Join(t.TempDir(), "f")
+	f, err := CreatePrivateFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPrivateFile(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreatePrivateFile(p); err == nil {
+		t.Fatal("an existing file was opened")
 	}
 }

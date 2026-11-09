@@ -20,6 +20,7 @@ type APKManager struct {
 	logger       *logrus.Logger
 	secdb        *apkSecDB
 	secdbEnabled bool
+	refresher    Refresher
 }
 
 // NewAPKManager creates a new APK package manager
@@ -121,6 +122,14 @@ func (m *APKManager) SetSecDBEnabled(enabled bool) {
 }
 
 func (m *APKManager) refreshIndexes() {
+	if m.refresher != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), networkCollectorTimeout)
+		defer cancel()
+		if err := m.refresher(ctx, "apk"); err != nil {
+			m.logger.WithError(err).Warn("Failed to update package index")
+		}
+		return
+	}
 	select {
 	case apkBusy <- struct{}{}:
 		defer func() { <-apkBusy }()
@@ -128,7 +137,7 @@ func (m *APKManager) refreshIndexes() {
 		m.logger.Debug("Patch run in progress, using the indexes it refreshed")
 		return
 	}
-	updateCmd, cancel := boundedCommand(networkCollectorTimeout, "apk", "update", "-q")
+	updateCmd, cancel := boundedCommand(networkCollectorTimeout, "apk", apkRefreshArgs...)
 	defer cancel()
 	if err := updateCmd.Run(); err != nil {
 		m.logger.WithError(err).Warn("Failed to update package index")

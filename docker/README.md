@@ -25,7 +25,7 @@ PRO release images use the same tagging scheme as Community Edition, for example
 - `x.y.z`: Full version tags (e.g. `1.2.3`) - Use this for exact version pinning.
 - `x.y`: Minor version tags (e.g. `1.2`) - Use this to get the latest patch release in a minor version series.
 - `x`: Major version tags (e.g. `1`) - Use this to get the latest minor and patch release in a major version series.
-- `edge`: The latest development build in main branch. This tag may often be unstable and is intended only for testing and development purposes.
+- `edge`: The latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. It may often be unstable and is intended only for testing and development.
 
 ## Quick Start
 

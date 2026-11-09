@@ -243,3 +243,23 @@ func TestSSGContentWithoutMarkerIsStillServed(t *testing.T) {
 		t.Errorf("files = %v, want one datastream", got.Files)
 	}
 }
+
+func TestAgentSSGVersionPayloadCarriesSignatures(t *testing.T) {
+	t.Parallel()
+	dir := populatedSSGDir(t)
+	files := ssgHandler(dir).listSSGFiles()
+	if len(files) == 0 {
+		t.Fatal("fixture has no datastreams")
+	}
+	if payload, _ := ssgHandler(dir).agentSSGVersionPayload(); payload["signatures"] != nil {
+		t.Fatal("signatures sent when none exist")
+	}
+	if err := os.WriteFile(filepath.Join(dir, files[0]+".sig"), []byte("patchmon-ssg-signature-v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := ssgHandler(dir).agentSSGVersionPayload()
+	sigs, ok := payload["signatures"].(map[string]string)
+	if !ok || sigs[files[0]] != "patchmon-ssg-signature-v1\n" {
+		t.Fatalf("signatures = %v", payload["signatures"])
+	}
+}

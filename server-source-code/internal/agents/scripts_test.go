@@ -98,16 +98,16 @@ func TestProxmoxDeriveMachineIDIsStable(t *testing.T) {
 
 func TestWindowsInstallerKeepsExistingFileACLs(t *testing.T) {
 	script := string(PatchmonWindowsInstallScript)
-	if !strings.Contains(script, "/inheritance:r") {
-		t.Fatal("install script no longer locks the config directory")
-	}
 	for i, line := range strings.Split(script, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "&") && strings.Contains(line, "/inheritance:r") && strings.Contains(line, "/T") {
 			t.Errorf("line %d applies /inheritance:r recursively, which leaves existing files with an empty ACL: %s", i+1, strings.TrimSpace(line))
 		}
 	}
-	if !strings.Contains(script, "/reset") {
-		t.Error("install script must reset existing files so they inherit the directory's ACL")
+	if !strings.Contains(script, `$PrivateFileSddl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"`) {
+		t.Error("existing files must be given SYSTEM and Administrators full control")
+	}
+	if !regexp.MustCompile(`if \(\$verdict -eq "trusted"\) \{\s*Set-PathSecurity[^\n]*\n\s*foreach \(\$entry in \[System\.IO\.Directory\]::GetFileSystemEntries\(\$Path\)\) \{[\s\S]*?Protect-ConfigEntry -Path \$entry`).MatchString(script) {
+		t.Error("a re-run over a trusted config directory must re-lock every existing entry")
 	}
 }
 

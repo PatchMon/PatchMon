@@ -87,7 +87,7 @@ func requireMacOSRoot(cmd *cobra.Command) error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("%s is only supported on macOS", cmd.CommandPath())
 	}
-	return checkRoot()
+	return checkPrivilege()
 }
 
 type serviceStatus struct {
