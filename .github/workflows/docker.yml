@@ -454,7 +454,7 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
         with:
           go-version-file: 'agent-source-code/go.mod'
-          cache-dependency-path: 'agent-source-code/go.sum'
+          cache: false
 
       - name: Refuse to ship unsigned macOS artefacts on a release tag
         if: github.ref_type == 'tag' && (env.HAS_SIGNING != 'true' || env.HAS_NOTARY != 'true')
