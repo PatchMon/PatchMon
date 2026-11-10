@@ -1899,7 +1899,7 @@ Each package ends with a line the server uses to fill in the run's affected pack
 | `App Store updates need an administrator logged in at the Mac` | The user logged in at the screen is a standard user. The agent only runs App Store updates for administrators |
 | `App Store updates need a user logged in at the Mac` | Nobody is logged in at the screen |
 | `App Store updates need the agent to run as root` | The agent is not running as its LaunchDaemon |
-| `App Store updates are off because the bundled mas failed its integrity check` | The agent's `mas` is not owned by root, sits in a directory others can write to, or is not signed by PatchMon. The agent log has the detail; reinstall the package |
+| `App Store updates are off because the bundled mas failed its integrity check` | The agent's `mas`, or a directory above it, is not owned by root, is a symlink, can be written by a group or by others (including through an access control list), or `mas` is not signed by PatchMon. The agent log has the detail; reinstall the package |
 | `update via the App Store (mas not installed or not signed in)` | Reported by older agents |
 | `mas update failed: …` | `mas` ran but returned an error, for example because the user is not signed in to the App Store, or because the App Store could not install the update itself (update that app in the App Store) |
 | `no App Store ID; update via the App Store` | The agent could not read the app's App Store ID |

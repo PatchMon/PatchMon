@@ -4184,6 +4184,8 @@ With the lookup off, nothing is sent to Apple, and App Store apps are still list
 
 When App Store updates cannot run (an install without the package, nobody or a standard user logged in, or a `mas` that fails the checks), the run prints one line saying why and reports each App Store app as skipped, not failed. Update those apps in the App Store app or through your MDM. A dry run lists the App Store apps it would update only when App Store updates can run on that Mac; otherwise it prints the same skip lines.
 
+Agent self-updates replace only the agent binary, so the bundled `mas` changes only when you install a newer `PatchMonAgent.pkg`.
+
 The **Install Homebrew** option (`InstallMacTools`, `patchmon-agent config set-mac-tools`) installs Homebrew only. Agents before this release also installed `mas` with Homebrew; that copy is no longer used and can be removed with `brew uninstall mas`.
 
 #### Remote terminal on macOS {#macos-terminal}
