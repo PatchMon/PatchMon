@@ -307,7 +307,7 @@ install_darwin() {
     echo "   • Logs: /Library/Logs/PatchMon/agent.log"
     echo "   • Architecture: $ARCHITECTURE"
     if [ "$PATCHMON_MAC_TOOLS" = "1" ]; then
-        echo "   • Homebrew and mas will be installed in the background once a user is logged in."
+        echo "   • Homebrew will be installed in the background once an administrator is logged in."
     fi
     launchctl print "system/$_label" 2>/dev/null | awk '($1 == "state" || $1 == "pid") && !seen[$1]++ { print "   • Service " $1 ": " $3 }'
     echo ""
