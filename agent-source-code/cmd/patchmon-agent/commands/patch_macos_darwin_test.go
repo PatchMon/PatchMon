@@ -62,6 +62,9 @@ func TestAppStoreSkipReason(t *testing.T) {
 }
 
 func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
+	old := prepareAppStoreUpdates
+	t.Cleanup(func() { prepareAppStoreUpdates = old })
+	prepareAppStoreUpdates = func(context.Context) (macos.ConsoleUser, error) { return macos.ConsoleUser{}, macos.ErrMasNotBundled }
 	var full strings.Builder
 	sink := newStreamSink(nil, "test-run", &full)
 	actions := []packages.MacOSPatchAction{
@@ -79,7 +82,7 @@ func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
 			t.Fatalf("dry run %v: want one reason line and one skipped line per app, got %q", dryRun, lines)
 		}
 		reason := lines[0]
-		if !strings.HasPrefix(reason, "App Store updates ") || strings.Contains(reason, "—") {
+		if reason != "App Store updates need the latest PatchMon Agent package installed" {
 			t.Fatalf("reason line %q", reason)
 		}
 		for i, a := range actions {

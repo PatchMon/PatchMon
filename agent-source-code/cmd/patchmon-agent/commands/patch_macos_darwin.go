@@ -205,11 +205,13 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 
 const macPatchUnconfirmed = "could not confirm upgrade"
 
+var prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
+
 func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOSManager, actions []packages.MacOSPatchAction, dryRun bool) []string {
 	if len(actions) == 0 || ctx.Err() != nil {
 		return nil
 	}
-	cu, err := macos.PrepareAppStoreUpdates()
+	cu, err := prepareAppStoreUpdates(ctx)
 	if err != nil {
 		logger.WithField("error", logutil.Sanitize(err.Error())).Warn("Skipping App Store updates")
 		reason := appStoreSkipReason(err)

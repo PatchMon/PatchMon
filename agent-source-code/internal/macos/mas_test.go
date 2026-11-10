@@ -18,6 +18,8 @@ type masFixture struct {
 	dir, bin   string
 	verifyErr  error
 	verifyRuns int
+	acls       string
+	aclPaths   []string
 }
 
 func newMasFixture(t *testing.T) *masFixture {
@@ -37,13 +39,17 @@ func newMasFixture(t *testing.T) *masFixture {
 	if err := os.WriteFile(f.bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	oldPath, oldOwners, oldVerify, oldEuid := bundledMasPath, masOwners, verifyMasSignature, masGeteuid
+	oldPath, oldOwners, oldVerify, oldEuid, oldACLs := bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs
 	t.Cleanup(func() {
-		bundledMasPath, masOwners, verifyMasSignature, masGeteuid = oldPath, oldOwners, oldVerify, oldEuid
+		bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs = oldPath, oldOwners, oldVerify, oldEuid, oldACLs
 	})
 	bundledMasPath = f.bin
 	masOwners = []uint32{0, uint32(os.Getuid())}
-	verifyMasSignature = func(p string) error {
+	listMasACLs = func(_ context.Context, paths []string) (string, error) {
+		f.aclPaths = paths
+		return f.acls, nil
+	}
+	verifyMasSignature = func(_ context.Context, p string) error {
 		f.verifyRuns++
 		if p != f.bin {
 			t.Errorf("verified %s, want %s", p, f.bin)
@@ -208,12 +214,12 @@ func TestRootOnlyPathOwner(t *testing.T) {
 func TestBundledMasUsable(t *testing.T) {
 	f := newMasFixture(t)
 	f.requireTrustedChain(t)
-	if err := BundledMasUsable(); err != nil || f.verifyRuns != 1 {
+	if err := BundledMasUsable(context.Background()); err != nil || f.verifyRuns != 1 {
 		t.Fatalf("got %v after %d signature checks", err, f.verifyRuns)
 	}
 
 	f.verifyErr = errors.New("code signature check failed: not signed by team")
-	if err := BundledMasUsable(); !errors.Is(err, ErrMasUntrusted) || !strings.Contains(err.Error(), "not signed by team") {
+	if err := BundledMasUsable(context.Background()); !errors.Is(err, ErrMasUntrusted) || !strings.Contains(err.Error(), "not signed by team") {
 		t.Fatalf("signature failure: %v", err)
 	}
 
@@ -222,18 +228,18 @@ func TestBundledMasUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs := f.verifyRuns
-	if err := BundledMasUsable(); !errors.Is(err, ErrMasUntrusted) || f.verifyRuns != runs {
+	if err := BundledMasUsable(context.Background()); !errors.Is(err, ErrMasUntrusted) || f.verifyRuns != runs {
 		t.Fatalf("writable directory must fail before the signature check: %v", err)
 	}
 
 	if err := os.Remove(f.bin); err != nil {
 		t.Fatal(err)
 	}
-	if err := BundledMasUsable(); !errors.Is(err, ErrMasNotBundled) {
+	if err := BundledMasUsable(context.Background()); !errors.Is(err, ErrMasNotBundled) {
 		t.Fatalf("missing binary: %v", err)
 	}
 	bundledMasPath = "/nonexistent/patchmon/mas"
-	if err := BundledMasUsable(); !errors.Is(err, ErrMasNotBundled) {
+	if err := BundledMasUsable(context.Background()); !errors.Is(err, ErrMasNotBundled) {
 		t.Fatalf("missing directory: %v", err)
 	}
 }
@@ -246,22 +252,22 @@ func TestPrepareAppStoreUpdates(t *testing.T) {
 	admin := func(ConsoleUser) bool { return true }
 	standard := func(ConsoleUser) bool { return false }
 
-	if cu, err := prepareAppStoreUpdates(user, admin); err != nil || cu != alice {
+	if cu, err := prepareAppStoreUpdates(context.Background(), user, admin); err != nil || cu != alice {
 		t.Fatalf("admin console user: %+v %v", cu, err)
 	}
-	if _, err := prepareAppStoreUpdates(user, standard); !errors.Is(err, ErrAppStoreNotAdmin) {
+	if _, err := prepareAppStoreUpdates(context.Background(), user, standard); !errors.Is(err, ErrAppStoreNotAdmin) {
 		t.Errorf("standard user must be refused: %v", err)
 	}
-	if _, err := prepareAppStoreUpdates(nobody, admin); !errors.Is(err, ErrAppStoreNoUser) {
+	if _, err := prepareAppStoreUpdates(context.Background(), nobody, admin); !errors.Is(err, ErrAppStoreNoUser) {
 		t.Errorf("no console user: %v", err)
 	}
 	f.verifyErr = errors.New("bad signature")
-	if _, err := prepareAppStoreUpdates(user, admin); !errors.Is(err, ErrMasUntrusted) {
+	if _, err := prepareAppStoreUpdates(context.Background(), user, admin); !errors.Is(err, ErrMasUntrusted) {
 		t.Errorf("bad signature: %v", err)
 	}
 	f.verifyErr = nil
 	masGeteuid = func() int { return 501 }
-	if _, err := prepareAppStoreUpdates(user, admin); !errors.Is(err, ErrAppStoreNeedsRoot) {
+	if _, err := prepareAppStoreUpdates(context.Background(), user, admin); !errors.Is(err, ErrAppStoreNeedsRoot) {
 		t.Errorf("not root: %v", err)
 	}
 }
@@ -312,7 +318,7 @@ func TestCodesignVerifyMasRefusesOtherSigners(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{unsigned, "/usr/bin/true"} {
-		if err := codesignVerifyMas(p); err == nil {
+		if err := codesignVerifyMas(context.Background(), p); err == nil {
 			t.Errorf("%s must not satisfy the PatchMon requirement", p)
 		}
 	}
@@ -326,5 +332,35 @@ func TestMasRequirementPinsTeam(t *testing.T) {
 	}
 	if len(PatchMonTeamID) != 10 {
 		t.Errorf("team ID %q", PatchMonTeamID)
+	}
+}
+
+func TestBundledMasRefusesAllowACLs(t *testing.T) {
+	f := newMasFixture(t)
+	f.requireTrustedChain(t)
+	f.acls = "drwxr-xr-x  3 root  wheel  96 14 Oct 22:35 /usr/local/libexec\n 0: group:everyone deny delete\n"
+	if err := BundledMasUsable(context.Background()); err != nil {
+		t.Fatalf("a deny-only ACL must pass: %v", err)
+	}
+	if want := pathChain(f.bin); !reflect.DeepEqual(f.aclPaths, want) || want[len(want)-1] != "/" {
+		t.Fatalf("ACLs read for %q, want %q", f.aclPaths, want)
+	}
+	f.acls = "drwxr-xr-x+ 3 root  wheel  96 14 Oct 22:35 /usr/local/libexec\n 0: user:alice allow add_file,add_subdirectory\n"
+	runs := f.verifyRuns
+	if err := BundledMasUsable(context.Background()); !errors.Is(err, ErrMasUntrusted) || !strings.Contains(err.Error(), "user:alice allow add_file") || f.verifyRuns != runs {
+		t.Fatalf("an allow ACL must be refused before the signature check: %v", err)
+	}
+}
+
+func TestLsACLsOnSystemPaths(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("ls -e is macOS only")
+	}
+	out, err := lsACLs(context.Background(), pathChain("/usr/bin/true"))
+	if err != nil || !strings.Contains(out, "/usr/bin/true") {
+		t.Fatalf("got %q %v", out, err)
+	}
+	if err := refuseAllowACLs(out); err != nil {
+		t.Errorf("system paths should have no allow ACLs: %v", err)
 	}
 }

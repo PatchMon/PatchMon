@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +48,7 @@ var (
 	bundledMasPath     = BundledMasPath
 	masOwners          = []uint32{0}
 	verifyMasSignature = codesignVerifyMas
+	listMasACLs        = lsACLs
 	masGeteuid         = os.Geteuid
 	adamIDRe           = regexp.MustCompile(`^[0-9]{1,20}$`)
 	homeRe             = regexp.MustCompile(`^/[^\x00-\x1f\x7f]*$`)
@@ -63,31 +65,38 @@ func ValidAdamID(id string) bool {
 
 // BundledMasUsable returns nil when the bundled mas is root-only all the way
 // to / and is signed by PatchMon's Developer ID.
-func BundledMasUsable() error {
+func BundledMasUsable(ctx context.Context) error {
 	if err := rootOnlyPath(bundledMasPath, masOwners...); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return ErrMasNotBundled
 		}
 		return fmt.Errorf("%w: %v", ErrMasUntrusted, err)
 	}
-	if err := verifyMasSignature(bundledMasPath); err != nil {
+	out, err := listMasACLs(ctx, pathChain(bundledMasPath))
+	if err == nil {
+		err = refuseAllowACLs(out)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrMasUntrusted, err)
+	}
+	if err := verifyMasSignature(ctx, bundledMasPath); err != nil {
 		return fmt.Errorf("%w: %v", ErrMasUntrusted, err)
 	}
 	return nil
 }
 
 // PrepareAppStoreUpdates returns the console user that App Store updates run
-// for, or why they cannot run. The user must be an administrator, because mas
-// runs in that user's session.
-func PrepareAppStoreUpdates() (ConsoleUser, error) {
-	return prepareAppStoreUpdates(CurrentConsoleUser, IsAdmin)
+// for, or why they cannot run. mas keeps a real uid of 0 while it handles the
+// user's App Store session, so only an administrator's session is trusted.
+func PrepareAppStoreUpdates(ctx context.Context) (ConsoleUser, error) {
+	return prepareAppStoreUpdates(ctx, CurrentConsoleUser, IsAdmin)
 }
 
-func prepareAppStoreUpdates(console func() (ConsoleUser, error), isAdmin func(ConsoleUser) bool) (ConsoleUser, error) {
+func prepareAppStoreUpdates(ctx context.Context, console func() (ConsoleUser, error), isAdmin func(ConsoleUser) bool) (ConsoleUser, error) {
 	if masGeteuid() != 0 {
 		return ConsoleUser{}, ErrAppStoreNeedsRoot
 	}
-	if err := BundledMasUsable(); err != nil {
+	if err := BundledMasUsable(ctx); err != nil {
 		return ConsoleUser{}, err
 	}
 	cu, err := console()
@@ -110,7 +119,7 @@ func AppStoreUpdateCommand(ctx context.Context, cu ConsoleUser, adamID string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := BundledMasUsable(); err != nil {
+	if err := BundledMasUsable(ctx); err != nil {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, LaunchctlPath, argv...)
@@ -147,12 +156,56 @@ func masUpdateArgs(cu ConsoleUser, mas, adamID string) ([]string, error) {
 	}, nil
 }
 
-func codesignVerifyMas(path string) error {
-	cmd, cancel := boundedCommand(quickTimeout, CodesignPath, "--verify", "--strict", "-R="+MasRequirement, path)
+func codesignVerifyMas(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, quickTimeout)
 	defer cancel()
+	cmd := exec.CommandContext(ctx, CodesignPath, "--verify", "--strict", "-R="+MasRequirement, path)
 	cmd.Env = []string{"PATH=" + masExecPath}
+	cmd.WaitDelay = killDelay
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("code signature check failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func pathChain(path string) []string {
+	var chain []string
+	for p := path; ; p = filepath.Dir(p) {
+		chain = append(chain, p)
+		if filepath.Dir(p) == p {
+			return chain
+		}
+	}
+}
+
+func lsACLs(ctx context.Context, paths []string) (string, error) {
+	if runtime.GOOS != "darwin" {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, quickTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/ls", append([]string{"-lde", "--"}, paths...)...)
+	cmd.Env = []string{"PATH=" + masExecPath, "LC_ALL=C"}
+	cmd.WaitDelay = killDelay
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("could not read access control lists: %w", err)
+	}
+	return string(out), nil
+}
+
+func refuseAllowACLs(lsOut string) error {
+	item := ""
+	for _, line := range strings.Split(lsOut, "\n") {
+		switch {
+		case line == "":
+		case strings.HasPrefix(line, " "):
+			if strings.Contains(line, " allow ") {
+				return fmt.Errorf("an access control list grants access: %s: %s", item, strings.TrimSpace(line))
+			}
+		default:
+			item = line
+		}
 	}
 	return nil
 }
