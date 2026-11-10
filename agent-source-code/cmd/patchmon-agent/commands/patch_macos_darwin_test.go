@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -62,9 +63,12 @@ func TestAppStoreSkipReason(t *testing.T) {
 }
 
 func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
-	old := prepareAppStoreUpdates
-	t.Cleanup(func() { prepareAppStoreUpdates = old })
-	prepareAppStoreUpdates = func(context.Context) (macos.ConsoleUser, error) { return macos.ConsoleUser{}, macos.ErrMasNotBundled }
+	stubAppStore(t,
+		func(context.Context) (macos.ConsoleUser, error) { return macos.ConsoleUser{}, macos.ErrMasNotBundled },
+		func(context.Context, macos.ConsoleUser, string) (*exec.Cmd, error) {
+			t.Fatal("no update may be built without the bundled mas")
+			return nil, nil
+		})
 	var full strings.Builder
 	sink := newStreamSink(nil, "test-run", &full)
 	actions := []packages.MacOSPatchAction{
@@ -90,5 +94,58 @@ func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
 				t.Errorf("got %q want %q", lines[i+1], want)
 			}
 		}
+	}
+}
+
+func stubAppStore(t *testing.T, prepare func(context.Context) (macos.ConsoleUser, error), command func(context.Context, macos.ConsoleUser, string) (*exec.Cmd, error)) {
+	t.Helper()
+	oldPrepare, oldCommand := prepareAppStoreUpdates, appStoreUpdateCommand
+	t.Cleanup(func() { prepareAppStoreUpdates, appStoreUpdateCommand = oldPrepare, oldCommand })
+	prepareAppStoreUpdates, appStoreUpdateCommand = prepare, command
+}
+
+func TestRunMacOSAppStorePerAppRefusal(t *testing.T) {
+	var built []string
+	stubAppStore(t,
+		func(context.Context) (macos.ConsoleUser, error) { return macos.ConsoleUser{Name: "alice"}, nil },
+		func(_ context.Context, _ macos.ConsoleUser, id string) (*exec.Cmd, error) {
+			built = append(built, id)
+			if id == "1" {
+				return nil, errors.New(`invalid App Store app ID "1"`)
+			}
+			return nil, fmt.Errorf("%w: /usr/local is a symlink", macos.ErrMasUntrusted)
+		})
+	var full strings.Builder
+	sink := newStreamSink(nil, "test-run", &full)
+	actions := []packages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}, {Name: "2", ReportName: "Two", Version: "2"}}
+	if failures := runMacOSAppStore(context.Background(), sink, nil, actions, false); len(failures) != 0 {
+		t.Fatalf("refused updates must not fail the run: %v", failures)
+	}
+	sink.Flush()
+	want := "PATCHMON: skipped One: invalid App Store app ID \"1\"\nPATCHMON: skipped Two: " + macos.ErrMasUntrusted.Error() + "\n"
+	if full.String() != want || len(built) != 2 {
+		t.Fatalf("got %q after building %v", full.String(), built)
+	}
+}
+
+func TestRunMacOSAppStoreCancelledWritesNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	stubAppStore(t,
+		func(context.Context) (macos.ConsoleUser, error) {
+			cancel()
+			return macos.ConsoleUser{}, fmt.Errorf("%w: codesign: signal: killed", macos.ErrMasUntrusted)
+		},
+		func(context.Context, macos.ConsoleUser, string) (*exec.Cmd, error) {
+			t.Fatal("no update may be built after cancellation")
+			return nil, nil
+		})
+	var full strings.Builder
+	sink := newStreamSink(nil, "test-run", &full)
+	if failures := runMacOSAppStore(ctx, sink, nil, []packages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}}, false); len(failures) != 0 {
+		t.Fatalf("got failures %v", failures)
+	}
+	sink.Flush()
+	if full.String() != "" {
+		t.Fatalf("a cancelled run must not report an integrity failure: %q", full.String())
 	}
 }

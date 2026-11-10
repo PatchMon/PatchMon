@@ -205,13 +205,19 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 
 const macPatchUnconfirmed = "could not confirm upgrade"
 
-var prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
+var (
+	prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
+	appStoreUpdateCommand  = macos.AppStoreUpdateCommand
+)
 
 func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOSManager, actions []packages.MacOSPatchAction, dryRun bool) []string {
 	if len(actions) == 0 || ctx.Err() != nil {
 		return nil
 	}
 	cu, err := prepareAppStoreUpdates(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err != nil {
 		logger.WithField("error", logutil.Sanitize(err.Error())).Warn("Skipping App Store updates")
 		reason := appStoreSkipReason(err)
@@ -228,18 +234,21 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 		return nil
 	}
 	var failures []string
-	skipped := map[string]bool{}
+	var ran []packages.MacOSPatchAction
 	for _, a := range actions {
 		if ctx.Err() != nil {
 			break
 		}
-		cmd, err := macos.AppStoreUpdateCommand(ctx, cu, a.Name)
+		cmd, err := appStoreUpdateCommand(ctx, cu, a.Name)
+		if ctx.Err() != nil {
+			break
+		}
 		if err != nil {
 			logger.WithField("error", logutil.Sanitize(err.Error())).Warn("Skipping App Store update")
 			sink.WriteString(macPatchSkipped(a.ReportName, appStoreSkipReason(err)))
-			skipped[a.Name] = true
 			continue
 		}
+		ran = append(ran, a)
 		sink.WriteString(formatCmd("mas", "update", a.Name))
 		sink.Flush()
 		if _, err := runStreamingPatchCmd(sink, cmd); err != nil {
@@ -247,12 +256,12 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 			failures = append(failures, "mas update "+a.ReportName+": "+err.Error())
 		}
 	}
+	if len(ran) == 0 {
+		return failures
+	}
 
 	after, _ := mgr.Inventory(false)
-	for _, a := range actions {
-		if skipped[a.Name] {
-			continue
-		}
+	for _, a := range ran {
 		installed := ""
 		for _, e := range after.AppStore {
 			if e.App.AdamID == a.Name {
