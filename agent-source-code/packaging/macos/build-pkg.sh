@@ -4,6 +4,7 @@
 #
 #   VERSION=2.1.0 ./build-pkg.sh
 #   VERSION=2.1.0 SKIP_APP=1 ./build-pkg.sh
+#   VERSION=2.1.0 SKIP_MAS=1 ./build-pkg.sh      # without the bundled mas (mas/build-mas.sh)
 #   VERSION=2.1.0 \
 #     SIGN_APP_IDENTITY="Developer ID Application: Example Ltd (TEAMID)" \
 #     SIGN_INSTALLER_IDENTITY="Developer ID Installer: Example Ltd (TEAMID)" \
@@ -38,6 +39,7 @@ NOTARY_KEY="${NOTARY_KEY:-}"
 NOTARY_KEY_ID="${NOTARY_KEY_ID:-}"
 NOTARY_ISSUER="${NOTARY_ISSUER:-}"
 SKIP_APP="${SKIP_APP:-0}"
+SKIP_MAS="${SKIP_MAS:-0}"
 BINARIES_ONLY="${BINARIES_ONLY:-0}"
 PREBUILT_DIR="${PREBUILT_DIR:-}"
 
@@ -63,6 +65,9 @@ if [ -n "$PREBUILT_DIR" ]; then
     BUILD_TOOLS=""
 else
     BUILD_TOOLS="go make"
+fi
+if [ "$SKIP_MAS" != "1" ] && [ "$BINARIES_ONLY" != "1" ]; then
+    BUILD_TOOLS="$BUILD_TOOLS git swift"
 fi
 for tool in $BUILD_TOOLS lipo codesign pkgbuild pkgutil productbuild plutil ditto xattr perl; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
@@ -129,6 +134,13 @@ AGENT_ROOT="$WORK/agent-root"
 mkdir -p "$AGENT_ROOT"
 chmod 0755 "$AGENT_ROOT"
 install -m 0755 "$BIN" "$AGENT_ROOT/patchmon-agent"
+if [ "$SKIP_MAS" = "1" ]; then
+    echo "==> SKIP_MAS=1: building without mas"
+else
+    SIGN_APP_IDENTITY="$SIGN_APP_IDENTITY" "$MACOS_DIR/mas/build-mas.sh" "$WORK/mas"
+    install -m 0755 "$WORK/mas/mas" "$AGENT_ROOT/mas"
+    install -m 0644 "$WORK/mas/mas-LICENSE" "$AGENT_ROOT/mas-LICENSE"
+fi
 xattr -cr "$AGENT_ROOT"
 
 SCRIPTS="$WORK/scripts"

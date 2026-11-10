@@ -1,6 +1,6 @@
 # macOS installer package
 
-`build-pkg.sh` produces `build/PatchMonAgent.pkg`: a universal (arm64 + x86_64) agent at `/usr/local/libexec/patchmon/patchmon-agent` plus `/Applications/PatchMon Agent.app`. Needs macOS with Xcode command line tools and Go.
+`build-pkg.sh` produces `build/PatchMonAgent.pkg`: a universal (arm64 + x86_64) agent at `/usr/local/libexec/patchmon/patchmon-agent`, the agent's own `mas` at `/usr/local/libexec/patchmon/mas` (with `mas-LICENSE`), plus `/Applications/PatchMon Agent.app`. Needs macOS with Xcode command line tools, Go, and network access to GitHub for `mas`.
 
 ## Build
 
@@ -10,6 +10,9 @@ VERSION=2.1.0 ./build-pkg.sh
 
 # Without the menu-bar app
 VERSION=2.1.0 SKIP_APP=1 ./build-pkg.sh
+
+# Without the bundled mas (App Store updates are then skipped on hosts installed from it)
+VERSION=2.1.0 SKIP_MAS=1 ./build-pkg.sh
 
 # Only the signed per-arch binaries (agent-source-code/build/patchmon-agent-darwin-*), as CI uses for self-update
 VERSION=2.1.0 BINARIES_ONLY=1 ./build-pkg.sh
@@ -67,3 +70,7 @@ pkgutil --payload-files build/PatchMonAgent.pkg
 pkgutil --expand build/PatchMonAgent.pkg /tmp/pm-pkg && lsbom /tmp/pm-pkg/PatchMonAgent-component.pkg/Bom
 pkgutil --check-signature build/PatchMonAgent.pkg
 ```
+
+## Bundled mas
+
+`mas/build-mas.sh` builds the open-source App Store client `mas` from the release pinned in `mas/mas.pin` (repo, version, tag, commit, and the sha256 of its `Package.resolved` and `LICENSE`), as a universal binary signed with identifier `net.patchmon.mas`. With `SIGN_APP_IDENTITY` it signs with the Developer ID (hardened runtime, timestamp) and refuses an identity whose team is not `PatchMonTeamID` in `internal/macos/mas.go`; without one it signs ad-hoc, and the agent then refuses to run it. The agent only ever runs this copy, as root, for an administrator logged in at the screen; see the design notes.
