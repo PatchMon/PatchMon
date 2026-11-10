@@ -254,24 +254,37 @@ const TextBody = ({ config, label, inputRef, discardRef, onSubmit }) => {
 	);
 };
 
-const ChoiceBody = ({ config, label }) => (
-	<fieldset aria-label={`${label} options`} className="flex min-w-0 flex-col">
-		{config.options.map((o) => (
-			<OptionButton
-				key={o.value}
-				radio
-				checked={config.value === o.value}
-				onClick={() => config.onChange(o.value)}
-				label={o.label}
-			/>
-		))}
-		{config.note && (
-			<p className="px-2 pt-2 text-xs text-secondary-500 dark:text-secondary-400">
-				{config.note}
-			</p>
-		)}
-	</fieldset>
-);
+const ChoiceBody = ({ config, label, facetParams, open }) => {
+	const otherFilters = useMemo(() => {
+		const { [config.param]: _own, ...rest } = facetParams || {};
+		return rest;
+	}, [facetParams, config.param]);
+	const { data } = useQuery({
+		...hostFacetQuery(config.facet, otherFilters, ""),
+		enabled: open && Boolean(config.facet),
+		placeholderData: keepPreviousData,
+	});
+	const counts = data?.values
+		? Object.fromEntries(data.values.map((v) => [v.value, v.count]))
+		: null;
+	return (
+		<fieldset aria-label={`${label} options`} className="flex min-w-0 flex-col">
+			{config.options.map((o) => (
+				<OptionButton
+					key={o.value}
+					radio
+					checked={config.value === o.value}
+					onClick={() => config.onChange(o.value)}
+					label={o.label}
+					count={
+						counts && o.value !== "all" ? (counts[o.value] ?? 0) : undefined
+					}
+					muted={counts && o.value !== "all" && !counts[o.value]}
+				/>
+			))}
+		</fieldset>
+	);
+};
 
 const ColumnFilterMenu = ({ label, config, facetParams }) => {
 	const [open, setOpen] = useState(false);
@@ -433,7 +446,12 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 							/>
 						)}
 						{config.kind === "choice" && (
-							<ChoiceBody config={config} label={label} />
+							<ChoiceBody
+								config={config}
+								label={label}
+								facetParams={facetParams}
+								open={open}
+							/>
 						)}
 						<div className="flex items-center justify-between gap-2 border-t border-secondary-200 dark:border-secondary-600 pt-2">
 							<button

@@ -52,26 +52,36 @@ vi.mock("../../utils/api", async (importOriginal) => {
 			getHostFacets: vi.fn(({ column }) =>
 				Promise.resolve({
 					data:
-						column === "group"
+						column === "reporting"
 							? {
 									column,
 									values: [
-										{ value: "g1", count: 4 },
-										{ value: "~none", count: 2 },
+										{ value: "stale", count: 12 },
+										{ value: "reporting", count: 5 },
 									],
 									distinct: 2,
 									truncated: false,
 								}
-							: {
-									column,
-									values: [
-										{ value: "ubuntu", count: 7 },
-										{ value: "debian", count: 3 },
-										{ value: "", count: 1 },
-									],
-									distinct: 3,
-									truncated: false,
-								},
+							: column === "group"
+								? {
+										column,
+										values: [
+											{ value: "g1", count: 4 },
+											{ value: "~none", count: 2 },
+										],
+										distinct: 2,
+										truncated: false,
+									}
+								: {
+										column,
+										values: [
+											{ value: "ubuntu", count: 7 },
+											{ value: "debian", count: 3 },
+											{ value: "", count: 1 },
+										],
+										distinct: 3,
+										truncated: false,
+									},
 				}),
 			),
 			getHostFilterOptions: ok({ osDistribution: [] }),
@@ -309,16 +319,28 @@ describe("Hosts column header filters", () => {
 		);
 	});
 
-	it("drives the Reporting column from the existing status filter", async () => {
-		renderAt("/hosts");
+	it("filters Reporting and Connection on the server with counts", async () => {
+		renderAt("/hosts?connection=offline");
 		await screen.findAllByText("web-01");
+		expect(lastHostsQuery().connection).toBe("offline");
 		fireEvent.click(screen.getByRole("button", { name: "Filter Reporting" }));
 		const dialog = await screen.findByRole("dialog", {
 			name: "Filter Reporting",
 		});
-		fireEvent.click(within(dialog).getByRole("button", { name: "Stale" }));
+		const stale = await within(dialog).findByRole("button", {
+			name: /Stale\s*12/,
+		});
+		expect(
+			within(dialog).getByRole("button", { name: /Overdue\s*0/ }),
+		).toBeTruthy();
+		const facetCall = dashboardAPI.getHostFacets.mock.calls.at(-1)[0];
+		expect(facetCall.column).toBe("reporting");
+		expect(facetCall.connection).toBe("offline");
+		fireEvent.click(stale);
 		await waitFor(() => expect(params().get("status")).toBe("stale"));
-		expect(dashboardAPI.getHostFacets).not.toHaveBeenCalled();
+		await waitFor(() => expect(lastHostsQuery().reporting).toBe("stale"));
+		expect(lastHostsQuery()).toMatchObject({ limit: 50, offset: 0 });
+		expect(lastHostsQuery().status).toBeUndefined();
 	});
 
 	it("clears a column filter from its chip and from Clear all", async () => {
