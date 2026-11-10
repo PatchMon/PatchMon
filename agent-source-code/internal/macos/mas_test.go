@@ -39,10 +39,16 @@ func newMasFixture(t *testing.T) *masFixture {
 	if err := os.WriteFile(f.bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	oldPath, oldOwners, oldVerify, oldEuid, oldACLs := bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs
+	oldPath, oldOwners, oldVerify, oldEuid, oldACLs, oldGroups := bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs, lookupUserGroups
 	t.Cleanup(func() {
-		bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs = oldPath, oldOwners, oldVerify, oldEuid, oldACLs
+		bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs, lookupUserGroups = oldPath, oldOwners, oldVerify, oldEuid, oldACLs, oldGroups
 	})
+	lookupUserGroups = func(uid uint32) ([]string, error) {
+		if uid != alice.UID {
+			return nil, errors.New("unknown user")
+		}
+		return []string{"20", "0", "12", "80"}, nil
+	}
 	bundledMasPath = f.bin
 	masOwners = []uint32{0, uint32(os.Getuid())}
 	listMasACLs = func(_ context.Context, paths []string) (string, error) {
@@ -249,25 +255,20 @@ func TestPrepareAppStoreUpdates(t *testing.T) {
 	f.requireTrustedChain(t)
 	user := func() (ConsoleUser, error) { return alice, nil }
 	nobody := func() (ConsoleUser, error) { return ConsoleUser{}, ErrNoConsoleUser }
-	admin := func(ConsoleUser) bool { return true }
-	standard := func(ConsoleUser) bool { return false }
 
-	if cu, err := prepareAppStoreUpdates(context.Background(), user, admin); err != nil || cu != alice {
-		t.Fatalf("admin console user: %+v %v", cu, err)
+	if cu, err := prepareAppStoreUpdates(context.Background(), user); err != nil || cu != alice {
+		t.Fatalf("console user: %+v %v", cu, err)
 	}
-	if _, err := prepareAppStoreUpdates(context.Background(), user, standard); !errors.Is(err, ErrAppStoreNotAdmin) {
-		t.Errorf("standard user must be refused: %v", err)
-	}
-	if _, err := prepareAppStoreUpdates(context.Background(), nobody, admin); !errors.Is(err, ErrAppStoreNoUser) {
+	if _, err := prepareAppStoreUpdates(context.Background(), nobody); !errors.Is(err, ErrAppStoreNoUser) {
 		t.Errorf("no console user: %v", err)
 	}
 	f.verifyErr = errors.New("bad signature")
-	if _, err := prepareAppStoreUpdates(context.Background(), user, admin); !errors.Is(err, ErrMasUntrusted) {
+	if _, err := prepareAppStoreUpdates(context.Background(), user); !errors.Is(err, ErrMasUntrusted) {
 		t.Errorf("bad signature: %v", err)
 	}
 	f.verifyErr = nil
 	masGeteuid = func() int { return 501 }
-	if _, err := prepareAppStoreUpdates(context.Background(), user, admin); !errors.Is(err, ErrAppStoreNeedsRoot) {
+	if _, err := prepareAppStoreUpdates(context.Background(), user); !errors.Is(err, ErrAppStoreNeedsRoot) {
 		t.Errorf("not root: %v", err)
 	}
 }
@@ -287,6 +288,13 @@ func TestAppStoreUpdateCommand(t *testing.T) {
 	}
 	if f.verifyRuns != 1 {
 		t.Errorf("the signature must be checked before each update, ran %d", f.verifyRuns)
+	}
+	cred := cmd.SysProcAttr.Credential
+	if cred == nil || cred.Uid != 0 || cred.Gid != 0 || !reflect.DeepEqual(cred.Groups, []uint32{20, 12, 80}) || cmd.SysProcAttr.Setsid {
+		t.Errorf("mas must start as root with only the user's supplementary groups (never wheel), got %+v", cmd.SysProcAttr)
+	}
+	if _, err := AppStoreUpdateCommand(context.Background(), ConsoleUser{Name: "bob", UID: 502, GID: 20, Home: "/Users/bob"}, "361285480"); !errors.Is(err, ErrAppStoreNoUser) {
+		t.Errorf("a user whose groups cannot be read must be refused: %v", err)
 	}
 
 	if _, err := AppStoreUpdateCommand(context.Background(), alice, "--force"); err == nil {
@@ -362,5 +370,12 @@ func TestLsACLsOnSystemPaths(t *testing.T) {
 	}
 	if err := refuseAllowACLs(out); err != nil {
 		t.Errorf("system paths should have no allow ACLs: %v", err)
+	}
+}
+
+func TestLookupUserGroupsForCurrentUser(t *testing.T) {
+	ids, err := lookupUserGroups(uint32(os.Getuid()))
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("got %v %v", ids, err)
 	}
 }

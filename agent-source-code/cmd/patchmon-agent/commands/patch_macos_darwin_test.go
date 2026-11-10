@@ -51,7 +51,6 @@ func TestAppStoreSkipReason(t *testing.T) {
 	cases := map[error]string{
 		macos.ErrMasNotBundled: "App Store updates need the latest PatchMon Agent package installed",
 		fmt.Errorf("%w: /x is a symlink", macos.ErrMasUntrusted): macos.ErrMasUntrusted.Error(),
-		macos.ErrAppStoreNotAdmin:                                "App Store updates need an administrator logged in at the Mac",
 		macos.ErrAppStoreNoUser:                                  "App Store updates need a user logged in at the Mac",
 		errors.New(`invalid App Store app ID "x"`):               `invalid App Store app ID "x"`,
 	}

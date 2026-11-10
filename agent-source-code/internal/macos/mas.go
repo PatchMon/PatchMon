@@ -40,7 +40,6 @@ const (
 	ErrMasNotBundled     AppStoreUnavailable = "App Store updates need the latest PatchMon Agent package installed"
 	ErrMasUntrusted      AppStoreUnavailable = "App Store updates are off because the bundled mas failed its integrity check"
 	ErrAppStoreNoUser    AppStoreUnavailable = "App Store updates need a user logged in at the Mac"
-	ErrAppStoreNotAdmin  AppStoreUnavailable = "App Store updates need an administrator logged in at the Mac"
 	ErrAppStoreNeedsRoot AppStoreUnavailable = "App Store updates need the agent to run as root"
 )
 
@@ -86,13 +85,12 @@ func BundledMasUsable(ctx context.Context) error {
 }
 
 // PrepareAppStoreUpdates returns the console user that App Store updates run
-// for, or why they cannot run. mas keeps a real uid of 0 while it handles the
-// user's App Store session, so only an administrator's session is trusted.
+// for, or why they cannot run.
 func PrepareAppStoreUpdates(ctx context.Context) (ConsoleUser, error) {
-	return prepareAppStoreUpdates(ctx, CurrentConsoleUser, IsAdmin)
+	return prepareAppStoreUpdates(ctx, CurrentConsoleUser)
 }
 
-func prepareAppStoreUpdates(ctx context.Context, console func() (ConsoleUser, error), isAdmin func(ConsoleUser) bool) (ConsoleUser, error) {
+func prepareAppStoreUpdates(ctx context.Context, console func() (ConsoleUser, error)) (ConsoleUser, error) {
 	if masGeteuid() != 0 {
 		return ConsoleUser{}, ErrAppStoreNeedsRoot
 	}
@@ -102,9 +100,6 @@ func prepareAppStoreUpdates(ctx context.Context, console func() (ConsoleUser, er
 	cu, err := console()
 	if err != nil {
 		return ConsoleUser{}, ErrAppStoreNoUser
-	}
-	if !isAdmin(cu) {
-		return ConsoleUser{}, ErrAppStoreNotAdmin
 	}
 	return cu, nil
 }
@@ -119,10 +114,15 @@ func AppStoreUpdateCommand(ctx context.Context, cu ConsoleUser, adamID string) (
 	if err != nil {
 		return nil, err
 	}
+	attr, err := masSysProcAttr(cu)
+	if err != nil {
+		return nil, err
+	}
 	if err := BundledMasUsable(ctx); err != nil {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, LaunchctlPath, argv...)
+	cmd.SysProcAttr = attr
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=" + masExecPath}
 	cmd.WaitDelay = killDelay
