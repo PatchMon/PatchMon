@@ -55,6 +55,7 @@ import {
 	ConfigVersionValue,
 	HostIdentityBanners,
 } from "../components/host/HostIdentity";
+import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import PageHeader, {
@@ -2152,6 +2153,8 @@ const HostDetail = () => {
 				canManage={canManageHosts()}
 				onRegenerateCredentials={() => setShowCredentialsModal(true)}
 			/>
+
+			<InstallWarningBanner host={host} />
 
 			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
 				<StatPill

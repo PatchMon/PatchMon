@@ -12,10 +12,33 @@ permissions:
   contents: read
 
 jobs:
-  darwin:
-    name: Build and codesign the darwin agents
+  mas:
+    name: Build mas without signing secrets
     if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Build mas from mas.pin
+        run: ./agent-source-code/packaging/macos/mas/build-mas.sh build "$RUNNER_TEMP/mas"
+
+      - name: Upload the unsigned mas
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mas-unsigned
+          path: ${{ runner.temp }}/mas/
+          if-no-files-found: error
+
+  darwin:
+    name: Build and codesign the darwin agents
+    needs: mas
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    environment: macos-signing
     steps:
       - name: Check out the tag
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -84,6 +107,12 @@ jobs:
           done
           codesign -dv "$RUNNER_TEMP"/darwin/* 2>&1 | grep -E '^(Executable|Identifier|Format|Authority|TeamIdentifier|CodeDirectory)'
 
+      - name: Download the unsigned mas
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mas-unsigned
+          path: ${{ runner.temp }}/mas
+
       - name: Build, sign and notarise PatchMonAgent.pkg from the codesigned agents
         env:
           TAG: ${{ github.ref_name }}
@@ -95,7 +124,7 @@ jobs:
           [ -n "$KEY_P8" ] && [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ] || { echo "::error::the notary secrets are not set"; exit 1; }
           ( umask 077; printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/notary.p8" )
           before="$(shasum -a 256 "$RUNNER_TEMP"/darwin/*)"
-          VERSION="${TAG#v}" PREBUILT_DIR="$RUNNER_TEMP/darwin" NOTARY_KEY="$RUNNER_TEMP/notary.p8" \
+          VERSION="${TAG#v}" PREBUILT_DIR="$RUNNER_TEMP/darwin" PREBUILT_MAS_DIR="$RUNNER_TEMP/mas" NOTARY_KEY="$RUNNER_TEMP/notary.p8" \
             ./agent-source-code/packaging/macos/build-pkg.sh
           rm -f "$RUNNER_TEMP/notary.p8"
           [ "$(shasum -a 256 "$RUNNER_TEMP"/darwin/*)" = "$before" ] || { echo "::error::building the pkg changed the codesigned agents"; exit 1; }

@@ -1,6 +1,6 @@
 # macOS installer package
 
-`build-pkg.sh` produces `build/PatchMonAgent.pkg`: a universal (arm64 + x86_64) agent at `/usr/local/libexec/patchmon/patchmon-agent` plus `/Applications/PatchMon Agent.app`. Needs macOS with Xcode command line tools and Go.
+`build-pkg.sh` produces `build/PatchMonAgent.pkg`: a universal (arm64 + x86_64) agent at `/usr/local/libexec/patchmon/patchmon-agent`, the agent's own `mas` at `/usr/local/libexec/patchmon/mas` (with `mas-LICENSE`), plus `/Applications/PatchMon Agent.app`. Needs macOS with Xcode command line tools, Go, and network access to GitHub for `mas`.
 
 ## Build
 
@@ -10,6 +10,9 @@ VERSION=2.1.0 ./build-pkg.sh
 
 # Without the menu-bar app
 VERSION=2.1.0 SKIP_APP=1 ./build-pkg.sh
+
+# Without the bundled mas (App Store updates are then skipped on hosts installed from it)
+VERSION=2.1.0 SKIP_MAS=1 ./build-pkg.sh
 
 # Only the signed per-arch binaries (agent-source-code/build/patchmon-agent-darwin-*), as CI uses for self-update
 VERSION=2.1.0 BINARIES_ONLY=1 ./build-pkg.sh
@@ -67,3 +70,7 @@ pkgutil --payload-files build/PatchMonAgent.pkg
 pkgutil --expand build/PatchMonAgent.pkg /tmp/pm-pkg && lsbom /tmp/pm-pkg/PatchMonAgent-component.pkg/Bom
 pkgutil --check-signature build/PatchMonAgent.pkg
 ```
+
+## Bundled mas
+
+`mas/build-mas.sh build <dir>` builds the open-source App Store client `mas` from the release pinned in `mas/mas.pin` (repo, version, tag, commit, and the sha256 of its `Package.resolved` and `LICENSE`) as an unsigned universal binary, after applying `mas/mas-patchmon.patch` (sha256 pinned in `mas.pin`; the build fails unless it applies cleanly). The patch removes upstream's warnings-as-errors setting, the installer fallback, which PatchMon does not use, and the Spotlight auto-indexing that spawned `mdimport`. The build then refuses source that still has either, or that changes privileges, spawns processes or names a system binary outside seven reviewed files, and both modes refuse a binary that lacks the pinned commit or the patch's error text, or still contains `/usr/sbin/installer` or `/usr/bin/mdimport`. The patch ships in the package as `mas-patchmon.patch` beside `mas-LICENSE`. It needs no secrets, so CI runs it in a job of its own. `mas/build-mas.sh sign <dir>` signs it with identifier `net.patchmon.mas`: with `SIGN_APP_IDENTITY` as Developer ID (hardened runtime, timestamp), refusing an identity whose team is not `PatchMonTeamID` in `internal/macos/mas.go`; without one ad-hoc, which the agent refuses to run. `build-pkg.sh` builds and signs it unless `PREBUILT_MAS_DIR` points at a `build` output, in which case it only signs. The agent only ever runs this copy, as root, for the user logged in at the screen; see the design notes.

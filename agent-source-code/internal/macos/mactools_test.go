@@ -68,13 +68,10 @@ func TestParseHomebrewRelease(t *testing.T) {
 
 type fakeTools struct {
 	notAdmin     bool
-	masErrUsable error
-	brew, mas    bool
+	brew         bool
 	console      bool
 	brewErr      error
-	masErr       error
 	brewInstalls int
-	masInstalls  int
 	now          time.Time
 	statuses     []MacToolsStatus
 	failurePath  string
@@ -83,28 +80,19 @@ type fakeTools struct {
 func (f *fakeTools) installer() *MacToolsInstaller {
 	return &MacToolsInstaller{
 		BrewPresent: func() bool { return f.brew },
-		MasPresent:  func() bool { return f.mas },
 		ConsoleUser: func() (ConsoleUser, error) {
 			if !f.console {
 				return ConsoleUser{}, ErrNoConsoleUser
 			}
 			return ConsoleUser{Name: "alice", UID: 501, Home: "/Users/alice"}, nil
 		},
-		IsAdmin:   func(ConsoleUser) bool { return !f.notAdmin },
-		MasUsable: func() error { return f.masErrUsable },
+		IsAdmin: func(ConsoleUser) bool { return !f.notAdmin },
 		InstallHomebrew: func(context.Context) error {
 			f.brewInstalls++
 			if f.brewErr == nil {
 				f.brew = true
 			}
 			return f.brewErr
-		},
-		InstallMas: func(context.Context) error {
-			f.masInstalls++
-			if f.masErr == nil {
-				f.mas = true
-			}
-			return f.masErr
 		},
 		Now:         func() time.Time { return f.now },
 		FailurePath: f.failurePath,
@@ -116,17 +104,17 @@ func newFakeTools(t *testing.T) *fakeTools {
 	return &fakeTools{console: true, now: time.Date(2026, 10, 15, 9, 0, 0, 0, time.UTC), failurePath: filepath.Join(t.TempDir(), "failure.json")}
 }
 
-func TestMacToolsInstallsBoth(t *testing.T) {
+func TestMacToolsInstallsHomebrew(t *testing.T) {
 	f := newFakeTools(t)
 	st := f.installer().Run(context.Background())
-	if st.Homebrew != ToolInstalled || st.Mas != ToolInstalled || st.LastError != "" || f.brewInstalls != 1 || f.masInstalls != 1 {
-		t.Fatalf("got %+v, installs %d/%d", st, f.brewInstalls, f.masInstalls)
+	if st.Homebrew != ToolInstalled || st.LastError != "" || f.brewInstalls != 1 {
+		t.Fatalf("got %+v, installs %d", st, f.brewInstalls)
 	}
 	if f.statuses[0].Homebrew != ToolInstalling {
 		t.Errorf("installing state not reported first: %+v", f.statuses)
 	}
 	st = f.installer().Run(context.Background())
-	if f.brewInstalls != 1 || f.masInstalls != 1 || st.Homebrew != ToolInstalled {
+	if f.brewInstalls != 1 || st.Homebrew != ToolInstalled {
 		t.Error("a second run must not reinstall")
 	}
 }
@@ -135,7 +123,7 @@ func TestMacToolsDefersWithoutConsoleUser(t *testing.T) {
 	f := newFakeTools(t)
 	f.console = false
 	st := f.installer().Run(context.Background())
-	if f.brewInstalls != 0 || f.masInstalls != 0 || st.Homebrew != ToolMissing || !strings.Contains(st.LastError, "log in") {
+	if f.brewInstalls != 0 || st.Homebrew != ToolMissing || !strings.Contains(st.LastError, "log in") {
 		t.Fatalf("got %+v", st)
 	}
 	if _, err := os.Stat(f.failurePath); err == nil {
@@ -151,7 +139,7 @@ func TestMacToolsFailureWindow(t *testing.T) {
 	f := newFakeTools(t)
 	f.brewErr = errors.New("download failed")
 	st := f.installer().Run(context.Background())
-	if st.Homebrew != ToolFailed || st.LastError != "download failed" || f.masInstalls != 0 {
+	if st.Homebrew != ToolFailed || st.LastError != "download failed" {
 		t.Fatalf("got %+v", st)
 	}
 	f.now = f.now.Add(23 * time.Hour)
@@ -160,7 +148,7 @@ func TestMacToolsFailureWindow(t *testing.T) {
 	}
 	f.now = f.now.Add(2 * time.Hour)
 	f.brewErr = nil
-	if st := f.installer().Run(context.Background()); f.brewInstalls != 2 || st.Homebrew != ToolInstalled || st.Mas != ToolInstalled || st.LastError != "" {
+	if st := f.installer().Run(context.Background()); f.brewInstalls != 2 || st.Homebrew != ToolInstalled || st.LastError != "" {
 		t.Fatalf("should retry after 24 h: %+v", st)
 	}
 	if _, err := os.Stat(f.failurePath); err == nil {
@@ -168,19 +156,19 @@ func TestMacToolsFailureWindow(t *testing.T) {
 	}
 }
 
-func TestMacToolsMasOnly(t *testing.T) {
+func TestMacToolsSnapshotFailure(t *testing.T) {
 	f := newFakeTools(t)
-	f.brew, f.console = true, false
-	f.masErr = errors.New("brew install mas: exit 1")
-	st := f.installer().Run(context.Background())
-	if f.brewInstalls != 0 || f.masInstalls != 1 || st.Homebrew != ToolInstalled || st.Mas != ToolFailed {
-		t.Fatalf("mas needs no console user: %+v", st)
-	}
-	if snap := f.installer().Snapshot(true); snap.Mas != ToolFailed || snap.LastError == "" {
+	f.brewErr = errors.New("download failed")
+	f.installer().Run(context.Background())
+	if snap := f.installer().Snapshot(true); snap.Homebrew != ToolFailed || snap.LastError == "" {
 		t.Errorf("snapshot should show the failure: %+v", snap)
 	}
-	if snap := f.installer().Snapshot(false); snap.Requested || snap.LastError != "" || snap.Mas != ToolMissing {
+	if snap := f.installer().Snapshot(false); snap.Requested || snap.LastError != "" || snap.Homebrew != ToolMissing {
 		t.Errorf("unrequested snapshot: %+v", snap)
+	}
+	f.brew = true
+	if snap := f.installer().Snapshot(true); snap.Homebrew != ToolInstalled || snap.LastError != "" {
+		t.Errorf("installed Homebrew must not show an old failure: %+v", snap)
 	}
 }
 
@@ -223,15 +211,5 @@ func TestMacToolsRateLimitRetriesHourly(t *testing.T) {
 	f.brewErr = nil
 	if st := f.installer().Run(context.Background()); f.brewInstalls != 2 || st.Homebrew != ToolInstalled {
 		t.Fatalf("should retry after an hour: %+v", st)
-	}
-}
-
-func TestMacToolsUnusableMas(t *testing.T) {
-	f := newFakeTools(t)
-	f.brew, f.mas = true, true
-	f.masErrUsable = errors.New("mas at /usr/local/bin/mas is not trusted: /usr/local/bin is writable by a group other than admin")
-	st := f.installer().Run(context.Background())
-	if st.Mas != ToolFailed || !strings.Contains(st.LastError, "not trusted") || f.masInstalls != 0 {
-		t.Fatalf("unusable mas must be failed without reinstalling: %+v installs %d", st, f.masInstalls)
 	}
 }

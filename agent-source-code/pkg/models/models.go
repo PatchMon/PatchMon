@@ -132,6 +132,7 @@ type ReportPayload struct {
 	NetworkInterfaces []NetworkInterface `json:"networkInterfaces"`
 	ExecutionTime     float64            `json:"executionTime"` // Collection time in seconds
 	NeedsReboot       bool               `json:"needsReboot"`
+	InstallWarning    *string            `json:"installWarning,omitempty"`
 	RebootReason      string             `json:"rebootReason,omitempty"`
 	PackageManager    string             `json:"packageManager,omitempty"`
 	// Sections, when set, restricts which top-level blocks the server
@@ -187,6 +188,8 @@ type PingMetrics struct {
 	LoadAverage  []float64  `json:"loadAverage,omitempty"`
 	NeedsReboot  *bool      `json:"needsReboot,omitempty"`
 	RebootReason *string    `json:"rebootReason,omitempty"`
+	// InstallWarning: nil on platforms that do not check; empty clears it.
+	InstallWarning *string `json:"installWarning,omitempty"`
 }
 
 // PingRequest is the agent's check-in body. All fields optional.

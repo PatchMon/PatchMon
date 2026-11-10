@@ -16,6 +16,7 @@ import (
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/packages"
+	"patchmon-agent/internal/privileged"
 )
 
 func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool, scope packages.MacOSPatchScope) error {
@@ -205,16 +206,33 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 
 const macPatchUnconfirmed = "could not confirm upgrade"
 
-const masUnavailable = "update via the App Store (mas not installed or not signed in)"
+var (
+	prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
+	appStoreUpdateCommand  = macos.AppStoreUpdateCommand
+	appStoreDropRoot       = func() bool {
+		pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
+		return pol.MacOSMasDropRoot
+	}
+)
+
+func unprivilegedAppStoreCommand(ctx context.Context, cu macos.ConsoleUser, adamID string) (*exec.Cmd, error) {
+	return macos.AppStoreUnprivilegedCommand(ctx, cu, adamID, macAgentBinary)
+}
 
 func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOSManager, actions []packages.MacOSPatchAction, dryRun bool) []string {
 	if len(actions) == 0 || ctx.Err() != nil {
 		return nil
 	}
-	mas, cu, ok := masReady(ctx)
-	if !ok {
+	cu, err := prepareAppStoreUpdates(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		logger.WithField("error", logutil.Sanitize(err.Error())).Warn("Skipping App Store updates")
+		reason := appStoreSkipReason(err)
+		sink.WriteString(reason + "\n")
 		for _, a := range actions {
-			sink.WriteString(macPatchSkipped(a.ReportName, masUnavailable))
+			sink.WriteString(macPatchSkipped(a.ReportName, reason))
 		}
 		return nil
 	}
@@ -224,16 +242,30 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 		}
 		return nil
 	}
+	build := appStoreUpdateCommand
+	if ctx.Err() != nil {
+		return nil
+	}
+	if appStoreDropRoot() {
+		sink.WriteString("App Store updates run without root (macos_mas_drop_root in /etc/patchmon/policy.yaml)\n")
+		build = unprivilegedAppStoreCommand
+	}
 	var failures []string
+	var ran []packages.MacOSPatchAction
 	for _, a := range actions {
 		if ctx.Err() != nil {
 			break
 		}
-		cmd, err := macos.ConsoleUserCommand(ctx, cu, mas, "update", a.Name)
+		cmd, err := build(ctx, cu, a.Name)
+		if ctx.Err() != nil {
+			break
+		}
 		if err != nil {
-			sink.WriteString(macPatchSkipped(a.ReportName, masUnavailable))
+			logger.WithField("error", logutil.Sanitize(err.Error())).Warn("Skipping App Store update")
+			sink.WriteString(macPatchSkipped(a.ReportName, appStoreSkipReason(err)))
 			continue
 		}
+		ran = append(ran, a)
 		sink.WriteString(formatCmd("mas", "update", a.Name))
 		sink.Flush()
 		if _, err := runStreamingPatchCmd(sink, cmd); err != nil {
@@ -241,9 +273,12 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 			failures = append(failures, "mas update "+a.ReportName+": "+err.Error())
 		}
 	}
+	if len(ran) == 0 {
+		return failures
+	}
 
 	after, _ := mgr.Inventory(false)
-	for _, a := range actions {
+	for _, a := range ran {
 		installed := ""
 		for _, e := range after.AppStore {
 			if e.App.AdamID == a.Name {
@@ -262,24 +297,12 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 	return failures
 }
 
-// `mas account` is unsupported from macOS 12, so a successful `mas outdated`
-// in the console user's session stands in for a sign-in check.
-func masReady(ctx context.Context) (string, macos.ConsoleUser, bool) {
-	cu, err := macos.CurrentConsoleUser()
-	if err != nil {
-		return "", macos.ConsoleUser{}, false
+func appStoreSkipReason(err error) string {
+	var reason macos.AppStoreUnavailable
+	if errors.As(err, &reason) {
+		return reason.Error()
 	}
-	mas, ok := macos.MasPath(cu.UID)
-	if !ok {
-		return "", macos.ConsoleUser{}, false
-	}
-	actx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd, err := macos.ConsoleUserCommand(actx, cu, mas, "outdated")
-	if err != nil || cmd.Run() != nil {
-		return "", macos.ConsoleUser{}, false
-	}
-	return mas, cu, true
+	return err.Error()
 }
 
 // The server reads the last field of these lines as the version, so it is never empty.

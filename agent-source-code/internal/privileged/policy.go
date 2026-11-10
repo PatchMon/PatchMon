@@ -29,6 +29,8 @@ type Policy struct {
 	AllowDockerSocket bool
 	// AllowRemoteSCAPFetch lets OpenSCAP fetch remote resources referenced by content.
 	AllowRemoteSCAPFetch bool
+	// MacOSMasDropRoot runs the bundled mas fully as the console user (experimental, macOS only).
+	MacOSMasDropRoot bool
 	// RevocationURL is an HTTPS URL the helper polls for root-signed key bundles; empty disables it.
 	RevocationURL string
 	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
@@ -122,7 +124,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				continue
 			}
 			p.RevocationURL = u
-		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch":
+		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -138,6 +140,8 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.AllowDockerSocket, p.DockerSocketSet = b, true
 			case "allow_remote_scap_fetch":
 				p.AllowRemoteSCAPFetch = b
+			case "macos_mas_drop_root":
+				p.MacOSMasDropRoot = b
 			}
 		default:
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))

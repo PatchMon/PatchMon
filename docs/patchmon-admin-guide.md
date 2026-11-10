@@ -1883,7 +1883,7 @@ macOS hosts are patched from the same places as other hosts: Host Detail, the Pa
 | Homebrew casks | `brew upgrade --cask`, run as the prefix owner | Casks that install through a macOS installer package are report-only; pinned casks are skipped |
 | Apple updates that need no restart (for example Safari or Command Line Tools) | `softwareupdate --install <label> --agree-to-license` | Installing accepts Apple's licence terms on your behalf |
 | macOS updates that need a restart | Nothing | Report-only: install them from System Settings or your MDM |
-| Mac App Store apps | `mas update <app ID>`, run as the user logged in at the Mac's screen | Experimental. Only when `mas` is installed and that user is signed in to the App Store; otherwise report-only |
+| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Experimental. Only when the PatchMon Agent package is installed and the logged-in user is an administrator signed in to the App Store; otherwise report-only |
 
 Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
 
@@ -1893,13 +1893,13 @@ When a cask has the same name as an installed formula, the cask is listed as `<t
 
 App Store apps carry an **App Store** badge on the Packages page and on the package's own page. An app whose name clashes with a Homebrew package or Apple update is listed as `<name> (App Store)`. Whether an app is outdated comes from Apple's App Store lookup, which a Mac's administrator can turn off; with it off, App Store apps are listed but never shown as outdated. An app whose newer version needs a later macOS is listed with a note and is not counted as outdated.
 
-When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when mas is installed and signed in on the Mac. Otherwise, update these apps through the App Store." Without `mas`, the run skips each app with `update via the App Store (mas not installed or not signed in)`. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
+When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when the PatchMon Agent package is installed and an administrator is logged in at the Mac and signed in to the App Store. Otherwise, update these apps through the App Store." When that is not the case, the run prints one line saying why, reports each App Store app as skipped with the same reason, and still counts the Homebrew and Apple updates it installed. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
 
 The agent never runs Homebrew as root. Casks that run an installer package ask for an administrator, which the prefix owner cannot provide, so the agent leaves them alone.
 
 ##### Patch all
 
-Patch all upgrades every outdated Homebrew formula and cask except pinned and installer-package casks, installs every Apple update that needs no restart, and updates every outdated App Store app (when `mas` is ready). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
+Patch all upgrades every outdated Homebrew formula and cask except pinned and installer-package casks, installs every Apple update that needs no restart, and updates every outdated App Store app (when App Store updates can run on that Mac). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
 
 ##### Validate first
 
@@ -1922,8 +1922,13 @@ Each package ends with a line the server uses to fill in the run's affected pack
 | `Homebrew is not usable: …` | No Homebrew at `/opt/homebrew` or `/usr/local`, or its prefix is owned by root |
 | `upgrade did not complete` | Homebrew ran but the package is still outdated |
 | `could not confirm the upgrade` | The agent could not read the inventory after upgrading |
-| `update via the App Store (mas not installed or not signed in)` | An App Store app, and `mas` is missing or the logged-in user is not signed in to the App Store |
-| `mas update failed: …` | `mas` ran but returned an error |
+| `App Store updates need the latest PatchMon Agent package installed` | The agent was installed without the package (script-only install) or from a package older than this feature. Install the current `PatchMonAgent.pkg` |
+| `App Store updates need a user logged in at the Mac` | Nobody is logged in at the screen |
+| `App Store updates need an administrator to be logged in` | The user logged in at the screen is a standard user. App Store updates run only for administrators |
+| `App Store updates need the agent to run as root` | The agent is not running as its LaunchDaemon |
+| `App Store updates are off because the bundled mas failed its integrity check` | The agent's `mas`, or a directory above it, is not owned by root, is a symlink, can be written by a group or by others (including through an access control list), or `mas` is not signed by PatchMon. The agent log has the detail; reinstall the package |
+| `update via the App Store (mas not installed or not signed in)` | Reported by older agents |
+| `mas update failed: …` | `mas` ran but returned an error, for example because the user is not signed in to the App Store, or because the App Store could not install the update itself (update that app in the App Store) |
 | `no App Store ID; update via the App Store` | The agent could not read the app's App Store ID |
 | `App Store update requires macOS …` | The newer version needs a later macOS than the Mac runs |
 | `App Store version check is low confidence for this app` | Apple's answer may describe another platform's version, so the app is not treated as outdated |

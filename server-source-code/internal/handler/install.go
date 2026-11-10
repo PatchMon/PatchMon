@@ -444,6 +444,9 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Ping failed"})
 			return
 		}
+		if err := h.hosts.SetInstallWarning(r.Context(), checkin.ID, req.Metrics.InstallWarning); err != nil {
+			slog.Error("failed to update host install warning", "host_id", checkin.ID, "error", err)
+		}
 	} else {
 		// Legacy heartbeat: just bump last_update.
 		if err := h.hosts.UpdatePing(r.Context(), checkin.ID); err != nil {

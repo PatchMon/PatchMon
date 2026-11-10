@@ -391,20 +391,50 @@ jobs:
 
   # Signing secrets are withheld from pull_request_target so fork code is never
   # signed with the Developer ID. Release publish runs take darwin agents from the draft.
-  build-macos-pkg:
-    name: Build macOS binaries and installer package
+  build-macos-mas:
+    name: Build mas without signing secrets
     runs-on: macos-latest
     continue-on-error: true
+    permissions:
+      contents: read
     if: |
       !inputs.release_publish && (
+      github.event_name != 'pull_request_target' ||
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
+          persist-credentials: false
+
+      - name: Build mas from mas.pin
+        run: ./agent-source-code/packaging/macos/mas/build-mas.sh build "$RUNNER_TEMP/mas"
+
+      - name: Upload the unsigned mas
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mas-unsigned
+          path: ${{ runner.temp }}/mas/
+          if-no-files-found: error
+
+  build-macos-pkg:
+    name: Build macOS binaries and installer package
+    needs: build-macos-mas
+    runs-on: macos-latest
+    continue-on-error: true
+    environment: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'macos-signing' || '' }}
+    if: |
+      !cancelled() && !inputs.release_publish && (
       github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
       (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
     env:
       AGENT_EDGE_KEYS: ${{ github.ref_type != 'tag' && github.event_name != 'pull_request_target' && '1' || '' }}
       AGENT_PREVIEW_KEYS: ${{ github.ref_type != 'tag' && github.event_name == 'pull_request_target' && '1' || '' }}
-      HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
-      HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
+      HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
+      HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -424,7 +454,7 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
         with:
           go-version-file: 'agent-source-code/go.mod'
-          cache-dependency-path: 'agent-source-code/go.sum'
+          cache: false
 
       - name: Refuse to ship unsigned macOS artefacts on a release tag
         if: github.ref_type == 'tag' && (env.HAS_SIGNING != 'true' || env.HAS_NOTARY != 'true')
@@ -501,9 +531,18 @@ jobs:
           path: darwin-prebuilt/
           if-no-files-found: error
 
+      - name: Download the unsigned mas
+        if: needs.build-macos-mas.result == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mas-unsigned
+          path: ${{ runner.temp }}/mas
+
       - name: Build PatchMonAgent.pkg
+        if: needs.build-macos-mas.result == 'success'
         env:
           VERSION: ${{ steps.ctx.outputs.version }}
+          PREBUILT_MAS_DIR: ${{ runner.temp }}/mas
         run: ./agent-source-code/packaging/macos/build-pkg.sh
 
       - name: Remove signing material

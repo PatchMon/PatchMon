@@ -117,3 +117,15 @@ func TestRevocationURLIsOffByDefault(t *testing.T) {
 		t.Fatalf("trust.update refused in report-only: %v", err)
 	}
 }
+
+func TestParsePolicyMacOSMasDropRoot(t *testing.T) {
+	if p, _ := ParsePolicy([]byte("mode: full\n")); p.MacOSMasDropRoot {
+		t.Error("macos_mas_drop_root must default to false")
+	}
+	if p, w := ParsePolicy([]byte("macos_mas_drop_root: true\n")); !p.MacOSMasDropRoot || len(w) != 0 {
+		t.Errorf("got %+v %v", p, w)
+	}
+	if p, _ := ParsePolicy([]byte("macos_mas_drop_root: \"yes\"\n")); p.MacOSMasDropRoot || p.Mode != ModeReportOnly {
+		t.Errorf("a non-boolean must be refused: %+v", p)
+	}
+}
