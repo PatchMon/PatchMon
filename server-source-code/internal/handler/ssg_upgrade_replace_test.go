@@ -38,7 +38,7 @@ func TestReplaceDeadSSGUpgrade(t *testing.T) {
 	if _, err := client.Enqueue(mk("h1", "0.1.82")); !errors.Is(err, asynq.ErrDuplicateTask) {
 		t.Fatalf("second enqueue: %v, want ErrDuplicateTask", err)
 	}
-	live, info, err := h.replaceDeadSSGUpgrade(mk("h1", "0.1.82"), "h1")
+	live, info, err := h.replaceDeadSSGUpgrade(mk("h1", "0.1.82"), "h1", "")
 	if live != pending || info != nil || err != nil {
 		t.Fatalf("pending upgrade: live=%q info=%v err=%v, want the pending task reported as already queued", live, info, err)
 	}
@@ -51,7 +51,7 @@ func TestReplaceDeadSSGUpgrade(t *testing.T) {
 		}
 	}
 
-	live, info, err = h.replaceDeadSSGUpgrade(mk("h1", "0.1.82"), "h1")
+	live, info, err = h.replaceDeadSSGUpgrade(mk("h1", "0.1.82"), "h1", "")
 	if live != "" || err != nil || info == nil || info.ID == pending {
 		t.Fatalf("archived upgrade: live=%q info=%v err=%v, want a new upgrade queued", live, info, err)
 	}
@@ -64,7 +64,17 @@ func TestReplaceDeadSSGUpgrade(t *testing.T) {
 		}
 	}
 
-	if _, _, err := (&ComplianceHandler{queueClient: client}).replaceDeadSSGUpgrade(mk("h3", "0.1.82"), "h3"); !errors.Is(err, asynq.ErrDuplicateTask) {
+	otherContext, err := queue.NewSSGUpgradeTask(queue.SSGUpgradePayload{HostID: "h4", ApiID: "api-h4", Host: "other.example.com", SSGVersion: "0.1.82"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := enqueue(otherContext)
+	live, info, err = h.replaceDeadSSGUpgrade(mk("h4", "0.1.82"), "h4", "")
+	if live == foreign || err != nil || info == nil {
+		t.Fatalf("same host ID in another context: live=%q info=%v err=%v, want it ignored and an upgrade queued here", live, info, err)
+	}
+
+	if _, _, err := (&ComplianceHandler{queueClient: client}).replaceDeadSSGUpgrade(mk("h3", "0.1.82"), "h3", ""); !errors.Is(err, asynq.ErrDuplicateTask) {
 		t.Errorf("no inspector: err=%v, want ErrDuplicateTask", err)
 	}
 }

@@ -1502,11 +1502,11 @@ func (h *ComplianceHandler) enqueueScan(task *asynq.Task, hostID string) (*asynq
 
 // replaceDeadSSGUpgrade handles a uniqueness lock still held by an archived ssg_upgrade, which would otherwise make
 // the host's upgrades report "already queued" until the lock expires. It returns the live task's ID when one exists.
-func (h *ComplianceHandler) replaceDeadSSGUpgrade(task *asynq.Task, hostID string) (string, *asynq.TaskInfo, error) {
+func (h *ComplianceHandler) replaceDeadSSGUpgrade(task *asynq.Task, hostID, contextHost string) (string, *asynq.TaskInfo, error) {
 	if h.queueInspector == nil {
 		return "", nil, asynq.ErrDuplicateTask
 	}
-	live, archived, err := findSSGUpgradeTasks(h.queueInspector, hostID, task.Payload())
+	live, archived, err := findSSGUpgradeTasks(h.queueInspector, hostID, contextHost, task.Payload())
 	if err != nil {
 		return "", nil, asynq.ErrDuplicateTask
 	}
@@ -1514,7 +1514,7 @@ func (h *ComplianceHandler) replaceDeadSSGUpgrade(task *asynq.Task, hostID strin
 		return live, nil, nil
 	}
 	for _, id := range archived {
-		if err := h.queueInspector.DeleteTask(queue.QueueCompliance, id); err != nil {
+		if err := h.queueInspector.DeleteTask(queue.QueueCompliance, id); err != nil && !errors.Is(err, asynq.ErrTaskNotFound) {
 			return "", nil, asynq.ErrDuplicateTask
 		}
 	}
@@ -1524,9 +1524,9 @@ func (h *ComplianceHandler) replaceDeadSSGUpgrade(task *asynq.Task, hostID strin
 
 const ssgUpgradeListPageSize = 500
 
-// findSSGUpgradeTasks returns a live upgrade for hostID, or else the archived tasks with this exact payload, which
-// share its uniqueness lock.
-func findSSGUpgradeTasks(in *asynq.Inspector, hostID string, payload []byte) (live string, archived []string, err error) {
+// findSSGUpgradeTasks returns a live upgrade for hostID in contextHost, or else the archived tasks with this exact
+// payload, which share its uniqueness lock.
+func findSSGUpgradeTasks(in *asynq.Inspector, hostID, contextHost string, payload []byte) (live string, archived []string, err error) {
 	lists := []struct {
 		list func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error)
 		live bool
@@ -1548,7 +1548,7 @@ func findSSGUpgradeTasks(in *asynq.Inspector, hostID string, payload []byte) (li
 					continue
 				}
 				var p queue.SSGUpgradePayload
-				if json.Unmarshal(t.Payload, &p) != nil || p.HostID != hostID {
+				if json.Unmarshal(t.Payload, &p) != nil || p.HostID != hostID || p.Host != contextHost {
 					continue
 				}
 				if l.live {
@@ -1616,7 +1616,7 @@ func (h *ComplianceHandler) UpgradeSSG(w http.ResponseWriter, r *http.Request) {
 	info, err := h.queueClient.Enqueue(task)
 	if errors.Is(err, asynq.ErrDuplicateTask) {
 		var live string
-		live, info, err = h.replaceDeadSSGUpgrade(task, hostID)
+		live, info, err = h.replaceDeadSSGUpgrade(task, hostID, hostFromRequest(r))
 		if live != "" {
 			if h.integrationStatus != nil {
 				_ = h.integrationStatus.SetSSGUpgradeJob(r.Context(), hostID, live)
