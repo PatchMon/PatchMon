@@ -52,13 +52,12 @@ type agentStatus struct {
 type statusMacTools struct {
 	Requested bool    `json:"requested"`
 	Homebrew  string  `json:"homebrew"`
-	Mas       string  `json:"mas"`
 	LastError *string `json:"last_error"`
 }
 
 func statusRecordMacTools(st macos.MacToolsStatus) {
 	updateAgentStatus(func(s *agentStatus) {
-		s.MacTools = statusMacTools{Requested: st.Requested, Homebrew: st.Homebrew, Mas: st.Mas}
+		s.MacTools = statusMacTools{Requested: st.Requested, Homebrew: st.Homebrew}
 		if st.LastError != "" {
 			msg := logutil.Sanitize(st.LastError)
 			s.MacTools.LastError = &msg

@@ -3,8 +3,15 @@
 package commands
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
+
+	"patchmon-agent/internal/macos"
+	"patchmon-agent/internal/packages"
 )
 
 func TestMacPatchMarkerLines(t *testing.T) {
@@ -36,5 +43,49 @@ func TestVerifyCodeSignatureAdhocRunningBinary(t *testing.T) {
 	}
 	if err := verifyCodeSignature(unsigned, self); err == nil {
 		t.Error("unsigned binary must be refused")
+	}
+}
+
+func TestAppStoreSkipReason(t *testing.T) {
+	cases := map[error]string{
+		macos.ErrMasNotBundled: "App Store updates need the latest PatchMon Agent package installed",
+		fmt.Errorf("%w: /x is a symlink", macos.ErrMasUntrusted): macos.ErrMasUntrusted.Error(),
+		macos.ErrAppStoreNotAdmin:                                "App Store updates need an administrator logged in at the Mac",
+		macos.ErrAppStoreNoUser:                                  "App Store updates need a user logged in at the Mac",
+		errors.New(`invalid App Store app ID "x"`):               `invalid App Store app ID "x"`,
+	}
+	for err, want := range cases {
+		if got := appStoreSkipReason(err); got != want {
+			t.Errorf("%v: got %q want %q", err, got, want)
+		}
+	}
+}
+
+func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
+	var full strings.Builder
+	sink := newStreamSink(nil, "test-run", &full)
+	actions := []packages.MacOSPatchAction{
+		{Name: "361285480", ReportName: "Keynote", Version: "15.1"},
+		{Name: "409183694", ReportName: "Pages", Version: "15.1"},
+	}
+	for _, dryRun := range []bool{false, true} {
+		full.Reset()
+		if failures := runMacOSAppStore(context.Background(), sink, nil, actions, dryRun); len(failures) != 0 {
+			t.Fatalf("dry run %v: unavailable App Store updates must not fail the run: %v", dryRun, failures)
+		}
+		sink.Flush()
+		lines := strings.Split(strings.TrimSuffix(full.String(), "\n"), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("dry run %v: want one reason line and one skipped line per app, got %q", dryRun, lines)
+		}
+		reason := lines[0]
+		if !strings.HasPrefix(reason, "App Store updates ") || strings.Contains(reason, "—") {
+			t.Fatalf("reason line %q", reason)
+		}
+		for i, a := range actions {
+			if want := "PATCHMON: skipped " + a.ReportName + ": " + reason; lines[i+1] != want {
+				t.Errorf("got %q want %q", lines[i+1], want)
+			}
+		}
 	}
 }
