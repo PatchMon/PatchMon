@@ -367,7 +367,7 @@ func (q *Queries) InsertUpdateHistory(ctx context.Context, arg InsertUpdateHisto
 }
 
 const setHostInstallWarning = `-- name: SetHostInstallWarning :exec
-UPDATE hosts SET install_warning = NULLIF($1::text, '') WHERE id = $2
+UPDATE hosts SET install_warning = NULLIF($1::text, '') WHERE id = $2 AND install_warning IS DISTINCT FROM NULLIF($1::text, '')
 `
 
 type SetHostInstallWarningParams struct {

@@ -281,4 +281,4 @@ JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1 AND p.category = 'Windows Update';
 
 -- name: SetHostInstallWarning :exec
-UPDATE hosts SET install_warning = NULLIF(sqlc.arg('install_warning')::text, '') WHERE id = sqlc.arg('id');
+UPDATE hosts SET install_warning = NULLIF(sqlc.arg('install_warning')::text, '') WHERE id = sqlc.arg('id') AND install_warning IS DISTINCT FROM NULLIF(sqlc.arg('install_warning')::text, '');
