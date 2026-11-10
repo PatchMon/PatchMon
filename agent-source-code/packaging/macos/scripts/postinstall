@@ -18,8 +18,8 @@ log() {
 
 chown root:wheel "$BIN_DIR" "$BIN"
 chmod 0755 "$BIN_DIR" "$BIN"
-if [ -f "$BIN_DIR/mas" ] && [ ! -L "$BIN_DIR/mas" ]; then
-    chown root:wheel "$BIN_DIR/mas" "$BIN_DIR/mas-LICENSE"
+if [ -f "$BIN_DIR/mas" ] && [ ! -L "$BIN_DIR/mas" ] && [ -f "$BIN_DIR/mas-LICENSE" ] && [ ! -L "$BIN_DIR/mas-LICENSE" ]; then
+    chown -h root:wheel "$BIN_DIR/mas" "$BIN_DIR/mas-LICENSE"
     chmod 0755 "$BIN_DIR/mas"
     chmod 0644 "$BIN_DIR/mas-LICENSE"
 fi

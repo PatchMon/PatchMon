@@ -78,11 +78,16 @@ build() {
     # Newer Swift toolchains add warnings that upstream's warnings-as-errors turns into build failures.
     replace_line "$SRC/Package.swift" '	.treatAllWarnings(as: .error),' ''
     # PatchMon does not use this fallback.
-    replace_line "$SRC/Sources/mas/AppStore/AppStoreAction+download.swift" \
+    DL="$SRC/Sources/mas/AppStore/AppStoreAction+download.swift"
+    replace_line "$DL" \
         '				Ignorable.installerWorkaround' \
         '				MASError.error("The App Store could not install this update and this mas does not run the installer itself; update it in the App Store")'
-    [ "$(git -C "$SRC" diff --numstat)" = "$(printf '0\t1\tPackage.swift\n1\t1\tSources/mas/AppStore/AppStoreAction+download.swift')" ] ||
-        die "patching mas changed more than the two reviewed lines"
+    replace_line "$DL" '			"/usr/sbin/installer",' '			"/usr/bin/false",'
+    # Clean up the temporary files earlier.
+    replace_line "$DL" '		action(continuation)' ''
+    replace_line "$DL" '		deleteTempFolder(containing: receiptHardLinkURL, fileType: "receipt")' "$(printf '\t\tdeleteTempFolder(containing: receiptHardLinkURL, fileType: "receipt")\n\t\taction(continuation)')"
+    [ "$(git -C "$SRC" diff --numstat)" = "$(printf '0\t1\tPackage.swift\n3\t3\tSources/mas/AppStore/AppStoreAction+download.swift')" ] ||
+        die "patching mas changed more than the reviewed lines"
 
     echo "==> Building mas $VERSION (arm64, x86_64)"
     (
@@ -97,6 +102,7 @@ build() {
     [ -f "$BIN" ] || die "swift build did not produce $BIN"
     universal "$BIN" || die "mas is not a universal binary of exactly arm64 and x86_64"
     [ "$("$BIN" version)" = "$VERSION" ] || die "the built mas does not report version $VERSION"
+    patched "$BIN"
 
     rm -f "$OUT/mas" "$OUT/mas-LICENSE"
     install -m 0755 "$BIN" "$OUT/mas"
@@ -105,11 +111,21 @@ build() {
     echo "==> Built unsigned $OUT/mas ($VERSION, $COMMIT)"
 }
 
+patched() {
+    for arch in arm64 x86_64; do
+        lipo -thin "$arch" -output "$WORK/mas-$arch" "$1" || die "could not extract the $arch slice of $1"
+        LC_ALL=C grep -a -q -F "$COMMIT" "$WORK/mas-$arch" || die "$1 ($arch) was not built from $COMMIT"
+        LC_ALL=C grep -a -q -F "does not run the installer itself" "$WORK/mas-$arch" || die "$1 ($arch) lacks the installer fallback patch"
+        ! LC_ALL=C grep -a -q -F "/usr/sbin/installer" "$WORK/mas-$arch" || die "$1 ($arch) still references /usr/sbin/installer"
+    done
+}
+
 sign() {
     [ -f "$OUT/mas" ] && [ ! -L "$OUT/mas" ] || die "$OUT/mas is not a regular file"
     [ -f "$OUT/mas-LICENSE" ] && [ ! -L "$OUT/mas-LICENSE" ] || die "$OUT/mas-LICENSE is not a regular file"
     [ "$(sha256 "$OUT/mas-LICENSE")" = "$LICENSE_SHA" ] || die "$OUT/mas-LICENSE does not match mas.pin"
     universal "$OUT/mas" || die "$OUT/mas is not a universal binary of exactly arm64 and x86_64"
+    patched "$OUT/mas"
     chmod 0755 "$OUT/mas"
     chmod 0644 "$OUT/mas-LICENSE"
     xattr -c "$OUT/mas" "$OUT/mas-LICENSE"
