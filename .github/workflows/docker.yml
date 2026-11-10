@@ -424,6 +424,7 @@ jobs:
     needs: build-macos-mas
     runs-on: macos-latest
     continue-on-error: true
+    environment: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'macos-signing' || '' }}
     if: |
       !cancelled() && !inputs.release_publish && (
       github.event_name != 'pull_request_target' ||
@@ -432,8 +433,8 @@ jobs:
     env:
       AGENT_EDGE_KEYS: ${{ github.ref_type != 'tag' && github.event_name != 'pull_request_target' && '1' || '' }}
       AGENT_PREVIEW_KEYS: ${{ github.ref_type != 'tag' && github.event_name == 'pull_request_target' && '1' || '' }}
-      HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
-      HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
+      HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
+      HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd

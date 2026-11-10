@@ -38,6 +38,7 @@ jobs:
     needs: mas
     if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-latest
+    environment: macos-signing
     steps:
       - name: Check out the tag
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
