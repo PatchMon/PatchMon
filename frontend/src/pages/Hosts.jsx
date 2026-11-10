@@ -54,6 +54,10 @@ import {
 	HOSTS_SORT_FIELDS,
 	useHostsUrlFilters,
 } from "../hooks/useHostsUrlFilters";
+import {
+	liveFilterRefetchInterval,
+	useLiveFilterRefresh,
+} from "../hooks/useLiveFilterRefresh";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTick } from "../hooks/useTick";
@@ -531,7 +535,14 @@ const Hosts = () => {
 	);
 
 	const chunkedAll = isAllMode;
-	const allHosts = useAllHosts(hostsFilterParams, chunkedAll);
+	const liveFilterActive = Boolean(
+		hostsFilterParams.reporting || hostsFilterParams.connection,
+	);
+	const allHosts = useAllHosts(
+		hostsFilterParams,
+		chunkedAll,
+		liveFilterRefetchInterval(liveFilterActive, true),
+	);
 
 	const {
 		data: hostsResponse,
@@ -544,6 +555,7 @@ const Hosts = () => {
 			dashboardAPI.getHosts(hostsQueryParams).then((res) => res.data),
 		placeholderData: keepPreviousData,
 		enabled: !chunkedAll,
+		refetchInterval: liveFilterRefetchInterval(liveFilterActive, false),
 	});
 
 	// The stat cards and the filter dropdowns come from their own queries, so a
@@ -648,6 +660,16 @@ const Hosts = () => {
 		queryFn: () => dashboardAPI.getWsStatusSummary().then((res) => res.data),
 		refetchInterval: 10000,
 		staleTime: 10000,
+	});
+
+	const hostsListQueryKey = useMemo(
+		() => (chunkedAll ? null : ["hosts", hostsQueryParams]),
+		[chunkedAll, hostsQueryParams],
+	);
+	useLiveFilterRefresh({
+		active: liveFilterActive,
+		connectedCount: wsStatusSummary?.connected,
+		listQueryKey: hostsListQueryKey,
 	});
 
 	// host_down alert config drives the WS pill amber→red threshold (seconds).
