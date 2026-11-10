@@ -95,41 +95,8 @@ func normalizeLineEndings(b []byte) []byte {
 	return []byte(s)
 }
 
-// inferHostOS resolves the OS to serve for a host when the request does not
-// specify one, using what the host has already reported about itself.
 func inferHostOS(expectedPlatform *string, osType string) string {
-	if expectedPlatform != nil {
-		ep := strings.ToLower(*expectedPlatform)
-		if ep == "windows" {
-			return "windows"
-		}
-		if strings.Contains(ep, "freebsd") || strings.Contains(ep, "pfsense") {
-			return "freebsd"
-		}
-		if isMacOSName(ep) {
-			return "darwin"
-		}
-		return "linux"
-	}
-	if osType != "" {
-		reported := strings.ToLower(osType)
-		if strings.Contains(reported, "windows") {
-			return "windows"
-		}
-		if strings.Contains(reported, "freebsd") || strings.Contains(reported, "pfsense") {
-			return "freebsd"
-		}
-		if isMacOSName(reported) {
-			return "darwin"
-		}
-		return "linux"
-	}
-	return "linux"
-}
-
-func isMacOSName(s string) bool {
-	s = strings.ToLower(s)
-	return strings.Contains(s, "darwin") || strings.Contains(s, "macos") || strings.Contains(s, "mac os")
+	return util.InferHostOS(expectedPlatform, osType)
 }
 
 // ServeInstall handles GET /api/v1/hosts/install.

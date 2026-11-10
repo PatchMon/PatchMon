@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -95,8 +97,8 @@ func TestAgentBehind(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := agentBehind(tt.status, tt.agent, tt.bundled); got != tt.want {
-				t.Errorf("agentBehind(%q, %v, %q) = %v, want %v", tt.status, tt.agent, tt.bundled, got, tt.want)
+			if got := queue.AgentBehind(tt.status, tt.agent, tt.bundled); got != tt.want {
+				t.Errorf("AgentBehind(%q, %v, %q) = %v, want %v", tt.status, tt.agent, tt.bundled, got, tt.want)
 			}
 		})
 	}
@@ -122,7 +124,7 @@ func TestAgentUpdateDelayWaitsAndSpreads(t *testing.T) {
 
 func TestBundledAgentVersionWithNoBinaries(t *testing.T) {
 	t.Setenv("AGENT_BINARIES_DIR", t.TempDir())
-	if got := bundledAgentVersion(t.Context(), "windows"); got != "" {
+	if got := util.BundledAgentVersion(t.Context(), "windows"); got != "" {
 		t.Errorf("bundledAgentVersion with an empty agents directory = %q, want empty so no host is nudged", got)
 	}
 }

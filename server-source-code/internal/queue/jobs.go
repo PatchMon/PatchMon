@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -13,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/hibiken/asynq"
@@ -628,15 +630,44 @@ func (h *DockerInventoryRefreshHandler) ProcessTask(ctx context.Context, t *asyn
 
 // UpdateAgentHandler handles update_agent jobs.
 type UpdateAgentHandler struct {
-	registry  *agentregistry.Registry
-	db        *database.DB
-	poolCache *hostctx.PoolCache
-	log       *slog.Logger
+	registry       *agentregistry.Registry
+	db             *database.DB
+	poolCache      *hostctx.PoolCache
+	bundledVersion func(ctx context.Context, osName string) string
+	log            *slog.Logger
 }
 
 // NewUpdateAgentHandler creates an update_agent handler.
 func NewUpdateAgentHandler(registry *agentregistry.Registry, db *database.DB, poolCache *hostctx.PoolCache, log *slog.Logger) *UpdateAgentHandler {
-	return &UpdateAgentHandler{registry: registry, db: db, poolCache: poolCache, log: log}
+	return &UpdateAgentHandler{registry: registry, db: db, poolCache: poolCache, bundledVersion: util.BundledAgentVersion, log: log}
+}
+
+// AgentBehind reports whether an active host runs an agent older than bundled. An unknown version on either side is
+// never behind, and a newer agent is never offered an older bundle.
+func AgentBehind(status string, agentVersion *string, bundled string) bool {
+	if status != store.StatusActive || agentVersion == nil || bundled == "" {
+		return false
+	}
+	current := strings.TrimPrefix(strings.TrimSpace(*agentVersion), "v")
+	return current != "" && util.CompareVersions(strings.TrimPrefix(bundled, "v"), current) > 0
+}
+
+type hostByAPIID interface {
+	GetHostByApiID(ctx context.Context, apiID string) (db.Host, error)
+}
+
+// agentOfferStale is true when the host no longer runs an agent older than what this server bundles: it updated
+// after the offer was queued, or the server was downgraded since.
+func agentOfferStale(ctx context.Context, q hostByAPIID, apiID string, bundledVersion func(context.Context, string) string) (bool, *string, string, error) {
+	host, err := q.GetHostByApiID(ctx, apiID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, "", nil
+	}
+	if err != nil {
+		return false, nil, "", err
+	}
+	bundled := bundledVersion(ctx, util.InferHostOS(host.ExpectedPlatform, host.OsType))
+	return !AgentBehind(host.Status, host.AgentVersion, bundled), host.AgentVersion, bundled, nil
 }
 
 // ProcessTask implements asynq.Handler.
@@ -648,6 +679,21 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 	ctx, d, err := resolveDBForHost(ctx, p.Host, h.db, h.poolCache)
 	if err != nil {
 		return err
+	}
+
+	if !p.BypassSettings && d != nil {
+		stale, agentVersion, bundled, err := agentOfferStale(ctx, d.Queries, p.ApiID, h.bundledVersion)
+		if err != nil {
+			return err
+		}
+		if stale {
+			current := ""
+			if agentVersion != nil {
+				current = *agentVersion
+			}
+			h.log.Info("update_agent: dropped, agent is not behind the bundled version", "api_id", p.ApiID, "agent_version", current, "bundled_version", bundled)
+			return nil
+		}
 	}
 
 	taskID, _ := asynq.GetTaskID(ctx)

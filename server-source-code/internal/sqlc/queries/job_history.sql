@@ -33,3 +33,10 @@ WHERE id = (
 
 -- name: HostHasJobHistory :one
 SELECT EXISTS (SELECT 1 FROM job_history WHERE host_id = $1 AND job_name = $2)::bool;
+
+-- name: HostHasRecentCompletedJob :one
+SELECT EXISTS (
+    SELECT 1 FROM job_history
+    WHERE host_id = $1 AND job_name = $2 AND status = 'completed'
+      AND completed_at > NOW() - make_interval(secs => sqlc.arg(within_seconds)::double precision)
+)::bool;
