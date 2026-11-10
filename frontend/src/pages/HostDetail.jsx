@@ -55,6 +55,7 @@ import {
 	ConfigVersionValue,
 	HostIdentityBanners,
 } from "../components/host/HostIdentity";
+import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import PageHeader, {
@@ -71,6 +72,7 @@ import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import EmphasisFrame from "../components/ui/EmphasisFrame";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { getRequiredTier } from "../constants/tiers";
@@ -105,6 +107,7 @@ import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { getRemoteAccessTabs } from "../utils/remoteAccessTabs";
+import { ssgContentBehind } from "../utils/ssgVersion";
 import AgentActivityTab from "./hostdetail/AgentActivityTab";
 import CredentialsModal from "./hostdetail/CredentialsModal";
 import DeleteConfirmationModal from "./hostdetail/DeleteConfirmationModal";
@@ -775,6 +778,13 @@ const HostDetail = () => {
 			// whether the scanning tools are still installed on the host.
 			enabled: !!hostId && hasModule("compliance"),
 		});
+	const { data: serverSSGInfo } = useQuery({
+		queryKey: ["server-ssg-info"],
+		queryFn: () => complianceAPI.getSSGInfo(),
+		staleTime: 30 * 60 * 1000,
+		enabled: !!hostId && hasModule("compliance"),
+		retry: false,
+	});
 	const selectedComplianceProfileName =
 		complianceProfileId === "all"
 			? "All Profiles"
@@ -2143,6 +2153,8 @@ const HostDetail = () => {
 				canManage={canManageHosts()}
 				onRegenerateCredentials={() => setShowCredentialsModal(true)}
 			/>
+
+			<InstallWarningBanner host={host} />
 
 			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
 				<StatPill
@@ -4242,7 +4254,7 @@ const HostDetail = () => {
 														No containers found
 													</p>
 												) : (
-													<div className="table-shell">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4348,7 +4360,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4361,7 +4373,7 @@ const HostDetail = () => {
 														No images found
 													</p>
 												) : (
-													<div className="table-shell">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4423,7 +4435,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4436,7 +4448,7 @@ const HostDetail = () => {
 														No volumes found
 													</p>
 												) : (
-													<div className="table-shell">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4479,7 +4491,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4492,7 +4504,7 @@ const HostDetail = () => {
 														No networks found
 													</p>
 												) : (
-													<div className="table-shell">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4534,7 +4546,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4585,7 +4597,7 @@ const HostDetail = () => {
 								)}
 								{(patchingRunsData?.runs?.length ?? 0) > 0 && (
 									<div className="card overflow-hidden">
-										<div className="table-shell">
+										<TableShell>
 											<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 												<thead className="bg-secondary-50 dark:bg-secondary-700">
 													<tr>
@@ -4601,7 +4613,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Status
 																{patchingRunsSortField === "status" ? (
@@ -4624,7 +4636,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Started
 																{patchingRunsSortField === "started_at" ? (
@@ -4647,7 +4659,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Completed
 																{patchingRunsSortField === "completed_at" ? (
@@ -4718,7 +4730,7 @@ const HostDetail = () => {
 													))}
 												</tbody>
 											</table>
-										</div>
+										</TableShell>
 										{(patchingRunsData?.pagination?.total ?? 0) > 0 && (
 											<div className="flex items-center justify-between px-6 py-3 bg-white dark:bg-secondary-800 border-t border-secondary-200 dark:border-secondary-600">
 												<div className="flex items-center gap-4">
@@ -5117,6 +5129,16 @@ const HostDetail = () => {
 										</div>
 										{(() => {
 											const info = complianceSetupStatus?.status?.scanner_info;
+											const hostSSG = info?.ssg_version || "";
+											const serverSSG = serverSSGInfo?.version || "";
+											const usesSSG =
+												!info?.mscp_version &&
+												!!(hostSSG || info?.content_package);
+											const ssgBehind =
+												usesSSG &&
+												complianceSetupStatus?.status?.enabled !== false &&
+												!!info?.openscap_version &&
+												ssgContentBehind(hostSSG, serverSSG);
 											const details = [
 												info?.mscp_version && {
 													label: "mSCP content",
@@ -5126,17 +5148,25 @@ const HostDetail = () => {
 													label: "OpenSCAP",
 													value: info.openscap_version,
 												},
-												(info?.content_package || info?.ssg_version) && {
-													label: "SSG content",
-													value: info.content_package || info.ssg_version,
+												usesSSG && {
+													label: "SSG content on this host",
+													value: info.content_package?.endsWith("(server)")
+														? `${hostSSG} (synced from PatchMon)`
+														: info.content_package || hostSSG,
+												},
+												ssgBehind && {
+													label: "SSG bundled on server",
+													value: serverSSG,
 												},
 												info?.content_file && {
-													label: "Content file on server",
+													label: "Content file in use",
 													value: info.content_file,
 													breakAll: true,
 												},
 											].filter(Boolean);
 											const warnings = [
+												ssgBehind &&
+													`This host has SSG ${hostSSG || "content of unknown version"}; the server bundles ${serverSSG}. The server offers the newer content when the agent reconnects and at its daily SSG check.`,
 												info?.ssg_needs_upgrade &&
 													(info.ssg_upgrade_message ||
 														"SSG upgrade recommended"),

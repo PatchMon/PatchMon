@@ -48,6 +48,7 @@ import PageStats from "../components/layout/PageStats";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
 import { getRequiredTier, TIERS } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
@@ -1051,7 +1052,7 @@ const Reporting = () => {
 								</p>
 							</div>
 						) : (
-							<div className="table-shell">
+							<TableShell>
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700">
 									<thead className="bg-secondary-50 dark:bg-secondary-800">
 										<tr>
@@ -1287,7 +1288,7 @@ const Reporting = () => {
 										))}
 									</tbody>
 								</table>
-							</div>
+							</TableShell>
 						)}
 
 						{/* Pagination Controls */}

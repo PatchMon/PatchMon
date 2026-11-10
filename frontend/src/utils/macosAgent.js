@@ -86,7 +86,7 @@ export const copyText = async (text) => {
 };
 
 export const APP_STORE_PATCH_NOTE =
-	"App Store updates are applied only when mas is installed and signed in on the Mac. Otherwise, update these apps through the App Store.";
+	"App Store updates are applied only when the PatchMon Agent package is installed and an administrator is logged in at the Mac and signed in to the App Store. Otherwise, update these apps through the App Store.";
 
 export const MAC_PACKAGE_SOURCE_LABELS = {
 	"app-store": "App Store",
@@ -200,9 +200,10 @@ export const parseSkippedFromOutput = (output) => {
 	return skipped;
 };
 
-export const isMasSkipReason = (reason) => /\bmas\b/i.test(reason || "");
+export const isMasSkipReason = (reason) =>
+	/\bmas\b|^App Store updates /i.test(reason || "");
 
-export const MAC_TOOLS_LABEL = "Install Homebrew and mas";
+export const MAC_TOOLS_LABEL = "Install Homebrew";
 
 export const MAC_TOOLS_HINT =
-	"Needed to patch Homebrew packages and App Store apps. Installs Homebrew from its official signed installer, then mas, as the Mac's user. mas still needs the user signed in to the App Store.";
+	"Needed to patch Homebrew packages. Installs Homebrew from its official signed installer, as the Mac's user. App Store updates use the mas included in the PatchMon Agent package.";

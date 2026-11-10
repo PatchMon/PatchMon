@@ -89,7 +89,7 @@ func init() {
 	f.BoolVar(&enrollForce, "force", false, "replace existing credentials")
 	f.StringVar(&enrollFriendlyName, "friendly-name", "", "host name to register (auto-enrolment only; defaults to the hostname)")
 	f.BoolVar(&enrollNoServiceKick, "no-restart", false, "do not restart the PatchMon service after enrolling")
-	f.BoolVar(&enrollMacTools, "install-mac-tools", false, "let the agent install Homebrew and mas if they are missing")
+	f.BoolVar(&enrollMacTools, "install-mac-tools", false, "let the agent install Homebrew if it is missing")
 	rootCmd.AddCommand(enrollCmd)
 }
 

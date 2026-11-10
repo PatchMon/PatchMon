@@ -11,6 +11,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import PageHeader from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
+import TableShell from "../../components/ui/TableShell";
 import { hostGroupsAPI } from "../../utils/api";
 
 const SettingsHostGroups = () => {
@@ -239,7 +240,7 @@ const SettingsHostGroups = () => {
 						</div>
 
 						{/* Desktop Table Layout */}
-						<div className="hidden md:block table-shell">
+						<TableShell className="hidden md:block">
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -323,7 +324,7 @@ const SettingsHostGroups = () => {
 									))}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					</>
 				) : isLoading ? (
 					<div className="p-12 text-center">

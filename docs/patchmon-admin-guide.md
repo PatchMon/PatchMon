@@ -249,7 +249,7 @@ Your own account settings. Every authenticated user has access. Covers:
 - **Two-Factor Authentication**: enable or disable TOTP, regenerate backup codes
 - **Trusted Devices**: list and revoke "remember this device" exemptions from MFA challenges
 - **Dashboard preferences**: light/dark mode, card layout, default landing tab
-- **Appearance**: interface style (**Classic**, the original look, or **Glass**, with frosted panels, a softly moving colour backdrop tinted by your colour theme, and gentle motion) and, in Glass, a **Reduce motion** switch that turns off its animations. Glass also respects your operating system's reduced-motion setting. Both are saved to your account, so they follow you between browsers
+- **Appearance**: interface style (**Glass**, the default, with frosted panels, a softly moving colour backdrop tinted by your colour theme, and gentle motion, or **Classic**, the original look) and, in Glass, a **Reduce motion** switch that turns off its animations. Glass also respects your operating system's reduced-motion setting. Both are saved to your account, so they follow you between browsers
 
 Password policy rules are live: you cannot save a password that fails the server's policy. Spaces at the start or end of a password are ignored, both when it is set and when you sign in, and the policy is checked on the password without them. See PatchMon Environment Variables Reference: Password Policy.
 
@@ -1109,7 +1109,7 @@ Once the group is empty, return to **Settings → Host Groups** and delete it.
 
 #### On the Hosts page
 
-The Hosts search and its **Filters**, **Columns**, grouping and **Hide Stale** controls sit in the top header (on a phone, in a row under the page name). On a wider screen the search starts as a compact **Search hosts** button: click it to expand the box, which pushes the other controls to the right. It stays open while a search is active and closes again when you click away with the box empty or press Escape.
+The Hosts search and its **Filters**, **Columns**, grouping, **Hide Stale** and **Export** controls sit in the top header (on a phone, in a row under the page name). On a wider screen the search starts as a compact **Search hosts** button: click it to expand the box, which pushes the other controls to the right. It stays open while a search is active and closes again when you click away with the box empty or press Escape.
 
 1. Click **Filters** in the header. A filters popover opens under the button.
 2. Open the **Host Group** dropdown. It lists every group plus an **Ungrouped** option.
@@ -1120,7 +1120,34 @@ Each active filter is shown as a chip above the table (for example `Group: Produ
 
 You can also deep-link by visiting `/hosts?group=<groupId>`; group-clicks from other parts of the UI (for example the Host Groups page's host count badge) do exactly this.
 
-Every filter on the Hosts page is kept in the address bar: the search box, Host Group, Reporting, Connection, Operating System and OS Version, the grouping, **Hide Stale**, and the column sort. Reloading the page, using the browser's back and forward buttons, or sharing or bookmarking the link brings back the same view. Filters left at their default are not added to the address.
+Every filter on the Hosts page is kept in the address bar: the search box, Host Group, Reporting, Connection, Operating System and OS Version, the column filters, the grouping, **Hide Stale**, and the column sort. Reloading the page, using the browser's back and forward buttons, or sharing or bookmarking the link brings back the same view. Filters left at their default are not added to the address.
+
+#### Filtering by column
+
+Most column headers on the Hosts table have a small funnel next to the column name. Click it to filter that column; the filter runs on the server, so it covers every host in your inventory, not just the page on screen.
+
+- **Value columns** (Group, OS, OS version, Agent, Config version, SSG version, Auto-update, Reboot, Integrations) open a list of the values your hosts actually have, most common first, with a host count beside each. Tick one or more values to show hosts with any of them. Type in the search box to find a value that is not in the first 50. **(Blanks)** matches hosts with no value, and **No group** in the Group list matches hosts that are in no group.
+- **Text columns** (Name, Hostname, IP address, Notes) take a "contains" search. Hostname, IP address and Notes also offer **Only (blanks)**.
+- **Reporting** and **WebSocket** offer the same choices as the Reporting and Connection filters in the **Filters** popover, with a host count next to each choice. They use each agent's live connection. While either filter is applied, the list refreshes when the number of connected agents changes and at least every 30 seconds while the tab is visible; when showing all hosts it refreshes once a minute instead, not when the count changes. Between refreshes the result can briefly differ from the status pills while an agent connects or drops.
+
+Filters on different columns combine (a host must match all of them), and the counts in each list already take your other filters into account. A filled funnel marks a column with an active filter, and each one also appears as a chip above the table, for example `OS: Ubuntu, Debian`. Click **Clear** in the funnel, the chip, or **Clear all** to remove it.
+
+Column filters are not available on a phone, where the table is shown as cards; their chips still appear and can be removed there. Uptime, Updates, Security and Last update have no column filter yet: use the dashboard cards or the **Needs Updates** stat for those.
+
+#### Exporting the host list
+
+Click **Export** in the header to download the hosts as a CSV file named `patchmon-hosts-<date>.csv`. The export:
+
+- includes every host matching your current search and filters, across all pages, not just the rows on screen,
+- keeps your current sort order,
+- contains the columns you have made visible, in the same order (the selection checkbox and actions column are left out),
+- writes counts as numbers, groups and integrations as a `;` separated list, and Last update as an ISO 8601 timestamp.
+
+Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so that a spreadsheet application does not run them as formulas. The file is UTF-8 with a byte order mark so that Excel shows non-English characters correctly.
+
+#### Scrolling the table
+
+The column headers stay in place while you scroll down the Hosts table. When the table is wider than the window, a scrollbar runs along the bottom of the table and a soft shadow appears on the side that has more columns; scroll sideways with the scrollbar, a trackpad, or Shift and the mouse wheel. The other tables in PatchMon behave the same way.
 
 #### Grouping the table
 
@@ -1856,7 +1883,7 @@ macOS hosts are patched from the same places as other hosts: Host Detail, the Pa
 | Homebrew casks | `brew upgrade --cask`, run as the prefix owner | Casks that install through a macOS installer package are report-only; pinned casks are skipped |
 | Apple updates that need no restart (for example Safari or Command Line Tools) | `softwareupdate --install <label> --agree-to-license` | Installing accepts Apple's licence terms on your behalf |
 | macOS updates that need a restart | Nothing | Report-only: install them from System Settings or your MDM |
-| Mac App Store apps | `mas update <app ID>`, run as the user logged in at the Mac's screen | Experimental. Only when `mas` is installed and that user is signed in to the App Store; otherwise report-only |
+| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Experimental. Only when the PatchMon Agent package is installed and the logged-in user is an administrator signed in to the App Store; otherwise report-only |
 
 Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
 
@@ -1866,13 +1893,13 @@ When a cask has the same name as an installed formula, the cask is listed as `<t
 
 App Store apps carry an **App Store** badge on the Packages page and on the package's own page. An app whose name clashes with a Homebrew package or Apple update is listed as `<name> (App Store)`. Whether an app is outdated comes from Apple's App Store lookup, which a Mac's administrator can turn off; with it off, App Store apps are listed but never shown as outdated. An app whose newer version needs a later macOS is listed with a note and is not counted as outdated.
 
-When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when mas is installed and signed in on the Mac. Otherwise, update these apps through the App Store." Without `mas`, the run skips each app with `update via the App Store (mas not installed or not signed in)`. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
+When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when the PatchMon Agent package is installed and an administrator is logged in at the Mac and signed in to the App Store. Otherwise, update these apps through the App Store." When that is not the case, the run prints one line saying why, reports each App Store app as skipped with the same reason, and still counts the Homebrew and Apple updates it installed. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
 
 The agent never runs Homebrew as root. Casks that run an installer package ask for an administrator, which the prefix owner cannot provide, so the agent leaves them alone.
 
 ##### Patch all
 
-Patch all upgrades every outdated Homebrew formula and cask except pinned and installer-package casks, installs every Apple update that needs no restart, and updates every outdated App Store app (when `mas` is ready). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
+Patch all upgrades every outdated Homebrew formula and cask except pinned and installer-package casks, installs every Apple update that needs no restart, and updates every outdated App Store app (when App Store updates can run on that Mac). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
 
 ##### Validate first
 
@@ -1895,8 +1922,13 @@ Each package ends with a line the server uses to fill in the run's affected pack
 | `Homebrew is not usable: …` | No Homebrew at `/opt/homebrew` or `/usr/local`, or its prefix is owned by root |
 | `upgrade did not complete` | Homebrew ran but the package is still outdated |
 | `could not confirm the upgrade` | The agent could not read the inventory after upgrading |
-| `update via the App Store (mas not installed or not signed in)` | An App Store app, and `mas` is missing or the logged-in user is not signed in to the App Store |
-| `mas update failed: …` | `mas` ran but returned an error |
+| `App Store updates need the latest PatchMon Agent package installed` | The agent was installed without the package (script-only install) or from a package older than this feature. Install the current `PatchMonAgent.pkg` |
+| `App Store updates need a user logged in at the Mac` | Nobody is logged in at the screen |
+| `App Store updates need an administrator to be logged in` | The user logged in at the screen is a standard user. App Store updates run only for administrators |
+| `App Store updates need the agent to run as root` | The agent is not running as its LaunchDaemon |
+| `App Store updates are off because the bundled mas failed its integrity check` | The agent's `mas`, or a directory above it, is not owned by root, is a symlink, can be written by a group or by others (including through an access control list), or `mas` is not signed by PatchMon. The agent log has the detail; reinstall the package |
+| `update via the App Store (mas not installed or not signed in)` | Reported by older agents |
+| `mas update failed: …` | `mas` ran but returned an error, for example because the user is not signed in to the App Store, or because the App Store could not install the update itself (update that app in the App Store) |
 | `no App Store ID; update via the App Store` | The agent could not read the app's App Store ID |
 | `App Store update requires macOS …` | The newer version needs a later macOS than the Mac runs |
 | `App Store version check is low confidence for this app` | Apple's answer may describe another platform's version, so the app is not treated as outdated |
@@ -3539,16 +3571,18 @@ If the status panel shows **Partial Installation**, some scanners are present an
 
 When the server is upgraded to a newer PatchMon version with newer bundled SSG content, existing hosts may still have older content cached locally.
 
-You do not normally need to do anything. A daily check compares each host's reported SSG version against the version bundled with the server and pushes an upgrade to any host that is behind, so the fleet converges on its own within a day of a server upgrade.
+You do not normally need to do anything. The server compares each compliance-enabled host's reported SSG version with the version bundled on the server and pushes an upgrade to any host that is behind. It does this when the host's agent connects (30 to 90 seconds after), at server startup, and once a day, so after a server upgrade the fleet normally converges within minutes. A host must have the OpenSCAP scanner installed to be included.
+
+On the host's **Compliance** tab, **SSG content on this host** is the version the agent last reported; "(synced from PatchMon)" means it came from this server rather than the OS package. When it is older than the server's copy, the tab also shows **SSG bundled on server** and a warning.
 
 To push it to one host sooner:
 
-1. Call `POST /api/v1/compliance/upgrade-ssg/{hostId}` (requires the `can_manage_compliance` permission). The server enqueues an `ssg_upgrade` task and the agent downloads the current `ssg-*-ds.xml` for its OS from the server.
+1. Call `POST /api/v1/compliance/upgrade-ssg/{hostId}` (requires the `can_manage_compliance` permission). The server enqueues an `ssg_upgrade` task and the agent downloads the current `ssg-*-ds.xml` for its OS from the server. If an upgrade for that host is already waiting or running, the reply says "SSG upgrade already queued" and gives that job's `jobId`; an earlier upgrade that failed does not block a new one.
 2. Poll `GET /api/v1/compliance/ssg-upgrade-job/{hostId}` for `waiting`, `active`, or `completed` with a message.
 
 Re-running **Install Scanner** from Host Detail also re-syncs content from the server as part of the install.
 
-The Compliance Settings page always shows the currently-active server-side SSG version under **OpenSCAP Content → SSG *x.y.z***.
+The Compliance Settings page always shows the server's own SSG version under **OpenSCAP Content → Bundled on server: SSG *x.y.z***. That is what the server offers to hosts, not what any one host has installed.
 
 ---
 

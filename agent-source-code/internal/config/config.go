@@ -808,14 +808,14 @@ func (m *Manager) apkSecDBEnabledLocked() bool {
 	return m.config.APKSecDB.Enabled == nil || *m.config.APKSecDB.Enabled
 }
 
-// GetMacOSInstallTools reports whether the agent may install Homebrew and mas.
+// GetMacOSInstallTools reports whether the agent may install Homebrew.
 func (m *Manager) GetMacOSInstallTools() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.config.MacOS.InstallTools != nil && *m.config.MacOS.InstallTools
 }
 
-// SetMacOSInstallTools records the request to install Homebrew and mas.
+// SetMacOSInstallTools records the request to install Homebrew.
 func (m *Manager) SetMacOSInstallTools(enabled bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

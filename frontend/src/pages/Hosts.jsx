@@ -45,12 +45,19 @@ import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
+import ScrollFades from "../components/ui/ScrollFades";
 import StatPill from "../components/ui/StatPill";
+import { useToast } from "../contexts/ToastContext";
 import { useAllHosts } from "../hooks/useAllHosts";
 import {
+	HOSTS_COLUMN_BLANK,
 	HOSTS_SORT_FIELDS,
 	useHostsUrlFilters,
 } from "../hooks/useHostsUrlFilters";
+import {
+	liveFilterRefetchInterval,
+	useLiveFilterRefresh,
+} from "../hooks/useLiveFilterRefresh";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTick } from "../hooks/useTick";
@@ -67,7 +74,13 @@ import {
 	settingsAPI,
 	userPreferencesAPI,
 } from "../utils/api";
-import { deriveReportingState } from "../utils/hostStatus";
+import {
+	downloadCsv,
+	fetchAllHostsForExport,
+	hostsExportFilename,
+	hostsToCsv,
+} from "../utils/hostsExport";
+import { getOSDisplayName } from "../utils/osIcons.jsx";
 import { invalidateHostScope } from "../utils/queryScopes";
 
 // Everything the page renders, not just the table: the stat cards, the filter
@@ -86,13 +99,53 @@ const HOSTS_DEFAULT_PAGE_SIZE = 50;
 const HOSTS_PAGE_SIZE_STORAGE_KEY = "hosts-page-size";
 const WS_STATUS_BATCH_SIZE = 200;
 
-// The Reporting and Connection filters depend on live WebSocket state the
-// server does not hold, so they have to run client-side. To keep the row count,
-// the range text and the page controls honest we fetch an unpaginated slab,
-// filter it, then paginate the filtered result ourselves. The cap bounds that
-// fetch; when the fleet exceeds it the UI says so rather than quietly showing a
-// partial list.
-const LIVE_FILTER_FETCH_LIMIT = 1000;
+const COLUMN_FILTERS = {
+	host: { kind: "text", param: "fName" },
+	hostname: { kind: "text", param: "fHostname", allowBlank: true },
+	ip: { kind: "text", param: "fIp", allowBlank: true },
+	notes: { kind: "text", param: "fNotes", allowBlank: true },
+	group: { kind: "list", param: "fGroup", facet: "group" },
+	os: { kind: "list", param: "fOs", facet: "os" },
+	os_version: { kind: "list", param: "fOsVersion", facet: "os_version" },
+	agent_version: {
+		kind: "list",
+		param: "fAgentVersion",
+		facet: "agent_version",
+	},
+	config_version: {
+		kind: "list",
+		param: "fConfigVersion",
+		facet: "config_version",
+	},
+	ssg_version: { kind: "list", param: "fSsgVersion", facet: "ssg_version" },
+	auto_update: { kind: "list", param: "fAutoUpdate", facet: "auto_update" },
+	needs_reboot: { kind: "list", param: "fNeedsReboot", facet: "needs_reboot" },
+	integrations: {
+		kind: "list",
+		param: "fIntegrations",
+		facet: "integrations",
+	},
+};
+
+const FIXED_VALUE_LABELS = {
+	auto_update: { true: "On", false: "Off" },
+	needs_reboot: { true: "Required", false: "Not required" },
+	integrations: { docker: "Docker", compliance: "Compliance", none: "None" },
+};
+
+const REPORTING_OPTIONS = [
+	{ value: "all", label: "All" },
+	{ value: "reporting", label: "Reporting" },
+	{ value: "overdue", label: "Overdue" },
+	{ value: "stale", label: "Stale" },
+	{ value: "awaiting", label: "Awaiting report" },
+];
+
+const CONNECTION_OPTIONS = [
+	{ value: "all", label: "All" },
+	{ value: "connected", label: "Connected" },
+	{ value: "offline", label: "Offline" },
+];
 
 const ROW_INTERACTIVE_SELECTOR =
 	'a, button, input, select, textarea, label, summary, [role="switch"], [role="button"], [role="menuitem"], [role="option"], [role="tooltip"], [contenteditable="true"]';
@@ -171,8 +224,16 @@ const Hosts = () => {
 		osVersionFilter,
 		groupBy,
 		hideStale,
+		columnFilters: urlColumnFilters,
 		updateFilters,
 	} = useHostsUrlFilters();
+	const columnFiltersKey = JSON.stringify(urlColumnFilters);
+	const columnFilters = useMemo(
+		() => JSON.parse(columnFiltersKey),
+		[columnFiltersKey],
+	);
+	const toast = useToast();
+	const [isExporting, setIsExporting] = useState(false);
 	const [showFilters, setShowFilters] = useState(false);
 	const filtersRef = useRef(null);
 	const filtersButtonRef = useRef(null);
@@ -424,11 +485,7 @@ const Hosts = () => {
 		queryClient,
 	]);
 
-	// Build backend filter params. Offline connection status is shown as a
-	// fleet summary, not as a paginated table filter, because live WS state
-	// is not stored in the database. Legacy `?filter=offline` deep links
-	// (e.g. from the dashboard "Offline / Stale Hosts" card) get rewritten
-	// to `?filter=stale`, which is the closest semantic match.
+	// Legacy `?filter=offline` deep links are rewritten to `?filter=stale`.
 	const urlFilter = searchParams.get("filter") || "";
 	useEffect(() => {
 		if (urlFilter !== "offline") return;
@@ -436,27 +493,13 @@ const Hosts = () => {
 		next.set("filter", "stale");
 		navigate(`/hosts?${next.toString()}`, { replace: true });
 	}, [urlFilter, searchParams, navigate]);
-	// The Reporting filter (reporting / overdue / stale) and the Connection
-	// filter (connected / offline) are derived from live WebSocket state that the
-	// server does not hold at query time, so they have to run client-side. While
-	// either is active we ask the server for one bounded slab rather than a page,
-	// then filter and paginate that slab locally, so the count, the range text
-	// and the page controls always agree with the rows on screen.
-	const reportingFilterActive = Boolean(statusFilter && statusFilter !== "all");
-	const connectionFilterActive = Boolean(
-		connectionFilter && connectionFilter !== "all",
-	);
-	const liveFilterActive = reportingFilterActive || connectionFilterActive;
-
 	const hostsFilterParams = useMemo(() => {
 		const params = {};
 		if (debouncedSearch) params.search = debouncedSearch;
 		if (groupFilter && groupFilter !== "all") params.group = groupFilter;
-		// statusFilter values are now reporting/overdue/stale (derived from the
-		// new tri-state pills). The backend `status` query param expects the raw
-		// host.status enum (active/inactive/...), which has different semantics,
-		// so we apply this filter client-side against the reportingState field
-		// returned by the backend, and never forward it as a server-side filter.
+		if (statusFilter && statusFilter !== "all") params.reporting = statusFilter;
+		if (connectionFilter && connectionFilter !== "all")
+			params.connection = connectionFilter;
 		if (osFilter && osFilter !== "all") params.os = osFilter;
 		if (osVersionFilter && osVersionFilter !== "all")
 			params.osVersion = osVersionFilter;
@@ -467,12 +510,16 @@ const Hosts = () => {
 		}
 		if (searchParams.get("reboot") === "true") params.reboot = "true";
 		if (hideStale) params.hideStale = "true";
+		Object.assign(params, columnFilters);
 		params.sort = HOSTS_SORT_FIELDS[sortField] || "last_update";
 		params.order = sortDirection;
 		return params;
 	}, [
+		columnFilters,
 		debouncedSearch,
 		groupFilter,
+		statusFilter,
+		connectionFilter,
 		osFilter,
 		osVersionFilter,
 		urlFilter,
@@ -483,15 +530,19 @@ const Hosts = () => {
 	]);
 
 	const hostsQueryParams = useMemo(
-		() =>
-			liveFilterActive
-				? { ...hostsFilterParams, limit: LIVE_FILTER_FETCH_LIMIT, offset: 0 }
-				: { ...hostsFilterParams, limit: pageSize, offset },
-		[hostsFilterParams, liveFilterActive, pageSize, offset],
+		() => ({ ...hostsFilterParams, limit: pageSize, offset }),
+		[hostsFilterParams, pageSize, offset],
 	);
 
-	const chunkedAll = isAllMode && !liveFilterActive;
-	const allHosts = useAllHosts(hostsFilterParams, chunkedAll);
+	const chunkedAll = isAllMode;
+	const liveFilterActive = Boolean(
+		hostsFilterParams.reporting || hostsFilterParams.connection,
+	);
+	const allHosts = useAllHosts(
+		hostsFilterParams,
+		chunkedAll,
+		liveFilterRefetchInterval(liveFilterActive, true),
+	);
 
 	const {
 		data: hostsResponse,
@@ -504,6 +555,7 @@ const Hosts = () => {
 			dashboardAPI.getHosts(hostsQueryParams).then((res) => res.data),
 		placeholderData: keepPreviousData,
 		enabled: !chunkedAll,
+		refetchInterval: liveFilterRefetchInterval(liveFilterActive, false),
 	});
 
 	// The stat cards and the filter dropdowns come from their own queries, so a
@@ -552,6 +604,7 @@ const Hosts = () => {
 		selected: searchParams.get("selected") || "",
 		reboot: searchParams.get("reboot") || "",
 		hideStale,
+		columns: columnFiltersKey,
 		sortField,
 		sortDirection,
 		pageSize: pageSizeSetting,
@@ -607,6 +660,16 @@ const Hosts = () => {
 		queryFn: () => dashboardAPI.getWsStatusSummary().then((res) => res.data),
 		refetchInterval: 10000,
 		staleTime: 10000,
+	});
+
+	const hostsListQueryKey = useMemo(
+		() => (chunkedAll ? null : ["hosts", hostsQueryParams]),
+		[chunkedAll, hostsQueryParams],
+	);
+	useLiveFilterRefresh({
+		active: liveFilterActive,
+		connectedCount: wsStatusSummary?.connected,
+		listQueryKey: hostsListQueryKey,
 	});
 
 	// host_down alert config drives the WS pill amber→red threshold (seconds).
@@ -1117,70 +1180,13 @@ const Hosts = () => {
 		selectedHostIdsSetForFilter,
 	]);
 
-	// Apply the tri-state Status filter (reporting / overdue / stale) and the
-	// Connection filter (connected / offline) on top of the backend / legacy-mode
-	// filter result. Both cross-couple each host with the live WS map so the
-	// dropdowns match what the user sees in the Reporting and Connection pills.
-	// Done here rather than in the predicate above so the pill colours and the
-	// filter logic stay in lock-step.
-	const filteredHosts = useMemo(() => {
-		if (!reportingFilterActive && !connectionFilterActive) {
-			return filteredAndSortedHosts;
-		}
-		return filteredAndSortedHosts.filter((host) => {
-			// Treat missing WS data as "assume connected" so the dropdowns
-			// match the pills, which use the same convention.
-			const wsEntry = wsStatusMap[host.api_id];
-			const wsConnectedOrUnknown =
-				wsEntry === undefined || wsEntry?.connected === true;
-			if (
-				connectionFilterActive &&
-				wsConnectedOrUnknown !== (connectionFilter === "connected")
-			) {
-				return false;
-			}
-			return (
-				!reportingFilterActive ||
-				deriveReportingState(
-					host,
-					wsConnectedOrUnknown,
-					updateIntervalMinutes,
-				) === statusFilter
-			);
-		});
-	}, [
-		filteredAndSortedHosts,
-		reportingFilterActive,
-		connectionFilterActive,
-		connectionFilter,
-		statusFilter,
-		wsStatusMap,
-		updateIntervalMinutes,
-	]);
-
-	// Pagination is derived AFTER the client-side filters so the footer count,
-	// the range text and the page controls describe the rows actually rendered.
-	// With no client-side filter the server already returned exactly one page and
-	// this is a pass-through.
-	const totalHosts = liveFilterActive ? filteredHosts.length : serverTotalHosts;
+	const visibleHosts = filteredAndSortedHosts;
+	const totalHosts = serverTotalHosts;
 	const totalPages = isAllMode
 		? 1
 		: Math.max(1, Math.ceil(totalHosts / pageSize));
-	const visibleHosts = useMemo(() => {
-		if (!liveFilterActive || isAllMode) return filteredHosts;
-		const start = (page - 1) * pageSize;
-		return filteredHosts.slice(start, start + pageSize);
-	}, [filteredHosts, liveFilterActive, isAllMode, page, pageSize]);
-	const pageStart =
-		visibleHosts.length === 0
-			? 0
-			: (liveFilterActive ? (page - 1) * pageSize : hostsPage.offset) + 1;
+	const pageStart = visibleHosts.length === 0 ? 0 : hostsPage.offset + 1;
 	const pageEnd = pageStart === 0 ? 0 : pageStart + visibleHosts.length - 1;
-
-	// The client-side slab is bounded, so say so rather than silently hiding
-	// matches that fell outside it.
-	const liveFilterTruncated =
-		liveFilterActive && serverTotalHosts > LIVE_FILTER_FETCH_LIMIT;
 
 	// Clamp out-of-range deep links (`?page=999`) and pages that empty out after
 	// a delete, but only once the totals are known so a legitimate deep link is
@@ -1372,6 +1378,123 @@ const Hosts = () => {
 		[columnConfig],
 	);
 
+	const facetParams = useMemo(() => {
+		const { sort: _sort, order: _order, ...rest } = hostsFilterParams;
+		return rest;
+	}, [hostsFilterParams]);
+
+	const columnValueLabel = useCallback(
+		(columnId, value) => {
+			if (value === HOSTS_COLUMN_BLANK) return "(Blanks)";
+			if (columnId === "group") {
+				if (value === "~none") return "No group";
+				return hostGroups?.find((g) => g.id === value)?.name ?? value;
+			}
+			if (columnId === "os") return getOSDisplayName(value);
+			return FIXED_VALUE_LABELS[columnId]?.[value] ?? value;
+		},
+		[hostGroups],
+	);
+
+	const filterFor = useCallback(
+		(columnId) => {
+			if (columnId === "status") {
+				return {
+					kind: "choice",
+					options: REPORTING_OPTIONS,
+					value: statusFilter || "all",
+					active: Boolean(statusFilter && statusFilter !== "all"),
+					facet: "reporting",
+					param: "reporting",
+					onChange: (value) =>
+						updateFilters(
+							value === "all" ? { status: "", filter: "" } : { status: value },
+						),
+					onClear: () => updateFilters({ status: "", filter: "" }),
+				};
+			}
+			if (columnId === "ws_status") {
+				return {
+					kind: "choice",
+					options: CONNECTION_OPTIONS,
+					value: connectionFilter || "all",
+					active: Boolean(connectionFilter && connectionFilter !== "all"),
+					facet: "connection",
+					param: "connection",
+					onChange: (value) => updateFilters({ connection: value }),
+					onClear: () => updateFilters({ connection: "" }),
+				};
+			}
+			const def = COLUMN_FILTERS[columnId];
+			if (!def) return null;
+			const current = columnFilters[def.param];
+			if (def.kind === "text") {
+				return {
+					kind: "text",
+					allowBlank: def.allowBlank,
+					value: current || "",
+					active: Boolean(current),
+					onChange: (value) => updateFilters({ [def.param]: value }),
+					onClear: () => updateFilters({ [def.param]: "" }),
+				};
+			}
+			return {
+				kind: "list",
+				facet: def.facet,
+				param: def.param,
+				selected: current || [],
+				active: Boolean(current?.length),
+				labelFor: (value) => columnValueLabel(columnId, value),
+				onChange: (values) => updateFilters({ [def.param]: values }),
+				onClear: () => updateFilters({ [def.param]: [] }),
+			};
+		},
+		[
+			columnFilters,
+			columnValueLabel,
+			connectionFilter,
+			statusFilter,
+			updateFilters,
+		],
+	);
+
+	const handleExport = async () => {
+		if (isExporting) return;
+		setIsExporting(true);
+		try {
+			const { items, total } = await fetchAllHostsForExport(
+				(params) => dashboardAPI.getHosts(params).then((res) => res.data),
+				hostsFilterParams,
+			);
+			const needsLiveState = columns.some(
+				(c) => c.id === "ws_status" || c.id === "status",
+			);
+			const statusMap = needsLiveState
+				? await fetchWsStatusBatches(items.map((h) => h.api_id).filter(Boolean))
+				: {};
+			downloadCsv(
+				hostsToCsv(items, columns, {
+					wsStatusMap: statusMap,
+					updateIntervalMinutes,
+				}),
+				hostsExportFilename(),
+			);
+			if (items.length < total) {
+				toast.warning(
+					`Exported the first ${items.length.toLocaleString()} of ${total.toLocaleString()} hosts.`,
+				);
+			} else {
+				toast.success(
+					`Exported ${items.length.toLocaleString()} ${items.length === 1 ? "host" : "hosts"}.`,
+				);
+			}
+		} catch (_err) {
+			toast.error("Could not export hosts. Try again.");
+		} finally {
+			setIsExporting(false);
+		}
+	};
+
 	const globalAutoUpdate = Boolean(settings?.auto_update);
 	const onRename = useStableCallback((hostId, friendlyName) =>
 		updateFriendlyNameMutation.mutate({ hostId, friendlyName }),
@@ -1541,6 +1664,31 @@ const Hosts = () => {
 				label: `Version: ${osVersionFilter}`,
 				clear: () => updateFilters({ osVersionFilter: "" }),
 			},
+		...Object.entries(COLUMN_FILTERS)
+			.filter(([, def]) => columnFilters[def.param])
+			.map(([columnId, def]) => {
+				const value = columnFilters[def.param];
+				const columnLabel =
+					default_column_config.find((c) => c.id === columnId)?.label ??
+					columnId;
+				let summary;
+				if (def.kind === "text") {
+					summary =
+						value === HOSTS_COLUMN_BLANK ? "(Blanks)" : `contains "${value}"`;
+				} else {
+					const names = value.map((v) => columnValueLabel(columnId, v));
+					summary =
+						names.length > 3
+							? `${names.slice(0, 3).join(", ")} +${names.length - 3} more`
+							: names.join(", ");
+				}
+				return {
+					key: def.param,
+					label: `${columnLabel}: ${summary}`,
+					clear: () =>
+						updateFilters({ [def.param]: def.kind === "text" ? "" : [] }),
+				};
+			}),
 	].filter(Boolean);
 
 	const filtersPanel = (
@@ -1759,6 +1907,21 @@ const Hosts = () => {
 					<AlertTriangle className="h-4 w-4 flex-shrink-0" />
 					<span className="hidden xl:inline">Hide Stale</span>
 				</button>
+				<button
+					type="button"
+					onClick={handleExport}
+					disabled={isExporting}
+					aria-label="Export hosts as CSV"
+					title="Export the hosts matching your filters, with the visible columns, as CSV"
+					className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm disabled:opacity-60 disabled:cursor-wait"
+				>
+					{isExporting ? (
+						<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
+					) : (
+						<Download className="h-4 w-4 flex-shrink-0" />
+					)}
+					<span className="hidden xl:inline">Export</span>
+				</button>
 			</div>
 		</div>
 	);
@@ -1917,18 +2080,6 @@ const Hosts = () => {
 						</div>
 					)}
 
-					{liveFilterTruncated && (
-						<div className="mb-4 flex items-start gap-2 rounded-md border border-warning-200 dark:border-warning-700 bg-warning-50 dark:bg-warning-900 p-3">
-							<AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5 text-warning-600 dark:text-warning-300" />
-							<p className="text-sm text-warning-800 dark:text-warning-200">
-								The Reporting and Connection filters are applied to the first{" "}
-								{LIVE_FILTER_FETCH_LIMIT.toLocaleString()} hosts only, out of{" "}
-								{serverTotalHosts.toLocaleString()} matching your other filters.
-								Narrow the search, group or OS filters to cover every host.
-							</p>
-						</div>
-					)}
-
 					<div className="flex-1 md:overflow-hidden">
 						{(hostCounts?.total ?? hosts?.length ?? 0) === 0 &&
 						activeFilterChips.length === 0 &&
@@ -1952,37 +2103,46 @@ const Hosts = () => {
 								</p>
 							</div>
 						) : (
-							<div ref={scrollerRef} className="md:h-full overflow-auto">
+							<div className="relative md:h-full">
 								<div
-									className="group/hosts space-y-6"
-									data-selecting={selectedHosts.length > 0 ? "true" : "false"}
-									onClick={handleRowClick}
+									ref={scrollerRef}
+									data-hosts-scroller=""
+									className="md:h-full overflow-auto rounded-xl"
 								>
-									{Object.entries(groupedHosts).map(
-										([groupName, groupHosts]) => (
-											<HostsGroupSection
-												key={groupName}
-												groupName={groupName}
-												groupHosts={groupHosts}
-												showHeader={groupBy !== "none"}
-												windowed={isAllMode}
-												scrollerRef={scrollerRef}
-												columns={columns}
-												selectedHostsSet={selectedHostsSet}
-												wsStatusMap={wsStatusMap}
-												tickNow={tickBucketNow}
-												rowCtx={rowCtx}
-												sortField={sortField}
-												sortDirection={sortDirection}
-												onSort={handleSort}
-												onSelectAll={handleSelectAll}
-												selectAllLabel={selectAllLabel}
-												onWindowIds={chunkedAll ? handleWindowIds : undefined}
-												resetKey={paginationResetSignature}
-											/>
-										),
-									)}
+									<div
+										className="group/hosts space-y-6 md:w-fit md:min-w-full"
+										data-selecting={selectedHosts.length > 0 ? "true" : "false"}
+										onClick={handleRowClick}
+									>
+										{Object.entries(groupedHosts).map(
+											([groupName, groupHosts]) => (
+												<HostsGroupSection
+													key={groupName}
+													groupName={groupName}
+													groupHosts={groupHosts}
+													showHeader={groupBy !== "none"}
+													windowed={isAllMode}
+													scrollerRef={scrollerRef}
+													columns={columns}
+													selectedHostsSet={selectedHostsSet}
+													wsStatusMap={wsStatusMap}
+													tickNow={tickBucketNow}
+													rowCtx={rowCtx}
+													sortField={sortField}
+													sortDirection={sortDirection}
+													onSort={handleSort}
+													onSelectAll={handleSelectAll}
+													selectAllLabel={selectAllLabel}
+													onWindowIds={chunkedAll ? handleWindowIds : undefined}
+													resetKey={paginationResetSignature}
+													filterFor={filterFor}
+													facetParams={facetParams}
+												/>
+											),
+										)}
+									</div>
 								</div>
+								<ScrollFades scrollerRef={scrollerRef} />
 							</div>
 						)}
 					</div>

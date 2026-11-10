@@ -4085,7 +4085,7 @@ The alert type is `host_reenrolled`. It is on by default and routed to Internal 
 - **Homebrew formulae and casks** are reported and patchable. Homebrew must be at `/opt/homebrew` or `/usr/local`. The agent runs `brew` as the user who owns the Homebrew prefix, never as root, with Homebrew's auto-update turned off, and refuses a prefix owned by root. It runs `brew update` itself at most every 6 hours. Homebrew taps are reported as repositories.
 - **Casks that install through a macOS installer package** (a `pkg` or `installer` step) are report-only, because the prefix owner cannot give them the administrator rights they ask for. Pinned formulae and casks are skipped.
 - **Apple software updates** come from `softwareupdate`. Updates that install without a restart (for example Safari or Command Line Tools) are patchable. **macOS updates that need a restart are report-only**: install them from System Settings or your MDM. An Apple update is flagged as a security update when its title or label contains "security"; Homebrew packages are never flagged as security updates.
-- **Mac App Store apps** are collected and checked for updates. Updating them is experimental and needs `mas`. See [Mac App Store apps](#macos-app-store).
+- **Mac App Store apps** are collected and checked for updates. Updating them is experimental and needs the PatchMon Agent package, which includes `mas`. See [Mac App Store apps](#macos-app-store).
 - **Compliance scanning** uses NIST mSCP, not OpenSCAP, and is report-only. Docker Bench is not available on macOS. See [Compliance on macOS](#macos-compliance).
 - **Docker** is supported with Docker Desktop, OrbStack, Colima and Rancher Desktop. See [Docker on macOS](#macos-docker).
 - **Remote terminal** needs Remote Login turned on and the SSH proxy enabled by hand. See [Remote terminal on macOS](#macos-terminal).
@@ -4180,7 +4180,17 @@ With the lookup off, nothing is sent to Apple, and App Store apps are still list
 
 **Automatic updates.** The agent reads the Mac's App Store automatic update setting and shows "auto-update off" in the menu bar app when it is off. It is not sent to PatchMon.
 
-**Updating App Store apps (experimental).** Patch runs update App Store apps only when `mas` (the command-line App Store client) is installed at `/opt/homebrew/bin/mas` or `/usr/local/bin/mas` and the user logged in at the screen is signed in to the App Store. The agent then runs `mas update <app ID>` as that user and checks the installed version afterwards. Otherwise each app is skipped with "update via the App Store (mas not installed or not signed in)"; update it in the App Store app or through your MDM. A dry run lists the App Store apps it would update whether or not `mas` is ready.
+**Updating App Store apps (experimental).** `PatchMonAgent.pkg` installs its own copy of `mas` (the open-source command-line App Store client, MIT licence) at `/usr/local/libexec/patchmon/mas`, built from a pinned upstream release and signed with PatchMon's Developer ID; its licence is at `/usr/local/libexec/patchmon/mas-LICENSE` and PatchMon's changes to it are in `/usr/local/libexec/patchmon/mas-patchmon.patch`. `mas` only installs or updates apps when it runs as root, so before every update the agent checks that this file and every directory above it are owned by root, are not symlinks and cannot be written by anyone else (including through an access control list), and that the code signature is PatchMon's. It never runs a `mas` installed by Homebrew. PatchMon's build leaves out the `mas` fallback to Apple's `installer`; when the App Store needs that fallback, the update fails and you update that app in the App Store. The agent runs `mas update <app ID>` in the session of the user logged in at the screen, without root's group memberships, only when that user is an administrator signed in to the App Store, and checks the installed version afterwards. `mas` keeps a real user ID of root while it works, so App Store updates are not run for standard users.
+
+When App Store updates cannot run (an install without the package, nobody or a standard user logged in, or a `mas` that fails the checks), the run prints one line saying why and reports each App Store app as skipped, not failed. Update those apps in the App Store app or through your MDM. A dry run lists the App Store apps it would update only when App Store updates can run on that Mac; otherwise it prints the same skip lines.
+
+**Experimental: App Store updates without root.** Setting `macos_mas_drop_root: true` in `/etc/patchmon/policy.yaml` (owned by root, not writable by group or others) makes the agent run `mas` entirely as the logged-in administrator, with no root privileges at all. It is off by default and exists to test whether the App Store still installs updates this way; leave it off unless PatchMon support asks you to try it.
+
+**Install path check.** `patchmon-agent service install` (which the package runs) refuses to install the service when `/usr/local/libexec/patchmon/patchmon-agent`, or any directory above it, is not owned by root, is a symlink, can be written by a group or others, or has an access control list that grants access, and names the path. A running agent checks the same path with every check-in, logs a warning when it starts, and the host page shows "Agent installation is not secure" until the path is fixed. The installer never changes ownership under `/usr/local`; fix the named path and run the install again.
+
+Agent self-updates replace only the agent binary, so the bundled `mas` changes only when you install a newer `PatchMonAgent.pkg`.
+
+The **Install Homebrew** option (`InstallMacTools`, `patchmon-agent config set-mac-tools`) installs Homebrew only. Agents before this release also installed `mas` with Homebrew; that copy is no longer used and can be removed with `brew uninstall mas`.
 
 #### Remote terminal on macOS {#macos-terminal}
 
@@ -5550,10 +5560,11 @@ sudo systemctl restart patchmon-agent  # restart to apply changes
 
 #### How Auto-Update Works
 
-The agent checks for updates in two ways:
+The agent checks for updates in three ways:
 
-1. **After each report**: the agent queries the server for the latest version and updates automatically if one is available
-2. **Server-initiated**: the server can push an `update_agent` command via WebSocket
+1. **After a full report**: the agent queries the server for the latest version and updates automatically if one is available. A host whose inventory has not changed sends a full report at startup and then once every 24 check-ins (once a day at the default 60-minute interval); the check-ins in between are lightweight and do not check for updates.
+2. **On reconnect**: when an agent's WebSocket connects, auto-update is on for the server and the host, and the agent is older than every binary the server bundles for its OS, the server sends it an `update_agent` command between 30 seconds and about 10 minutes later (spread per host so a fleet does not download at once). Upgrading the server restarts it, so connected agents are offered the new version within about 10 minutes. A host with a patch run in progress is skipped. Just before sending, the server compares the versions again and drops the offer if the agent has already updated or the server now bundles an older version, so a server downgrade never offers an older agent. An agent that received an update in the last 15 minutes is not offered another when it reconnects.
+3. **Force update**: **Force Agent Version Upgrade** on the host detail page sends the same command immediately, regardless of the auto-update settings.
 
 When an update is detected:
 1. The new binary is downloaded from the PatchMon server

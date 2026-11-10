@@ -25,6 +25,7 @@ import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { permissionsAPI } from "../../utils/api";
 import ModalPortal from "../ui/ModalPortal";
+import TableShell from "../ui/TableShell";
 
 const RolesTab = () => {
 	const confirm = useConfirm();
@@ -218,7 +219,7 @@ const RolesTab = () => {
 
 			{/* Roles Matrix Table */}
 			<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
-				<div className="table-shell">
+				<TableShell>
 					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr>
@@ -323,7 +324,7 @@ const RolesTab = () => {
 								})}
 						</tbody>
 					</table>
-				</div>
+				</TableShell>
 			</div>
 
 			{/* Inline editor for selected role */}

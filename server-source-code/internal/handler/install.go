@@ -95,41 +95,8 @@ func normalizeLineEndings(b []byte) []byte {
 	return []byte(s)
 }
 
-// inferHostOS resolves the OS to serve for a host when the request does not
-// specify one, using what the host has already reported about itself.
 func inferHostOS(expectedPlatform *string, osType string) string {
-	if expectedPlatform != nil {
-		ep := strings.ToLower(*expectedPlatform)
-		if ep == "windows" {
-			return "windows"
-		}
-		if strings.Contains(ep, "freebsd") || strings.Contains(ep, "pfsense") {
-			return "freebsd"
-		}
-		if isMacOSName(ep) {
-			return "darwin"
-		}
-		return "linux"
-	}
-	if osType != "" {
-		reported := strings.ToLower(osType)
-		if strings.Contains(reported, "windows") {
-			return "windows"
-		}
-		if strings.Contains(reported, "freebsd") || strings.Contains(reported, "pfsense") {
-			return "freebsd"
-		}
-		if isMacOSName(reported) {
-			return "darwin"
-		}
-		return "linux"
-	}
-	return "linux"
-}
-
-func isMacOSName(s string) bool {
-	s = strings.ToLower(s)
-	return strings.Contains(s, "darwin") || strings.Contains(s, "macos") || strings.Contains(s, "mac os")
+	return util.InferHostOS(expectedPlatform, osType)
 }
 
 // ServeInstall handles GET /api/v1/hosts/install.
@@ -476,6 +443,9 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 			slog.Error("failed to update host metrics", "host_id", checkin.ID, "error", err)
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Ping failed"})
 			return
+		}
+		if err := h.hosts.SetInstallWarning(r.Context(), checkin.ID, req.Metrics.InstallWarning); err != nil {
+			slog.Error("failed to update host install warning", "host_id", checkin.ID, "error", err)
 		}
 	} else {
 		// Legacy heartbeat: just bump last_update.

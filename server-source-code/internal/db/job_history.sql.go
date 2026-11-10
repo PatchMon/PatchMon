@@ -25,6 +25,28 @@ func (q *Queries) HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryPa
 	return column_1, err
 }
 
+const hostHasRecentCompletedJob = `-- name: HostHasRecentCompletedJob :one
+SELECT EXISTS (
+    SELECT 1 FROM job_history
+    WHERE host_id = $1 AND job_name = $2 AND status = 'completed'
+      AND created_at > NOW() - make_interval(secs => 2 * $3::double precision)
+      AND completed_at > NOW() - make_interval(secs => $3::double precision)
+)::bool
+`
+
+type HostHasRecentCompletedJobParams struct {
+	HostID        *string `json:"host_id"`
+	JobName       string  `json:"job_name"`
+	WithinSeconds float64 `json:"within_seconds"`
+}
+
+func (q *Queries) HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hostHasRecentCompletedJob, arg.HostID, arg.JobName, arg.WithinSeconds)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertJobHistory = `-- name: InsertJobHistory :exec
 INSERT INTO job_history (id, job_id, queue_name, job_name, host_id, api_id, status, attempt_number, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())

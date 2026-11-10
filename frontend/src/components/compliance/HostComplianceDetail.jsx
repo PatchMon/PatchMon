@@ -19,6 +19,7 @@ import {
 } from "../../utils/complianceProfiles";
 import CountUp from "../glass/CountUp";
 import StatPill, { statPillGridClass } from "../ui/StatPill";
+import TableShell from "../ui/TableShell";
 import { relativeScanTime } from "./scanTime";
 
 const SEVERITY_COLORS = {
@@ -288,7 +289,7 @@ const HostComplianceDetail = ({ hostId }) => {
 							</div>
 						) : (
 							<>
-								<div className="table-shell">
+								<TableShell>
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
@@ -370,7 +371,7 @@ const HostComplianceDetail = ({ hostId }) => {
 											})}
 										</tbody>
 									</table>
-								</div>
+								</TableShell>
 
 								{total_pages > 1 && (
 									<div className="flex items-center justify-between px-4 py-3 border-t border-secondary-200 dark:border-secondary-600">

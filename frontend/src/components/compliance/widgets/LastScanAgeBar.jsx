@@ -1,9 +1,9 @@
-import { ChevronRight } from "lucide-react";
 import { Doughnut } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { PROFILE_TYPES } from "../../../utils/complianceProfiles";
 import FitChart from "../../charts/FitChart";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 import { getDoughnutOptions } from "./chartOptions";
 
 const LABELS = ["Today", "This week", "This month", "Older"];
@@ -56,9 +56,21 @@ const LastScanAgeBar = ({ data, onTabChange }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-				Last Scan Age
-			</h3>
+			<ChartCardHeader
+				title="Last Scan Age"
+				link={
+					onTabChange
+						? {
+								onClick: () => onTabChange("hosts"),
+								label: "View compliance hosts",
+							}
+						: {
+								to: "/compliance",
+								state: { complianceTab: "hosts" },
+								label: "View compliance hosts",
+							}
+				}
+			/>
 			<div className="relative w-full flex-1 min-h-[12rem]">
 				<div className="absolute inset-0">
 					{has_data ? (
@@ -75,25 +87,6 @@ const LastScanAgeBar = ({ data, onTabChange }) => {
 					)}
 				</div>
 			</div>
-			{onTabChange ? (
-				<button
-					type="button"
-					onClick={() => onTabChange("hosts")}
-					className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-				>
-					View compliance hosts
-					<ChevronRight className="h-4 w-4" />
-				</button>
-			) : (
-				<Link
-					to="/compliance"
-					state={{ complianceTab: "hosts" }}
-					className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-				>
-					View compliance hosts
-					<ChevronRight className="h-4 w-4" />
-				</Link>
-			)}
 		</div>
 	);
 };

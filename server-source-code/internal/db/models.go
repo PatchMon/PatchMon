@@ -342,6 +342,7 @@ type Host struct {
 	IdentityFingerprintChangedAt pgtype.Timestamp   `json:"identity_fingerprint_changed_at"`
 	IdentityConflictAt           pgtype.Timestamp   `json:"identity_conflict_at"`
 	EnrolmentMachineID           *string            `json:"enrolment_machine_id"`
+	InstallWarning               *string            `json:"install_warning"`
 }
 
 type HostGroup struct {

@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"patchmon-agent/internal/homebrew"
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/macos"
 
@@ -24,16 +23,8 @@ const (
 func newMacToolsInstaller() *macos.MacToolsInstaller {
 	return &macos.MacToolsInstaller{
 		BrewPresent: macos.HomebrewPresent,
-		MasPresent:  macos.MasPresent,
 		ConsoleUser: macos.CurrentConsoleUser,
 		IsAdmin:     macos.IsAdmin,
-		MasUsable: func() error {
-			cu, err := macos.CurrentConsoleUser()
-			if err != nil {
-				return nil
-			}
-			return macos.MasUsable(cu.UID)
-		},
 		InstallHomebrew: func(ctx context.Context) error {
 			logger.Info("Installing Homebrew from its signed package...")
 			return macos.InstallHomebrewPkg(ctx, func() error {
@@ -44,21 +35,11 @@ func newMacToolsInstaller() *macos.MacToolsInstaller {
 				return nil
 			})
 		},
-		InstallMas: func(context.Context) error {
-			logger.Info("Installing mas with Homebrew...")
-			if _, err := homebrew.Run(20*time.Minute, "install", "mas"); err != nil {
-				if !macos.CommandLineToolsInstalled() {
-					return fmt.Errorf("xcode command line tools are not installed: %w", err)
-				}
-				return err
-			}
-			return nil
-		},
 		Now:         time.Now,
 		FailurePath: macToolsFailurePath,
 		OnStatus: func(st macos.MacToolsStatus) {
 			if st.LastError != "" {
-				logger.WithField("error", logutil.Sanitize(st.LastError)).Warn("Homebrew and mas install did not complete")
+				logger.WithField("error", logutil.Sanitize(st.LastError)).Warn("Homebrew install did not complete")
 			}
 			statusRecordMacTools(st)
 		},
@@ -98,8 +79,8 @@ func macToolsCycle(ctx context.Context) {
 
 var configSetMacToolsCmd = &cobra.Command{
 	Use:          "set-mac-tools true|false",
-	Short:        "Allow or stop automatic Homebrew and mas installation (macOS)",
-	Long:         "Turn the agent's automatic Homebrew and mas installation on or off. Turning it off never uninstalls either tool. An InstallMacTools setting in an MDM profile overrides this.",
+	Short:        "Allow or stop automatic Homebrew installation (macOS)",
+	Long:         "Turn the agent's automatic Homebrew installation on or off. Turning it off never uninstalls Homebrew. An InstallMacTools setting in an MDM profile overrides this.",
 	Args:         cobra.ExactArgs(1),
 	Hidden:       runtime.GOOS != "darwin",
 	SilenceUsage: true,

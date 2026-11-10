@@ -9,6 +9,8 @@ import { useEffect, useRef } from "react";
 import { useIsDesktop } from "../../hooks/useMediaQuery";
 import { useWindowedRows } from "../../hooks/useWindowedRows";
 import { spacerHeight } from "../../utils/windowing";
+import TableShell from "../ui/TableShell";
+import ColumnFilterMenu from "./ColumnFilterMenu";
 import {
 	CELL_DIVIDER,
 	COLUMN_SORT_KEYS,
@@ -49,6 +51,8 @@ const HostsGroupSection = ({
 	selectAllLabel,
 	onWindowIds,
 	resetKey,
+	filterFor,
+	facetParams,
 }) => {
 	const isDesktop = useIsDesktop();
 	const bodyRef = useRef(null);
@@ -124,7 +128,10 @@ const HostsGroupSection = ({
 					)}
 				</div>
 			) : (
-				<div className="table-shell border border-secondary-200/70 dark:border-white/10">
+				<TableShell
+					flow
+					className="border border-secondary-200/70 dark:border-white/10"
+				>
 					<table
 						aria-rowcount={windowed ? groupHosts.length + 1 : undefined}
 						className="w-full divide-y divide-secondary-200 dark:divide-secondary-600"
@@ -137,45 +144,68 @@ const HostsGroupSection = ({
 										<span className="sr-only">{`, ${COLUMN_TITLES[column.id]}`}</span>
 									) : null;
 									const alignment = getColumnAlignment(column.id);
+									const filter = filterFor?.(column.id);
+									const content =
+										column.id === "select" ? (
+											<button
+												type="button"
+												aria-label={selectAllLabel}
+												title={selectAllLabel}
+												onClick={() => onSelectAll(groupHosts)}
+												className="th-sort"
+											>
+												{allSelected ? (
+													<CheckSquare className="h-4 w-4" />
+												) : (
+													<Square className="h-4 w-4" />
+												)}
+											</button>
+										) : sortKey ? (
+											<button
+												type="button"
+												onClick={() => onSort(sortKey)}
+												className="th-sort"
+											>
+												{column.label}
+												{fullName}
+												<SortIcon
+													active={sortField === sortKey}
+													direction={sortDirection}
+												/>
+											</button>
+										) : (
+											<span>
+												{column.label}
+												{fullName}
+											</span>
+										);
 									return (
 										<th
 											key={column.id}
 											scope="col"
 											title={COLUMN_TITLES[column.id]}
+											aria-sort={
+												sortKey && sortField === sortKey
+													? sortDirection === "asc"
+														? "ascending"
+														: "descending"
+													: undefined
+											}
 											className={`px-3 sm:px-4 py-2 ${alignment.text} text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${columnIndex > 0 ? CELL_DIVIDER : ""}`}
 										>
-											{column.id === "select" ? (
-												<button
-													type="button"
-													aria-label={selectAllLabel}
-													title={selectAllLabel}
-													onClick={() => onSelectAll(groupHosts)}
-													className="inline-flex items-center gap-2 hover:text-secondary-700"
+											{filter ? (
+												<span
+													className={`inline-flex items-center gap-1 ${alignment.justify}`}
 												>
-													{allSelected ? (
-														<CheckSquare className="h-4 w-4" />
-													) : (
-														<Square className="h-4 w-4" />
-													)}
-												</button>
-											) : sortKey ? (
-												<button
-													type="button"
-													onClick={() => onSort(sortKey)}
-													className="inline-flex items-center gap-2 hover:text-secondary-700"
-												>
-													{column.label}
-													{fullName}
-													<SortIcon
-														active={sortField === sortKey}
-														direction={sortDirection}
+													{content}
+													<ColumnFilterMenu
+														label={column.label}
+														config={filter}
+														facetParams={facetParams}
 													/>
-												</button>
+												</span>
 											) : (
-												<>
-													{column.label}
-													{fullName}
-												</>
+												content
 											)}
 										</th>
 									);
@@ -218,7 +248,7 @@ const HostsGroupSection = ({
 							)}
 						</tbody>
 					</table>
-				</div>
+				</TableShell>
 			)}
 		</div>
 	);

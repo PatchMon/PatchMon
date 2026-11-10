@@ -418,14 +418,17 @@ jobs:
           ./build/darwin-universal/patchmon-agent --version
           ./build/darwin-universal/patchmon-agent --help > /dev/null
 
-      - name: Build installer package (unsigned, without the app)
+      - name: Build installer package (unsigned, without the app, with mas)
         env:
           VERSION: 0.0.0-ci
           SKIP_APP: "1"
         run: |
           set -euo pipefail
           ./agent-source-code/packaging/macos/build-pkg.sh
-          pkgutil --payload-files agent-source-code/packaging/macos/build/PatchMonAgent.pkg
+          pkgutil --payload-files agent-source-code/packaging/macos/build/PatchMonAgent.pkg | tee "$RUNNER_TEMP/payload.txt"
+          for f in ./patchmon-agent ./mas ./mas-LICENSE ./mas-patchmon.patch; do
+            grep -qxF "$f" "$RUNNER_TEMP/payload.txt" || { echo "::error::PatchMonAgent.pkg has no $f"; exit 1; }
+          done
 
   # Fails when the embedded mSCP rule data no longer matches what the pinned
   # upstream releases regenerate to. The tarball list mirrors the releases

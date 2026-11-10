@@ -34,6 +34,8 @@ type PingMetrics struct {
 	LoadAverage  []float64  `json:"loadAverage,omitempty"`
 	NeedsReboot  *bool      `json:"needsReboot,omitempty"`
 	RebootReason *string    `json:"rebootReason,omitempty"`
+	// InstallWarning: absent leaves the stored warning, empty clears it.
+	InstallWarning *string `json:"installWarning,omitempty"`
 }
 
 // DiskInfo mirrors the agent's DiskInfo wire shape.

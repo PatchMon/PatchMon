@@ -61,6 +61,7 @@ import {
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
 import ModalPortal from "./ui/ModalPortal";
+import TableShell from "./ui/TableShell";
 
 const VALIDATION_CONCURRENCY = 5;
 
@@ -2584,7 +2585,7 @@ export default function PatchWizard({
 														: "All pending system package updates on this host will be installed."}
 											</div>
 										) : (
-											<div className="table-shell">
+											<TableShell unbounded>
 												<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 													<thead className="bg-secondary-50/50 dark:bg-secondary-700/50">
 														<tr>
@@ -2690,7 +2691,7 @@ export default function PatchWizard({
 															)}
 													</tbody>
 												</table>
-											</div>
+											</TableShell>
 										)}
 
 										{/* Policy & schedule row. Read-only in the Submit step -

@@ -37,6 +37,7 @@ type Host struct {
 	Notes                        *string    `db:"notes"`
 	NeedsReboot                  *bool      `db:"needs_reboot"`
 	RebootReason                 *string    `db:"reboot_reason"`
+	InstallWarning               *string    `db:"install_warning"`
 	DockerEnabled                bool       `db:"docker_enabled"`
 	ComplianceEnabled            bool       `db:"compliance_enabled"`
 	ComplianceOnDemandOnly       bool       `db:"compliance_on_demand_only"`

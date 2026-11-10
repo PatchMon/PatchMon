@@ -50,6 +50,7 @@ import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
 import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
@@ -950,7 +951,7 @@ function RunsTab({
 						</div>
 
 						{/* Desktop table (§4.1) */}
-						<div className="hidden md:block table-shell">
+						<TableShell className="hidden md:block">
 							<table className="min-w-full w-full divide-y divide-secondary-200 dark:divide-secondary-600 table-auto">
 								<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 									<tr>
@@ -1146,7 +1147,7 @@ function RunsTab({
 									})}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					</>
 				)}
 
@@ -1416,7 +1417,7 @@ function PoliciesTab() {
 						No policies yet. Create one to control when patches run.
 					</div>
 				) : (
-					<div className="table-shell">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
@@ -1533,7 +1534,7 @@ function PoliciesTab() {
 								))}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 				)}
 			</div>
 

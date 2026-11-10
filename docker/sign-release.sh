@@ -602,13 +602,13 @@ review_file="$work/review-${tag}.txt"
     awk '{ print "  " $0 }' <<< "$toolchain"
     printf '%s\n' "==> No published vX.Y.Z release (pre-releases are not baselines); review all of agent-source-code/ at ${want_sha} before confirming"
   fi
-  printf '%s\n' "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
+  printf '%s\n' "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig, docker/ssg-release.pin, and the pin and patch of the mas the agents run as root"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     grep -qxF "$f" <<< "$tracked" || continue
     printf '%s\n' "--- ${f}"
     LC_ALL=C cat -v "$src/$f"
-  done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"
+  done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"$'\n'"agent-source-code/packaging/macos/mas/mas.pin"$'\n'"agent-source-code/packaging/macos/mas/mas-patchmon.patch"
 } > "$review_file"
 printf '%s\n' "==> The review is in ${review_file} ($(wc -l < "$review_file" | tr -d ' ') lines)"
 if [ -t 1 ]; then
@@ -770,6 +770,7 @@ app_pkg="PatchMonAgentApp-component.pkg"
 app_path="${app_pkg}/Payload/PatchMon Agent.app"
 pkg_layout="$(printf '%s\n' Distribution Resources Resources/conclusion.txt Resources/readme.txt Resources/welcome.txt \
   "$agent_pkg" "${agent_pkg}/Bom" "${agent_pkg}/PackageInfo" "${agent_pkg}/Payload" "${agent_pkg}/Payload/patchmon-agent" \
+  "${agent_pkg}/Payload/mas" "${agent_pkg}/Payload/mas-LICENSE" "${agent_pkg}/Payload/mas-patchmon.patch" \
   "${agent_pkg}/Scripts" "${agent_pkg}/Scripts/postinstall" "${agent_pkg}/Scripts/preinstall" \
   "$app_pkg" "${app_pkg}/Bom" "${app_pkg}/PackageInfo" "${app_pkg}/Payload" "$app_path" | LC_ALL=C sort)"
 [ "$(cd "$work/pkg/x" && find . -mindepth 1 -path "./${app_path}/*" -prune -o -print | sed 's|^\./||' | LC_ALL=C sort)" = "$pkg_layout" ] \
@@ -814,7 +815,44 @@ ents="$(/usr/bin/codesign -d --entitlements - "$app" 2> /dev/null)" || die "coul
 [ -z "$ents" ] || die "PatchMon Agent.app in ${pkg_name} carries entitlements"
 [ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist" 2> /dev/null)" = "$version" ] \
   || die "PatchMon Agent.app in ${pkg_name} is not version ${version}"
-printf '%s\n' "${pkg_name}: Developer ID Installer ${apple_team}, notarised and stapled, agent is the checked darwin agents, scripts and texts match ${want_sha}, app signed by ${apple_team} with the hardened runtime"
+mas_pin="$macos_src/mas/mas.pin"
+[ -f "$mas_pin" ] && [ ! -L "$mas_pin" ] || die "agent-source-code/packaging/macos/mas/mas.pin is missing at ${want_sha}"
+mas_pin_value() { awk -F= -v k="$1" '$1 == k { print substr($0, length(k) + 2); n++ } END { if (n != 1) exit 1 }' "$mas_pin"; }
+mas_version="$(mas_pin_value version)" || die "mas.pin at ${want_sha} must set version exactly once"
+mas_commit="$(mas_pin_value commit)" || die "mas.pin at ${want_sha} must set commit exactly once"
+mas_license_sha="$(mas_pin_value license_sha256)" || die "mas.pin at ${want_sha} must set license_sha256 exactly once"
+mas_patch_sha="$(mas_pin_value patch_sha256)" || die "mas.pin at ${want_sha} must set patch_sha256 exactly once"
+[[ "$mas_patch_sha" =~ ^[0-9a-f]{64}$ ]] || die "mas.pin at ${want_sha} must hold patch_sha256=<64 hex>"
+[ "$(sha256_of "$macos_src/mas/mas-patchmon.patch")" = "$mas_patch_sha" ] || die "mas-patchmon.patch at ${want_sha} does not match mas.pin"
+cmp -s "$macos_src/mas/mas-patchmon.patch" "$work/pkg/x/${agent_pkg}/Payload/mas-patchmon.patch" \
+  || die "mas-patchmon.patch in ${pkg_name} is not agent-source-code/packaging/macos/mas/mas-patchmon.patch at ${want_sha}"
+[[ "$mas_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$mas_commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$mas_license_sha" =~ ^[0-9a-f]{64}$ ]] \
+  || die "mas.pin at ${want_sha} must hold version=X.Y.Z, commit=<40 hex> and license_sha256=<64 hex>"
+[ "$(sed -n 's/^const PatchMonTeamID = "\([A-Z0-9]\{10\}\)"$/\1/p' "$src/agent-source-code/internal/macos/mas.go")" = "$apple_team" ] \
+  || die "PatchMonTeamID in internal/macos/mas.go at ${want_sha} is not ${apple_team}, so the agents would refuse the bundled mas"
+mas_bin="$work/pkg/x/${agent_pkg}/Payload/mas"
+[ "$(sha256_of "$work/pkg/x/${agent_pkg}/Payload/mas-LICENSE")" = "$mas_license_sha" ] || die "mas-LICENSE in ${pkg_name} is not the licence pinned in mas.pin"
+[ "$(/usr/bin/lipo -archs "$mas_bin" 2> /dev/null | tr ' ' '\n' | awk 'NF' | LC_ALL=C sort | tr '\n' ' ')" = "arm64 x86_64 " ] \
+  || die "mas in ${pkg_name} is not a universal binary of exactly arm64 and x86_64"
+mas_req="identifier \"net.patchmon.mas\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"${apple_team}\""
+/usr/bin/codesign --verify --strict -R "=${mas_req}" "$mas_bin" 2> /dev/null \
+  || die "mas in ${pkg_name} fails strict validation or is not signed as net.patchmon.mas by Developer ID team ${apple_team}"
+for arch in arm64 x86_64; do
+  info="$(/usr/bin/codesign -d --verbose=4 --arch "$arch" "$mas_bin" 2>&1)" || die "could not read the ${arch} code signature of mas"
+  grep -qxF "Identifier=net.patchmon.mas" <<< "$info" || die "mas (${arch}) is not signed as net.patchmon.mas"
+  grep -qxF "$darwin_team" <<< "$info" || die "mas (${arch}) is not signed by team ${apple_team}"
+  grep -Eq '^CodeDirectory .* flags=0x[0-9a-f]+\([^)]*runtime' <<< "$info" || die "mas (${arch}) is not signed with the hardened runtime"
+  grep -q '^Timestamp=' <<< "$info" || die "mas (${arch}) has no secure timestamp"
+  /usr/bin/lipo -thin "$arch" -output "$work/pkg/mas-${arch}" "$mas_bin" || die "could not extract the ${arch} slice of mas"
+  LC_ALL=C grep -a -q -F "$mas_commit" "$work/pkg/mas-${arch}" || die "mas (${arch}) was not built from commit ${mas_commit}"
+  LC_ALL=C grep -a -q -F "does not run the App Store installer fallback" "$work/pkg/mas-${arch}" || die "mas (${arch}) does not carry the patch that disables its installer fallback"
+  for denied in /usr/sbin/installer /usr/bin/mdimport; do
+    ! LC_ALL=C grep -a -q -F "$denied" "$work/pkg/mas-${arch}" || die "mas (${arch}) still references ${denied}"
+  done
+done
+ents="$(/usr/bin/codesign -d --entitlements - "$mas_bin" 2> /dev/null)" || die "could not read the entitlements of mas"
+[ -z "$ents" ] || die "mas in ${pkg_name} carries entitlements"
+printf '%s\n' "${pkg_name}: Developer ID Installer ${apple_team}, notarised and stapled, agent is the checked darwin agents, scripts and texts match ${want_sha}, app and mas ${mas_version} signed by ${apple_team} with the hardened runtime"
 
 printf '%s\n' "==> Fetching SCAP content"
 if [ -z "$ssg_pin" ]; then

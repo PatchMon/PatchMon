@@ -151,6 +151,7 @@ type ReportPayload struct {
 	ExecutionTime     float64         `json:"executionTime"`
 	NeedsReboot       bool            `json:"needsReboot"`
 	RebootReason      string          `json:"rebootReason"`
+	InstallWarning    *string         `json:"installWarning,omitempty"`
 	PackageManager    string          `json:"packageManager"`
 	// Sections, when non-nil, restricts which top-level blocks the server
 	// processes. Empty / absent means "full report" for backwards compatibility
@@ -571,6 +572,11 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 
 	if err := q.UpdateHostFromReport(ctx, params); err != nil {
 		return nil, fmt.Errorf("UpdateHostFromReport: %w", err)
+	}
+	if payload.InstallWarning != nil {
+		if err := q.SetHostInstallWarning(ctx, db.SetHostInstallWarningParams{ID: hostID, InstallWarning: *payload.InstallWarning}); err != nil {
+			return nil, fmt.Errorf("SetHostInstallWarning: %w", err)
+		}
 	}
 
 	// Packages section: replace host_packages only when the agent claimed the

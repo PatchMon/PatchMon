@@ -11,6 +11,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { authAPI, settingsAPI } from "../utils/api";
 import { WizardCommunityLinks } from "./CommunityLinks";
 import FormInput, { FORM_INPUT_CLASS } from "./FormInput";
+import AmbientBackground from "./glass/AmbientBackground";
 import Toggle from "./ui/Toggle";
 import WizardTfaSetup from "./WizardTfaSetup";
 
@@ -516,8 +517,9 @@ const FirstTimeWizard = () => {
 	// Setting Up Screen
 	if (settingUp) {
 		return (
-			<div className="min-h-screen bg-gradient-to-br from-primary-50 to-secondary-50 dark:from-secondary-900 dark:to-secondary-800 flex items-center justify-center p-4">
-				<div className="max-w-2xl w-full text-center">
+			<div className="min-h-screen relative bg-gradient-to-br from-primary-50 to-secondary-50 dark:from-secondary-900 dark:to-secondary-800 flex items-center justify-center p-4">
+				<AmbientBackground />
+				<div className="relative z-10 max-w-2xl w-full text-center">
 					<div className="card p-8">
 						<div className="flex justify-center mb-6">
 							<div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600" />
@@ -564,8 +566,9 @@ const FirstTimeWizard = () => {
 
 	// Wizard layout
 	return (
-		<div className="min-h-screen bg-gradient-to-br from-primary-50 to-secondary-50 dark:from-secondary-900 dark:to-secondary-800 flex items-center justify-center p-4">
-			<div className="max-w-2xl w-full">
+		<div className="min-h-screen relative bg-gradient-to-br from-primary-50 to-secondary-50 dark:from-secondary-900 dark:to-secondary-800 flex items-center justify-center p-4">
+			<AmbientBackground />
+			<div className="relative z-10 max-w-2xl w-full">
 				<div className="card p-8">
 					{/* Step indicator */}
 					<div className="mb-8">

@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -59,21 +60,26 @@ func (h *SSGUpdateCheckHandler) ProcessTask(ctx context.Context, t *asynq.Task) 
 		if err != nil {
 			return err
 		}
-		th := tenantHostFromPayload(t.Payload())
-		n := h.checkDB(ctx, d, th, serverVersion)
+		var p SSGUpdateCheckPayload
+		_ = json.Unmarshal(t.Payload(), &p)
+		n := h.checkDB(ctx, d, tenantHostFromPayload(t.Payload()), serverVersion, p.HostID)
+		if p.HostID != "" {
+			h.log.Debug("ssg-update-check completed for host", "host_id", p.HostID, "server_version", serverVersion, "enqueued", n)
+			return nil
+		}
 		h.log.Info("ssg-update-check completed", "server_version", serverVersion, "enqueued", n)
 		return nil
 	}
 
 	totalEnqueued := 0
 	forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
-		totalEnqueued += h.checkDB(ctx, d, host, serverVersion)
+		totalEnqueued += h.checkDB(ctx, d, host, serverVersion, "")
 	})
 	h.log.Info("ssg-update-check completed", "server_version", serverVersion, "enqueued", totalEnqueued)
 	return nil
 }
 
-func (h *SSGUpdateCheckHandler) checkDB(ctx context.Context, d *database.DB, tenantHost, serverVersion string) int {
+func (h *SSGUpdateCheckHandler) checkDB(ctx context.Context, d *database.DB, tenantHost, serverVersion, hostID string) int {
 	// Gate on the scanner binary, not on scanner availability. A host reports
 	// openscap_available = false when the binary is fine but no datastream is on
 	// disk, which is exactly the host that needs a content push; gating on it
@@ -111,9 +117,10 @@ func (h *SSGUpdateCheckHandler) checkDB(ctx context.Context, d *database.DB, ten
 		    COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ''
 		    OR (SELECT array_agg(COALESCE(NULLIF(regexp_replace(elem, '[^0-9].*', ''), ''), '0')::numeric) FROM unnest(string_to_array(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '.')) AS elem)
 		       < (SELECT array_agg(COALESCE(NULLIF(regexp_replace(elem, '[^0-9].*', ''), ''), '0')::numeric) FROM unnest(string_to_array($1, '.')) AS elem)
-		  )`
+		  )
+		  AND ($2::text = '' OR h.id = $2::text)`
 
-	rows, err := d.Raw(ctx, query, serverVersion)
+	rows, err := d.Raw(ctx, query, serverVersion, hostID)
 	if err != nil {
 		h.log.Warn("ssg-update-check: query failed", "host", tenantHost, "error", err)
 		return 0
@@ -153,7 +160,7 @@ func (h *SSGUpdateCheckHandler) checkDB(ctx context.Context, d *database.DB, ten
 			continue
 		}
 		if _, err := h.queueClient.Enqueue(task); err != nil {
-			if err != asynq.ErrDuplicateTask && err != asynq.ErrTaskIDConflict {
+			if !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
 				h.log.Warn("ssg-update-check: enqueue failed", "host_id", host.ID, "error", err)
 			}
 			continue
