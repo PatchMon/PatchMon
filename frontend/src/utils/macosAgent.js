@@ -86,7 +86,7 @@ export const copyText = async (text) => {
 };
 
 export const APP_STORE_PATCH_NOTE =
-	"App Store updates are applied only when the PatchMon Agent package is installed and an administrator is logged in at the Mac and signed in to the App Store. Otherwise, update these apps through the App Store.";
+	"App Store updates are applied only when the PatchMon Agent package is installed and the user logged in at the Mac is signed in to the App Store. Otherwise, update these apps through the App Store.";
 
 export const MAC_PACKAGE_SOURCE_LABELS = {
 	"app-store": "App Store",
