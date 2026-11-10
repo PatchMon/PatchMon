@@ -3572,7 +3572,7 @@ On the host's **Compliance** tab, **SSG content on this host** is the version th
 
 To push it to one host sooner:
 
-1. Call `POST /api/v1/compliance/upgrade-ssg/{hostId}` (requires the `can_manage_compliance` permission). The server enqueues an `ssg_upgrade` task and the agent downloads the current `ssg-*-ds.xml` for its OS from the server.
+1. Call `POST /api/v1/compliance/upgrade-ssg/{hostId}` (requires the `can_manage_compliance` permission). The server enqueues an `ssg_upgrade` task and the agent downloads the current `ssg-*-ds.xml` for its OS from the server. If an upgrade for that host is already waiting or running, the reply says "SSG upgrade already queued" and gives that job's `jobId`; an earlier upgrade that failed does not block a new one.
 2. Poll `GET /api/v1/compliance/ssg-upgrade-job/{hostId}` for `waiting`, `active`, or `completed` with a message.
 
 Re-running **Install Scanner** from Host Detail also re-syncs content from the server as part of the install.

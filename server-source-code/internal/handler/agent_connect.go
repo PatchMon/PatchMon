@@ -5,14 +5,12 @@ import (
 	"errors"
 	"hash/fnv"
 	"log/slog"
-	"os"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -29,36 +27,6 @@ const reconnectNudgeBaseDelay = 30 * time.Second
 
 // Spreads agent downloads after a server restart; one process serves every context's agents.
 const agentUpdateJitterWindow = 10 * time.Minute
-
-// Serialised so a fleet reconnecting at once hashes each bundled binary once, not once per agent.
-var bundledVersionMu sync.Mutex
-
-// bundledAgentVersion is the oldest version among the binaries bundled for osName, so the binary the agent fetches
-// for its own architecture is never older than what was compared; "" when any of them cannot be read.
-func bundledAgentVersion(ctx context.Context, osName string) string {
-	bundledVersionMu.Lock()
-	defer bundledVersionMu.Unlock()
-	dir := util.GetAgentsDir()
-	oldest := ""
-	for _, arch := range util.SupportedAgentArches(osName) {
-		name, _ := util.AgentBinaryName(osName, arch)
-		path, err := util.SafePathUnderBase(dir, name)
-		if err != nil {
-			continue
-		}
-		if _, err := os.Stat(path); err != nil {
-			continue
-		}
-		v := util.GetVersionFromBinaryPath(ctx, path)
-		if v == "" {
-			return ""
-		}
-		if oldest == "" || util.CompareVersions(v, oldest) < 0 {
-			oldest = v
-		}
-	}
-	return oldest
-}
 
 func serverAutoUpdate(ctx context.Context, d *database.DB) bool {
 	settings, err := d.Queries.GetFirstSettings(ctx)
@@ -86,8 +54,8 @@ func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, q
 					expediteScannerInstall(ctx, queueInspector, integrationStatus, apiID, host.ID, log)
 				}
 				requestCatchUpReport(ctx, db, queueClient, apiID, host.Status, host.LastUpdate, log)
-				if host.AutoUpdate && serverAutoUpdate(ctx, d) {
-					bundled := bundledAgentVersion(ctx, inferHostOS(host.ExpectedPlatform, host.OsType))
+				if host.AutoUpdate && serverAutoUpdate(ctx, d) && !agentUpdateRecentlySent(ctx, d, host.ID) {
+					bundled := util.BundledAgentVersion(ctx, inferHostOS(host.ExpectedPlatform, host.OsType))
 					offerAgentUpdate(ctx, queueClient, apiID, host.Status, host.AgentVersion, bundled, agentUpdateDelay(apiID), log)
 				}
 				requestSSGCheck(ctx, queueClient, host.ID, host.Status, host.ComplianceEnabled, reconnectNudgeBaseDelay+catchUpReportDelay(apiID), log)
@@ -129,7 +97,7 @@ func expediteScannerInstall(ctx context.Context, queueInspector *asynq.Inspector
 // Agents check for updates only after a full report, which a steady host sends once a day, so without this a server
 // upgrade reaches most agents up to a day later. The worker re-checks the settings and patch-run guard before sending.
 func offerAgentUpdate(ctx context.Context, queueClient *asynq.Client, apiID, status string, agentVersion *string, bundled string, delay time.Duration, log *slog.Logger) {
-	if !agentBehind(status, agentVersion, bundled) {
+	if !queue.AgentBehind(status, agentVersion, bundled) {
 		return
 	}
 	task, err := queue.NewReconnectAgentUpdateTask(apiID, hostctx.TenantHostKey(ctx), delay)
@@ -146,12 +114,14 @@ func offerAgentUpdate(ctx context.Context, queueClient *asynq.Client, apiID, sta
 	log.Debug("agent connect: offered agent update", "api_id", apiID, "agent_version", *agentVersion, "bundled_version", bundled)
 }
 
-func agentBehind(status string, agentVersion *string, bundled string) bool {
-	if status != store.StatusActive || agentVersion == nil || bundled == "" {
-		return false
-	}
-	current := strings.TrimPrefix(strings.TrimSpace(*agentVersion), "v")
-	return current != "" && util.CompareVersions(strings.TrimPrefix(bundled, "v"), current) > 0
+// An updated agent reconnects before its first report, while the host row still holds the old version.
+func agentUpdateRecentlySent(ctx context.Context, d *database.DB, hostID string) bool {
+	recent, err := d.Queries.HostHasRecentCompletedJob(ctx, db.HostHasRecentCompletedJobParams{
+		HostID:        &hostID,
+		JobName:       queue.TypeUpdateAgent,
+		WithinSeconds: queue.ReconnectUniqueTTL.Seconds(),
+	})
+	return err == nil && recent
 }
 
 func requestSSGCheck(ctx context.Context, queueClient *asynq.Client, hostID, status string, complianceEnabled bool, delay time.Duration, log *slog.Logger) {

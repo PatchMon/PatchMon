@@ -22,6 +22,7 @@ import { hostFacetQuery } from "../../queries/pageQueries";
 import {
 	anchorVertically,
 	clampHorizontally,
+	contentLeftEdge,
 } from "../../utils/popoverPosition";
 
 const PANEL_WIDTH = 288;
@@ -292,7 +293,11 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 		const width = Math.min(PANEL_WIDTH, window.innerWidth - 16);
 		setPosition({
 			top,
-			left: clampHorizontally(rect.right - width, width),
+			left: clampHorizontally(
+				rect.right - width,
+				width,
+				contentLeftEdge(trigger),
+			),
 			width,
 			maxHeight: Math.min(maxHeight, PANEL_HEIGHT),
 		});
@@ -401,7 +406,7 @@ const ColumnFilterMenu = ({ label, config, facetParams }) => {
 						id={panelId}
 						role="dialog"
 						aria-label={`Filter ${label}`}
-						className="fixed z-50 flex flex-col gap-2 rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-3 text-left font-normal"
+						className="fixed z-[110] flex flex-col gap-2 rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-3 text-left font-normal"
 						style={{
 							top: position.top,
 							left: position.left,
