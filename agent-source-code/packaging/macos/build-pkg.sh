@@ -145,13 +145,14 @@ if [ "$SKIP_MAS" = "1" ]; then
 else
     if [ -n "$PREBUILT_MAS_DIR" ]; then
         mkdir -p "$WORK/mas"
-        cp "$PREBUILT_MAS_DIR/mas" "$PREBUILT_MAS_DIR/mas-LICENSE" "$WORK/mas/"
+        cp "$PREBUILT_MAS_DIR/mas" "$PREBUILT_MAS_DIR/mas-LICENSE" "$PREBUILT_MAS_DIR/mas-patchmon.patch" "$WORK/mas/"
     else
         "$MACOS_DIR/mas/build-mas.sh" build "$WORK/mas"
     fi
     SIGN_APP_IDENTITY="$SIGN_APP_IDENTITY" "$MACOS_DIR/mas/build-mas.sh" sign "$WORK/mas"
     install -m 0755 "$WORK/mas/mas" "$AGENT_ROOT/mas"
     install -m 0644 "$WORK/mas/mas-LICENSE" "$AGENT_ROOT/mas-LICENSE"
+    install -m 0644 "$WORK/mas/mas-patchmon.patch" "$AGENT_ROOT/mas-patchmon.patch"
 fi
 xattr -cr "$AGENT_ROOT"
 

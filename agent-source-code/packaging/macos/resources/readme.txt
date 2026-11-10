@@ -4,7 +4,7 @@ What gets installed
       The agent itself, run by launchd as a system service (net.patchmon.agent).
 
   /usr/local/libexec/patchmon/mas
-      The open-source mas App Store client (MIT licence, in mas-LICENSE beside it), which the agent uses to update App Store apps.
+      The open-source mas App Store client (MIT licence, in mas-LICENSE beside it), which the agent uses to update App Store apps. PatchMon's changes to it are in mas-patchmon.patch beside it.
 
   /Applications/PatchMon Agent.app
       A menu bar app that shows the agent's status and lets you enrol this Mac.
