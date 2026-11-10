@@ -182,3 +182,69 @@ func TestInstallWarningText(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestRunMacOSAppStoreKnownMasRefusals(t *testing.T) {
+	outputs := map[string]string{
+		"361285480": "Error: No downloads initiated for ADAM ID 361285480",
+		"1":         "Error: some other failure",
+		"803453959": "==> Downloading Slack for Desktop (4.53.280)\nError: PatchMon's build of mas does not run the App Store installer fallback; update this app in the App Store",
+	}
+	stubAppStore(t,
+		func(context.Context) (macos.ConsoleUser, error) { return macos.ConsoleUser{Name: "alice"}, nil },
+		func(ctx context.Context, _ macos.ConsoleUser, id string) (*exec.Cmd, error) {
+			return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s\n' "$0" >&2; exit 1`, outputs[id]), nil
+		})
+	appStoreAutoUpdate = func() (bool, bool) { return false, true }
+	t.Cleanup(func() { appStoreAutoUpdate = macos.AppStoreAutoUpdate })
+	var full strings.Builder
+	sink := newStreamSink(nil, "test-run", &full)
+	actions := []packages.MacOSPatchAction{
+		{Name: "361285480", ReportName: "Keynote", Version: "15.4"},
+		{Name: "803453959", ReportName: "Slack", Version: "4.53.280"},
+		{Name: "1", ReportName: "Other", Version: "2"},
+	}
+	failures := runMacOSAppStore(context.Background(), sink, nil, actions, false)
+	if len(failures) != 1 || !strings.HasPrefix(failures[0], "mas update Other: ") {
+		t.Fatalf("only the unknown error may fail the run: %v", failures)
+	}
+	sink.Flush()
+	for _, want := range []string{
+		"PATCHMON: skipped Keynote: " + masNotOwnedReason + "\n",
+		"PATCHMON: skipped Slack: " + masInstallerRefusedReason() + "\n",
+		"PATCHMON: skipped Other: mas update failed: exit status 1\n",
+	} {
+		if !strings.Contains(full.String(), want) {
+			t.Errorf("missing %q in %q", want, full.String())
+		}
+	}
+	if !strings.Contains(masInstallerRefusedReason(), "(they are off;") {
+		t.Errorf("reason does not say automatic updates are off: %q", masInstallerRefusedReason())
+	}
+}
+
+func TestMasRefusalReasonNeedsTheExactLine(t *testing.T) {
+	t.Cleanup(func() { appStoreAutoUpdate = macos.AppStoreAutoUpdate })
+	for _, out := range []string{
+		"Error: No downloads initiated for ADAM ID 1",
+		"Error: No downloads initiated for ADAM ID 3612854801",
+		"==> Downloading Error: PatchMon's build of mas does not run the App Store installer fallback; update this app in the App Store",
+		"Error: some other failure",
+	} {
+		if reason, ok := masRefusalReason(out, "361285480"); ok {
+			t.Errorf("%q matched as %q", out, reason)
+		}
+	}
+	for _, c := range []struct {
+		on, known bool
+		want      string
+	}{
+		{true, true, "(they are on)"},
+		{false, false, "when automatic updates are on"},
+	} {
+		appStoreAutoUpdate = func() (bool, bool) { return c.on, c.known }
+		got := masInstallerRefusedReason()
+		if !strings.Contains(got, c.want) || (!c.known && strings.Contains(got, "(they are")) {
+			t.Errorf("on=%v known=%v: %q", c.on, c.known, got)
+		}
+	}
+}
