@@ -602,13 +602,13 @@ review_file="$work/review-${tag}.txt"
     awk '{ print "  " $0 }' <<< "$toolchain"
     printf '%s\n' "==> No published vX.Y.Z release (pre-releases are not baselines); review all of agent-source-code/ at ${want_sha} before confirming"
   fi
-  printf '%s\n' "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig and docker/ssg-release.pin"
+  printf '%s\n' "==> Shown in full at ${want_sha}: .gitattributes files, .lfsconfig, docker/ssg-release.pin, and the pin and patch of the mas the agents run as root"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     grep -qxF "$f" <<< "$tracked" || continue
     printf '%s\n' "--- ${f}"
     LC_ALL=C cat -v "$src/$f"
-  done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"
+  done <<< "${attr_files}"$'\n'".lfsconfig"$'\n'"docker/ssg-release.pin"$'\n'"agent-source-code/packaging/macos/mas/mas.pin"$'\n'"agent-source-code/packaging/macos/mas/mas-patchmon.patch"
 } > "$review_file"
 printf '%s\n' "==> The review is in ${review_file} ($(wc -l < "$review_file" | tr -d ' ') lines)"
 if [ -t 1 ]; then
@@ -770,7 +770,7 @@ app_pkg="PatchMonAgentApp-component.pkg"
 app_path="${app_pkg}/Payload/PatchMon Agent.app"
 pkg_layout="$(printf '%s\n' Distribution Resources Resources/conclusion.txt Resources/readme.txt Resources/welcome.txt \
   "$agent_pkg" "${agent_pkg}/Bom" "${agent_pkg}/PackageInfo" "${agent_pkg}/Payload" "${agent_pkg}/Payload/patchmon-agent" \
-  "${agent_pkg}/Payload/mas" "${agent_pkg}/Payload/mas-LICENSE" \
+  "${agent_pkg}/Payload/mas" "${agent_pkg}/Payload/mas-LICENSE" "${agent_pkg}/Payload/mas-patchmon.patch" \
   "${agent_pkg}/Scripts" "${agent_pkg}/Scripts/postinstall" "${agent_pkg}/Scripts/preinstall" \
   "$app_pkg" "${app_pkg}/Bom" "${app_pkg}/PackageInfo" "${app_pkg}/Payload" "$app_path" | LC_ALL=C sort)"
 [ "$(cd "$work/pkg/x" && find . -mindepth 1 -path "./${app_path}/*" -prune -o -print | sed 's|^\./||' | LC_ALL=C sort)" = "$pkg_layout" ] \
@@ -821,6 +821,11 @@ mas_pin_value() { awk -F= -v k="$1" '$1 == k { print substr($0, length(k) + 2); 
 mas_version="$(mas_pin_value version)" || die "mas.pin at ${want_sha} must set version exactly once"
 mas_commit="$(mas_pin_value commit)" || die "mas.pin at ${want_sha} must set commit exactly once"
 mas_license_sha="$(mas_pin_value license_sha256)" || die "mas.pin at ${want_sha} must set license_sha256 exactly once"
+mas_patch_sha="$(mas_pin_value patch_sha256)" || die "mas.pin at ${want_sha} must set patch_sha256 exactly once"
+[[ "$mas_patch_sha" =~ ^[0-9a-f]{64}$ ]] || die "mas.pin at ${want_sha} must hold patch_sha256=<64 hex>"
+[ "$(sha256_of "$macos_src/mas/mas-patchmon.patch")" = "$mas_patch_sha" ] || die "mas-patchmon.patch at ${want_sha} does not match mas.pin"
+cmp -s "$macos_src/mas/mas-patchmon.patch" "$work/pkg/x/${agent_pkg}/Payload/mas-patchmon.patch" \
+  || die "mas-patchmon.patch in ${pkg_name} is not agent-source-code/packaging/macos/mas/mas-patchmon.patch at ${want_sha}"
 [[ "$mas_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$mas_commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$mas_license_sha" =~ ^[0-9a-f]{64}$ ]] \
   || die "mas.pin at ${want_sha} must hold version=X.Y.Z, commit=<40 hex> and license_sha256=<64 hex>"
 [ "$(sed -n 's/^const PatchMonTeamID = "\([A-Z0-9]\{10\}\)"$/\1/p' "$src/agent-source-code/internal/macos/mas.go")" = "$apple_team" ] \
@@ -840,7 +845,7 @@ for arch in arm64 x86_64; do
   grep -q '^Timestamp=' <<< "$info" || die "mas (${arch}) has no secure timestamp"
   /usr/bin/lipo -thin "$arch" -output "$work/pkg/mas-${arch}" "$mas_bin" || die "could not extract the ${arch} slice of mas"
   LC_ALL=C grep -a -q -F "$mas_commit" "$work/pkg/mas-${arch}" || die "mas (${arch}) was not built from commit ${mas_commit}"
-  LC_ALL=C grep -a -q -F "does not run the installer itself" "$work/pkg/mas-${arch}" || die "mas (${arch}) does not carry the patch that disables its installer fallback"
+  LC_ALL=C grep -a -q -F "does not run the App Store installer fallback" "$work/pkg/mas-${arch}" || die "mas (${arch}) does not carry the patch that disables its installer fallback"
   ! LC_ALL=C grep -a -q -F "/usr/sbin/installer" "$work/pkg/mas-${arch}" || die "mas (${arch}) still references /usr/sbin/installer"
 done
 ents="$(/usr/bin/codesign -d --entitlements - "$mas_bin" 2> /dev/null)" || die "could not read the entitlements of mas"
