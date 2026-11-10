@@ -237,8 +237,13 @@ find_run() {
     done
   fi
   [[ "$id" =~ ^[0-9]+$ ]] || die "could not find the ${workflow} run; the draft is left unpublished"
-  [ "$(gh run view "$id" -R "$repo" --json event,headBranch,headSha --jq '"\(.event) \(.headBranch) \(.headSha)"')" = "workflow_dispatch ${tag} ${want_sha}" ] \
-    || die "run ${id} is not the ${workflow} dispatch for ${tag}"
+  local seen=""
+  for _ in $(seq 1 12); do
+    seen="$(gh run view "$id" -R "$repo" --json event,headBranch,headSha --jq '"\(.event) \(.headBranch) \(.headSha)"' 2>/dev/null)" && [ -n "$seen" ] && break
+    seen=""
+    sleep 5
+  done
+  [ "$seen" = "workflow_dispatch ${tag} ${want_sha}" ] || die "run ${id} is not the ${workflow} dispatch for ${tag}"
   printf '%s\n' "$id"
 }
 
