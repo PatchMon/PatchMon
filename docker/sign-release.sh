@@ -846,7 +846,9 @@ for arch in arm64 x86_64; do
   /usr/bin/lipo -thin "$arch" -output "$work/pkg/mas-${arch}" "$mas_bin" || die "could not extract the ${arch} slice of mas"
   LC_ALL=C grep -a -q -F "$mas_commit" "$work/pkg/mas-${arch}" || die "mas (${arch}) was not built from commit ${mas_commit}"
   LC_ALL=C grep -a -q -F "does not run the App Store installer fallback" "$work/pkg/mas-${arch}" || die "mas (${arch}) does not carry the patch that disables its installer fallback"
-  ! LC_ALL=C grep -a -q -F "/usr/sbin/installer" "$work/pkg/mas-${arch}" || die "mas (${arch}) still references /usr/sbin/installer"
+  for denied in /usr/sbin/installer /usr/bin/mdimport; do
+    ! LC_ALL=C grep -a -q -F "$denied" "$work/pkg/mas-${arch}" || die "mas (${arch}) still references ${denied}"
+  done
 done
 ents="$(/usr/bin/codesign -d --entitlements - "$mas_bin" 2> /dev/null)" || die "could not read the entitlements of mas"
 [ -z "$ents" ] || die "mas in ${pkg_name} carries entitlements"

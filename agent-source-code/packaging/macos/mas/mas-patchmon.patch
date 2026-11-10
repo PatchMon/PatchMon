@@ -229,3 +229,44 @@ index dc6b9fe..c5387e7 100644
  }
 -
 -private let appFolderURLRegex = /PackageKit: Registered bundle (\S+) for uid 0/
+diff --git a/Sources/mas/Models/InstalledApp.swift b/Sources/mas/Models/InstalledApp.swift
+index f3973cb..1540df1 100644
+--- a/Sources/mas/Models/InstalledApp.swift
++++ b/Sources/mas/Models/InstalledApp.swift
+@@ -327,36 +327,6 @@ func installedApps(matching metadataQuery: String, withFullJSON: Bool = false) a
+ 				.compactMap { ($0 as? NSMetadataItem).map { InstalledApp(for: $0, withFullJSON: withFullJSON) } }
+ 				.sorted(using: KeyPathComparator(\.name, comparator: .localizedStandard))
+ 
+-			if !["1", "true", "yes"].contains(ProcessInfo.processInfo.environment["MAS_NO_AUTO_INDEX"]?.lowercased()) {
+-				let installedAppPathSet = Set(installedApps.map(\.path))
+-				for installedAppURL in applicationsFolderURLs.flatMap(\.installedAppURLs)
+-				where !installedAppPathSet.contains(installedAppURL.filePath) { // swiftformat:disable:this indent
+-					MAS.printer.warning(
+-						"Found a likely App Store app that is not indexed in Spotlight in ",
+-						installedAppURL.filePath,
+-						"""
+-
+-
+-						Indexing now; will likely complete sometime after mas exits
+-
+-						Disable auto-indexing via: export MAS_NO_AUTO_INDEX=1
+-						""",
+-						separator: "",
+-					)
+-					Task {
+-						do {
+-							_ = try await run(
+-								"/usr/bin/mdimport",
+-								installedAppURL.filePath,
+-								errorMessage: "Failed to index the Spotlight data for \(installedAppURL.filePath)",
+-							)
+-						} catch {
+-							MAS.printer.error(error: error)
+-						}
+-					}
+-				}
+-			}
+-
+ 			continuation.resume(returning: installedApps)
+ 		}
+ 

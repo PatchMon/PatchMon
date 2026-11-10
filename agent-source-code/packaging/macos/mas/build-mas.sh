@@ -46,7 +46,8 @@ LICENSE_SHA=$(pin license_sha256)
 PATCH_SHA=$(pin patch_sha256)
 PATCH="$MAS_DIR/mas-patchmon.patch"
 MARKER="does not run the App Store installer fallback"
-PATCHED_STATUS="$(printf ' M Package.swift\n M Sources/mas/AppStore/AppStoreAction+download.swift')"
+PATCHED_STATUS="$(printf ' M Package.swift\n M Sources/mas/AppStore/AppStoreAction+download.swift\n M Sources/mas/Models/InstalledApp.swift')"
+PRIVILEGE_FILES="$(printf '%s\n' Commands/MAS.Uninstall.swift Utilities/Processes/Group.swift Utilities/Processes/Sudo.swift Utilities/Processes/User.swift)"
 [ "$REPO" = "https://github.com/mas-cli/mas.git" ] || die "mas.pin repo must be https://github.com/mas-cli/mas.git"
 printf '%s' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || die "mas.pin version '$VERSION' is not X.Y.Z"
 [ "$TAG" = "v$VERSION" ] || die "mas.pin tag must be v$VERSION"
@@ -76,11 +77,14 @@ build() {
     git -C "$SRC" apply --check "$PATCH" || die "mas-patchmon.patch does not apply cleanly to $COMMIT"
     git -C "$SRC" apply "$PATCH"
     [ "$(git -C "$SRC" status --porcelain --untracked-files=no)" = "$PATCHED_STATUS" ] || die "mas-patchmon.patch changed unexpected files"
-    if grep -rnF -e '/usr/sbin/installer' -e 'itemReplacementDirectory' -e 'linkItem' -e 'Ignorable' "$SRC/Sources"; then
-        die "the patched source still has the installer fallback"
-    fi
-    [ "$(grep -rlF 'asEffectiveUID: 0' "$SRC/Sources")" = "$SRC/Sources/mas/Commands/MAS.Uninstall.swift" ] ||
-        die "the patched source switches to effective uid 0 outside mas uninstall"
+    set +e
+    grep -rnF -e '/usr/sbin/installer' -e '/usr/bin/mdimport' -e 'itemReplacementDirectory' -e 'linkItem' -e 'Ignorable' "$SRC/Sources"
+    rc=$?
+    set -e
+    [ "$rc" = 1 ] || die "the patched source still has the installer fallback or auto-indexing (grep exit $rc)"
+    found=$(cd "$SRC/Sources/mas" && grep -rlE 'seteuid|setegid|setuid|setgid|asEffectiveUID: 0|posix_spawn' . | sed 's|^\./||' | LC_ALL=C sort) ||
+        die "could not search the patched source for privilege changes"
+    [ "$found" = "$PRIVILEGE_FILES" ] || die "the patched source changes privileges or spawns processes outside the reviewed files: $found"
     grep -qF "$MARKER" "$SRC/Sources/mas/AppStore/AppStoreAction+download.swift" || die "the patched source lacks the fallback refusal"
 
     echo "==> Building mas $VERSION (arm64, x86_64)"
@@ -111,7 +115,9 @@ patched() {
         lipo -thin "$arch" -output "$WORK/mas-$arch" "$1" || die "could not extract the $arch slice of $1"
         LC_ALL=C grep -a -q -F "$COMMIT" "$WORK/mas-$arch" || die "$1 ($arch) was not built from $COMMIT"
         LC_ALL=C grep -a -q -F "$MARKER" "$WORK/mas-$arch" || die "$1 ($arch) lacks the installer fallback patch"
-        ! LC_ALL=C grep -a -q -F "/usr/sbin/installer" "$WORK/mas-$arch" || die "$1 ($arch) still references /usr/sbin/installer"
+        for denied in /usr/sbin/installer /usr/bin/mdimport; do
+            ! LC_ALL=C grep -a -q -F "$denied" "$WORK/mas-$arch" || die "$1 ($arch) still references $denied"
+        done
     done
 }
 
