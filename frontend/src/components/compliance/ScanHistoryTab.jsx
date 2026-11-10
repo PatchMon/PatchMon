@@ -19,6 +19,7 @@ import {
 	PROFILE_TYPE_LABELS,
 	profileTypeBadgeClass,
 } from "../../utils/complianceProfiles";
+import TableShell from "../ui/TableShell";
 
 const STATUS_CONFIG = {
 	completed: {
@@ -221,7 +222,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 						</p>
 					</div>
 				) : (
-					<div className="table-shell">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
@@ -372,7 +373,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 								})}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 				)}
 			</div>
 

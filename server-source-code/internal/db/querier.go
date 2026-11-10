@@ -309,6 +309,9 @@ type Querier interface {
 	// and the six per-section hashes the server compares against incoming agent
 	// hashes.
 	GetHostCheckin(ctx context.Context, apiID string) (GetHostCheckinRow, error)
+	// Distinct values of one host column with their counts, under the same
+	// filter set as CountHostsForList. The caller clears the column's own filter.
+	GetHostColumnFacet(ctx context.Context, arg GetHostColumnFacetParams) ([]GetHostColumnFacetRow, error)
 	// Cheap host-only counts for the sidebar / navbar widgets. Replaces the
 	// old pattern of fetching the entire host list and computing counts in
 	// the browser. $1 = stale threshold, $2 = down threshold (timestamps).
@@ -466,6 +469,7 @@ type Querier interface {
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
 	HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error)
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
+	HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error)
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
 	IncrementAutoEnrollmentHostsCreated(ctx context.Context, id string) error
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)

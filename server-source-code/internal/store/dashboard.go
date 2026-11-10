@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -372,10 +373,64 @@ type HostsListParams struct {
 	SelectedIDs []string
 	RebootOnly  bool
 	HideStale   bool
-	Sort        string // whitelisted public sort key
-	Order       string // "asc" | "desc"
-	Limit       int    // page size (1..HostsListMaxLimit; default 100)
-	Offset      int    // starting row (>= 0)
+	Columns     HostColumnFilters
+	// ConnectedAPIIDs must come only from the requesting context's registry scope.
+	Connection      string
+	Reporting       string
+	ConnectedAPIIDs []string
+	Sort            string // whitelisted public sort key
+	Order           string // "asc" | "desc"
+	Limit           int    // page size (1..HostsListMaxLimit; default 100)
+	Offset          int    // starting row (>= 0)
+}
+
+// HostColumnFilters are the Hosts table column filters. "" in a list matches
+// NULL or empty; text fields arrive LIKE-escaped and "" matches blanks.
+type HostColumnFilters struct {
+	OS            []string
+	OSVersion     []string
+	AgentVersion  []string
+	ConfigVersion []string
+	SSGVersion    []string
+	Group         []string
+	Integrations  []string
+	AutoUpdate    []bool
+	NeedsReboot   []bool
+	Name          *string
+	Hostname      *string
+	IP            *string
+	Notes         *string
+}
+
+// HostFacetColumns lists the columns GetHostColumnFacet can count.
+var HostFacetColumns = map[string]bool{
+	"os": true, "os_version": true, "agent_version": true, "config_version": true,
+	"ssg_version": true, "auto_update": true, "needs_reboot": true, "group": true, "integrations": true,
+	"connection": true, "reporting": true,
+}
+
+func (c HostColumnFilters) without(column string) HostColumnFilters {
+	switch column {
+	case "os":
+		c.OS = nil
+	case "os_version":
+		c.OSVersion = nil
+	case "agent_version":
+		c.AgentVersion = nil
+	case "config_version":
+		c.ConfigVersion = nil
+	case "ssg_version":
+		c.SSGVersion = nil
+	case "auto_update":
+		c.AutoUpdate = nil
+	case "needs_reboot":
+		c.NeedsReboot = nil
+	case "group":
+		c.Group = nil
+	case "integrations":
+		c.Integrations = nil
+	}
+	return c
 }
 
 // HostsListMaxLimit is the absolute upper bound on rows returned by
@@ -498,22 +553,51 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		arg.Filter = &params.Filter
 		countArg.Filter = &params.Filter
 	}
+	cf := params.Columns
+	arg.FOs, arg.FOsVersion, arg.FAgentVersion, arg.FConfigVersion, arg.FSsgVersion = cf.OS, cf.OSVersion, cf.AgentVersion, cf.ConfigVersion, cf.SSGVersion
+	arg.FAutoUpdate, arg.FNeedsReboot, arg.FGroup, arg.FIntegrations = cf.AutoUpdate, cf.NeedsReboot, cf.Group, cf.Integrations
+	arg.FName, arg.FHostname, arg.FIp, arg.FNotes = cf.Name, cf.Hostname, cf.IP, cf.Notes
+	countArg.FOs, countArg.FOsVersion, countArg.FAgentVersion, countArg.FConfigVersion, countArg.FSsgVersion = cf.OS, cf.OSVersion, cf.AgentVersion, cf.ConfigVersion, cf.SSGVersion
+	countArg.FAutoUpdate, countArg.FNeedsReboot, countArg.FGroup, countArg.FIntegrations = cf.AutoUpdate, cf.NeedsReboot, cf.Group, cf.Integrations
+	countArg.FName, countArg.FHostname, countArg.FIp, countArg.FNotes = cf.Name, cf.Hostname, cf.IP, cf.Notes
+	arg.ConnectedApiIds = params.ConnectedAPIIDs
+	arg.UpdateIntervalMinutes = safeconv.ClampToInt32(updateIntervalMinutes)
+	arg.LiveConnection, arg.LiveReporting = optionalString(params.Connection), optionalString(params.Reporting)
+	countArg.ConnectedApiIds, countArg.UpdateIntervalMinutes = arg.ConnectedApiIds, arg.UpdateIntervalMinutes
+	countArg.LiveConnection, countArg.LiveReporting = arg.LiveConnection, arg.LiveReporting
 	pageArg := db.GetHostsWithPageCountsParams{
-		SelectedIds:      arg.SelectedIds,
-		StaleThreshold:   arg.StaleThreshold,
-		OverdueThreshold: arg.OverdueThreshold,
-		RebootOnly:       arg.RebootOnly,
-		HideStale:        arg.HideStale,
-		SortKey:          arg.SortKey,
-		SortDir:          arg.SortDir,
-		RowLimit:         arg.RowLimit,
-		RowOffset:        arg.RowOffset,
-		Search:           arg.Search,
-		Group:            arg.Group,
-		Status:           arg.Status,
-		Os:               arg.Os,
-		OsVersion:        arg.OsVersion,
-		Filter:           arg.Filter,
+		SelectedIds:           arg.SelectedIds,
+		StaleThreshold:        arg.StaleThreshold,
+		OverdueThreshold:      arg.OverdueThreshold,
+		RebootOnly:            arg.RebootOnly,
+		HideStale:             arg.HideStale,
+		SortKey:               arg.SortKey,
+		SortDir:               arg.SortDir,
+		RowLimit:              arg.RowLimit,
+		RowOffset:             arg.RowOffset,
+		Search:                arg.Search,
+		Group:                 arg.Group,
+		Status:                arg.Status,
+		Os:                    arg.Os,
+		OsVersion:             arg.OsVersion,
+		Filter:                arg.Filter,
+		FOs:                   arg.FOs,
+		FOsVersion:            arg.FOsVersion,
+		FAgentVersion:         arg.FAgentVersion,
+		FConfigVersion:        arg.FConfigVersion,
+		FSsgVersion:           arg.FSsgVersion,
+		FAutoUpdate:           arg.FAutoUpdate,
+		FNeedsReboot:          arg.FNeedsReboot,
+		FGroup:                arg.FGroup,
+		FIntegrations:         arg.FIntegrations,
+		FName:                 arg.FName,
+		FHostname:             arg.FHostname,
+		FIp:                   arg.FIp,
+		FNotes:                arg.FNotes,
+		LiveConnection:        arg.LiveConnection,
+		ConnectedApiIds:       arg.ConnectedApiIds,
+		LiveReporting:         arg.LiveReporting,
+		UpdateIntervalMinutes: arg.UpdateIntervalMinutes,
 	}
 
 	var (
@@ -648,6 +732,99 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		Limit:  limit,
 		Offset: offset,
 	}, nil
+}
+
+// HostFacetValue is one distinct value of a host column and how many hosts
+// carry it.
+type HostFacetValue struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+// HostFacetResult is the value list behind one column header filter.
+type HostFacetResult struct {
+	Column    string           `json:"column"`
+	Values    []HostFacetValue `json:"values"`
+	Distinct  int              `json:"distinct"`
+	Truncated bool             `json:"truncated"`
+}
+
+// HostFacetMaxLimit caps the number of values one facet call returns.
+const HostFacetMaxLimit = 100
+
+// GetHostColumnFacet counts one column's values over the hosts matching params,
+// minus that column's own filter.
+func (s *DashboardStore) GetHostColumnFacet(ctx context.Context, column, search string, limit int, params HostsListParams) (*HostFacetResult, error) {
+	if !HostFacetColumns[column] {
+		return nil, fmt.Errorf("unsupported facet column %q", column)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > HostFacetMaxLimit {
+		limit = HostFacetMaxLimit
+	}
+	cf := params.Columns.without(column)
+	switch column {
+	case "connection":
+		params.Connection = ""
+	case "reporting":
+		params.Reporting = ""
+	}
+	updateIntervalMinutes := UpdateIntervalMinutes(ctx, s)
+	arg := db.GetHostColumnFacetParams{
+		FacetColumn:           column,
+		FacetLimit:            safeconv.ClampToInt32(limit),
+		SelectedIds:           params.SelectedIDs,
+		StaleThreshold:        pgtime.From(StaleCutoff(time.Now(), updateIntervalMinutes)),
+		ConnectedApiIds:       params.ConnectedAPIIDs,
+		UpdateIntervalMinutes: safeconv.ClampToInt32(updateIntervalMinutes),
+		LiveConnection:        optionalString(params.Connection),
+		LiveReporting:         optionalString(params.Reporting),
+		RebootOnly:            params.RebootOnly,
+		HideStale:             params.HideStale,
+		FOs:                   cf.OS,
+		FOsVersion:            cf.OSVersion,
+		FAgentVersion:         cf.AgentVersion,
+		FConfigVersion:        cf.ConfigVersion,
+		FSsgVersion:           cf.SSGVersion,
+		FAutoUpdate:           cf.AutoUpdate,
+		FNeedsReboot:          cf.NeedsReboot,
+		FGroup:                cf.Group,
+		FIntegrations:         cf.Integrations,
+		FName:                 cf.Name,
+		FHostname:             cf.Hostname,
+		FIp:                   cf.IP,
+		FNotes:                cf.Notes,
+	}
+	if search != "" {
+		arg.FacetSearch = &search
+	}
+	for _, p := range []struct {
+		dst **string
+		val string
+	}{{&arg.Search, params.Search}, {&arg.Group, params.Group}, {&arg.Status, params.Status}, {&arg.Os, params.OS}, {&arg.OsVersion, params.OSVersion}, {&arg.Filter, params.Filter}} {
+		if p.val != "" {
+			v := p.val
+			*p.dst = &v
+		}
+	}
+	var rows []db.GetHostColumnFacetRow
+	if err := withWorkMemTxRaw(ctx, s.db, func(q *db.Queries, tx pgx.Tx) error {
+		setCustomPlans(ctx, tx)
+		var err error
+		rows, err = q.GetHostColumnFacet(ctx, arg)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	res := &HostFacetResult{Column: column, Values: make([]HostFacetValue, len(rows))}
+	for i, r := range rows {
+		res.Values[i] = HostFacetValue{Value: r.Value, Count: int(r.Count)}
+		res.Distinct = int(r.DistinctCount)
+	}
+	res.Truncated = res.Distinct > len(res.Values)
+	return res, nil
 }
 
 // HostCountsResult is the wire shape for the cheap host-counts endpoint.
@@ -1238,4 +1415,11 @@ func (s *DashboardStore) buildPackageTrendsResponse(ctx context.Context, filled 
 		"hostId":              hostIDOut,
 		"currentPackageState": currentPackageState,
 	}, nil
+}
+
+func optionalString(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
 }

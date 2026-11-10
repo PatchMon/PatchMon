@@ -32,6 +32,14 @@ export const anchorVertically = (rect, desiredHeight) => {
 };
 
 // Keeps a popover of `width` inside the window when its trigger sits close to
-// the right edge.
-export const clampHorizontally = (left, width) =>
-	Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN));
+// the right edge, and right of `minLeft` (see `contentLeftEdge`).
+export const clampHorizontally = (left, width, minLeft = 0) =>
+	Math.max(
+		minLeft + MARGIN,
+		Math.min(left, window.innerWidth - width - MARGIN),
+	);
+
+// The left edge of the page content holding `el`, which the fixed desktop
+// sidebar covers up to.
+export const contentLeftEdge = (el) =>
+	el?.closest("main")?.getBoundingClientRect().left ?? 0;

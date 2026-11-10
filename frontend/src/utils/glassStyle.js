@@ -1,5 +1,5 @@
 export const UI_STYLES = ["classic", "glass"];
-export const DEFAULT_UI_STYLE = "classic";
+export const DEFAULT_UI_STYLE = "glass";
 
 export const normaliseUiStyle = (value) =>
 	UI_STYLES.includes(value) ? value : DEFAULT_UI_STYLE;

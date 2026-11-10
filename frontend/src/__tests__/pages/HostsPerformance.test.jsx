@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
 import { dashboardAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, MOBILE_WIDTH, setViewport } from "../viewport";
@@ -92,9 +93,11 @@ const renderHosts = (entry = "/hosts") => {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter initialEntries={[entry]}>
-				<Hosts />
-			</MemoryRouter>
+			<ToastProvider>
+				<MemoryRouter initialEntries={[entry]}>
+					<Hosts />
+				</MemoryRouter>
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 };
@@ -465,11 +468,11 @@ describe("Hosts rows per page", () => {
 		expect(container.querySelector("[data-window-spacer]")).not.toBeNull();
 	});
 
-	it("falls back to the 1000 host slab for Reporting and Connection filters", async () => {
+	it("falls back to the 500 host slab the server allows for Reporting and Connection filters", async () => {
 		serveFleet(300);
 		renderHosts("/hosts?pageSize=all&status=reporting");
 		await waitFor(() => expect(dashboardAPI.getHosts).toHaveBeenCalled());
 		const limits = dashboardAPI.getHosts.mock.calls.map(([p]) => p.limit);
-		expect(new Set(limits)).toEqual(new Set([1000]));
+		expect(new Set(limits)).toEqual(new Set([500]));
 	});
 });

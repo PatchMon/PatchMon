@@ -35,7 +35,68 @@
 
 @layer components {
 	.table-shell {
-		@apply overflow-x-auto rounded-xl;
+		@apply overflow-auto rounded-xl;
+		max-height: calc(100dvh - var(--app-main-inset));
+	}
+
+	.table-shell-unbounded {
+		max-height: none;
+	}
+
+	.table-shell-flow {
+		overflow: clip;
+		max-height: none;
+		width: fit-content;
+		min-width: 100%;
+	}
+
+	.table-frame {
+		@apply relative rounded-xl;
+	}
+
+	.table-frame > .table-shell {
+		height: 100%;
+	}
+
+	.th-sort {
+		@apply inline-flex items-center gap-1.5 -mx-1.5 px-1.5 py-0.5 rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500;
+	}
+
+	.th-sort:hover,
+	.th-filter:hover {
+		@apply bg-secondary-900/5;
+	}
+
+	.th-sort:hover,
+	.th-filter[data-column-filter="idle"]:hover {
+		@apply text-secondary-900;
+	}
+
+	.dark .th-sort:hover,
+	.dark .th-filter:hover {
+		@apply bg-white/10;
+	}
+
+	.dark .th-sort:hover,
+	.dark .th-filter[data-column-filter="idle"]:hover {
+		@apply text-white;
+	}
+
+	.scroll-fade {
+		@apply pointer-events-none absolute w-8 opacity-0 transition-opacity duration-150;
+		z-index: 15;
+	}
+
+	.scroll-fade[data-visible="true"] {
+		@apply opacity-100;
+	}
+
+	.scroll-fade-start {
+		background: linear-gradient(to right, var(--scroll-fade), transparent);
+	}
+
+	.scroll-fade-end {
+		background: linear-gradient(to left, var(--scroll-fade), transparent);
 	}
 
 	.btn {
@@ -190,13 +251,41 @@
 	}
 }
 
+:where(.table-shell) > table > thead {
+	position: sticky;
+	top: 0;
+	z-index: 10;
+}
+
+:where(.table-shell) > table > thead:not([class*="bg-"]) {
+	background-color: #ffffff;
+}
+
+.dark :where(.table-shell) > table > thead:not([class*="bg-"]) {
+	background-color: var(--card-bg, #1e293b);
+}
+
+html[data-ui-style="glass"] .table-shell.table-shell > table > thead {
+	background-color: var(--glass-surface-solid) !important;
+}
+
+[data-ui-style="glass"] :is(.th-sort, .th-filter):hover {
+	background-color: var(--glass-segment-track);
+}
+
+[data-ui-style="glass"].dark :is(.th-sort, .th-filter):hover {
+	background-color: var(--theme-button-hover);
+}
+
 :root {
+	--scroll-fade: rgba(15, 23, 42, 0.16);
 	--sb-thumb: rgba(100, 116, 139, 0.45);
 	--sb-thumb-hover: rgba(71, 85, 105, 0.7);
 	--sb-track: rgba(15, 23, 42, 0.04);
 }
 
 .dark {
+	--scroll-fade: rgba(0, 0, 0, 0.6);
 	--sb-thumb: rgba(148, 163, 184, 0.4);
 	--sb-thumb-hover: rgba(203, 213, 225, 0.65);
 	--sb-track: rgba(255, 255, 255, 0.04);

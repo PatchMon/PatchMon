@@ -5,14 +5,14 @@ import {
 	LinearScale,
 	Tooltip,
 } from "chart.js";
-import { ChevronRight } from "lucide-react";
 import { useMemo, useRef } from "react";
 import { Bar } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { formatAlertType } from "../../../utils/alertLabels";
 import FitChart from "../../charts/FitChart";
 import { chartGridColor } from "../../compliance/widgets/chartOptions";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip);
 
@@ -104,9 +104,10 @@ const AlertsByType = ({ alerts }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-				Alerts by Type
-			</h3>
+			<ChartCardHeader
+				title="Alerts by Type"
+				link={{ to: "/reporting?tab=alerts", label: "View all alerts" }}
+			/>
 			<div className="flex-1 min-h-0">
 				{has_data ? (
 					<FitChart
@@ -122,13 +123,6 @@ const AlertsByType = ({ alerts }) => {
 					</div>
 				)}
 			</div>
-			<Link
-				to="/reporting?tab=alerts"
-				className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-			>
-				View all alerts
-				<ChevronRight className="h-4 w-4" />
-			</Link>
 		</div>
 	);
 };

@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
 import { dashboardAPI, userPreferencesAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
@@ -94,9 +95,11 @@ const renderHosts = () => {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter initialEntries={["/hosts"]}>
-				<Hosts />
-			</MemoryRouter>
+			<ToastProvider>
+				<MemoryRouter initialEntries={["/hosts"]}>
+					<Hosts />
+				</MemoryRouter>
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 };
@@ -173,7 +176,7 @@ describe("Hosts table config version", () => {
 			await screen.findAllByRole("columnheader", { name: /config version/i })
 		)[0];
 		const sortButton = within(header).getByRole("button", {
-			name: /config version/i,
+			name: /^config version/i,
 		});
 		fireEvent.click(sortButton);
 		await waitFor(() =>

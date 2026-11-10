@@ -194,7 +194,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		dockerStore,
 		agentActivityStore,
 		queueInspector,
-	)
+	).WithConnectedAgents(registry)
 	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore)
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
 	dockerHandler := handler.NewDockerHandler(dockerStore, registry)
@@ -595,6 +595,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/dashboard/navigation-stats", dashboardHandler.NavigationStats)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/host-filter-options", dashboardHandler.HostFilterOptions)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/hosts", dashboardHandler.Hosts)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/hosts/facets", dashboardHandler.HostFacets)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/host-counts", dashboardHandler.HostCounts)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/hosts/{hostId}", dashboardHandler.HostDetail)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/hosts/{hostId}/queue", dashboardHandler.HostQueue)
