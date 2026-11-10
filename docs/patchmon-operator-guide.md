@@ -4085,7 +4085,7 @@ The alert type is `host_reenrolled`. It is on by default and routed to Internal 
 - **Homebrew formulae and casks** are reported and patchable. Homebrew must be at `/opt/homebrew` or `/usr/local`. The agent runs `brew` as the user who owns the Homebrew prefix, never as root, with Homebrew's auto-update turned off, and refuses a prefix owned by root. It runs `brew update` itself at most every 6 hours. Homebrew taps are reported as repositories.
 - **Casks that install through a macOS installer package** (a `pkg` or `installer` step) are report-only, because the prefix owner cannot give them the administrator rights they ask for. Pinned formulae and casks are skipped.
 - **Apple software updates** come from `softwareupdate`. Updates that install without a restart (for example Safari or Command Line Tools) are patchable. **macOS updates that need a restart are report-only**: install them from System Settings or your MDM. An Apple update is flagged as a security update when its title or label contains "security"; Homebrew packages are never flagged as security updates.
-- **Mac App Store apps** are collected and checked for updates. Updating them is experimental and needs `mas`. See [Mac App Store apps](#macos-app-store).
+- **Mac App Store apps** are collected and checked for updates. Updating them is experimental and needs the PatchMon Agent package, which includes `mas`. See [Mac App Store apps](#macos-app-store).
 - **Compliance scanning** uses NIST mSCP, not OpenSCAP, and is report-only. Docker Bench is not available on macOS. See [Compliance on macOS](#macos-compliance).
 - **Docker** is supported with Docker Desktop, OrbStack, Colima and Rancher Desktop. See [Docker on macOS](#macos-docker).
 - **Remote terminal** needs Remote Login turned on and the SSH proxy enabled by hand. See [Remote terminal on macOS](#macos-terminal).
@@ -4180,7 +4180,11 @@ With the lookup off, nothing is sent to Apple, and App Store apps are still list
 
 **Automatic updates.** The agent reads the Mac's App Store automatic update setting and shows "auto-update off" in the menu bar app when it is off. It is not sent to PatchMon.
 
-**Updating App Store apps (experimental).** Patch runs update App Store apps only when `mas` (the command-line App Store client) is installed at `/opt/homebrew/bin/mas` or `/usr/local/bin/mas` and the user logged in at the screen is signed in to the App Store. The agent then runs `mas update <app ID>` as that user and checks the installed version afterwards. Otherwise each app is skipped with "update via the App Store (mas not installed or not signed in)"; update it in the App Store app or through your MDM. A dry run lists the App Store apps it would update whether or not `mas` is ready.
+**Updating App Store apps (experimental).** `PatchMonAgent.pkg` installs its own copy of `mas` (the open-source command-line App Store client, MIT licence) at `/usr/local/libexec/patchmon/mas`, built from a pinned upstream release and signed with PatchMon's Developer ID; its licence is at `/usr/local/libexec/patchmon/mas-LICENSE`. App Store updates need macOS to run `mas` as root, so before every update the agent checks that this file and every directory above it are owned by root, are not symlinks and cannot be written by anyone else, and that the code signature is PatchMon's. It never runs a `mas` installed by Homebrew. The agent runs `mas update <app ID>` in the session of the user logged in at the screen, only when that user is an administrator signed in to the App Store, and checks the installed version afterwards.
+
+When App Store updates cannot run (an install without the package, nobody or a standard user logged in, or a `mas` that fails the checks), the run prints one line saying why and reports each App Store app as skipped, not failed. Update those apps in the App Store app or through your MDM. A dry run lists the App Store apps it would update only when App Store updates can run on that Mac; otherwise it prints the same skip lines.
+
+The **Install Homebrew** option (`InstallMacTools`, `patchmon-agent config set-mac-tools`) installs Homebrew only. Agents before this release also installed `mas` with Homebrew; that copy is no longer used and can be removed with `brew uninstall mas`.
 
 #### Remote terminal on macOS {#macos-terminal}
 

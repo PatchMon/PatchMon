@@ -244,6 +244,17 @@ describe("parseSkippedFromOutput", () => {
 				"update via the App Store (mas not installed or not signed in)",
 			),
 		).toBe(true);
+		expect(
+			isMasSkipReason(
+				"App Store updates need the latest PatchMon Agent package installed",
+			),
+		).toBe(true);
+		expect(
+			isMasSkipReason(
+				"App Store updates need an administrator logged in at the Mac",
+			),
+		).toBe(true);
+		expect(isMasSkipReason("mas update failed: exit status 1")).toBe(true);
 		expect(isMasSkipReason("needs a restart")).toBe(false);
 	});
 });
