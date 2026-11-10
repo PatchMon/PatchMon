@@ -817,10 +817,12 @@ ents="$(/usr/bin/codesign -d --entitlements - "$app" 2> /dev/null)" || die "coul
   || die "PatchMon Agent.app in ${pkg_name} is not version ${version}"
 mas_pin="$macos_src/mas/mas.pin"
 [ -f "$mas_pin" ] && [ ! -L "$mas_pin" ] || die "agent-source-code/packaging/macos/mas/mas.pin is missing at ${want_sha}"
-mas_version="$(awk -F= '$1 == "version" { print $2; exit }' "$mas_pin")"
-mas_license_sha="$(awk -F= '$1 == "license_sha256" { print $2; exit }' "$mas_pin")"
-[[ "$mas_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$mas_license_sha" =~ ^[0-9a-f]{64}$ ]] \
-  || die "mas.pin at ${want_sha} must hold version=X.Y.Z and license_sha256=<64 hex>"
+mas_pin_value() { awk -F= -v k="$1" '$1 == k { print substr($0, length(k) + 2); n++ } END { if (n != 1) exit 1 }' "$mas_pin"; }
+mas_version="$(mas_pin_value version)" || die "mas.pin at ${want_sha} must set version exactly once"
+mas_commit="$(mas_pin_value commit)" || die "mas.pin at ${want_sha} must set commit exactly once"
+mas_license_sha="$(mas_pin_value license_sha256)" || die "mas.pin at ${want_sha} must set license_sha256 exactly once"
+[[ "$mas_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$mas_commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$mas_license_sha" =~ ^[0-9a-f]{64}$ ]] \
+  || die "mas.pin at ${want_sha} must hold version=X.Y.Z, commit=<40 hex> and license_sha256=<64 hex>"
 [ "$(sed -n 's/^const PatchMonTeamID = "\([A-Z0-9]\{10\}\)"$/\1/p' "$src/agent-source-code/internal/macos/mas.go")" = "$apple_team" ] \
   || die "PatchMonTeamID in internal/macos/mas.go at ${want_sha} is not ${apple_team}, so the agents would refuse the bundled mas"
 mas_bin="$work/pkg/x/${agent_pkg}/Payload/mas"
@@ -836,6 +838,9 @@ for arch in arm64 x86_64; do
   grep -qxF "$darwin_team" <<< "$info" || die "mas (${arch}) is not signed by team ${apple_team}"
   grep -Eq '^CodeDirectory .* flags=0x[0-9a-f]+\([^)]*runtime' <<< "$info" || die "mas (${arch}) is not signed with the hardened runtime"
   grep -q '^Timestamp=' <<< "$info" || die "mas (${arch}) has no secure timestamp"
+  /usr/bin/lipo -thin "$arch" -output "$work/pkg/mas-${arch}" "$mas_bin" || die "could not extract the ${arch} slice of mas"
+  LC_ALL=C grep -a -q -F "$mas_commit" "$work/pkg/mas-${arch}" || die "mas (${arch}) was not built from commit ${mas_commit}"
+  LC_ALL=C grep -a -q -F "does not run the installer itself" "$work/pkg/mas-${arch}" || die "mas (${arch}) does not carry the patch that disables its installer fallback"
 done
 ents="$(/usr/bin/codesign -d --entitlements - "$mas_bin" 2> /dev/null)" || die "could not read the entitlements of mas"
 [ -z "$ents" ] || die "mas in ${pkg_name} carries entitlements"
