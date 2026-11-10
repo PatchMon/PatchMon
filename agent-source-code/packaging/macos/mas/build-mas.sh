@@ -47,7 +47,7 @@ PATCH_SHA=$(pin patch_sha256)
 PATCH="$MAS_DIR/mas-patchmon.patch"
 MARKER="does not run the App Store installer fallback"
 PATCHED_STATUS="$(printf ' M Package.swift\n M Sources/mas/AppStore/AppStoreAction+download.swift\n M Sources/mas/Models/InstalledApp.swift')"
-PRIVILEGE_FILES="$(printf '%s\n' Commands/MAS.Uninstall.swift Utilities/Processes/Group.swift Utilities/Processes/Sudo.swift Utilities/Processes/User.swift)"
+PRIVILEGE_FILES="$(printf '%s\n' Commands/MAS.Uninstall.swift Utilities/Processes/Group.swift Utilities/Processes/Process.swift Utilities/Processes/ProcessInfo.swift Utilities/Processes/Sudo.swift Utilities/Processes/User.swift Utilities/Processes/UserAndGroup.swift)"
 [ "$REPO" = "https://github.com/mas-cli/mas.git" ] || die "mas.pin repo must be https://github.com/mas-cli/mas.git"
 printf '%s' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || die "mas.pin version '$VERSION' is not X.Y.Z"
 [ "$TAG" = "v$VERSION" ] || die "mas.pin tag must be v$VERSION"
@@ -82,8 +82,9 @@ build() {
     rc=$?
     set -e
     [ "$rc" = 1 ] || die "the patched source still has the installer fallback or auto-indexing (grep exit $rc)"
-    found=$(cd "$SRC/Sources/mas" && grep -rlE 'seteuid|setegid|setuid|setgid|asEffectiveUID: 0|posix_spawn' . | sed 's|^\./||' | LC_ALL=C sort) ||
+    found=$(cd "$SRC/Sources/mas" && grep -rlE 'seteuid|setegid|setuid|setgid|asEffectiveUID|set\(effective|posix_spawn|Process\(\)|"/(usr|bin|sbin)/' .) ||
         die "could not search the patched source for privilege changes"
+    found=$(printf '%s\n' "$found" | sed 's|^\./||' | LC_ALL=C sort)
     [ "$found" = "$PRIVILEGE_FILES" ] || die "the patched source changes privileges or spawns processes outside the reviewed files: $found"
     grep -qF "$MARKER" "$SRC/Sources/mas/AppStore/AppStoreAction+download.swift" || die "the patched source lacks the fallback refusal"
 
