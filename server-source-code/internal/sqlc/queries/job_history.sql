@@ -38,5 +38,6 @@ SELECT EXISTS (SELECT 1 FROM job_history WHERE host_id = $1 AND job_name = $2)::
 SELECT EXISTS (
     SELECT 1 FROM job_history
     WHERE host_id = $1 AND job_name = $2 AND status = 'completed'
+      AND created_at > NOW() - make_interval(secs => 2 * sqlc.arg(within_seconds)::double precision)
       AND completed_at > NOW() - make_interval(secs => sqlc.arg(within_seconds)::double precision)
 )::bool;

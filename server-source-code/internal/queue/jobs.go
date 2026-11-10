@@ -681,6 +681,10 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 		return err
 	}
 
+	taskID, _ := asynq.GetTaskID(ctx)
+	retryCount, _ := asynq.GetRetryCount(ctx)
+	attempt := int32(retryCount + 1)
+
 	if !p.BypassSettings && d != nil {
 		stale, agentVersion, bundled, err := agentOfferStale(ctx, d.Queries, p.ApiID, h.bundledVersion)
 		if err != nil {
@@ -691,14 +695,14 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 			if agentVersion != nil {
 				current = *agentVersion
 			}
+			if taskID != "" && retryCount > 0 {
+				msg := "Agent is already up to date"
+				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
+			}
 			h.log.Info("update_agent: dropped, agent is not behind the bundled version", "api_id", p.ApiID, "agent_version", current, "bundled_version", bundled)
 			return nil
 		}
 	}
-
-	taskID, _ := asynq.GetTaskID(ctx)
-	retryCount, _ := asynq.GetRetryCount(ctx)
-	attempt := int32(retryCount + 1)
 
 	if d != nil && taskID != "" && retryCount == 0 {
 		host, err := d.Queries.GetHostByApiID(ctx, p.ApiID)
