@@ -1,7 +1,6 @@
 package macos
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/user"
@@ -18,7 +17,7 @@ func RunMasAsUser(uidArg, gidArg, adamID string) error {
 	if err != nil {
 		return err
 	}
-	if err := BundledMasUsable(context.Background()); err != nil {
+	if err := rootOnlyPath(bundledMasPath, masOwners...); err != nil {
 		return err
 	}
 	uid, gid := int(cu.UID), int(cu.GID)
@@ -34,8 +33,11 @@ func RunMasAsUser(uidArg, gidArg, adamID string) error {
 	if syscall.Getuid() != uid || syscall.Geteuid() != uid || syscall.Getgid() != gid || syscall.Getegid() != gid {
 		return errors.New("could not become the console user")
 	}
-	if syscall.Setuid(0) == nil || syscall.Seteuid(0) == nil {
+	if syscall.Setuid(0) == nil || syscall.Seteuid(0) == nil || syscall.Setgid(0) == nil || syscall.Setegid(0) == nil {
 		return errors.New("root could be regained after dropping privileges")
+	}
+	if groups, err := syscall.Getgroups(); err != nil || len(groups) != 1 || groups[0] != gid {
+		return errors.New("supplementary groups are not only the user's primary group")
 	}
 	return syscall.Exec(bundledMasPath, []string{"mas", "update", "--", adamID}, MasUserEnv(cu))
 }

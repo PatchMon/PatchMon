@@ -188,6 +188,8 @@ type PingMetrics struct {
 	LoadAverage  []float64  `json:"loadAverage,omitempty"`
 	NeedsReboot  *bool      `json:"needsReboot,omitempty"`
 	RebootReason *string    `json:"rebootReason,omitempty"`
+	// InstallWarning: nil on platforms that do not check; empty clears it.
+	InstallWarning *string `json:"installWarning,omitempty"`
 }
 
 // PingRequest is the agent's check-in body. All fields optional.

@@ -243,6 +243,9 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 		return nil
 	}
 	build := appStoreUpdateCommand
+	if ctx.Err() != nil {
+		return nil
+	}
 	if appStoreDropRoot() {
 		sink.WriteString("App Store updates run without root (macos_mas_drop_root in /etc/patchmon/policy.yaml)\n")
 		build = unprivilegedAppStoreCommand
