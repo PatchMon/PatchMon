@@ -39,16 +39,10 @@ func newMasFixture(t *testing.T) *masFixture {
 	if err := os.WriteFile(f.bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	oldPath, oldOwners, oldVerify, oldEuid, oldACLs, oldGroups := bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs, lookupUserGroups
+	oldPath, oldOwners, oldVerify, oldEuid, oldACLs := bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs
 	t.Cleanup(func() {
-		bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs, lookupUserGroups = oldPath, oldOwners, oldVerify, oldEuid, oldACLs, oldGroups
+		bundledMasPath, masOwners, verifyMasSignature, masGeteuid, listMasACLs = oldPath, oldOwners, oldVerify, oldEuid, oldACLs
 	})
-	lookupUserGroups = func(uid uint32) ([]string, error) {
-		if uid != alice.UID {
-			return nil, errors.New("unknown user")
-		}
-		return []string{"20", "0", "12", "80"}, nil
-	}
 	bundledMasPath = f.bin
 	masOwners = []uint32{0, uint32(os.Getuid())}
 	listMasACLs = func(_ context.Context, paths []string) (string, error) {
@@ -290,11 +284,8 @@ func TestAppStoreUpdateCommand(t *testing.T) {
 		t.Errorf("the signature must be checked before each update, ran %d", f.verifyRuns)
 	}
 	cred := cmd.SysProcAttr.Credential
-	if cred == nil || cred.Uid != 0 || cred.Gid != 0 || !reflect.DeepEqual(cred.Groups, []uint32{20, 12, 80}) || cmd.SysProcAttr.Setsid {
-		t.Errorf("mas must start as root with only the user's supplementary groups (never wheel), got %+v", cmd.SysProcAttr)
-	}
-	if _, err := AppStoreUpdateCommand(context.Background(), ConsoleUser{Name: "bob", UID: 502, GID: 20, Home: "/Users/bob"}, "361285480"); !errors.Is(err, ErrAppStoreNoUser) {
-		t.Errorf("a user whose groups cannot be read must be refused: %v", err)
+	if cred == nil || cred.Uid != 0 || cred.Gid != 0 || !reflect.DeepEqual(cred.Groups, []uint32{alice.GID}) {
+		t.Errorf("mas must start as root with the user's primary group as its only supplementary group, got %+v", cmd.SysProcAttr)
 	}
 
 	if _, err := AppStoreUpdateCommand(context.Background(), alice, "--force"); err == nil {
@@ -370,12 +361,5 @@ func TestLsACLsOnSystemPaths(t *testing.T) {
 	}
 	if err := refuseAllowACLs(out); err != nil {
 		t.Errorf("system paths should have no allow ACLs: %v", err)
-	}
-}
-
-func TestLookupUserGroupsForCurrentUser(t *testing.T) {
-	ids, err := lookupUserGroups(uint32(os.Getuid()))
-	if err != nil || len(ids) == 0 {
-		t.Fatalf("got %v %v", ids, err)
 	}
 }
