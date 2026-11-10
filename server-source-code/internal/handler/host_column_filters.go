@@ -179,6 +179,7 @@ func (h *DashboardHandler) HostFacets(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.attachConnectedAgents(r, &params, column)
 	search := truncateUTF8(strings.TrimSpace(q.Get("q")), 100)
 	if !utf8.ValidString(search) {
 		Error(w, http.StatusBadRequest, "Invalid search text")

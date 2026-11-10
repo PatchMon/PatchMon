@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -25,6 +26,28 @@ type DashboardHandler struct {
 	docker    *store.DockerStore
 	activity  *store.AgentActivityStore
 	inspector *asynq.Inspector
+	agents    connectedAgents
+}
+
+type connectedAgents interface {
+	GetConnectedApiIDs(scope string) []string
+}
+
+// WithConnectedAgents sets the source of live agent connections used by the
+// Connection and Reporting filters.
+func (h *DashboardHandler) WithConnectedAgents(a connectedAgents) *DashboardHandler {
+	h.agents = a
+	return h
+}
+
+func (h *DashboardHandler) attachConnectedAgents(r *http.Request, p *store.HostsListParams, facetColumn string) {
+	if p.Connection == "" && p.Reporting == "" && facetColumn != "connection" && facetColumn != "reporting" {
+		return
+	}
+	p.ConnectedAPIIDs = []string{}
+	if h.agents != nil {
+		p.ConnectedAPIIDs = h.agents.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context()))
+	}
 }
 
 // NewDashboardHandler creates a new dashboard handler.
@@ -127,6 +150,7 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	h.attachConnectedAgents(r, &params, "")
 	params.Offset = clampOffset(parseIntQuery(r, "offset", 0))
 	if limitRaw == "" {
 		// Legacy "give me everything" path — bare-array response, store
@@ -198,6 +222,16 @@ func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsL
 		Error(w, http.StatusBadRequest, "Unsupported column filter")
 		return store.HostsListParams{}, false
 	}
+	connection, ok := liveFilterValue(q.Get("connection"), "connected", "offline")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported connection filter")
+		return store.HostsListParams{}, false
+	}
+	reporting, ok := liveFilterValue(q.Get("reporting"), "reporting", "overdue", "stale", "awaiting")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported reporting filter")
+		return store.HostsListParams{}, false
+	}
 	return store.HostsListParams{
 		Search:      search,
 		Group:       q.Get("group"),
@@ -209,9 +243,23 @@ func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsL
 		RebootOnly:  q.Get("reboot") == "true",
 		HideStale:   q.Get("hideStale") == "true",
 		Columns:     columns,
+		Connection:  connection,
+		Reporting:   reporting,
 		Sort:        sortKey,
 		Order:       order,
 	}, true
+}
+
+func liveFilterValue(v string, allowed ...string) (string, bool) {
+	if v == "" || v == "all" {
+		return "", true
+	}
+	for _, a := range allowed {
+		if v == a {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // HostCounts handles GET /dashboard/host-counts.

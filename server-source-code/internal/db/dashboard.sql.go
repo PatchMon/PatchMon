@@ -50,12 +50,25 @@ WITH base_hosts AS (
     AND ($20::text IS NULL OR (CASE WHEN $20 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $20 || '%' END))
     AND ($21::text IS NULL OR (CASE WHEN $21 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $21 || '%' END))
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $22 || '%' END))
+    AND (
+        $23::text IS NULL
+        OR (h.api_id IN (SELECT unnest($24::text[]))) = ($23 = 'connected')
+    )
+    AND (
+        $25::text IS NULL
+        OR $25 = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $26::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest($24::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
 ),
 filtered_hosts AS (
     SELECT bh.id,
-           (bh.status = 'active' AND bh.last_update < $23::timestamp) AS is_stale,
+           (bh.status = 'active' AND bh.last_update < $27::timestamp) AS is_stale,
            CASE
-               WHEN bh.status = 'active' AND bh.last_update < $23::timestamp THEN 'inactive'
+               WHEN bh.status = 'active' AND bh.last_update < $27::timestamp THEN 'inactive'
                ELSE bh.status
            END AS effective_status,
            bh.needs_reboot
@@ -85,29 +98,33 @@ AND ($3::boolean = false OR is_stale = false)
 `
 
 type CountHostsForListParams struct {
-	Filter         *string          `json:"filter"`
-	RebootOnly     bool             `json:"reboot_only"`
-	HideStale      bool             `json:"hide_stale"`
-	Search         *string          `json:"search"`
-	Group          *string          `json:"group"`
-	Status         *string          `json:"status"`
-	Os             *string          `json:"os"`
-	OsVersion      *string          `json:"os_version"`
-	SelectedIds    []string         `json:"selected_ids"`
-	FOs            []string         `json:"f_os"`
-	FOsVersion     []string         `json:"f_os_version"`
-	FAgentVersion  []string         `json:"f_agent_version"`
-	FConfigVersion []string         `json:"f_config_version"`
-	FSsgVersion    []string         `json:"f_ssg_version"`
-	FAutoUpdate    []bool           `json:"f_auto_update"`
-	FNeedsReboot   []bool           `json:"f_needs_reboot"`
-	FGroup         []string         `json:"f_group"`
-	FIntegrations  []string         `json:"f_integrations"`
-	FName          *string          `json:"f_name"`
-	FHostname      *string          `json:"f_hostname"`
-	FIp            *string          `json:"f_ip"`
-	FNotes         *string          `json:"f_notes"`
-	StaleThreshold pgtype.Timestamp `json:"stale_threshold"`
+	Filter                *string          `json:"filter"`
+	RebootOnly            bool             `json:"reboot_only"`
+	HideStale             bool             `json:"hide_stale"`
+	Search                *string          `json:"search"`
+	Group                 *string          `json:"group"`
+	Status                *string          `json:"status"`
+	Os                    *string          `json:"os"`
+	OsVersion             *string          `json:"os_version"`
+	SelectedIds           []string         `json:"selected_ids"`
+	FOs                   []string         `json:"f_os"`
+	FOsVersion            []string         `json:"f_os_version"`
+	FAgentVersion         []string         `json:"f_agent_version"`
+	FConfigVersion        []string         `json:"f_config_version"`
+	FSsgVersion           []string         `json:"f_ssg_version"`
+	FAutoUpdate           []bool           `json:"f_auto_update"`
+	FNeedsReboot          []bool           `json:"f_needs_reboot"`
+	FGroup                []string         `json:"f_group"`
+	FIntegrations         []string         `json:"f_integrations"`
+	FName                 *string          `json:"f_name"`
+	FHostname             *string          `json:"f_hostname"`
+	FIp                   *string          `json:"f_ip"`
+	FNotes                *string          `json:"f_notes"`
+	LiveConnection        *string          `json:"live_connection"`
+	ConnectedApiIds       []string         `json:"connected_api_ids"`
+	LiveReporting         *string          `json:"live_reporting"`
+	UpdateIntervalMinutes int32            `json:"update_interval_minutes"`
+	StaleThreshold        pgtype.Timestamp `json:"stale_threshold"`
 }
 
 // Total count matching the same filter set as GetHostsWithCounts. Used by
@@ -137,6 +154,10 @@ func (q *Queries) CountHostsForList(ctx context.Context, arg CountHostsForListPa
 		arg.FHostname,
 		arg.FIp,
 		arg.FNotes,
+		arg.LiveConnection,
+		arg.ConnectedApiIds,
+		arg.LiveReporting,
+		arg.UpdateIntervalMinutes,
 		arg.StaleThreshold,
 	)
 	var column_1 int32
@@ -373,7 +394,7 @@ func (q *Queries) GetHomepageStats(ctx context.Context, since pgtype.Timestamp) 
 
 const getHostColumnFacet = `-- name: GetHostColumnFacet :many
 WITH base_hosts AS (
-    SELECT h.id, h.status, h.last_update, h.needs_reboot, h.os_type, h.os_version, h.agent_version,
+    SELECT h.id, h.api_id, h.status, h.last_update, h.needs_reboot, h.os_type, h.os_version, h.agent_version,
         h.config_version, h.auto_update, h.docker_enabled, h.compliance_enabled,
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' AS ssg_version
     FROM hosts h
@@ -412,18 +433,31 @@ WITH base_hosts AS (
     AND ($20::text IS NULL OR (CASE WHEN $20 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $20 || '%' END))
     AND ($21::text IS NULL OR (CASE WHEN $21 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $21 || '%' END))
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $22 || '%' END))
+    AND (
+        $23::text IS NULL
+        OR (h.api_id IN (SELECT unnest($24::text[]))) = ($23 = 'connected')
+    )
+    AND (
+        $25::text IS NULL
+        OR $25 = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $26::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest($24::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
 ),
 filtered_hosts AS (
-    SELECT bh.id, bh.status, bh.last_update, bh.needs_reboot, bh.os_type, bh.os_version, bh.agent_version, bh.config_version, bh.auto_update, bh.docker_enabled, bh.compliance_enabled, bh.ssg_version,
-           (bh.status = 'active' AND bh.last_update < $23::timestamp) AS is_stale,
+    SELECT bh.id, bh.api_id, bh.status, bh.last_update, bh.needs_reboot, bh.os_type, bh.os_version, bh.agent_version, bh.config_version, bh.auto_update, bh.docker_enabled, bh.compliance_enabled, bh.ssg_version,
+           (bh.status = 'active' AND bh.last_update < $27::timestamp) AS is_stale,
            CASE
-               WHEN bh.status = 'active' AND bh.last_update < $23::timestamp THEN 'inactive'
+               WHEN bh.status = 'active' AND bh.last_update < $27::timestamp THEN 'inactive'
                ELSE bh.status
            END AS effective_status
     FROM base_hosts bh
 ),
 matching AS (
-    SELECT id, status, last_update, needs_reboot, os_type, os_version, agent_version, config_version, auto_update, docker_enabled, compliance_enabled, ssg_version, is_stale, effective_status
+    SELECT id, api_id, status, last_update, needs_reboot, os_type, os_version, agent_version, config_version, auto_update, docker_enabled, compliance_enabled, ssg_version, is_stale, effective_status
     FROM filtered_hosts
     WHERE (
         $8::text IS NULL
@@ -442,11 +476,11 @@ matching AS (
         OR ($8 = 'stale' AND is_stale = true)
         OR ($8 = 'selected')
     )
-    AND ($24::boolean = false OR needs_reboot = true)
-    AND ($25::boolean = false OR is_stale = false)
+    AND ($28::boolean = false OR needs_reboot = true)
+    AND ($29::boolean = false OR is_stale = false)
 ),
 facet_values AS (
-    SELECT CASE $26::text
+    SELECT CASE $30::text
             WHEN 'os' THEN lower(m.os_type)
             WHEN 'os_version' THEN COALESCE(m.os_version, '')
             WHEN 'agent_version' THEN COALESCE(m.agent_version, '')
@@ -454,16 +488,23 @@ facet_values AS (
             WHEN 'ssg_version' THEN COALESCE(m.ssg_version, '')
             WHEN 'auto_update' THEN m.auto_update::text
             WHEN 'needs_reboot' THEN COALESCE(m.needs_reboot, false)::text
+            WHEN 'connection' THEN CASE WHEN m.api_id IN (SELECT unnest($24::text[])) THEN 'connected' ELSE 'offline' END
+            WHEN 'reporting' THEN CASE
+                WHEN m.status = 'pending' THEN 'awaiting'
+                WHEN m.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $26::int) THEN 'reporting'
+                WHEN m.api_id IN (SELECT unnest($24::text[])) THEN 'overdue'
+                ELSE 'stale'
+            END
         END AS value,
         NULL::text AS label
     FROM matching m
-    WHERE $26::text NOT IN ('group', 'integrations')
+    WHERE $30::text NOT IN ('group', 'integrations')
     UNION ALL
     SELECT COALESCE(hgm.host_group_id, '~none') AS value, COALESCE(hg.name, 'No group') AS label
     FROM matching m
     LEFT JOIN host_group_memberships hgm ON hgm.host_id = m.id
     LEFT JOIN host_groups hg ON hg.id = hgm.host_group_id
-    WHERE $26::text = 'group'
+    WHERE $30::text = 'group'
     UNION ALL
     SELECT x.value, NULL::text AS label
     FROM matching m
@@ -472,7 +513,7 @@ facet_values AS (
         (CASE WHEN m.compliance_enabled THEN 'compliance' END),
         (CASE WHEN NOT m.docker_enabled AND NOT m.compliance_enabled THEN 'none' END)
     ) AS x(value)
-    WHERE $26::text = 'integrations' AND x.value IS NOT NULL
+    WHERE $30::text = 'integrations' AND x.value IS NOT NULL
 )
 SELECT fv.value::text AS value,
        COUNT(*)::int AS count,
@@ -486,32 +527,36 @@ LIMIT $2::int
 `
 
 type GetHostColumnFacetParams struct {
-	FacetSearch    *string          `json:"facet_search"`
-	FacetLimit     int32            `json:"facet_limit"`
-	Search         *string          `json:"search"`
-	Group          *string          `json:"group"`
-	Status         *string          `json:"status"`
-	Os             *string          `json:"os"`
-	OsVersion      *string          `json:"os_version"`
-	Filter         *string          `json:"filter"`
-	SelectedIds    []string         `json:"selected_ids"`
-	FOs            []string         `json:"f_os"`
-	FOsVersion     []string         `json:"f_os_version"`
-	FAgentVersion  []string         `json:"f_agent_version"`
-	FConfigVersion []string         `json:"f_config_version"`
-	FSsgVersion    []string         `json:"f_ssg_version"`
-	FAutoUpdate    []bool           `json:"f_auto_update"`
-	FNeedsReboot   []bool           `json:"f_needs_reboot"`
-	FGroup         []string         `json:"f_group"`
-	FIntegrations  []string         `json:"f_integrations"`
-	FName          *string          `json:"f_name"`
-	FHostname      *string          `json:"f_hostname"`
-	FIp            *string          `json:"f_ip"`
-	FNotes         *string          `json:"f_notes"`
-	StaleThreshold pgtype.Timestamp `json:"stale_threshold"`
-	RebootOnly     bool             `json:"reboot_only"`
-	HideStale      bool             `json:"hide_stale"`
-	FacetColumn    string           `json:"facet_column"`
+	FacetSearch           *string          `json:"facet_search"`
+	FacetLimit            int32            `json:"facet_limit"`
+	Search                *string          `json:"search"`
+	Group                 *string          `json:"group"`
+	Status                *string          `json:"status"`
+	Os                    *string          `json:"os"`
+	OsVersion             *string          `json:"os_version"`
+	Filter                *string          `json:"filter"`
+	SelectedIds           []string         `json:"selected_ids"`
+	FOs                   []string         `json:"f_os"`
+	FOsVersion            []string         `json:"f_os_version"`
+	FAgentVersion         []string         `json:"f_agent_version"`
+	FConfigVersion        []string         `json:"f_config_version"`
+	FSsgVersion           []string         `json:"f_ssg_version"`
+	FAutoUpdate           []bool           `json:"f_auto_update"`
+	FNeedsReboot          []bool           `json:"f_needs_reboot"`
+	FGroup                []string         `json:"f_group"`
+	FIntegrations         []string         `json:"f_integrations"`
+	FName                 *string          `json:"f_name"`
+	FHostname             *string          `json:"f_hostname"`
+	FIp                   *string          `json:"f_ip"`
+	FNotes                *string          `json:"f_notes"`
+	LiveConnection        *string          `json:"live_connection"`
+	ConnectedApiIds       []string         `json:"connected_api_ids"`
+	LiveReporting         *string          `json:"live_reporting"`
+	UpdateIntervalMinutes int32            `json:"update_interval_minutes"`
+	StaleThreshold        pgtype.Timestamp `json:"stale_threshold"`
+	RebootOnly            bool             `json:"reboot_only"`
+	HideStale             bool             `json:"hide_stale"`
+	FacetColumn           string           `json:"facet_column"`
 }
 
 type GetHostColumnFacetRow struct {
@@ -546,6 +591,10 @@ func (q *Queries) GetHostColumnFacet(ctx context.Context, arg GetHostColumnFacet
 		arg.FHostname,
 		arg.FIp,
 		arg.FNotes,
+		arg.LiveConnection,
+		arg.ConnectedApiIds,
+		arg.LiveReporting,
+		arg.UpdateIntervalMinutes,
 		arg.StaleThreshold,
 		arg.RebootOnly,
 		arg.HideStale,
@@ -824,6 +873,19 @@ WITH base_hosts AS (
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $22 || '%' END))
     AND ($23::text IS NULL OR (CASE WHEN $23 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $23 || '%' END))
     AND ($24::text IS NULL OR (CASE WHEN $24 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $24 || '%' END))
+    AND (
+        $25::text IS NULL
+        OR (h.api_id IN (SELECT unnest($26::text[]))) = ($25 = 'connected')
+    )
+    AND (
+        $27::text IS NULL
+        OR $27 = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $28::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest($26::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
 ),
 hp_counts AS (
     SELECT hp.host_id,
@@ -839,16 +901,16 @@ enriched_hosts AS (
            COALESCE(hp.updates_count, 0)::int AS updates_count,
            COALESCE(hp.security_count, 0)::int AS security_updates_count,
            COALESCE(hp.total_count, 0)::int AS total_packages_count,
-           (bh.status = 'active' AND bh.last_update < $25::timestamp) AS is_stale,
+           (bh.status = 'active' AND bh.last_update < $29::timestamp) AS is_stale,
            CASE
-               WHEN bh.status = 'active' AND bh.last_update < $25::timestamp THEN 'inactive'
+               WHEN bh.status = 'active' AND bh.last_update < $29::timestamp THEN 'inactive'
                ELSE bh.status
            END AS effective_status,
            ((CASE WHEN bh.docker_enabled THEN 1 ELSE 0 END) + (CASE WHEN bh.compliance_enabled THEN 1 ELSE 0 END))::int AS integrations_count,
            CASE
                WHEN bh.last_update IS NULL THEN 'stale'
-               WHEN bh.last_update >= $26::timestamp THEN 'reporting'
-               WHEN bh.last_update >= $25::timestamp THEN 'overdue'
+               WHEN bh.last_update >= $30::timestamp THEN 'reporting'
+               WHEN bh.last_update >= $29::timestamp THEN 'overdue'
                ELSE 'stale'
            END AS reporting_state,
            CASE
@@ -873,8 +935,8 @@ filtered_hosts AS (
         OR ($10 = 'stale' AND is_stale = true)
         OR ($10 = 'selected')
     )
-    AND ($27::boolean = false OR needs_reboot = true)
-    AND ($28::boolean = false OR is_stale = false)
+    AND ($31::boolean = false OR needs_reboot = true)
+    AND ($32::boolean = false OR is_stale = false)
 )
 SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version,
     status, agent_version, auto_update, notes, api_id,
@@ -930,34 +992,38 @@ OFFSET $3::int
 `
 
 type GetHostsWithCountsParams struct {
-	SortKey          string           `json:"sort_key"`
-	SortDir          string           `json:"sort_dir"`
-	RowOffset        int32            `json:"row_offset"`
-	RowLimit         int32            `json:"row_limit"`
-	Search           *string          `json:"search"`
-	Group            *string          `json:"group"`
-	Status           *string          `json:"status"`
-	Os               *string          `json:"os"`
-	OsVersion        *string          `json:"os_version"`
-	Filter           *string          `json:"filter"`
-	SelectedIds      []string         `json:"selected_ids"`
-	FOs              []string         `json:"f_os"`
-	FOsVersion       []string         `json:"f_os_version"`
-	FAgentVersion    []string         `json:"f_agent_version"`
-	FConfigVersion   []string         `json:"f_config_version"`
-	FSsgVersion      []string         `json:"f_ssg_version"`
-	FAutoUpdate      []bool           `json:"f_auto_update"`
-	FNeedsReboot     []bool           `json:"f_needs_reboot"`
-	FGroup           []string         `json:"f_group"`
-	FIntegrations    []string         `json:"f_integrations"`
-	FName            *string          `json:"f_name"`
-	FHostname        *string          `json:"f_hostname"`
-	FIp              *string          `json:"f_ip"`
-	FNotes           *string          `json:"f_notes"`
-	StaleThreshold   pgtype.Timestamp `json:"stale_threshold"`
-	OverdueThreshold pgtype.Timestamp `json:"overdue_threshold"`
-	RebootOnly       bool             `json:"reboot_only"`
-	HideStale        bool             `json:"hide_stale"`
+	SortKey               string           `json:"sort_key"`
+	SortDir               string           `json:"sort_dir"`
+	RowOffset             int32            `json:"row_offset"`
+	RowLimit              int32            `json:"row_limit"`
+	Search                *string          `json:"search"`
+	Group                 *string          `json:"group"`
+	Status                *string          `json:"status"`
+	Os                    *string          `json:"os"`
+	OsVersion             *string          `json:"os_version"`
+	Filter                *string          `json:"filter"`
+	SelectedIds           []string         `json:"selected_ids"`
+	FOs                   []string         `json:"f_os"`
+	FOsVersion            []string         `json:"f_os_version"`
+	FAgentVersion         []string         `json:"f_agent_version"`
+	FConfigVersion        []string         `json:"f_config_version"`
+	FSsgVersion           []string         `json:"f_ssg_version"`
+	FAutoUpdate           []bool           `json:"f_auto_update"`
+	FNeedsReboot          []bool           `json:"f_needs_reboot"`
+	FGroup                []string         `json:"f_group"`
+	FIntegrations         []string         `json:"f_integrations"`
+	FName                 *string          `json:"f_name"`
+	FHostname             *string          `json:"f_hostname"`
+	FIp                   *string          `json:"f_ip"`
+	FNotes                *string          `json:"f_notes"`
+	LiveConnection        *string          `json:"live_connection"`
+	ConnectedApiIds       []string         `json:"connected_api_ids"`
+	LiveReporting         *string          `json:"live_reporting"`
+	UpdateIntervalMinutes int32            `json:"update_interval_minutes"`
+	StaleThreshold        pgtype.Timestamp `json:"stale_threshold"`
+	OverdueThreshold      pgtype.Timestamp `json:"overdue_threshold"`
+	RebootOnly            bool             `json:"reboot_only"`
+	HideStale             bool             `json:"hide_stale"`
 }
 
 type GetHostsWithCountsRow struct {
@@ -1023,6 +1089,10 @@ func (q *Queries) GetHostsWithCounts(ctx context.Context, arg GetHostsWithCounts
 		arg.FHostname,
 		arg.FIp,
 		arg.FNotes,
+		arg.LiveConnection,
+		arg.ConnectedApiIds,
+		arg.LiveReporting,
+		arg.UpdateIntervalMinutes,
 		arg.StaleThreshold,
 		arg.OverdueThreshold,
 		arg.RebootOnly,
@@ -1139,6 +1209,19 @@ WITH base_hosts AS (
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $22 || '%' END))
     AND ($23::text IS NULL OR (CASE WHEN $23 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $23 || '%' END))
     AND ($24::text IS NULL OR (CASE WHEN $24 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $24 || '%' END))
+    AND (
+        $25::text IS NULL
+        OR (h.api_id IN (SELECT unnest($26::text[]))) = ($25 = 'connected')
+    )
+    AND (
+        $27::text IS NULL
+        OR $27 = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $28::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest($26::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
 ),
 filtered_hosts AS (
     SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
@@ -1160,8 +1243,8 @@ filtered_hosts AS (
         OR ($10 = 'stale' AND bh.is_stale = true)
         OR ($10 = 'selected')
     )
-    AND ($25::boolean = false OR bh.needs_reboot = true)
-    AND ($26::boolean = false OR bh.is_stale = false)
+    AND ($29::boolean = false OR bh.needs_reboot = true)
+    AND ($30::boolean = false OR bh.is_stale = false)
 ),
 ordered_page AS (
     SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
@@ -1201,8 +1284,8 @@ ordered_page AS (
         CASE WHEN $1::text = 'integrations'     AND $2::text = 'desc' THEN integrations_count END DESC,
         last_update DESC NULLS LAST,
         id ASC
-    LIMIT  $28::int
-    OFFSET $27::int
+    LIMIT  $32::int
+    OFFSET $31::int
 )
 SELECT op.id, op.machine_id, op.friendly_name, op.hostname, op.ip, op.os_type, op.os_version,
     op.status, op.agent_version, op.auto_update, op.notes, op.api_id,
@@ -1263,34 +1346,38 @@ ORDER BY
 `
 
 type GetHostsWithPageCountsParams struct {
-	SortKey          string           `json:"sort_key"`
-	SortDir          string           `json:"sort_dir"`
-	StaleThreshold   pgtype.Timestamp `json:"stale_threshold"`
-	OverdueThreshold pgtype.Timestamp `json:"overdue_threshold"`
-	Search           *string          `json:"search"`
-	Group            *string          `json:"group"`
-	Status           *string          `json:"status"`
-	Os               *string          `json:"os"`
-	OsVersion        *string          `json:"os_version"`
-	Filter           *string          `json:"filter"`
-	SelectedIds      []string         `json:"selected_ids"`
-	FOs              []string         `json:"f_os"`
-	FOsVersion       []string         `json:"f_os_version"`
-	FAgentVersion    []string         `json:"f_agent_version"`
-	FConfigVersion   []string         `json:"f_config_version"`
-	FSsgVersion      []string         `json:"f_ssg_version"`
-	FAutoUpdate      []bool           `json:"f_auto_update"`
-	FNeedsReboot     []bool           `json:"f_needs_reboot"`
-	FGroup           []string         `json:"f_group"`
-	FIntegrations    []string         `json:"f_integrations"`
-	FName            *string          `json:"f_name"`
-	FHostname        *string          `json:"f_hostname"`
-	FIp              *string          `json:"f_ip"`
-	FNotes           *string          `json:"f_notes"`
-	RebootOnly       bool             `json:"reboot_only"`
-	HideStale        bool             `json:"hide_stale"`
-	RowOffset        int32            `json:"row_offset"`
-	RowLimit         int32            `json:"row_limit"`
+	SortKey               string           `json:"sort_key"`
+	SortDir               string           `json:"sort_dir"`
+	StaleThreshold        pgtype.Timestamp `json:"stale_threshold"`
+	OverdueThreshold      pgtype.Timestamp `json:"overdue_threshold"`
+	Search                *string          `json:"search"`
+	Group                 *string          `json:"group"`
+	Status                *string          `json:"status"`
+	Os                    *string          `json:"os"`
+	OsVersion             *string          `json:"os_version"`
+	Filter                *string          `json:"filter"`
+	SelectedIds           []string         `json:"selected_ids"`
+	FOs                   []string         `json:"f_os"`
+	FOsVersion            []string         `json:"f_os_version"`
+	FAgentVersion         []string         `json:"f_agent_version"`
+	FConfigVersion        []string         `json:"f_config_version"`
+	FSsgVersion           []string         `json:"f_ssg_version"`
+	FAutoUpdate           []bool           `json:"f_auto_update"`
+	FNeedsReboot          []bool           `json:"f_needs_reboot"`
+	FGroup                []string         `json:"f_group"`
+	FIntegrations         []string         `json:"f_integrations"`
+	FName                 *string          `json:"f_name"`
+	FHostname             *string          `json:"f_hostname"`
+	FIp                   *string          `json:"f_ip"`
+	FNotes                *string          `json:"f_notes"`
+	LiveConnection        *string          `json:"live_connection"`
+	ConnectedApiIds       []string         `json:"connected_api_ids"`
+	LiveReporting         *string          `json:"live_reporting"`
+	UpdateIntervalMinutes int32            `json:"update_interval_minutes"`
+	RebootOnly            bool             `json:"reboot_only"`
+	HideStale             bool             `json:"hide_stale"`
+	RowOffset             int32            `json:"row_offset"`
+	RowLimit              int32            `json:"row_limit"`
 }
 
 type GetHostsWithPageCountsRow struct {
@@ -1355,6 +1442,10 @@ func (q *Queries) GetHostsWithPageCounts(ctx context.Context, arg GetHostsWithPa
 		arg.FHostname,
 		arg.FIp,
 		arg.FNotes,
+		arg.LiveConnection,
+		arg.ConnectedApiIds,
+		arg.LiveReporting,
+		arg.UpdateIntervalMinutes,
 		arg.RebootOnly,
 		arg.HideStale,
 		arg.RowOffset,

@@ -374,10 +374,14 @@ type HostsListParams struct {
 	RebootOnly  bool
 	HideStale   bool
 	Columns     HostColumnFilters
-	Sort        string // whitelisted public sort key
-	Order       string // "asc" | "desc"
-	Limit       int    // page size (1..HostsListMaxLimit; default 100)
-	Offset      int    // starting row (>= 0)
+	// ConnectedAPIIDs must come only from the requesting context's registry scope.
+	Connection      string
+	Reporting       string
+	ConnectedAPIIDs []string
+	Sort            string // whitelisted public sort key
+	Order           string // "asc" | "desc"
+	Limit           int    // page size (1..HostsListMaxLimit; default 100)
+	Offset          int    // starting row (>= 0)
 }
 
 // HostColumnFilters are the Hosts table column filters. "" in a list matches
@@ -402,6 +406,7 @@ type HostColumnFilters struct {
 var HostFacetColumns = map[string]bool{
 	"os": true, "os_version": true, "agent_version": true, "config_version": true,
 	"ssg_version": true, "auto_update": true, "needs_reboot": true, "group": true, "integrations": true,
+	"connection": true, "reporting": true,
 }
 
 func (c HostColumnFilters) without(column string) HostColumnFilters {
@@ -555,35 +560,44 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 	countArg.FOs, countArg.FOsVersion, countArg.FAgentVersion, countArg.FConfigVersion, countArg.FSsgVersion = cf.OS, cf.OSVersion, cf.AgentVersion, cf.ConfigVersion, cf.SSGVersion
 	countArg.FAutoUpdate, countArg.FNeedsReboot, countArg.FGroup, countArg.FIntegrations = cf.AutoUpdate, cf.NeedsReboot, cf.Group, cf.Integrations
 	countArg.FName, countArg.FHostname, countArg.FIp, countArg.FNotes = cf.Name, cf.Hostname, cf.IP, cf.Notes
+	arg.ConnectedApiIds = params.ConnectedAPIIDs
+	arg.UpdateIntervalMinutes = safeconv.ClampToInt32(updateIntervalMinutes)
+	arg.LiveConnection, arg.LiveReporting = optionalString(params.Connection), optionalString(params.Reporting)
+	countArg.ConnectedApiIds, countArg.UpdateIntervalMinutes = arg.ConnectedApiIds, arg.UpdateIntervalMinutes
+	countArg.LiveConnection, countArg.LiveReporting = arg.LiveConnection, arg.LiveReporting
 	pageArg := db.GetHostsWithPageCountsParams{
-		SelectedIds:      arg.SelectedIds,
-		StaleThreshold:   arg.StaleThreshold,
-		OverdueThreshold: arg.OverdueThreshold,
-		RebootOnly:       arg.RebootOnly,
-		HideStale:        arg.HideStale,
-		SortKey:          arg.SortKey,
-		SortDir:          arg.SortDir,
-		RowLimit:         arg.RowLimit,
-		RowOffset:        arg.RowOffset,
-		Search:           arg.Search,
-		Group:            arg.Group,
-		Status:           arg.Status,
-		Os:               arg.Os,
-		OsVersion:        arg.OsVersion,
-		Filter:           arg.Filter,
-		FOs:              arg.FOs,
-		FOsVersion:       arg.FOsVersion,
-		FAgentVersion:    arg.FAgentVersion,
-		FConfigVersion:   arg.FConfigVersion,
-		FSsgVersion:      arg.FSsgVersion,
-		FAutoUpdate:      arg.FAutoUpdate,
-		FNeedsReboot:     arg.FNeedsReboot,
-		FGroup:           arg.FGroup,
-		FIntegrations:    arg.FIntegrations,
-		FName:            arg.FName,
-		FHostname:        arg.FHostname,
-		FIp:              arg.FIp,
-		FNotes:           arg.FNotes,
+		SelectedIds:           arg.SelectedIds,
+		StaleThreshold:        arg.StaleThreshold,
+		OverdueThreshold:      arg.OverdueThreshold,
+		RebootOnly:            arg.RebootOnly,
+		HideStale:             arg.HideStale,
+		SortKey:               arg.SortKey,
+		SortDir:               arg.SortDir,
+		RowLimit:              arg.RowLimit,
+		RowOffset:             arg.RowOffset,
+		Search:                arg.Search,
+		Group:                 arg.Group,
+		Status:                arg.Status,
+		Os:                    arg.Os,
+		OsVersion:             arg.OsVersion,
+		Filter:                arg.Filter,
+		FOs:                   arg.FOs,
+		FOsVersion:            arg.FOsVersion,
+		FAgentVersion:         arg.FAgentVersion,
+		FConfigVersion:        arg.FConfigVersion,
+		FSsgVersion:           arg.FSsgVersion,
+		FAutoUpdate:           arg.FAutoUpdate,
+		FNeedsReboot:          arg.FNeedsReboot,
+		FGroup:                arg.FGroup,
+		FIntegrations:         arg.FIntegrations,
+		FName:                 arg.FName,
+		FHostname:             arg.FHostname,
+		FIp:                   arg.FIp,
+		FNotes:                arg.FNotes,
+		LiveConnection:        arg.LiveConnection,
+		ConnectedApiIds:       arg.ConnectedApiIds,
+		LiveReporting:         arg.LiveReporting,
+		UpdateIntervalMinutes: arg.UpdateIntervalMinutes,
 	}
 
 	var (
@@ -751,26 +765,37 @@ func (s *DashboardStore) GetHostColumnFacet(ctx context.Context, column, search 
 		limit = HostFacetMaxLimit
 	}
 	cf := params.Columns.without(column)
+	switch column {
+	case "connection":
+		params.Connection = ""
+	case "reporting":
+		params.Reporting = ""
+	}
+	updateIntervalMinutes := UpdateIntervalMinutes(ctx, s)
 	arg := db.GetHostColumnFacetParams{
-		FacetColumn:    column,
-		FacetLimit:     safeconv.ClampToInt32(limit),
-		SelectedIds:    params.SelectedIDs,
-		StaleThreshold: pgtime.From(StaleCutoff(time.Now(), UpdateIntervalMinutes(ctx, s))),
-		RebootOnly:     params.RebootOnly,
-		HideStale:      params.HideStale,
-		FOs:            cf.OS,
-		FOsVersion:     cf.OSVersion,
-		FAgentVersion:  cf.AgentVersion,
-		FConfigVersion: cf.ConfigVersion,
-		FSsgVersion:    cf.SSGVersion,
-		FAutoUpdate:    cf.AutoUpdate,
-		FNeedsReboot:   cf.NeedsReboot,
-		FGroup:         cf.Group,
-		FIntegrations:  cf.Integrations,
-		FName:          cf.Name,
-		FHostname:      cf.Hostname,
-		FIp:            cf.IP,
-		FNotes:         cf.Notes,
+		FacetColumn:           column,
+		FacetLimit:            safeconv.ClampToInt32(limit),
+		SelectedIds:           params.SelectedIDs,
+		StaleThreshold:        pgtime.From(StaleCutoff(time.Now(), updateIntervalMinutes)),
+		ConnectedApiIds:       params.ConnectedAPIIDs,
+		UpdateIntervalMinutes: safeconv.ClampToInt32(updateIntervalMinutes),
+		LiveConnection:        optionalString(params.Connection),
+		LiveReporting:         optionalString(params.Reporting),
+		RebootOnly:            params.RebootOnly,
+		HideStale:             params.HideStale,
+		FOs:                   cf.OS,
+		FOsVersion:            cf.OSVersion,
+		FAgentVersion:         cf.AgentVersion,
+		FConfigVersion:        cf.ConfigVersion,
+		FSsgVersion:           cf.SSGVersion,
+		FAutoUpdate:           cf.AutoUpdate,
+		FNeedsReboot:          cf.NeedsReboot,
+		FGroup:                cf.Group,
+		FIntegrations:         cf.Integrations,
+		FName:                 cf.Name,
+		FHostname:             cf.Hostname,
+		FIp:                   cf.IP,
+		FNotes:                cf.Notes,
 	}
 	if search != "" {
 		arg.FacetSearch = &search
@@ -1390,4 +1415,11 @@ func (s *DashboardStore) buildPackageTrendsResponse(ctx context.Context, filled 
 		"hostId":              hostIDOut,
 		"currentPackageState": currentPackageState,
 	}, nil
+}
+
+func optionalString(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
 }

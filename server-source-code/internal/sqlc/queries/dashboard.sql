@@ -133,6 +133,19 @@ WITH base_hosts AS (
     AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
     AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
     AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (
+        sqlc.narg('live_connection')::text IS NULL
+        OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
+    )
+    AND (
+        sqlc.narg('live_reporting')::text IS NULL
+        OR sqlc.narg('live_reporting') = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
 ),
 hp_counts AS (
     SELECT hp.host_id,
@@ -302,6 +315,19 @@ WITH base_hosts AS (
     AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
     AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
     AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (
+        sqlc.narg('live_connection')::text IS NULL
+        OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
+    )
+    AND (
+        sqlc.narg('live_reporting')::text IS NULL
+        OR sqlc.narg('live_reporting') = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
 ),
 filtered_hosts AS (
     SELECT *
@@ -466,6 +492,19 @@ WITH base_hosts AS (
     AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
     AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
     AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (
+        sqlc.narg('live_connection')::text IS NULL
+        OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
+    )
+    AND (
+        sqlc.narg('live_reporting')::text IS NULL
+        OR sqlc.narg('live_reporting') = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
 ),
 filtered_hosts AS (
     SELECT bh.id,
@@ -503,7 +542,7 @@ AND (sqlc.arg('hide_stale')::boolean = false OR is_stale = false);
 -- Distinct values of one host column with their counts, under the same
 -- filter set as CountHostsForList. The caller clears the column's own filter.
 WITH base_hosts AS (
-    SELECT h.id, h.status, h.last_update, h.needs_reboot, h.os_type, h.os_version, h.agent_version,
+    SELECT h.id, h.api_id, h.status, h.last_update, h.needs_reboot, h.os_type, h.os_version, h.agent_version,
         h.config_version, h.auto_update, h.docker_enabled, h.compliance_enabled,
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' AS ssg_version
     FROM hosts h
@@ -542,6 +581,19 @@ WITH base_hosts AS (
     AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
     AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
     AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (
+        sqlc.narg('live_connection')::text IS NULL
+        OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
+    )
+    AND (
+        sqlc.narg('live_reporting')::text IS NULL
+        OR sqlc.narg('live_reporting') = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
 ),
 filtered_hosts AS (
     SELECT bh.*,
@@ -584,6 +636,13 @@ facet_values AS (
             WHEN 'ssg_version' THEN COALESCE(m.ssg_version, '')
             WHEN 'auto_update' THEN m.auto_update::text
             WHEN 'needs_reboot' THEN COALESCE(m.needs_reboot, false)::text
+            WHEN 'connection' THEN CASE WHEN m.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'connected' ELSE 'offline' END
+            WHEN 'reporting' THEN CASE
+                WHEN m.status = 'pending' THEN 'awaiting'
+                WHEN m.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+                WHEN m.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+                ELSE 'stale'
+            END
         END AS value,
         NULL::text AS label
     FROM matching m
