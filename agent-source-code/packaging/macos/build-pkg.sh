@@ -5,6 +5,7 @@
 #   VERSION=2.1.0 ./build-pkg.sh
 #   VERSION=2.1.0 SKIP_APP=1 ./build-pkg.sh
 #   VERSION=2.1.0 SKIP_MAS=1 ./build-pkg.sh      # without the bundled mas (mas/build-mas.sh)
+#   VERSION=2.1.0 PREBUILT_MAS_DIR=dir ./build-pkg.sh  # signs dir/mas from `mas/build-mas.sh build dir` instead of building it
 #   VERSION=2.1.0 \
 #     SIGN_APP_IDENTITY="Developer ID Application: Example Ltd (TEAMID)" \
 #     SIGN_INSTALLER_IDENTITY="Developer ID Installer: Example Ltd (TEAMID)" \
@@ -42,6 +43,7 @@ SKIP_APP="${SKIP_APP:-0}"
 SKIP_MAS="${SKIP_MAS:-0}"
 BINARIES_ONLY="${BINARIES_ONLY:-0}"
 PREBUILT_DIR="${PREBUILT_DIR:-}"
+PREBUILT_MAS_DIR="${PREBUILT_MAS_DIR:-}"
 
 [ "$(uname -s)" = "Darwin" ] || die "must run on macOS (needs lipo, codesign, pkgbuild, productbuild)"
 [ -n "$VERSION" ] || die "VERSION is required, e.g. VERSION=2.1.0"
@@ -66,8 +68,12 @@ if [ -n "$PREBUILT_DIR" ]; then
 else
     BUILD_TOOLS="go make"
 fi
-if [ "$SKIP_MAS" != "1" ] && [ "$BINARIES_ONLY" != "1" ]; then
+if [ "$SKIP_MAS" != "1" ] && [ "$BINARIES_ONLY" != "1" ] && [ -z "$PREBUILT_MAS_DIR" ]; then
     BUILD_TOOLS="$BUILD_TOOLS git swift"
+fi
+if [ -n "$PREBUILT_MAS_DIR" ]; then
+    [ "$SKIP_MAS" != "1" ] || die "PREBUILT_MAS_DIR and SKIP_MAS cannot be combined"
+    [ -d "$PREBUILT_MAS_DIR" ] || die "PREBUILT_MAS_DIR '$PREBUILT_MAS_DIR' is not a directory"
 fi
 for tool in $BUILD_TOOLS lipo codesign pkgbuild pkgutil productbuild plutil ditto xattr perl; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
@@ -137,7 +143,13 @@ install -m 0755 "$BIN" "$AGENT_ROOT/patchmon-agent"
 if [ "$SKIP_MAS" = "1" ]; then
     echo "==> SKIP_MAS=1: building without mas"
 else
-    SIGN_APP_IDENTITY="$SIGN_APP_IDENTITY" "$MACOS_DIR/mas/build-mas.sh" "$WORK/mas"
+    if [ -n "$PREBUILT_MAS_DIR" ]; then
+        mkdir -p "$WORK/mas"
+        cp "$PREBUILT_MAS_DIR/mas" "$PREBUILT_MAS_DIR/mas-LICENSE" "$WORK/mas/"
+    else
+        "$MACOS_DIR/mas/build-mas.sh" build "$WORK/mas"
+    fi
+    SIGN_APP_IDENTITY="$SIGN_APP_IDENTITY" "$MACOS_DIR/mas/build-mas.sh" sign "$WORK/mas"
     install -m 0755 "$WORK/mas/mas" "$AGENT_ROOT/mas"
     install -m 0644 "$WORK/mas/mas-LICENSE" "$AGENT_ROOT/mas-LICENSE"
 fi
