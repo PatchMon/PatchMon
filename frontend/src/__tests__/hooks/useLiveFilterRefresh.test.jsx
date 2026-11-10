@@ -74,6 +74,17 @@ describe("useLiveFilterRefresh", () => {
 		expect(invalidate).not.toHaveBeenCalled();
 	});
 
+	it("ignores a count change that happened before the filter was applied", () => {
+		const { invalidate, rerender } = setup({
+			active: false,
+			connectedCount: 3,
+			listQueryKey: LIST_KEY,
+		});
+		rerender({ active: false, connectedCount: 2, listQueryKey: LIST_KEY });
+		rerender({ active: true, connectedCount: 2, listQueryKey: LIST_KEY });
+		expect(invalidate).not.toHaveBeenCalled();
+	});
+
 	it("only refreshes facets in All mode, leaving the chunked list to its backstop", () => {
 		const { invalidate, rerender } = setup({
 			active: true,
