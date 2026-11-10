@@ -567,6 +567,15 @@ func (s *HostsStore) UpdateMetrics(ctx context.Context, id string, m HostMetrics
 	})
 }
 
+// SetInstallWarning stores the agent's install-integrity warning; nil leaves it unchanged.
+func (s *HostsStore) SetInstallWarning(ctx context.Context, id string, warning *string) error {
+	w := normaliseInstallWarning(warning)
+	if w == nil {
+		return nil
+	}
+	return s.db.DB(ctx).Queries.SetHostInstallWarning(ctx, db.SetHostInstallWarningParams{ID: id, InstallWarning: *w})
+}
+
 // UpdateDockerHash sets docker_hash on the host. Called from the docker
 // ingestion handler after agent docker data has been written. Empty hash
 // (NULL semantics) is permitted — the next ping will then force a full
