@@ -163,6 +163,7 @@ func sanitizeReportPayload(p *ReportPayload) {
 	p.CPUModel = sanitizeText(p.CPUModel)
 	p.GatewayIP = sanitizeText(p.GatewayIP)
 	p.RebootReason = sanitizeText(p.RebootReason)
+	p.InstallWarning = normaliseInstallWarning(p.InstallWarning)
 	p.PackageManager = sanitizeText(p.PackageManager)
 	sanitizeTextSlice(p.DNSServers)
 
@@ -260,4 +261,17 @@ func sanitizeComplianceScans(scans []SubmittedScan) {
 			r.Expected = sanitizeText(r.Expected)
 		}
 	}
+}
+
+const maxInstallWarningRunes = 1024
+
+func normaliseInstallWarning(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	s := strings.TrimSpace(sanitizeText(*p))
+	if utf8.RuneCountInString(s) > maxInstallWarningRunes {
+		s = string([]rune(s)[:maxInstallWarningRunes])
+	}
+	return &s
 }

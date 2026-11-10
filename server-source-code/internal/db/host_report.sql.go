@@ -366,6 +366,20 @@ func (q *Queries) InsertUpdateHistory(ctx context.Context, arg InsertUpdateHisto
 	return err
 }
 
+const setHostInstallWarning = `-- name: SetHostInstallWarning :exec
+UPDATE hosts SET install_warning = NULLIF($1::text, '') WHERE id = $2
+`
+
+type SetHostInstallWarningParams struct {
+	InstallWarning string `json:"install_warning"`
+	ID             string `json:"id"`
+}
+
+func (q *Queries) SetHostInstallWarning(ctx context.Context, arg SetHostInstallWarningParams) error {
+	_, err := q.db.Exec(ctx, setHostInstallWarning, arg.InstallWarning, arg.ID)
+	return err
+}
+
 const updateHostFromReport = `-- name: UpdateHostFromReport :exec
 
 UPDATE hosts SET
