@@ -15,7 +15,8 @@
 			"!**/*.min.js",
 			"!**/*.css",
 			"!**/swagger_output.json",
-			"!**/compliance/mscp/data"
+			"!**/compliance/mscp/data",
+			"!**/internal/license/licfmt/testdata"
 		]
 	},
 	"formatter": {
