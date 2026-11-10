@@ -34,6 +34,7 @@ import { useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
 import { FORM_INPUT_CLASS } from "../components/FormInput";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
+import McpConnectionsLink from "../components/McpConnectionsLink";
 import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
 import { THEME_PRESETS, useColorTheme } from "../contexts/ColorThemeContext";
@@ -1022,6 +1023,8 @@ const Profile = () => {
 									Manage your linked external accounts
 								</p>
 							</div>
+
+							<McpConnectionsLink />
 
 							{/* Discord Connection */}
 							<div className="border border-secondary-200 dark:border-secondary-700 rounded-lg p-4">

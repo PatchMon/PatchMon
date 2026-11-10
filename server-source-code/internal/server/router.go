@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/guacd"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/mcpserver"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
@@ -303,6 +304,35 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		log.Warn("GUACD_ADDRESS is not a loopback address; RDP sessions will fail unless guacd shares this server's network namespace. Use 127.0.0.1:4822.", "addr", cfg.GuacdAddress)
 	}
 
+	if cfg.MCPEnabled {
+		mc, err := mcpserver.ParseConfig(cfg.MCPIssuerURL, cfg.MCPSecret, cfg.MCPClients)
+		if err != nil {
+			log.Error("MCP configuration invalid; endpoints disabled", "error", err)
+		} else {
+			ms, err := mcpserver.New(mc, dbProvider, log)
+			if err != nil {
+				log.Error("MCP initialization failed", "error", err)
+			} else {
+				browserAuth := middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log)
+				r.Group(func(r chi.Router) {
+					r.Use(middleware.Timeout(30 * time.Second))
+					r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth))
+					r.Get("/.well-known/oauth-authorization-server", ms.Metadata)
+					r.Get("/.well-known/oauth-protected-resource/mcp", ms.ResourceMetadata)
+					r.Get("/.well-known/oauth-protected-resource", ms.ResourceMetadata)
+					r.Method(http.MethodGet, "/oauth/authorize", ms.AuthorizationEntry(browserAuth))
+					r.Method(http.MethodPost, "/oauth/authorize", ms.AuthorizationEntry(browserAuth))
+					r.Post("/oauth/token", ms.Token)
+					r.Post("/oauth/revoke", ms.Revoke)
+				})
+				r.With(browserAuth).Get("/oauth/connections", ms.Connections)
+				r.With(browserAuth).Post("/oauth/connections", ms.Connections)
+				r.With(browserAuth).Get("/api/v1/auth/mcp-grants", ms.Grants)
+				r.With(browserAuth).Delete("/api/v1/auth/mcp-grants", ms.Grants)
+				r.With(middleware.Timeout(30*time.Second), middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral)).Handle("/mcp", http.HandlerFunc(ms.MCP))
+			}
+		}
+	}
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
 		r.Use(middleware.Timeout(30 * time.Second))

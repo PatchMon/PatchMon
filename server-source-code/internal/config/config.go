@@ -28,6 +28,10 @@ var DefaultVersion = "0.0.0"
 // Config holds application configuration loaded from environment.
 // Uses same variable names as PatchMon/server for compatibility.
 type Config struct {
+	MCPEnabled   bool
+	MCPIssuerURL string
+	MCPSecret    string
+	MCPClients   string
 	// Database
 	DatabaseURL          string
 	DBConnMaxAttempts    int
@@ -217,9 +221,13 @@ func Load() (*Config, error) {
 		DBTransactionMaxWait: getEnvInt("DB_TRANSACTION_MAX_WAIT", 10000),
 		DBTransactionTimeout: getEnvInt("DB_TRANSACTION_TIMEOUT", 30000),
 
-		Port:    getEnvInt("PORT", 3000),
-		Env:     getEnvEnv(),
-		Version: strings.TrimPrefix(DefaultVersion, "v"),
+		MCPEnabled:   getEnv("MCP_ENABLED", "") == "true",
+		MCPIssuerURL: getEnv("MCP_ISSUER_URL", ""),
+		MCPSecret:    getEnv("MCP_SECRET", ""),
+		MCPClients:   getEnv("MCP_CLIENTS", ""),
+		Port:         getEnvInt("PORT", 3000),
+		Env:          getEnvEnv(),
+		Version:      strings.TrimPrefix(DefaultVersion, "v"),
 
 		JWTSecret:                 getEnv("JWT_SECRET", ""),
 		JWTExpiresIn:              getEnv("JWT_EXPIRES_IN", "1h"),
