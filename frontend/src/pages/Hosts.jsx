@@ -70,7 +70,6 @@ import {
 	settingsAPI,
 	userPreferencesAPI,
 } from "../utils/api";
-import { deriveReportingState } from "../utils/hostStatus";
 import {
 	downloadCsv,
 	fetchAllHostsForExport,
@@ -95,14 +94,6 @@ export const HOSTS_PAGE_SIZE_ALL = "all";
 const HOSTS_DEFAULT_PAGE_SIZE = 50;
 const HOSTS_PAGE_SIZE_STORAGE_KEY = "hosts-page-size";
 const WS_STATUS_BATCH_SIZE = 200;
-
-// The Reporting and Connection filters depend on live WebSocket state the
-// server does not hold, so they have to run client-side. To keep the row count,
-// the range text and the page controls honest we fetch an unpaginated slab,
-// filter it, then paginate the filtered result ourselves. The cap bounds that
-// fetch; when the fleet exceeds it the UI says so rather than quietly showing a
-// partial list.
-const LIVE_FILTER_FETCH_LIMIT = 500;
 
 const COLUMN_FILTERS = {
 	host: { kind: "text", param: "fName" },
@@ -490,11 +481,7 @@ const Hosts = () => {
 		queryClient,
 	]);
 
-	// Build backend filter params. Offline connection status is shown as a
-	// fleet summary, not as a paginated table filter, because live WS state
-	// is not stored in the database. Legacy `?filter=offline` deep links
-	// (e.g. from the dashboard "Offline / Stale Hosts" card) get rewritten
-	// to `?filter=stale`, which is the closest semantic match.
+	// Legacy `?filter=offline` deep links are rewritten to `?filter=stale`.
 	const urlFilter = searchParams.get("filter") || "";
 	useEffect(() => {
 		if (urlFilter !== "offline") return;
@@ -502,27 +489,13 @@ const Hosts = () => {
 		next.set("filter", "stale");
 		navigate(`/hosts?${next.toString()}`, { replace: true });
 	}, [urlFilter, searchParams, navigate]);
-	// The Reporting filter (reporting / overdue / stale) and the Connection
-	// filter (connected / offline) are derived from live WebSocket state that the
-	// server does not hold at query time, so they have to run client-side. While
-	// either is active we ask the server for one bounded slab rather than a page,
-	// then filter and paginate that slab locally, so the count, the range text
-	// and the page controls always agree with the rows on screen.
-	const reportingFilterActive = Boolean(statusFilter && statusFilter !== "all");
-	const connectionFilterActive = Boolean(
-		connectionFilter && connectionFilter !== "all",
-	);
-	const liveFilterActive = reportingFilterActive || connectionFilterActive;
-
 	const hostsFilterParams = useMemo(() => {
 		const params = {};
 		if (debouncedSearch) params.search = debouncedSearch;
 		if (groupFilter && groupFilter !== "all") params.group = groupFilter;
-		// statusFilter values are now reporting/overdue/stale (derived from the
-		// new tri-state pills). The backend `status` query param expects the raw
-		// host.status enum (active/inactive/...), which has different semantics,
-		// so we apply this filter client-side against the reportingState field
-		// returned by the backend, and never forward it as a server-side filter.
+		if (statusFilter && statusFilter !== "all") params.reporting = statusFilter;
+		if (connectionFilter && connectionFilter !== "all")
+			params.connection = connectionFilter;
 		if (osFilter && osFilter !== "all") params.os = osFilter;
 		if (osVersionFilter && osVersionFilter !== "all")
 			params.osVersion = osVersionFilter;
@@ -541,6 +514,8 @@ const Hosts = () => {
 		columnFilters,
 		debouncedSearch,
 		groupFilter,
+		statusFilter,
+		connectionFilter,
 		osFilter,
 		osVersionFilter,
 		urlFilter,
@@ -551,14 +526,11 @@ const Hosts = () => {
 	]);
 
 	const hostsQueryParams = useMemo(
-		() =>
-			liveFilterActive
-				? { ...hostsFilterParams, limit: LIVE_FILTER_FETCH_LIMIT, offset: 0 }
-				: { ...hostsFilterParams, limit: pageSize, offset },
-		[hostsFilterParams, liveFilterActive, pageSize, offset],
+		() => ({ ...hostsFilterParams, limit: pageSize, offset }),
+		[hostsFilterParams, pageSize, offset],
 	);
 
-	const chunkedAll = isAllMode && !liveFilterActive;
+	const chunkedAll = isAllMode;
 	const allHosts = useAllHosts(hostsFilterParams, chunkedAll);
 
 	const {
@@ -1186,80 +1158,13 @@ const Hosts = () => {
 		selectedHostIdsSetForFilter,
 	]);
 
-	// Apply the tri-state Status filter (reporting / overdue / stale) and the
-	// Connection filter (connected / offline) on top of the backend / legacy-mode
-	// filter result. Both cross-couple each host with the live WS map so the
-	// dropdowns match what the user sees in the Reporting and Connection pills.
-	// Done here rather than in the predicate above so the pill colours and the
-	// filter logic stay in lock-step.
-	const matchesLiveFilters = useCallback(
-		(host, statusMap) => {
-			// Treat missing WS data as "assume connected" so the dropdowns
-			// match the pills, which use the same convention.
-			const wsEntry = statusMap[host.api_id];
-			const wsConnectedOrUnknown =
-				wsEntry === undefined || wsEntry?.connected === true;
-			if (
-				connectionFilterActive &&
-				wsConnectedOrUnknown !== (connectionFilter === "connected")
-			) {
-				return false;
-			}
-			return (
-				!reportingFilterActive ||
-				deriveReportingState(
-					host,
-					wsConnectedOrUnknown,
-					updateIntervalMinutes,
-				) === statusFilter
-			);
-		},
-		[
-			reportingFilterActive,
-			connectionFilterActive,
-			connectionFilter,
-			statusFilter,
-			updateIntervalMinutes,
-		],
-	);
-	const filteredHosts = useMemo(() => {
-		if (!reportingFilterActive && !connectionFilterActive) {
-			return filteredAndSortedHosts;
-		}
-		return filteredAndSortedHosts.filter((host) =>
-			matchesLiveFilters(host, wsStatusMap),
-		);
-	}, [
-		filteredAndSortedHosts,
-		reportingFilterActive,
-		connectionFilterActive,
-		matchesLiveFilters,
-		wsStatusMap,
-	]);
-
-	// Pagination is derived AFTER the client-side filters so the footer count,
-	// the range text and the page controls describe the rows actually rendered.
-	// With no client-side filter the server already returned exactly one page and
-	// this is a pass-through.
-	const totalHosts = liveFilterActive ? filteredHosts.length : serverTotalHosts;
+	const visibleHosts = filteredAndSortedHosts;
+	const totalHosts = serverTotalHosts;
 	const totalPages = isAllMode
 		? 1
 		: Math.max(1, Math.ceil(totalHosts / pageSize));
-	const visibleHosts = useMemo(() => {
-		if (!liveFilterActive || isAllMode) return filteredHosts;
-		const start = (page - 1) * pageSize;
-		return filteredHosts.slice(start, start + pageSize);
-	}, [filteredHosts, liveFilterActive, isAllMode, page, pageSize]);
-	const pageStart =
-		visibleHosts.length === 0
-			? 0
-			: (liveFilterActive ? (page - 1) * pageSize : hostsPage.offset) + 1;
+	const pageStart = visibleHosts.length === 0 ? 0 : hostsPage.offset + 1;
 	const pageEnd = pageStart === 0 ? 0 : pageStart + visibleHosts.length - 1;
-
-	// The client-side slab is bounded, so say so rather than silently hiding
-	// matches that fell outside it.
-	const liveFilterTruncated =
-		liveFilterActive && serverTotalHosts > LIVE_FILTER_FETCH_LIMIT;
 
 	// Clamp out-of-range deep links (`?page=999`) and pages that empty out after
 	// a delete, but only once the totals are known so a legitimate deep link is
@@ -1477,7 +1382,8 @@ const Hosts = () => {
 					options: REPORTING_OPTIONS,
 					value: statusFilter || "all",
 					active: Boolean(statusFilter && statusFilter !== "all"),
-					note: `Reporting depends on live connection state, so it is applied in your browser to the first ${LIVE_FILTER_FETCH_LIMIT.toLocaleString()} hosts matching the other filters.`,
+					facet: "reporting",
+					param: "reporting",
 					onChange: (value) =>
 						updateFilters(
 							value === "all" ? { status: "", filter: "" } : { status: value },
@@ -1491,7 +1397,8 @@ const Hosts = () => {
 					options: CONNECTION_OPTIONS,
 					value: connectionFilter || "all",
 					active: Boolean(connectionFilter && connectionFilter !== "all"),
-					note: `Connection is live state, so it is applied in your browser to the first ${LIVE_FILTER_FETCH_LIMIT.toLocaleString()} hosts matching the other filters.`,
+					facet: "connection",
+					param: "connection",
 					onChange: (value) => updateFilters({ connection: value }),
 					onClear: () => updateFilters({ connection: "" }),
 				};
@@ -1537,17 +1444,14 @@ const Hosts = () => {
 				(params) => dashboardAPI.getHosts(params).then((res) => res.data),
 				hostsFilterParams,
 			);
-			const needsLiveState =
-				liveFilterActive ||
-				columns.some((c) => c.id === "ws_status" || c.id === "status");
+			const needsLiveState = columns.some(
+				(c) => c.id === "ws_status" || c.id === "status",
+			);
 			const statusMap = needsLiveState
 				? await fetchWsStatusBatches(items.map((h) => h.api_id).filter(Boolean))
 				: {};
-			const rows = liveFilterActive
-				? items.filter((host) => matchesLiveFilters(host, statusMap))
-				: items;
 			downloadCsv(
-				hostsToCsv(rows, columns, {
+				hostsToCsv(items, columns, {
 					wsStatusMap: statusMap,
 					updateIntervalMinutes,
 				}),
@@ -1559,7 +1463,7 @@ const Hosts = () => {
 				);
 			} else {
 				toast.success(
-					`Exported ${rows.length.toLocaleString()} ${rows.length === 1 ? "host" : "hosts"}.`,
+					`Exported ${items.length.toLocaleString()} ${items.length === 1 ? "host" : "hosts"}.`,
 				);
 			}
 		} catch (_err) {
@@ -2151,18 +2055,6 @@ const Hosts = () => {
 									Clear all
 								</button>
 							</div>
-						</div>
-					)}
-
-					{liveFilterTruncated && (
-						<div className="mb-4 flex items-start gap-2 rounded-md border border-warning-200 dark:border-warning-700 bg-warning-50 dark:bg-warning-900 p-3">
-							<AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5 text-warning-600 dark:text-warning-300" />
-							<p className="text-sm text-warning-800 dark:text-warning-200">
-								The Reporting and Connection filters are applied to the first{" "}
-								{LIVE_FILTER_FETCH_LIMIT.toLocaleString()} hosts only, out of{" "}
-								{serverTotalHosts.toLocaleString()} matching your other filters.
-								Narrow the search, group or OS filters to cover every host.
-							</p>
 						</div>
 					)}
 
