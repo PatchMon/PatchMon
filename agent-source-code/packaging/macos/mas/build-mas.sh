@@ -89,16 +89,23 @@ build() {
     grep -qF "$MARKER" "$SRC/Sources/mas/AppStore/AppStoreAction+download.swift" || die "the patched source lacks the fallback refusal"
 
     echo "==> Building mas $VERSION (arm64, x86_64)"
-    (
-        cd "$SRC"
-        MAS_DISTRIBUTION=patchmon MAS_DIRTY_INDICATOR='' \
-            swift build -c release --arch arm64 --arch x86_64 --only-use-versions-from-resolved-file
-    )
+    swift --version
+    for arch in arm64 x86_64; do
+        (
+            cd "$SRC"
+            MAS_DISTRIBUTION=patchmon MAS_DIRTY_INDICATOR='' \
+                swift build -c release --build-system native --arch "$arch" --scratch-path ".build-$arch" --only-use-versions-from-resolved-file
+        )
+        slice="$(cd "$SRC" && swift build -c release --build-system native --arch "$arch" --scratch-path ".build-$arch" --show-bin-path)/mas"
+        [ -f "$slice" ] || die "swift build did not produce $slice"
+        [ "$(lipo -archs "$slice")" = "$arch" ] || die "$slice is not a single $arch binary"
+        cp "$slice" "$WORK/mas-build-$arch"
+    done
     [ "$(git -C "$SRC" status --porcelain --untracked-files=no)" = "$PATCHED_STATUS" ] ||
         die "the build changed tracked files in the mas checkout"
     [ "$(sha256 "$SRC/Package.resolved")" = "$RESOLVED_SHA" ] || die "dependency resolution changed Package.resolved"
-    BIN="$(cd "$SRC" && swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/mas"
-    [ -f "$BIN" ] || die "swift build did not produce $BIN"
+    BIN="$WORK/mas-universal"
+    lipo -create -output "$BIN" "$WORK/mas-build-arm64" "$WORK/mas-build-x86_64"
     universal "$BIN" || die "mas is not a universal binary of exactly arm64 and x86_64"
     [ "$("$BIN" version)" = "$VERSION" ] || die "the built mas does not report version $VERSION"
     patched "$BIN"
