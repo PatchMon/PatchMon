@@ -280,6 +280,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	httpClient := client.New(cfgManager, logger)
 	ctx := context.Background()
 	if runtime.GOOS == "darwin" {
+		if w := installWarning(); w != nil && *w != "" {
+			logger.WithField("warning", logutil.Sanitize(*w)).Warn("The agent's install path is not root-only")
+		}
 		startMacToolsInstaller(ctx)
 	}
 

@@ -46,7 +46,7 @@ LICENSE_SHA=$(pin license_sha256)
 PATCH_SHA=$(pin patch_sha256)
 PATCH="$MAS_DIR/mas-patchmon.patch"
 MARKER="does not run the App Store installer fallback"
-PATCHED_STATUS="$(printf ' M Package.swift\n M Sources/mas/AppStore/AppStoreAction+download.swift\n M Sources/mas/Models/InstalledApp.swift')"
+PATCHED_STATUS="$(printf ' M Package.swift\n M Sources/mas/AppStore/AppStoreAction+download.swift\n M Sources/mas/AppStore/AppStoreAction.swift\n M Sources/mas/Models/InstalledApp.swift')"
 PRIVILEGE_FILES="$(printf '%s\n' Commands/MAS.Uninstall.swift Utilities/Processes/Group.swift Utilities/Processes/Process.swift Utilities/Processes/ProcessInfo.swift Utilities/Processes/Sudo.swift Utilities/Processes/User.swift Utilities/Processes/UserAndGroup.swift)"
 [ "$REPO" = "https://github.com/mas-cli/mas.git" ] || die "mas.pin repo must be https://github.com/mas-cli/mas.git"
 printf '%s' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || die "mas.pin version '$VERSION' is not X.Y.Z"

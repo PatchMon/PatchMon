@@ -132,6 +132,7 @@ type ReportPayload struct {
 	NetworkInterfaces []NetworkInterface `json:"networkInterfaces"`
 	ExecutionTime     float64            `json:"executionTime"` // Collection time in seconds
 	NeedsReboot       bool               `json:"needsReboot"`
+	InstallWarning    *string            `json:"installWarning,omitempty"`
 	RebootReason      string             `json:"rebootReason,omitempty"`
 	PackageManager    string             `json:"packageManager,omitempty"`
 	// Sections, when set, restricts which top-level blocks the server

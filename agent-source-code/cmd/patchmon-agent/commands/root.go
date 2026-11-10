@@ -8,6 +8,7 @@ import (
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/constants"
 	"patchmon-agent/internal/integrations/compliance"
+	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
@@ -39,7 +40,7 @@ var rootCmd = &cobra.Command{
 
 A monitoring agent that sends package information to PatchMon.`,
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
-		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName || cmd.Name() == killUserCmdName {
+		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName || cmd.Name() == killUserCmdName || cmd.Name() == macos.MasAsUserCommand {
 			initialiseHelperLogger()
 			return
 		}

@@ -45,6 +45,9 @@ func launchdInstall() error {
 	if err := checkTrustedPath(macAgentBinary, fileOwnerUID); err != nil {
 		return fmt.Errorf("refusing to install the service: %w", err)
 	}
+	if err := macos.CheckRootOnlyChain(context.Background(), macAgentBinary); err != nil {
+		return fmt.Errorf("refusing to install the service: %w", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(launchdLogPath), 0o750); err != nil {
 		return err
 	}

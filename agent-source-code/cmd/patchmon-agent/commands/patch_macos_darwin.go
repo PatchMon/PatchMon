@@ -16,6 +16,7 @@ import (
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/packages"
+	"patchmon-agent/internal/privileged"
 )
 
 func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool, scope packages.MacOSPatchScope) error {
@@ -208,7 +209,15 @@ const macPatchUnconfirmed = "could not confirm upgrade"
 var (
 	prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
 	appStoreUpdateCommand  = macos.AppStoreUpdateCommand
+	appStoreDropRoot       = func() bool {
+		pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
+		return pol.MacOSMasDropRoot
+	}
 )
+
+func unprivilegedAppStoreCommand(ctx context.Context, cu macos.ConsoleUser, adamID string) (*exec.Cmd, error) {
+	return macos.AppStoreUnprivilegedCommand(ctx, cu, adamID, macAgentBinary)
+}
 
 func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOSManager, actions []packages.MacOSPatchAction, dryRun bool) []string {
 	if len(actions) == 0 || ctx.Err() != nil {
@@ -233,13 +242,18 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 		}
 		return nil
 	}
+	build := appStoreUpdateCommand
+	if appStoreDropRoot() {
+		sink.WriteString("App Store updates run without root (macos_mas_drop_root in /etc/patchmon/policy.yaml)\n")
+		build = unprivilegedAppStoreCommand
+	}
 	var failures []string
 	var ran []packages.MacOSPatchAction
 	for _, a := range actions {
 		if ctx.Err() != nil {
 			break
 		}
-		cmd, err := appStoreUpdateCommand(ctx, cu, a.Name)
+		cmd, err := build(ctx, cu, a.Name)
 		if ctx.Err() != nil {
 			break
 		}

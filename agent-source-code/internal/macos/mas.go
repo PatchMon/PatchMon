@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -40,6 +41,7 @@ const (
 	ErrMasNotBundled     AppStoreUnavailable = "App Store updates need the latest PatchMon Agent package installed"
 	ErrMasUntrusted      AppStoreUnavailable = "App Store updates are off because the bundled mas failed its integrity check"
 	ErrAppStoreNoUser    AppStoreUnavailable = "App Store updates need a user logged in at the Mac"
+	ErrAppStoreNotAdmin  AppStoreUnavailable = "App Store updates need an administrator to be logged in"
 	ErrAppStoreNeedsRoot AppStoreUnavailable = "App Store updates need the agent to run as root"
 )
 
@@ -85,12 +87,13 @@ func BundledMasUsable(ctx context.Context) error {
 }
 
 // PrepareAppStoreUpdates returns the console user that App Store updates run
-// for, or why they cannot run.
+// for, or why they cannot run. mas keeps a real uid of 0 while it handles that
+// user's App Store session, so the user must be an administrator.
 func PrepareAppStoreUpdates(ctx context.Context) (ConsoleUser, error) {
-	return prepareAppStoreUpdates(ctx, CurrentConsoleUser)
+	return prepareAppStoreUpdates(ctx, CurrentConsoleUser, IsAdmin)
 }
 
-func prepareAppStoreUpdates(ctx context.Context, console func() (ConsoleUser, error)) (ConsoleUser, error) {
+func prepareAppStoreUpdates(ctx context.Context, console func() (ConsoleUser, error), isAdmin func(ConsoleUser) bool) (ConsoleUser, error) {
 	if masGeteuid() != 0 {
 		return ConsoleUser{}, ErrAppStoreNeedsRoot
 	}
@@ -100,6 +103,9 @@ func prepareAppStoreUpdates(ctx context.Context, console func() (ConsoleUser, er
 	cu, err := console()
 	if err != nil {
 		return ConsoleUser{}, ErrAppStoreNoUser
+	}
+	if !isAdmin(cu) {
+		return ConsoleUser{}, ErrAppStoreNotAdmin
 	}
 	return cu, nil
 }
@@ -129,15 +135,106 @@ func AppStoreUpdateCommand(ctx context.Context, cu ConsoleUser, adamID string) (
 	return cmd, nil
 }
 
-func masUpdateArgs(cu ConsoleUser, mas, adamID string) ([]string, error) {
+// AppStoreUnprivilegedCommand runs `mas update` for one app in the console
+// user's GUI session through trampoline, which drops to that user before
+// running the bundled mas. trampoline must be the root-owned agent binary.
+func AppStoreUnprivilegedCommand(ctx context.Context, cu ConsoleUser, adamID, trampoline string) (*exec.Cmd, error) {
+	if masGeteuid() != 0 {
+		return nil, ErrAppStoreNeedsRoot
+	}
+	if err := checkMasUser(cu, adamID); err != nil {
+		return nil, err
+	}
+	attr, err := masSysProcAttr(cu)
+	if err != nil {
+		return nil, err
+	}
+	if err := BundledMasUsable(ctx); err != nil {
+		return nil, err
+	}
+	if err := CheckRootOnlyChain(ctx, trampoline); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMasUntrusted, err)
+	}
+	uid := strconv.FormatUint(uint64(cu.UID), 10)
+	cmd := exec.CommandContext(ctx, LaunchctlPath, "asuser", uid, trampoline, MasAsUserCommand,
+		uid, strconv.FormatUint(uint64(cu.GID), 10), adamID)
+	cmd.SysProcAttr = attr
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=" + masExecPath}
+	cmd.WaitDelay = killDelay
+	return cmd, nil
+}
+
+// MasAsUserCommand is the hidden agent subcommand AppStoreUnprivilegedCommand runs.
+const MasAsUserCommand = "mas-update-as-user"
+
+// ParseMasAsUserArgs validates the trampoline's arguments against the user
+// database and returns the user mas will run as.
+func ParseMasAsUserArgs(uidArg, gidArg, adamID string, lookup func(uid string) (*user.User, error)) (ConsoleUser, error) {
+	uid, err := strconv.ParseUint(uidArg, 10, 32)
+	if err != nil || uid == 0 || strconv.FormatUint(uid, 10) != uidArg {
+		return ConsoleUser{}, fmt.Errorf("invalid uid %q", uidArg)
+	}
+	gid, err := strconv.ParseUint(gidArg, 10, 32)
+	if err != nil || gid == 0 || strconv.FormatUint(gid, 10) != gidArg {
+		return ConsoleUser{}, fmt.Errorf("invalid gid %q", gidArg)
+	}
+	u, err := lookup(uidArg)
+	if err != nil {
+		return ConsoleUser{}, fmt.Errorf("look up uid %s: %w", uidArg, err)
+	}
+	if u.Uid != uidArg || u.Gid != gidArg {
+		return ConsoleUser{}, fmt.Errorf("uid %s and gid %s do not match the user database", uidArg, gidArg)
+	}
+	cu := ConsoleUser{Name: u.Username, UID: uint32(uid), GID: uint32(gid), Home: u.HomeDir}
+	if err := checkMasUser(cu, adamID); err != nil {
+		return ConsoleUser{}, err
+	}
+	return cu, nil
+}
+
+// MasUserEnv is the environment the bundled mas gets when it runs as the user.
+func MasUserEnv(cu ConsoleUser) []string {
+	return []string{
+		"HOME=" + cu.Home,
+		"USER=" + cu.Name,
+		"LOGNAME=" + cu.Name,
+		"PATH=" + masExecPath,
+		"MAS_NO_AUTO_INDEX=1",
+		"PATCHMON_MAS_UNPRIVILEGED=1",
+	}
+}
+
+func checkMasUser(cu ConsoleUser, adamID string) error {
 	if !ValidAdamID(adamID) {
-		return nil, fmt.Errorf("invalid App Store app ID %q", adamID)
+		return fmt.Errorf("invalid App Store app ID %q", adamID)
 	}
 	if !consoleUserNameRe.MatchString(cu.Name) || cu.Name == "root" || cu.UID == 0 || cu.GID == 0 {
-		return nil, ErrAppStoreNoUser
+		return ErrAppStoreNoUser
 	}
 	if !homeRe.MatchString(cu.Home) || filepath.Clean(cu.Home) != cu.Home {
-		return nil, ErrAppStoreNoUser
+		return ErrAppStoreNoUser
+	}
+	return nil
+}
+
+// CheckRootOnlyChain returns nil when path is a plain executable and it and
+// every directory above it are owned by root, are not symlinks, cannot be
+// written by a group or others and carry no ACL entry that allows access.
+func CheckRootOnlyChain(ctx context.Context, path string) error {
+	if err := rootOnlyPath(path, masOwners...); err != nil {
+		return err
+	}
+	out, err := listMasACLs(ctx, pathChain(path))
+	if err != nil {
+		return err
+	}
+	return refuseAllowACLs(out)
+}
+
+func masUpdateArgs(cu ConsoleUser, mas, adamID string) ([]string, error) {
+	if err := checkMasUser(cu, adamID); err != nil {
+		return nil, err
 	}
 	uid := strconv.FormatUint(uint64(cu.UID), 10)
 	gid := strconv.FormatUint(uint64(cu.GID), 10)

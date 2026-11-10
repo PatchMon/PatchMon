@@ -229,6 +229,19 @@ index dc6b9fe..c5387e7 100644
  }
 -
 -private let appFolderURLRegex = /PackageKit: Registered bundle (\S+) for uid 0/
+diff --git a/Sources/mas/AppStore/AppStoreAction.swift b/Sources/mas/AppStore/AppStoreAction.swift
+index e429211..a756640 100644
+--- a/Sources/mas/AppStore/AppStoreAction.swift
++++ b/Sources/mas/AppStore/AppStoreAction.swift
+@@ -59,7 +59,7 @@ enum AppStoreAction: String {
+ 		}
+ 
+ 		let adamIDOrderedSet = OrderedSet(adamIDs)
+-		guard getuid() == 0 else {
++		guard unsafe getuid() == 0 || getenv("PATCHMON_MAS_UNPRIVILEGED") != nil else {
+ 			try sudo(MAS._commandName, args: [rawValue, "--force"] + adamIDOrderedSet.map(String.init(_:)))
+ 			return
+ 		}
 diff --git a/Sources/mas/Models/InstalledApp.swift b/Sources/mas/Models/InstalledApp.swift
 index f3973cb..1540df1 100644
 --- a/Sources/mas/Models/InstalledApp.swift

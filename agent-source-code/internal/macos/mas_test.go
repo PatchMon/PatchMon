@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -249,20 +250,25 @@ func TestPrepareAppStoreUpdates(t *testing.T) {
 	f.requireTrustedChain(t)
 	user := func() (ConsoleUser, error) { return alice, nil }
 	nobody := func() (ConsoleUser, error) { return ConsoleUser{}, ErrNoConsoleUser }
+	admin := func(ConsoleUser) bool { return true }
+	standard := func(ConsoleUser) bool { return false }
 
-	if cu, err := prepareAppStoreUpdates(context.Background(), user); err != nil || cu != alice {
-		t.Fatalf("console user: %+v %v", cu, err)
+	if cu, err := prepareAppStoreUpdates(context.Background(), user, admin); err != nil || cu != alice {
+		t.Fatalf("admin console user: %+v %v", cu, err)
 	}
-	if _, err := prepareAppStoreUpdates(context.Background(), nobody); !errors.Is(err, ErrAppStoreNoUser) {
+	if _, err := prepareAppStoreUpdates(context.Background(), user, standard); !errors.Is(err, ErrAppStoreNotAdmin) || err.Error() != "App Store updates need an administrator to be logged in" {
+		t.Errorf("standard user must be refused: %v", err)
+	}
+	if _, err := prepareAppStoreUpdates(context.Background(), nobody, admin); !errors.Is(err, ErrAppStoreNoUser) {
 		t.Errorf("no console user: %v", err)
 	}
 	f.verifyErr = errors.New("bad signature")
-	if _, err := prepareAppStoreUpdates(context.Background(), user); !errors.Is(err, ErrMasUntrusted) {
+	if _, err := prepareAppStoreUpdates(context.Background(), user, admin); !errors.Is(err, ErrMasUntrusted) {
 		t.Errorf("bad signature: %v", err)
 	}
 	f.verifyErr = nil
 	masGeteuid = func() int { return 501 }
-	if _, err := prepareAppStoreUpdates(context.Background(), user); !errors.Is(err, ErrAppStoreNeedsRoot) {
+	if _, err := prepareAppStoreUpdates(context.Background(), user, admin); !errors.Is(err, ErrAppStoreNeedsRoot) {
 		t.Errorf("not root: %v", err)
 	}
 }
@@ -361,5 +367,93 @@ func TestLsACLsOnSystemPaths(t *testing.T) {
 	}
 	if err := refuseAllowACLs(out); err != nil {
 		t.Errorf("system paths should have no allow ACLs: %v", err)
+	}
+}
+
+func TestParseMasAsUserArgs(t *testing.T) {
+	db := func(uid string) (*user.User, error) {
+		if uid != "501" {
+			return nil, errors.New("unknown")
+		}
+		return &user.User{Uid: "501", Gid: "20", Username: "alice", HomeDir: "/Users/alice"}, nil
+	}
+	cu, err := ParseMasAsUserArgs("501", "20", "361285480", db)
+	if err != nil || cu != alice {
+		t.Fatalf("got %+v %v", cu, err)
+	}
+	for name, args := range map[string][3]string{
+		"root uid":      {"0", "20", "1"},
+		"padded uid":    {"0501", "20", "1"},
+		"signed uid":    {"+501", "20", "1"},
+		"zero gid":      {"501", "0", "1"},
+		"other gid":     {"501", "80", "1"},
+		"unknown uid":   {"502", "20", "1"},
+		"option as ID":  {"501", "20", "--force"},
+		"zero app ID":   {"501", "20", "0"},
+		"negative uid":  {"-1", "20", "1"},
+		"empty app ID":  {"501", "20", ""},
+		"bundle as ID":  {"501", "20", "com.apple.Keynote"},
+		"overflow uid":  {"4294967296", "20", "1"},
+		"spaces in uid": {" 501", "20", "1"},
+	} {
+		if _, err := ParseMasAsUserArgs(args[0], args[1], args[2], db); err == nil {
+			t.Errorf("%s: %v must be refused", name, args)
+		}
+	}
+}
+
+func TestMasUserEnv(t *testing.T) {
+	env := MasUserEnv(alice)
+	want := []string{"HOME=/Users/alice", "USER=alice", "LOGNAME=alice", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "MAS_NO_AUTO_INDEX=1", "PATCHMON_MAS_UNPRIVILEGED=1"}
+	if !reflect.DeepEqual(env, want) {
+		t.Fatalf("got %q", env)
+	}
+}
+
+func TestAppStoreUnprivilegedCommand(t *testing.T) {
+	f := newMasFixture(t)
+	f.requireTrustedChain(t)
+	agent := filepath.Join(f.dir, "patchmon-agent")
+	if err := os.WriteFile(agent, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := AppStoreUnprivilegedCommand(context.Background(), alice, "361285480", agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{LaunchctlPath, "asuser", "501", agent, MasAsUserCommand, "501", "20", "361285480"}
+	if !reflect.DeepEqual(cmd.Args, want) || !reflect.DeepEqual(cmd.Env, []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}) || cmd.Dir != "/" {
+		t.Fatalf("args %q env %q dir %q", cmd.Args, cmd.Env, cmd.Dir)
+	}
+	if c := cmd.SysProcAttr.Credential; c == nil || c.Uid != 0 || !reflect.DeepEqual(c.Groups, []uint32{20}) {
+		t.Errorf("credential %+v", cmd.SysProcAttr)
+	}
+	if _, err := AppStoreUnprivilegedCommand(context.Background(), alice, "--force", agent); err == nil {
+		t.Error("non-numeric ID must be refused")
+	}
+	if err := os.Chmod(agent, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppStoreUnprivilegedCommand(context.Background(), alice, "361285480", agent); !errors.Is(err, ErrMasUntrusted) {
+		t.Errorf("a writable trampoline must be refused: %v", err)
+	}
+	masGeteuid = func() int { return 501 }
+	if _, err := AppStoreUnprivilegedCommand(context.Background(), alice, "361285480", agent); !errors.Is(err, ErrAppStoreNeedsRoot) {
+		t.Errorf("not root: %v", err)
+	}
+}
+
+func TestCheckRootOnlyChainRefusesAllowACL(t *testing.T) {
+	f := newMasFixture(t)
+	f.requireTrustedChain(t)
+	if err := CheckRootOnlyChain(context.Background(), f.bin); err != nil {
+		t.Fatalf("trusted chain: %v", err)
+	}
+	f.acls = "drwxr-xr-x+ 3 root  wheel  96 14 Oct 22:35 /usr/local/libexec\n 0: user:alice allow add_file\n"
+	if err := CheckRootOnlyChain(context.Background(), f.bin); err == nil || !strings.Contains(err.Error(), "/usr/local/libexec") {
+		t.Fatalf("an allow ACL must be refused and named: %v", err)
+	}
+	if err := CheckRootOnlyChain(context.Background(), filepath.Join(f.dir, "missing")); err == nil {
+		t.Error("a missing binary must be refused")
 	}
 }

@@ -204,6 +204,7 @@ func collectReportData() (*collectedReport, error) {
 		ExecutionTime:          executionTime,
 		NeedsReboot:            needsReboot,
 		RebootReason:           rebootReason,
+		InstallWarning:         installWarning(),
 		PackageManager:         detectedPackageMgr,
 		AgentExecutionMs:       &executionMs,
 	}

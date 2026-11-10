@@ -52,6 +52,7 @@ func TestAppStoreSkipReason(t *testing.T) {
 		macos.ErrMasNotBundled: "App Store updates need the latest PatchMon Agent package installed",
 		fmt.Errorf("%w: /x is a symlink", macos.ErrMasUntrusted): macos.ErrMasUntrusted.Error(),
 		macos.ErrAppStoreNoUser:                                  "App Store updates need a user logged in at the Mac",
+		macos.ErrAppStoreNotAdmin:                                "App Store updates need an administrator to be logged in",
 		errors.New(`invalid App Store app ID "x"`):               `invalid App Store app ID "x"`,
 	}
 	for err, want := range cases {
@@ -98,9 +99,12 @@ func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
 
 func stubAppStore(t *testing.T, prepare func(context.Context) (macos.ConsoleUser, error), command func(context.Context, macos.ConsoleUser, string) (*exec.Cmd, error)) {
 	t.Helper()
-	oldPrepare, oldCommand := prepareAppStoreUpdates, appStoreUpdateCommand
-	t.Cleanup(func() { prepareAppStoreUpdates, appStoreUpdateCommand = oldPrepare, oldCommand })
+	oldPrepare, oldCommand, oldDrop := prepareAppStoreUpdates, appStoreUpdateCommand, appStoreDropRoot
+	t.Cleanup(func() {
+		prepareAppStoreUpdates, appStoreUpdateCommand, appStoreDropRoot = oldPrepare, oldCommand, oldDrop
+	})
 	prepareAppStoreUpdates, appStoreUpdateCommand = prepare, command
+	appStoreDropRoot = func() bool { return false }
 }
 
 func TestRunMacOSAppStorePerAppRefusal(t *testing.T) {
@@ -146,5 +150,35 @@ func TestRunMacOSAppStoreCancelledWritesNothing(t *testing.T) {
 	sink.Flush()
 	if full.String() != "" {
 		t.Fatalf("a cancelled run must not report an integrity failure: %q", full.String())
+	}
+}
+
+func TestRunMacOSAppStoreDropRootUsesTheTrampoline(t *testing.T) {
+	rootRuns := 0
+	stubAppStore(t,
+		func(context.Context) (macos.ConsoleUser, error) {
+			return macos.ConsoleUser{Name: "alice", UID: 501, GID: 20, Home: "/Users/alice"}, nil
+		},
+		func(context.Context, macos.ConsoleUser, string) (*exec.Cmd, error) {
+			rootRuns++
+			return nil, errors.New("root path used")
+		})
+	appStoreDropRoot = func() bool { return true }
+	var full strings.Builder
+	sink := newStreamSink(nil, "test-run", &full)
+	runMacOSAppStore(context.Background(), sink, nil, []packages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}}, false)
+	sink.Flush()
+	if rootRuns != 0 || !strings.HasPrefix(full.String(), "App Store updates run without root") {
+		t.Fatalf("drop-root mode must not build the root command: %d runs, output %q", rootRuns, full.String())
+	}
+}
+
+func TestInstallWarningText(t *testing.T) {
+	if installWarningText(nil) != "" {
+		t.Error("a safe path must clear the warning")
+	}
+	got := installWarningText(errors.New("/usr/local/libexec is not owned by root"))
+	if !strings.HasPrefix(got, "/usr/local/libexec is not owned by root; ") || strings.Contains(got, "—") {
+		t.Errorf("got %q", got)
 	}
 }
