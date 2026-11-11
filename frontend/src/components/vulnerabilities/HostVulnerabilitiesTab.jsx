@@ -62,6 +62,8 @@ const Stat = ({ label, value, tone = "" }) => (
 	</div>
 );
 
+const VULN_PAGE = 50;
+
 const sortVulns = (rows) =>
 	[...rows].sort(
 		(a, b) =>
@@ -78,6 +80,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const [patchTarget, setPatchTarget] = useState(null);
 	const [search, setSearch] = useState("");
 	const [severity, setSeverity] = useState("all");
+	const [limit, setLimit] = useState(VULN_PAGE);
 	const q = useDebouncedValue(search.trim().toLowerCase());
 
 	const { data, isLoading, error, refetch, isFetching } = useQuery({
@@ -312,7 +315,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 											</tr>
 										</thead>
 										<tbody className={TBODY_CLASS}>
-											{filtered.map((v) => (
+											{filtered.slice(0, limit).map((v) => (
 												<tr
 													key={`${v.cve_id}-${v.package}-${v.source || ""}-${v.installed_version || ""}`}
 													className={ROW_CLASS}
@@ -356,7 +359,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 									</table>
 								</TableShell>
 								<ul className="md:hidden space-y-3" data-glass-table>
-									{filtered.map((v) => (
+									{filtered.slice(0, limit).map((v) => (
 										<li
 											key={`${v.cve_id}-${v.package}-${v.source || ""}-${v.installed_version || ""}`}
 										>
@@ -383,6 +386,17 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 										</li>
 									))}
 								</ul>
+								{filtered.length > limit && (
+									<div className="flex justify-center">
+										<button
+											type="button"
+											onClick={() => setLimit((n) => n + VULN_PAGE)}
+											className="btn-outline min-h-[44px] sm:min-h-[36px]"
+										>
+											Show more ({filtered.length - limit} remaining)
+										</button>
+									</div>
+								)}
 							</>
 						)}
 					</>
