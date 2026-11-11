@@ -343,6 +343,7 @@ type Host struct {
 	IdentityConflictAt           pgtype.Timestamp   `json:"identity_conflict_at"`
 	EnrolmentMachineID           *string            `json:"enrolment_machine_id"`
 	InstallWarning               *string            `json:"install_warning"`
+	LicenseRefusedPlatform       *string            `json:"license_refused_platform"`
 }
 
 type HostGroup struct {
@@ -412,6 +413,13 @@ type HostRepository struct {
 	LastChecked  pgtype.Timestamp `json:"last_checked"`
 }
 
+type InstallIdentity struct {
+	ID          int32            `json:"id"`
+	InstallID   pgtype.UUID      `json:"install_id"`
+	FirstSeenAt pgtype.Timestamp `json:"first_seen_at"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+}
+
 type InstallState struct {
 	ID               int32            `json:"id"`
 	SetupCompletedAt pgtype.Timestamp `json:"setup_completed_at"`
@@ -431,6 +439,59 @@ type JobHistory struct {
 	CreatedAt     pgtype.Timestamp `json:"created_at"`
 	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
 	CompletedAt   pgtype.Timestamp `json:"completed_at"`
+}
+
+type LicenseDocument struct {
+	DocID      string           `json:"doc_id"`
+	LicenceID  string           `json:"licence_id"`
+	Kid        string           `json:"kid"`
+	Token      string           `json:"token"`
+	Source     string           `json:"source"`
+	IssuedAt   pgtype.Timestamp `json:"issued_at"`
+	ExpiresAt  pgtype.Timestamp `json:"expires_at"`
+	ReceivedAt pgtype.Timestamp `json:"received_at"`
+}
+
+type LicensePoolUsage struct {
+	LimitKey   string           `json:"limit_key"`
+	Included   *int32           `json:"included"`
+	Used       int32            `json:"used"`
+	ResetAt    pgtype.Timestamp `json:"reset_at"`
+	ReportedAt pgtype.Timestamp `json:"reported_at"`
+}
+
+type LicenseSeatLedger struct {
+	MachineKey  string           `json:"machine_key"`
+	FirstSeenAt pgtype.Timestamp `json:"first_seen_at"`
+	LastSeenAt  pgtype.Timestamp `json:"last_seen_at"`
+	LastHostID  *string          `json:"last_host_id"`
+}
+
+type LicenseState struct {
+	ID                    int32            `json:"id"`
+	Revision              int64            `json:"revision"`
+	Source                string           `json:"source"`
+	Token                 *string          `json:"token"`
+	DocIssuedAt           pgtype.Timestamp `json:"doc_issued_at"`
+	HighWaterAt           pgtype.Timestamp `json:"high_water_at"`
+	ClockHighWaterAt      pgtype.Timestamp `json:"clock_high_water_at"`
+	LicenceKeyEnc         *string          `json:"licence_key_enc"`
+	LicenceKeyHint        *string          `json:"licence_key_hint"`
+	ActivationID          *string          `json:"activation_id"`
+	ActivationTokenEnc    *string          `json:"activation_token_enc"`
+	NextRefreshAt         pgtype.Timestamp `json:"next_refresh_at"`
+	LastRefreshAttemptAt  pgtype.Timestamp `json:"last_refresh_attempt_at"`
+	LastRefreshOkAt       pgtype.Timestamp `json:"last_refresh_ok_at"`
+	LastRefreshError      *string          `json:"last_refresh_error"`
+	RefreshFailures       int32            `json:"refresh_failures"`
+	RefreshBlockedReason  *string          `json:"refresh_blocked_reason"`
+	ServerNotices         []byte           `json:"server_notices"`
+	EnvFileMtime          pgtype.Timestamp `json:"env_file_mtime"`
+	TrialRequestID        *string          `json:"trial_request_id"`
+	TrialRequestExpiresAt pgtype.Timestamp `json:"trial_request_expires_at"`
+	TrialEmail            *string          `json:"trial_email"`
+	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
+	UpdatedByUserID       *string          `json:"updated_by_user_id"`
 }
 
 type MvPackageStat struct {
@@ -613,6 +674,7 @@ type RolePermission struct {
 	CanManageAutomation     bool             `json:"can_manage_automation"`
 	CanUseRemoteAccess      bool             `json:"can_use_remote_access"`
 	CanManageBilling        bool             `json:"can_manage_billing"`
+	CanManageLicense        bool             `json:"can_manage_license"`
 	CreatedAt               pgtype.Timestamp `json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
 }

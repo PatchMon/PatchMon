@@ -4,6 +4,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import "./index.css";
+import { shouldRetryQuery } from "./utils/license";
 import { handlePreloadError } from "./utils/preloadErrorReload";
 import { registerPrefetchClient } from "./utils/routePrefetch";
 
@@ -35,7 +36,7 @@ const queryClient = new QueryClient({
 	defaultOptions: {
 		queries: {
 			refetchOnWindowFocus: true,
-			retry: 1,
+			retry: shouldRetryQuery,
 			staleTime: 60 * 1000, // 1 minute
 		},
 	},

@@ -11,10 +11,13 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/logger"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/monitor"
@@ -133,6 +136,18 @@ func main() {
 		slog.Info("hint: set DATABASE_URL, SESSION_SECRET, or AI_ENCRYPTION_KEY in environment")
 	}
 
+	licKeyring, licErr := license.CompiledKeyring()
+	if licErr != nil {
+		fatal(slog, "licence keyring", licErr)
+	}
+	licDB := &hostctx.DBResolver{Default: db}
+	licSvc := license.NewService(store.NewLicenseStore(licDB), licKeyring, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), slog)
+	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
+	ee.Register(licSvc)
+	if ctxRegistry == nil {
+		go licSvc.LoadEnvFile(hostctx.WithDB(ctx, db))
+	}
+
 	registry := agentregistry.New()
 	// Enable distributed registry if Redis is available. Use POD_ID env var or hostname.
 	podID := os.Getenv("POD_ID")
@@ -197,6 +212,15 @@ func main() {
 		Enc:                          enc,
 		GetPatchRunStallTimeoutMin:   getPatchRunStallTimeoutMin,
 		GetAgentReportsRetentionDays: getAgentReportsRetentionDays,
+		LicenseSweep:                 licSvc.Sweep,
+		LicenseRefresh:               licSvc.RefreshIfDue,
+		PatchGuard: func(ctx context.Context, hostID string) string {
+			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
+			if err != nil || h == nil {
+				return ""
+			}
+			return handler.PatchLicenceRefusal(ctx, h)
+		},
 	})
 	go func() {
 		if err := queueSrv.Run(queueMux); err != nil {
@@ -246,7 +270,7 @@ func main() {
 		}
 	}()
 
-	httpHandler, guacdProc := server.NewRouter(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS)
+	httpHandler, guacdProc := server.NewRouter(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
 
 	var memstatsCancel context.CancelFunc
 	if cfg.EnablePprof {

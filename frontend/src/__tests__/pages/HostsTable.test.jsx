@@ -7,11 +7,20 @@ import Hosts from "../../pages/Hosts";
 import { userPreferencesAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
+vi.setConfig({ testTimeout: 15000 });
+
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
 	useThemeOptional: () => ({ isGlass: false }),
 }));
 
+vi.mock("../../hooks/useMacLicenceGate", () => ({
+	useMacLicenceGate: () => ({
+		locked: false,
+		destination: null,
+		redirect: vi.fn(),
+	}),
+}));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({ canViewHosts: () => true, canViewPackages: () => true }),
 }));

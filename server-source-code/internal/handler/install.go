@@ -17,6 +17,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -31,6 +32,53 @@ type InstallHandler struct {
 	reports    *store.ReportStore
 	scriptBase []byte // base script (embedded or from AGENTS_DIR)
 	log        *slog.Logger
+	lic        *license.Service
+}
+
+func reportedPlatform(h *models.Host) string {
+	if store.IsMacOSHost(h.PackageManager, h.OSType) {
+		return "darwin"
+	}
+	return util.InferHostOS(nil, h.OSType)
+}
+
+// WithLicense enables seat tracking and licence limits on agent reports.
+func (h *InstallHandler) WithLicense(lic *license.Service) *InstallHandler {
+	h.lic = lic
+	return h
+}
+
+func (h *InstallHandler) admitReport(ctx context.Context, host *models.Host, payload *store.ReportPayload) error {
+	if h.lic == nil {
+		return nil
+	}
+	after := *host
+	if payload.OSType != "" {
+		after.OSType = payload.OSType
+	}
+	if payload.PackageManager != "" {
+		pm := payload.PackageManager
+		after.PackageManager = &pm
+	}
+	if payload.MachineID != "" {
+		mid := payload.MachineID
+		after.MachineID = &mid
+	}
+	if err := h.lic.AdmitHostChange(ctx, host, &after); err != nil {
+		if _, refused := license.AsRefusal(err); refused {
+			if serr := h.hosts.SetLicenseRefused(ctx, host.ID, reportedPlatform(&after)); serr != nil {
+				slog.Warn("update: could not mark host refused by licence", "host_id", host.ID, "error", serr)
+			}
+		}
+		return err
+	}
+	if host.LicenseRefusedPlatform != nil {
+		if err := h.hosts.SetLicenseRefused(ctx, host.ID, ""); err != nil {
+			slog.Warn("update: could not clear licence refusal", "host_id", host.ID, "error", err)
+		}
+	}
+	h.lic.TouchSeat(ctx, &after)
+	return nil
 }
 
 // NewInstallHandler creates a new install handler.
@@ -158,7 +206,7 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		osParam = inferHostOS(host.ExpectedPlatform, host.OSType)
 	}
 	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 	hostIDValue := ""
@@ -437,6 +485,25 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	// Volatile metrics ride on every ping body. Apply them via a dedicated
 	// COALESCE-guarded UPDATE so omitted fields don't clobber. Also bumps
 	// last_update + status so the legacy heartbeat side-effect is preserved.
+	if h.lic != nil {
+		if err := h.lic.AdmitHostChange(r.Context(), &checkin.Seat, &checkin.Seat); err != nil {
+			if ref, ok := license.AsRefusal(err); ok {
+				if serr := h.hosts.SetLicenseRefused(r.Context(), checkin.ID, reportedPlatform(&checkin.Seat)); serr != nil {
+					slog.Warn("ping: could not mark host refused by licence", "host_id", checkin.ID, "error", serr)
+				}
+				license.WriteRefusal(w, ref)
+				return
+			}
+			slog.Error("ping: licence check failed", "host_id", checkin.ID, "error", err)
+			JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Licence check failed"})
+			return
+		}
+		if rp := checkin.Seat.LicenseRefusedPlatform; rp != nil && *rp == reportedPlatform(&checkin.Seat) {
+			if err := h.hosts.SetLicenseRefused(r.Context(), checkin.ID, ""); err != nil {
+				slog.Warn("ping: could not clear licence refusal", "host_id", checkin.ID, "error", err)
+			}
+		}
+	}
 	if hasBody {
 		mp := buildMetricsParams(&req)
 		if err := h.hosts.UpdateMetrics(r.Context(), checkin.ID, mp); err != nil {
@@ -857,6 +924,16 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err := h.admitReport(r.Context(), host, &payload); err != nil {
+		if ref, ok := license.AsRefusal(err); ok {
+			license.WriteRefusal(w, ref)
+			return
+		}
+		slog.Error("update: licence check failed", "host_id", host.ID, "error", err)
+		reject(http.StatusServiceUnavailable, "Licence check failed")
+		return
+	}
+
 	if len(payload.Packages) > 10000 {
 		reject(http.StatusBadRequest, "Packages array exceeds maximum size")
 		return
@@ -1008,7 +1085,7 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 
@@ -1163,7 +1240,7 @@ func (h *InstallHandler) ServeAgentDownload(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 

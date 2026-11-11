@@ -1,4 +1,15 @@
-import { dashboardAPI } from "../utils/api";
+import { dashboardAPI, licenseAPI } from "../utils/api";
+
+export const licenseEntitlementsQuery = {
+	queryKey: ["license", "entitlements"],
+	queryFn: () => licenseAPI.getEntitlements().then((res) => res.data),
+	staleTime: 5 * 60 * 1000,
+};
+
+export const licenseStatusQuery = {
+	queryKey: ["license", "status"],
+	queryFn: () => licenseAPI.getStatus().then((res) => res.data),
+};
 
 export const dashboardStatsQuery = {
 	queryKey: ["dashboardStats"],

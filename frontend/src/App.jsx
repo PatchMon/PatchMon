@@ -5,7 +5,6 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import FirstTimeWizard from "./components/FirstTimeWizard";
 import Layout from "./components/Layout";
 import LogoProvider from "./components/LogoProvider";
-import ModuleGate from "./components/ModuleGate";
 import PageTransition from "./components/PageTransition";
 import ProtectedRoute from "./components/ProtectedRoute";
 import SettingsLayout from "./components/SettingsLayout";
@@ -57,6 +56,7 @@ const AiSettings = lazy(pageLoaders.AiSettings);
 const DiscordSettings = lazy(pageLoaders.DiscordSettings);
 const OidcSettings = lazy(pageLoaders.OidcSettings);
 const Billing = lazy(pageLoaders.Billing);
+const SettingsLicence = lazy(pageLoaders.SettingsLicence);
 
 // Full-screen loading fallback (for initial app load / auth check)
 const LoadingFallback = () => (
@@ -205,9 +205,7 @@ function AppRoutes() {
 						path="/patching"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="patching">
-									<Patching />
-								</ModuleGate>
+								<Patching />
 							</ProtectedRoute>
 						}
 					/>
@@ -215,9 +213,7 @@ function AppRoutes() {
 						path="/patching/runs/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="patching">
-									<PatchingRunDetail />
-								</ModuleGate>
+								<PatchingRunDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -225,9 +221,7 @@ function AppRoutes() {
 						path="/compliance"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<ModuleGate module="compliance">
-									<Compliance />
-								</ModuleGate>
+								<Compliance />
 							</ProtectedRoute>
 						}
 					/>
@@ -235,9 +229,7 @@ function AppRoutes() {
 						path="/compliance/hosts/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<ModuleGate module="compliance">
-									<ComplianceHostDetail />
-								</ModuleGate>
+								<ComplianceHostDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -245,9 +237,7 @@ function AppRoutes() {
 						path="/compliance/rules/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<ModuleGate module="compliance">
-									<ComplianceRuleDetail />
-								</ModuleGate>
+								<ComplianceRuleDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -255,9 +245,7 @@ function AppRoutes() {
 						path="/docker"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<Docker />
-								</ModuleGate>
+								<Docker />
 							</ProtectedRoute>
 						}
 					/>
@@ -265,9 +253,7 @@ function AppRoutes() {
 						path="/docker/containers/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerContainerDetail />
-								</ModuleGate>
+								<DockerContainerDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -275,9 +261,7 @@ function AppRoutes() {
 						path="/docker/images/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerImageDetail />
-								</ModuleGate>
+								<DockerImageDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -285,9 +269,7 @@ function AppRoutes() {
 						path="/docker/hosts/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerHostDetail />
-								</ModuleGate>
+								<DockerHostDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -295,9 +277,7 @@ function AppRoutes() {
 						path="/docker/volumes/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerVolumeDetail />
-								</ModuleGate>
+								<DockerVolumeDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -305,9 +285,7 @@ function AppRoutes() {
 						path="/docker/networks/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerNetworkDetail />
-								</ModuleGate>
+								<DockerNetworkDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -346,6 +324,7 @@ function AppRoutes() {
 									"can_view_notification_logs",
 									"can_manage_settings",
 									"can_manage_hosts",
+									"can_manage_license",
 								]}
 							>
 								<SettingsLayout>
@@ -376,9 +355,7 @@ function AppRoutes() {
 							path="roles"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<ModuleGate module="rbac_custom">
-										<SettingsUsers />
-									</ModuleGate>
+									<SettingsUsers />
 								</ProtectedRoute>
 							}
 						/>
@@ -466,9 +443,7 @@ function AppRoutes() {
 							path="branding"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<ModuleGate module="custom_branding">
-										<SettingsServerConfig />
-									</ModuleGate>
+									<SettingsServerConfig />
 								</ProtectedRoute>
 							}
 						/>
@@ -492,9 +467,15 @@ function AppRoutes() {
 							path="ai-terminal"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<ModuleGate module="ai">
-										<AiSettings />
-									</ModuleGate>
+									<AiSettings />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="licence"
+							element={
+								<ProtectedRoute requirePermission="can_manage_license">
+									<SettingsLicence />
 								</ProtectedRoute>
 							}
 						/>

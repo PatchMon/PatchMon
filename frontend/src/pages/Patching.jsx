@@ -46,13 +46,9 @@ import {
 	PatchRunStatusBoxes,
 	PatchRunsByType,
 } from "../components/patching/widgets";
-import TierBadge from "../components/TierBadge";
-import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
-import { getRequiredTier } from "../constants/tiers";
-import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useToast } from "../contexts/ToastContext";
@@ -78,8 +74,6 @@ const Patching = () => {
 	const [searchParams] = useSearchParams();
 	const location = useLocation();
 	const navigate = useNavigate();
-	const { hasModule } = useAuth();
-	const policiesLocked = !hasModule("patching_policies");
 	const urlTab = searchParams.get("tab");
 	const initialTab = ["runs", "policies"].includes(urlTab)
 		? urlTab
@@ -358,21 +352,7 @@ const Patching = () => {
 			<PageHeader
 				tabs={
 					<HeaderTabs
-						tabs={PATCHING_TABS.map((tab) =>
-							tab.id === "policies" && policiesLocked
-								? {
-										...tab,
-										label: (
-											<>
-												{tab.label}
-												<TierBadge
-													tier={getRequiredTier("patching_policies")}
-												/>
-											</>
-										),
-									}
-								: tab,
-						)}
+						tabs={PATCHING_TABS}
 						active={activeTab}
 						onChange={setActiveTab}
 						label="Patching sections"
@@ -484,12 +464,7 @@ const Patching = () => {
 					setBulkApproveResult={setBulkApproveResult}
 				/>
 			)}
-			{activeTab === "policies" &&
-				(policiesLocked ? (
-					<UpgradeRequiredContent module="patching_policies" variant="inline" />
-				) : (
-					<PoliciesTab />
-				))}
+			{activeTab === "policies" && <PoliciesTab />}
 
 			{/* Flow 7: Approve wizard - single-row Approve/Skip & Patch and
 			    bulk Approve selected both route through here. Step 3 only

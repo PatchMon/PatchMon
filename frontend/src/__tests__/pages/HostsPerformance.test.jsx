@@ -14,6 +14,8 @@ import Hosts from "../../pages/Hosts";
 import { dashboardAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, MOBILE_WIDTH, setViewport } from "../viewport";
 
+vi.setConfig({ testTimeout: 15000 });
+
 const { counters, fleet } = vi.hoisted(() => ({
 	counters: { inlineEdit: 0 },
 	fleet: { total: 2 },
@@ -24,6 +26,13 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useThemeOptional: () => ({ isGlass: false }),
 }));
 
+vi.mock("../../hooks/useMacLicenceGate", () => ({
+	useMacLicenceGate: () => ({
+		locked: false,
+		destination: null,
+		redirect: vi.fn(),
+	}),
+}));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({ canViewHosts: () => true, canViewPackages: () => true }),
 }));

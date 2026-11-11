@@ -20,6 +20,7 @@ import {
 	HardDrive,
 	Key,
 	Loader2,
+	Lock,
 	MemoryStick,
 	MinusCircle,
 	Monitor,
@@ -67,7 +68,6 @@ import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
 import RdpViewer from "../components/RdpViewer";
 import SshTerminal from "../components/SshTerminal";
-import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import EmphasisFrame from "../components/ui/EmphasisFrame";
 import ModalPortal from "../components/ui/ModalPortal";
@@ -75,7 +75,6 @@ import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
-import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
@@ -735,10 +734,7 @@ const HostDetail = () => {
 				.then((res) => res.data)
 				.catch(() => null),
 		staleTime: 2 * 60 * 1000, // 2 minutes
-		enabled:
-			!!hostId &&
-			!!integrationsData?.data?.integrations?.compliance &&
-			hasModule("compliance"),
+		enabled: !!hostId && !!integrationsData?.data?.integrations?.compliance,
 		retry: false, // Don't retry if compliance not enabled
 	});
 
@@ -750,10 +746,7 @@ const HostDetail = () => {
 				.then((res) => res.data?.scans?.[0] ?? null)
 				.catch(() => null),
 		staleTime: 2 * 60 * 1000,
-		enabled:
-			!!hostId &&
-			!!integrationsData?.data?.integrations?.compliance &&
-			hasModule("compliance"),
+		enabled: !!hostId && !!integrationsData?.data?.integrations?.compliance,
 		retry: false,
 	});
 
@@ -776,13 +769,13 @@ const HostDetail = () => {
 			},
 			// Also fetched while compliance is disabled, so the page can tell
 			// whether the scanning tools are still installed on the host.
-			enabled: !!hostId && hasModule("compliance"),
+			enabled: !!hostId,
 		});
 	const { data: serverSSGInfo } = useQuery({
 		queryKey: ["server-ssg-info"],
 		queryFn: () => complianceAPI.getSSGInfo(),
 		staleTime: 30 * 60 * 1000,
-		enabled: !!hostId && hasModule("compliance"),
+		enabled: !!hostId,
 		retry: false,
 	});
 	const selectedComplianceProfileName =
@@ -1958,13 +1951,13 @@ const HostDetail = () => {
 	// Prefer live uptime computed from host.boot_time (ticks every 60s); fall
 	// back to the agent-formatted host.system_uptime string for older agents
 	// that haven't reported boot_time yet.
-	const tierLabel = (label, moduleKey) =>
+	const moduleLabel = (label, moduleKey) =>
 		hasModule(moduleKey) ? (
 			label
 		) : (
 			<span className="inline-flex items-center gap-1.5">
 				{label}
-				<TierBadge tier={getRequiredTier(moduleKey)} />
+				<Lock className="h-3 w-3" aria-label="Not licensed" />
 			</span>
 		);
 	const hostTabs = [
@@ -1980,18 +1973,18 @@ const HostDetail = () => {
 		},
 		integrationsData?.data?.integrations?.docker && {
 			id: "docker",
-			label: tierLabel("Docker", "docker"),
+			label: "Docker",
 		},
-		{ id: "patching", label: tierLabel("Patching", "patching") },
+		{ id: "patching", label: "Patching" },
 		integrationsData?.data?.integrations?.compliance && {
 			id: "compliance",
-			label: tierLabel("Compliance", "compliance"),
+			label: "Compliance",
 		},
 		remoteAccessTabs.terminal && {
 			id: "terminal",
-			label: tierLabel("Terminal", "ssh_terminal"),
+			label: "Terminal",
 		},
-		remoteAccessTabs.rdp && { id: "rdp", label: tierLabel("RDP", "rdp") },
+		remoteAccessTabs.rdp && { id: "rdp", label: moduleLabel("RDP", "rdp") },
 	].filter(Boolean);
 
 	const credentialsAction = host?.machine_id ? (
@@ -3807,12 +3800,8 @@ const HostDetail = () => {
 						{/* Agent Activity (merged Package Reports + Agent Queue) */}
 						{activeTab === "activity" && <AgentActivityTab hostId={hostId} />}
 
-						{/* Terminal - Always mounted and open to preserve connection, hidden when not active.
-						    Gated by the ssh_terminal module (Max tier). When the module
-						    isn't in the tenant's plan, render the upgrade content
-						    instead so the tab is discoverable rather than silently
-						    broken. Backend ticket endpoints still return 403. */}
-						{host && remoteAccessTabs.terminal && hasModule("ssh_terminal") && (
+						{/* Terminal - Always mounted and open to preserve connection, hidden when not active. */}
+						{host && remoteAccessTabs.terminal && (
 							<div className={activeTab === "terminal" ? "" : "hidden"}>
 								<SshTerminal
 									host={host}
@@ -3822,16 +3811,8 @@ const HostDetail = () => {
 								/>
 							</div>
 						)}
-						{activeTab === "terminal" &&
-							remoteAccessTabs.terminal &&
-							!hasModule("ssh_terminal") && (
-								<UpgradeRequiredContent
-									module="ssh_terminal"
-									variant="inline"
-								/>
-							)}
 
-						{/* RDP - Windows hosts only. Gated by the rdp module (Max tier). */}
+						{/* RDP - Windows hosts only. Gated by the rdp module. */}
 						{host && remoteAccessTabs.rdp && hasModule("rdp") && (
 							<div className={activeTab === "rdp" ? "" : "hidden"}>
 								<RdpViewer host={host} isOpen={activeTab === "rdp"} />
@@ -3924,10 +3905,7 @@ const HostDetail = () => {
 						{activeTab === "integrations" && renderIntegrationsPanel()}
 
 						{/* Docker Tab */}
-						{activeTab === "docker" && !hasModule("docker") && (
-							<UpgradeRequiredContent module="docker" variant="inline" />
-						)}
-						{activeTab === "docker" && hasModule("docker") && (
+						{activeTab === "docker" && (
 							<div className="space-y-4">
 								{isLoadingDocker ? (
 									<div className="flex items-center justify-center h-32">
@@ -4556,10 +4534,7 @@ const HostDetail = () => {
 						)}
 
 						{/* Patching Tab */}
-						{activeTab === "patching" && !hasModule("patching") && (
-							<UpgradeRequiredContent module="patching" variant="inline" />
-						)}
-						{activeTab === "patching" && hasModule("patching") && (
+						{activeTab === "patching" && (
 							<div className="space-y-4">
 								<div className="flex flex-wrap items-center gap-3 mb-4">
 									<span className="text-sm text-secondary-600 dark:text-secondary-400">
@@ -4806,10 +4781,7 @@ const HostDetail = () => {
 						)}
 
 						{/* Compliance - same card styling as Agent queue tab */}
-						{activeTab === "compliance" && !hasModule("compliance") && (
-							<UpgradeRequiredContent module="compliance" variant="inline" />
-						)}
-						{activeTab === "compliance" && hasModule("compliance") && (
+						{activeTab === "compliance" && (
 							<div className="space-y-6">
 								<div className="flex items-center justify-between">
 									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
