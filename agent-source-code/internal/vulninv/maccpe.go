@@ -6,19 +6,21 @@ import (
 	"strings"
 )
 
-// CPEProduct is one NVD vendor and product an application or formula is matched as.
+// CPEProduct is one NVD vendor and product an application or formula is matched as, plus any other names NVD files it under.
 type CPEProduct struct {
-	Vendor  string
-	Product string
-	norm    func(string) string
+	Vendor    string
+	Product   string
+	SWEdition string
+	Also      []CPEProduct
+	norm      func(string) string
 }
 
 var cpeVersionRe = regexp.MustCompile(`^[0-9][0-9A-Za-z._-]*$`)
 
-// appCPEs maps bundle identifiers to the NVD product; every vendor and product was checked against NVD CVE configurations.
+// appCPEs maps bundle identifiers to the NVD product.
 var appCPEs = map[string]CPEProduct{
 	"com.google.Chrome":                 {Vendor: "google", Product: "chrome"},
-	"org.mozilla.firefox":               {Vendor: "mozilla", Product: "firefox"},
+	"org.mozilla.firefox":               {Vendor: "mozilla", Product: "firefox", SWEdition: "-"},
 	"org.mozilla.thunderbird":           {Vendor: "mozilla", Product: "thunderbird"},
 	"com.microsoft.edgemac":             {Vendor: "microsoft", Product: "edge_chromium"},
 	"com.brave.Browser":                 {Vendor: "brave", Product: "brave", norm: braveVersion},
@@ -34,7 +36,7 @@ var appCPEs = map[string]CPEProduct{
 	"com.microsoft.teams2":              {Vendor: "microsoft", Product: "teams"},
 	"com.microsoft.teams":               {Vendor: "microsoft", Product: "teams"},
 	"com.microsoft.OneDrive":            {Vendor: "microsoft", Product: "onedrive"},
-	"us.zoom.xos":                       {Vendor: "zoom", Product: "workplace"},
+	"us.zoom.xos":                       {Vendor: "zoom", Product: "workplace", Also: []CPEProduct{{Vendor: "zoom", Product: "workplace_desktop"}, {Vendor: "zoom", Product: "meetings"}, {Vendor: "zoom", Product: "zoom"}}},
 	"com.docker.docker":                 {Vendor: "docker", Product: "desktop"},
 	"com.1password.1password":           {Vendor: "1password", Product: "1password"},
 	"com.hnc.Discord":                   {Vendor: "discord", Product: "discord"},
@@ -126,7 +128,7 @@ var formulaCPEs = map[string]CPEProduct{
 	"lua":         {Vendor: "lua", Product: "lua"},
 	"mariadb":     {Vendor: "mariadb", Product: "mariadb"},
 	"mutt":        {Vendor: "mutt", Product: "mutt"},
-	"mysql":       {Vendor: "oracle", Product: "mysql"},
+	"mysql":       {Vendor: "oracle", Product: "mysql_server", Also: []CPEProduct{{Vendor: "oracle", Product: "mysql"}}},
 	"nghttp2":     {Vendor: "nghttp2", Product: "nghttp2"},
 	"nginx":       {Vendor: "f5", Product: "nginx"},
 	"node":        {Vendor: "nodejs", Product: "node.js"},
@@ -176,6 +178,9 @@ func braveVersion(v string) string {
 	return v
 }
 
+// firefoxESR covers both ways NVD files Firefox ESR: the firefox product with sw_edition esr, and the older firefox_esr product.
+var firefoxESR = CPEProduct{Vendor: "mozilla", Product: "firefox", SWEdition: "esr", Also: []CPEProduct{{Vendor: "mozilla", Product: "firefox_esr"}}}
+
 func formatCPE(part string, p CPEProduct, version string) string {
 	v := plainVersion(version)
 	if p.norm != nil {
@@ -184,32 +189,52 @@ func formatCPE(part string, p CPEProduct, version string) string {
 	if !cpeVersionRe.MatchString(v) {
 		return ""
 	}
-	return "cpe:2.3:" + part + ":" + p.Vendor + ":" + p.Product + ":" + v + ":*:*:*:*:*:*:*"
+	sw := p.SWEdition
+	if sw == "" {
+		sw = "*"
+	}
+	return "cpe:2.3:" + part + ":" + p.Vendor + ":" + p.Product + ":" + v + ":*:*:*:" + sw + ":*:*:*"
 }
 
-// AppCPE is the CPE of a curated application bundle, or "" for an application NVD cannot be matched on.
-func AppCPE(bundleID, version string) string {
+func formatCPEs(p CPEProduct, version string) []string {
+	var out []string
+	for _, q := range append([]CPEProduct{p}, p.Also...) {
+		if q.norm == nil {
+			q.norm = p.norm
+		}
+		if c := formatCPE("a", q, version); c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// AppCPEs are the CPEs of a curated application bundle, none for an application NVD cannot be matched on.
+func AppCPEs(bundleID, version string, esr bool) []string {
 	p, ok := appCPEs[bundleID]
-	if !ok && strings.HasPrefix(bundleID, "org.gimp.gimp") {
+	switch {
+	case ok && bundleID == "org.mozilla.firefox" && esr:
+		p = firefoxESR
+	case !ok && strings.HasPrefix(bundleID, "org.gimp.gimp"):
 		p, ok = CPEProduct{Vendor: "gimp", Product: "gimp"}, true
 	}
 	if !ok {
-		return ""
+		return nil
 	}
-	return formatCPE("a", p, version)
+	return formatCPEs(p, version)
 }
 
-// FormulaCPE is the CPE of a curated homebrew/core formula, or "".
-func FormulaCPE(name, tap, version string) string {
+// FormulaCPEs are the CPEs of a curated homebrew/core formula.
+func FormulaCPEs(name, tap, version string) []string {
 	if tap != "" && tap != "homebrew/core" {
-		return ""
+		return nil
 	}
 	base, _, _ := strings.Cut(name, "@")
 	p, ok := formulaCPEs[base]
 	if !ok {
-		return ""
+		return nil
 	}
-	return formatCPE("a", p, version)
+	return formatCPEs(p, version)
 }
 
 // MacOSCPE is the CPE of the operating system; the agent's Go toolchain needs macOS 12 or later, which NVD names macos, never mac_os_x.

@@ -124,10 +124,15 @@ func (r *brewRunner) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd.Env = r.env()
 	cmd.Dir = r.home
 	cmd.WaitDelay = killDelay
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if r.asRoot {
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			Credential: &syscall.Credential{Uid: r.uid, Gid: r.gid, Groups: r.groups},
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: r.uid, Gid: r.gid, Groups: r.groups}
+	}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
 		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	return cmd
 }

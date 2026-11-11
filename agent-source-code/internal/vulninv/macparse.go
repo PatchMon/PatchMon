@@ -97,14 +97,10 @@ func ParseSocketFilterFW(global, apps string) Firewall {
 	g := strings.ToLower(global)
 	fw.Active = strings.Contains(g, "firewall is enabled") || strings.Contains(g, "(state = 1)") || strings.Contains(g, "(state = 2)")
 	blockAll := strings.Contains(g, "block all state set to enabled") || strings.Contains(g, "(state = 2)")
-	downloaded := strings.Contains(g, "downloaded signed software enabled") ||
-		(!strings.Contains(g, "downloaded signed software") && strings.Contains(g, "allow signed software enabled"))
 	switch {
 	case !fw.Active:
 	case blockAll:
 		fw.DefaultInbound = "deny"
-	case downloaded:
-		fw.DefaultInbound = "allow"
 	default:
 		fw.DefaultInbound = "prompt"
 	}
@@ -258,4 +254,14 @@ var brewRevisionRe = regexp.MustCompile(`_\d+$`)
 // BrewVersion drops the Homebrew packaging revision (8.4.26_1 is upstream 8.4.26).
 func BrewVersion(v string) string {
 	return brewRevisionRe.ReplaceAllString(strings.TrimSpace(v), "")
+}
+
+// FirefoxESR reports an ESR build from its Contents/Resources/platform.ini, whose source repository is releases/mozilla-esrNNN.
+func FirefoxESR(platformINI string) bool {
+	for _, line := range strings.Split(platformINI, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "SourceRepository="); ok {
+			return strings.Contains(v, "/mozilla-esr")
+		}
+	}
+	return false
 }

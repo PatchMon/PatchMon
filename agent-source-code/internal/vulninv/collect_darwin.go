@@ -111,7 +111,7 @@ func (st *darwinState) collectApps(ctx context.Context, inv *Inventory) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		v, err := macos.ReadPlist(filepath.Join(p, "Contents", "Info.plist"))
+		v, err := macos.ReadPlistContext(ctx, filepath.Join(p, "Contents", "Info.plist"))
 		if err != nil {
 			failed = append(failed, filepath.Base(p))
 			continue
@@ -121,7 +121,13 @@ func (st *darwinState) collectApps(ctx context.Context, inv *Inventory) error {
 			continue
 		}
 		st.appByPath[p] = a.Name
-		inv.Packages = append(inv.Packages, Package{Name: a.Name, Version: a.Version, Source: a.ID, CPE: AppCPE(a.ID, a.Version)})
+		esr := false
+		if a.ID == "org.mozilla.firefox" {
+			if b, err := os.ReadFile(filepath.Join(p, "Contents", "Resources", "platform.ini")); err == nil {
+				esr = FirefoxESR(string(b))
+			}
+		}
+		inv.Packages = append(inv.Packages, withCPEs(Package{Name: a.Name, Version: a.Version, Source: a.ID}, AppCPEs(a.ID, a.Version, esr))...)
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("%d Info.plist files unreadable, first: %s", len(failed), failed[0])
@@ -136,30 +142,62 @@ func (st *darwinState) collectBrew(ctx context.Context, inv *Inventory) error {
 		}
 		return err
 	}
-	cmd, err := homebrew.Command(ctx, "info", "--json=v2", "--installed")
+	out, err := brewOutput(ctx, "info", "--json=v2", "--installed")
 	if err != nil {
 		return err
-	}
-	out, err := cmd.Output()
-	if err != nil {
-		return fmt.Errorf("brew info: %w", err)
 	}
 	brew, err := packages.ParseBrewInfo(out)
 	if err != nil {
 		return err
 	}
+	var outdatedErr error
+	if o, err := brewOutput(ctx, "outdated", "--json=v2"); err != nil {
+		outdatedErr = err
+	} else if err := brew.ApplyBrewOutdated(o); err != nil {
+		outdatedErr = err
+	}
 	for _, item := range brew.Sorted() {
 		p := Package{Name: brew.ReportName(item), Version: BrewVersion(item.Installed), Source: "homebrew"}
+		var cpes []string
 		if item.Kind == packages.BrewKindFormula {
-			p.CPE = FormulaCPE(item.ShortName, item.Tap, p.Version)
+			cpes = FormulaCPEs(item.ShortName, item.Tap, p.Version)
 			st.formulaPkg[item.ShortName] = p.Name
-			if item.Outdated && item.Available != "" {
+			if item.Outdated && !item.Pinned && item.Available != "" {
 				inv.PendingFixCVEs = append(inv.PendingFixCVEs, PendingFix{Package: p.Name, CandidateVersion: BrewVersion(item.Available), CVEs: []string{}, Source: "homebrew"})
 			}
 		}
-		inv.Packages = append(inv.Packages, p)
+		inv.Packages = append(inv.Packages, withCPEs(p, cpes)...)
+	}
+	if outdatedErr != nil {
+		return fmt.Errorf("brew outdated, using brew info outdated flags: %w", outdatedErr)
 	}
 	return nil
+}
+
+func brewOutput(ctx context.Context, args ...string) ([]byte, error) {
+	cmd, err := homebrew.Command(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("brew %s: %w", args[0], err)
+	}
+	return out, nil
+}
+
+// withCPEs repeats p once per CPE, because NVD can file one product under several names.
+func withCPEs(p Package, cpes []string) []Package {
+	if len(cpes) == 0 {
+		return []Package{p}
+	}
+	out := make([]Package, 0, len(cpes))
+	for _, c := range cpes {
+		q := p
+		q.CPE = c
+		out = append(out, q)
+	}
+	return out
 }
 
 func (st *darwinState) ownerOf(exe string) string {

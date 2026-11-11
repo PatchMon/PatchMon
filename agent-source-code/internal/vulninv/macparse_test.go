@@ -133,7 +133,7 @@ func TestParseSocketFilterFW(t *testing.T) {
 		t.Fatalf("rules %+v", fw.Rules)
 	}
 	signed := strings.Replace(alfGlobal, "downloaded signed software DISABLED", "downloaded signed software ENABLED", 1)
-	if fw := ParseSocketFilterFW(signed, ""); fw.DefaultInbound != "allow" {
+	if fw := ParseSocketFilterFW(signed, ""); fw.DefaultInbound != "prompt" {
 		t.Fatalf("signed: %+v", fw)
 	}
 	blockAll := strings.Replace(signed, "block all state set to disabled", "block all state set to enabled", 1)
@@ -233,5 +233,13 @@ func TestBrewVersion(t *testing.T) {
 		if got := BrewVersion(in); got != want {
 			t.Errorf("%s: got %s want %s", in, got, want)
 		}
+	}
+}
+
+func TestFirefoxESR(t *testing.T) {
+	esr := "[Build]\nBuildID=20261103151912\nMilestone=153.7.0\nSourceRepository=https://hg.mozilla.org/releases/mozilla-esr153\n"
+	release := "[Build]\nMilestone=154.0.1\nSourceRepository=https://hg.mozilla.org/releases/mozilla-release\n"
+	if !FirefoxESR(esr) || FirefoxESR(release) || FirefoxESR("") {
+		t.Fatal("ESR detection")
 	}
 }
