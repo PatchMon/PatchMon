@@ -2213,6 +2213,7 @@ This means: if a variable is set in `.env`, editing it in **Settings → Environ
 15. [Agent Binary Overrides](#15-agent-binary-overrides)
 16. [Telemetry](#16-telemetry)
 17. [File Loading](#17-file-loading)
+18. [Licensing (PatchMon PRO)](#18-licensing-patchmon-pro)
 
 ---
 
@@ -2718,6 +2719,45 @@ PatchMon can send anonymous usage heartbeats (version, host count, rough OS dist
 |----------|---------|----------|-------------|
 | `ENV_FILE` | `.env` | No | Path to the `.env` file the server reads at startup. If the file does not exist at the given path, startup continues silently and only actual process environment variables are used. |
 | `FRONTEND_URL` | _(none)_ | No | Optional alias used by OIDC when computing `OIDC_POST_LOGOUT_URI`. If set and `OIDC_POST_LOGOUT_URI` is not set, the post-logout redirect defaults to `<FRONTEND_URL>/login`. Otherwise the server falls back to `<CORS_ORIGIN>/login`. Most deployments can ignore this; set `CORS_ORIGIN` correctly and it's not needed. |
+
+---
+
+### 18. Licensing (PatchMon PRO)
+
+**Applies to: PatchMon PRO 2.2.0+**
+
+Without a licence, PatchMon runs as **Community**: every core feature (monitoring, patching, compliance, Docker, the SSH terminal, alerts, custom roles, branding and the rest) with no host limit. A licence adds the Enterprise modules: the macOS agent, CVE scanning and MSP mode. You manage the licence in **Settings → Licence**; see the Admin Guide, *Settings in the Web UI*, *Licence*.
+
+These variables are read from the environment only. They are not shown or editable in **Settings → Environment**, and a change needs a server restart.
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `PATCHMON_LICENSE_SERVER_URL` | _(none)_ [TBC – production licence service URL] | No | Base URL of the PatchMon licence service, used for online activation, renewal, release and trials. It must be an `https://` URL; any other value turns online licensing off. |
+| `PATCHMON_LICENSE_ONLINE` | _(on)_ | No | Set to `off` (any other value leaves it on) to stop the server contacting the licence service. Online activation, renewal and trials are then unavailable; offline licence files still work. |
+| `PATCHMON_LICENSE_FILE` | _(none)_ | No | Path to a licence file inside the container. The server loads it at startup and checks it every 15 minutes, loading it again when the file's modification time changes. The file must be at most 16 KiB. While this is set, the licence cannot be changed from **Settings → Licence**. A file that does not hold a licence this server accepts is ignored with a warning in the server log. |
+| `PATCHMON_LICENSE_UPGRADE_URL` | _(none)_ | No | Link returned as `upgrade_url` in the HTTP 402 response when a request needs a module the licence does not include. |
+
+#### Online or offline
+
+- **Online.** Enter your licence key (`PMK1-...`) in **Settings → Licence → Online** and click **Activate**. The server needs outbound HTTPS to the licence service, and renews the licence in the background. Removing the licence from the page releases it so you can activate the same key on another server.
+- **Offline.** For servers with no outbound access. In **Settings → Licence → Offline**, click **Download licence request** and send us the JSON file [TBC – where to send offline licence requests]. Then click **Upload licence file** and choose the file you receive. An offline server never contacts the licence service.
+
+The request file names this server's **install ID** and includes the PatchMon version and usage counts (hosts active in the last 30 days, total hosts, active users, active hosts per platform, and macOS agents). The install ID is created once, when the database is first migrated to 2.2.0, and cannot be changed. An offline licence is issued for that install ID and is refused by any other server, so a restored backup of the same database keeps its licence, while a fresh database needs a new licence file.
+
+#### Supplying the licence file from the environment
+
+To manage the licence as configuration instead of through the UI, mount the licence file into the container and point `PATCHMON_LICENSE_FILE` at it:
+
+```yaml
+services:
+  server:
+    environment:
+      PATCHMON_LICENSE_FILE: /run/patchmon/licence.pmlic
+    volumes:
+      - ./licence.pmlic:/run/patchmon/licence.pmlic:ro
+```
+
+To replace the licence, replace the file; the server picks it up within 15 minutes.
 
 ---
 
@@ -3937,6 +3977,8 @@ If you close the wizard before reaching **Done**, the enrolment still completes 
 ### Installing on macOS (alpha) {#installing-on-macos}
 
 macOS support is in **alpha**. Expect rough edges, and report problems through the usual channels.
+
+The macOS agent is a PatchMon PRO module. Without a licence that includes it, the server refuses macOS enrolment, the macOS agent and installer package downloads, and patch runs on Macs with HTTP 402. See [Licensing (PatchMon PRO)](#18-licensing-patchmon-pro).
 
 #### Requirements
 
