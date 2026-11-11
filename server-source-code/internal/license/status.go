@@ -163,22 +163,9 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		"registry_max_hosts": e.RegistryMaxHosts,
 		"over":               over,
 	}
-	for _, l := range registeredLimits() {
-		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.Usage != nil && l.Consumes != nil}
-		if lim, ok := e.Limits[l.Key]; ok {
-			lim := lim
-			sl.Limit = &lim
-		}
-		if used, ok := u.limits[l.Key]; ok {
-			used := used
-			sl.Used = &used
-		}
-		sl.Over = sl.Limit != nil && sl.Used != nil && *sl.Used > *sl.Limit
-		over = over || sl.Over
-		if sl.Limit != nil || e.Module(l.Module) != ModuleAbsent {
-			out.Limits = append(out.Limits, sl)
-		}
-	}
+	rows, limitsOver := limitRows(e, u.limits)
+	out.Limits = rows
+	over = over || limitsOver
 	if over {
 		out.Flags = append(out.Flags, "over_limit")
 	}
@@ -276,9 +263,30 @@ func (s *Service) banner(ctx context.Context, e Entitlements) map[string]string 
 	for _, l := range registeredLimits() {
 		lim, ok := e.Limits[l.Key]
 		used, uok := u.limits[l.Key]
-		if ok && uok && used > lim {
+		if ok && uok && used > lim && e.Module(l.Module) != ModuleAbsent {
 			return map[string]string{"level": "warning", "message": fmt.Sprintf("%s: %d in use, licence allows %d.", l.Label, used, lim)}
 		}
 	}
 	return nil
+}
+
+func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
+	rows := []StatusLimit{}
+	over := false
+	for _, l := range registeredLimits() {
+		if e.Module(l.Module) == ModuleAbsent {
+			continue
+		}
+		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.Usage != nil && l.Consumes != nil}
+		if lim, ok := e.Limits[l.Key]; ok {
+			sl.Limit = &lim
+		}
+		if u, ok := used[l.Key]; ok {
+			sl.Used = &u
+		}
+		sl.Over = sl.Limit != nil && sl.Used != nil && *sl.Used > *sl.Limit
+		over = over || sl.Over
+		rows = append(rows, sl)
+	}
+	return rows, over
 }

@@ -209,3 +209,16 @@ func TestRefuseCarriesStateAndUpgradeURL(t *testing.T) {
 		t.Fatalf("active module refused: %+v", ref)
 	}
 }
+
+func TestLimitRowsNeedTheirModule(t *testing.T) {
+	registerEE(t)
+	RegisterLimit(LimitInfo{Key: "pmvas", Label: "CVE scanning hosts", Module: "pmvas"})
+	e := merge(nil, Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: payload(nil, 30), Limits: map[string]int{"macos": 0, "pmvas": 5}})
+	rows, over := limitRows(e, map[string]int{"macos": 1, "pmvas": 9})
+	if len(rows) != 1 || rows[0].Key != "macos" {
+		t.Fatalf("rows %+v, want only the macos row because pmvas is not licensed", rows)
+	}
+	if rows[0].Limit == nil || *rows[0].Limit != 0 || !over {
+		t.Fatalf("a present 0 limit must show and count as over: %+v over=%v", rows[0], over)
+	}
+}
