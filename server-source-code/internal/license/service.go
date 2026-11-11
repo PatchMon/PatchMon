@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -264,6 +266,10 @@ func (s *Service) Upload(ctx context.Context, userID, text string) error {
 	}
 	doc := storedFrom(v, token, SourceFile)
 	doc.UpdatedByUserID = userID
+	if prev, err := s.store.State(ctx); err == nil && prev.ActivationTokenEnc != "" {
+		doc.LicenceKeyEnc, doc.LicenceKeyHint = prev.LicenceKeyEnc, prev.LicenceKeyHint
+		doc.ActivationID, doc.ActivationTokenEnc = prev.ActivationID, prev.ActivationTokenEnc
+	}
 	if err := s.saveDocument(ctx, doc); err != nil {
 		return err
 	}
@@ -438,6 +444,9 @@ func (s *Service) Refresh(ctx context.Context) error {
 func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 	now := s.now().UTC()
 	fail := func(msg string, count bool, blocked string, next time.Time) {
+		if count && st.RefreshFailures == 0 {
+			s.record(ctx, "", "license.refresh_failing", false, map[string]any{"error": msg})
+		}
 		if err := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: msg, CountFailure: count, BlockedReason: blocked, NextRefreshAt: next}); err != nil && !errors.Is(err, store.ErrLicenseRevisionChanged) {
 			s.log.Warn("could not record licence refresh failure", "error", err)
 		}
@@ -487,6 +496,7 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 	doc := storedFrom(v, resp.Licence.Token, st.Source)
 	doc.NextRefreshAt = &next
 	doc.ServerNotices = noticesJSON(resp.Notices)
+	prev := s.verified(ctx, hostctx.TenantHostKey(ctx))
 	if err := s.store.StoreRefreshed(ctx, st.Revision, doc); err != nil {
 		if errors.Is(err, store.ErrLicenseRevisionChanged) {
 			return nil
@@ -494,7 +504,25 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 		return err
 	}
 	s.EvictHost(hostctx.TenantHostKey(ctx))
+	if termsChanged(prev.Payload, v.Payload) {
+		s.record(ctx, "", "license.refreshed", true, docMeta(v, st.Source))
+	}
 	return nil
+}
+
+func termsChanged(a, b *licfmt.Payload) bool {
+	if a == nil || b == nil {
+		return a != b
+	}
+	return a.Plan != b.Plan || !a.TermEnd.Equal(b.TermEnd) || a.OverLimit != b.OverLimit ||
+		!slices.Equal(a.Modules, b.Modules) || !maps.Equal(a.Limits, b.Limits) || !capEqual(a.MaxHosts, b.MaxHosts)
+}
+
+func capEqual(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error {
@@ -553,7 +581,7 @@ func (s *Service) Release(ctx context.Context, userID string, localOnly bool) er
 	if st.Source == SourceProvisioned {
 		return flowErr(http.StatusForbidden, "license_managed", "The licence on this server is managed by PatchMon Cloud")
 	}
-	if st.Source == SourceOnline && !localOnly && s.cfg.OnlineAvailable() {
+	if st.ActivationTokenEnc != "" && !localOnly && s.cfg.OnlineAvailable() {
 		token, _ := s.decrypt(st.ActivationTokenEnc)
 		if token != "" {
 			id, err := s.installIdentity(ctx)

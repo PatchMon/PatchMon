@@ -58,10 +58,11 @@ type Service struct {
 	enc      *util.Encryption
 	audit    Auditor
 
-	mu    sync.Mutex
-	cache map[string]*cacheEntry
-	sf    singleflight.Group
-	log   *slog.Logger
+	mu      sync.Mutex
+	cache   map[string]*cacheEntry
+	refused map[string]time.Time
+	sf      singleflight.Group
+	log     *slog.Logger
 }
 
 // NewService builds the licence service; registry is nil in single-context mode.
@@ -69,7 +70,7 @@ func NewService(st *store.LicenseStore, kr licfmt.Keyring, registry *hostctx.Reg
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Service{store: st, keyring: kr, registry: registry, now: time.Now, cfg: cfg, cache: map[string]*cacheEntry{}, log: log}
+	s := &Service{store: st, keyring: kr, registry: registry, now: time.Now, cfg: cfg, cache: map[string]*cacheEntry{}, refused: map[string]time.Time{}, log: log}
 	s.client = newClient(cfg)
 	return s
 }

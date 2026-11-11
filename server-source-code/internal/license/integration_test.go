@@ -378,3 +378,35 @@ func TestSeatCheckFailsClosedWhenLicenceStateIsUnreadable(t *testing.T) {
 		t.Fatalf("create with an unreadable licence: %v, want ErrUnavailable", err)
 	}
 }
+
+func TestUploadOverOnlineLicenceKeepsOnlineCredentials(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	registerEE(t)
+	kr, priv := testKey(t)
+	st := store.NewLicenseStore(d)
+	ctx := hostctx.WithDB(context.Background(), d)
+	id, err := st.InstallIdentity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	p := payload([]string{"core"}, 30)
+	p.InstallID, p.Issued, p.NotBefore = id.InstallID, now.Add(-time.Hour), now.Add(-time.Hour)
+	p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
+	tok := sign(t, priv, p)
+	if err := st.StoreDocument(ctx, store.StoredDocument{Source: SourceOnline, Token: tok, IssuedAt: p.Issued, ExpiresAt: p.Expires,
+		LicenceKeyEnc: "enc-key", LicenceKeyHint: "ABCD", ActivationID: "act_1", ActivationTokenEnc: "enc-token"}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(st, kr, nil, Config{}, nil)
+	if err := svc.Upload(ctx, "", tok); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != SourceFile || got.ActivationTokenEnc != "enc-token" || got.LicenceKeyEnc != "enc-key" || got.LicenceKeyHint != "ABCD" {
+		t.Fatalf("state after upload %+v", got)
+	}
+}

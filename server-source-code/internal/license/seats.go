@@ -3,7 +3,10 @@ package license
 import (
 	"context"
 	"errors"
+	"time"
+
 	"fmt"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -51,11 +54,11 @@ func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements
 		return err
 	}
 	if e.RegistryMaxHosts != nil && seats >= *e.RegistryMaxHosts {
-		return hostLimitRefusal(*e.RegistryMaxHosts, seats)
+		return s.refusedHost(ctx, hostLimitRefusal(*e.RegistryMaxHosts, seats))
 	}
 	if e.LicenceMaxHosts != nil && seats >= *e.LicenceMaxHosts {
 		if e.OverLimit == licfmt.OverLimitBlock {
-			return hostLimitRefusal(*e.LicenceMaxHosts, seats)
+			return s.refusedHost(ctx, hostLimitRefusal(*e.LicenceMaxHosts, seats))
 		}
 		s.log.Warn("licence host limit exceeded; enrolling because the licence is in warn mode", "max_hosts", *e.LicenceMaxHosts, "active_hosts_30d", seats)
 	}
@@ -78,13 +81,13 @@ func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlement
 		return nil
 	}
 	if e.OverLimit == licfmt.OverLimitBlock {
-		return &Refusal{Body: map[string]any{
+		return s.refusedHost(ctx, &Refusal{Body: map[string]any{
 			"error":     fmt.Sprintf("Licence limit reached: %s", l.Label),
 			"code":      "module_limit_reached",
 			"limit_key": l.Key,
 			"limit":     limit,
 			"used":      used,
-		}}
+		}})
 	}
 	s.log.Warn("licence limit exceeded; allowing because the licence is in warn mode", "limit_key", l.Key, "limit", limit, "used", used)
 	return nil
@@ -128,6 +131,24 @@ func (s *Service) TouchSeat(ctx context.Context, h *models.Host) {
 	if err := s.store.TouchSeat(ctx, h.MachineID, h.ID); err != nil {
 		s.log.Debug("seat ledger write failed", "host_id", h.ID, "error", err)
 	}
+}
+
+func (s *Service) refusedHost(ctx context.Context, r *Refusal) *Refusal {
+	host := hostctx.TenantHostKey(ctx)
+	now := s.now()
+	s.mu.Lock()
+	if s.refused == nil {
+		s.refused = map[string]time.Time{}
+	}
+	due := now.Sub(s.refused[host]) >= time.Hour
+	if due {
+		s.refused[host] = now
+	}
+	s.mu.Unlock()
+	if due {
+		go s.record(context.WithoutCancel(ctx), "", "license.host_limit_refused", false, map[string]any{"code": r.Body["code"]})
+	}
+	return r
 }
 
 // ErrUnavailable means the licence state or seat count could not be read, so a host was not admitted.

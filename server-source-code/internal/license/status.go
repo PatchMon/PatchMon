@@ -28,12 +28,13 @@ type StatusLicence struct {
 
 // StatusLimit is one licence limit with its usage.
 type StatusLimit struct {
-	Key    string `json:"key"`
-	Label  string `json:"label"`
-	Module string `json:"module"`
-	Limit  *int   `json:"limit"`
-	Used   *int   `json:"used"`
-	Over   bool   `json:"over"`
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Module   string `json:"module"`
+	Limit    *int   `json:"limit"`
+	Used     *int   `json:"used"`
+	Over     bool   `json:"over"`
+	Enforced bool   `json:"enforced"`
 }
 
 // StatusModule is one module row.
@@ -157,12 +158,13 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	over := e.MaxHosts != nil && u.seats > *e.MaxHosts
 	out.Seats = map[string]any{
 		"active_hosts_30d":   u.seats,
-		"max_hosts":          e.LicenceMaxHosts,
+		"max_hosts":          e.MaxHosts,
+		"licence_max_hosts":  e.LicenceMaxHosts,
 		"registry_max_hosts": e.RegistryMaxHosts,
 		"over":               over,
 	}
 	for _, l := range registeredLimits() {
-		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module}
+		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.Usage != nil && l.Consumes != nil}
 		if lim, ok := e.Limits[l.Key]; ok {
 			lim := lim
 			sl.Limit = &lim

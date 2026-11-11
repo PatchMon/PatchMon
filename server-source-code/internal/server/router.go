@@ -350,12 +350,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		// Agent WebSocket (GET with Upgrade: websocket)
 		r.Get("/agents/ws", agentWsHandler.ServeWS)
 		// SSH terminal WebSocket (ticket auth via query param).
-		// Gated by the ssh_terminal module (Max tier) for multi-context deployments.
 		if sshTerminalWSHandler != nil {
 			r.Get("/ssh-terminal/{hostId}", sshTerminalWSHandler.ServeWS)
 		}
 		// RDP WebSocket tunnel (ticket auth via query param).
-		// Gated by the rdp module (Max tier) for multi-context deployments.
+		// Gated by the rdp licence module.
 		if rdpEnabled {
 			r.With(lic.RequireModule("rdp")).Handle("/rdp/websocket-tunnel", rdpHandler.WebsocketTunnelHandler())
 		}
@@ -500,11 +499,10 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.Get("/tfa/status", tfaHandler.Status)
 			r.Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
 			if sshTicketHandler != nil {
-				// Gated by ssh_terminal module (Max tier).
 				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore)).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
 			}
 			if rdpEnabled {
-				// Gated by rdp module (Max tier).
+				// Gated by the rdp licence module.
 				r.With(
 					middleware.RequirePermission("can_use_remote_access", permissionsStore),
 					lic.RequireModule("rdp"),
@@ -516,9 +514,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.Get("/permissions/user-permissions", permissionsHandler.UserPermissions)
 			// Listing roles stays open (used for role dropdowns in Users tab).
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/permissions/roles", permissionsHandler.GetRoles)
-			// Custom role CRUD gated by rbac_custom module (Plus tier). Built-in roles
-			// (superadmin/admin/user) are handled by the Roles tab and are immutable in the
-			// handler itself, so these write paths are effectively the custom-role surface.
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/permissions/roles/{role}", permissionsHandler.GetRole)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/permissions/roles/{role}", permissionsHandler.UpdateRole)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Delete("/permissions/roles/{role}", permissionsHandler.DeleteRole)
@@ -534,7 +529,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/metrics/send-now", metricsHandler.SendNow)
 			r.Get("/version/current", settingsHandler.VersionCurrent(cfg.Version))
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/version/check-updates", settingsHandler.VersionCheckUpdates(cfg.Version))
-			// AI routes gated by the ai module (Max tier).
 			r.Get("/ai/status", settingsHandler.AIStatus)
 			r.Get("/ai/providers", aiHandler.GetProviders)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/settings", aiHandler.GetSettings)
@@ -551,9 +545,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.Put("/dashboard-preferences", dashboardPrefsHandler.Update)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Patch("/settings", settingsHandler.Update)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/settings", settingsHandler.Update)
-			// Logo upload/reset gated by custom_branding module (Plus tier).
-			// The read path (GET /settings/logos/{type}) stays open so non-Plus tenants
-			// still see the default branding.
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/settings/logos/upload", settingsHandler.UploadLogo)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/settings/logos/reset", settingsHandler.ResetLogo)
 			r.Get("/agent/version", agentVersionHandler.GetVersionInfo)
@@ -655,8 +646,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/scans/cleanup", automationHandler.ComplianceScanCleanup)
 
 			// Patching (can_view_hosts for read, can_manage_patching for write).
-			// Manual patch runs are gated by the patching module (Plus tier); scheduling and
-			// policy management are gated by the patching_policies module (Plus tier).
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/dashboard", patchingHandler.Dashboard)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/preview-run", patchingHandler.PreviewRun)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/active", patchingHandler.ActiveRuns)
@@ -697,9 +686,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/types", alertsHandler.ListTypes)
 			r.With(middleware.RequirePermission("can_manage_alerts", permissionsStore)).Post("/alerts/bulk-delete", alertsHandler.BulkDelete)
 			r.With(middleware.RequirePermission("can_manage_alerts", permissionsStore)).Post("/alerts/bulk-action", alertsHandler.BulkAction)
-			// Advanced alert configuration (gated by alerts_advanced module, Plus tier).
-			// Basic alerting (host-down, threshold) remains in every tier — the dedicated
-			// alerts_advanced module covers tuning and custom rules.
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/alerts/config", alertConfigHandler.GetAll)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/config/{alertType}", alertConfigHandler.GetByType)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/alerts/config/{alertType}", alertConfigHandler.Update)
@@ -741,7 +727,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RateLimitPerUser(redisResolver, "reset-tfa", 10, 15*time.Minute), middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/reset-tfa", usersHandler.ResetTfa)
 
 			// Docker inventory (can_view_hosts for read, can_manage_docker for delete).
-			// Gated by the docker module (Plus tier).
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/dashboard", dockerHandler.Dashboard)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/containers", dockerHandler.ListContainers)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/containers/{id}", dockerHandler.GetContainer)
