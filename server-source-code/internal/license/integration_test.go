@@ -339,3 +339,29 @@ func TestRollingTheClockBackCannotReviveAnExpiredFile(t *testing.T) {
 		t.Fatal("upload after release revived the expired licence")
 	}
 }
+
+func TestCacheRevisionCheckIsRaceFree(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, _ := cappedService(t, d, 10, licfmt.OverLimitWarn)
+	ctx := hostctx.WithDB(context.Background(), d)
+	base := time.Now()
+	var tick int64
+	svc.now = func() time.Time { return base.Add(time.Duration(atomic.AddInt64(&tick, 1)) * time.Second) }
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if svc.Has(ctx, "macos") != ModuleActive {
+					t.Error("macos not active")
+					return
+				}
+				if j%5 == 0 {
+					svc.EvictHost("")
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}

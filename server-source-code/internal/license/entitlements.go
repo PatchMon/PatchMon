@@ -92,7 +92,11 @@ func (s *Service) verified(ctx context.Context, host string) Verified {
 func (s *Service) verifiedErr(ctx context.Context, host string) (Verified, error) {
 	now := s.now().UTC()
 	s.mu.Lock()
-	e := s.cache[host]
+	var e *cacheEntry
+	if c := s.cache[host]; c != nil {
+		snap := *c
+		e = &snap
+	}
 	s.mu.Unlock()
 	if e != nil && now.Before(e.v.Recompute) {
 		if now.Sub(e.checkedAt) < revisionCheckEvery {
@@ -100,8 +104,11 @@ func (s *Service) verifiedErr(ctx context.Context, host string) (Verified, error
 		}
 		rev, err := s.store.Revision(ctx)
 		if err == nil && rev == e.revision {
-			s.mu.Lock()
 			e.checkedAt = now
+			s.mu.Lock()
+			if c := s.cache[host]; c != nil && c.revision == e.revision {
+				s.cache[host] = e
+			}
 			s.mu.Unlock()
 			return e.v, nil
 		}
