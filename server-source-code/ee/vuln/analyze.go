@@ -32,6 +32,13 @@ type plannedItem struct {
 	exposed       bool
 	candidate     string
 	changelogCVEs map[string]bool
+	owners        []owner
+}
+
+// owner is one running binary that carries an unmanaged component.
+type owner struct {
+	path    string
+	exposed bool
 }
 
 type cachedHit struct {
@@ -213,13 +220,28 @@ func planItems(inv *Inventory) []plannedItem {
 	}
 
 	var out []plannedItem
-	seen := map[string]bool{}
+	index := map[string]int{}
 	add := func(it plannedItem) {
-		if it.key == "" || seen[it.key] {
+		if it.key == "" {
 			return
 		}
-		seen[it.key] = true
-		out = append(out, it)
+		i, ok := index[it.key]
+		if !ok {
+			index[it.key] = len(out)
+			out = append(out, it)
+			return
+		}
+		if it.role != roleUnmanaged || out[i].role != roleUnmanaged {
+			return
+		}
+		for _, o := range it.owners {
+			j := slices.IndexFunc(out[i].owners, func(x owner) bool { return x.path == o.path })
+			if j < 0 {
+				out[i].owners = append(out[i].owners, o)
+			} else if o.exposed {
+				out[i].owners[j].exposed = true
+			}
+		}
 	}
 	installedServers := map[string]bool{}
 	for _, p := range inv.Packages {
@@ -281,10 +303,10 @@ func planItems(inv *Inventory) []plannedItem {
 		exposed := exposedPID[u.PID]
 		for _, purl := range u.PURLs {
 			name, ver := parsePURL(purl)
-			add(plannedItem{key: purl, kind: "purl", role: roleUnmanaged, pkg: name, sourcePkg: u.Path, installed: ver, family: purlFamily(purl), exposed: exposed})
+			add(plannedItem{key: purl, kind: "purl", role: roleUnmanaged, pkg: name, sourcePkg: u.Path, installed: ver, family: purlFamily(purl), exposed: exposed, owners: []owner{{u.Path, exposed}}})
 		}
 		if u.CPE != "" {
-			add(plannedItem{key: u.CPE, kind: "cpe", role: roleUnmanaged, pkg: u.Process, sourcePkg: u.Path, installed: u.Version, family: "generic", exposed: exposed})
+			add(plannedItem{key: u.CPE, kind: "cpe", role: roleUnmanaged, pkg: u.Process, sourcePkg: u.Path, installed: u.Version, family: "generic", exposed: exposed, owners: []owner{{u.Path, exposed}}})
 		}
 	}
 	for _, w := range inv.Websites {
@@ -390,7 +412,8 @@ func compareFamily(family string) string {
 }
 
 // classify turns cached hits into host vulnerability rows; newestKernel is the version of a newer installed, not running, kernel.
-func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel string) []vulnRow {
+// A CVE named only by a changelog becomes a row when known is nil or holds it, so ids the CVE service does not know are left out.
+func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel string, known map[string]bool) []vulnRow {
 	var rows []vulnRow
 	seen := map[string]bool{}
 	for _, it := range items {
@@ -406,15 +429,14 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 		case roleWebsite:
 			source = "website"
 		}
+		owners := it.owners
+		if len(owners) == 0 {
+			owners = []owner{{it.sourcePkg, it.exposed}}
+		}
+		fam := compareFamily(it.family)
 		matched := map[string]bool{}
 		for _, h := range hits[it.key] {
-			k := h.ID + "\x00" + it.pkg
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
 			matched[h.ID] = true
-			fam := compareFamily(it.family)
 			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
 			status := statusNoFix
 			distro := it.role == rolePackage || it.role == roleKernelRunning
@@ -427,14 +449,24 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 				status = statusFixable
 			case fixed != "" && (it.role == roleUnmanaged || it.role == roleWebsite):
 				status = statusFixable
-			case distro && len(h.Fixed) == 0:
+			case distro && fixed == "":
 				status = statusUnconfirmed
 			}
-			rows = append(rows, vulnRow{CVE: h.ID, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: fixed, Candidate: it.candidate, Source: source, Status: status, Exposed: it.exposed})
+			for _, o := range owners {
+				k := h.ID + "\x00" + it.pkg
+				if it.role == roleUnmanaged {
+					k += "\x00" + o.path
+				}
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				rows = append(rows, vulnRow{CVE: h.ID, Package: it.pkg, SourcePkg: o.path, Installed: it.installed, Fixed: fixed, Candidate: it.candidate, Source: source, Status: status, Exposed: o.exposed})
+			}
 		}
 		for cve := range it.changelogCVEs {
 			k := cve + "\x00" + it.pkg
-			if it.candidate == "" || matched[cve] || seen[k] {
+			if it.candidate == "" || matched[cve] || seen[k] || (known != nil && !known[cve]) {
 				continue
 			}
 			seen[k] = true
@@ -445,7 +477,10 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 		if c := strings.Compare(a.CVE, b.CVE); c != 0 {
 			return c
 		}
-		return strings.Compare(a.Package, b.Package)
+		if c := strings.Compare(a.Package, b.Package); c != 0 {
+			return c
+		}
+		return strings.Compare(a.SourcePkg, b.SourcePkg)
 	})
 	return rows
 }

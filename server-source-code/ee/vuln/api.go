@@ -173,7 +173,7 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to record scan")
 		return
 	}
-	task, err := newMatchTask(host.ID, scanID, hostctx.TenantHostKey(ctx))
+	task, err := newMatchTask(matchPayload{HostID: host.ID, ScanID: scanID, Host: hostctx.TenantHostKey(ctx)})
 	if err == nil && a.d.Queue != nil {
 		_, err = a.d.Queue.EnqueueContext(ctx, task)
 	}
@@ -524,16 +524,44 @@ func (a *api) fetchFull(r *http.Request, id string) (json.RawMessage, *lookupUsa
 	if err != nil {
 		return nil, nil, err
 	}
+	logID, err := a.reserveLookup(r, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	full, usage, err := a.cve.vuln(r.Context(), cred, id)
+	if err != nil {
+		_ = a.q(r).DeleteVulnLookup(context.WithoutCancel(r.Context()), logID)
+	}
+	return full, usage, err
+}
+
+// reserveLookup records a full fetch in the lookup log under a per-context lock, so parallel fetches cannot all pass the monthly limit.
+func (a *api) reserveLookup(r *http.Request, id string) (int64, error) {
+	ctx := r.Context()
+	d := a.d.DB.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := d.Queries.WithTx(tx)
+	if err := q.LockVulnLookups(ctx); err != nil {
+		return 0, err
+	}
 	if lim, ok := a.limit(r, "pmvas_lookups_month"); ok {
-		n, err := a.q(r).CountVulnFullLookupsThisMonth(r.Context())
+		n, err := q.CountVulnLookupsThisMonth(ctx)
 		if err != nil {
-			return nil, nil, err
+			return 0, err
 		}
 		if n >= int64(lim) && a.overLimitBlocks(r, "pmvas_lookups_month", lim) {
-			return nil, nil, errLookupsExhausted
+			return 0, errLookupsExhausted
 		}
 	}
-	return a.cve.vuln(r.Context(), cred, id)
+	logID, err := q.InsertVulnLookup(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	return logID, tx.Commit(ctx)
 }
 
 func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
@@ -719,7 +747,7 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 			skip(s, "not_linux")
 			continue
 		}
-		if hasHostLimit && !s.Scanned && scanned >= int64(hostLimit) {
+		if hasHostLimit && !s.HasSlot && scanned >= int64(hostLimit) {
 			skip(s, "host_limit")
 			continue
 		}

@@ -29,7 +29,10 @@ WHERE id = @id;
 
 -- name: FailStaleVulnScans :exec
 UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = 'Matching did not finish'
-WHERE status = 'matching' AND started_at < @before;
+WHERE status = 'matching' AND COALESCE(touched_at, started_at) < @before;
+
+-- name: TouchVulnScan :exec
+UPDATE vuln_scans SET touched_at = NOW() WHERE id = @id AND status = 'matching';
 
 -- name: ListVulnScans :many
 SELECT s.id, s.host_id, h.friendly_name AS hostname, s.trigger, s.status, s.started_at, s.finished_at,
@@ -116,7 +119,7 @@ FROM (SELECT unnest(@cve_ids::text[]) AS cve_id, unnest(@package_names::text[]) 
              unnest(@source_packages::text[]) AS source_package, unnest(@installed_versions::text[]) AS installed_version,
              unnest(@fixed_versions::text[]) AS fixed_version, unnest(@candidate_versions::text[]) AS candidate_version,
              unnest(@sources::text[]) AS source, unnest(@statuses::text[]) AS status, unnest(@exposed::bool[]) AS exposed) v
-ON CONFLICT (host_id, cve_id, package_name) DO UPDATE SET
+ON CONFLICT (host_id, cve_id, package_name, source_package) DO UPDATE SET
     source_package = EXCLUDED.source_package,
     installed_version = EXCLUDED.installed_version,
     fixed_version = EXCLUDED.fixed_version,
@@ -182,10 +185,10 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
 -- name: UpsertVulnHostState :exec
 INSERT INTO vuln_host_state (host_id, risk, cves, critical, high, medium, low, kev, fixable, no_fix, reboot,
                              exposed, firewall_backend, firewall_active, reboot_required, findings, unconfirmed,
-                             kernel_running, kernel_candidate, kernel_cves_running, kernel_cves_candidate, last_scan_at)
+                             kernel_running, kernel_candidate, kernel_cves_running, kernel_cves_candidate, last_scan_at, matched_at)
 VALUES (@host_id, @risk, @cves, @critical, @high, @medium, @low, @kev, @fixable, @no_fix, @reboot,
         @exposed, @firewall_backend, @firewall_active, @reboot_required, @findings, @unconfirmed,
-        @kernel_running, @kernel_candidate, @kernel_cves_running, @kernel_cves_candidate, NOW())
+        @kernel_running, @kernel_candidate, @kernel_cves_running, @kernel_cves_candidate, NOW(), NOW())
 ON CONFLICT (host_id) DO UPDATE SET
     risk = EXCLUDED.risk,
     cves = EXCLUDED.cves,
@@ -207,11 +210,12 @@ ON CONFLICT (host_id) DO UPDATE SET
     kernel_candidate = EXCLUDED.kernel_candidate,
     kernel_cves_running = EXCLUDED.kernel_cves_running,
     kernel_cves_candidate = EXCLUDED.kernel_cves_candidate,
-    last_scan_at = NOW();
+    last_scan_at = NOW(),
+    matched_at = NOW();
 
 -- name: ListVulnHostStates :many
 SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.api_id, h.status AS host_status,
-       (s.host_id IS NOT NULL)::bool AS scanned,
+       (s.matched_at IS NOT NULL)::bool AS scanned, (s.host_id IS NOT NULL)::bool AS has_slot,
        COALESCE(s.risk, 0)::real AS risk, COALESCE(s.cves, 0)::int AS cves, COALESCE(s.critical, 0)::int AS critical,
        COALESCE(s.high, 0)::int AS high, COALESCE(s.medium, 0)::int AS medium, COALESCE(s.low, 0)::int AS low,
        COALESCE(s.kev, 0)::int AS kev, COALESCE(s.fixable, 0)::int AS fixable, COALESCE(s.no_fix, 0)::int AS no_fix,
@@ -221,10 +225,10 @@ SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.
        COALESCE(s.unconfirmed, 0)::int AS unconfirmed,
        COALESCE(s.kernel_running, '')::text AS kernel_running, COALESCE(s.kernel_candidate, '')::text AS kernel_candidate,
        COALESCE(s.kernel_cves_running, 0)::int AS kernel_cves_running, COALESCE(s.kernel_cves_candidate, 0)::int AS kernel_cves_candidate,
-       s.last_scan_at
+       s.matched_at AS last_scan_at
 FROM hosts h
 LEFT JOIN vuln_host_state s ON s.host_id = h.id
-ORDER BY COALESCE(s.risk, -1) DESC, h.friendly_name;
+ORDER BY CASE WHEN s.matched_at IS NULL THEN -1 ELSE s.risk END DESC, h.friendly_name;
 
 -- name: CountVulnScannedHosts :one
 SELECT COUNT(*) FROM vuln_host_state;
@@ -285,8 +289,8 @@ SELECT id FROM vuln_scans WHERE host_id = @host_id ORDER BY started_at DESC, id 
 -- name: LockVulnHost :exec
 SELECT pg_advisory_xact_lock(hashtext('vuln-host:' || @host_id::text));
 
--- name: LockVulnFetch :exec
-SELECT pg_advisory_xact_lock(7243150917204553);
+-- name: TryLockVulnFetch :one
+SELECT pg_try_advisory_xact_lock(7243150917204553)::bool;
 
 -- name: SetVulnManualRequest :exec
 INSERT INTO vuln_manual_requests (host_id, requested_at) VALUES (@host_id, NOW())
@@ -296,6 +300,21 @@ ON CONFLICT (host_id) DO UPDATE SET requested_at = NOW();
 WITH d AS (DELETE FROM vuln_manual_requests WHERE host_id = @host_id RETURNING requested_at)
 SELECT EXISTS (SELECT 1 FROM d WHERE requested_at > NOW() - INTERVAL '2 hours')::bool;
 
--- name: CountVulnFullLookupsThisMonth :one
-SELECT COUNT(*) FROM vuln_cves WHERE full_fetched_at >= date_trunc('month', NOW());
+-- name: LockVulnLookups :exec
+SELECT pg_advisory_xact_lock(7243150917204554);
 
+-- name: CountVulnLookupsThisMonth :one
+SELECT COUNT(*) FROM vuln_lookup_log WHERE fetched_at >= date_trunc('month', NOW());
+
+-- name: InsertVulnLookup :one
+INSERT INTO vuln_lookup_log (cve_id) VALUES (@cve_id) RETURNING id;
+
+-- name: DeleteVulnLookup :exec
+DELETE FROM vuln_lookup_log WHERE id = @id;
+
+-- name: PruneVulnLookupLog :exec
+DELETE FROM vuln_lookup_log WHERE fetched_at < date_trunc('month', NOW()) - INTERVAL '1 month';
+
+
+-- name: ListKnownVulnCveIDs :many
+SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND doc <> '{}'::jsonb;

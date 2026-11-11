@@ -1147,3 +1147,16 @@ CREATE TABLE IF NOT EXISTS vuln_manual_requests (
     host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
     requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- CVE threat map (EE migration 000007)
+ALTER TABLE vuln_scans ADD COLUMN IF NOT EXISTS touched_at TIMESTAMPTZ;
+ALTER TABLE vuln_host_state ADD COLUMN IF NOT EXISTS matched_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS vuln_lookup_log (
+    id BIGSERIAL PRIMARY KEY,
+    cve_id TEXT NOT NULL,
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS vuln_lookup_log_fetched_idx ON vuln_lookup_log (fetched_at);
+ALTER TABLE host_vulnerabilities DROP CONSTRAINT IF EXISTS host_vulnerabilities_pkey;
+ALTER TABLE host_vulnerabilities ADD CONSTRAINT host_vulnerabilities_pkey PRIMARY KEY (host_id, cve_id, package_name, source_package);

@@ -169,7 +169,7 @@ type Querier interface {
 	CountUsersByRole(ctx context.Context, role string) (int64, error)
 	CountVolumes(ctx context.Context, arg CountVolumesParams) (int32, error)
 	CountVolumesByHostID(ctx context.Context, hostID string) (int32, error)
-	CountVulnFullLookupsThisMonth(ctx context.Context) (int64, error)
+	CountVulnLookupsThisMonth(ctx context.Context) (int64, error)
 	CountVulnScannedHosts(ctx context.Context) (int64, error)
 	CountVulnScans(ctx context.Context, hostID *string) (int64, error)
 	// Counts pending Windows Updates for a host (for dashboard/stats).
@@ -250,6 +250,7 @@ type Querier interface {
 	DeleteStaleVolumes(ctx context.Context, arg DeleteStaleVolumesParams) error
 	DeleteUser(ctx context.Context, id string) error
 	DeleteVolume(ctx context.Context, id string) error
+	DeleteVulnLookup(ctx context.Context, id int64) error
 	DisableTfa(ctx context.Context, id string) error
 	DismissHostIdentityConflict(ctx context.Context, id string) (int64, error)
 	EnsureLicenseStateRow(ctx context.Context) error
@@ -520,6 +521,7 @@ type Querier interface {
 	// "—" for them). agent_execution_ms is the agent-side data-collection time
 	// shipped on the wire; nullable for older agents.
 	InsertUpdateHistory(ctx context.Context, arg InsertUpdateHistoryParams) error
+	InsertVulnLookup(ctx context.Context, cveID string) (int64, error)
 	InsertVulnScan(ctx context.Context, arg InsertVulnScanParams) error
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	LicenseSeatLock(ctx context.Context) error
@@ -557,6 +559,7 @@ type Querier interface {
 	ListHostsPaginated(ctx context.Context, arg ListHostsPaginatedParams) ([]ListHostsPaginatedRow, error)
 	ListImages(ctx context.Context, arg ListImagesParams) ([]DockerImage, error)
 	ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryByApiIDParams) ([]JobHistory, error)
+	ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
@@ -610,9 +613,9 @@ type Querier interface {
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
-	LockVulnFetch(ctx context.Context) error
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
+	LockVulnLookups(ctx context.Context) error
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 	// so progress chunks the agent appended between our read and write are preserved.
 	// Same status guard as UpdatePatchRunCancelled.
@@ -638,6 +641,7 @@ type Querier interface {
 	PruneLicenseDocuments(ctx context.Context) error
 	PruneOrphanVulnCves(ctx context.Context, before pgtype.Timestamptz) error
 	PruneSeatLedger(ctx context.Context) error
+	PruneVulnLookupLog(ctx context.Context) error
 	PruneVulnMatchCache(ctx context.Context, before pgtype.Timestamptz) error
 	PruneVulnRiskHistory(ctx context.Context) error
 	PruneVulnScanRequests(ctx context.Context) error
@@ -675,6 +679,8 @@ type Querier interface {
 	TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error
 	TouchTrustedDeviceLastUsed(ctx context.Context, arg TouchTrustedDeviceLastUsedParams) error
 	TouchVulnCveStubs(ctx context.Context, ids []string) error
+	TouchVulnScan(ctx context.Context, id string) error
+	TryLockVulnFetch(ctx context.Context) (bool, error)
 	UpdateAlert(ctx context.Context, id string) error
 	UpdateAlertAssignment(ctx context.Context, arg UpdateAlertAssignmentParams) error
 	UpdateAlertResolved(ctx context.Context, arg UpdateAlertResolvedParams) error

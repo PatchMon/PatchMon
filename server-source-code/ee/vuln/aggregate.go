@@ -165,7 +165,7 @@ func aggregatePackages(rows []db.ListAllHostVulnerabilitiesRow) []*packageAgg {
 		}
 		if r.FixedVersion != nil && *r.FixedVersion != "" {
 			fv := *r.FixedVersion
-			if p.FixVersion == nil || compareVersions("deb", fv, *p.FixVersion) > 0 {
+			if p.FixVersion == nil || compareVersions(rowFamily(r), fv, *p.FixVersion) > 0 {
 				p.FixVersion = &fv
 			}
 		}
@@ -246,12 +246,21 @@ type actionGroup struct {
 	cves     map[string]db.ListAllHostVulnerabilitiesRow
 	hosts    map[string]string
 	pkgs     map[string]bool
+	targets  map[string]bool
 	exposed  bool
+	fixKnown bool
 	maxFixed string
 }
 
+func rowFamily(r db.ListAllHostVulnerabilitiesRow) string {
+	if r.Source == "unmanaged" {
+		return "golang"
+	}
+	return "deb"
+}
+
 func newGroup() *actionGroup {
-	return &actionGroup{cves: map[string]db.ListAllHostVulnerabilitiesRow{}, hosts: map[string]string{}, pkgs: map[string]bool{}}
+	return &actionGroup{cves: map[string]db.ListAllHostVulnerabilitiesRow{}, hosts: map[string]string{}, pkgs: map[string]bool{}, targets: map[string]bool{}}
 }
 
 func (g *actionGroup) add(r db.ListAllHostVulnerabilitiesRow) {
@@ -269,11 +278,13 @@ func (g *actionGroup) add(r db.ListAllHostVulnerabilitiesRow) {
 	} else if r.FixedVersion != nil {
 		target = *r.FixedVersion
 	}
-	fam := "deb"
-	if r.Source == "unmanaged" {
-		fam = "golang"
+	if r.FixedVersion != nil && *r.FixedVersion != "" {
+		g.fixKnown = true
 	}
-	if target != "" && (g.maxFixed == "" || compareVersions(fam, target, g.maxFixed) > 0) {
+	if target != "" {
+		g.targets[target] = true
+	}
+	if target != "" && (g.maxFixed == "" || compareVersions(rowFamily(r), target, g.maxFixed) > 0) {
 		g.maxFixed = target
 	}
 }
@@ -432,7 +443,10 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 		a.CanPatch = true
 		a.Priority = cvePriority(a, g.maxSeverity())
 		target := ""
-		if g.maxFixed != "" {
+		switch {
+		case len(g.targets) > 1:
+			target = " to each host's candidate version"
+		case g.maxFixed != "":
 			target = " to " + g.maxFixed
 		}
 		a.Title = fmt.Sprintf("Upgrade %s%s on %s", name, target, plural(a.Impact.Hosts, "host", "hosts"))
@@ -450,6 +464,10 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 		}
 		a.Title = fmt.Sprintf("Mitigate %s in %s (no fix available)", plural(a.Impact.CVEs, "CVE", "CVEs"), name)
 		a.Why = impactWhy(a) + " with no fixed version in the configured repositories. Limit network exposure, disable the affected feature or remove the package if it is not needed."
+		if g.fixKnown {
+			a.Title = fmt.Sprintf("Mitigate %s in %s (fix not offered by the host's repositories)", plural(a.Impact.CVEs, "CVE", "CVEs"), name)
+			a.Why = impactWhy(a) + ". A fixed version exists upstream, but the configured repositories do not offer it: refresh the package lists, enable the security or ESM repository, or limit network exposure until it arrives."
+		}
 		out = append(out, a)
 	}
 	for path, g := range unmanaged {

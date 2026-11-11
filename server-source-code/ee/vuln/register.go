@@ -2,6 +2,9 @@
 package vuln
 
 import (
+	"context"
+	"net/http"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -16,12 +19,17 @@ const Module = "pmvas"
 // Register installs the module's routes and matching task.
 func Register(lic *license.Service) {
 	client := newCVEAPIClient()
+	if lic != nil {
+		client.usage = func(ctx context.Context, h http.Header) {
+			_ = lic.RecordPoolUsage(ctx, "pmvas_lookups_month", h)
+		}
+	}
 	queue.RegisterModuleTask(queue.ModuleTask{
 		Type:   taskMatch,
 		Queue:  queueVuln,
 		Weight: 1,
 		Handler: func(o queue.MuxOpts) asynq.Handler {
-			return &matcher{defaultDB: o.DB, poolCache: o.PoolCache, lic: lic, api: client, log: o.Log}
+			return &matcher{defaultDB: o.DB, poolCache: o.PoolCache, lic: lic, api: client, queue: o.QueueClient, log: o.Log}
 		},
 	})
 	server.RegisterModuleRoutes(server.ModuleRoutes{

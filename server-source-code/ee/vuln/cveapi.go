@@ -17,16 +17,20 @@ import (
 const (
 	defaultCVEAPIURL = "https://api.cve.ms"
 	maxMatchItems    = 200
-	maxResponseBytes = 16 << 20
+	maxResponseBytes = 8 << 20
 	maxVulnsPerItem  = 200
 )
+
+var errResponseTooLarge = errors.New("cveapi response is over the size cap")
 
 var errNoCredentials = errors.New("no cveapi credentials: set CVEAPI_API_KEY or activate an online licence with the pmvas module")
 
 type cveapiClient struct {
-	base   string
-	apiKey string
-	http   *http.Client
+	base      string
+	apiKey    string
+	http      *http.Client
+	respLimit int
+	usage     func(ctx context.Context, h http.Header)
 }
 
 func newCVEAPIClient() *cveapiClient {
@@ -198,12 +202,19 @@ func (c *cveapiClient) doH(ctx context.Context, cred credential, method, path st
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if c.usage != nil && resp.Header.Get("X-Lookups-Used") != "" {
+		c.usage(ctx, resp.Header)
+	}
+	limit := c.respLimit
+	if limit <= 0 {
+		limit = maxResponseBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > maxResponseBytes {
-		return resp.Header, fmt.Errorf("cveapi response is larger than %d bytes", maxResponseBytes)
+	if len(raw) > limit {
+		return resp.Header, fmt.Errorf("%w (%d bytes)", errResponseTooLarge, limit)
 	}
 	if resp.StatusCode/100 != 2 {
 		msg := string(raw)

@@ -134,7 +134,7 @@ func TestClassify(t *testing.T) {
 		"pkg:deb/ubuntu/linux-image-6.8.0-142-generic@6.8.0-142.142": {{ID: "CVE-2026-11"}},
 		"pkg:golang/golang.org/x/text@v0.3.7":                        {{ID: "CVE-2022-32149", Fixed: []string{"0.3.8"}}},
 	}
-	rows := classify(items, hits, "6.8.0-142.142")
+	rows := classify(items, hits, "6.8.0-142.142", nil)
 	got := map[string]string{}
 	for _, r := range rows {
 		got[r.CVE] = r.Status
@@ -161,7 +161,7 @@ func TestKernelCandidateFromMeta(t *testing.T) {
 	inv.PendingFixCVEs = append(inv.PendingFixCVEs, PendingFix{Package: "linux-image-virtual", CandidateVersion: "6.8.0.149.149"})
 	items := planItems(inv)
 	hits := map[string][]cachedHit{"pkg:deb/ubuntu/linux-image-6.8.0-100-generic@6.8.0-100.100": {{ID: "CVE-2026-20", Fixed: []string{"6.8.0-149.149"}}}}
-	for _, r := range classify(items, hits, "") {
+	for _, r := range classify(items, hits, "", nil) {
 		if r.CVE == "CVE-2026-20" {
 			if r.Status != statusFixable || r.Candidate != "6.8.0-149.149" {
 				t.Fatalf("kernel fix through the meta package: %+v", r)
@@ -271,7 +271,7 @@ func TestOpenEndedAndKernelChangelog(t *testing.T) {
 		"pkg:deb/ubuntu/linux-image-6.8.0-100-generic@6.8.0-100.100": {{ID: "CVE-2026-41", Range: "*"}, {ID: "CVE-2026-43", Range: "*"}},
 	}
 	got := map[string]vulnRow{}
-	for _, r := range classify(items, hits, "") {
+	for _, r := range classify(items, hits, "", nil) {
 		got[r.CVE] = r
 	}
 	want := map[string]string{"CVE-2026-31": statusFixable, "CVE-2026-32": statusUnconfirmed, "CVE-2026-41": statusFixable, "CVE-2026-42": statusFixable, "CVE-2026-43": statusUnconfirmed}

@@ -34,12 +34,12 @@ func (q *Queries) ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotPa
 	return count, err
 }
 
-const countVulnFullLookupsThisMonth = `-- name: CountVulnFullLookupsThisMonth :one
-SELECT COUNT(*) FROM vuln_cves WHERE full_fetched_at >= date_trunc('month', NOW())
+const countVulnLookupsThisMonth = `-- name: CountVulnLookupsThisMonth :one
+SELECT COUNT(*) FROM vuln_lookup_log WHERE fetched_at >= date_trunc('month', NOW())
 `
 
-func (q *Queries) CountVulnFullLookupsThisMonth(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countVulnFullLookupsThisMonth)
+func (q *Queries) CountVulnLookupsThisMonth(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countVulnLookupsThisMonth)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -96,9 +96,18 @@ func (q *Queries) DeleteStaleHostVulnerabilities(ctx context.Context, arg Delete
 	return err
 }
 
+const deleteVulnLookup = `-- name: DeleteVulnLookup :exec
+DELETE FROM vuln_lookup_log WHERE id = $1
+`
+
+func (q *Queries) DeleteVulnLookup(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteVulnLookup, id)
+	return err
+}
+
 const failStaleVulnScans = `-- name: FailStaleVulnScans :exec
 UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = 'Matching did not finish'
-WHERE status = 'matching' AND started_at < $1
+WHERE status = 'matching' AND COALESCE(touched_at, started_at) < $1
 `
 
 func (q *Queries) FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error {
@@ -270,6 +279,17 @@ func (q *Queries) IncrementVulnScanRequest(ctx context.Context, hostID string) (
 	var count int32
 	err := row.Scan(&count)
 	return count, err
+}
+
+const insertVulnLookup = `-- name: InsertVulnLookup :one
+INSERT INTO vuln_lookup_log (cve_id) VALUES ($1) RETURNING id
+`
+
+func (q *Queries) InsertVulnLookup(ctx context.Context, cveID string) (int64, error) {
+	row := q.db.QueryRow(ctx, insertVulnLookup, cveID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertVulnScan = `-- name: InsertVulnScan :exec
@@ -584,6 +604,30 @@ func (q *Queries) ListHostVulnerabilities(ctx context.Context, hostID string) ([
 	return items, nil
 }
 
+const listKnownVulnCveIDs = `-- name: ListKnownVulnCveIDs :many
+SELECT id FROM vuln_cves WHERE id = ANY($1::text[]) AND doc <> '{}'::jsonb
+`
+
+func (q *Queries) ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listKnownVulnCveIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVulnCveInfo = `-- name: ListVulnCveInfo :many
 SELECT id, severity, epss, kev FROM vuln_cves WHERE id = ANY($1::text[])
 `
@@ -622,7 +666,7 @@ func (q *Queries) ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVuln
 
 const listVulnHostStates = `-- name: ListVulnHostStates :many
 SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.api_id, h.status AS host_status,
-       (s.host_id IS NOT NULL)::bool AS scanned,
+       (s.matched_at IS NOT NULL)::bool AS scanned, (s.host_id IS NOT NULL)::bool AS has_slot,
        COALESCE(s.risk, 0)::real AS risk, COALESCE(s.cves, 0)::int AS cves, COALESCE(s.critical, 0)::int AS critical,
        COALESCE(s.high, 0)::int AS high, COALESCE(s.medium, 0)::int AS medium, COALESCE(s.low, 0)::int AS low,
        COALESCE(s.kev, 0)::int AS kev, COALESCE(s.fixable, 0)::int AS fixable, COALESCE(s.no_fix, 0)::int AS no_fix,
@@ -632,10 +676,10 @@ SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.
        COALESCE(s.unconfirmed, 0)::int AS unconfirmed,
        COALESCE(s.kernel_running, '')::text AS kernel_running, COALESCE(s.kernel_candidate, '')::text AS kernel_candidate,
        COALESCE(s.kernel_cves_running, 0)::int AS kernel_cves_running, COALESCE(s.kernel_cves_candidate, 0)::int AS kernel_cves_candidate,
-       s.last_scan_at
+       s.matched_at AS last_scan_at
 FROM hosts h
 LEFT JOIN vuln_host_state s ON s.host_id = h.id
-ORDER BY COALESCE(s.risk, -1) DESC, h.friendly_name
+ORDER BY CASE WHEN s.matched_at IS NULL THEN -1 ELSE s.risk END DESC, h.friendly_name
 `
 
 type ListVulnHostStatesRow struct {
@@ -646,6 +690,7 @@ type ListVulnHostStatesRow struct {
 	ApiID               string             `json:"api_id"`
 	HostStatus          string             `json:"host_status"`
 	Scanned             bool               `json:"scanned"`
+	HasSlot             bool               `json:"has_slot"`
 	Risk                float32            `json:"risk"`
 	Cves                int32              `json:"cves"`
 	Critical            int32              `json:"critical"`
@@ -686,6 +731,7 @@ func (q *Queries) ListVulnHostStates(ctx context.Context) ([]ListVulnHostStatesR
 			&i.ApiID,
 			&i.HostStatus,
 			&i.Scanned,
+			&i.HasSlot,
 			&i.Risk,
 			&i.Cves,
 			&i.Critical,
@@ -857,15 +903,6 @@ func (q *Queries) ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([
 	return items, nil
 }
 
-const lockVulnFetch = `-- name: LockVulnFetch :exec
-SELECT pg_advisory_xact_lock(7243150917204553)
-`
-
-func (q *Queries) LockVulnFetch(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockVulnFetch)
-	return err
-}
-
 const lockVulnHost = `-- name: LockVulnHost :exec
 SELECT pg_advisory_xact_lock(hashtext('vuln-host:' || $1::text))
 `
@@ -884,6 +921,15 @@ func (q *Queries) LockVulnHostSlots(ctx context.Context) error {
 	return err
 }
 
+const lockVulnLookups = `-- name: LockVulnLookups :exec
+SELECT pg_advisory_xact_lock(7243150917204554)
+`
+
+func (q *Queries) LockVulnLookups(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockVulnLookups)
+	return err
+}
+
 const pruneOrphanVulnCves = `-- name: PruneOrphanVulnCves :exec
 DELETE FROM vuln_cves c
 WHERE c.fetched_at < $1
@@ -892,6 +938,15 @@ WHERE c.fetched_at < $1
 
 func (q *Queries) PruneOrphanVulnCves(ctx context.Context, before pgtype.Timestamptz) error {
 	_, err := q.db.Exec(ctx, pruneOrphanVulnCves, before)
+	return err
+}
+
+const pruneVulnLookupLog = `-- name: PruneVulnLookupLog :exec
+DELETE FROM vuln_lookup_log WHERE fetched_at < date_trunc('month', NOW()) - INTERVAL '1 month'
+`
+
+func (q *Queries) PruneVulnLookupLog(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, pruneVulnLookupLog)
 	return err
 }
 
@@ -978,6 +1033,26 @@ func (q *Queries) TouchVulnCveStubs(ctx context.Context, ids []string) error {
 	return err
 }
 
+const touchVulnScan = `-- name: TouchVulnScan :exec
+UPDATE vuln_scans SET touched_at = NOW() WHERE id = $1 AND status = 'matching'
+`
+
+func (q *Queries) TouchVulnScan(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, touchVulnScan, id)
+	return err
+}
+
+const tryLockVulnFetch = `-- name: TryLockVulnFetch :one
+SELECT pg_try_advisory_xact_lock(7243150917204553)::bool
+`
+
+func (q *Queries) TryLockVulnFetch(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockVulnFetch)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const upsertHostFinding = `-- name: UpsertHostFinding :exec
 INSERT INTO host_security_findings (host_id, kind, ref, severity, title, detail, data, first_seen, last_seen)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
@@ -1023,7 +1098,7 @@ FROM (SELECT unnest($3::text[]) AS cve_id, unnest($4::text[]) AS package_name,
              unnest($5::text[]) AS source_package, unnest($6::text[]) AS installed_version,
              unnest($7::text[]) AS fixed_version, unnest($8::text[]) AS candidate_version,
              unnest($9::text[]) AS source, unnest($10::text[]) AS status, unnest($11::bool[]) AS exposed) v
-ON CONFLICT (host_id, cve_id, package_name) DO UPDATE SET
+ON CONFLICT (host_id, cve_id, package_name, source_package) DO UPDATE SET
     source_package = EXCLUDED.source_package,
     installed_version = EXCLUDED.installed_version,
     fixed_version = EXCLUDED.fixed_version,
@@ -1124,10 +1199,10 @@ func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) er
 const upsertVulnHostState = `-- name: UpsertVulnHostState :exec
 INSERT INTO vuln_host_state (host_id, risk, cves, critical, high, medium, low, kev, fixable, no_fix, reboot,
                              exposed, firewall_backend, firewall_active, reboot_required, findings, unconfirmed,
-                             kernel_running, kernel_candidate, kernel_cves_running, kernel_cves_candidate, last_scan_at)
+                             kernel_running, kernel_candidate, kernel_cves_running, kernel_cves_candidate, last_scan_at, matched_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
         $12, $13, $14, $15, $16, $17,
-        $18, $19, $20, $21, NOW())
+        $18, $19, $20, $21, NOW(), NOW())
 ON CONFLICT (host_id) DO UPDATE SET
     risk = EXCLUDED.risk,
     cves = EXCLUDED.cves,
@@ -1149,7 +1224,8 @@ ON CONFLICT (host_id) DO UPDATE SET
     kernel_candidate = EXCLUDED.kernel_candidate,
     kernel_cves_running = EXCLUDED.kernel_cves_running,
     kernel_cves_candidate = EXCLUDED.kernel_cves_candidate,
-    last_scan_at = NOW()
+    last_scan_at = NOW(),
+    matched_at = NOW()
 `
 
 type UpsertVulnHostStateParams struct {

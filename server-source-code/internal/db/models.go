@@ -967,6 +967,7 @@ type VulnHostState struct {
 	KernelCvesCandidate int32              `json:"kernel_cves_candidate"`
 	LastScanAt          pgtype.Timestamptz `json:"last_scan_at"`
 	Unconfirmed         int32              `json:"unconfirmed"`
+	MatchedAt           pgtype.Timestamptz `json:"matched_at"`
 }
 
 type VulnInventory struct {
@@ -975,6 +976,12 @@ type VulnInventory struct {
 	ReceivedAt   pgtype.Timestamptz `json:"received_at"`
 	AgentVersion string             `json:"agent_version"`
 	Inventory    []byte             `json:"inventory"`
+}
+
+type VulnLookupLog struct {
+	ID        int64              `json:"id"`
+	CveID     string             `json:"cve_id"`
+	FetchedAt pgtype.Timestamptz `json:"fetched_at"`
 }
 
 type VulnManualRequest struct {
@@ -1013,6 +1020,7 @@ type VulnScan struct {
 	CvesFound       int32              `json:"cves_found"`
 	Error           *string            `json:"error"`
 	ItemsUnanswered int32              `json:"items_unanswered"`
+	TouchedAt       pgtype.Timestamptz `json:"touched_at"`
 }
 
 type VulnScanRequest struct {
