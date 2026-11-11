@@ -1,14 +1,30 @@
-import { EDITION_LABEL } from "../../utils/edition";
+import { useAuth } from "../../contexts/AuthContext";
+import { editionBadge, PRO_EDITION } from "../../utils/edition";
 
-const ProBadge = ({ className = "" }) => (
-	<span
-		role="img"
-		aria-label={`PatchMon ${EDITION_LABEL}`}
-		title={`PatchMon ${EDITION_LABEL}`}
-		className={`inline-flex shrink-0 select-none items-center rounded-full bg-gradient-to-br from-primary-600 to-primary-700 px-2 py-0.5 text-[10px] font-semibold uppercase leading-none tracking-wide text-white ring-1 ring-inset ring-primary-800/40 dark:ring-white/25 ${className}`}
-	>
-		<span aria-hidden="true">{EDITION_LABEL}</span>
-	</span>
-);
+const BASE =
+	"inline-flex shrink-0 select-none items-center rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase leading-none tracking-wide ring-1 ring-inset";
+
+const PRO_CLASSES =
+	"bg-gradient-to-br from-primary-600 to-primary-700 text-white ring-primary-800/40 dark:ring-white/25";
+
+const CE_CLASSES =
+	"bg-warning-100 text-warning-800 ring-warning-300 dark:bg-warning-900 dark:text-warning-200 dark:ring-warning-700";
+
+const ProBadge = ({ className = "" }) => {
+	const { entitlements } = useAuth();
+	const badge = editionBadge(entitlements);
+	if (!badge) return null;
+	const tone = entitlements.edition === PRO_EDITION ? PRO_CLASSES : CE_CLASSES;
+	return (
+		<span
+			role="img"
+			aria-label={badge.title}
+			title={badge.title}
+			className={`${BASE} ${tone} ${className}`}
+		>
+			<span aria-hidden="true">{badge.label}</span>
+		</span>
+	);
+};
 
 export default ProBadge;
