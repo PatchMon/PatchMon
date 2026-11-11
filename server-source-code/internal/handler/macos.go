@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,18 +15,34 @@ import (
 
 const (
 	macOSPackageManager = store.MacOSPackageManager
-	macOSPkgFileName    = "PatchMonAgent.pkg"
 )
 
-var macOSGate func(context.Context) bool
+// MacOSDeps are the stores the macOS module's handlers use.
+type MacOSDeps struct {
+	Hosts     *store.HostsStore
+	Settings  *store.SettingsStore
+	Bootstrap *store.BootstrapStore
+	Tokens    *store.AutoEnrollmentStore
+	Log       *slog.Logger
+}
 
-// SetMacOSGate installs the licence check for every darwin-specific path.
-func SetMacOSGate(fn func(context.Context) bool) {
-	macOSGate = fn
+// MacOSHooks are installed by the macOS module; unset hooks refuse every darwin-specific path.
+type MacOSHooks struct {
+	Enabled        func(context.Context) bool
+	ServePkg       func(w http.ResponseWriter, r *http.Request, binDir string)
+	EnrollmentCode func(w http.ResponseWriter, r *http.Request, d MacOSDeps)
+	Profile        func(w http.ResponseWriter, r *http.Request, d MacOSDeps)
+}
+
+var macOS MacOSHooks
+
+// SetMacOS installs the macOS module hooks.
+func SetMacOS(h MacOSHooks) {
+	macOS = h
 }
 
 func macOSAgentsEnabled(ctx context.Context) bool {
-	return macOSGate != nil && macOSGate(ctx)
+	return macOS.Enabled != nil && macOS.Enabled(ctx)
 }
 
 func writeMacOSAgentsDisabled(w http.ResponseWriter) {
@@ -103,34 +118,27 @@ func macOSComplianceRefusal(host *models.Host, action complianceAction) string {
 }
 
 func serveMacOSPkg(w http.ResponseWriter, r *http.Request, binDir string) {
-	if !macOSAgentsEnabled(r.Context()) {
+	if !macOSAgentsEnabled(r.Context()) || macOS.ServePkg == nil {
 		writeMacOSAgentsDisabled(w)
 		return
 	}
-	notFound := func() {
-		JSON(w, http.StatusNotFound, map[string]string{
-			"error": "macOS installer package not found. Ensure " + macOSPkgFileName + " exists in the agent binaries directory.",
-		})
-	}
-	pkgPath, err := util.SafePathUnderBase(binDir, macOSPkgFileName)
-	if err != nil {
-		slog.Warn("macOS pkg path validation failed", "error", err)
-		notFound()
+	macOS.ServePkg(w, r, binDir)
+}
+
+// EnrollmentCode handles POST /api/v1/hosts/{hostId}/enrollment-code.
+func (h *InstallHandler) EnrollmentCode(w http.ResponseWriter, r *http.Request) {
+	if !macOSAgentsEnabled(r.Context()) || macOS.EnrollmentCode == nil {
+		writeMacOSAgentsDisabled(w)
 		return
 	}
-	info, err := os.Stat(pkgPath)
-	if err != nil || info.IsDir() {
-		notFound()
+	macOS.EnrollmentCode(w, r, MacOSDeps{Hosts: h.hosts, Settings: h.settings, Bootstrap: h.bootstrap, Log: h.log})
+}
+
+// MacOSProfile handles POST /api/v1/auto-enrollment/tokens/{tokenId}/macos-profile.
+func (h *AutoEnrollmentHandler) MacOSProfile(w http.ResponseWriter, r *http.Request) {
+	if !macOSAgentsEnabled(r.Context()) || macOS.Profile == nil {
+		writeMacOSAgentsDisabled(w)
 		return
 	}
-	f, err := os.Open(pkgPath)
-	if err != nil {
-		slog.Error("failed to open macOS pkg", "path", pkgPath, "error", err)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to serve macOS installer package"})
-		return
-	}
-	defer func() { _ = f.Close() }()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+macOSPkgFileName+`"`)
-	http.ServeContent(w, r, macOSPkgFileName, info.ModTime(), f)
+	macOS.Profile(w, r, MacOSDeps{Settings: h.settings, Tokens: h.tokens, Log: h.log})
 }
