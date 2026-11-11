@@ -17,7 +17,19 @@ import (
 
 // HostsStore provides host access via sqlc.
 type HostsStore struct {
-	db database.DBProvider
+	db    database.DBProvider
+	seats SeatPolicy
+}
+
+// SeatPolicy prepares, outside any transaction, the check that admits or refuses a new host under the seat lock.
+type SeatPolicy interface {
+	SeatCheck(ctx context.Context, h *models.Host) (func(context.Context, SeatTx) error, error)
+}
+
+// WithSeatPolicy makes every Create run the policy under the seat lock.
+func (s *HostsStore) WithSeatPolicy(p SeatPolicy) *HostsStore {
+	s.seats = p
+	return s
 }
 
 // NewHostsStore creates a new hosts store.
@@ -222,7 +234,7 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 	h.UpdatedAt = now
 	h.LastUpdate = now
 	pgNow := pgtime.From(now)
-	return d.Queries.CreateHost(ctx, db.CreateHostParams{
+	params := db.CreateHostParams{
 		ID:                     h.ID,
 		MachineID:              h.MachineID,
 		FriendlyName:           h.FriendlyName,
@@ -244,6 +256,19 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 		ExpectedPlatform:       h.ExpectedPlatform,
 		EnrolmentTokenID:       h.EnrolmentTokenID,
 		EnrolmentMachineID:     h.EnrolmentMachineID,
+	}
+	if s.seats == nil {
+		return d.Queries.CreateHost(ctx, params)
+	}
+	check, err := s.seats.SeatCheck(ctx, h)
+	if err != nil {
+		return err
+	}
+	return withSeatLock(ctx, d, func(q *db.Queries) error {
+		if err := check(ctx, SeatTx{q: q}); err != nil {
+			return err
+		}
+		return q.CreateHost(ctx, params)
 	})
 }
 
