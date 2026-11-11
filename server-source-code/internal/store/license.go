@@ -349,7 +349,7 @@ func MachineKey(machineID *string) string {
 	if machineID == nil {
 		return ""
 	}
-	k := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(*machineID), "-", ""))
+	k := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(sanitizeText(*machineID)), "-", ""))
 	if k == "" || strings.HasPrefix(k, "pending") {
 		return ""
 	}
@@ -409,8 +409,12 @@ func (t SeatTx) Seats(ctx context.Context) (int, error) {
 
 // RecordSeat marks a host as holding a seat inside the transaction, so a parallel admission counts it.
 func (t SeatTx) RecordSeat(ctx context.Context, hostID string, machineID *string) error {
-	if machineID != nil && MachineKey(machineID) == "" {
-		machineID = nil
+	if machineID != nil {
+		clean := sanitizeText(*machineID)
+		machineID = &clean
+		if MachineKey(machineID) == "" {
+			machineID = nil
+		}
 	}
 	return t.q.RecordHostSeat(ctx, db.RecordHostSeatParams{ID: hostID, MachineID: machineID})
 }

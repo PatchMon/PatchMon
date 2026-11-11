@@ -318,7 +318,8 @@ const recordHostSeat = `-- name: RecordHostSeat :exec
 UPDATE hosts SET
     last_update = CURRENT_TIMESTAMP,
     status = CASE WHEN status = 'pending' THEN 'active' ELSE status END,
-    machine_id = COALESCE($1, machine_id)
+    machine_id = COALESCE($1, machine_id),
+    updated_at = CURRENT_TIMESTAMP
 WHERE id = $2
 `
 

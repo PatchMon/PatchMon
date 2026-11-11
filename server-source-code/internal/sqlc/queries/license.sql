@@ -199,5 +199,6 @@ SELECT limit_key, included, used, reset_at, reported_at FROM license_pool_usage;
 UPDATE hosts SET
     last_update = CURRENT_TIMESTAMP,
     status = CASE WHEN status = 'pending' THEN 'active' ELSE status END,
-    machine_id = COALESCE(sqlc.narg(machine_id), machine_id)
+    machine_id = COALESCE(sqlc.narg(machine_id), machine_id),
+    updated_at = CURRENT_TIMESTAMP
 WHERE id = sqlc.arg(id);

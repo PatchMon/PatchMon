@@ -656,3 +656,23 @@ func TestParallelReportsClaimingOneDeletedMachineTakeOneSeat(t *testing.T) {
 		t.Fatalf("admitted %d refused %d, want 1 4", admitted, refused)
 	}
 }
+
+func TestReportedMachineIDWithNULIsSanitisedNotFatal(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, _ := cappedService(t, d, 10, licfmt.OverLimitBlock)
+	ctx := hostctx.WithDB(context.Background(), d)
+	h := loadHost(t, d, insertHost(t, d, "active", "nul-host", time.Now().UTC().Add(-40*24*time.Hour)))
+	after := *h
+	mid := "abc\x00def-123"
+	after.MachineID = &mid
+	if err := svc.AdmitHostChange(ctx, h, &after); err != nil {
+		t.Fatalf("admission with a NUL in the machine ID: %v", err)
+	}
+	got := loadHost(t, d, h.ID)
+	if got.MachineID == nil || *got.MachineID != "abcdef-123" {
+		t.Fatalf("stored machine id %v", got.MachineID)
+	}
+	if err := store.NewLicenseStore(d).TouchSeat(ctx, &mid, h.ID); err != nil {
+		t.Fatalf("ledger write with a NUL: %v", err)
+	}
+}
