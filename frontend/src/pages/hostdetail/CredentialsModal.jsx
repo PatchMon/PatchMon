@@ -10,8 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
-import MacOSPackageInstall from "../../components/macos/MacOSPackageInstall";
-import OptionToggle from "../../components/macos/OptionToggle";
+import { MacOSPackageInstall, OptionToggle } from "../../components/macos/lazy";
 import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";

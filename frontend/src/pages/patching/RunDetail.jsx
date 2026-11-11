@@ -18,7 +18,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import PageHeader from "../../components/layout/PageHeader";
-import MacSkippedNotice from "../../components/macos/MacSkippedNotice";
+import { MacSkippedNotice } from "../../components/macos/lazy";
 import {
 	PackageListDisplay,
 	PackageNameList,

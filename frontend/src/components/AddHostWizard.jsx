@@ -29,8 +29,7 @@ import {
 	MACOS_PLATFORM,
 } from "../utils/macosAgent";
 import { invalidateHostScope } from "../utils/queryScopes";
-import MacOSPackageInstall from "./macos/MacOSPackageInstall";
-import OptionToggle from "./macos/OptionToggle";
+import { MacOSPackageInstall, OptionToggle } from "./macos/lazy";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import AlphaBadge from "./ui/AlphaBadge";
 import ModalPortal from "./ui/ModalPortal";

@@ -17,7 +17,7 @@ import {
 import { useEffect, useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
-import MacOSProfileDownload from "../../components/macos/MacOSProfileDownload";
+import { MacOSProfileDownload } from "../../components/macos/lazy";
 import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
