@@ -4538,6 +4538,10 @@ allow_remediation: true     # OpenSCAP remediation
 allow_vuln_inventory: true  # CVE scanning inventory (PatchMon PRO)
 allow_docker_socket: false  # add patchmon to the docker group
 allow_remote_scap_fetch: false  # let OpenSCAP fetch remote resources during a scan
+allow_reboot: true          # let PatchMon reboot this host
+allow_package_cleanup: true # reserved for an upcoming feature
+allow_hooks: false          # reserved for an upcoming feature
+hooks_remote_managed: false # reserved for an upcoming feature
 revocation_url: ""              # optional HTTPS URL for signing key revocations
 ```
 
@@ -4552,9 +4556,17 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 | `allow_remote_scap_fetch` | `false` | Lets OpenSCAP fetch remote resources that the content references during a scan. Off by default, so a scan uses only local content |
 | `macos_mas_drop_root` | `false` | macOS only. Runs App Store updates through `mas` entirely as the logged-in user, with no root |
 | `macos_appstore_install` | `false` | macOS only, and only with `macos_mas_drop_root: true`. Lets the agent install App Store updates that macOS refuses to let `mas` install; see the Admin Guide's App Store apps section |
+| `allow_reboot` | `true` | Lets PatchMon reboot the host, from the Reboot action or after a patch run whose reboot setting asks for it. It is `true` in `full` mode even when the key is not in the file, which includes every host installed before this key existed: set `allow_reboot: false` to stop PatchMon rebooting a host. In `security-only` mode it must be written in the file as `true`; `report-only` always refuses it. When it is `false`, the host's Reboot action is disabled and explains why |
+| `allow_package_cleanup` | `true` | Reserved for an upcoming feature that removes unused packages and cleans the package cache. Nothing uses it yet |
+| `allow_hooks` | `false` | Reserved for upcoming patch-run hook scripts. Nothing uses it yet |
+| `hooks_remote_managed` | `false` | Reserved: when hook scripts arrive, `true` will be the only way to let PatchMon change `allow_hooks` from the web interface. Nothing uses it yet |
 | `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
 
-If the file is missing, these defaults apply. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
+If the file is missing, these defaults apply, and a file written by an older installer that lacks the newer keys gets their defaults. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. The agent reports the effective values to PatchMon on every check-in, so the host page shows what the host allows. PatchMon cannot change any of these keys; you change them by editing the file on the host. These keys also apply to hosts whose agent runs as root (FreeBSD, macOS, `run_as_root`), where the agent checks the same file itself. On Windows the file is `%ProgramData%\PatchMon\policy.yaml`, and PatchMon restarts the host with `shutdown /r /t <delay>`. Cancelling a pending reboot from PatchMon on Windows runs `shutdown /a`, which cancels any shutdown pending on the host, including one started outside PatchMon.
+
+To set these keys at install time, pass `PATCHMON_ALLOW_REBOOT`, `PATCHMON_ALLOW_PACKAGE_CLEANUP`, `PATCHMON_ALLOW_HOOKS` or `PATCHMON_HOOKS_REMOTE_MANAGED` as `0` or `1` to the install script, for example `curl -s <install URL> | sudo PATCHMON_ALLOW_REBOOT=0 sh`. The script writes the value into `policy.yaml`, creating it when needed, and leaves keys you did not pass alone. Any other value stops the install. The script reads them on Linux, FreeBSD and macOS.
+
+A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
 
 **Keeping the agent running as root**
 

@@ -233,7 +233,7 @@ Users also get a one-click button to create an auto-enrolment-style API token sc
 The Roles editor is where custom roles are authored. A role is a named bundle of permission flags:
 
 - `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`
-- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
+- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
 - `can_use_remote_access` (SSH terminal and RDP)
 
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
@@ -778,7 +778,7 @@ The top of the page has four main areas:
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
-  - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates).
+  - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates). For users with `can_reboot_hosts`, clicking the pill opens the reboot dialog, unless the host's `policy.yaml` disallows reboots.
   - **Updates**: grey "No package data" until the first report arrives, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
 - **Uptime** and **Last updated** relative timestamps.
 
@@ -793,6 +793,7 @@ If there's a pending patch run awaiting a fresh post-patch report, you'll see an
 | **Apply** | Appears only when pending config changes (e.g. integration toggles) need to be pushed to the agent. | Yes |
 | **Fetch Report** | Sends a WebSocket command asking the agent to collect and submit a fresh report now. | Yes |
 | **Patch all** | Opens the Patching wizard pre-scoped to this host. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
+| **Reboot** (anticlockwise arrow) | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. Greyed out, with the reason in its tooltip, when the host's `policy.yaml` disallows reboots. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
 | **Deploy Agent** (key icon) | Opens the Credentials modal with the install command and API credentials. | No |
 | **Refresh** (circular arrow) | Re-fetches host data from the PatchMon server (UI only). | No |
 | **Delete host** (trash icon) | Opens a confirmation dialog and then removes the host record. | No |
@@ -970,6 +971,7 @@ Per-host patch run history and trigger point. Shows:
 - Status chips (queued, running, completed, failed, approval pending).
 - Inline output for completed runs.
 - The **Patch all** button at the top of the Host Detail page is the quick way to start a new run scoped to this host.
+- A **Reboot history** card listing the host's reboots, newest first, with their status, what asked for them (**Manual**, **After patching** or **Policy**), delay and completion time. A reboot that is **Queued**, **Sent** or **Rebooting** (counting down until its delay ends) can be cancelled from here. If the host's `policy.yaml` disallows reboots, or its agent is too old to be rebooted from PatchMon, a notice above the card says so and what to change.
 
 ### Compliance (conditional)
 
@@ -1130,7 +1132,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 1. Open **Hosts**.
 2. Select multiple rows using the checkboxes in the **Select** column.
-3. A bar floats at the bottom of the screen showing how many hosts are selected, with **Fetch Reports**, **Assign to Group**, **Delete** and **Clear**. On a phone the buttons show icons only. Press **Esc** (or click **Clear**) to clear the selection.
+3. A bar floats at the bottom of the screen showing how many hosts are selected, with **Fetch Reports**, **Assign to Group**, **Patch selected** (with `can_manage_patching`), **Reboot selected** (with `can_reboot_hosts`), **Delete** and **Clear**. On a phone the buttons show icons only. Press **Esc** (or click **Clear**) to clear the selection. **Patch selected** and **Reboot selected** are described in [Patch several hosts at once](#patch-several-hosts) and [Rebooting hosts](#rebooting-hosts).
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
 5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
 
@@ -1622,6 +1624,10 @@ Patching uses two RBAC permissions:
 | Trigger a run, approve, retry validation, stop, delete a run | `can_manage_patching` | `POST /patching/trigger`, `POST /patching/runs/{id}/approve`, etc. |
 | View policies | `can_view_hosts` | `GET /patching/policies` |
 | Create, edit, delete policies and policy assignments / exclusions | `can_manage_patching` | `POST/PUT/DELETE /patching/policies/*` |
+| Reboot a host, reboot several hosts, cancel a queued reboot | `can_reboot_hosts` | `POST /hosts/{id}/reboot`, `POST /hosts/bulk/reboot`, `POST /hosts/reboots/{id}/cancel` |
+| See a host's reboot history | `can_view_hosts` | `GET /hosts/{id}/reboots` |
+
+Choosing **Reboot after patching** (anything other than **Never**) needs `can_reboot_hosts` as well as `can_manage_patching`. Without it, the choice is fixed to **Never** in the wizard and the server refuses a patch request that asks for a reboot.
 
 If your role has `can_view_hosts` but not `can_manage_patching`, you will see the Patching page read-only. The action buttons (Patch all, Approve, Stop, Delete) either do not appear or return a 403.
 
@@ -1878,7 +1884,7 @@ One failed item does not stop the others. The run ends **Failed** if any item fa
 
 ##### Restarts
 
-**PatchMon never restarts a Windows host.** When an update needs a restart:
+**PatchMon restarts a Windows host only when you ask it to**, with **Reboot after patching** in the wizard or a manual reboot (see [Rebooting hosts](#rebooting-hosts)). Otherwise, when an update needs a restart:
 
 - Run Detail shows a banner: "A restart is required to finish installing updates." and the item's **Restart** column is marked.
 - The host is flagged as needing a reboot as soon as the run ends, without waiting for the next report, and a `patch_reboot_required` notification is sent.
@@ -2046,7 +2052,7 @@ Each package ends with a line the server uses to fill in the run's affected pack
 
 A **Patch selected** run where none of the selected packages can be patched fails with "none of the requested packages can be patched by the agent". A **Patch all** run with nothing eligible completes with "Nothing to patch." A run is stopped after 30 minutes.
 
-PatchMon never restarts a Mac. After a real run the agent sends a fresh inventory report.
+PatchMon restarts a Mac only when you ask it to, with **Reboot after patching** in the wizard or a manual reboot (see [Rebooting hosts](#rebooting-hosts)). After a real run the agent sends a fresh inventory report.
 
 ---
 
@@ -2108,6 +2114,7 @@ There are three entry points into a patch run:
 | **Host Detail → Patching tab → Patch all** | Target host is locked; patch type is `patch_all` | "Update everything on this host, now." |
 | **Host Detail → Patching tab → Patch selected packages** | Target host is locked; patch type is `patch_package` with the packages you ticked | "Patch just these two CVEs on this host." |
 | **Packages → *select a package* → Patch this package** | Package name is locked; host list is discovered from fleet inventory (only hosts that actually need the update) | "Roll out this specific package across the fleet." |
+| **Hosts → *select hosts* → Patch selected** | The selected hosts are locked; patch type is `patch_all` | "Update everything on these 40 web servers, five at a time." |
 
 All three funnel into the same **Patch Wizard**, a single modal used everywhere patching is initiated, so the mental model is identical regardless of where you started from.
 
@@ -2122,7 +2129,7 @@ The wizard has a fixed six-step sequence, but it auto-skips steps that have no d
 | 1 | **Hosts** | You entered from Packages (fleet rollout) and need to pick which hosts to patch. Hidden when the host is pre-locked. |
 | 2 | **Packages** | You entered with a multi-package list and want to trim it. Hidden for `patch_all` or single-package runs. |
 | 3 | **Validate** | `patch_package`, plus `patch_all` on Windows hosts. Hidden for `patch_all` on Linux and FreeBSD (cannot dry-run) and for Approve flows (validation already exists). |
-| 4 | **Timing** | Always shown. Review effective policy and optionally override to "run immediately". |
+| 4 | **Timing** | Always shown. Review effective policy and optionally override to "run immediately". Also where you choose **Reboot after patching** and, with more than one host, how many hosts patch at once and the gap between them. |
 | 5 | **Approval** | `patch_package` only. Choose "Approve & Patch now" or "Submit for approval". Hidden in Approve mode. |
 | 6 | **Submit** | Always shown. Final per-host summary and the fire button. |
 
@@ -2205,6 +2212,80 @@ Same as Flow B, but starting from the **Packages** page. The wizard discovers wh
 4. When every host has reached a terminal validation state, you see a per-host results table. Hosts with failed dry-runs are flagged so you can exclude them from the approval step or retry them.
 5. **Timing** lets you pick a per-host policy override, useful when your fleet mixes policies.
 6. **Submit** fires `POST /patching/runs/{id}/approve` once per validated run. The UI tracks failures in a bulk-approve result banner when you come back to Runs & History.
+
+---
+
+### Patch Several Hosts at Once {#patch-several-hosts}
+
+Use this to patch everything on a set of hosts in one go.
+
+1. Open **Hosts** from **Inventory** in the left navigation.
+2. Tick the hosts you want to patch. Filters and grouping help you pick a set, such as one host group or one OS.
+3. Click **Patch selected** in the bar at the bottom of the screen. The wizard opens with those hosts locked and the patch type set to `patch_all`.
+4. On **Timing**, set the run options:
+   - **Reboot after patching**: **Never** (the default), **If the host requires it** or **Always**. Needs `can_reboot_hosts`. See [Rebooting after patching](#reboot-after-patching).
+   - **Hosts patching at once**: how many of these hosts may be patching at the same time, from 1 to 50 (default 5). The rest wait their turn on the server.
+   - **Seconds between host starts**: a gap between each host's start, from 0 to 3600 seconds (default 0). Use it to spread load on your mirrors or to roll through a cluster one host at a time.
+5. Choose **Approve now** or **Submit for approval** on **Approval**, then click **Queue & patch** on **Submit**.
+
+The wizard sends all the hosts to the server in a single request. Each host still gets its own patch run in **Runs & History**, so you can watch, stop or retry each one separately. A host that cannot be patched right now (for example, it already has a run queued or in progress) is listed on the **Submit** step with the reason, and the other hosts go ahead. Click **Retry N failed hosts** to try those again, or **Done** to leave them.
+
+The same applies whenever the wizard has more than one host, including fleet rollouts from the Packages page: hosts that would be sent the same request are grouped into one bulk request, and hosts with a validation run on file are approved individually.
+
+---
+
+### Rebooting After Patching {#reboot-after-patching}
+
+The **Reboot after patching** choice on the wizard's **Timing** step is stored on each patch run. Choosing anything other than **Never** needs the `can_reboot_hosts` permission; without it the field is fixed to **Never**.
+
+| Choice | What happens |
+|---|---|
+| **Never** | The host is not rebooted. This is the default. |
+| **If the host requires it** | The host reboots only when it reports that a reboot is required once the run has finished, for example after a kernel update. |
+| **Always** | The host reboots after every successful run. |
+
+The choice is saved when the run is created, including runs submitted for approval and validation runs, and an approval keeps it. If you validate hosts, then change the choice and pick **Submit for approval**, the hosts already validated keep the choice they were validated with; the wizard warns you, and you can re-run validation to change it. Picking **Approve now** applies your current choice.
+
+The reboot is requested one minute after the run completes successfully and shows up in the host's **Reboot history** as **After patching**. A failed or stopped run, and a dry run, never reboots the host. A host whose `policy.yaml` disallows reboots is not rebooted; the patch run itself is unaffected. See [Rebooting hosts](#rebooting-hosts) for what each reboot status means.
+
+---
+
+### Rebooting Hosts {#rebooting-hosts}
+
+You can reboot a host on demand, without patching it. You need the `can_reboot_hosts` permission. When it was added, it was granted to the `superadmin`, `admin` and `host_manager` roles if they could already manage patching. Custom roles do not get it automatically: tick **Reboot Hosts** for them in **Settings → Roles**.
+
+**One host.** Open the host, click **Reboot** in the page header (or click the **Reboot pending** pill). On the **Hosts** page you can also click a host's **Reboot pending** pill, or **Required** in the Reboot column. Then choose **When** (now, or in 1, 5, 15 or 30 minutes, or 1 hour) and click **Reboot**.
+
+**Several hosts.** On **Hosts**, tick the hosts and click **Reboot selected**. Choose **When** and, optionally, **Seconds between hosts** to reboot them one after another rather than all together. After you confirm, PatchMon lists any hosts it skipped and why, for example a host that already has a reboot or a patch run in progress, or one whose `policy.yaml` disallows reboots or whose agent needs updating. Before you confirm, the dialog counts the hosts it already knows will be skipped, and the **Reboot pending** badge on those hosts is not clickable; its tooltip gives the reason.
+
+A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host.
+
+#### Reboot statuses
+
+| Status | Meaning |
+|---|---|
+| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot. You can cancel it from **Reboot history**. |
+| **Sent** | Sent to the agent, which has not answered yet. You can still cancel it from **Reboot history**. |
+| **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then restarts the host. Until the restart you can cancel it from **Reboot history**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
+| **Completed** | The host came back with a new boot time. Its **Reboot pending** pill clears at the same time. |
+| **Failed** | The reboot could not be sent or run, for example because the host was offline. The reason is shown in **Details**. |
+| **Refused** | The agent refused, because the host's `policy.yaml` does not allow reboots. |
+| **Timed out** | The host did not come back within 30 minutes of the reboot being sent. Check the host directly. |
+| **Cancelled** | Cancelled before the host restarted. |
+
+#### When Reboot is greyed out: policy.yaml {#reboot-policy-yaml}
+
+Whether a host may be rebooted is decided on the host, not in PatchMon. The agent reads the root-owned file `/etc/patchmon/policy.yaml` and reports what it allows. If it says reboots are not allowed, the **Reboot** button is greyed out and the host shows:
+
+> Reboot is disabled on this host by policy.yaml. Set `allow_reboot: true` in /etc/patchmon/policy.yaml or re-run the installer with PATCHMON_ALLOW_REBOOT=1.
+
+The rules for `allow_reboot` are:
+
+- In `mode: full` (the default), reboots are allowed unless the file sets `allow_reboot: false`.
+- In `mode: security-only`, reboots are allowed only when the file sets `allow_reboot: true` explicitly.
+- In `mode: report-only`, reboots are never allowed.
+
+Changing the file needs root on the host, so a PatchMon user cannot grant a host this permission from the web UI. An agent too old to report its policy cannot be rebooted from PatchMon. The **Reboot** button is greyed out with "This host's agent is too old to be rebooted from PatchMon. Update the agent on the host to enable reboots.", and such hosts are skipped in a bulk reboot. The full list of `policy.yaml` keys is in the operator guide under agent privilege separation.
 
 ---
 
@@ -5253,6 +5334,7 @@ Day-to-day NOC tasks.
 | Permission key | Label | What it lets the user do |
 |----------------|-------|--------------------------|
 | `can_manage_patching` | Manage Patching | Trigger patches, approve patch runs, manage policies |
+| `can_reboot_hosts` | Reboot Hosts | Reboot hosts on demand, one at a time or in bulk, and cancel queued reboots. Granted to `superadmin`, `admin` and `host_manager` by default. See [Rebooting hosts](#rebooting-hosts) |
 | `can_manage_compliance` | Manage Compliance | Trigger compliance scans, remediate findings, install scanners |
 | `can_manage_alerts` | Manage Alerts | Assign, delete and bulk-action alerts |
 | `can_manage_automation` | Manage Automation | Trigger and manage automation jobs |
