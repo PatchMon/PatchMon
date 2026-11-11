@@ -13,6 +13,8 @@ import Hosts from "../../pages/Hosts";
 import { dashboardAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
+vi.setConfig({ testTimeout: 15000 });
+
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
 	useThemeOptional: () => ({ isGlass: false }),

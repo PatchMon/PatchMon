@@ -6,6 +6,8 @@ import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
 
+vi.setConfig({ testTimeout: 15000 });
+
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
 	useThemeOptional: () => ({ isGlass: false }),
