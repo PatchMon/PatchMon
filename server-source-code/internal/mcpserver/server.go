@@ -43,8 +43,8 @@ func (s *Server) storage(r *http.Request) *storage {
 	return &storage{db: s.db.DB(r.Context()), config: s.config, resource: s.issuer(r.Context()) + Endpoint}
 }
 func (s *Server) provider(st *storage) fosite.OAuth2Provider {
-	cfg := &fosite.Config{GlobalSecret: s.config.Secret, AccessTokenLifespan: time.Hour, AuthorizeCodeLifespan: 5 * time.Minute, EnforcePKCE: true, EnablePKCEPlainChallengeMethod: false, ScopeStrategy: fosite.ExactScopeStrategy, TokenURL: strings.TrimSuffix(st.resource, Endpoint) + "/oauth/token", RefreshTokenScopes: []string{"offline_access"}}
-	return compose.Compose(cfg, st, compose.NewOAuth2HMACStrategy(cfg), compose.OAuth2AuthorizeExplicitFactory, compose.OAuth2PKCEFactory, compose.OAuth2TokenIntrospectionFactory, compose.OAuth2TokenRevocationFactory)
+	cfg := &fosite.Config{GlobalSecret: s.config.Secret, AccessTokenLifespan: time.Hour, RefreshTokenLifespan: 30 * 24 * time.Hour, AuthorizeCodeLifespan: 5 * time.Minute, EnforcePKCE: true, EnablePKCEPlainChallengeMethod: false, ScopeStrategy: fosite.ExactScopeStrategy, TokenURL: strings.TrimSuffix(st.resource, Endpoint) + "/oauth/token", RefreshTokenScopes: []string{"offline_access"}}
+	return compose.Compose(cfg, st, compose.NewOAuth2HMACStrategy(cfg), compose.OAuth2AuthorizeExplicitFactory, compose.OAuth2PKCEFactory, compose.OAuth2RefreshTokenGrantFactory, compose.OAuth2TokenIntrospectionFactory, compose.OAuth2TokenRevocationFactory)
 }
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -57,7 +57,7 @@ func fail(w http.ResponseWriter, status int, message string) {
 }
 func (s *Server) Metadata(w http.ResponseWriter, r *http.Request) {
 	issuer := s.issuer(r.Context())
-	writeJSON(w, 200, map[string]any{"issuer": issuer, "authorization_response_iss_parameter_supported": true, "authorization_endpoint": issuer + "/oauth/authorize", "token_endpoint": issuer + "/oauth/token", "revocation_endpoint": issuer + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": scopes})
+	writeJSON(w, 200, map[string]any{"issuer": issuer, "authorization_response_iss_parameter_supported": true, "authorization_endpoint": issuer + "/oauth/authorize", "token_endpoint": issuer + "/oauth/token", "revocation_endpoint": issuer + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": scopes})
 }
 func (s *Server) ResourceMetadata(w http.ResponseWriter, r *http.Request) {
 	issuer := s.issuer(r.Context())
@@ -88,7 +88,15 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	}
 	st := s.storage(r)
 	p := s.provider(st)
-	if r.PostForm.Get("grant_type") != "authorization_code" || !validResource(r.PostForm, st.resource) {
+	st.requestClient = r.PostForm.Get("client_id")
+	grantType := r.PostForm.Get("grant_type")
+	resourceOK := validResource(r.PostForm, st.resource)
+	// RFC 8707 allows refresh to omit resource and inherit the original audience.
+	// Storage still requires the exact resolved tenant resource on every lookup.
+	if grantType == "refresh_token" && len(r.PostForm["resource"]) == 0 {
+		resourceOK = true
+	}
+	if (grantType != "authorization_code" && grantType != "refresh_token") || !resourceOK {
 		fail(w, 400, "invalid_request")
 		return
 	}
@@ -116,14 +124,32 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 		p.WriteAccessError(r.Context(), w, ar, fosite.ErrAccessDenied)
 		return
 	}
+	// Keep a fixed 30-day grant lifetime, even when the library rotates tokens.
+	// Reject scope changes rather than silently ignoring a refresh scope request.
+	if grantType == "refresh_token" && r.PostForm.Get("scope") != "" && r.PostForm.Get("scope") != strings.Join(ar.GetGrantedScopes(), " ") {
+		p.WriteAccessError(r.Context(), w, ar, fosite.ErrInvalidScope)
+		return
+	}
+	if ar.GetGrantedScopes().Has(OfflineAccess) {
+		var expires time.Time
+		if err := st.row(r.Context(), `SELECT expires_at FROM mcp_oauth_grants WHERE id=$1`, ar.GetID()).Scan(&expires); err != nil {
+			fail(w, 500, "server_error")
+			return
+		}
+		ar.GetSession().SetExpiresAt(fosite.RefreshToken, expires)
+		if ar.GetSession().GetExpiresAt(fosite.AccessToken).After(expires) {
+			ar.GetSession().SetExpiresAt(fosite.AccessToken, expires)
+		}
+	}
 	response, err := p.NewAccessResponse(r.Context(), ar)
 	if err != nil {
 		p.WriteAccessError(r.Context(), w, ar, err)
 		return
 	}
+	response.SetExpiresIn(time.Until(ar.GetSession().GetExpiresAt(fosite.AccessToken)))
 	// Before exchange the grant includes the code-redemption window. Once an
 	// access token exists, show and enforce its actual expiry in grant management.
-	if _, err = st.exec(r.Context(), `UPDATE mcp_oauth_grants SET expires_at=$1 WHERE id=$2`, ar.GetSession().GetExpiresAt(fosite.AccessToken), ar.GetID()); err != nil {
+	if _, err = st.exec(r.Context(), `UPDATE mcp_oauth_grants SET expires_at=$1 WHERE id=$2 AND NOT (scopes ? 'offline_access')`, ar.GetSession().GetExpiresAt(fosite.AccessToken), ar.GetID()); err != nil {
 		fail(w, 500, "server_error")
 		return
 	}

@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"encoding/json"
 	"html/template"
 	"net/http"
 	"time"
@@ -8,7 +9,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 )
 
-var connectionsPage = template.Must(template.New("connections").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connected applications</title><body><main><h1>Connected applications</h1><p>Revoking access immediately prevents further MCP requests. Browser sessions are managed separately in your profile.</p>{{range .}}<section><h2>{{.Client}}</h2><p>Access expires {{.Expires}}</p><form method="post" action="/oauth/connections"><input type="hidden" name="grant" value="{{.ID}}"><button>Revoke access</button></form></section>{{else}}<p>No active application connections.</p>{{end}}<p><a href="/">Return to PatchMon</a></p></main></body></html>`))
+var connectionsPage = template.Must(template.New("connections").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connected applications</title><body><main><h1>Connected applications</h1><p>Revoking access immediately prevents further MCP requests. Browser sessions are managed separately in your profile.</p>{{range .Connections}}<section><h2>{{.Client}}</h2><p>Client ID: {{.ClientID}}</p><p>Connection expires {{.Expires}}</p><p>Permissions: {{range .Scopes}}{{.}} {{end}}</p><p>Last used: {{if .LastUsed}}{{.LastUsed}}{{else}}Not yet used{{end}}</p><form method="post" action="/oauth/connections"><input type="hidden" name="grant" value="{{.ID}}"><button>Revoke access</button></form></section>{{else}}<p>No active application connections.</p>{{end}}{{if .Manage}}<p><a href="/oauth/clients">Manage MCP clients</a> · <a href="/oauth/activity">MCP activity</a></p>{{end}}<p><a href="/">Return to PatchMon</a></p></main></body></html>`))
 
 func (s *Server) Connections(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
@@ -39,34 +40,40 @@ func (s *Server) Connections(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/oauth/connections", http.StatusSeeOther)
 		return
 	}
-	rows, err := st.db.Raw(r.Context(), `SELECT id,client_id,expires_at FROM mcp_oauth_grants WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC LIMIT 100`, userID)
+	rows, err := st.db.Raw(r.Context(), `SELECT id,client_id,expires_at,scopes,last_used_at FROM mcp_oauth_grants WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC LIMIT 100`, userID)
 	if err != nil {
 		fail(w, 500, "server_error")
 		return
 	}
 	defer rows.Close()
 	type connection struct {
-		ID, Client string
-		Expires    time.Time
+		ID, Client, ClientID string
+		Expires              time.Time
+		Scopes               []string
+		LastUsed             *time.Time
 	}
 	list := []connection{}
 	for rows.Next() {
 		var c connection
-		if err := rows.Scan(&c.ID, &c.Client, &c.Expires); err != nil {
+		var raw []byte
+		if err := rows.Scan(&c.ID, &c.Client, &c.Expires, &raw, &c.LastUsed); err != nil {
 			fail(w, 500, "server_error")
 			return
 		}
-		for _, registered := range s.config.Clients {
-			if registered.ID == c.Client {
-				c.Client = registered.Name
-				break
-			}
+		c.ClientID = c.Client
+		if err := json.Unmarshal(raw, &c.Scopes); err != nil {
+			fail(w, 500, "server_error")
+			return
 		}
+		if registered, err := st.registration(r.Context(), c.Client); err == nil {
+			c.Client = registered.Name
+		}
+
 		list = append(list, c)
 	}
 	if rows.Err() != nil {
 		fail(w, 500, "server_error")
 		return
 	}
-	_ = connectionsPage.Execute(w, list)
+	_ = connectionsPage.Execute(w, map[string]any{"Connections": list, "Manage": s.canManage(r.Context())})
 }

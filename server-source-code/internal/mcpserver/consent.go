@@ -14,7 +14,7 @@ import (
 	"github.com/ory/fosite"
 )
 
-var consentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect to PatchMon</title><body><main><h1>Connect to PatchMon</h1>{{if .Login}}<p>Sign in to PatchMon, then return to this page to continue connecting the application.</p><p><a href="/login" target="_blank" rel="noopener">Sign in to PatchMon</a></p><a href="">Continue</a>{{else}}<p><strong>{{.Client}}</strong> is requesting access as <strong>{{.User}}</strong>.</p><ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul><p>Access lasts for one hour and remains limited by your current PatchMon permissions. Manage or revoke access from <a href="/oauth/connections" target="_blank" rel="noopener">Connected applications</a>.</p><p>Return address: <code>{{.Redirect}}</code></p><form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="{{.ID}}"><button name="decision" value="allow">Allow access</button> <button name="decision" value="deny">Cancel</button></form>{{end}}</main></body></html>`))
+var consentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect to PatchMon</title><body><main><h1>Connect to PatchMon</h1>{{if .Login}}<p>Sign in to PatchMon, then return to this page to continue connecting the application.</p><p><a href="/login" target="_blank" rel="noopener">Sign in to PatchMon</a></p><a href="">Continue</a>{{else}}<p><strong>{{.Client}}</strong> is requesting access as <strong>{{.User}}</strong>.</p><ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul><p>Access tokens last one hour. If continued access is requested, the connection can renew for up to 30 days without another sign-in. Access remains limited by your current PatchMon permissions. Manage or revoke access from <a href="/oauth/connections" target="_blank" rel="noopener">Connected applications</a>.</p><p>Return address: <code>{{.Redirect}}</code></p><form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="{{.ID}}"><button name="decision" value="allow">Allow access</button> <button name="decision" value="deny">Cancel</button></form>{{end}}</main></body></html>`))
 
 func securityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -140,17 +140,19 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name := client.GetID()
-		for _, c := range s.config.Clients {
-			if c.ID == name {
-				name = c.Name
-				break
-			}
+		if registration, err := st.registration(ctx, name); err == nil {
+			name = registration.Name
 		}
+
 		labels := []string{}
 		for _, scope := range requested {
 			switch scope {
+			case OfflineAccess:
+				labels = append(labels, "Stay connected for up to 30 days without signing in again")
 			case HostsRead:
 				labels = append(labels, "Read host details and reporting status")
+			case RepositoriesRead:
+				labels = append(labels, "Read repository names and configuration status")
 			case PackagesRead:
 				labels = append(labels, "Read installed packages and pending updates")
 			}
@@ -174,7 +176,15 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	st.tx = tx
-	if _, err = st.exec(ctx, `INSERT INTO mcp_oauth_grants(id,user_id,client_id,resource,scopes,expires_at) VALUES($1,$2,$3,$4,$5,$6)`, ar.GetID(), userID, client.GetID(), st.resource, b, time.Now().Add(time.Hour+5*time.Minute)); err != nil {
+	if _, err := st.GetClient(ctx, client.GetID()); err != nil {
+		fail(w, 400, "invalid_client")
+		return
+	}
+	expires := time.Now().Add(time.Hour + 5*time.Minute)
+	if ar.GetGrantedScopes().Has(OfflineAccess) {
+		expires = time.Now().Add(30 * 24 * time.Hour)
+	}
+	if _, err = st.exec(ctx, `INSERT INTO mcp_oauth_grants(id,user_id,client_id,resource,scopes,expires_at) VALUES($1,$2,$3,$4,$5,$6)`, ar.GetID(), userID, client.GetID(), st.resource, b, expires); err != nil {
 		fail(w, 500, "server_error")
 		return
 	}

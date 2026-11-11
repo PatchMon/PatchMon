@@ -32,9 +32,6 @@ func (c Config) validate() error {
 		return errors.New("MCP secret must contain at least 32 bytes")
 	}
 	seen := map[string]bool{}
-	if len(c.Clients) == 0 {
-		return errors.New("at least one MCP client must be registered")
-	}
 	for _, client := range c.Clients {
 		if client.ID == "" || client.Name == "" || seen[client.ID] || len(client.RedirectURIs) == 0 {
 			return errors.New("MCP clients require unique IDs, names and redirect URIs")
@@ -70,6 +67,9 @@ func validURL(raw string, callback bool) bool {
 
 func ParseConfig(issuer, secret, clients string) (Config, error) {
 	c := Config{Issuer: issuer, Secret: []byte(secret)}
+	if clients == "" {
+		clients = "[]"
+	}
 	if err := json.Unmarshal([]byte(clients), &c.Clients); err != nil {
 		return c, errors.New("MCP_CLIENTS must be a JSON array of registered clients")
 	}
@@ -79,7 +79,7 @@ func ParseConfig(issuer, secret, clients string) (Config, error) {
 func (c Config) client(id, resource string) (*fosite.DefaultClient, error) {
 	for _, client := range c.Clients {
 		if client.ID == id {
-			return &fosite.DefaultClient{ID: id, Public: true, RedirectURIs: client.RedirectURIs, GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}, Scopes: scopes, Audience: []string{resource}}, nil
+			return &fosite.DefaultClient{ID: id, Public: true, RedirectURIs: client.RedirectURIs, GrantTypes: []string{"authorization_code", "refresh_token"}, ResponseTypes: []string{"code"}, Scopes: scopes, Audience: []string{resource}}, nil
 		}
 	}
 	return nil, fosite.ErrNotFound

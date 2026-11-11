@@ -4,7 +4,8 @@ PatchMon can expose reported inventory to MCP clients through an optional `/mcp`
 endpoint in the existing server. The initial implementation is read-only. It does
 not initiate scans, install packages, reboot hosts or change agent configuration.
 
-This is an opt-in implementation for maintainer review on `feature/mcp-oauth`.
+The initial implementation is under review in PR #17 (`feature/mcp-oauth`).
+This branch, `feature/mcp-management`, adds a second phase on top of it.
 It is disabled by default and is not a published release.
 
 ## Architecture and review guide
@@ -30,8 +31,9 @@ Suggested review order:
    tenant/resource binding, discovery, OAuth endpoints and request authorization.
 2. `consent.go`, `connections.go` and `storage.go`: browser session binding,
    consent, revocation, persistence and transactional code exchange.
-3. `tools.go`: four read-only tools, permission checks and returned fields.
-4. Migration `000068_v2-2-0_mcp_oauth`, router/config integration, and the Profile
+3. `tools.go` and `fleet.go`: seven read-only tools, permission checks and returned fields.
+4. Migrations `000068_v2-2-0_mcp_oauth` and `000069_v2-2-0_mcp_management`,
+   `management.go`, router/config integration, and the Profile
    connection card. Go paths above are relative to `server-source-code/`.
 5. Tests in `internal/mcpserver/*_test.go` and the verification sections below.
 
@@ -45,6 +47,96 @@ the OAuth migration deletes its grants, codes and consent state; back up first.
 The migration follows upstream migrations through 67. Earlier development builds
 used 63; recreate disposable demo databases from those builds before testing this
 branch. Do not relabel an existing database migration version to skip migrations.
+
+## Second-phase management and renewal
+
+Migration 69 adds refresh-token storage, last-use timestamps, tenant-local client
+registrations and tool authorization activity. It follows the initial OAuth
+migration 68. The feature remains opt-in; no patch/install/reboot tools are added.
+
+### Client registration
+
+Open **Manage application access → Manage MCP clients** (or `/oauth/clients`).
+The signed-in user's current role must have `can_manage_settings`. Register a
+public client ID, display name and up to ten callback URLs. The same callback
+validation and loopback-port rules apply to both environment and database clients.
+`MCP_CLIENTS=[]` enables administration without pre-registering an environment
+client. Environment clients remain read-only in this UI and take precedence over
+matching database IDs. Database clients belong only to the resolved tenant.
+
+Disabling a database client revokes its connections. Enabling it again allows
+new consent but does not restore old grants. Callback changes deliberately
+require disabling the old registration and creating a new client ID. No public
+self-registration endpoint or client secrets are introduced.
+
+### Persistent connections
+
+Request `offline_access` alongside the inventory scopes to obtain a refresh token.
+Consent explicitly describes continued access. Access tokens last at most one
+hour, refresh tokens rotate at every use, and the connection expires no later than
+30 days after consent. Renewal cannot extend that absolute deadline. Clients must
+save the replacement refresh token and serialize renewal attempts: simultaneous
+reuse causes the entire connection to be revoked, including access tokens.
+
+Current user status, role permissions, client registration and tenant/resource
+binding are checked again during renewal. Revoking a connection invalidates both
+token types. Requests without `offline_access` retain the original one-hour flow.
+Refresh can omit `resource` and inherit the grant's single bound resource; it
+cannot request another resource. Scope changes during renewal are not supported;
+request new consent to change permissions. Clients must protect refresh tokens as
+credentials. See [OAuth refresh-token protection](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14)
+and [resource indicators](https://www.rfc-editor.org/rfc/rfc8707.html#section-2.2).
+
+Connection management displays scopes, last use and connection expiration. The
+expiration shown for a renewable connection is its 30-day deadline, not the
+expiry of the current one-hour access token.
+
+### Inventory and activity
+
+`list_hosts` adds literal, case-insensitive `search` over name/hostname, exact `os`
+and `group_id` filters. `summarize_updates` counts pending host-package pairs and
+security updates, optionally in a group. Counts reflect stored reports and can
+include stale hosts; the newest package-check time is not proof of fleet freshness.
+`list_host_groups` returns paginated names and member counts. Repository reporting
+requires the new `repositories:read` scope; existing grants do not gain it.
+Repository URLs and descriptions are omitted to avoid exposing embedded secrets.
+
+Managers can inspect `/oauth/activity`: the latest 200 tool authorization decisions
+within 30 days, with user ID, client ID, tool, time and allowed/denied. This is an
+access log, not a record of successful inventory retrieval: an allowed call can
+still fail validation or database access. Arguments, responses and tokens are not
+stored. Old rows are removed on subsequent authenticated MCP requests; deployments
+with no further traffic retain old rows until traffic resumes. Failure to persist
+an access decision prevents the tool from retrieving data.
+
+### Second-phase verification
+
+PostgreSQL-backed regressions cover refresh rotation, replay and concurrent reuse,
+absolute expiry, raw-credential exclusion, revoked/disabled/wrong-client requests,
+management permissions and Origin checks, registration validation, disabling and
+re-enabling clients, activity visibility, host filters, group counts, repository
+scope and secret exclusion, and fleet summaries. A standard Go OAuth client
+renews an expired token automatically and the official MCP Go client discovers
+seven tools and executes a tool through that transport; revoked renewal fails.
+
+The full server `make check` and MCP race suite passed against the second-phase
+code. Migration 69 passed a transactional down/up/rollback check.
+
+An independent disposable server with PostgreSQL and Redis passed HTTP checks
+for initial admin setup, tenant client registration, consent, code exchange,
+refresh rotation, all seven tools, management/activity/connection pages and both
+access-token and refresh-token refusal after revocation. Handler tests use
+populated inventory; the independent server's fixture host starts with empty
+package/repository inventory. These checks are not browser rendering tests or
+new model-driven conversations. The client acceptance results later in this guide
+refer to the first phase; renewal acceptance in those individual applications,
+full browser interaction for the new admin pages and maintainer policy review
+remain follow-up work before a second-phase release.
+
+Migration 69 down removes managed clients and activity, revokes/removes renewable
+grants, and removes refresh storage and last-use timestamps. Back up before
+rollback. Existing one-hour grants for environment clients remain compatible
+with the first-phase implementation.
 
 ## Enable the endpoint
 
@@ -70,8 +162,9 @@ Clients are explicitly registered by the operator. Only public clients using
 Authorization Code with S256 PKCE are supported. Callback URLs are matched
 exactly, except that HTTP loopback IP callbacks (`127.0.0.1` and `[::1]`) may
 use an available port, following [RFC 8252 section 7.3](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.3). The scheme, IP address
-and callback path remain fixed; HTTPS and `localhost` callbacks match exactly. Dynamic registration, client metadata document registration,
-confidential clients and refresh tokens are not implemented in this first slice.
+and callback path remain fixed; HTTPS and `localhost` callbacks match exactly. Dynamic registration, client metadata document registration and confidential
+clients are not implemented. Refresh tokens require
+explicit `offline_access` consent as described below.
 
 In multi-context deployments, the verified registry entry determines the HTTPS
 issuer and MCP resource for that tenant. Grants, consent intents and token state
@@ -99,7 +192,8 @@ then return to the connection page and choose Continue. Review the application,
 account, requested permissions and callback address before choosing Allow access.
 Existing SSO and account setup requirements continue to apply.
 
-Access tokens last one hour. Connect again after expiry. In PatchMon, open
+Access tokens last one hour. Without `offline_access`, connect again after expiry.
+With that scope, compatible clients can renew for up to 30 days after consent. In PatchMon, open
 **My Profile → Connected accounts → Connected applications → Manage application access**
 to view active connections and revoke access. The card is shown only when MCP
 routes are available. The management page is also available directly at
@@ -215,6 +309,9 @@ language also exceeded the available security-flag data.
 | `get_host` | `hosts:read` | `can_view_hosts` |
 | `list_host_packages` | `hosts:read`, `packages:read` | `can_view_hosts`, `can_view_packages` |
 | `list_host_updates` | `hosts:read`, `packages:read` | `can_view_hosts`, `can_view_packages` |
+| `summarize_updates` | `hosts:read`, `packages:read` | `can_view_hosts`, `can_view_packages` |
+| `list_host_groups` | `hosts:read` | `can_view_hosts` |
+| `list_host_repositories` | `hosts:read`, `repositories:read` | `can_view_hosts`, `can_view_packages` |
 
 Host details deliberately exclude agent credentials, API identifiers, notes and
 other unrelated fields. Collection tools default to 50 results and accept at
@@ -236,7 +333,9 @@ access tokens or authorization codes.
   and `/.well-known/oauth-protected-resource`.
 - Authorization metadata at `/.well-known/oauth-authorization-server`.
 - `/oauth/authorize`, `/oauth/token` and `/oauth/revoke` implement the delegated
-  authorization flow. Resource indicators must name the exact tenant `/mcp` URL.
+  authorization flow. Authorization and code-exchange resource indicators must name the exact tenant
+  `/mcp` URL. Refresh can omit the resource and inherit that same stored audience;
+  an explicit different resource is rejected.
 - Issuer identification is included on authorization callbacks.
 - OAuth credentials cannot authenticate browser or agent routes. MCP accepts
   bearer credentials only, never browser cookies.
@@ -301,8 +400,7 @@ loopback callback path (CLI default `/oauth/callback`) in `MCP_CLIENTS`.
 ## Remaining product decisions
 
 Before proposing a release, review the OAuth library and its dependency footprint,
-client registration administration, refresh-token support, tenant-specific client
-configuration, and integration of consent/connection pages into the main UI.
+the final administration UI and tenant-specific environment configuration, and integration of consent/connection pages into the main UI.
 Passkeys and agent privilege separation are independent work. Future write tools
 must retain PatchMon's patching approvals and host-side policy enforcement.
 

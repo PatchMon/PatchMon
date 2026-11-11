@@ -13,8 +13,10 @@ import (
 
 const HostsRead = "hosts:read"
 const PackagesRead = "packages:read"
+const RepositoriesRead = "repositories:read"
+const OfflineAccess = "offline_access"
 
-var scopes = []string{HostsRead, PackagesRead}
+var scopes = []string{HostsRead, PackagesRead, RepositoriesRead, OfflineAccess}
 var errDenied = errors.New("access denied")
 
 // authorize checks current database state, never a role copied into a token.
@@ -37,11 +39,13 @@ func authorizeQueries(ctx context.Context, queries *db.Queries, userID string, g
 			return nil, errDenied
 		}
 		switch scope {
+		case OfflineAccess:
+			// Renewal never grants inventory permissions by itself.
 		case HostsRead:
 			if !p.CanViewHosts {
 				return nil, errDenied
 			}
-		case PackagesRead:
+		case PackagesRead, RepositoriesRead:
 			if !p.CanViewHosts || !p.CanViewPackages {
 				return nil, errDenied
 			}

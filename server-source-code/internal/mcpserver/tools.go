@@ -14,8 +14,11 @@ import (
 )
 
 type pageInput struct {
-	Limit  int `json:"limit,omitempty" jsonschema:"Maximum results (1 to 100; default 50)"`
-	Offset int `json:"offset,omitempty" jsonschema:"Number of results to skip"`
+	Search  string `json:"search,omitempty" jsonschema:"Case-insensitive text in host name or hostname"`
+	OS      string `json:"os,omitempty" jsonschema:"Exact OS type filter"`
+	GroupID string `json:"group_id,omitempty" jsonschema:"Host group UUID filter"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"Maximum results (1 to 100; default 50)"`
+	Offset  int    `json:"offset,omitempty" jsonschema:"Number of results to skip"`
 }
 type hostInput struct {
 	HostID string `json:"host_id" jsonschema:"PatchMon host UUID"`
@@ -81,9 +84,19 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "invalid_origin")
 		return
 	}
+	if _, err := st.exec(r.Context(), `DELETE FROM mcp_oauth_activity WHERE created_at<now()-interval '30 days'`); err != nil {
+		fail(w, 500, "server_error")
+		return
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "patchmon", Version: "0.1.0"}, nil)
 	check := func(ctx context.Context, tool string, required ...string) error {
 		_, err := authorize(ctx, s.db, userID, granted, required...)
+		if _, auditErr := s.db.DB(ctx).Exec(ctx, `INSERT INTO mcp_oauth_activity(user_id,client_id,tool,allowed) VALUES($1,$2,$3,$4)`, userID, ar.GetClient().GetID(), tool, err == nil); auditErr != nil {
+			return errors.New("unable to record MCP access")
+		}
+		if _, usedErr := s.db.DB(ctx).Exec(ctx, `UPDATE mcp_oauth_grants SET last_used_at=now() WHERE id=$1`, ar.GetID()); usedErr != nil {
+			return errors.New("unable to record MCP access")
+		}
 		s.log.Info("MCP tool call", "user_id", userID, "client_id", ar.GetClient().GetID(), "tool", tool, "allowed", err == nil, "resource", st.resource)
 		return err
 	}
@@ -102,7 +115,7 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, nil, err
 		}
-		list, err := hosts.ListPaginated(ctx, limit, in.Offset)
+		list, err := s.filteredHosts(ctx, in, limit)
 		if err != nil {
 			return nil, nil, errors.New("unable to retrieve hosts")
 		}
@@ -161,6 +174,7 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 			return nil, map[string]any{"packages": out, "offset": in.Offset, "limit": limit}, nil
 		})
 	}
+	s.addInventoryTools(server, check, annotations)
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}).ServeHTTP(w, r)
 }
