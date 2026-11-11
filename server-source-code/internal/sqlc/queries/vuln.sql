@@ -253,4 +253,24 @@ SELECT COALESCE((SELECT count FROM vuln_scan_requests WHERE host_id = @host_id A
 -- name: TouchVulnCveStubs :exec
 INSERT INTO vuln_cves (id, doc, fetched_at)
 SELECT unnest(@ids::text[]), '{}'::jsonb, NOW()
-ON CONFLICT (id) DO UPDATE SET fetched_at = NOW();
+ON CONFLICT (id) DO UPDATE SET fetched_at = NOW() WHERE vuln_cves.doc = '{}'::jsonb;
+
+-- name: LockVulnHostSlots :exec
+SELECT pg_advisory_xact_lock(7243150917204552);
+
+-- name: ClaimVulnHostSlot :one
+WITH ins AS (
+    INSERT INTO vuln_host_state (host_id, last_scan_at)
+    SELECT @host_id::text, NOW()
+    WHERE (SELECT COUNT(*) FROM vuln_host_state) < @lim::bigint
+    ON CONFLICT (host_id) DO NOTHING
+    RETURNING host_id
+)
+SELECT COUNT(*) FROM ins;
+
+-- name: ListVulnPendingFixes :many
+SELECT host_id, COALESCE(inventory->'pending_fix_cves', '[]'::jsonb)::jsonb AS pending
+FROM vuln_inventories WHERE host_id = ANY(@host_ids::text[]);
+
+-- name: PruneVulnScans :exec
+DELETE FROM vuln_scans WHERE started_at < NOW() - INTERVAL '90 days';

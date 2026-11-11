@@ -204,10 +204,12 @@ func aggregatePackages(rows []db.ListAllHostVulnerabilitiesRow) []*packageAgg {
 }
 
 type actionImpact struct {
-	CVEs     int `json:"cves"`
-	Critical int `json:"critical"`
-	KEV      int `json:"kev"`
-	Hosts    int `json:"hosts"`
+	CVEs       int `json:"cves"`
+	NewCVEs    int `json:"new_cves"`
+	KernelCVEs int `json:"kernel_cves"`
+	Critical   int `json:"critical"`
+	KEV        int `json:"kev"`
+	Hosts      int `json:"hosts"`
 }
 
 type action struct {
@@ -222,6 +224,7 @@ type action struct {
 	CVEs     []string     `json:"cves"`
 	CanPatch bool         `json:"can_patch"`
 	exposed  bool
+	allCVEs  []string
 }
 
 type actionGroup struct {
@@ -258,6 +261,9 @@ func (g *actionGroup) add(r db.ListAllHostVulnerabilitiesRow) {
 
 func (g *actionGroup) build(id, kind string) action {
 	a := action{ID: id, Kind: kind, Hosts: hostList(g.hosts), Packages: sortedKeys(g.pkgs), exposed: g.exposed}
+	for id := range g.cves {
+		a.allCVEs = append(a.allCVEs, id)
+	}
 	type c struct {
 		id  string
 		sev int
@@ -366,8 +372,16 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 	noFix := map[string]*actionGroup{}
 	unmanaged := map[string]*actionGroup{}
 	reboot := newGroup()
+	kernelAction := map[string]bool{}
+	for _, s := range states {
+		if s.KernelCandidate != "" && s.KernelCvesRunning > s.KernelCvesCandidate {
+			kernelAction[s.HostID] = true
+		}
+	}
 	for _, r := range rows {
 		switch {
+		case r.Source == "kernel" && r.Status == statusFixable && kernelAction[r.HostID]:
+			continue
 		case r.Status == statusRebootRequired:
 			reboot.add(r)
 		case r.Source == "unmanaged" || r.Source == "website":
@@ -453,7 +467,7 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 		out = append(out, action{ID: "upgrade_kernel:" + cand, Kind: "upgrade_package", Priority: prio, CanPatch: true,
 			Title:  fmt.Sprintf("Upgrade the kernel to %s and reboot on %s", cand, plural(len(g.hosts), "host", "hosts")),
 			Why:    fmt.Sprintf("The running kernel matches %d CVEs and the available kernel %d, so upgrading and rebooting closes about %d. Kernel CVEs are counted, not itemised.", g.all, g.all-g.fixed, g.fixed),
-			Impact: actionImpact{CVEs: g.fixed, Hosts: len(g.hosts)}, Hosts: hostList(g.hosts), Packages: []string{"linux"}, CVEs: []string{}})
+			Impact: actionImpact{CVEs: g.fixed, KernelCVEs: g.fixed, Hosts: len(g.hosts)}, Hosts: hostList(g.hosts), Packages: []string{}, CVEs: []string{}})
 	}
 
 	rebootHosts := map[string]string{}
@@ -564,9 +578,16 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	seen := map[string]bool{}
 	for i := range out {
 		if out[i].Packages == nil {
 			out[i].Packages = []string{}
+		}
+		for _, id := range out[i].allCVEs {
+			if !seen[id] {
+				seen[id] = true
+				out[i].Impact.NewCVEs++
+			}
 		}
 	}
 	return out

@@ -124,3 +124,18 @@ type CollectorError struct {
 	Collector string `json:"collector"`
 	Error     string `json:"error"`
 }
+
+func (inv *Inventory) withinLimits() bool {
+	return len(inv.Packages) <= 50000 && len(inv.PendingFixCVEs) <= 20000 && len(inv.Unmanaged) <= 2000 &&
+		len(inv.Listening) <= 20000 && len(inv.Users) <= 20000 && len(inv.Websites) <= 5000 &&
+		len(inv.Firewall.Rules) <= 20000 && len(inv.CollectorErrors) <= 200 && len(inv.Kernel.Installed) <= 100 &&
+		unmanagedPURLs(inv) <= 20000
+}
+
+func unmanagedPURLs(inv *Inventory) int {
+	n := 0
+	for _, u := range inv.Unmanaged {
+		n += len(u.PURLs)
+	}
+	return n
+}

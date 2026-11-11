@@ -46,7 +46,7 @@ type credential struct {
 }
 
 func (c *cveapiClient) credential(licenceDoc string) (credential, error) {
-	if licenceDoc != "" {
+	if licenceDoc != "" && strings.HasPrefix(c.base, "https://") {
 		return credential{header: "PMLIC " + licenceDoc, licence: true}, nil
 	}
 	if c.apiKey != "" {

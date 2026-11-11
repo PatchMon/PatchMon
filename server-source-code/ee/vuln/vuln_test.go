@@ -3,6 +3,8 @@ package vuln
 import (
 	"testing"
 	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
 
 func TestDpkgCompare(t *testing.T) {
@@ -132,7 +134,7 @@ func TestClassify(t *testing.T) {
 		"pkg:deb/ubuntu/linux-image-6.8.0-142-generic@6.8.0-142.142": {{ID: "CVE-2026-11"}},
 		"pkg:golang/golang.org/x/text@v0.3.7":                        {{ID: "CVE-2022-32149", Fixed: []string{"0.3.8"}}},
 	}
-	rows := classify(items, hits, map[string]bool{"CVE-2026-11": true}, true)
+	rows := classify(items, hits, "6.8.0-142.142")
 	got := map[string]string{}
 	for _, r := range rows {
 		got[r.CVE] = r.Status
@@ -159,7 +161,7 @@ func TestKernelCandidateFromMeta(t *testing.T) {
 	inv.PendingFixCVEs = append(inv.PendingFixCVEs, PendingFix{Package: "linux-image-virtual", CandidateVersion: "6.8.0.149.149"})
 	items := planItems(inv)
 	hits := map[string][]cachedHit{"pkg:deb/ubuntu/linux-image-6.8.0-100-generic@6.8.0-100.100": {{ID: "CVE-2026-20", Fixed: []string{"6.8.0-149.149"}}}}
-	for _, r := range classify(items, hits, nil, false) {
+	for _, r := range classify(items, hits, "") {
 		if r.CVE == "CVE-2026-20" {
 			if r.Status != statusFixable || r.Candidate != "6.8.0-149.149" {
 				t.Fatalf("kernel fix through the meta package: %+v", r)
@@ -246,5 +248,22 @@ func TestCandidateKernelPURL(t *testing.T) {
 	}
 	if p, _ := candidateKernelPURL(running, "6.8.0-142.142"); p != "" {
 		t.Fatal("same ABI needs no candidate item")
+	}
+}
+
+func TestActionNewCVEsAreDistinct(t *testing.T) {
+	cand := "1.1"
+	rows := []db.ListAllHostVulnerabilitiesRow{
+		{HostID: "h", Hostname: "h", CveID: "CVE-1", PackageName: "a", SourcePackage: "a", Source: "package", Status: statusFixable, Severity: "high", CandidateVersion: &cand},
+		{HostID: "h", Hostname: "h", CveID: "CVE-1", PackageName: "b", SourcePackage: "b", Source: "package", Status: statusFixable, Severity: "high", CandidateVersion: &cand},
+		{HostID: "h", Hostname: "h", CveID: "CVE-2", PackageName: "b", SourcePackage: "b", Source: "package", Status: statusFixable, Severity: "high", CandidateVersion: &cand},
+	}
+	sum, newSum := 0, 0
+	for _, a := range buildActions(rows, nil, nil) {
+		sum += a.Impact.CVEs
+		newSum += a.Impact.NewCVEs
+	}
+	if sum != 3 || newSum != 2 {
+		t.Fatalf("impact sum %d, new sum %d", sum, newSum)
 	}
 }

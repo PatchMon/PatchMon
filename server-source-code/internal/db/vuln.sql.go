@@ -11,6 +11,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimVulnHostSlot = `-- name: ClaimVulnHostSlot :one
+WITH ins AS (
+    INSERT INTO vuln_host_state (host_id, last_scan_at)
+    SELECT $1::text, NOW()
+    WHERE (SELECT COUNT(*) FROM vuln_host_state) < $2::bigint
+    ON CONFLICT (host_id) DO NOTHING
+    RETURNING host_id
+)
+SELECT COUNT(*) FROM ins
+`
+
+type ClaimVulnHostSlotParams struct {
+	HostID string `json:"host_id"`
+	Lim    int64  `json:"lim"`
+}
+
+func (q *Queries) ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotParams) (int64, error) {
+	row := q.db.QueryRow(ctx, claimVulnHostSlot, arg.HostID, arg.Lim)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countVulnScannedHosts = `-- name: CountVulnScannedHosts :one
 SELECT COUNT(*) FROM vuln_host_state
 `
@@ -665,6 +688,36 @@ func (q *Queries) ListVulnHostStates(ctx context.Context) ([]ListVulnHostStatesR
 	return items, nil
 }
 
+const listVulnPendingFixes = `-- name: ListVulnPendingFixes :many
+SELECT host_id, COALESCE(inventory->'pending_fix_cves', '[]'::jsonb)::jsonb AS pending
+FROM vuln_inventories WHERE host_id = ANY($1::text[])
+`
+
+type ListVulnPendingFixesRow struct {
+	HostID  string `json:"host_id"`
+	Pending []byte `json:"pending"`
+}
+
+func (q *Queries) ListVulnPendingFixes(ctx context.Context, hostIds []string) ([]ListVulnPendingFixesRow, error) {
+	rows, err := q.db.Query(ctx, listVulnPendingFixes, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVulnPendingFixesRow
+	for rows.Next() {
+		var i ListVulnPendingFixesRow
+		if err := rows.Scan(&i.HostID, &i.Pending); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVulnRiskTrend = `-- name: ListVulnRiskTrend :many
 SELECT day, AVG(risk)::real AS avg_risk, MAX(risk)::real AS max_risk,
        SUM(critical)::int AS critical, SUM(high)::int AS high
@@ -772,6 +825,15 @@ func (q *Queries) ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([
 	return items, nil
 }
 
+const lockVulnHostSlots = `-- name: LockVulnHostSlots :exec
+SELECT pg_advisory_xact_lock(7243150917204552)
+`
+
+func (q *Queries) LockVulnHostSlots(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockVulnHostSlots)
+	return err
+}
+
 const pruneOrphanVulnCves = `-- name: PruneOrphanVulnCves :exec
 DELETE FROM vuln_cves c
 WHERE c.fetched_at < $1
@@ -810,6 +872,15 @@ func (q *Queries) PruneVulnScanRequests(ctx context.Context) error {
 	return err
 }
 
+const pruneVulnScans = `-- name: PruneVulnScans :exec
+DELETE FROM vuln_scans WHERE started_at < NOW() - INTERVAL '90 days'
+`
+
+func (q *Queries) PruneVulnScans(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, pruneVulnScans)
+	return err
+}
+
 const setVulnCveFullDoc = `-- name: SetVulnCveFullDoc :exec
 UPDATE vuln_cves SET full_doc = $1, full_fetched_at = NOW() WHERE id = $2
 `
@@ -827,7 +898,7 @@ func (q *Queries) SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocPa
 const touchVulnCveStubs = `-- name: TouchVulnCveStubs :exec
 INSERT INTO vuln_cves (id, doc, fetched_at)
 SELECT unnest($1::text[]), '{}'::jsonb, NOW()
-ON CONFLICT (id) DO UPDATE SET fetched_at = NOW()
+ON CONFLICT (id) DO UPDATE SET fetched_at = NOW() WHERE vuln_cves.doc = '{}'::jsonb
 `
 
 func (q *Queries) TouchVulnCveStubs(ctx context.Context, ids []string) error {

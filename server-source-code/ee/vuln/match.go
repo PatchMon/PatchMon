@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -74,10 +75,21 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	}
 	m.log.Info("vuln scan matched", "host_id", p.HostID, "scan_id", p.ScanID, "status", status,
 		"items_total", stats.total, "items_sent", stats.sent, "cache_hits", stats.cacheHits, "cves", stats.cves)
-	if err != nil && errors.Is(err, errNoCredentials) {
-		return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+	if err != nil && retryable(err) {
+		return err
 	}
 	return nil
+}
+
+func retryable(err error) bool {
+	if errors.Is(err, errNoCredentials) {
+		return false
+	}
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return ae.Status >= 500 || ae.Status == http.StatusTooManyRequests
+	}
+	return errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "cveapi match:")
 }
 
 type matchStats struct {
@@ -181,18 +193,18 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 		}
 	}
 	_ = q.PruneVulnMatchCache(ctx, ts(now.Add(-2*matchCacheTTL)))
+	_ = q.PruneVulnScanRequests(ctx)
+	_ = q.PruneVulnScans(ctx)
+	_ = q.PruneVulnRiskHistory(ctx)
+	_ = q.PruneOrphanVulnCves(ctx, ts(now.Add(-30*24*time.Hour)))
 
-	newestCVEs := map[string]bool{}
-	haveNewest := false
+	newestVersion := ""
 	for _, it := range items {
 		if it.role == roleKernelNewest {
-			haveNewest = true
-			for _, h := range hits[it.key] {
-				newestCVEs[h.ID] = true
-			}
+			newestVersion = it.installed
 		}
 	}
-	rows := classify(items, hits, newestCVEs, haveNewest)
+	rows := classify(items, hits, newestVersion)
 	st.cves = countDistinct(rows)
 	var ks kernelState
 	for _, it := range items {
@@ -227,7 +239,7 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 	docs := map[string]json.RawMessage{}
 	stubs := map[string]bool{}
 	for _, r := range results {
-		if r.Ref == "" {
+		if r.Ref == "" || r.Status != "ok" {
 			continue
 		}
 		hs := []cachedHit{}

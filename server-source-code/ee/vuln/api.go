@@ -2,6 +2,7 @@ package vuln
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,8 +26,10 @@ import (
 
 const (
 	maxInventoryWire    = 16 << 20
-	maxInventoryDecoded = 64 << 20
+	maxInventoryDecoded = 16 << 20
 )
+
+var ingestSlots = make(chan struct{}, 4)
 
 type api struct {
 	d   server.ModuleDeps
@@ -68,6 +71,14 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	select {
+	case ingestSlots <- struct{}{}:
+		defer func() { <-ingestSlots }()
+	default:
+		w.Header().Set("Retry-After", "60")
+		handler.Error(w, http.StatusServiceUnavailable, "Server is busy, try again later")
+		return
+	}
 	var body io.Reader = http.MaxBytesReader(w, r.Body, maxInventoryWire)
 	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
 		gz, err := gzip.NewReader(body)
@@ -78,29 +89,35 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = gz.Close() }()
 		body = gz
 	}
-	raw, err := io.ReadAll(io.LimitReader(body, maxInventoryDecoded+1))
-	if err != nil {
-		handler.Error(w, http.StatusBadRequest, "Could not read request body")
-		return
-	}
-	if len(raw) > maxInventoryDecoded {
-		handler.Error(w, http.StatusRequestEntityTooLarge, "Inventory is too large")
-		return
-	}
+	limited := &io.LimitedReader{R: body, N: maxInventoryDecoded + 1}
 	var inv Inventory
-	if err := json.Unmarshal(raw, &inv); err != nil || inv.Schema != 1 {
+	if err := json.NewDecoder(limited).Decode(&inv); err != nil {
+		if limited.N <= 0 {
+			handler.Error(w, http.StatusRequestEntityTooLarge, "Inventory is too large")
+			return
+		}
+		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload")
+		return
+	}
+	if inv.Schema != 1 || !inv.withinLimits() {
+		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload")
+		return
+	}
+	raw, err := json.Marshal(&inv)
+	if err != nil {
 		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload")
 		return
 	}
 	q := a.q(r)
 	if lim, ok := a.limit(r, "pmvas"); ok {
-		scanned, _ := q.IsVulnHostScanned(ctx, host.ID)
-		if !scanned {
-			n, err := q.CountVulnScannedHosts(ctx)
-			if err == nil && n >= int64(lim) {
-				handler.JSON(w, http.StatusPaymentRequired, map[string]any{"error": "The CVE scanning host limit of the licence is reached", "code": "limit_reached", "limit": "pmvas"})
-				return
-			}
+		claimed, err := a.claimHostSlot(r, host.ID, lim)
+		if err != nil {
+			handler.Error(w, http.StatusServiceUnavailable, "Could not check the CVE scanning host limit")
+			return
+		}
+		if !claimed {
+			handler.JSON(w, http.StatusPaymentRequired, map[string]any{"error": "The CVE scanning host limit of the licence is reached", "code": "limit_reached", "limit": "pmvas"})
+			return
 		}
 	}
 	count, err := q.IncrementVulnScanRequest(ctx, host.ID)
@@ -140,6 +157,34 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handler.JSON(w, http.StatusAccepted, map[string]any{"scan_id": scanID})
+}
+
+// claimHostSlot reports whether the host holds or has just taken one of the licence's pmvas host slots.
+func (a *api) claimHostSlot(r *http.Request, hostID string, lim int) (bool, error) {
+	ctx := r.Context()
+	d := a.d.DB.DB(ctx)
+	if scanned, err := d.Queries.IsVulnHostScanned(ctx, hostID); err != nil || scanned {
+		return scanned, err
+	}
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := d.Queries.WithTx(tx)
+	if err := q.LockVulnHostSlots(ctx); err != nil {
+		return false, err
+	}
+	n, err := q.ClaimVulnHostSlot(ctx, db.ClaimVulnHostSlotParams{HostID: hostID, Lim: int64(lim)})
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		if scanned, err := q.IsVulnHostScanned(ctx, hostID); err != nil || !scanned {
+			return false, err
+		}
+	}
+	return true, tx.Commit(ctx)
 }
 
 func truncate(s string, n int) string {
@@ -262,7 +307,13 @@ func (a *api) actions(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{"items": buildActions(rows, findings, states)})
+	items := buildActions(rows, findings, states)
+	for i := range items {
+		if strings.HasPrefix(items[i].ID, "upgrade_kernel:") {
+			items[i].Packages = kernelUpgradePackages(ctx, q, items[i].Hosts, strings.TrimPrefix(items[i].ID, "upgrade_kernel:"))
+		}
+	}
+	handler.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func pageParams(r *http.Request, def int) (int, int) {
@@ -297,10 +348,14 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 	search := strings.ToLower(strings.TrimSpace(qs.Get("search")))
 	sev := strings.ToLower(qs.Get("severity"))
 	fixable, kev := qs.Get("fixable"), qs.Get("kev")
+	status := strings.ToLower(strings.ReplaceAll(qs.Get("status"), " ", ""))
 	all := aggregateCVEs(rows)
 	out := make([]*cveAgg, 0, len(all))
 	for _, c := range all {
 		if sev != "" && !strings.Contains(","+sev+",", ","+c.Severity+",") {
+			continue
+		}
+		if status != "" && !strings.Contains(","+status+",", ","+c.Status+",") {
 			continue
 		}
 		if fixable == "true" && c.Status != statusFixable {
@@ -360,7 +415,10 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("full") == "1" && c.FullDoc == nil {
 		doc, err := a.fetchFull(r, id)
 		if err != nil {
-			handler.Error(w, http.StatusBadGateway, "Could not fetch the full CVE record: "+err.Error())
+			if a.d.Log != nil {
+				a.d.Log.Warn("vuln: full cve fetch failed", "cve", id, "error", err)
+			}
+			handler.Error(w, http.StatusBadGateway, "Could not fetch the full CVE record from the CVE service")
 			return
 		}
 		if err := q.SetVulnCveFullDoc(ctx, db.SetVulnCveFullDocParams{ID: id, FullDoc: doc}); err == nil {
@@ -596,7 +654,7 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		if a.d.Registry == nil || !a.d.Registry.IsConnected(s.ApiID) {
+		if a.d.Registry == nil || !a.d.Registry.IsConnected(s.ApiID) || a.d.Registry.Get(s.ApiID).Scope != hostctx.TenantHostKey(ctx) {
 			skip(s, "offline")
 			continue
 		}
@@ -610,4 +668,32 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 		queued = append(queued, map[string]any{"host_id": s.HostID, "hostname": s.Hostname})
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"queued": queued, "skipped": skipped})
+}
+
+// kernelUpgradePackages lists the installed kernel packages whose pending update brings in the candidate kernel.
+func kernelUpgradePackages(ctx context.Context, q *db.Queries, hosts []hostRef, candidate string) []string {
+	ids := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		ids = append(ids, h.ID)
+	}
+	rows, err := q.ListVulnPendingFixes(ctx, ids)
+	if err != nil {
+		return []string{}
+	}
+	set := map[string]bool{}
+	for _, row := range rows {
+		var pending []PendingFix
+		if json.Unmarshal(row.Pending, &pending) != nil {
+			continue
+		}
+		for _, p := range pending {
+			if !strings.HasPrefix(p.Package, "linux-") || kernelABIPackage.MatchString(p.Package) || debKernelUserland[p.Package] {
+				continue
+			}
+			if metaKernelVersion(p.CandidateVersion) == candidate {
+				set[p.Package] = true
+			}
+		}
+	}
+	return sortedKeys(set)
 }

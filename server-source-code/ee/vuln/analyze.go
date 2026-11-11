@@ -370,8 +370,8 @@ func compareFamily(family string) string {
 	return "deb"
 }
 
-// classify turns cached hits into host vulnerability rows; newestKernelCVEs lists the CVEs still present in the newest installed kernel.
-func classify(items []plannedItem, hits map[string][]cachedHit, newestKernelCVEs map[string]bool, haveNewest bool) []vulnRow {
+// classify turns cached hits into host vulnerability rows; newestKernel is the version of a newer installed, not running, kernel.
+func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel string) []vulnRow {
 	var rows []vulnRow
 	seen := map[string]bool{}
 	for _, it := range items {
@@ -399,7 +399,7 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernelCVEs
 			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
 			status := statusNoFix
 			switch {
-			case it.role == roleKernelRunning && haveNewest && !newestKernelCVEs[h.ID]:
+			case it.role == roleKernelRunning && newestKernel != "" && fixed != "" && compareVersions(fam, newestKernel, fixed) >= 0:
 				status = statusRebootRequired
 			case it.changelogCVEs[h.ID]:
 				status = statusFixable
