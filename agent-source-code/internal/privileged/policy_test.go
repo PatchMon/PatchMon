@@ -150,3 +150,15 @@ func TestParsePolicyMacOSAppStoreInstall(t *testing.T) {
 		t.Errorf("a non-boolean must be refused: %+v", p)
 	}
 }
+
+func TestDefaultMacPolicyYAML(t *testing.T) {
+	got, w := ParsePolicy(DefaultMacPolicyYAML())
+	want := DefaultPolicy()
+	want.MacOSMasDropRoot, want.MacOSAppStoreInstall = true, true
+	if got != want || len(w) != 0 {
+		t.Fatalf("got %+v warnings %v, want %+v", got, w, want)
+	}
+	if d := DefaultPolicy(); d.MacOSMasDropRoot || d.MacOSAppStoreInstall {
+		t.Fatalf("a missing policy.yaml must keep both off: %+v", d)
+	}
+}

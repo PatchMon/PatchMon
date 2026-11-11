@@ -1895,14 +1895,18 @@ App Store apps carry an **App Store** badge on the Packages page and on the pack
 
 When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when the PatchMon Agent package is installed and an administrator is logged in at the Mac and signed in to the App Store. Otherwise, update these apps through the App Store." When that is not the case, the run prints one line saying why, reports each App Store app as skipped with the same reason, and still counts the Homebrew and Apple updates it installed. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
 
-**Installing App Store updates that macOS refuses (experimental).** On current macOS, `mas` can download an App Store update but macOS may not let it install it; the run then reports the app as skipped with "macOS did not let mas install the update; ...". A Mac's administrator can let the agent install those downloads itself by adding both lines to `/etc/patchmon/policy.yaml` on the Mac (the file must be owned by root):
+**Installing App Store updates that macOS refuses.** On current macOS, `mas` can download an App Store update but macOS may not let it install it; the run then reports the app as skipped with "macOS did not let mas install the update; ...". The agent can install those downloads itself when both lines below are in `/etc/patchmon/policy.yaml` on the Mac (the file must be owned by root and not writable by group or others):
 
 ```yaml
 macos_mas_drop_root: true
 macos_appstore_install: true
 ```
 
-`macos_mas_drop_root` runs `mas` as the logged-in user instead of as root. `macos_appstore_install` has no effect without it, and the run output says so. Both are off by default.
+`macos_mas_drop_root` runs `mas` as the logged-in user instead of as root. `macos_appstore_install` has no effect without it, and the run output says so.
+
+- **New Macs:** when the agent's service is installed on a Mac that has no `/etc/patchmon/policy.yaml` (by the PatchMon Agent package, the install script, or `sudo patchmon-agent service install`), a file containing exactly these two lines is written, so this is on. The same happens when the service is installed again on a Mac that still has no policy file.
+- **Macs already running the agent:** an agent that only updates itself never writes the file, so these Macs keep today's behaviour (both off) until an administrator adds the two lines, with `sudo` (for example `sudo nano /etc/patchmon/policy.yaml`), keeping the file owned by root.
+- **Turning it off:** set both to `false` in `/etc/patchmon/policy.yaml` (or remove the two lines). Do not delete the file to turn it off: installing the package again would write it back with both on. The agent reads the file at the start of every patch run.
 
 With both on, the agent keeps a copy of the package `mas` downloads and checks, in a folder only root can use, that:
 

@@ -61,6 +61,12 @@ allow_remote_scap_fetch: false
 `, runAsRoot, allowDockerSocket)
 }
 
+// DefaultMacPolicyYAML is what a new macOS install writes when policy.yaml is
+// missing: the defaults plus App Store updates without root and the install step.
+func DefaultMacPolicyYAML() []byte {
+	return []byte("macos_mas_drop_root: true\nmacos_appstore_install: true\n")
+}
+
 func reportOnlyPolicy() Policy {
 	return Policy{Mode: ModeReportOnly, Forced: true}
 }
