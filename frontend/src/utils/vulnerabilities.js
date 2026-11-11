@@ -185,32 +185,43 @@ export const canPatchAction = (action) =>
 	actionPackageNames(action).length > 0 &&
 	actionHosts(action).length > 0;
 
+export const isServerRanked = (actions) =>
+	(actions || []).some((a) => a?.impact?.new_cves !== undefined);
+
 export const sortActions = (actions) =>
-	[...(actions || [])].sort((a, b) => {
-		const pa = Number(a.priority) || 4;
-		const pb = Number(b.priority) || 4;
-		if (pa !== pb) return pa - pb;
-		const ka = a.impact?.kev || 0;
-		const kb = b.impact?.kev || 0;
-		if (ka !== kb) return kb - ka;
-		const ca = a.impact?.critical || 0;
-		const cb = b.impact?.critical || 0;
-		if (ca !== cb) return cb - ca;
-		return (b.impact?.cves || 0) - (a.impact?.cves || 0);
-	});
+	isServerRanked(actions)
+		? [...actions]
+		: [...(actions || [])].sort((a, b) => {
+				const pa = Number(a.priority) || 4;
+				const pb = Number(b.priority) || 4;
+				if (pa !== pb) return pa - pb;
+				const ka = a.impact?.kev || 0;
+				const kb = b.impact?.kev || 0;
+				if (ka !== kb) return kb - ka;
+				const ca = a.impact?.critical || 0;
+				const cb = b.impact?.critical || 0;
+				if (ca !== cb) return cb - ca;
+				return (b.impact?.cves || 0) - (a.impact?.cves || 0);
+			});
 
 export const planImpact = (actions) => {
 	const hostIds = new Set();
 	let cves = 0;
+	let kernel = 0;
 	let kev = 0;
 	let critical = 0;
 	for (const a of actions || []) {
-		cves += a.impact?.cves || 0;
+		const i = a.impact || {};
+		cves +=
+			i.new_cves !== undefined
+				? i.new_cves || 0
+				: (i.cves || 0) - (i.kernel_cves || 0);
+		kernel += i.kernel_cves || 0;
 		kev += a.impact?.kev || 0;
 		critical += a.impact?.critical || 0;
 		for (const h of actionHosts(a)) hostIds.add(h.id);
 	}
-	return { cves, kev, critical, hosts: hostIds.size };
+	return { cves, kernel, kev, critical, hosts: hostIds.size };
 };
 
 export const countByKind = (actions) => {

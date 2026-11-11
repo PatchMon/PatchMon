@@ -42,6 +42,7 @@ describe("vulnerability helpers", () => {
 	it("sums plan impact and counts distinct hosts", () => {
 		expect(planImpact(actionsFixture)).toEqual({
 			cves: 26,
+			kernel: 0,
 			kev: 2,
 			critical: 5,
 			hosts: 3,
@@ -188,5 +189,19 @@ describe("vulnerability helpers", () => {
 			"Short text without a full stop",
 		);
 		expect(firstSentence(null)).toBe("");
+	});
+
+	it("keeps server ranking and sums distinct CVEs when new_cves is present", () => {
+		const ranked = [
+			{ id: "b", priority: 2, impact: { cves: 10, new_cves: 10 } },
+			{
+				id: "a",
+				priority: 1,
+				impact: { cves: 1290, new_cves: 8, kernel_cves: 1282 },
+			},
+			{ id: "c", priority: 1, impact: { cves: 5, new_cves: 0 } },
+		];
+		expect(sortActions(ranked).map((x) => x.id)).toEqual(["b", "a", "c"]);
+		expect(planImpact(ranked)).toMatchObject({ cves: 18, kernel: 1282 });
 	});
 });

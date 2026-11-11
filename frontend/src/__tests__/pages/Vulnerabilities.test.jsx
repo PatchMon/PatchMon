@@ -120,7 +120,7 @@ describe("Vulnerabilities page", () => {
 		const items = within(next).getAllByRole("listitem");
 		expect(items[0]).toHaveTextContent("Upgrade openssl on 3 hosts");
 		expect(items[1]).toHaveTextContent("Reboot db-01");
-		expect(next).toHaveTextContent("up to 26 CVEs");
+		expect(next).toHaveTextContent("fix 26 CVEs");
 		expect(next).toHaveTextContent("2 known exploited");
 		expect(screen.getByText("Threat map")).toBeInTheDocument();
 		expect(screen.getByText("Can it be fixed?")).toBeInTheDocument();

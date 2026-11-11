@@ -71,11 +71,13 @@ export const WhatToDoNext = ({
 						{top.length === 1
 							? "This action fixes"
 							: `These ${top.length} actions fix`}{" "}
-						up to{" "}
 						<strong className="text-secondary-900 dark:text-white">
 							{impact.cves.toLocaleString("en-GB")} CVEs
 						</strong>
 						{share > 0 ? ` (${share}% of all open CVEs)` : ""}
+						{impact.kernel > 0
+							? `, plus about ${impact.kernel.toLocaleString("en-GB")} kernel CVEs`
+							: ""}
 						{impact.kev > 0 && (
 							<>
 								, including{" "}

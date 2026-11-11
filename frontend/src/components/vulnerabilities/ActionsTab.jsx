@@ -129,6 +129,9 @@ const ActionsTab = ({
 							<strong className="text-secondary-900 dark:text-white">
 								{impact.cves.toLocaleString("en-GB")} CVEs
 							</strong>
+							{impact.kernel > 0
+								? ` plus about ${impact.kernel.toLocaleString("en-GB")} kernel CVEs`
+								: ""}
 							{impact.kev > 0 && (
 								<>
 									{" "}
