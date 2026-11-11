@@ -617,6 +617,20 @@ type CreateRunOpts struct {
 	WindowsIncludeUpdates *bool
 	WindowsIncludeApps    *bool
 	MacOSScope            []byte
+	RebootPolicy          string
+	BatchID               *string
+}
+
+// Reboot policies a patch run can carry.
+const (
+	RebootPolicyNever      = "never"
+	RebootPolicyIfRequired = "if_required"
+	RebootPolicyAlways     = "always"
+)
+
+// ValidRebootPolicy reports whether p is a reboot_policy value; empty is not.
+func ValidRebootPolicy(p string) bool {
+	return p == RebootPolicyNever || p == RebootPolicyIfRequired || p == RebootPolicyAlways
 }
 
 // ErrHostHasActivePatchRun is returned when a host already has a queued,
@@ -742,7 +756,13 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var approvedByUserID *string
 	var includeUpdates, includeApps *bool
 	var macOSScope []byte
+	rebootPolicy := RebootPolicyNever
+	var batchID *string
 	if opts != nil {
+		if opts.RebootPolicy != "" {
+			rebootPolicy = opts.RebootPolicy
+		}
+		batchID = opts.BatchID
 		macOSScope = opts.MacOSScope
 		validationRunID = opts.ValidationRunID
 		approvedByUserID = opts.ApprovedByUserID
@@ -769,6 +789,8 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		WindowsIncludeUpdates: includeUpdates,
 		WindowsIncludeApps:    includeApps,
 		MacosScope:            macOSScope,
+		RebootPolicy:          rebootPolicy,
+		BatchID:               batchID,
 	}, nil
 }
 
@@ -981,6 +1003,134 @@ func (s *PatchRunsStore) Requeue(ctx context.Context, id, status string) (bool, 
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// CreateBatch records a bulk patch trigger so its runs can share a concurrency limit.
+func (s *PatchRunsStore) CreateBatch(ctx context.Context, id string, createdBy *string, maxConcurrent, staggerSeconds int) error {
+	return s.db.DB(ctx).Queries.CreatePatchBatch(ctx, db.CreatePatchBatchParams{
+		ID:              id,
+		CreatedByUserID: createdBy,
+		MaxConcurrent:   safeconv.ClampToInt32(maxConcurrent),
+		StaggerSeconds:  safeconv.ClampToInt32(staggerSeconds),
+	})
+}
+
+// UndoDispatch returns a claimed run to status when the agent could not be sent the task.
+func (s *PatchRunsStore) UndoDispatch(ctx context.Context, id, status string) error {
+	_, err := s.db.DB(ctx).Queries.UndoPatchRunDispatch(ctx, db.UndoPatchRunDispatchParams{ID: id, Status: status})
+	return err
+}
+
+// DisruptionTx is what a dispatch reads and changes while it holds a host's disruption lock.
+type DisruptionTx interface {
+	HostHasActiveRun(ctx context.Context, hostID string) (bool, error)
+	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
+	BatchAtLimit(ctx context.Context, batchID string) (bool, error)
+	ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error)
+	MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error)
+}
+
+type disruptionTx struct{ q *db.Queries }
+
+// Disrupt runs fn in one transaction holding hostID's advisory lock, so a patch run and a reboot
+// can never both be dispatched to the host.
+func (s *PatchRunsStore) Disrupt(ctx context.Context, hostID string, fn func(DisruptionTx) error) error {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+	q := d.Queries.WithTx(tx)
+	if err := q.LockHostForDisruption(ctx, hostID); err != nil {
+		return err
+	}
+	if err := fn(disruptionTx{q: q}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (t disruptionTx) HostHasActiveRun(ctx context.Context, hostID string) (bool, error) {
+	return t.q.HostHasActivePatchRun(ctx, hostID)
+}
+
+func (t disruptionTx) HostRebootInProgress(ctx context.Context, hostID string) (bool, error) {
+	return t.q.HostRebootInProgress(ctx, hostID)
+}
+
+func (t disruptionTx) BatchAtLimit(ctx context.Context, batchID string) (bool, error) {
+	b, err := t.q.GetPatchBatch(ctx, batchID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := t.q.CountBatchDisruptions(ctx, &batchID)
+	if err != nil {
+		return false, err
+	}
+	return int64(n) >= int64(b.MaxConcurrent), nil
+}
+
+// ClaimRun moves the run to running. A batch run also needs a free slot, checked under the batch row lock
+// so two hosts cannot take the last one; a batch host still restarting from its post-patch reboot holds a slot.
+func (t disruptionTx) ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error) {
+	if batchID != nil {
+		limit, err := t.q.LockPatchBatch(ctx, *batchID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return false, err
+		default:
+			n, err := t.q.CountBatchDisruptions(ctx, batchID)
+			if err != nil {
+				return false, err
+			}
+			if int64(n) >= int64(limit) {
+				return false, nil
+			}
+		}
+	}
+	n, err := t.q.MarkPatchRunDispatched(ctx, runID)
+	return n > 0, err
+}
+
+func (t disruptionTx) MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error) {
+	n, err := t.q.MarkHostRebootSent(ctx, db.MarkHostRebootSentParams{ID: id, BootTime: pgtime.FromPtrTz(bootTime)})
+	return n > 0, err
+}
+
+// GetBatch returns a patch batch, or nil when it does not exist.
+func (s *PatchRunsStore) GetBatch(ctx context.Context, id string) (*db.PatchBatch, error) {
+	b, err := s.db.DB(ctx).Queries.GetPatchBatch(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// ReserveBatchSlots reserves count stagger positions in the batch and returns the first.
+func (s *PatchRunsStore) ReserveBatchSlots(ctx context.Context, batchID string, count int) (int, error) {
+	first, err := s.db.DB(ctx).Queries.ReservePatchBatchSlots(ctx, db.ReservePatchBatchSlotsParams{ID: batchID, Count: safeconv.ClampToInt32(count)})
+	return int(first), err
+}
+
+// BatchHasOpenWork reports whether the batch has no runs yet or still has a run or post-patch reboot in progress.
+func (s *PatchRunsStore) BatchHasOpenWork(ctx context.Context, batchID string) (bool, error) {
+	open, err := s.db.DB(ctx).Queries.PatchBatchHasOpenWork(ctx, &batchID)
+	return open != nil && *open, err
+}
+
+// HostHasActiveRun reports whether the host has a queued, validating or running patch run.
+func (s *PatchRunsStore) HostHasActiveRun(ctx context.Context, hostID string) (bool, error) {
+	return s.db.DB(ctx).Queries.HostHasActivePatchRun(ctx, hostID)
 }
 
 // MarkDispatched moves a run to running only if it is still awaiting dispatch.

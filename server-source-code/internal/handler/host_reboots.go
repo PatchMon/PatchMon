@@ -1,0 +1,568 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
+	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
+	"github.com/hibiken/asynq"
+)
+
+const (
+	maxBulkRebootHosts        = 500
+	patchRunRebootDelay       = 60
+	rebootNotPermittedMessage = "Reboot is disabled on this host by policy.yaml. Set allow_reboot: true in /etc/patchmon/policy.yaml or re-run the installer with PATCHMON_ALLOW_REBOOT=1"
+	activeRebootMessage       = "This host already has a reboot queued or in progress"
+	rebootBusyPatchMessage    = "A patch run is queued or in progress on this host. Wait for it to finish before rebooting."
+	agentUpdateRequiredMsg    = "Update the agent on this host to use reboots"
+	maxRebootScheduleAhead    = 30 * 24 * time.Hour
+)
+
+type rebootAgentSender interface {
+	IsConnected(apiID string) bool
+	SendMessage(apiID string, messageType int, data []byte) error
+}
+
+type rebootEnqueuer interface {
+	Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
+// HostRebootsHandler serves the reboot endpoints and tracks reboots to completion.
+type HostRebootsHandler struct {
+	reboots *store.HostRebootsStore
+	hosts   *store.HostsStore
+	queue   rebootEnqueuer
+	agents  rebootAgentSender
+	notify  *notifications.Emitter
+	log     *slog.Logger
+}
+
+// WithAgents lets Cancel reach an agent that is counting down a sent reboot.
+func (h *HostRebootsHandler) WithAgents(a rebootAgentSender) *HostRebootsHandler {
+	h.agents = a
+	return h
+}
+
+// NewHostRebootsHandler creates a host reboots handler.
+func NewHostRebootsHandler(reboots *store.HostRebootsStore, hosts *store.HostsStore, queueClient *asynq.Client, notify *notifications.Emitter, log *slog.Logger) *HostRebootsHandler {
+	if log == nil {
+		log = slog.Default()
+	}
+	h := &HostRebootsHandler{reboots: reboots, hosts: hosts, notify: notify, log: log}
+	if queueClient != nil {
+		h.queue = queueClient
+	}
+	return h
+}
+
+// rebootRefusedByHost reports whether the host's last reported policy forbids reboots.
+func rebootRefusedByHost(host *models.Host) bool {
+	if host == nil || len(host.AgentPermissions) == 0 {
+		return false
+	}
+	var p struct {
+		AllowReboot *bool `json:"allow_reboot"`
+	}
+	if err := json.Unmarshal(host.AgentPermissions, &p); err != nil {
+		return false
+	}
+	return p.AllowReboot != nil && !*p.AllowReboot
+}
+
+type rebootRequest struct {
+	contextHost string
+	source      string
+	patchRunID  *string
+	requestedBy *string
+	delay       int
+	scheduledAt *time.Time
+	processIn   time.Duration
+}
+
+func rebootConflict(msg string) *runRequestError {
+	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": msg}}
+}
+
+// schedule records a reboot for host and queues its dispatch.
+func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, req rebootRequest) (*db.HostReboot, *runRequestError) {
+	if len(host.AgentPermissions) == 0 {
+		return nil, &runRequestError{Status: http.StatusUnprocessableEntity, Body: map[string]interface{}{
+			"error": agentUpdateRequiredMsg,
+			"code":  "agent_update_required",
+		}}
+	}
+	if rebootRefusedByHost(host) {
+		return nil, &runRequestError{Status: http.StatusUnprocessableEntity, Body: map[string]interface{}{
+			"error": rebootNotPermittedMessage,
+			"code":  "reboot_not_permitted",
+		}}
+	}
+	if req.source != store.RebootSourcePatchRun {
+		busy, err := h.reboots.HostHasActivePatchRun(ctx, host.ID)
+		if err != nil {
+			h.log.Error("reboot: active patch run lookup failed", "host_id", host.ID, "error", err)
+			return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Failed to check the host's patch runs"}}
+		}
+		if busy {
+			return nil, rebootConflict(rebootBusyPatchMessage)
+		}
+	}
+	row, err := h.reboots.Create(ctx, store.NewHostReboot{
+		HostID:         host.ID,
+		Source:         req.source,
+		PatchRunID:     req.patchRunID,
+		RequestedBy:    req.requestedBy,
+		DelaySeconds:   req.delay,
+		ScheduledAt:    req.scheduledAt,
+		BootTimeBefore: host.BootTime,
+	})
+	if errors.Is(err, store.ErrHostHasActiveReboot) {
+		return nil, rebootConflict(activeRebootMessage)
+	}
+	if err != nil {
+		h.log.Error("reboot: create failed", "host_id", host.ID, "error", err)
+		return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Failed to record the reboot"}}
+	}
+	wait := req.processIn
+	if req.scheduledAt != nil {
+		wait += time.Until(*req.scheduledAt)
+	}
+	if err := h.enqueue(row, host, req.contextHost, wait); err != nil {
+		h.log.Error("reboot: enqueue failed", "reboot_id", row.ID, "error", err)
+		if _, endErr := h.reboots.End(ctx, row.ID, host.ID, store.RebootStatusFailed, "The reboot could not be queued"); endErr != nil {
+			h.log.Error("reboot: failed to mark unqueued reboot failed", "reboot_id", row.ID, "error", endErr)
+		}
+		return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Reboot queue is not available"}}
+	}
+	return row, nil
+}
+
+func (h *HostRebootsHandler) enqueue(row *db.HostReboot, host *models.Host, contextHost string, wait time.Duration) error {
+	if h.queue == nil {
+		return errors.New("queue client not configured")
+	}
+	task, err := queue.NewRebootHostTask(queue.RebootHostPayload{Host: contextHost, HostID: host.ID, ApiID: host.ApiID, RebootID: row.ID})
+	if err != nil {
+		return err
+	}
+	var opts []asynq.Option
+	if wait > 0 {
+		opts = append(opts, asynq.ProcessIn(wait))
+	}
+	_, err = h.queue.Enqueue(task, opts...)
+	return err
+}
+
+func parseRebootDelay(v *int, field string) (int, *runRequestError) {
+	if v == nil {
+		return 0, nil
+	}
+	if *v < 0 || *v > store.MaxRebootDelaySeconds {
+		return 0, badRunRequest(field + " must be between 0 and 3600")
+	}
+	return *v, nil
+}
+
+func requestUserID(r *http.Request) *string {
+	if id, _ := r.Context().Value(middleware.UserIDKey).(string); id != "" {
+		return &id
+	}
+	return nil
+}
+
+// Reboot handles POST /hosts/{hostId}/reboot.
+func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DelaySeconds *int    `json:"delay_seconds"`
+		ScheduledAt  *string `json:"scheduled_at"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+		return
+	}
+	delay, reqErr := parseRebootDelay(body.DelaySeconds, "delay_seconds")
+	if reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	}
+	var scheduledAt *time.Time
+	if body.ScheduledAt != nil && strings.TrimSpace(*body.ScheduledAt) != "" {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.ScheduledAt))
+		if err != nil {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be an RFC 3339 timestamp"})
+			return
+		}
+		if t.After(time.Now().Add(maxRebootScheduleAhead)) {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be within 30 days"})
+			return
+		}
+		if t.After(time.Now()) {
+			t = t.UTC()
+			scheduledAt = &t
+		}
+	}
+	host, ok := loadHost(w, r, h.hosts, chi.URLParam(r, "hostId"))
+	if !ok {
+		return
+	}
+	row, reqErr := h.schedule(r.Context(), host, rebootRequest{
+		contextHost: r.Header.Get("X-Forwarded-Host"),
+		source:      store.RebootSourceManual,
+		requestedBy: requestUserID(r),
+		delay:       delay,
+		scheduledAt: scheduledAt,
+	})
+	if reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	}
+	JSON(w, http.StatusAccepted, map[string]interface{}{"reboot": rebootToResponse(row)})
+}
+
+// BulkReboot handles POST /hosts/bulk/reboot.
+func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		HostIDs        []string `json:"host_ids"`
+		DelaySeconds   *int     `json:"delay_seconds"`
+		StaggerSeconds *int     `json:"stagger_seconds"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+		return
+	}
+	ids, reqErr := uniqueHostIDs(body.HostIDs, maxBulkRebootHosts)
+	if reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	}
+	delay, reqErr := parseRebootDelay(body.DelaySeconds, "delay_seconds")
+	if reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	}
+	stagger, reqErr := parseRebootDelay(body.StaggerSeconds, "stagger_seconds")
+	if reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	}
+	hosts, err := h.hosts.GetByIDs(r.Context(), ids)
+	if err != nil {
+		h.log.Error("bulk reboot: host lookup failed", "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load hosts"})
+		return
+	}
+	byID := make(map[string]*models.Host, len(hosts))
+	for i := range hosts {
+		byID[hosts[i].ID] = &hosts[i]
+	}
+	created := []map[string]string{}
+	skipped := []map[string]string{}
+	userID := requestUserID(r)
+	contextHost := r.Header.Get("X-Forwarded-Host")
+	for _, id := range ids {
+		host := byID[id]
+		if host == nil {
+			skipped = append(skipped, map[string]string{"host_id": id, "reason": "Host not found"})
+			continue
+		}
+		row, reqErr := h.schedule(r.Context(), host, rebootRequest{
+			contextHost: contextHost,
+			source:      store.RebootSourceManual,
+			requestedBy: userID,
+			delay:       delay,
+			processIn:   time.Duration(len(created)*stagger) * time.Second,
+		})
+		if reqErr != nil {
+			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(reqErr)})
+			continue
+		}
+		created = append(created, map[string]string{"host_id": id, "reboot_id": row.ID})
+	}
+	JSON(w, http.StatusOK, map[string]interface{}{"created": created, "skipped": skipped})
+}
+
+// List handles GET /hosts/{hostId}/reboots.
+func (h *HostRebootsHandler) List(w http.ResponseWriter, r *http.Request) {
+	host, ok := loadHost(w, r, h.hosts, chi.URLParam(r, "hostId"))
+	if !ok {
+		return
+	}
+	limit := 20
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 200 {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "limit must be between 1 and 200"})
+			return
+		}
+		limit = n
+	}
+	rows, err := h.reboots.ListForHost(r.Context(), host.ID, limit)
+	if err != nil {
+		h.log.Error("reboot: list failed", "host_id", host.ID, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to list reboots"})
+		return
+	}
+	out := make([]map[string]interface{}, len(rows))
+	for i := range rows {
+		row := db.HostReboot{
+			ID: rows[i].ID, HostID: rows[i].HostID, Status: rows[i].Status, Source: rows[i].Source,
+			PatchRunID: rows[i].PatchRunID, RequestedByUserID: rows[i].RequestedByUserID, DelaySeconds: rows[i].DelaySeconds,
+			ScheduledAt: rows[i].ScheduledAt, SentAt: rows[i].SentAt, CompletedAt: rows[i].CompletedAt,
+			BootTimeBefore: rows[i].BootTimeBefore, BootTimeAfter: rows[i].BootTimeAfter, ErrorMessage: rows[i].ErrorMessage,
+			CreatedAt: rows[i].CreatedAt, UpdatedAt: rows[i].UpdatedAt,
+		}
+		out[i] = rebootToResponse(&row)
+		out[i]["requested_by_username"] = rows[i].RequestedByUsername
+	}
+	JSON(w, http.StatusOK, map[string]interface{}{"reboots": out})
+}
+
+// Cancel handles POST /hosts/reboots/{rebootId}/cancel.
+func (h *HostRebootsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "rebootId")
+	if !isValidPatchUUID(id) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid reboot ID"})
+		return
+	}
+	row, err := h.reboots.Get(r.Context(), id)
+	if err != nil {
+		h.log.Error("reboot: lookup failed", "reboot_id", id, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load the reboot"})
+		return
+	}
+	if row == nil {
+		JSON(w, http.StatusNotFound, map[string]string{"error": "Reboot not found"})
+		return
+	}
+	switch row.Status {
+	case store.RebootStatusQueued:
+		cancelled, err := h.reboots.Cancel(r.Context(), id)
+		if err != nil {
+			h.log.Error("reboot: cancel failed", "reboot_id", id, "error", err)
+			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to cancel the reboot"})
+			return
+		}
+		if cancelled {
+			row.Status = store.RebootStatusCancelled
+			JSON(w, http.StatusOK, map[string]interface{}{"reboot": rebootToResponse(row)})
+			return
+		}
+		if row, err = h.reboots.Get(r.Context(), id); err != nil || row == nil {
+			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load the reboot"})
+			return
+		}
+		if row.Status == store.RebootStatusSent || row.Status == store.RebootStatusRebooting {
+			h.requestAgentCancel(w, r, row)
+			return
+		}
+	case store.RebootStatusSent, store.RebootStatusRebooting:
+		h.requestAgentCancel(w, r, row)
+		return
+	}
+	JSON(w, http.StatusConflict, map[string]string{"error": "This reboot has already finished"})
+}
+
+// requestAgentCancel asks the agent to abort its countdown; the agent reports cancelled when it has.
+func (h *HostRebootsHandler) requestAgentCancel(w http.ResponseWriter, r *http.Request, row *db.HostReboot) {
+	host, err := h.hosts.GetByID(r.Context(), row.HostID)
+	if err != nil || host == nil {
+		JSON(w, http.StatusNotFound, map[string]string{"error": "Host not found"})
+		return
+	}
+	if h.agents == nil || !h.agents.IsConnected(host.ApiID) {
+		JSON(w, http.StatusConflict, map[string]string{"error": "The agent is not connected, so the reboot cannot be cancelled"})
+		return
+	}
+	msg, err := json.Marshal(map[string]string{"type": "reboot_cancel", "reboot_id": row.ID})
+	if err == nil {
+		err = h.agents.SendMessage(host.ApiID, websocket.TextMessage, msg)
+	}
+	if err != nil {
+		h.log.Warn("reboot: cancel send failed", "reboot_id", row.ID, "error", err)
+		JSON(w, http.StatusBadGateway, map[string]string{"error": "Could not reach the agent to cancel the reboot"})
+		return
+	}
+	JSON(w, http.StatusAccepted, map[string]interface{}{"reboot": rebootToResponse(row), "cancel_requested": true})
+}
+
+// AgentStatus handles POST /hosts/reboots/{rebootId}/status (agent-facing, API key auth).
+func (h *HostRebootsHandler) AgentStatus(w http.ResponseWriter, r *http.Request) {
+	apiID, apiKey := r.Header.Get("X-API-ID"), r.Header.Get("X-API-KEY")
+	if apiID == "" || apiKey == "" {
+		JSON(w, http.StatusUnauthorized, map[string]string{"error": "API ID and Key required"})
+		return
+	}
+	host, err := h.hosts.GetByApiID(r.Context(), apiID)
+	if err != nil || host == nil {
+		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+		return
+	}
+	if ok, err := util.VerifyAPIKey(apiKey, host.ApiKey); err != nil || !ok {
+		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+		return
+	}
+	id := chi.URLParam(r, "rebootId")
+	if !isValidPatchUUID(id) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid reboot ID"})
+		return
+	}
+	var body struct {
+		Status   string     `json:"status"`
+		Error    string     `json:"error"`
+		BootTime *time.Time `json:"boot_time"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+		return
+	}
+	msg := truncateRebootError(body.Error)
+	var changed bool
+	switch body.Status {
+	case store.RebootStatusRebooting:
+		changed, err = h.reboots.MarkRebooting(r.Context(), id, host.ID, body.BootTime)
+	case store.RebootStatusRefused, store.RebootStatusFailed, store.RebootStatusCancelled:
+		changed, err = h.reboots.End(r.Context(), id, host.ID, body.Status, msg)
+	default:
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "status must be rebooting, refused, failed or cancelled"})
+		return
+	}
+	if err != nil {
+		h.log.Error("reboot: agent status update failed", "reboot_id", id, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to record the reboot status"})
+		return
+	}
+	if !changed {
+		JSON(w, http.StatusConflict, map[string]string{"error": "Reboot not found for this host or no longer active"})
+		return
+	}
+	if body.Status == store.RebootStatusRefused || body.Status == store.RebootStatusFailed {
+		queue.EmitRebootEvent(r.Context(), h.notify, hostctx.DBFromContext(r.Context()), hostctx.TenantHostKey(r.Context()), host, id, body.Status, msg)
+	}
+	JSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ObserveBoot completes the host's sent or rebooting reboots once a check-in shows a new boot time.
+func (h *HostRebootsHandler) ObserveBoot(ctx context.Context, host *models.Host, bootTime *time.Time) {
+	if h == nil || host == nil || bootTime == nil {
+		return
+	}
+	done, err := h.reboots.CompleteAfterBoot(ctx, host.ID, *bootTime)
+	if err != nil {
+		h.log.Warn("reboot: completion check failed", "host_id", host.ID, "error", err)
+		return
+	}
+	for _, r := range done {
+		h.log.Info("reboot completed", "reboot_id", r.ID, "host_id", host.ID)
+		queue.EmitRebootEvent(ctx, h.notify, hostctx.DBFromContext(ctx), hostctx.TenantHostKey(ctx), host, r.ID, store.RebootStatusCompleted, "")
+	}
+}
+
+// AfterPatchRun queues the reboot a successful run's reboot_policy asks for.
+func (h *HostRebootsHandler) AfterPatchRun(ctx context.Context, contextHost string, host *models.Host, runID, policy string, rebootRequired bool) {
+	if h == nil || host == nil {
+		return
+	}
+	if policy != store.RebootPolicyAlways && (policy != store.RebootPolicyIfRequired || !rebootRequired) {
+		return
+	}
+	refusal := ""
+	switch {
+	case len(host.AgentPermissions) == 0:
+		refusal = agentUpdateRequiredMsg
+	case rebootRefusedByHost(host):
+		refusal = rebootNotPermittedMessage
+	}
+	if refusal != "" {
+		msg := refusal
+		if _, err := h.reboots.Create(ctx, store.NewHostReboot{
+			HostID: host.ID, Status: store.RebootStatusRefused, Source: store.RebootSourcePatchRun,
+			PatchRunID: &runID, DelaySeconds: patchRunRebootDelay, ErrorMessage: &msg,
+		}); err != nil {
+			h.log.Warn("reboot: failed to record refused post-patch reboot", "patch_run_id", runID, "error", err)
+		}
+		return
+	}
+	if _, reqErr := h.schedule(ctx, host, rebootRequest{
+		contextHost: contextHost,
+		source:      store.RebootSourcePatchRun,
+		patchRunID:  &runID,
+		delay:       patchRunRebootDelay,
+	}); reqErr != nil {
+		h.log.Warn("reboot: post-patch reboot not queued", "patch_run_id", runID, "host_id", host.ID, "reason", runRequestErrorMessage(reqErr))
+	}
+}
+
+func truncateRebootError(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 1000 {
+		s = s[:1000]
+	}
+	return s
+}
+
+func runRequestErrorMessage(e *runRequestError) string {
+	if e == nil {
+		return ""
+	}
+	if msg, ok := e.Body["error"].(string); ok {
+		return msg
+	}
+	return http.StatusText(e.Status)
+}
+
+func uniqueHostIDs(in []string, limit int) ([]string, *runRequestError) {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, id := range in {
+		id = strings.TrimSpace(id)
+		if !isValidPatchUUID(id) {
+			return nil, badRunRequest("Every host_ids entry must be a valid host ID")
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil, badRunRequest("host_ids is required")
+	}
+	if len(out) > limit {
+		return nil, badRunRequest("host_ids is limited to " + strconv.Itoa(limit) + " hosts")
+	}
+	return out, nil
+}
+
+func rebootToResponse(r *db.HostReboot) map[string]interface{} {
+	return map[string]interface{}{
+		"id":               r.ID,
+		"host_id":          r.HostID,
+		"status":           r.Status,
+		"source":           r.Source,
+		"patch_run_id":     r.PatchRunID,
+		"delay_seconds":    r.DelaySeconds,
+		"scheduled_at":     pgTimeToISOPtr(r.ScheduledAt),
+		"sent_at":          pgTimeToISOPtr(r.SentAt),
+		"completed_at":     pgTimeToISOPtr(r.CompletedAt),
+		"boot_time_before": pgtime.PtrTz(r.BootTimeBefore),
+		"boot_time_after":  pgtime.PtrTz(r.BootTimeAfter),
+		"error_message":    r.ErrorMessage,
+		"created_at":       pgTimeToISOPtr(r.CreatedAt),
+		"updated_at":       pgTimeToISOPtr(r.UpdatedAt),
+	}
+}

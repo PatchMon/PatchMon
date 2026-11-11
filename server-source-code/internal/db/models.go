@@ -344,6 +344,8 @@ type Host struct {
 	EnrolmentMachineID           *string            `json:"enrolment_machine_id"`
 	InstallWarning               *string            `json:"install_warning"`
 	LicenseRefusedPlatform       *string            `json:"license_refused_platform"`
+	AgentPermissions             []byte             `json:"agent_permissions"`
+	AgentPermissionsUpdatedAt    pgtype.Timestamptz `json:"agent_permissions_updated_at"`
 }
 
 type HostGroup struct {
@@ -403,6 +405,25 @@ type HostPendingConfig struct {
 	ComplianceDockerBenchEnabled *bool            `json:"compliance_docker_bench_enabled"`
 	CreatedAt                    pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                    pgtype.Timestamp `json:"updated_at"`
+}
+
+type HostReboot struct {
+	ID                string             `json:"id"`
+	HostID            string             `json:"host_id"`
+	Status            string             `json:"status"`
+	Source            string             `json:"source"`
+	PatchRunID        *string            `json:"patch_run_id"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
+	DelaySeconds      int32              `json:"delay_seconds"`
+	ScheduledAt       pgtype.Timestamp   `json:"scheduled_at"`
+	SentAt            pgtype.Timestamp   `json:"sent_at"`
+	RebootingAt       pgtype.Timestamp   `json:"rebooting_at"`
+	CompletedAt       pgtype.Timestamp   `json:"completed_at"`
+	BootTimeBefore    pgtype.Timestamptz `json:"boot_time_before"`
+	BootTimeAfter     pgtype.Timestamptz `json:"boot_time_after"`
+	ErrorMessage      *string            `json:"error_message"`
+	CreatedAt         pgtype.Timestamp   `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp   `json:"updated_at"`
 }
 
 type HostRepository struct {
@@ -576,6 +597,15 @@ type Package struct {
 	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
 }
 
+type PatchBatch struct {
+	ID              string           `json:"id"`
+	CreatedByUserID *string          `json:"created_by_user_id"`
+	MaxConcurrent   int32            `json:"max_concurrent"`
+	StaggerSeconds  int32            `json:"stagger_seconds"`
+	ReservedSlots   int32            `json:"reserved_slots"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+}
+
 type PatchPolicy struct {
 	ID             string           `json:"id"`
 	Name           string           `json:"name"`
@@ -632,6 +662,8 @@ type PatchRun struct {
 	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
 	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
 	MacosScope            []byte           `json:"macos_scope"`
+	RebootPolicy          string           `json:"reboot_policy"`
+	BatchID               *string          `json:"batch_id"`
 }
 
 type PatchRunItem struct {
@@ -702,6 +734,7 @@ type RolePermission struct {
 	CanUseRemoteAccess      bool             `json:"can_use_remote_access"`
 	CanManageBilling        bool             `json:"can_manage_billing"`
 	CanManageLicense        bool             `json:"can_manage_license"`
+	CanRebootHosts          bool             `json:"can_reboot_hosts"`
 	CreatedAt               pgtype.Timestamp `json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
 }

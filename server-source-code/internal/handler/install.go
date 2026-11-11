@@ -33,6 +33,13 @@ type InstallHandler struct {
 	scriptBase []byte // base script (embedded or from AGENTS_DIR)
 	log        *slog.Logger
 	lic        *license.Service
+	reboots    *HostRebootsHandler
+}
+
+// WithReboots completes pending reboots when a check-in reports a new boot time.
+func (h *InstallHandler) WithReboots(r *HostRebootsHandler) *InstallHandler {
+	h.reboots = r
+	return h
 }
 
 func reportedPlatform(h *models.Host) string {
@@ -514,6 +521,11 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 		if err := h.hosts.SetInstallWarning(r.Context(), checkin.ID, req.Metrics.InstallWarning); err != nil {
 			slog.Error("failed to update host install warning", "host_id", checkin.ID, "error", err)
 		}
+		if req.Metrics.BootTime != nil {
+			seat := checkin.Seat
+			seat.ID, seat.FriendlyName, seat.Hostname = checkin.ID, checkin.FriendlyName, checkin.Hostname
+			h.reboots.ObserveBoot(r.Context(), &seat, req.Metrics.BootTime)
+		}
 	} else {
 		// Legacy heartbeat: just bump last_update.
 		if err := h.hosts.UpdatePing(r.Context(), checkin.ID); err != nil {
@@ -688,6 +700,7 @@ func buildMetricsParams(req *models.PingRequest) store.HostMetricsParams {
 	if id := claimedHostID(req.HostID); id != "" {
 		mp.ReportedHostID = &id
 	}
+	mp.AgentPermissions = req.HostPermissions.Normalised()
 	return mp
 }
 
@@ -1005,6 +1018,13 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update host"})
 		return
 	}
+
+	if perms := payload.HostPermissions.Normalised(); perms != nil {
+		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
+			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)
+		}
+	}
+	h.reboots.ObserveBoot(r.Context(), host, payload.BootTime)
 
 	fullReportHostnameHash := ""
 	if reportType == "full" && payload.Hostname != "" {

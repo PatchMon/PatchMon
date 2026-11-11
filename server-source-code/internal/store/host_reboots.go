@@ -1,0 +1,155 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// Reboot statuses.
+const (
+	RebootStatusQueued    = "queued"
+	RebootStatusSent      = "sent"
+	RebootStatusRebooting = "rebooting"
+	RebootStatusCompleted = "completed"
+	RebootStatusFailed    = "failed"
+	RebootStatusRefused   = "refused"
+	RebootStatusTimedOut  = "timed_out"
+	RebootStatusCancelled = "cancelled"
+)
+
+// Reboot sources.
+const (
+	RebootSourceManual   = "manual"
+	RebootSourcePatchRun = "patch_run"
+	RebootSourcePolicy   = "policy"
+)
+
+// MaxRebootDelaySeconds bounds delay_seconds and stagger_seconds.
+const MaxRebootDelaySeconds = 3600
+
+// ErrHostHasActiveReboot is returned when a host already has a queued, sent or rebooting reboot.
+var ErrHostHasActiveReboot = errors.New("host already has an active reboot")
+
+const activeRebootIndex = "host_reboots_one_active_per_host"
+
+// HostRebootsStore records reboot requests and their outcome.
+type HostRebootsStore struct {
+	db database.DBProvider
+}
+
+// NewHostRebootsStore creates a host reboots store.
+func NewHostRebootsStore(db database.DBProvider) *HostRebootsStore {
+	return &HostRebootsStore{db: db}
+}
+
+// NewHostReboot describes a reboot to record.
+type NewHostReboot struct {
+	HostID         string
+	Status         string
+	Source         string
+	PatchRunID     *string
+	RequestedBy    *string
+	DelaySeconds   int
+	ScheduledAt    *time.Time
+	BootTimeBefore *time.Time
+	ErrorMessage   *string
+}
+
+// Create records a reboot. It returns ErrHostHasActiveReboot when the host already has an active one.
+func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.HostReboot, error) {
+	status := r.Status
+	if status == "" {
+		status = RebootStatusQueued
+	}
+	row, err := s.db.DB(ctx).Queries.CreateHostReboot(ctx, db.CreateHostRebootParams{
+		ID:                uuid.New().String(),
+		HostID:            r.HostID,
+		Status:            status,
+		Source:            r.Source,
+		PatchRunID:        r.PatchRunID,
+		RequestedByUserID: r.RequestedBy,
+		DelaySeconds:      int32(min(max(r.DelaySeconds, 0), MaxRebootDelaySeconds)),
+		ScheduledAt:       pgtime.FromPtr(r.ScheduledAt),
+		BootTimeBefore:    pgtime.FromPtrTz(r.BootTimeBefore),
+		ErrorMessage:      r.ErrorMessage,
+	})
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == activeRebootIndex {
+			return nil, ErrHostHasActiveReboot
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+// Get returns a reboot by id, or nil when it does not exist.
+func (s *HostRebootsStore) Get(ctx context.Context, id string) (*db.HostReboot, error) {
+	row, err := s.db.DB(ctx).Queries.GetHostReboot(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// ListForHost returns the host's reboots, newest first.
+func (s *HostRebootsStore) ListForHost(ctx context.Context, hostID string, limit int) ([]db.ListHostRebootsRow, error) {
+	return s.db.DB(ctx).Queries.ListHostReboots(ctx, db.ListHostRebootsParams{HostID: hostID, Limit: int32(min(max(limit, 1), 200))})
+}
+
+// HostHasActive reports whether the host has a queued, sent or rebooting reboot.
+func (s *HostRebootsStore) HostHasActive(ctx context.Context, hostID string) (bool, error) {
+	return s.db.DB(ctx).Queries.HostHasActiveReboot(ctx, hostID)
+}
+
+// HostHasActivePatchRun reports whether the host has a queued, validating or running patch run.
+func (s *HostRebootsStore) HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error) {
+	return s.db.DB(ctx).Queries.HostHasActivePatchRun(ctx, hostID)
+}
+
+// MarkSent moves a queued reboot to sent, recording the boot time it must move away from.
+func (s *HostRebootsStore) MarkSent(ctx context.Context, id string, bootTime *time.Time) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.MarkHostRebootSent(ctx, db.MarkHostRebootSentParams{ID: id, BootTime: pgtime.FromPtrTz(bootTime)})
+	return n > 0, err
+}
+
+// MarkRebooting records that the agent accepted the reboot and is about to restart.
+func (s *HostRebootsStore) MarkRebooting(ctx context.Context, id, hostID string, bootTime *time.Time) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.MarkHostRebootRebooting(ctx, db.MarkHostRebootRebootingParams{ID: id, HostID: hostID, BootTime: pgtime.FromPtrTz(bootTime)})
+	return n > 0, err
+}
+
+// End moves an active reboot of hostID to a terminal status.
+func (s *HostRebootsStore) End(ctx context.Context, id, hostID, status, message string) (bool, error) {
+	var msg *string
+	if message != "" {
+		msg = &message
+	}
+	n, err := s.db.DB(ctx).Queries.EndHostReboot(ctx, db.EndHostRebootParams{ID: id, HostID: hostID, Status: status, ErrorMessage: msg})
+	return n > 0, err
+}
+
+// Cancel cancels a reboot that has not been sent yet.
+func (s *HostRebootsStore) Cancel(ctx context.Context, id string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.CancelHostReboot(ctx, id)
+	return n > 0, err
+}
+
+// CompleteAfterBoot completes the host's sent or rebooting reboots once its boot time has moved on.
+func (s *HostRebootsStore) CompleteAfterBoot(ctx context.Context, hostID string, bootTime time.Time) ([]db.CompleteHostRebootsAfterBootRow, error) {
+	return s.db.DB(ctx).Queries.CompleteHostRebootsAfterBoot(ctx, db.CompleteHostRebootsAfterBootParams{
+		HostID:   hostID,
+		BootTime: pgtime.FromPtrTz(&bootTime),
+	})
+}

@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // PingHashes carries the agent's per-section content hashes on a check-in.
 // All fields are 64-char lowercase hex (SHA-256). Empty string == "agent has
@@ -60,6 +63,36 @@ type PingRequest struct {
 	HostID           string `json:"hostId,omitempty"`
 	ConfigVersion    string `json:"configVersion,omitempty"`
 	MachineID        string `json:"machineId,omitempty"`
+	// HostPermissions is what the host's policy.yaml allows; older agents omit it.
+	HostPermissions *HostPermissions `json:"host_permissions,omitempty"`
+}
+
+// HostPermissions is the host policy an agent reports. It is informational: the agent enforces it.
+type HostPermissions struct {
+	Mode                string `json:"mode"`
+	Privsep             bool   `json:"privsep"`
+	AllowReboot         bool   `json:"allow_reboot"`
+	AllowPackageCleanup bool   `json:"allow_package_cleanup"`
+	AllowHooks          bool   `json:"allow_hooks"`
+	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
+	Forced              bool   `json:"forced"`
+}
+
+// Normalised returns the permissions as stored JSON, or nil when p is nil or its mode is unknown.
+func (p *HostPermissions) Normalised() []byte {
+	if p == nil {
+		return nil
+	}
+	switch p.Mode {
+	case "full", "security-only", "report-only":
+	default:
+		return nil
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 // SectionPackages and friends are the closed set of section identifiers used

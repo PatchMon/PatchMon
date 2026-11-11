@@ -52,6 +52,7 @@ func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 			"can_use_remote_access":      p.CanUseRemoteAccess,
 			"can_manage_billing":         p.CanManageBilling,
 			"can_manage_license":         p.CanManageLicense,
+			"can_reboot_hosts":           p.CanRebootHosts,
 			"created_at":                 p.CreatedAt,
 			"updated_at":                 p.UpdatedAt,
 		}
@@ -110,6 +111,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanUseRemoteAccess      *bool `json:"can_use_remote_access"`
 		CanManageBilling        *bool `json:"can_manage_billing"`
 		CanManageLicense        *bool `json:"can_manage_license"`
+		CanRebootHosts          *bool `json:"can_reboot_hosts"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -144,6 +146,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanUseRemoteAccess:      boolVal(req.CanUseRemoteAccess),
 		CanManageBilling:        boolVal(req.CanManageBilling),
 		CanManageLicense:        boolVal(req.CanManageLicense),
+		CanRebootHosts:          boolVal(req.CanRebootHosts),
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	if !roleCovers(r.Context(), h.permissions, callerRole, role) {
@@ -226,6 +229,7 @@ func roleToResponse(p *models.RolePermission) map[string]interface{} {
 		"can_use_remote_access":      p.CanUseRemoteAccess,
 		"can_manage_billing":         p.CanManageBilling,
 		"can_manage_license":         p.CanManageLicense,
+		"can_reboot_hosts":           p.CanRebootHosts,
 		"created_at":                 p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -269,6 +273,7 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 		"can_use_remote_access":      p.CanUseRemoteAccess,
 		"can_manage_billing":         p.CanManageBilling,
 		"can_manage_license":         p.CanManageLicense,
+		"can_reboot_hosts":           p.CanRebootHosts,
 	})
 }
 
@@ -284,5 +289,6 @@ func fullPermissions() map[string]bool {
 		"can_manage_automation": true, "can_use_remote_access": true,
 		"can_manage_billing": true,
 		"can_manage_license": true,
+		"can_reboot_hosts":   true,
 	}
 }

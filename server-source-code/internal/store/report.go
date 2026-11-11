@@ -15,6 +15,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
@@ -138,21 +139,22 @@ type ReportPayload struct {
 	// BootTime, when present, is the host's boot instant (UTC) as collected
 	// by the agent. Persists to hosts.boot_time so the frontend can compute
 	// live uptime. Agents pre-dating this field will omit it.
-	BootTime          *time.Time      `json:"bootTime,omitempty"`
-	LoadAverage       []float64       `json:"loadAverage"`
-	CPUModel          string          `json:"cpuModel"`
-	CPUCores          int             `json:"cpuCores"`
-	RAMInstalled      float64         `json:"ramInstalled"`
-	SwapSize          float64         `json:"swapSize"`
-	DiskDetails       json.RawMessage `json:"diskDetails"`
-	GatewayIP         string          `json:"gatewayIp"`
-	DNSServers        []string        `json:"dnsServers"`
-	NetworkInterfaces json.RawMessage `json:"networkInterfaces"`
-	ExecutionTime     float64         `json:"executionTime"`
-	NeedsReboot       bool            `json:"needsReboot"`
-	RebootReason      string          `json:"rebootReason"`
-	InstallWarning    *string         `json:"installWarning,omitempty"`
-	PackageManager    string          `json:"packageManager"`
+	BootTime          *time.Time              `json:"bootTime,omitempty"`
+	LoadAverage       []float64               `json:"loadAverage"`
+	CPUModel          string                  `json:"cpuModel"`
+	CPUCores          int                     `json:"cpuCores"`
+	RAMInstalled      float64                 `json:"ramInstalled"`
+	SwapSize          float64                 `json:"swapSize"`
+	DiskDetails       json.RawMessage         `json:"diskDetails"`
+	GatewayIP         string                  `json:"gatewayIp"`
+	DNSServers        []string                `json:"dnsServers"`
+	NetworkInterfaces json.RawMessage         `json:"networkInterfaces"`
+	ExecutionTime     float64                 `json:"executionTime"`
+	NeedsReboot       bool                    `json:"needsReboot"`
+	RebootReason      string                  `json:"rebootReason"`
+	InstallWarning    *string                 `json:"installWarning,omitempty"`
+	PackageManager    string                  `json:"packageManager"`
+	HostPermissions   *models.HostPermissions `json:"host_permissions,omitempty"`
 	// Sections, when non-nil, restricts which top-level blocks the server
 	// processes. Empty / absent means "full report" for backwards compatibility
 	// with old agents.

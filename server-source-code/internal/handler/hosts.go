@@ -1485,6 +1485,8 @@ func hostToResponse(h *models.Host, groups []models.HostGroup, staleCutoff time.
 		"host_id_mismatch":                  h.HostIDMismatch(),
 		"identity_conflict_at":              h.IdentityConflictAt,
 		"credentials_reissued_at":           h.CredentialsReissuedAt,
+		"agent_permissions":                 h.AgentPermissions,
+		"agent_permissions_updated_at":      h.AgentPermissionsUpdatedAt,
 	}
 	hg := make([]map[string]interface{}, len(groups))
 	for i, g := range groups {

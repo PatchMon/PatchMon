@@ -970,15 +970,56 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	if err != nil {
 		return err
 	}
-	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
-		h.log.Warn("run_patch: write failed", "api_id", p.ApiID, "error", err)
+	var held string
+	claimed := false
+	err = h.patchRuns.Disrupt(ctx, run.HostID, func(tx store.DisruptionTx) error {
+		ok, why, err := canDisrupt(ctx, tx, run.HostID, DisruptPatch, run.BatchID)
+		if err != nil || !ok {
+			held = why
+			return err
+		}
+		claimed, err = tx.ClaimRun(ctx, p.PatchRunID, run.BatchID)
+		if err == nil && !claimed && run.BatchID != nil {
+			held = "the batch is at its concurrency limit"
+		}
+		return err
+	})
+	if err != nil {
 		return err
 	}
-
-	if err := h.patchRuns.MarkDispatched(ctx, p.PatchRunID); err != nil {
-		h.log.Warn("run_patch: failed to mark run dispatched", "patch_run_id", p.PatchRunID, "error", err)
+	if held != "" {
+		return h.waitToDisrupt(ctx, p, held)
+	}
+	if !claimed {
+		h.log.Info("run_patch: run no longer awaiting dispatch, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		return nil
+	}
+	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
+		h.log.Warn("run_patch: write failed", "api_id", p.ApiID, "error", err)
+		if uerr := h.patchRuns.UndoDispatch(ctx, p.PatchRunID, run.Status); uerr != nil {
+			h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", p.PatchRunID, "error", uerr)
+		}
+		return err
 	}
 	h.log.Info("run_patch sent", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+	return nil
+}
+
+func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, reason string) error {
+	currentTaskID, _ := asynq.GetTaskID(ctx)
+	task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
+	if err != nil {
+		return err
+	}
+	_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(DisruptionWait))
+	switch {
+	case errors.Is(err, asynq.ErrTaskIDConflict):
+		h.log.Debug("run_patch: held-back retry already pending", "patch_run_id", p.PatchRunID)
+	case err != nil:
+		return err
+	default:
+		h.log.Info("run_patch: held back, retrying in 30s", "patch_run_id", p.PatchRunID, "reason", reason)
+	}
 	return nil
 }
 

@@ -34,6 +34,7 @@ func dbRolePermissionToModel(r db.RolePermission) models.RolePermission {
 		CanUseRemoteAccess:      r.CanUseRemoteAccess,
 		CanManageBilling:        r.CanManageBilling,
 		CanManageLicense:        r.CanManageLicense,
+		CanRebootHosts:          r.CanRebootHosts,
 		CreatedAt:               pgTime(r.CreatedAt),
 		UpdatedAt:               pgTime(r.UpdatedAt),
 	}
@@ -514,6 +515,8 @@ func dbHostToModel(h db.Host) *models.Host {
 		IdentityFingerprintChangedAt: pgTimePtr(h.IdentityFingerprintChangedAt),
 		IdentityConflictAt:           pgTimePtr(h.IdentityConflictAt),
 		EnrolmentMachineID:           h.EnrolmentMachineID,
+		AgentPermissions:             models.JSON(h.AgentPermissions),
+		AgentPermissionsUpdatedAt:    pgtime.PtrTz(h.AgentPermissionsUpdatedAt),
 	}
 }
 

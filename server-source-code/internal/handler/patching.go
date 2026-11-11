@@ -62,8 +62,39 @@ type PatchingHandler struct {
 	// Optional collaborators for live patch-run streaming.
 	// Populated via SetStreamDependencies after construction so existing
 	// call-sites don't need to thread these values immediately.
-	hub      *patchstream.Hub
-	registry *agentregistry.Registry
+	hub         *patchstream.Hub
+	registry    *agentregistry.Registry
+	reboots     *HostRebootsHandler
+	permissions *store.PermissionsStore
+}
+
+// WithPermissions lets the handler check can_reboot_hosts for a reboot_policy other than never.
+func (h *PatchingHandler) WithPermissions(p *store.PermissionsStore) *PatchingHandler {
+	h.permissions = p
+	return h
+}
+
+// rebootPolicyRefusal requires can_reboot_hosts for any reboot_policy that can reboot the host.
+func (h *PatchingHandler) rebootPolicyRefusal(r *http.Request, policy string) *runRequestError {
+	if policy == "" || policy == store.RebootPolicyNever {
+		return nil
+	}
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if h.permissions != nil && role != "" {
+		if p, err := h.permissions.GetByRole(r.Context(), role); err == nil && p != nil && middleware.HasPermission(p, "can_reboot_hosts") {
+			return nil
+		}
+	}
+	return &runRequestError{Status: http.StatusForbidden, Body: map[string]interface{}{
+		"error": "Rebooting after patching needs the can_reboot_hosts permission",
+		"code":  "reboot_permission_required",
+	}}
+}
+
+// WithReboots lets successful runs queue the reboot their reboot_policy asks for.
+func (h *PatchingHandler) WithReboots(r *HostRebootsHandler) *PatchingHandler {
+	h.reboots = r
+	return h
 }
 
 // NewPatchingHandler creates a new patching handler.
@@ -260,6 +291,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 			})
 		}
 	}
+	rebootRequired := run.RebootRequired != nil && *run.RebootRequired
 	if ended && !run.DryRun && run.RebootRequired == nil {
 		required := body.RebootRequired
 		if store.IsWindowsOSType(host.OSType) && (required == nil || !*required) {
@@ -270,14 +302,17 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 				required = &need
 			}
 		}
-		if required != nil {
-			h.recordRunRebootRequired(r.Context(), host, run, *required)
+		if required == nil {
+			required = new(bool)
 		}
+		h.recordRunRebootRequired(r.Context(), host, run, *required)
+		rebootRequired = *required
 	}
 	if ended && body.Stage == "completed" && !run.DryRun {
 		if err := h.hosts.SetAwaitingPostPatchReport(r.Context(), run.HostID, &patchRunID); err != nil {
 			h.log.Error("patching: failed to set awaiting post-patch report", "host_id", run.HostID, "patch_run_id", patchRunID, "error", err)
 		}
+		h.reboots.AfterPatchRun(r.Context(), r.Header.Get("X-Forwarded-Host"), host, run.ID, run.RebootPolicy, rebootRequired)
 	}
 	// Emit patch_run_started when the agent begins execution.
 	if h.notify != nil && body.Stage == "running" {
@@ -696,9 +731,22 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	// Parse optional body for schedule_override.
 	var body struct {
 		ScheduleOverride string `json:"schedule_override"`
+		RebootPolicy     string `json:"reboot_policy"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	rebootPolicy := valRun.RebootPolicy
+	if body.RebootPolicy != "" {
+		if !store.ValidRebootPolicy(body.RebootPolicy) {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "reboot_policy must be never, if_required or always"})
+			return
+		}
+		rebootPolicy = body.RebootPolicy
+	}
+	if e := h.rebootPolicyRefusal(r, rebootPolicy); e != nil {
+		writeRunRequestError(w, e)
+		return
 	}
 
 	host, ok := loadHost(w, r, h.hosts, valRun.HostID)
@@ -840,6 +888,11 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if delayMs > 0 {
 		schedAt = &runAt
 	}
+	if approveOpts == nil {
+		approveOpts = &store.CreateRunOpts{}
+	}
+	approveOpts.RebootPolicy = rebootPolicy
+	approveOpts.BatchID = valRun.BatchID
 	if err := h.patchRuns.ApproveAndCreateRun(r.Context(), validationID, approvedBy, newRunID, valRun.HostID, jobID, valRun.PatchType, pkgName, pkgNames, valRun.TriggeredByUserID, schedAt, policyID, policyNamePtr, policySnap, approveOpts); err != nil {
 		switch {
 		case errors.Is(err, store.ErrValidationNotApprovable):
@@ -1078,21 +1131,7 @@ func (h *PatchingHandler) DeleteRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		HostID       string   `json:"host_id"`
-		PatchType    string   `json:"patch_type"`
-		PackageName  string   `json:"package_name"`
-		PackageNames []string `json:"package_names"`
-		DryRun       bool     `json:"dry_run"`
-		// PendingApproval creates the run in pending_validation status WITHOUT
-		// enqueuing any work to the host. It's the "submit for approval" path:
-		// a second approver later calls ApproveRun to actually execute. Works
-		// for any patch_type (including patch_all, which cannot dry-run).
-		PendingApproval  bool          `json:"pending_approval"`
-		ScheduleOverride string        `json:"schedule_override"` // "immediate" to bypass policy delay
-		WindowsScope     *windowsScope `json:"windows_scope"`
-		MacOSScope       *macOSScope   `json:"macos_scope"`
-	}
+	var body triggerBody
 	if err := decodeJSON(r, &body); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
 		return
@@ -1101,32 +1140,252 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Valid host_id is required"})
 		return
 	}
-	if body.PatchType != "patch_all" && body.PatchType != "patch_package" {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "patch_type must be patch_all or patch_package"})
+	if e := body.validate(); e != nil {
+		writeRunRequestError(w, e)
 		return
 	}
-	if body.DryRun && body.PendingApproval {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "dry_run and pending_approval are mutually exclusive"})
+	if e := h.rebootPolicyRefusal(r, body.RebootPolicy); e != nil {
+		writeRunRequestError(w, e)
 		return
 	}
-
 	host, ok := loadHost(w, r, h.hosts, body.HostID)
 	if !ok {
 		return
 	}
-	if e := selectedPatchRefusal(host, body.PatchType); e != nil {
+	out, e := h.createTriggeredRun(r, host, &body, nil, 0)
+	if e != nil {
 		writeRunRequestError(w, e)
 		return
+	}
+	if out.PendingApproval {
+		JSON(w, http.StatusOK, map[string]interface{}{
+			"message":          "Submitted for approval",
+			"patch_run_id":     out.PatchRunID,
+			"job_id":           out.JobID,
+			"run_at":           out.RunAt.UTC().Format(time.RFC3339),
+			"queued":           false,
+			"pending_approval": true,
+		})
+		return
+	}
+	msg := "Patch queued"
+	if body.DryRun {
+		msg = "Dry run queued"
+	} else if out.Delayed {
+		msg = "Patch scheduled for " + out.RunAt.UTC().Format(time.RFC3339)
+	}
+	JSON(w, http.StatusOK, map[string]interface{}{
+		"message":      msg,
+		"patch_run_id": out.PatchRunID,
+		"job_id":       out.JobID,
+		"run_at":       out.RunAt.UTC().Format(time.RFC3339),
+		"queued":       true,
+	})
+}
+
+const (
+	maxBulkPatchHosts        = 500
+	maxBulkPatchConcurrency  = 50
+	defaultBulkPatchParallel = 5
+)
+
+// TriggerBulk handles POST /patching/trigger/bulk: one run per host, sharing a concurrency limit.
+func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		triggerBody
+		HostIDs        []string `json:"host_ids"`
+		MaxConcurrent  *int     `json:"max_concurrent"`
+		StaggerSeconds *int     `json:"stagger_seconds"`
+		BatchID        *string  `json:"batch_id"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+		return
+	}
+	if body.HostID != "" {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Use host_ids, not host_id, for a bulk trigger"})
+		return
+	}
+	ids, e := uniqueHostIDs(body.HostIDs, maxBulkPatchHosts)
+	if e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	if e := body.validate(); e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	if e := h.rebootPolicyRefusal(r, body.RebootPolicy); e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	maxConcurrent := defaultBulkPatchParallel
+	if body.MaxConcurrent != nil {
+		if *body.MaxConcurrent < 1 || *body.MaxConcurrent > maxBulkPatchConcurrency {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "max_concurrent must be between 1 and 50"})
+			return
+		}
+		maxConcurrent = *body.MaxConcurrent
+	}
+	stagger, e := parseRebootDelay(body.StaggerSeconds, "stagger_seconds")
+	if e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	hosts, err := h.hosts.GetByIDs(r.Context(), ids)
+	if err != nil {
+		h.log.Error("patching: bulk host lookup failed", "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load hosts"})
+		return
+	}
+	byID := make(map[string]*models.Host, len(hosts))
+	for i := range hosts {
+		byID[hosts[i].ID] = &hosts[i]
+	}
+	batch, offset, e := h.resolveBatch(r, body.BatchID, maxConcurrent, stagger, len(ids))
+	if e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	batchID, stagger := batch.ID, int(batch.StaggerSeconds)
+	created := []map[string]string{}
+	skipped := []map[string]string{}
+	for _, id := range ids {
+		host := byID[id]
+		if host == nil {
+			skipped = append(skipped, map[string]string{"host_id": id, "reason": "Host not found"})
+			continue
+		}
+		busy, err := h.patchRuns.HostHasActiveRun(r.Context(), id)
+		if err != nil {
+			h.log.Error("patching: bulk active run lookup failed", "host_id", id, "error", err)
+			skipped = append(skipped, map[string]string{"host_id": id, "reason": "Failed to check the host's patch runs"})
+			continue
+		}
+		if busy {
+			skipped = append(skipped, map[string]string{"host_id": id, "reason": activePatchRunMessage})
+			continue
+		}
+		perHost := body.triggerBody
+		perHost.HostID = id
+		out, e := h.createTriggeredRun(r, host, &perHost, &batchID, time.Duration((offset+len(created))*stagger)*time.Second)
+		if e != nil {
+			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(e)})
+			continue
+		}
+		created = append(created, map[string]string{"host_id": id, "patch_run_id": out.PatchRunID, "status": out.Status, "run_at": out.RunAt.UTC().Format(time.RFC3339)})
+	}
+	JSON(w, http.StatusOK, map[string]interface{}{
+		"batch_id": batchID,
+		"batch":    map[string]interface{}{"id": batchID, "max_concurrent": batch.MaxConcurrent, "stagger_seconds": batch.StaggerSeconds},
+		"created":  created,
+		"skipped":  skipped,
+	})
+}
+
+// resolveBatch creates a batch, or checks that batch_id names an unfinished one the caller created in this context,
+// then reserves one stagger position per host so parallel calls never share an offset.
+func (h *PatchingHandler) resolveBatch(r *http.Request, requested *string, maxConcurrent, stagger, hosts int) (*db.PatchBatch, int, *runRequestError) {
+	ctx := r.Context()
+	userID := requestUserID(r)
+	var id string
+	if requested == nil {
+		id = uuid.New().String()
+		if err := h.patchRuns.CreateBatch(ctx, id, userID, maxConcurrent, stagger); err != nil {
+			h.log.Error("patching: create batch failed", "error", err)
+			return nil, 0, serverRunError("Failed to create patch batch")
+		}
+	} else {
+		if !isValidPatchUUID(*requested) {
+			return nil, 0, badRunRequest("batch_id must be a valid batch ID")
+		}
+		id = *requested
+	}
+	b, err := h.patchRuns.GetBatch(ctx, id)
+	if err != nil {
+		h.log.Error("patching: load batch failed", "error", err)
+		return nil, 0, serverRunError("Failed to load patch batch")
+	}
+	if b == nil {
+		return nil, 0, &runRequestError{Status: http.StatusNotFound, Body: map[string]interface{}{"error": "Patch batch not found"}}
+	}
+	if requested != nil {
+		if b.CreatedByUserID == nil || userID == nil || *b.CreatedByUserID != *userID {
+			return nil, 0, &runRequestError{Status: http.StatusForbidden, Body: map[string]interface{}{"error": "You can only add hosts to a patch batch you started"}}
+		}
+		open, err := h.patchRuns.BatchHasOpenWork(ctx, b.ID)
+		if err != nil {
+			h.log.Error("patching: batch state lookup failed", "error", err)
+			return nil, 0, serverRunError("Failed to load patch batch")
+		}
+		if !open {
+			return nil, 0, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": "This patch batch has finished; start a new one"}}
+		}
+	}
+	first, err := h.patchRuns.ReserveBatchSlots(ctx, b.ID, hosts)
+	if err != nil {
+		h.log.Error("patching: reserve batch slots failed", "error", err)
+		return nil, 0, serverRunError("Failed to update patch batch")
+	}
+	return b, first, nil
+}
+
+type triggerBody struct {
+	HostID           string        `json:"host_id"`
+	PatchType        string        `json:"patch_type"`
+	PackageName      string        `json:"package_name"`
+	PackageNames     []string      `json:"package_names"`
+	DryRun           bool          `json:"dry_run"`
+	PendingApproval  bool          `json:"pending_approval"`
+	ScheduleOverride string        `json:"schedule_override"`
+	WindowsScope     *windowsScope `json:"windows_scope"`
+	MacOSScope       *macOSScope   `json:"macos_scope"`
+	RebootPolicy     string        `json:"reboot_policy"`
+}
+
+func (b *triggerBody) validate() *runRequestError {
+	if b.PatchType != "patch_all" && b.PatchType != "patch_package" {
+		return badRunRequest("patch_type must be patch_all or patch_package")
+	}
+	if b.DryRun && b.PendingApproval {
+		return badRunRequest("dry_run and pending_approval are mutually exclusive")
+	}
+	if b.RebootPolicy == "" {
+		b.RebootPolicy = store.RebootPolicyNever
+	}
+	if !store.ValidRebootPolicy(b.RebootPolicy) {
+		return badRunRequest("reboot_policy must be never, if_required or always")
+	}
+	return nil
+}
+
+type triggerOutcome struct {
+	PatchRunID      string
+	JobID           string
+	RunAt           time.Time
+	Delayed         bool
+	PendingApproval bool
+	Status          string
+}
+
+func serverRunError(msg string) *runRequestError {
+	return &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": msg}}
+}
+
+// createTriggeredRun validates body against host, creates the run and queues it.
+// extraDelay postpones dispatch on top of the host's patch policy; batchID ties the run to a bulk trigger.
+func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host, body *triggerBody, batchID *string, extraDelay time.Duration) (*triggerOutcome, *runRequestError) {
+	ctx := r.Context()
+	if e := selectedPatchRefusal(host, body.PatchType); e != nil {
+		return nil, e
 	}
 	windows := store.IsWindowsOSType(host.OSType)
 
 	if body.DryRun && body.PatchType != "patch_package" && !patchAllDryRunSupported(host) {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "dry_run is only supported for patch_package"})
-		return
+		return nil, badRunRequest("dry_run is only supported for patch_package")
 	}
-
-	if refusePatchByLicence(w, r, host) {
-		return
+	if e := patchLicenceRefusalError(ctx, host); e != nil {
+		return nil, e
 	}
 
 	var pkgName *string
@@ -1137,15 +1396,13 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		if len(names) == 0 && body.PackageName != "" {
 			names = []string{body.PackageName}
 		}
-		plan, reqErr, err := h.validateWindowsRun(r.Context(), host.ID, host.AgentVersion, body.PatchType, names, body.WindowsScope)
+		plan, reqErr, err := h.validateWindowsRun(ctx, host.ID, host.AgentVersion, body.PatchType, names, body.WindowsScope)
 		if err != nil {
 			h.log.Error("patching: resolve windows targets error", "host_id", host.ID, "error", err)
-			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to resolve patch targets"})
-			return
+			return nil, serverRunError("Failed to resolve patch targets")
 		}
 		if reqErr != nil {
-			writeRunRequestError(w, reqErr)
-			return
+			return nil, reqErr
 		}
 		if body.PatchType == "patch_package" {
 			pkgNames = itemTitles(plan.Items)
@@ -1156,82 +1413,71 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			WindowsIncludeApps:    plan.IncludeApps,
 		}
 	} else if scope, reqErr := resolveMacOSScope(host, body.PatchType, body.MacOSScope); reqErr != nil {
-		writeRunRequestError(w, reqErr)
-		return
+		return nil, reqErr
 	} else if verr := macOSScopeAgentVersionError(host.AgentVersion, scope); verr != nil {
-		writeRunRequestError(w, verr)
-		return
+		return nil, verr
 	} else if scope != nil {
 		createOpts = &store.CreateRunOpts{MacOSScope: scope}
 	} else if body.PatchType == "patch_package" {
 		validName := packageNameValidator(host)
-		if len(body.PackageNames) > 0 {
+		switch {
+		case len(body.PackageNames) > 0:
 			for _, n := range body.PackageNames {
 				if !validName(n) {
-					JSON(w, http.StatusBadRequest, map[string]string{"error": "Every package_names entry must be a valid package name"})
-					return
+					return nil, badRunRequest("Every package_names entry must be a valid package name")
 				}
 			}
 			if len(body.PackageNames) > maxPatchTargets {
-				JSON(w, http.StatusBadRequest, map[string]string{"error": "package_names limited to 100 packages per run"})
-				return
+				return nil, badRunRequest("package_names limited to 100 packages per run")
 			}
 			pkgNames = body.PackageNames
-		} else if body.PackageName != "" && validName(body.PackageName) {
-			pkgName = &body.PackageName
-		} else {
-			JSON(w, http.StatusBadRequest, map[string]string{"error": "Valid package_name or non-empty package_names is required for patch_package"})
-			return
+		case body.PackageName != "" && validName(body.PackageName):
+			name := body.PackageName
+			pkgName = &name
+		default:
+			return nil, badRunRequest("Valid package_name or non-empty package_names is required for patch_package")
 		}
 	}
+	if createOpts == nil {
+		createOpts = &store.CreateRunOpts{}
+	}
+	createOpts.RebootPolicy = body.RebootPolicy
+	createOpts.BatchID = batchID
 
-	orgTZ := h.resolveOrgTimezone(r.Context())
-	policy, _ := h.patchPolicies.ResolveEffectivePolicy(r.Context(), body.HostID)
+	orgTZ := h.resolveOrgTimezone(ctx)
+	policy, _ := h.patchPolicies.ResolveEffectivePolicy(ctx, host.ID)
 	runAt, schedMeta := h.patchPolicies.ComputeRunAtWithMeta(policy, orgTZ)
 	if schedMeta.Err != nil {
 		h.log.Warn("patching: fixed_time_utc parse failed - running immediately",
 			"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
 	}
-	delayMs := time.Until(runAt).Milliseconds()
-	if delayMs < 0 {
-		delayMs = 0
+	delay := time.Until(runAt)
+	// Dry runs fire at once and pending-approval runs wait for ApproveRun, so neither takes the policy delay.
+	if delay < 0 || body.DryRun || body.PendingApproval || body.ScheduleOverride == "immediate" {
+		delay = 0
 	}
-	// Dry runs and "submit for approval" runs never delay — dry runs fire
-	// immediately on the host, and pending-approval runs don't fire at all
-	// until someone approves them (delay is computed fresh at approve time).
-	if body.DryRun || body.PendingApproval {
-		delayMs = 0
+	if !body.PendingApproval {
+		delay += extraDelay
 	}
-	// Manual schedule override: "immediate" bypasses policy delay
-	if body.ScheduleOverride == "immediate" {
-		delayMs = 0
-	}
-	if delayMs == 0 {
+	delay = delay.Truncate(time.Millisecond)
+	switch {
+	case delay == 0:
 		runAt = time.Now()
+	case extraDelay > 0 && !body.PendingApproval:
+		runAt = time.Now().Add(delay)
 	}
 
 	patchRunID := uuid.New().String()
 	jobID := patchRunJobIDPrefix + patchRunID
-	var triggeredBy *string
-	if userID, _ := r.Context().Value(middleware.UserIDKey).(string); userID != "" {
-		triggeredBy = &userID
-	}
 	var scheduledAt *time.Time
-	if delayMs > 0 {
+	if delay > 0 {
 		scheduledAt = &runAt
 	}
-	// Snapshot the effective policy at trigger time so it can be shown in run details.
-	// Always snapshot even for dry runs: this records the policy that was active at
-	// the time the dry run was triggered, which is useful context for the approver.
 	var policyID, policyNamePtr *string
 	var policySnapshot []byte
 	if policy != nil {
 		policyID = &policy.ID
-		// schedule_timezone records the IANA zone actually used to compute
-		// run_at (org-resolved). The legacy per-policy timezone field is
-		// included for backward compatibility but is no longer read by the
-		// scheduler. Only set for fixed-time schedules — see ApproveRun for
-		// rationale.
+		// schedule_timezone records the IANA zone used to compute run_at; see ApproveRun.
 		snap := map[string]interface{}{
 			"name":             policy.Name,
 			"patch_delay_type": policy.PatchDelayType,
@@ -1250,44 +1496,31 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			"patch_delay_type": "immediate",
 		})
 	}
-	// Pending-approval runs land in their own "pending_approval" status: they
-	// never executed anything on the host (so they're not pending_validation,
-	// which implies an in-flight dry-run), they're just waiting for an
-	// approver to call ApproveRun, which builds the real execution run
-	// (same code path the approve wizard already uses).
-	if body.PendingApproval {
-		if createOpts == nil {
-			createOpts = &store.CreateRunOpts{}
-		}
+	status := "queued"
+	switch {
+	case body.PendingApproval:
 		createOpts.InitialStatus = "pending_approval"
+		status = "pending_approval"
+	case body.DryRun:
+		status = "pending_validation"
+	case scheduledAt != nil:
+		status = "scheduled"
 	}
-	_, err := h.patchRuns.CreateRun(r.Context(), patchRunID, body.HostID, jobID, body.PatchType, pkgName, pkgNames, triggeredBy, body.DryRun, scheduledAt, policyID, policyNamePtr, policySnapshot, createOpts)
+	_, err := h.patchRuns.CreateRun(ctx, patchRunID, host.ID, jobID, body.PatchType, pkgName, pkgNames, requestUserID(r), body.DryRun, scheduledAt, policyID, policyNamePtr, policySnapshot, createOpts)
 	if errors.Is(err, store.ErrHostHasActivePatchRun) {
-		JSON(w, http.StatusConflict, map[string]string{"error": activePatchRunMessage})
-		return
+		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": activePatchRunMessage}}
 	}
 	if err != nil {
 		h.log.Error("patching: create run error", "error", err)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create patch run"})
-		return
+		return nil, serverRunError("Failed to create patch run")
 	}
-
-	// Pending-approval runs don't enqueue any work — they sit in the DB
-	// until someone approves them. Short-circuit here.
+	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status}
 	if body.PendingApproval {
-		JSON(w, http.StatusOK, map[string]interface{}{
-			"message":          "Submitted for approval",
-			"patch_run_id":     patchRunID,
-			"job_id":           jobID,
-			"run_at":           runAt.UTC().Format(time.RFC3339),
-			"queued":           false,
-			"pending_approval": true,
-		})
-		return
+		return out, nil
 	}
 
 	task, err := queue.NewRunPatchTask(queue.RunPatchPayload{
-		HostID:       body.HostID,
+		HostID:       host.ID,
 		Host:         r.Header.Get("X-Forwarded-Host"),
 		ApiID:        host.ApiID,
 		PatchRunID:   patchRunID,
@@ -1298,34 +1531,19 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.log.Error("patching: create task error", "error", err)
-		h.cancelOrphanedRun(r.Context(), patchRunID)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Patch queue is not available"})
-		return
+		h.cancelOrphanedRun(ctx, patchRunID)
+		return nil, serverRunError("Patch queue is not available")
 	}
 	opts := []asynq.Option{}
-	if delayMs > 0 {
-		opts = append(opts, asynq.ProcessIn(time.Duration(delayMs)*time.Millisecond))
+	if delay > 0 {
+		opts = append(opts, asynq.ProcessIn(delay))
 	}
 	if _, err := h.queueClient.Enqueue(task, opts...); err != nil {
 		h.log.Error("patching: enqueue error", "error", err)
-		h.cancelOrphanedRun(r.Context(), patchRunID)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to queue patch"})
-		return
+		h.cancelOrphanedRun(ctx, patchRunID)
+		return nil, serverRunError("Failed to queue patch")
 	}
-
-	msg := "Patch queued"
-	if body.DryRun {
-		msg = "Dry run queued"
-	} else if delayMs > 0 {
-		msg = "Patch scheduled for " + runAt.UTC().Format(time.RFC3339)
-	}
-	JSON(w, http.StatusOK, map[string]interface{}{
-		"message":      msg,
-		"patch_run_id": patchRunID,
-		"job_id":       jobID,
-		"run_at":       runAt.UTC().Format(time.RFC3339),
-		"queued":       true,
-	})
+	return out, nil
 }
 
 // ListPolicies returns GET /patching/policies.
@@ -1724,6 +1942,8 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		"policy_id":             r.PolicyID,
 		"policy_name":           r.PolicyName,
 		"reboot_required":       r.RebootRequired,
+		"reboot_policy":         r.RebootPolicy,
+		"batch_id":              r.BatchID,
 		"windows_scope":         windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps),
 		"macos_scope":           macOSScopeResponse(r.MacosScope),
 	}
@@ -1950,19 +2170,25 @@ func patchLicenceCheck(ctx context.Context, host *models.Host) patchLicenceBlock
 }
 
 func refusePatchByLicence(w http.ResponseWriter, r *http.Request, host *models.Host) bool {
-	switch patchLicenceCheck(r.Context(), host) {
-	case patchLicenceHostRefused:
-		JSON(w, http.StatusPaymentRequired, map[string]string{
-			"error":    "The licence refused this host's last check-in, so it cannot be patched",
-			"code":     "host_license_refused",
-			"platform": *host.LicenseRefusedPlatform,
-		})
-		return true
-	case patchLicenceMacOS:
-		writeMacOSAgentsDisabled(r.Context(), w)
+	if e := patchLicenceRefusalError(r.Context(), host); e != nil {
+		writeRunRequestError(w, e)
 		return true
 	}
 	return false
+}
+
+func patchLicenceRefusalError(ctx context.Context, host *models.Host) *runRequestError {
+	switch patchLicenceCheck(ctx, host) {
+	case patchLicenceHostRefused:
+		return &runRequestError{Status: http.StatusPaymentRequired, Body: map[string]interface{}{
+			"error":    "The licence refused this host's last check-in, so it cannot be patched",
+			"code":     "host_license_refused",
+			"platform": *host.LicenseRefusedPlatform,
+		}}
+	case patchLicenceMacOS:
+		return &runRequestError{Status: http.StatusPaymentRequired, Body: macOSAgentsDisabledBody(ctx)}
+	}
+	return nil
 }
 
 // PatchLicenceRefusal explains why the licence stops a patch run on host now, or returns "".

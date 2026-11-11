@@ -581,6 +581,13 @@ type PatchRunCleanupHandler struct {
 	// getStallTimeoutMin is invoked once per sweep so DB-edited values take
 	// effect on the next cron tick without a restart.
 	getStallTimeoutMin func() int
+	emit               *notifications.Emitter
+}
+
+// WithEmitter sends host_reboot_failed for reboots the sweep times out.
+func (h *PatchRunCleanupHandler) WithEmitter(emit *notifications.Emitter) *PatchRunCleanupHandler {
+	h.emit = emit
+	return h
 }
 
 // NewPatchRunCleanupHandler creates a patch run cleanup handler.
@@ -655,7 +662,7 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 	for _, r := range undispatched {
 		h.logTimedOut(contextHost, "never_dispatched", r.ID, r.HostID, r.HostName, stallMin)
 	}
-	return nil
+	return h.cleanupReboots(ctx, d, contextHost)
 }
 
 func (h *PatchRunCleanupHandler) logTimedOut(contextHost, reason, runID, hostID, hostName string, stallMin int) {

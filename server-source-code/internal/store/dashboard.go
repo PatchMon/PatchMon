@@ -346,6 +346,7 @@ type dashboardHostRow struct {
 	ReportedHostID     *string
 	HostIDMismatch     bool
 	IdentityConflictAt pgtype.Timestamp
+	AgentPermissions   []byte
 	// UpdateState is one of "up_to_date", "updates_pending", "security_required"
 	// — derived from per-host package counts.
 	UpdateState string
@@ -627,6 +628,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 					SecurityUpdatesCount: r.SecurityUpdatesCount, TotalPackagesCount: r.TotalPackagesCount,
 					ReportingState: r.ReportingState, UpdateState: r.UpdateState,
 					ConfigVersion: r.ConfigVersion, ReportedHostID: r.ReportedHostID, HostIDMismatch: r.HostIDMismatch, IdentityConflictAt: r.IdentityConflictAt,
+					AgentPermissions: r.AgentPermissions,
 				}
 			}
 		} else {
@@ -648,6 +650,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 					SecurityUpdatesCount: r.SecurityUpdatesCount, TotalPackagesCount: r.TotalPackagesCount,
 					ReportingState: r.ReportingState, UpdateState: r.UpdateState,
 					ConfigVersion: r.ConfigVersion, ReportedHostID: r.ReportedHostID, HostIDMismatch: r.HostIDMismatch, IdentityConflictAt: r.IdentityConflictAt,
+					AgentPermissions: r.AgentPermissions,
 				}
 			}
 		}
@@ -708,8 +711,9 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			// boot_time is the host's boot instant (UTC ISO 8601). When non-null
 			// the frontend should compute live uptime as now() - boot_time and
 			// fall back to system_uptime only for older agents that left it null.
-			"boot_time":      pgtime.PtrTz(h.BootTime),
-			"docker_enabled": h.DockerEnabled, "compliance_enabled": h.ComplianceEnabled,
+			"boot_time":         pgtime.PtrTz(h.BootTime),
+			"agent_permissions": models.JSON(h.AgentPermissions),
+			"docker_enabled":    h.DockerEnabled, "compliance_enabled": h.ComplianceEnabled,
 			"compliance_on_demand_only": h.ComplianceOnDemandOnly,
 			"last_update":               lastUpdateStr, "isStale": isStale, "effectiveStatus": effectiveStatus,
 			"host_group_memberships": hostGroups,
@@ -980,7 +984,9 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		// Until the agent checks in, os_type is "unknown", so the install
 		// command the UI offers can only come from the platform picked at
 		// creation time.
-		"expected_platform": host.ExpectedPlatform,
+		"expected_platform":            host.ExpectedPlatform,
+		"agent_permissions":            host.AgentPermissions,
+		"agent_permissions_updated_at": host.AgentPermissionsUpdatedAt,
 	}
 
 	stats, _ := d.Queries.GetHostPackageStats(ctx, hostID)

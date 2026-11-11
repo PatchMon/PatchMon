@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     can_use_remote_access BOOLEAN NOT NULL DEFAULT false,
     can_manage_billing BOOLEAN NOT NULL DEFAULT false,
     can_manage_license BOOLEAN NOT NULL DEFAULT false,
+    can_reboot_hosts BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
 );
@@ -271,7 +272,9 @@ CREATE TABLE IF NOT EXISTS hosts (
     identity_conflict_at TIMESTAMP(3),
     enrolment_machine_id TEXT,
     install_warning TEXT,
-    license_refused_platform TEXT
+    license_refused_platform TEXT,
+    agent_permissions JSONB,
+    agent_permissions_updated_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS idx_hosts_machine_id
@@ -846,6 +849,15 @@ CREATE TABLE IF NOT EXISTS patch_policy_exclusions (
 );
 
 -- patch_runs
+CREATE TABLE IF NOT EXISTS patch_batches (
+    id TEXT PRIMARY KEY,
+    created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    max_concurrent INTEGER NOT NULL CHECK (max_concurrent BETWEEN 1 AND 50),
+    stagger_seconds INTEGER NOT NULL DEFAULT 0 CHECK (stagger_seconds BETWEEN 0 AND 3600),
+    reserved_slots INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS patch_runs (
     id TEXT PRIMARY KEY,
     host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
@@ -872,8 +884,13 @@ CREATE TABLE IF NOT EXISTS patch_runs (
     reboot_required BOOLEAN,
     windows_include_updates BOOLEAN,
     windows_include_apps BOOLEAN,
-    macos_scope JSONB
+    macos_scope JSONB,
+    reboot_policy TEXT NOT NULL DEFAULT 'never' CHECK (reboot_policy IN ('never', 'if_required', 'always')),
+    batch_id TEXT REFERENCES patch_batches(id) ON DELETE SET NULL
 );
+
+CREATE INDEX IF NOT EXISTS patch_runs_batch_status
+    ON patch_runs (batch_id, status) WHERE batch_id IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS patch_runs_one_active_per_host
     ON patch_runs (host_id)
@@ -1160,3 +1177,28 @@ CREATE TABLE IF NOT EXISTS vuln_lookup_log (
 CREATE INDEX IF NOT EXISTS vuln_lookup_log_fetched_idx ON vuln_lookup_log (fetched_at);
 ALTER TABLE host_vulnerabilities DROP CONSTRAINT IF EXISTS host_vulnerabilities_pkey;
 ALTER TABLE host_vulnerabilities ADD CONSTRAINT host_vulnerabilities_pkey PRIMARY KEY (host_id, cve_id, package_name, source_package);
+
+CREATE TABLE IF NOT EXISTS host_reboots (
+    id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'rebooting', 'completed', 'failed', 'refused', 'timed_out', 'cancelled')),
+    source TEXT NOT NULL CHECK (source IN ('manual', 'patch_run', 'policy')),
+    patch_run_id TEXT REFERENCES patch_runs(id) ON DELETE SET NULL,
+    requested_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    delay_seconds INTEGER NOT NULL DEFAULT 0 CHECK (delay_seconds BETWEEN 0 AND 3600),
+    scheduled_at TIMESTAMP(3),
+    sent_at TIMESTAMP(3),
+    rebooting_at TIMESTAMP(3),
+    completed_at TIMESTAMP(3),
+    boot_time_before TIMESTAMPTZ,
+    boot_time_after TIMESTAMPTZ,
+    error_message TEXT,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS host_reboots_one_active_per_host
+    ON host_reboots (host_id) WHERE status IN ('queued', 'sent', 'rebooting');
+
+CREATE INDEX IF NOT EXISTS host_reboots_host_created
+    ON host_reboots (host_id, created_at DESC);

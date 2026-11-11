@@ -184,7 +184,9 @@ UPDATE hosts SET
         WHEN sqlc.narg('agent_version')::text IS NOT NULL THEN NULL
         ELSE config_version
     END,
-    reported_host_id = COALESCE(sqlc.narg('reported_host_id')::text, reported_host_id)
+    reported_host_id = COALESCE(sqlc.narg('reported_host_id')::text, reported_host_id),
+    agent_permissions = COALESCE(sqlc.narg('agent_permissions')::jsonb, agent_permissions),
+    agent_permissions_updated_at = CASE WHEN sqlc.narg('agent_permissions')::jsonb IS NULL THEN agent_permissions_updated_at ELSE NOW() END
 WHERE id = sqlc.arg('id');
 
 -- name: UpdateHostDockerHash :exec
@@ -231,3 +233,6 @@ UPDATE hosts SET license_refused_platform = $2 WHERE id = $1;
 
 -- name: ClearHostLicenseRefused :exec
 UPDATE hosts SET license_refused_platform = NULL WHERE id = $1 AND license_refused_platform IS NOT NULL;
+
+-- name: SetHostAgentPermissions :exec
+UPDATE hosts SET agent_permissions = $2, agent_permissions_updated_at = NOW() WHERE id = $1;
