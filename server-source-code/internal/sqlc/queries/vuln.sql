@@ -298,3 +298,7 @@ SELECT EXISTS (SELECT 1 FROM d WHERE requested_at > NOW() - INTERVAL '2 hours'):
 
 -- name: CountVulnFullLookupsThisMonth :one
 SELECT COUNT(*) FROM vuln_cves WHERE full_fetched_at >= date_trunc('month', NOW());
+
+-- name: CountVulnLookupsThisMonth :one
+SELECT ((SELECT COALESCE(SUM(items_sent), 0) FROM vuln_scans WHERE started_at >= date_trunc('month', NOW()))
+      + (SELECT COUNT(*) FROM vuln_cves WHERE full_fetched_at >= date_trunc('month', NOW())))::bigint;

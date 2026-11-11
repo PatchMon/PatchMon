@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -138,13 +142,35 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	}
 	missing := missingKeys(items, hits)
 	st.cacheHits = st.total - len(missing)
+	budget := m.lookupBudget(ctx, q, p.Host)
+	var cred credential
+	var credErr error
+	credOnce := false
+	getCred := func() (credential, error) {
+		if !credOnce {
+			cred, credErr = m.api.credential(m.licenceDoc(ctx, p.Host), p.Host)
+			credOnce = true
+		}
+		return cred, credErr
+	}
 	if len(missing) > 0 {
-		cred, err := m.api.credential(m.licenceDoc(ctx, p.Host), p.Host)
+		if budget >= 0 && len(missing) > budget {
+			return st, errLookupsExhausted
+		}
+		c, err := getCred()
 		if err != nil {
 			return st, err
 		}
-		if err := m.fetchMissing(ctx, d, items, hits, truncated, now, cred, &st); err != nil {
+		if err := m.fetchMissing(ctx, d, items, hits, truncated, now, c, &st); err != nil {
 			return st, err
+		}
+	}
+	if ids := m.unknownChangelogCVEs(ctx, q, items, now); len(ids) > 0 {
+		if budget >= 0 {
+			ids = ids[:max(0, min(len(ids), budget-st.sent))]
+		}
+		if c, err := getCred(); err == nil && len(ids) > 0 {
+			st.sent += m.enrich(ctx, q, c, ids)
 		}
 	}
 	_ = q.PruneVulnMatchCache(ctx, ts(now.Add(-2*matchCacheTTL)))
@@ -182,6 +208,132 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	}
 	st.superseded = superseded
 	return st, nil
+}
+
+// lookupBudget returns the cveapi items this context may still send this month, or -1 when unlimited.
+func (m *matcher) lookupBudget(ctx context.Context, q *db.Queries, host string) int {
+	if m.lic == nil {
+		return -1
+	}
+	e := m.lic.ForHost(ctx, host)
+	lim, ok := e.Limits["pmvas_lookups_month"]
+	if !ok || e.OverLimit != licfmt.OverLimitBlock {
+		return -1
+	}
+	used, err := q.CountVulnLookupsThisMonth(ctx)
+	if err != nil {
+		return 0
+	}
+	return max(0, lim-int(used))
+}
+
+const (
+	maxEnrichPerScan = 2000
+	enrichInterval   = 120 * time.Millisecond
+)
+
+// unknownChangelogCVEs lists changelog CVE ids that have no fresh vuln_cves row, so their severity is unknown.
+func (m *matcher) unknownChangelogCVEs(ctx context.Context, q *db.Queries, items []plannedItem, now time.Time) []string {
+	var ids []string
+	for _, it := range items {
+		if it.candidate == "" {
+			continue
+		}
+		for c := range it.changelogCVEs {
+			ids = append(ids, c)
+		}
+	}
+	ids = uniq(ids)
+	if len(ids) == 0 {
+		return nil
+	}
+	fresh, err := q.ListFreshVulnCveIDs(ctx, db.ListFreshVulnCveIDsParams{Ids: ids, FreshAfter: ts(now.Add(-cveCacheTTL))})
+	if err != nil {
+		return nil
+	}
+	have := map[string]bool{}
+	for _, id := range fresh {
+		have[id] = true
+	}
+	var out []string
+	for _, id := range ids {
+		if !have[id] {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	if len(out) > maxEnrichPerScan {
+		out = out[:maxEnrichPerScan]
+	}
+	return out
+}
+
+// enrich looks up each CVE id through /v1/search (one id per request, cveapi has no id list filter) and stores the projection; ids it cannot find get a stub.
+func (m *matcher) enrich(ctx context.Context, q *db.Queries, cred credential, ids []string) int {
+	type res struct {
+		id  string
+		doc json.RawMessage
+	}
+	jobs := make(chan string)
+	out := make(chan res)
+	var wg sync.WaitGroup
+	var failed atomic.Int32
+	pace := time.NewTicker(enrichInterval)
+	defer pace.Stop()
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for id := range jobs {
+				doc, err := m.api.searchID(ctx, cred, id)
+				var ae *apiError
+				if errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests {
+					select {
+					case <-ctx.Done():
+					case <-time.After(5 * time.Second):
+					}
+					doc, err = m.api.searchID(ctx, cred, id)
+				}
+				if err != nil {
+					failed.Add(1)
+					continue
+				}
+				out <- res{id, doc}
+			}
+		}()
+	}
+	go func() {
+		for _, id := range ids {
+			select {
+			case <-ctx.Done():
+			case <-pace.C:
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			jobs <- id
+		}
+		close(jobs)
+		wg.Wait()
+		close(out)
+	}()
+	var missing []string
+	for r := range out {
+		if r.doc == nil {
+			missing = append(missing, r.id)
+			continue
+		}
+		if err := q.UpsertVulnCve(ctx, cveParams(r.id, r.doc)); err != nil {
+			m.log.Warn("vuln: store enriched cve", "cve", r.id, "error", err)
+		}
+	}
+	if len(missing) > 0 {
+		_ = q.TouchVulnCveStubs(ctx, missing)
+	}
+	if n := failed.Load(); n > 0 {
+		m.log.Warn("vuln: cve enrichment requests failed", "failed", n, "requested", len(ids))
+	}
+	return len(ids)
 }
 
 func readCache(ctx context.Context, q *db.Queries, keys []string, now time.Time) (map[string][]cachedHit, map[string]bool, error) {

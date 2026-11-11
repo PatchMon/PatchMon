@@ -16,17 +16,17 @@ import (
 
 const (
 	defaultCVEAPIURL = "https://api.cve.ms"
-	maxMatchItems    = 500
+	maxMatchItems    = 200
+	maxResponseBytes = 16 << 20
 	maxVulnsPerItem  = 200
 )
 
 var errNoCredentials = errors.New("no cveapi credentials: set CVEAPI_API_KEY or activate an online licence with the pmvas module")
 
 type cveapiClient struct {
-	base      string
-	apiKey    string
-	sharedKey bool
-	http      *http.Client
+	base   string
+	apiKey string
+	http   *http.Client
 }
 
 func newCVEAPIClient() *cveapiClient {
@@ -35,10 +35,11 @@ func newCVEAPIClient() *cveapiClient {
 		base = defaultCVEAPIURL
 	}
 	return &cveapiClient{
-		base:      base,
-		apiKey:    strings.TrimSpace(os.Getenv("CVEAPI_API_KEY")),
-		sharedKey: strings.EqualFold(strings.TrimSpace(os.Getenv("CVEAPI_SHARED_KEY")), "true"),
-		http:      &http.Client{Timeout: 60 * time.Second},
+		base:   base,
+		apiKey: strings.TrimSpace(os.Getenv("CVEAPI_API_KEY")),
+		http: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
 	}
 }
 
@@ -47,12 +48,12 @@ type credential struct {
 	licence bool
 }
 
-// credential picks the licence document, else the API key; a named context (multi-context) only gets the shared key when CVEAPI_SHARED_KEY=true.
+// credential picks the licence document, else the API key; a named context (multi-context) never gets the process-wide key.
 func (c *cveapiClient) credential(licenceDoc, host string) (credential, error) {
 	if licenceDoc != "" && strings.HasPrefix(c.base, "https://") {
 		return credential{header: "PMLIC " + licenceDoc, licence: true}, nil
 	}
-	if c.apiKey != "" && (host == "" || c.sharedKey) {
+	if c.apiKey != "" && host == "" {
 		return credential{header: "Bearer " + c.apiKey}, nil
 	}
 	return credential{}, errNoCredentials
@@ -129,6 +130,26 @@ func (c *cveapiClient) vuln(ctx context.Context, cred credential, id string) (js
 	return out, nil
 }
 
+// searchID returns the projection of one CVE through /v1/search, or nil when cveapi does not know it.
+func (c *cveapiClient) searchID(ctx context.Context, cred credential, id string) (json.RawMessage, error) {
+	body := map[string]any{"id_prefix": id, "limit": 2, "fields": append([]string{"id"}, c.fields(cred)...)}
+	var out struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if err := c.do(ctx, cred, http.MethodPost, "/v1/search", body, &out); err != nil {
+		return nil, err
+	}
+	for _, r := range out.Results {
+		var head struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(r, &head) == nil && head.ID == id {
+			return r, nil
+		}
+	}
+	return nil, nil
+}
+
 func (c *cveapiClient) do(ctx context.Context, cred credential, method, path string, in, out any) error {
 	var rdr io.Reader
 	if in != nil {
@@ -153,9 +174,12 @@ func (c *cveapiClient) do(ctx context.Context, cred credential, method, path str
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxResponseBytes {
+		return fmt.Errorf("cveapi response is larger than %d bytes", maxResponseBytes)
 	}
 	if resp.StatusCode/100 != 2 {
 		msg := string(raw)

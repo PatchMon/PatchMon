@@ -1,5 +1,10 @@
 package vuln
 
+import (
+	"errors"
+	"regexp"
+)
+
 // Inventory is the agent payload posted to /api/v1/hosts/vuln-inventory (schema 1).
 type Inventory struct {
 	Schema          int              `json:"schema"`
@@ -125,17 +130,102 @@ type CollectorError struct {
 	Error     string `json:"error"`
 }
 
-func (inv *Inventory) withinLimits() bool {
-	return len(inv.Packages) <= 50000 && len(inv.PendingFixCVEs) <= 20000 && len(inv.Unmanaged) <= 2000 &&
-		len(inv.Listening) <= 20000 && len(inv.Users) <= 20000 && len(inv.Websites) <= 5000 &&
-		len(inv.Firewall.Rules) <= 20000 && len(inv.CollectorErrors) <= 200 && len(inv.Kernel.Installed) <= 100 &&
-		unmanagedPURLs(inv) <= 20000
-}
+var cveIDPattern = regexp.MustCompile(`^CVE-\d{4}-\d{4,7}$`)
 
-func unmanagedPURLs(inv *Inventory) int {
-	n := 0
-	for _, u := range inv.Unmanaged {
-		n += len(u.PURLs)
+const (
+	maxShortField    = 512
+	maxLongField     = 1024
+	maxStringBudget  = 3 << 20
+	maxCVEsPerUpdate = 5000
+	maxCVEsTotal     = 20000
+)
+
+// validate bounds every array, every string and the total string size, and accepts only well-formed CVE ids.
+func (inv *Inventory) validate() error {
+	if len(inv.Packages) > 50000 || len(inv.PendingFixCVEs) > 20000 || len(inv.Unmanaged) > 2000 ||
+		len(inv.Listening) > 20000 || len(inv.Users) > 20000 || len(inv.Websites) > 5000 ||
+		len(inv.Firewall.Rules) > 20000 || len(inv.CollectorErrors) > 200 || len(inv.Kernel.Installed) > 100 {
+		return errors.New("too many entries")
 	}
-	return n
+	budget := 0
+	ok := true
+	str := func(s string, limit int) {
+		budget += len(s)
+		if len(s) > limit {
+			ok = false
+		}
+	}
+	short := func(ss ...string) {
+		for _, s := range ss {
+			str(s, maxShortField)
+		}
+	}
+	str(inv.CollectedAt, 64)
+	short(inv.AgentVersion, inv.OS.ID, inv.OS.VersionID, inv.OS.Codename, inv.OS.Family, inv.Kernel.Running)
+	short(inv.Kernel.Installed...)
+	for _, p := range inv.Packages {
+		short(p.Name, p.Version, p.Source, p.SourceVersion, p.Arch)
+		str(p.PURL, maxLongField)
+	}
+	cves := 0
+	for _, p := range inv.PendingFixCVEs {
+		short(p.Package, p.CandidateVersion, p.Source)
+		if len(p.CVEs) > maxCVEsPerUpdate {
+			return errors.New("too many CVEs for one update")
+		}
+		cves += len(p.CVEs)
+		for _, c := range p.CVEs {
+			if !cveIDPattern.MatchString(c) {
+				return errors.New("malformed CVE id")
+			}
+		}
+	}
+	if cves > maxCVEsTotal*2 {
+		return errors.New("too many CVEs")
+	}
+	purls := 0
+	for _, u := range inv.Unmanaged {
+		short(u.Path, u.Process, u.User, u.SHA256, u.Kind, u.Version)
+		str(u.CPE, maxLongField)
+		purls += len(u.PURLs)
+		for _, x := range u.PURLs {
+			str(x, maxLongField)
+		}
+	}
+	if purls > 20000 {
+		return errors.New("too many purls")
+	}
+	for _, l := range inv.Listening {
+		short(l.Proto, l.Address, l.Process, l.Package)
+	}
+	short(inv.Firewall.Backend, inv.Firewall.DefaultInbound)
+	for _, r := range inv.Firewall.Rules {
+		str(r.Raw, maxLongField)
+		short(r.Port, r.Action, r.Source)
+	}
+	for _, u := range inv.Users {
+		short(u.Name, u.Shell, u.Password)
+		if u.LastLogin != nil {
+			str(*u.LastLogin, 64)
+		}
+	}
+	for _, w := range inv.Websites {
+		short(w.Server, w.ServerVersion, w.Root, w.ConfigFile)
+		short(w.ServerNames...)
+		short(w.Listen...)
+		if w.TLS != nil {
+			short(w.TLS.CertPath, w.TLS.NotAfter, w.TLS.Issuer)
+		}
+	}
+	for _, e := range inv.CollectorErrors {
+		short(e.Collector)
+		str(e.Error, maxLongField)
+	}
+	if !ok {
+		return errors.New("a field is too long")
+	}
+	if budget > maxStringBudget {
+		return errors.New("inventory text is too large")
+	}
+	return nil
 }

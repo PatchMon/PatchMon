@@ -170,6 +170,7 @@ type Querier interface {
 	CountVolumes(ctx context.Context, arg CountVolumesParams) (int32, error)
 	CountVolumesByHostID(ctx context.Context, hostID string) (int32, error)
 	CountVulnFullLookupsThisMonth(ctx context.Context) (int64, error)
+	CountVulnLookupsThisMonth(ctx context.Context) (int64, error)
 	CountVulnScannedHosts(ctx context.Context) (int64, error)
 	CountVulnScans(ctx context.Context, hostID *string) (int64, error)
 	// Counts pending Windows Updates for a host (for dashboard/stats).

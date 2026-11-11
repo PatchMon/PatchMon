@@ -1,6 +1,8 @@
 package vuln
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,7 +73,7 @@ func testInventory() *Inventory {
 			{Name: "nginx", Version: "1.24.0-2ubuntu7", Source: "nginx", PURL: "pkg:deb/ubuntu/nginx@1.24.0-2ubuntu7"},
 			{Name: "linux-libc-dev", Version: "6.8.0-100.100", Source: "linux", PURL: "pkg:deb/ubuntu/linux-libc-dev@6.8.0-100.100"},
 		},
-		PendingFixCVEs: []PendingFix{{Package: "libssl3t64", CandidateVersion: "3.0.13-0ubuntu3.16", CVEs: []string{"CVE-2026-2"}}},
+		PendingFixCVEs: []PendingFix{{Package: "libssl3t64", CandidateVersion: "3.0.13-0ubuntu3.16", CVEs: []string{"CVE-2026-0002"}}},
 		Unmanaged:      []Unmanaged{{Path: "/usr/local/bin/demo", PID: 42, Process: "demo", Kind: "go", PURLs: []string{"pkg:golang/golang.org/x/text@v0.3.7"}}},
 		Listening: []Listener{
 			{Proto: "tcp", Address: "0.0.0.0", Port: 22, Process: "sshd", Package: "openssh-server", Public: true},
@@ -141,7 +143,7 @@ func TestClassify(t *testing.T) {
 	}
 	want := map[string]string{
 		"CVE-2026-1":     statusFixable,
-		"CVE-2026-2":     statusFixable,
+		"CVE-2026-0002":  statusFixable,
 		"CVE-2026-3":     statusNoFix,
 		"CVE-2026-4":     statusUnconfirmed,
 		"CVE-2026-10":    statusRebootRequired,
@@ -303,5 +305,30 @@ func TestSemverCompare(t *testing.T) {
 		if got := semverCompare(c.a, c.b); got != c.want {
 			t.Errorf("semverCompare(%q,%q)=%d want %d", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+func TestInventoryValidate(t *testing.T) {
+	if err := testInventory().validate(); err != nil {
+		t.Fatalf("valid inventory refused: %v", err)
+	}
+	bad := testInventory()
+	bad.PendingFixCVEs[0].CVEs = []string{"<svg onload=alert(1)>"}
+	if bad.validate() == nil {
+		t.Error("malformed CVE id accepted")
+	}
+	long := testInventory()
+	long.OS.ID = strings.Repeat("<", 4096)
+	if long.validate() == nil {
+		t.Error("oversized field accepted")
+	}
+	many := testInventory()
+	ids := make([]string, maxCVEsPerUpdate+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("CVE-2026-%05d", i)
+	}
+	many.PendingFixCVEs[0].CVEs = ids
+	if many.validate() == nil {
+		t.Error("too many CVEs for one update accepted")
 	}
 }

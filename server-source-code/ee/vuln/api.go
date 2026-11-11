@@ -18,6 +18,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
@@ -30,7 +31,7 @@ var errLookupsExhausted = errors.New("monthly CVE lookup limit reached")
 
 const (
 	maxInventoryWire    = 16 << 20
-	maxInventoryDecoded = 16 << 20
+	maxInventoryDecoded = 4 << 20
 )
 
 const (
@@ -120,23 +121,22 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = gz.Close() }()
 		body = gz
 	}
-	limited := &io.LimitedReader{R: body, N: maxInventoryDecoded + 1}
-	var inv Inventory
-	if err := json.NewDecoder(limited).Decode(&inv); err != nil {
-		if limited.N <= 0 {
-			handler.Error(w, http.StatusRequestEntityTooLarge, "Inventory is too large")
-			return
-		}
-		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload")
-		return
-	}
-	if inv.Schema != 1 || !inv.withinLimits() {
-		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload")
-		return
-	}
-	raw, err := json.Marshal(&inv)
+	raw, err := io.ReadAll(io.LimitReader(body, maxInventoryDecoded+1))
 	if err != nil {
+		handler.Error(w, http.StatusBadRequest, "Could not read request body")
+		return
+	}
+	if len(raw) > maxInventoryDecoded {
+		handler.Error(w, http.StatusRequestEntityTooLarge, "Inventory is too large")
+		return
+	}
+	var inv Inventory
+	if err := json.Unmarshal(raw, &inv); err != nil || inv.Schema != 1 {
 		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload")
+		return
+	}
+	if err := inv.validate(); err != nil {
+		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload: "+err.Error())
 		return
 	}
 	q := a.q(r)
@@ -218,6 +218,18 @@ func (a *api) claimHostSlot(r *http.Request, hostID string, lim int) (bool, erro
 	return true, tx.Commit(ctx)
 }
 
+func (a *api) canManage(r *http.Request) bool {
+	allowed := false
+	middleware.RequirePermission("can_manage_hosts", a.d.Permissions)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { allowed = true })).ServeHTTP(discardWriter{}, r)
+	return allowed
+}
+
+type discardWriter struct{}
+
+func (discardWriter) Header() http.Header         { return http.Header{} }
+func (discardWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (discardWriter) WriteHeader(int)             {}
+
 func (a *api) overLimitBlocks(r *http.Request, key string, lim int) bool {
 	if a.d.License == nil || a.d.License.Entitlements(r.Context()).OverLimit == licfmt.OverLimitBlock {
 		return true
@@ -266,7 +278,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cves := aggregateCVEs(rows)
-	totals := map[string]int{"cves": len(cves), "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0}
+	totals := map[string]int{"cves": len(cves), "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
 	fix := map[string]int{"fixable": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
 	for _, c := range cves {
 		if c.Status == statusUnconfirmed {
@@ -307,7 +319,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 			totals["reboot_pending"]++
 		}
 		scores = append(scores, float64(s.Risk))
-		byHost = append(byHost, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low, "kev": s.Kev, "risk": round1(s.Risk)})
+		byHost = append(byHost, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low, "unknown": max(0, s.Cves-s.Critical-s.High-s.Medium-s.Low), "kev": s.Kev, "risk": round1(s.Risk)})
 		if s.LastScanAt.Valid && (last == nil || s.LastScanAt.Time.After(*last)) {
 			t := s.LastScanAt.Time
 			last = &t
@@ -459,6 +471,10 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load CVE")
 		return
 	}
+	if r.URL.Query().Get("full") == "1" && c.FullDoc == nil && !a.canManage(r) {
+		handler.Error(w, http.StatusForbidden, "Fetching the full CVE record needs the Manage hosts permission")
+		return
+	}
 	if r.URL.Query().Get("full") == "1" && c.FullDoc == nil {
 		doc, err := a.fetchFull(r, id)
 		if errors.Is(err, errLookupsExhausted) {
@@ -510,7 +526,7 @@ func (a *api) fetchFull(r *http.Request, id string) (json.RawMessage, error) {
 		return nil, err
 	}
 	if lim, ok := a.limit(r, "pmvas_lookups_month"); ok {
-		n, err := a.q(r).CountVulnFullLookupsThisMonth(r.Context())
+		n, err := a.q(r).CountVulnLookupsThisMonth(r.Context())
 		if err != nil {
 			return nil, err
 		}
