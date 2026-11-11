@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -61,6 +62,11 @@ func init() {
 
 func collectVulnInventory(ctx context.Context) (*vulninv.Inventory, error) {
 	if !useHelper() {
+		if runtime.GOOS == "linux" {
+			if pol, _ := privileged.LoadPolicy(privileged.PolicyPath); pol.CheckVulnInventory() != nil {
+				return nil, pol.CheckVulnInventory()
+			}
+		}
 		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version}), nil
 	}
 	res, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpVulnCollect}, nil, nil)
@@ -102,25 +108,42 @@ func runVulnScan(reason string, scheduled bool) {
 	case err != nil:
 		logger.WithError(err).Warn("vuln scan: upload failed")
 	default:
-		vulnPauseMu.Lock()
-		vulnPausedUntil = time.Time{}
-		vulnPauseMu.Unlock()
+		resumeVuln()
 		logger.WithField("reason", reason).WithField("packages", len(inv.Packages)).
 			WithField("collector_errors", len(inv.CollectorErrors)).
 			WithField("duration", time.Since(start).Round(time.Second).String()).Info("vuln scan: inventory sent")
 	}
 }
 
+func vulnPauseFile() string {
+	return filepath.Join(filepath.Dir(cfgManager.GetConfigFile()), "vuln-pause")
+}
+
 func vulnPaused() bool {
 	vulnPauseMu.Lock()
 	defer vulnPauseMu.Unlock()
+	if vulnPausedUntil.IsZero() {
+		if b, err := os.ReadFile(vulnPauseFile()); err == nil {
+			if t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b))); err == nil {
+				vulnPausedUntil = t
+			}
+		}
+	}
 	return time.Now().Before(vulnPausedUntil)
 }
 
 func pauseVuln() {
 	vulnPauseMu.Lock()
+	defer vulnPauseMu.Unlock()
 	vulnPausedUntil = time.Now().Add(vulnUnavailablePause)
-	vulnPauseMu.Unlock()
+	_ = os.WriteFile(vulnPauseFile(), []byte(vulnPausedUntil.UTC().Format(time.RFC3339)), 0o600)
+}
+
+func resumeVuln() {
+	vulnPauseMu.Lock()
+	defer vulnPauseMu.Unlock()
+	vulnPausedUntil = time.Time{}
+	_ = os.Remove(vulnPauseFile())
 }
 
 func vulnFirstDelay(apiID string) time.Duration {

@@ -27,6 +27,8 @@ type Policy struct {
 	AllowCompliance   bool
 	AllowRemediation  bool
 	AllowDockerSocket bool
+	// AllowVulnInventory lets the helper collect the vulnerability inventory as root.
+	AllowVulnInventory bool
 	// AllowRemoteSCAPFetch lets OpenSCAP fetch remote resources referenced by content.
 	AllowRemoteSCAPFetch bool
 	// MacOSMasDropRoot runs the bundled mas fully as the console user (experimental, macOS only).
@@ -36,15 +38,16 @@ type Policy struct {
 	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
 	Forced bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
-	ComplianceSet, RemediationSet, DockerSocketSet bool
+	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet bool
 }
 
 // DefaultPolicy applies when policy.yaml is missing.
 func DefaultPolicy() Policy {
 	return Policy{
-		Mode:             ModeFull,
-		AllowCompliance:  true,
-		AllowRemediation: true,
+		Mode:               ModeFull,
+		AllowCompliance:    true,
+		AllowRemediation:   true,
+		AllowVulnInventory: true,
 	}
 }
 
@@ -54,6 +57,7 @@ func DefaultPolicyYAML(runAsRoot, allowDockerSocket bool) []byte {
 run_as_root: %t
 allow_compliance: true
 allow_remediation: true
+allow_vuln_inventory: true
 allow_docker_socket: %t
 allow_remote_scap_fetch: false
 `, runAsRoot, allowDockerSocket)
@@ -124,7 +128,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				continue
 			}
 			p.RevocationURL = u
-		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root":
+		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "allow_vuln_inventory":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -138,6 +142,8 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.AllowRemediation, p.RemediationSet = b, true
 			case "allow_docker_socket":
 				p.AllowDockerSocket, p.DockerSocketSet = b, true
+			case "allow_vuln_inventory":
+				p.AllowVulnInventory, p.VulnInventorySet = b, true
 			case "allow_remote_scap_fetch":
 				p.AllowRemoteSCAPFetch = b
 			case "macos_mas_drop_root":
@@ -150,11 +156,24 @@ func ParsePolicy(data []byte) (Policy, []string) {
 	return p, warnings
 }
 
+// CheckVulnInventory returns why the policy refuses vulnerability collection, or nil; outside full mode it needs allow_vuln_inventory: true.
+func (p Policy) CheckVulnInventory() error {
+	if p.Mode != ModeFull && !p.VulnInventorySet {
+		return fmt.Errorf("host policy is %s, so %s needs allow_vuln_inventory: true written in %s", p.Mode, OpVulnCollect, PolicyPath)
+	}
+	if !p.AllowVulnInventory {
+		return fmt.Errorf("host policy sets allow_vuln_inventory: false in %s, so the vulnerability inventory was not collected", PolicyPath)
+	}
+	return nil
+}
+
 // Check returns why the policy refuses req, or nil.
 func (p Policy) Check(req *Request) error {
 	switch req.Op {
-	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate, OpTrustUpdate, OpVulnCollect:
+	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate, OpTrustUpdate:
 		return nil
+	case OpVulnCollect:
+		return p.CheckVulnInventory()
 	}
 	if p.Mode == ModeReportOnly && req.Mutating() {
 		return refused(req.Op, p)

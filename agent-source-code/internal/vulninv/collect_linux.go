@@ -25,7 +25,7 @@ import (
 
 const (
 	maxChangelogSources = 50
-	changelogTimeout    = 10 * time.Second
+	changelogTimeout    = 30 * time.Second
 	maxHashBytes        = 512 << 20
 	maxConfigBytes      = 8 << 20
 )
@@ -261,7 +261,7 @@ func (st *linuxState) collectPendingFixes(ctx context.Context, inv *Inventory) e
 				return ctx.Err()
 			}
 			cctx, cancel := context.WithTimeout(ctx, changelogTimeout)
-			log, err := run(cctx, "apt-get", "changelog", group[0].Name)
+			log, err := run(cctx, "apt-get", "changelog", "--", group[0].Name)
 			cancel()
 			cves := []string{}
 			if err != nil {
@@ -478,6 +478,11 @@ func (st *linuxState) collectUnmanaged(ctx context.Context, inv *Inventory) erro
 			u.Kind = "container"
 		}
 		exe := fmt.Sprintf("/proc/%d/exe", p.pid)
+		fi, err := os.Stat(exe)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxHashBytes {
+			inv.Unmanaged = append(inv.Unmanaged, u)
+			continue
+		}
 		u.SHA256 = hashFile(ctx, exe)
 		if bi, err := buildinfo.ReadFile(exe); err == nil {
 			if u.Kind != "container" {
