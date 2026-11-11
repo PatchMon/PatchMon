@@ -36,6 +36,7 @@ UPDATE license_state SET
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
+    clock_high_water_at = NULL,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = sqlc.narg(updated_by_user_id)
 WHERE id = 1
@@ -91,6 +92,7 @@ UPDATE license_state SET
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
+    clock_high_water_at = NULL,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = sqlc.narg(updated_by_user_id)
 WHERE id = 1;
@@ -105,8 +107,9 @@ UPDATE license_state SET
 WHERE id = 1;
 
 -- name: AdvanceClockHighWater :exec
-UPDATE license_state SET clock_high_water_at = sqlc.arg(observed)
-WHERE id = 1 AND (clock_high_water_at IS NULL OR clock_high_water_at < sqlc.arg(observed));
+UPDATE license_state
+SET clock_high_water_at = LEAST(sqlc.arg(observed)::timestamp, COALESCE(clock_high_water_at, sqlc.arg(observed)::timestamp) + interval '2 hours')
+WHERE id = 1 AND (clock_high_water_at IS NULL OR clock_high_water_at < sqlc.arg(observed)::timestamp);
 
 -- name: InsertLicenseDocument :exec
 INSERT INTO license_documents (doc_id, licence_id, kid, token, source, issued_at, expires_at)

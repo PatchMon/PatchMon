@@ -230,3 +230,60 @@ func TestLicensingMigrationDownUpKeepsInstallID(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReportThatTurnsAHostIntoAMacIsAdmitted(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, _ := cappedService(t, d, 100, licfmt.OverLimitBlock)
+	resetRegistryForTest()
+	RegisterModule("macos", "macOS agent", "")
+	svc.EvictHost("")
+	RegisterLimit(LimitInfo{
+		Key: "macos", Label: "macOS agents", Module: "macos",
+		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) {
+			by, err := tx.PlatformCounts(ctx)
+			return by["darwin"], err
+		},
+		Consumes: func(h *models.Host) bool {
+			return store.IsMacOSHost(h.PackageManager, h.OSType) || (h.ExpectedPlatform != nil && *h.ExpectedPlatform == "darwin")
+		},
+		Mark: func(ctx context.Context, tx store.SeatTx, id string) error {
+			return tx.MarkExpectedPlatform(ctx, id, "darwin")
+		},
+	})
+	ctx := hostctx.WithDB(context.Background(), d)
+	admitted := 0
+	for i := 0; i < 5; i++ {
+		id := insertHost(t, d, "active", fmt.Sprintf("lin-%d", i), time.Now().UTC())
+		before := &models.Host{ID: id, OSType: "linux"}
+		pm := "macos"
+		after := &models.Host{ID: id, OSType: "linux", PackageManager: &pm}
+		err := svc.AdmitHostChange(ctx, before, after)
+		if err == nil {
+			admitted++
+			continue
+		}
+		if ref, ok := AsRefusal(err); !ok || ref.Body["code"] != "module_limit_reached" {
+			t.Fatalf("unexpected error %v", err)
+		}
+	}
+	if admitted != 3 {
+		t.Fatalf("admitted %d package-manager Macs, want 3", admitted)
+	}
+}
+
+func TestClockMarkAdvancesAtMostTwoHoursPerSample(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	st := store.NewLicenseStore(d)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := st.AdvanceClockHighWater(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AdvanceClockHighWater(ctx, now.Add(5*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := st.State(ctx)
+	if err != nil || s.ClockHighWaterAt == nil || s.ClockHighWaterAt.After(now.Add(2*time.Hour)) {
+		t.Fatalf("clock mark %v (%v), want at most now+2h", s.ClockHighWaterAt, err)
+	}
+}

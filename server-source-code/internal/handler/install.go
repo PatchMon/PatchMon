@@ -49,10 +49,18 @@ func (h *InstallHandler) admitReport(ctx context.Context, host *models.Host, pay
 	if payload.OSType != "" {
 		after.OSType = payload.OSType
 	}
+	if payload.PackageManager != "" {
+		pm := payload.PackageManager
+		after.PackageManager = &pm
+	}
+	if payload.MachineID != "" {
+		mid := payload.MachineID
+		after.MachineID = &mid
+	}
 	if err := h.lic.AdmitHostChange(ctx, host, &after); err != nil {
 		return err
 	}
-	h.lic.TouchSeat(ctx, host)
+	h.lic.TouchSeat(ctx, &after)
 	return nil
 }
 

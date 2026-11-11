@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -83,37 +82,46 @@ func (s *Service) EvictHost(host string) {
 }
 
 func (s *Service) verified(ctx context.Context, host string) Verified {
+	v, err := s.verifiedErr(ctx, host)
+	if err != nil {
+		s.log.Warn("licence state unavailable; treating the context as unlicensed", "error", err)
+	}
+	return v
+}
+
+func (s *Service) verifiedErr(ctx context.Context, host string) (Verified, error) {
 	now := s.now().UTC()
 	s.mu.Lock()
 	e := s.cache[host]
 	s.mu.Unlock()
 	if e != nil && now.Before(e.v.Recompute) {
 		if now.Sub(e.checkedAt) < revisionCheckEvery {
-			return e.v
+			return e.v, nil
 		}
 		rev, err := s.store.Revision(ctx)
 		if err == nil && rev == e.revision {
 			s.mu.Lock()
 			e.checkedAt = now
 			s.mu.Unlock()
-			return e.v
+			return e.v, nil
 		}
 	}
 	res, err, _ := s.sf.Do(host, func() (any, error) {
-		return s.compute(ctx, now)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return s.compute(cctx, now)
 	})
 	if err != nil {
 		if e != nil && now.Sub(e.okAt) < staleHoldLimit {
-			return e.v
+			return e.v, nil
 		}
-		s.log.Warn("licence state unavailable; treating the context as unlicensed", "error", err)
-		return Verified{State: StateUnlicensed, Recompute: now.Add(time.Minute)}
+		return Verified{State: StateUnlicensed, Recompute: now.Add(time.Minute)}, err
 	}
 	ne := res.(*cacheEntry)
 	s.mu.Lock()
 	s.cache[host] = ne
 	s.mu.Unlock()
-	return ne.v
+	return ne.v, nil
 }
 
 func (s *Service) compute(ctx context.Context, now time.Time) (*cacheEntry, error) {
@@ -141,6 +149,14 @@ func (s *Service) compute(ctx context.Context, now time.Time) (*cacheEntry, erro
 // Entitlements returns the entitlements of the request's context.
 func (s *Service) Entitlements(ctx context.Context) Entitlements {
 	return merge(hostctx.EntryFromContext(ctx), s.verified(ctx, hostctx.TenantHostKey(ctx)))
+}
+
+func (s *Service) entitlementsStrict(ctx context.Context) (Entitlements, error) {
+	v, err := s.verifiedErr(ctx, hostctx.TenantHostKey(ctx))
+	if err != nil {
+		return Entitlements{}, err
+	}
+	return merge(hostctx.EntryFromContext(ctx), v), nil
 }
 
 // ForHost returns the entitlements of a context in a worker, whose ctx must already carry that context's database.
@@ -224,5 +240,3 @@ func minCap(a, b *int) *int {
 		return b
 	}
 }
-
-func sortStrings(s []string) { sort.Strings(s) }

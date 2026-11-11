@@ -1,6 +1,8 @@
 package license
 
 import (
+	"sort"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 )
 
@@ -25,6 +27,6 @@ func AcceptedKids(kr licfmt.Keyring) []string {
 	for kid := range kr {
 		out = append(out, kid)
 	}
-	sortStrings(out)
+	sort.Strings(out)
 	return out
 }

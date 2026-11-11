@@ -11,7 +11,10 @@ import (
 
 // SeatCheck implements store.SeatPolicy; entitlements are resolved before the transaction so it never waits on a second connection.
 func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.Context, store.SeatTx) error, error) {
-	e := s.Entitlements(ctx)
+	e, err := s.entitlementsStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var limits []LimitInfo
 	for _, l := range registeredLimits() {
 		if l.Consumes != nil && l.Consumes(h) {
@@ -97,7 +100,10 @@ func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Hos
 	if len(pending) == 0 {
 		return nil
 	}
-	e := s.Entitlements(ctx)
+	e, err := s.entitlementsStrict(ctx)
+	if err != nil {
+		return err
+	}
 	return s.store.WithSeatLock(ctx, func(tx store.SeatTx) error {
 		for _, l := range pending {
 			if err := s.admitLimit(ctx, tx, e, l); err != nil {

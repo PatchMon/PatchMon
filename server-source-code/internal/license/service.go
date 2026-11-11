@@ -80,11 +80,19 @@ func docMeta(v Verified, source string) map[string]any {
 }
 
 func (s *Service) guardMutation(ctx context.Context) error {
+	managed := flowErr(http.StatusForbidden, "license_managed", "The licence on this server is managed by PatchMon Cloud")
 	if s.cfg.AdminMode || (s.registry != nil && hostctx.EntryFromContext(ctx) == nil) {
-		return flowErr(http.StatusForbidden, "license_managed", "The licence on this server is managed by PatchMon Cloud")
+		return managed
 	}
 	if s.cfg.File != "" {
 		return flowErr(http.StatusConflict, "license_env_managed", "The licence is supplied by PATCHMON_LICENSE_FILE")
+	}
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Source == SourceProvisioned {
+		return managed
 	}
 	return nil
 }

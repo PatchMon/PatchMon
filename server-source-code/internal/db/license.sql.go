@@ -12,8 +12,9 @@ import (
 )
 
 const advanceClockHighWater = `-- name: AdvanceClockHighWater :exec
-UPDATE license_state SET clock_high_water_at = $1
-WHERE id = 1 AND (clock_high_water_at IS NULL OR clock_high_water_at < $1)
+UPDATE license_state
+SET clock_high_water_at = LEAST($1::timestamp, COALESCE(clock_high_water_at, $1::timestamp) + interval '2 hours')
+WHERE id = 1 AND (clock_high_water_at IS NULL OR clock_high_water_at < $1::timestamp)
 `
 
 func (q *Queries) AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error {
@@ -42,6 +43,7 @@ UPDATE license_state SET
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
+    clock_high_water_at = NULL,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = $1
 WHERE id = 1
@@ -390,6 +392,7 @@ UPDATE license_state SET
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
+    clock_high_water_at = NULL,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = $12
 WHERE id = 1
