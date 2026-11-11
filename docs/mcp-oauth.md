@@ -127,11 +127,45 @@ for initial admin setup, tenant client registration, consent, code exchange,
 refresh rotation, all seven tools, management/activity/connection pages and both
 access-token and refresh-token refusal after revocation. Handler tests use
 populated inventory; the independent server's fixture host starts with empty
-package/repository inventory. These checks are not browser rendering tests or
-new model-driven conversations. The client acceptance results later in this guide
-refer to the first phase; renewal acceptance in those individual applications,
-full browser interaction for the new admin pages and maintainer policy review
-remain follow-up work before a second-phase release.
+package/repository inventory. The HTTP checks were followed by browser and real-client acceptance on a separate
+disposable instance, described below. Client acceptance results later in this
+guide describe the first phase unless explicitly marked otherwise. Maintainer
+policy review and renewal-specific checks in Codex, Goose and Claude remain
+follow-up work before claiming support across all those clients.
+
+#### Browser and client acceptance (2026-11-11)
+
+The native browser completed admin sign-in, client registration, disable/enable,
+renewable consent, callback, connection revocation and fresh consent. Connection
+pages displayed granted scopes, last use and the fixed connection deadline. The
+activity page showed the tool decision. Disabling an Inspector client with an
+active grant removed that connection; re-enabling the client left its previous
+access and refresh tokens invalid (HTTP 401 and 400 respectively).
+
+MCP Inspector 2.14.0 completed browser OAuth and discovered all seven tools. To
+exercise renewal without waiting an hour, only its access-session expiry was
+moved into the past in the disposable database. The unmodified CLI automatically
+renewed, saved different access and refresh tokens, and called `summarize_updates`.
+Browser revocation then made Inspector request fresh consent; approving restored
+connection and discovery. This verifies response-to-expiry behavior, not an
+hour-long wall-clock soak test.
+
+OpenCode 1.19.5 used a separate temporary profile with `offline_access` and local
+Ollama/Qwen3 4B Instruct. After the same server-side expiry injection, `mcp list`
+automatically renewed and saved rotated tokens. Revocation through `/oauth/revoke`
+with its refresh token invalidated the access token too. Explicit `mcp logout`
+and `mcp auth` recovered access; the old token remained HTTP 401. This does not
+claim automatic interactive recovery after revocation in OpenCode.
+
+A model-driven OpenCode conversation correctly called `summarize_updates`,
+`list_host_groups` and filtered `list_hosts`: one fixture host, two pending
+updates, one security update, one group. It then substituted `host-12345` for the
+returned UUID when calling repositories. PatchMon rejected that ID; the model
+incorrectly concluded the named host did not exist. A focused follow-up supplied
+the actual discovered UUID and successfully called `list_host_repositories`,
+reporting `Fixture repository` of type `apt`. This is a recorded model limitation,
+not a passing claim for the combined four-step prompt. No patch/install/reboot
+operations or production inventory were involved.
 
 Migration 69 down removes managed clients and activity, revokes/removes renewable
 grants, and removes refresh storage and last-use timestamps. Back up before
