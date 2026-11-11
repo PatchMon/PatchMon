@@ -2766,7 +2766,7 @@ The CVE scanning module (`pmvas`) sends each host's package and software invento
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `CVEAPI_URL` | `https://api.cve.ms` | No | Base URL of the CVE service. Point it at your own CVE service container on an air-gapped network. |
-| `CVEAPI_API_KEY` | _(none)_ | Only without an online licence | API key for the CVE service, used when the licence is offline or does not include CVE scanning. Without a key or an online licence, scans are collected but cannot be matched, and the scan history shows the error. |
+| `CVEAPI_API_KEY` | _(none)_ | Only without an online licence | API key for the CVE service, used when the licence is an offline licence. Without a key or an online licence, scans are collected but cannot be matched, and the scan history shows the error. |
 
 The server needs outbound HTTPS to `CVEAPI_URL`. Agents send their inventory to the PatchMon server only, never to the CVE service. The inventory contains package names and versions, running unmanaged programs, listening ports, firewall state, local account names with derived states (for example "empty password" or "never logged in") and web server virtual hosts with certificate expiry dates. It never contains password hashes, keys or file contents.
 
