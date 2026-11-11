@@ -417,7 +417,8 @@ SELECT
     id, api_key, friendly_name, hostname, docker_enabled, compliance_enabled,
     packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash,
     reported_host_id, identity_fingerprint, identity_prev_fingerprint,
-    identity_fingerprint_changed_at, identity_conflict_at
+    identity_fingerprint_changed_at, identity_conflict_at,
+    status, created_at, last_update, machine_id, os_type, package_manager, expected_platform
 FROM hosts
 WHERE api_id = $1
 `
@@ -440,6 +441,13 @@ type GetHostCheckinRow struct {
 	IdentityPrevFingerprint      *string          `json:"identity_prev_fingerprint"`
 	IdentityFingerprintChangedAt pgtype.Timestamp `json:"identity_fingerprint_changed_at"`
 	IdentityConflictAt           pgtype.Timestamp `json:"identity_conflict_at"`
+	Status                       string           `json:"status"`
+	CreatedAt                    pgtype.Timestamp `json:"created_at"`
+	LastUpdate                   pgtype.Timestamp `json:"last_update"`
+	MachineID                    *string          `json:"machine_id"`
+	OsType                       string           `json:"os_type"`
+	PackageManager               *string          `json:"package_manager"`
+	ExpectedPlatform             *string          `json:"expected_platform"`
 }
 
 // Single-row read used on the per-ping hot path. Returns the host's identity
@@ -466,6 +474,13 @@ func (q *Queries) GetHostCheckin(ctx context.Context, apiID string) (GetHostChec
 		&i.IdentityPrevFingerprint,
 		&i.IdentityFingerprintChangedAt,
 		&i.IdentityConflictAt,
+		&i.Status,
+		&i.CreatedAt,
+		&i.LastUpdate,
+		&i.MachineID,
+		&i.OsType,
+		&i.PackageManager,
+		&i.ExpectedPlatform,
 	)
 	return i, err
 }

@@ -26,7 +26,7 @@ func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.C
 		}
 	}
 	return func(ctx context.Context, tx store.SeatTx) error {
-		if err := s.admitSeat(ctx, tx, e, h); err != nil {
+		if err := s.admitSeat(ctx, tx, e, h, true); err != nil {
 			return unavailable(err)
 		}
 		for _, l := range limits {
@@ -38,7 +38,7 @@ func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.C
 	}, nil
 }
 
-func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements, h *models.Host) error {
+func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements, h *models.Host, isNew bool) error {
 	if e.RegistryMaxHosts == nil && e.LicenceMaxHosts == nil {
 		return nil
 	}
@@ -53,8 +53,19 @@ func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements
 	if err != nil {
 		return err
 	}
-	if e.RegistryMaxHosts != nil && seats >= *e.RegistryMaxHosts {
-		return s.refusedHost(ctx, hostLimitRefusal(*e.RegistryMaxHosts, seats))
+	if e.RegistryMaxHosts != nil {
+		if seats >= *e.RegistryMaxHosts {
+			return s.refusedHost(ctx, hostLimitRefusal(*e.RegistryMaxHosts, seats))
+		}
+		if isNew {
+			rows, err := tx.TotalHosts(ctx)
+			if err != nil {
+				return err
+			}
+			if rows >= *e.RegistryMaxHosts {
+				return s.refusedHost(ctx, hostLimitRefusal(*e.RegistryMaxHosts, seats))
+			}
+		}
 	}
 	if e.LicenceMaxHosts != nil && seats >= *e.LicenceMaxHosts {
 		if e.OverLimit == licfmt.OverLimitBlock {
@@ -93,34 +104,51 @@ func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlement
 	return nil
 }
 
-// AdmitHostChange admits an existing host whose report would make it consume a limit it did not consume before.
+const seatWindow = 30 * 24 * time.Hour
+
+func holdsSeat(h *models.Host, now time.Time) bool {
+	since := now.Add(-seatWindow)
+	if h.Status == "pending" {
+		return !h.CreatedAt.Before(since)
+	}
+	return !h.LastUpdate.Before(since)
+}
+
+// AdmitHostChange admits an existing host that is about to report: one outside the seat window must take a seat again,
+// and one that would start consuming a limit must fit under it.
 func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Host) error {
+	needSeat := !holdsSeat(before, s.now().UTC())
 	var pending []LimitInfo
 	for _, l := range registeredLimits() {
-		if l.Consumes != nil && l.Consumes(after) && !l.Consumes(before) {
+		if l.Consumes != nil && l.Consumes(after) && (needSeat || !l.Consumes(before)) {
 			pending = append(pending, l)
 		}
 	}
-	if len(pending) == 0 {
+	if !needSeat && len(pending) == 0 {
 		return nil
 	}
 	e, err := s.entitlementsStrict(ctx)
 	if err != nil {
 		return unavailable(err)
 	}
-	return s.store.WithSeatLock(ctx, func(tx store.SeatTx) error {
+	return unavailable(s.store.WithSeatLock(ctx, func(tx store.SeatTx) error {
+		if needSeat {
+			if err := s.admitSeat(ctx, tx, e, after, false); err != nil {
+				return err
+			}
+		}
 		for _, l := range pending {
 			if err := s.admitLimit(ctx, tx, e, l); err != nil {
 				return err
 			}
-			if l.Mark != nil {
+			if l.Mark != nil && !l.Consumes(before) {
 				if err := l.Mark(ctx, tx, before.ID); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
-	})
+	}))
 }
 
 // TouchSeat records a report from a host in the seat ledger.

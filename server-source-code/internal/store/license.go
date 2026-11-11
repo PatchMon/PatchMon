@@ -389,6 +389,12 @@ func (t SeatTx) Seats(ctx context.Context) (int, error) {
 	return int(n), err
 }
 
+// TotalHosts counts every host row inside the transaction.
+func (t SeatTx) TotalHosts(ctx context.Context) (int, error) {
+	n, err := t.q.CountAllHosts(ctx)
+	return int(n), err
+}
+
 // HeldByDeletedMachine reports whether a deleted host with this machine ID still holds a seat.
 func (t SeatTx) HeldByDeletedMachine(ctx context.Context, machineID *string) (bool, error) {
 	key := MachineKey(machineID)

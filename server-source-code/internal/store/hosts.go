@@ -503,6 +503,7 @@ type HostCheckin struct {
 	Hashes            HostHashes
 	ReportedHostID    *string
 	Identity          IdentityFingerprintState
+	Seat              models.Host
 }
 
 // IdentityFingerprintState is the stored clone-detection state for a host.
@@ -542,6 +543,16 @@ func (s *HostsStore) GetCheckin(ctx context.Context, apiID string) (*HostCheckin
 			PrevFingerprint: row.IdentityPrevFingerprint,
 			ChangedAt:       pgTimePtr(row.IdentityFingerprintChangedAt),
 			ConflictAt:      pgTimePtr(row.IdentityConflictAt),
+		},
+		Seat: models.Host{
+			ID:               row.ID,
+			Status:           row.Status,
+			CreatedAt:        row.CreatedAt.Time,
+			LastUpdate:       row.LastUpdate.Time,
+			MachineID:        row.MachineID,
+			OSType:           row.OsType,
+			PackageManager:   row.PackageManager,
+			ExpectedPlatform: row.ExpectedPlatform,
 		},
 	}, nil
 }

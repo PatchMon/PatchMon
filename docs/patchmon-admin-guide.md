@@ -430,7 +430,7 @@ If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PA
 
 **When a licence ends.** After the expiry date the licence enters its grace period and everything keeps working. When grace ends, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
 
-**Over a limit.** A licence counts as a seat every host active in the last 30 days (a pending host counts from when it was created), plus any deleted machine that reported in the last 30 days. Re-enrolling a deleted machine within those 30 days does not take a new seat. What happens over a limit depends on the licence's over-limit mode, shown on the page:
+**Over a limit.** A licence counts as a seat every host active in the last 30 days (a pending host counts from when it was created), plus any deleted machine that reported in the last 30 days. Re-enrolling a deleted machine within those 30 days does not take a new seat. A host that has not reported for 30 days (or a pending host older than 30 days) gives up its seat; when it reports again it needs a free seat, like a new host. What happens over a limit depends on the licence's over-limit mode, shown on the page:
 
 | Mode | New hosts | Existing hosts |
 |---|---|---|

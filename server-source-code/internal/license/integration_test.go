@@ -410,3 +410,80 @@ func TestUploadOverOnlineLicenceKeepsOnlineCredentials(t *testing.T) {
 		t.Fatalf("state after upload %+v", got)
 	}
 }
+
+func loadHost(t *testing.T, d *database.DB, id string) *models.Host {
+	t.Helper()
+	h, err := store.NewHostsStore(d).GetByID(hostctx.WithDB(context.Background(), d), id)
+	if err != nil || h == nil {
+		t.Fatalf("load host %s: %v", id, err)
+	}
+	return h
+}
+
+func TestHostsOutsideTheSeatWindowMustTakeASeatAgain(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, _ := cappedService(t, d, 3, licfmt.OverLimitBlock)
+	ctx := hostctx.WithDB(context.Background(), d)
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		insertHost(t, d, "active", fmt.Sprintf("live-%d", i), now)
+	}
+	silent := insertHost(t, d, "active", "silent-1", now.Add(-40*24*time.Hour))
+	pending := insertHost(t, d, "pending", "pending-old", now.Add(-40*24*time.Hour))
+	exec(t, d, `UPDATE hosts SET created_at = $2 WHERE id = $1`, pending, now.Add(-40*24*time.Hour))
+	for _, id := range []string{silent, pending} {
+		h := loadHost(t, d, id)
+		err := svc.AdmitHostChange(ctx, h, h)
+		if ref, ok := AsRefusal(err); !ok || ref.Body["code"] != "host_limit_reached" {
+			t.Fatalf("host %s outside the window reported again: %v", id, err)
+		}
+	}
+	fresh := loadHost(t, d, insertHost(t, d, "active", "live-x", now))
+	if err := svc.AdmitHostChange(ctx, fresh, fresh); err != nil {
+		t.Fatalf("a host holding a seat was refused: %v", err)
+	}
+}
+
+func TestSilentMacMustFitUnderTheMacLimitAgain(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, _ := cappedService(t, d, 100, licfmt.OverLimitBlock)
+	resetRegistryForTest()
+	RegisterModule("macos", "macOS agent", "")
+	svc.EvictHost("")
+	RegisterLimit(LimitInfo{
+		Key: "macos", Label: "macOS agents", Module: "macos",
+		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) {
+			by, err := tx.PlatformCounts(ctx)
+			return by["darwin"], err
+		},
+		Consumes: func(h *models.Host) bool { return store.IsMacOSHost(h.PackageManager, h.OSType) },
+	})
+	ctx := hostctx.WithDB(context.Background(), d)
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		id := insertHost(t, d, "active", fmt.Sprintf("mac-%d", i), now)
+		exec(t, d, `UPDATE hosts SET os_type = 'macOS' WHERE id = $1`, id)
+	}
+	old := insertHost(t, d, "active", "mac-old", now.Add(-40*24*time.Hour))
+	exec(t, d, `UPDATE hosts SET os_type = 'macOS' WHERE id = $1`, old)
+	h := loadHost(t, d, old)
+	err := svc.AdmitHostChange(ctx, h, h)
+	if ref, ok := AsRefusal(err); !ok || ref.Body["code"] != "module_limit_reached" {
+		t.Fatalf("silent Mac reported again over the Mac limit: %v", err)
+	}
+}
+
+func TestRegistryCapCountsEveryHostRow(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, hosts := cappedService(t, d, 100, licfmt.OverLimitWarn)
+	n2 := 2
+	ctx := hostctx.WithEntry(hostctx.WithDB(context.Background(), d), &hostctx.Entry{Host: "", MaxHosts: &n2})
+	svc.EvictHost("")
+	insertHost(t, d, "active", "old-1", time.Now().UTC().Add(-90*24*time.Hour))
+	insertHost(t, d, "active", "old-2", time.Now().UTC().Add(-90*24*time.Hour))
+	mid := "pending-" + uuid.NewString()
+	h := &models.Host{MachineID: &mid, FriendlyName: "x", OSType: "unknown", OSVersion: "unknown", Status: "pending", ApiID: uuid.NewString(), ApiKey: uuid.NewString()}
+	if _, ok := AsRefusal(hosts.Create(ctx, h)); !ok {
+		t.Fatal("a third host row was created over a registry cap of 2")
+	}
+}

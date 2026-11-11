@@ -468,6 +468,17 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	// Volatile metrics ride on every ping body. Apply them via a dedicated
 	// COALESCE-guarded UPDATE so omitted fields don't clobber. Also bumps
 	// last_update + status so the legacy heartbeat side-effect is preserved.
+	if h.lic != nil {
+		if err := h.lic.AdmitHostChange(r.Context(), &checkin.Seat, &checkin.Seat); err != nil {
+			if ref, ok := license.AsRefusal(err); ok {
+				license.WriteRefusal(w, ref)
+				return
+			}
+			slog.Error("ping: licence check failed", "host_id", checkin.ID, "error", err)
+			JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Licence check failed"})
+			return
+		}
+	}
 	if hasBody {
 		mp := buildMetricsParams(&req)
 		if err := h.hosts.UpdateMetrics(r.Context(), checkin.ID, mp); err != nil {
