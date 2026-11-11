@@ -407,6 +407,14 @@ func (t SeatTx) Seats(ctx context.Context) (int, error) {
 	return int(n), err
 }
 
+// RecordSeat marks a host as holding a seat inside the transaction, so a parallel admission counts it.
+func (t SeatTx) RecordSeat(ctx context.Context, hostID string, machineID *string) error {
+	if machineID != nil && MachineKey(machineID) == "" {
+		machineID = nil
+	}
+	return t.q.RecordHostSeat(ctx, db.RecordHostSeatParams{ID: hostID, MachineID: machineID})
+}
+
 // TotalHosts counts every host row inside the transaction.
 func (t SeatTx) TotalHosts(ctx context.Context) (int, error) {
 	n, err := t.q.CountAllHosts(ctx)

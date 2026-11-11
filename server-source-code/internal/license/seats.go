@@ -146,6 +146,9 @@ func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Hos
 				}
 			}
 		}
+		if needSeat {
+			return tx.RecordSeat(ctx, before.ID, after.MachineID)
+		}
 		return nil
 	}))
 }
