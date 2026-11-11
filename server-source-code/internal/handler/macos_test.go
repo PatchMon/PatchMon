@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
@@ -235,7 +236,18 @@ func TestBuildMacOSProfile(t *testing.T) {
 	}
 }
 
+func TestServeMacOSPkgRefusedWithoutLicence(t *testing.T) {
+	SetMacOSGate(nil)
+	rec := httptest.NewRecorder()
+	serveMacOSPkg(rec, httptest.NewRequest(http.MethodGet, "/", nil), t.TempDir())
+	if rec.Code != http.StatusPaymentRequired || !strings.Contains(rec.Body.String(), "module_not_available") {
+		t.Fatalf("unlicensed pkg: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestServeMacOSPkg(t *testing.T) {
+	SetMacOSGate(func(context.Context) bool { return true })
+	t.Cleanup(func() { SetMacOSGate(nil) })
 	dir := t.TempDir()
 
 	rec := httptest.NewRecorder()

@@ -1,0 +1,771 @@
+package license
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
+)
+
+// Sources of a stored document.
+const (
+	SourceNone        = "none"
+	SourceOnline      = "online"
+	SourceFile        = "file"
+	SourceEnvFile     = "env_file"
+	SourceProvisioned = "provisioned"
+)
+
+// FlowError is a refusal from a licence flow, mapped to an HTTP response by the handler.
+type FlowError struct {
+	Status  int
+	Code    string
+	Message string
+	Extra   map[string]any
+}
+
+func (e *FlowError) Error() string { return e.Message }
+
+func flowErr(status int, code, msg string) *FlowError {
+	return &FlowError{Status: status, Code: code, Message: msg}
+}
+
+// Auditor records licence audit events.
+type Auditor interface {
+	Record(ctx context.Context, e store.AuditEntry) error
+}
+
+// Deps are the optional collaborators of the Service.
+type Deps struct {
+	Enc   *util.Encryption
+	Audit Auditor
+}
+
+// SetDeps wires encryption and auditing.
+func (s *Service) SetDeps(d Deps) {
+	s.enc = d.Enc
+	s.audit = d.Audit
+}
+
+func (s *Service) record(ctx context.Context, userID, event string, ok bool, meta map[string]any) {
+	if s.audit == nil {
+		return
+	}
+	if err := s.audit.Record(ctx, store.AuditEntry{Event: event, ActorUserID: userID, Success: ok, Metadata: meta}); err != nil {
+		s.log.Debug("licence audit write failed", "event", event, "error", err)
+	}
+}
+
+func docMeta(v Verified, source string) map[string]any {
+	m := map[string]any{"source": source}
+	if v.Payload != nil {
+		m["licence_id"] = v.Payload.LicenceID
+		m["doc_id"] = v.Payload.DocID
+		m["plan"] = v.Payload.Plan
+		m["expires"] = v.Payload.Expires
+		m["kid"] = v.Kid
+	}
+	return m
+}
+
+func (s *Service) guardMutation(ctx context.Context) error {
+	if s.cfg.AdminMode || (s.registry != nil && hostctx.EntryFromContext(ctx) == nil) {
+		return flowErr(http.StatusForbidden, "license_managed", "The licence on this server is managed by PatchMon Cloud")
+	}
+	if s.cfg.File != "" {
+		return flowErr(http.StatusConflict, "license_env_managed", "The licence is supplied by PATCHMON_LICENSE_FILE")
+	}
+	return nil
+}
+
+func (s *Service) guardOnline(ctx context.Context) error {
+	if err := s.guardMutation(ctx); err != nil {
+		return err
+	}
+	if !s.cfg.OnlineAvailable() {
+		return flowErr(http.StatusConflict, "license_online_disabled", "Online activation is turned off on this server")
+	}
+	return nil
+}
+
+func (s *Service) installIdentity(ctx context.Context) (*store.InstallIdentity, error) {
+	id, err := s.store.InstallIdentity(ctx)
+	if err == nil {
+		return id, nil
+	}
+	created, ensureErr := s.store.EnsureInstallIdentity(ctx)
+	if ensureErr != nil {
+		return nil, ensureErr
+	}
+	if created {
+		s.record(ctx, "", "install_id.regenerated", true, nil)
+	}
+	return s.store.InstallIdentity(ctx)
+}
+
+func fingerprint(id *store.InstallIdentity) string {
+	h := sha256.New()
+	h.Write([]byte("pmfp1\x00" + id.InstallID + "\x00" + id.FirstSeenAt.UTC().Format(time.RFC3339) + "\x00"))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Service) usage(ctx context.Context) (*usageBody, error) {
+	u, err := s.store.Usage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &usageBody{ActiveHosts30d: u.ActiveHosts30d, TotalHosts: u.TotalHosts, ActiveUsers: u.ActiveUsers, ByPlatform: u.ByPlatform}
+	by := map[string]int{}
+	err = s.store.Read(ctx, func(tx store.SeatTx) error {
+		for _, l := range registeredLimits() {
+			if l.Usage == nil || l.Key != l.Module {
+				continue
+			}
+			n, err := l.Usage(ctx, tx)
+			if err != nil {
+				return err
+			}
+			by[l.Key] = n
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(by) > 0 {
+		out.ByModule = by
+	}
+	return out, nil
+}
+
+func (s *Service) descriptor(ctx context.Context) (installDescriptor, *store.InstallIdentity, error) {
+	id, err := s.installIdentity(ctx)
+	if err != nil {
+		return installDescriptor{}, nil, err
+	}
+	u, err := s.usage(ctx)
+	if err != nil {
+		return installDescriptor{}, nil, err
+	}
+	return installDescriptor{
+		InstallID:           id.InstallID,
+		InstallFingerprint:  fingerprint(id),
+		ProductVersion:      s.cfg.ProductVersion,
+		AcceptedKids:        AcceptedKids(s.keyring),
+		AcceptedDocVersions: []int{licfmt.Version},
+		Usage:               u,
+	}, id, nil
+}
+
+func (s *Service) verifyNew(ctx context.Context, token string) (Verified, error) {
+	id, err := s.installIdentity(ctx)
+	if err != nil {
+		return Verified{}, err
+	}
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return Verified{}, err
+	}
+	in := verifyInput{token: token, keyring: s.keyring, installID: id.InstallID, now: s.now().UTC()}
+	if st.HighWaterAt != nil {
+		in.highWater = *st.HighWaterAt
+	}
+	return evaluate(in), nil
+}
+
+func uploadRefusal(v Verified) *FlowError {
+	code := v.Reason
+	if v.State == StateReadOnly || code == "" {
+		code = string(licfmt.CodeExpired)
+	}
+	return flowErr(http.StatusUnprocessableEntity, code, uploadMessage(code))
+}
+
+func uploadMessage(code string) string {
+	switch licfmt.Code(code) {
+	case licfmt.CodeUnknownKid:
+		return "This licence was signed with a key this version does not trust. Upgrade PatchMon."
+	case licfmt.CodeWrongInstall:
+		return "This licence belongs to a different PatchMon server."
+	case licfmt.CodeExpired:
+		return "This licence has expired."
+	case licfmt.CodeNotYetValid:
+		return "This licence is not valid yet."
+	case licfmt.CodeBadSignature, licfmt.CodeNonCanonical, licfmt.CodeUnknownField, licfmt.CodeMalformed, licfmt.CodeClassViolation:
+		return "This licence file is damaged or has been edited."
+	case licfmt.CodeUnsupportedVersion:
+		return "This licence needs a newer version of PatchMon."
+	}
+	return "This licence could not be verified."
+}
+
+func (s *Service) saveDocument(ctx context.Context, doc store.StoredDocument) error {
+	if err := s.store.StoreDocument(ctx, doc); err != nil {
+		return err
+	}
+	s.EvictHost(hostctx.TenantHostKey(ctx))
+	return nil
+}
+
+func storedFrom(v Verified, token, source string) store.StoredDocument {
+	return store.StoredDocument{
+		Source:    source,
+		Token:     token,
+		DocID:     v.Payload.DocID,
+		LicenceID: v.Payload.LicenceID,
+		Kid:       v.Kid,
+		IssuedAt:  v.Payload.Issued,
+		ExpiresAt: v.Payload.Expires,
+	}
+}
+
+// Upload verifies and stores an offline licence file.
+func (s *Service) Upload(ctx context.Context, userID, text string) error {
+	if err := s.guardMutation(ctx); err != nil {
+		return err
+	}
+	token := strings.TrimSpace(text)
+	if token == "" {
+		return flowErr(http.StatusBadRequest, "malformed", "Licence file is empty")
+	}
+	v, err := s.verifyNew(ctx, token)
+	if err != nil {
+		return err
+	}
+	if !v.Usable() {
+		fe := uploadRefusal(v)
+		s.record(ctx, userID, "license.upload_rejected", false, map[string]any{"code": fe.Code})
+		return fe
+	}
+	doc := storedFrom(v, token, SourceFile)
+	doc.UpdatedByUserID = userID
+	if err := s.saveDocument(ctx, doc); err != nil {
+		return err
+	}
+	s.record(ctx, userID, "license.uploaded", true, docMeta(v, SourceFile))
+	return nil
+}
+
+var reLicenceKey = regexp.MustCompile(`^PMK1-?[0-9A-Za-z -]{20,80}$`)
+
+func keyHint(key string) string {
+	k := strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(key))
+	if len(k) < 4 {
+		return ""
+	}
+	return k[len(k)-4:]
+}
+
+func clampRefresh(t, now time.Time) time.Time {
+	lo, hi := now.Add(time.Hour), now.Add(48*time.Hour)
+	if t.Before(lo) {
+		return lo
+	}
+	if t.After(hi) {
+		return hi
+	}
+	return t
+}
+
+func (s *Service) encrypt(v string) (string, error) {
+	if v == "" {
+		return "", nil
+	}
+	if s.enc == nil {
+		return "", errors.New("encryption is not available")
+	}
+	return s.enc.Encrypt(v)
+}
+
+func noticesJSON(n []Notice) []byte {
+	if len(n) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(n)
+	return b
+}
+
+// Activate binds an online licence key to this install.
+func (s *Service) Activate(ctx context.Context, userID, key string) error {
+	if err := s.guardOnline(ctx); err != nil {
+		return err
+	}
+	key = strings.TrimSpace(key)
+	if !reLicenceKey.MatchString(strings.ToUpper(key)) {
+		return flowErr(http.StatusBadRequest, "invalid_request", "Enter a licence key in the form PMK1-XXXX-XXXX")
+	}
+	if err := s.activateWith(ctx, userID, key, SourceOnline); err != nil {
+		s.record(ctx, userID, "license.activation_failed", false, map[string]any{"key_hint": keyHint(key), "code": codeOf(err)})
+		return err
+	}
+	return nil
+}
+
+func codeOf(err error) string {
+	var fe *FlowError
+	if errors.As(err, &fe) {
+		return fe.Code
+	}
+	return "internal_error"
+}
+
+func (s *Service) activateWith(ctx context.Context, userID, key, source string) error {
+	d, _, err := s.descriptor(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := s.client.activate(ctx, key, d)
+	if err != nil {
+		return mapServerError(err)
+	}
+	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	if err != nil {
+		return err
+	}
+	if !v.Usable() {
+		return flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+	}
+	keyEnc, err := s.encrypt(key)
+	if err != nil {
+		return err
+	}
+	tokEnc, err := s.encrypt(resp.ActivationToken)
+	if err != nil {
+		return err
+	}
+	next := clampRefresh(resp.RefreshAfter, s.now().UTC())
+	doc := storedFrom(v, resp.Licence.Token, source)
+	doc.LicenceKeyEnc, doc.LicenceKeyHint = keyEnc, keyHint(key)
+	doc.ActivationID, doc.ActivationTokenEnc = resp.ActivationID, tokEnc
+	doc.NextRefreshAt = &next
+	doc.ServerNotices = noticesJSON(resp.Notices)
+	doc.UpdatedByUserID = userID
+	if err := s.saveDocument(ctx, doc); err != nil {
+		return err
+	}
+	s.record(ctx, userID, "license.activated", true, mergeMeta(docMeta(v, source), map[string]any{"key_hint": keyHint(key)}))
+	return nil
+}
+
+func mergeMeta(a, b map[string]any) map[string]any {
+	for k, v := range b {
+		a[k] = v
+	}
+	return a
+}
+
+func mapServerError(err error) error {
+	if errors.Is(err, errUnreachable) {
+		return flowErr(http.StatusBadGateway, "license_server_unreachable", "The licence service could not be reached")
+	}
+	var se *serverError
+	if !errors.As(err, &se) {
+		return err
+	}
+	switch se.Code {
+	case "activation_refused":
+		return flowErr(http.StatusUnprocessableEntity, se.Code, "That licence key was not accepted")
+	case "licence_inactive":
+		fe := flowErr(http.StatusUnprocessableEntity, se.Code, "That licence is not active")
+		fe.Extra = map[string]any{"reason": se.Reason}
+		return fe
+	case "licence_bound_elsewhere":
+		return flowErr(http.StatusConflict, se.Code, "That licence is already in use on another PatchMon server")
+	case "no_acceptable_key", "unsupported_doc_version":
+		return flowErr(http.StatusUnprocessableEntity, "no_acceptable_key", "Upgrade PatchMon to use this licence")
+	case "rate_limited":
+		fe := flowErr(http.StatusTooManyRequests, se.Code, "Too many attempts. Try again later.")
+		if se.RetryAfter > 0 {
+			fe.Extra = map[string]any{"retry_after": int(se.RetryAfter.Seconds())}
+		}
+		return fe
+	case "trial_unavailable":
+		return flowErr(http.StatusConflict, se.Code, "This server has already had a trial, or already holds a paid licence")
+	case "invalid_code":
+		fe := flowErr(http.StatusBadRequest, se.Code, "That code is not correct")
+		if se.AttemptsRemaining != nil {
+			fe.Extra = map[string]any{"attempts_remaining": *se.AttemptsRemaining}
+		}
+		return fe
+	case "verification_expired":
+		return flowErr(http.StatusGone, se.Code, "The code has expired. Start the trial again.")
+	case "release_limit":
+		return flowErr(http.StatusTooManyRequests, se.Code, "This licence has been moved too often this month. Contact support.")
+	}
+	return flowErr(http.StatusBadGateway, "license_server_error", "The licence service refused the request")
+}
+
+// Refresh renews an online licence now.
+func (s *Service) Refresh(ctx context.Context) error {
+	if err := s.guardOnline(ctx); err != nil {
+		return err
+	}
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Source != SourceOnline && st.Source != SourceProvisioned {
+		return flowErr(http.StatusConflict, "license_not_online", "This licence does not renew online")
+	}
+	return s.refresh(ctx, st)
+}
+
+func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
+	now := s.now().UTC()
+	fail := func(msg string, count bool, blocked string, next time.Time) {
+		if err := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: msg, CountFailure: count, BlockedReason: blocked, NextRefreshAt: next}); err != nil && !errors.Is(err, store.ErrLicenseRevisionChanged) {
+			s.log.Warn("could not record licence refresh failure", "error", err)
+		}
+		s.EvictHost(hostctx.TenantHostKey(ctx))
+	}
+	token, err := s.decrypt(st.ActivationTokenEnc)
+	if err != nil || token == "" {
+		if st.LicenceKeyEnc != "" {
+			return s.reactivate(ctx, st)
+		}
+		fail("activation token unavailable", false, "", now.Add(24*time.Hour))
+		return flowErr(http.StatusConflict, "license_not_online", "This licence can no longer renew online")
+	}
+	d, _, err := s.descriptor(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := s.client.refresh(ctx, token, d)
+	if err != nil {
+		var se *serverError
+		switch {
+		case errors.As(err, &se) && se.Code == "activation_unknown":
+			if st.LicenceKeyEnc != "" {
+				return s.reactivate(ctx, st)
+			}
+			fail("activation_unknown", false, "", now.Add(24*time.Hour))
+		case errors.As(err, &se) && se.Code == "licence_inactive":
+			fail("licence_inactive:"+se.Reason, false, "", now.Add(24*time.Hour))
+		case errors.As(err, &se) && (se.Code == "no_acceptable_key" || se.Code == "unsupported_doc_version"):
+			fail("upgrade_required", false, "", now.Add(24*time.Hour))
+		case errors.As(err, &se) && (se.Status == http.StatusTooManyRequests || se.Status == http.StatusServiceUnavailable):
+			fail(se.Code, false, "", now.Add(clampDur(se.RetryAfter, time.Minute, 6*time.Hour)))
+		default:
+			fail("unreachable", true, "", now.Add(backoff(st.RefreshFailures+1)))
+		}
+		return mapServerError(err)
+	}
+	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	if err != nil {
+		return err
+	}
+	if !v.Usable() {
+		fail("refresh_document_rejected", true, "", now.Add(backoff(st.RefreshFailures+1)))
+		return flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+	}
+	next := clampRefresh(resp.RefreshAfter, now)
+	doc := storedFrom(v, resp.Licence.Token, st.Source)
+	doc.NextRefreshAt = &next
+	doc.ServerNotices = noticesJSON(resp.Notices)
+	if err := s.store.StoreRefreshed(ctx, st.Revision, doc); err != nil {
+		if errors.Is(err, store.ErrLicenseRevisionChanged) {
+			return nil
+		}
+		return err
+	}
+	s.EvictHost(hostctx.TenantHostKey(ctx))
+	return nil
+}
+
+func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error {
+	key, err := s.decrypt(st.LicenceKeyEnc)
+	if err != nil || key == "" {
+		return flowErr(http.StatusConflict, "license_not_online", "The stored licence key cannot be read. Enter it again.")
+	}
+	err = s.activateWith(ctx, "", key, st.Source)
+	var fe *FlowError
+	if errors.As(err, &fe) && fe.Code == "licence_bound_elsewhere" {
+		if ferr := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: fe.Code, BlockedReason: "bound_elsewhere", NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}); ferr != nil && !errors.Is(ferr, store.ErrLicenseRevisionChanged) {
+			s.log.Warn("could not record licence refresh failure", "error", ferr)
+		}
+		s.EvictHost(hostctx.TenantHostKey(ctx))
+	}
+	return err
+}
+
+func clampDur(d, lo, hi time.Duration) time.Duration {
+	if d < lo {
+		return lo
+	}
+	if d > hi {
+		return hi
+	}
+	return d
+}
+
+func backoff(failures int) time.Duration {
+	d := 5 * time.Minute
+	for i := 1; i < failures && d < 6*time.Hour; i++ {
+		d *= 2
+	}
+	return clampDur(d, 5*time.Minute, 6*time.Hour)
+}
+
+func (s *Service) decrypt(v string) (string, error) {
+	if v == "" {
+		return "", nil
+	}
+	if s.enc == nil {
+		return "", errors.New("encryption is not available")
+	}
+	return s.enc.Decrypt(v)
+}
+
+// Release removes the licence from this context, releasing an online binding unless localOnly.
+func (s *Service) Release(ctx context.Context, userID string, localOnly bool) error {
+	if err := s.guardMutation(ctx); err != nil {
+		return err
+	}
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return err
+	}
+	if st.Source == SourceProvisioned {
+		return flowErr(http.StatusForbidden, "license_managed", "The licence on this server is managed by PatchMon Cloud")
+	}
+	if st.Source == SourceOnline && !localOnly && s.cfg.OnlineAvailable() {
+		token, _ := s.decrypt(st.ActivationTokenEnc)
+		if token != "" {
+			id, err := s.installIdentity(ctx)
+			if err != nil {
+				return err
+			}
+			if err := s.client.release(ctx, token, id.InstallID); err != nil {
+				var se *serverError
+				if !errors.As(err, &se) || se.Code != "activation_unknown" {
+					return mapServerError(err)
+				}
+			}
+		}
+	}
+	if err := s.store.Clear(ctx, userID); err != nil {
+		return err
+	}
+	s.EvictHost(hostctx.TenantHostKey(ctx))
+	s.record(ctx, userID, "license.released", true, map[string]any{"source": st.Source, "local_only": localOnly})
+	return nil
+}
+
+// TrialStarted is the reply to a trial request.
+type TrialStarted struct {
+	TrialRequestID        string    `json:"trial_request_id"`
+	VerificationExpiresAt time.Time `json:"verification_expires_at"`
+	CodeLength            int       `json:"code_length"`
+}
+
+var reEmail = regexp.MustCompile(`^[^@\s]{1,64}@[^@\s]{1,189}\.[^@\s]{2,}$`)
+
+// StartTrial asks the licence service to email a trial code.
+func (s *Service) StartTrial(ctx context.Context, userID, email string) (*TrialStarted, error) {
+	if err := s.guardOnline(ctx); err != nil {
+		return nil, err
+	}
+	email = strings.TrimSpace(email)
+	if len(email) > 254 || !reEmail.MatchString(email) {
+		return nil, flowErr(http.StatusBadRequest, "invalid_request", "Enter a valid email address")
+	}
+	d, _, err := s.descriptor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.startTrial(ctx, email, d)
+	if err != nil {
+		return nil, mapServerError(err)
+	}
+	exp := resp.VerificationExpiresAt.UTC()
+	if err := s.store.SetPendingTrial(ctx, resp.TrialRequestID, &exp, email); err != nil {
+		return nil, err
+	}
+	s.EvictHost(hostctx.TenantHostKey(ctx))
+	s.record(ctx, userID, "license.trial_requested", true, nil)
+	return &TrialStarted{TrialRequestID: resp.TrialRequestID, VerificationExpiresAt: exp, CodeLength: resp.CodeLength}, nil
+}
+
+var reTrialCode = regexp.MustCompile(`^[0-9]{6}$`)
+
+// VerifyTrial exchanges the emailed code for a trial licence.
+func (s *Service) VerifyTrial(ctx context.Context, userID, code string) error {
+	if err := s.guardOnline(ctx); err != nil {
+		return err
+	}
+	code = strings.TrimSpace(code)
+	if !reTrialCode.MatchString(code) {
+		return flowErr(http.StatusBadRequest, "invalid_code", "Enter the 6-digit code from the email")
+	}
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return err
+	}
+	if st.TrialRequestID == "" {
+		return flowErr(http.StatusGone, "verification_expired", "There is no trial waiting for a code. Start the trial again.")
+	}
+	id, err := s.installIdentity(ctx)
+	if err != nil {
+		return err
+	}
+	resp, err := s.client.verifyTrial(ctx, st.TrialRequestID, code, id.InstallID)
+	if err != nil {
+		var se *serverError
+		if errors.As(err, &se) && (se.Code == "verification_expired" || se.Status == http.StatusNotFound) {
+			_ = s.store.SetPendingTrial(ctx, "", nil, "")
+			s.EvictHost(hostctx.TenantHostKey(ctx))
+		}
+		return mapServerError(err)
+	}
+	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	if err != nil {
+		return err
+	}
+	if !v.Usable() {
+		return flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+	}
+	tokEnc, err := s.encrypt(resp.ActivationToken)
+	if err != nil {
+		return err
+	}
+	doc := storedFrom(v, resp.Licence.Token, SourceOnline)
+	doc.ActivationID, doc.ActivationTokenEnc = resp.ActivationID, tokEnc
+	if !resp.RefreshAfter.IsZero() {
+		next := clampRefresh(resp.RefreshAfter, s.now().UTC())
+		doc.NextRefreshAt = &next
+	}
+	doc.UpdatedByUserID = userID
+	if err := s.saveDocument(ctx, doc); err != nil {
+		return err
+	}
+	s.record(ctx, userID, "license.trial_started", true, docMeta(v, SourceOnline))
+	return nil
+}
+
+// RequestFile is the offline licence request an admin sends to PatchMon.
+type RequestFile struct {
+	Format              string     `json:"format"`
+	InstallID           string     `json:"install_id"`
+	InstallFingerprint  string     `json:"install_fingerprint"`
+	ProductVersion      string     `json:"product_version"`
+	AcceptedKids        []string   `json:"accepted_kids"`
+	AcceptedDocVersions []int      `json:"accepted_doc_versions"`
+	Hostname            string     `json:"hostname,omitempty"`
+	CreatedAt           string     `json:"created_at"`
+	Usage               *usageBody `json:"usage"`
+}
+
+// BuildRequestFile builds the offline licence request for this context.
+func (s *Service) BuildRequestFile(ctx context.Context, hostname string) (*RequestFile, error) {
+	d, _, err := s.descriptor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	created, _ := licfmt.FormatTime(s.now().UTC().Truncate(time.Second))
+	return &RequestFile{
+		Format:              "pmlic-request-1",
+		InstallID:           d.InstallID,
+		InstallFingerprint:  d.InstallFingerprint,
+		ProductVersion:      d.ProductVersion,
+		AcceptedKids:        d.AcceptedKids,
+		AcceptedDocVersions: d.AcceptedDocVersions,
+		Hostname:            hostname,
+		CreatedAt:           created,
+		Usage:               d.Usage,
+	}, nil
+}
+
+// LoadEnvFile stores the licence named by PATCHMON_LICENSE_FILE when it changed; single-context only.
+func (s *Service) LoadEnvFile(ctx context.Context) {
+	if s.cfg.File == "" {
+		return
+	}
+	info, err := os.Stat(s.cfg.File)
+	if err != nil {
+		s.log.Warn("PATCHMON_LICENSE_FILE cannot be read", "error", err)
+		return
+	}
+	mtime := info.ModTime().UTC().Truncate(time.Millisecond)
+	st, err := s.store.State(ctx)
+	if err != nil {
+		s.log.Warn("licence state unavailable", "error", err)
+		return
+	}
+	if st.Source == SourceEnvFile && st.EnvFileMtime != nil && st.EnvFileMtime.Equal(mtime) {
+		return
+	}
+	if info.Size() > 16<<10 {
+		s.log.Warn("PATCHMON_LICENSE_FILE is larger than 16 KiB; ignoring it")
+		return
+	}
+	raw, err := os.ReadFile(s.cfg.File)
+	if err != nil {
+		s.log.Warn("PATCHMON_LICENSE_FILE cannot be read", "error", err)
+		return
+	}
+	token := strings.TrimSpace(string(raw))
+	v, err := s.verifyNew(ctx, token)
+	if err != nil {
+		s.log.Warn("licence state unavailable", "error", err)
+		return
+	}
+	if v.State == StateInvalid || v.State == StateUnlicensed {
+		s.log.Warn("PATCHMON_LICENSE_FILE does not hold a licence this server accepts", "code", v.Reason)
+		return
+	}
+	doc := storedFrom(v, token, SourceEnvFile)
+	doc.EnvFileMtime = &mtime
+	if err := s.saveDocument(ctx, doc); err != nil {
+		s.log.Warn("could not store the licence from PATCHMON_LICENSE_FILE", "error", err)
+		return
+	}
+	s.record(ctx, "", "license.env_file_loaded", true, docMeta(v, SourceEnvFile))
+}
+
+// Sweep is the periodic per-context licence maintenance.
+func (s *Service) Sweep(ctx context.Context, host string) {
+	now := s.now().UTC()
+	if err := s.store.AdvanceClockHighWater(ctx, now); err != nil {
+		s.log.Debug("licence clock mark not advanced", "error", err)
+	}
+	if host == "" && s.registry == nil {
+		s.LoadEnvFile(ctx)
+	}
+	if now.Minute() < 15 && now.Hour() == 3 {
+		if err := s.store.Prune(ctx); err != nil {
+			s.log.Debug("licence prune failed", "error", err)
+		}
+	}
+	before := s.verified(ctx, host).State
+	s.EvictHost(host)
+	after := s.verified(ctx, host).State
+	if before != after {
+		s.record(ctx, "", "license.state_changed", true, map[string]any{"from": string(before), "to": string(after)})
+	}
+	if !s.cfg.OnlineAvailable() {
+		return
+	}
+	st, err := s.store.State(ctx)
+	if err != nil || (st.Source != SourceOnline && st.Source != SourceProvisioned) {
+		return
+	}
+	if st.RefreshBlockedReason != "" || st.NextRefreshAt == nil || st.NextRefreshAt.After(now) {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := s.refresh(rctx, st); err != nil {
+		s.log.Info("licence refresh did not complete", "error", err)
+	}
+}

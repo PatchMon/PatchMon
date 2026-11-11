@@ -1,0 +1,232 @@
+package license
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/google/uuid"
+)
+
+func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
+
+func exec(t *testing.T, d *database.DB, sql string, args ...any) {
+	t.Helper()
+	tx, err := d.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(context.Background(), sql, args...); err != nil {
+		_ = tx.Rollback(context.Background())
+		t.Fatalf("%s: %v", sql, err)
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func execErr(d *database.DB, sql string) error {
+	tx, err := d.Begin(context.Background())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(context.Background(), sql)
+	return err
+}
+
+func insertHost(t *testing.T, d *database.DB, status, machineID string, lastUpdate time.Time) string {
+	t.Helper()
+	id := uuid.NewString()
+	exec(t, d, `INSERT INTO hosts (id, machine_id, friendly_name, os_type, os_version, last_update, status, api_id, api_key, created_at, updated_at)
+		VALUES ($1, $2, $1, 'linux', '1', $3, $4, $1, $1, $3, $3)`, id, machineID, lastUpdate, status)
+	return id
+}
+
+func TestInstallIdentityIsImmutable(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	st := store.NewLicenseStore(d)
+	id, err := st.InstallIdentity(context.Background())
+	if err != nil || !licfmt.ValidInstallID(id.InstallID) {
+		t.Fatalf("install id %v %v", id, err)
+	}
+	for _, sql := range []string{
+		"UPDATE install_identity SET install_id = gen_random_uuid()",
+		"DELETE FROM install_identity",
+		"TRUNCATE install_identity",
+	} {
+		if err := execErr(d, sql); err == nil {
+			t.Errorf("%s was allowed", sql)
+		}
+	}
+	again, _ := st.InstallIdentity(context.Background())
+	if again.InstallID != id.InstallID {
+		t.Fatal("install id changed")
+	}
+}
+
+func TestSeatCount(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	insertHost(t, d, "active", "aaaa-1", now)
+	insertHost(t, d, "active", "aaaa-1", now)
+	insertHost(t, d, "active", "stale-1", now.Add(-40*24*time.Hour))
+	insertHost(t, d, "pending", "pending-x", now)
+	exec(t, d, `INSERT INTO license_seat_ledger (machine_key, last_seen_at) VALUES ('deleted1', $1), ('deletedold', $2), ('aaaa1', $1)`, now, now.Add(-40*24*time.Hour))
+	u, err := store.NewLicenseStore(d).Usage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.ActiveHosts30d != 4 {
+		t.Fatalf("seats %d, want 4 (two live clones, one pending, one deleted machine)", u.ActiveHosts30d)
+	}
+}
+
+func cappedService(t *testing.T, d *database.DB, maxHosts int, mode string) (*Service, *store.HostsStore) {
+	t.Helper()
+	registerEE(t)
+	kr, priv := testKey(t)
+	st := store.NewLicenseStore(d)
+	id, err := st.InstallIdentity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	p := payload([]string{"core", "macos"}, 30)
+	p.InstallID, p.Issued, p.NotBefore = id.InstallID, now.Add(-time.Hour), now.Add(-time.Hour)
+	p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
+	p.MaxHosts, p.OverLimit = &maxHosts, mode
+	svc := NewService(st, kr, nil, Config{}, nil)
+	if err := svc.Upload(context.Background(), "", sign(t, priv, p)); err != nil {
+		t.Fatal(err)
+	}
+	return svc, store.NewHostsStore(d).WithSeatPolicy(svc)
+}
+
+func raceCreate(t *testing.T, hosts *store.HostsStore, d *database.DB, n int) (created, refused int64) {
+	t.Helper()
+	ctx := hostctx.WithDB(context.Background(), d)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			mid := fmt.Sprintf("pending-%s", uuid.NewString())
+			h := &models.Host{MachineID: &mid, FriendlyName: fmt.Sprintf("race-%d", i), OSType: "unknown", OSVersion: "unknown", Status: "pending", ApiID: uuid.NewString(), ApiKey: uuid.NewString()}
+			err := hosts.Create(ctx, h)
+			if err == nil {
+				atomic.AddInt64(&created, 1)
+				return
+			}
+			if _, ok := AsRefusal(err); ok {
+				atomic.AddInt64(&refused, 1)
+				return
+			}
+			t.Errorf("unexpected error: %v", err)
+		}(i)
+	}
+	wg.Wait()
+	return created, refused
+}
+
+func countHosts(t *testing.T, d *database.DB) int64 {
+	t.Helper()
+	n, err := d.Queries.CountAllHosts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestSeatCapHoldsUnderParallelEnrolment(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	_, hosts := cappedService(t, d, 5, licfmt.OverLimitBlock)
+	for i := 0; i < 4; i++ {
+		insertHost(t, d, "active", fmt.Sprintf("m-%d", i), time.Now().UTC())
+	}
+	created, refused := raceCreate(t, hosts, d, 50)
+	if created != 1 || refused != 49 || countHosts(t, d) != 5 {
+		t.Fatalf("created %d refused %d rows %d, want 1 49 5", created, refused, countHosts(t, d))
+	}
+}
+
+func TestWarnModeKeepsEnrolling(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	_, hosts := cappedService(t, d, 2, licfmt.OverLimitWarn)
+	created, refused := raceCreate(t, hosts, d, 6)
+	if created != 6 || refused != 0 {
+		t.Fatalf("created %d refused %d, want 6 0", created, refused)
+	}
+}
+
+func TestMacLimitBlocksNewDarwinHosts(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, hosts := cappedService(t, d, 100, licfmt.OverLimitBlock)
+	resetRegistryForTest()
+	RegisterModule("macos", "macOS agent", "")
+	svc.EvictHost("")
+	RegisterLimit(LimitInfo{
+		Key: "macos", Label: "macOS agents", Module: "macos",
+		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) {
+			by, err := tx.PlatformCounts(ctx)
+			return by["darwin"], err
+		},
+		Consumes: func(h *models.Host) bool { return h.ExpectedPlatform != nil && *h.ExpectedPlatform == "darwin" },
+	})
+	ctx := hostctx.WithDB(context.Background(), d)
+	darwin := "darwin"
+	ok := 0
+	for i := 0; i < 5; i++ {
+		mid := "pending-" + uuid.NewString()
+		h := &models.Host{MachineID: &mid, FriendlyName: fmt.Sprintf("mac-%d", i), OSType: "unknown", OSVersion: "unknown", Status: "pending", ApiID: uuid.NewString(), ApiKey: uuid.NewString(), ExpectedPlatform: &darwin}
+		err := hosts.Create(ctx, h)
+		if err == nil {
+			ok++
+			continue
+		}
+		ref, isRef := AsRefusal(err)
+		if !isRef || ref.Body["code"] != "module_limit_reached" {
+			t.Fatalf("unexpected error %v", err)
+		}
+	}
+	if ok != 3 {
+		t.Fatalf("admitted %d Macs, want 3", ok)
+	}
+	if svc.Has(ctx, "macos") != ModuleActive {
+		t.Fatal("macos not active")
+	}
+}
+
+func TestLicensingMigrationDownUpKeepsInstallID(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	st := store.NewLicenseStore(d)
+	before, err := st.InstallIdentity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"000065_v2-2-0_licensing.down.sql", "000065_v2-2-0_licensing.up.sql", "000065_v2-2-0_licensing.up.sql"} {
+		b, err := os.ReadFile("../migrate/migrations/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(t, d, string(b))
+	}
+	after, err := st.InstallIdentity(context.Background())
+	if err != nil || after.InstallID != before.InstallID {
+		t.Fatalf("install id %v -> %v (%v)", before, after, err)
+	}
+	if _, err := st.State(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -705,6 +705,10 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if isMacOSHost(host) && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(w)
+		return
+	}
 	if e := selectedPatchRefusal(host, valRun.PatchType); e != nil {
 		writeRunRequestError(w, e)
 		return
@@ -1116,6 +1120,11 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 
 	if body.DryRun && body.PatchType != "patch_package" && !patchAllDryRunSupported(host) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "dry_run is only supported for patch_package"})
+		return
+	}
+
+	if isMacOSHost(host) && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(w)
 		return
 	}
 

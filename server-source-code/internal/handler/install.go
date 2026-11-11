@@ -17,6 +17,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -31,6 +32,28 @@ type InstallHandler struct {
 	reports    *store.ReportStore
 	scriptBase []byte // base script (embedded or from AGENTS_DIR)
 	log        *slog.Logger
+	lic        *license.Service
+}
+
+// WithLicense enables seat tracking and licence limits on agent reports.
+func (h *InstallHandler) WithLicense(lic *license.Service) *InstallHandler {
+	h.lic = lic
+	return h
+}
+
+func (h *InstallHandler) admitReport(ctx context.Context, host *models.Host, payload *store.ReportPayload) error {
+	if h.lic == nil {
+		return nil
+	}
+	after := *host
+	if payload.OSType != "" {
+		after.OSType = payload.OSType
+	}
+	if err := h.lic.AdmitHostChange(ctx, host, &after); err != nil {
+		return err
+	}
+	h.lic.TouchSeat(ctx, host)
+	return nil
 }
 
 // NewInstallHandler creates a new install handler.
@@ -855,6 +878,16 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 			reject(http.StatusBadRequest, "Packages array is required")
 			return
 		}
+	}
+
+	if err := h.admitReport(r.Context(), host, &payload); err != nil {
+		if ref, ok := license.AsRefusal(err); ok {
+			license.WriteRefusal(w, ref)
+			return
+		}
+		slog.Error("update: licence check failed", "host_id", host.ID, "error", err)
+		reject(http.StatusServiceUnavailable, "Licence check failed")
+		return
 	}
 
 	if len(payload.Packages) > 10000 {

@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/guacd"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
@@ -39,7 +40,7 @@ import (
 // rdpTicketRateLimit is RDP ticket requests per user per minute.
 const rdpTicketRateLimit = 10
 
-func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS) (http.Handler, *guacd.Process) {
+func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) (http.Handler, *guacd.Process) {
 	r := chi.NewRouter()
 
 	var dbProvider database.DBProvider
@@ -97,6 +98,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	dashboardPrefsStore := store.NewDashboardPreferencesStore(dbProvider)
 
 	enc, _ := util.NewEncryption()
+	if lic == nil {
+		kr, _ := license.CompiledKeyring()
+		lic = license.NewService(store.NewLicenseStore(dbProvider), kr, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), log)
+		lic.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(dbProvider)})
+	}
 
 	// `resolved` above is read once from the default database; this resolves
 	// each context's own settings per request.
@@ -166,12 +172,13 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).WithPermissions(permissionsStore)
 	// Registered here so every per-context cache exists and can be evicted.
 	if poolCache != nil && cfg.RegistryReloadSecret != "" {
-		r.Post("/internal/reload-tenant", hostctx.ReloadHandler(poolCache, redisCache, cfg.RegistryReloadSecret, cfgResolver, oidcHandler))
+		r.Post("/internal/reload-tenant", hostctx.ReloadHandler(poolCache, redisCache, cfg.RegistryReloadSecret, cfgResolver, oidcHandler, lic))
 	}
 
 	permissionsHandler := handler.NewPermissionsHandler(permissionsStore)
+	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log)
 	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay)
-	hostsStore := store.NewHostsStore(dbProvider)
+	hostsStore := store.NewHostsStore(dbProvider).WithSeatPolicy(lic)
 	billingHandler := handler.NewBillingHandler(cfg, log, hostsStore)
 	metricsHandler := handler.NewMetricsHandler(settingsStore, hostsStore, cfg)
 	hostGroupsStore := store.NewHostGroupsStore(dbProvider)
@@ -213,7 +220,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	if rdb != nil {
 		sshTicketStore = store.NewSshTicketStore(redisResolver)
 	}
-	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log)
+	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic)
 	sshProxySessions := sshproxy.NewSessions()
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
@@ -345,12 +352,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		// SSH terminal WebSocket (ticket auth via query param).
 		// Gated by the ssh_terminal module (Max tier) for multi-context deployments.
 		if sshTerminalWSHandler != nil {
-			r.With(hostctx.RequireModule("ssh_terminal")).Get("/ssh-terminal/{hostId}", sshTerminalWSHandler.ServeWS)
+			r.Get("/ssh-terminal/{hostId}", sshTerminalWSHandler.ServeWS)
 		}
 		// RDP WebSocket tunnel (ticket auth via query param).
 		// Gated by the rdp module (Max tier) for multi-context deployments.
 		if rdpEnabled {
-			r.With(hostctx.RequireModule("rdp")).Handle("/rdp/websocket-tunnel", rdpHandler.WebsocketTunnelHandler())
+			r.With(lic.RequireModule("rdp")).Handle("/rdp/websocket-tunnel", rdpHandler.WebsocketTunnelHandler())
 		}
 
 		r.Get("/auth/signup-enabled", authHandler.SignupEnabled)
@@ -438,6 +445,18 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.Post("/auth/subscribe-newsletter", authHandler.SubscribeNewsletter)
 			// Multi-context info: returns user + tenant (modules) for frontend feature flagging.
 			r.Get("/me/context", authHandler.MeContext)
+			r.Get("/license/entitlements", licenseHandler.Entitlements)
+			r.Route("/license", func(r chi.Router) {
+				r.Use(middleware.RequirePermission("can_manage_license", permissionsStore))
+				r.Get("/status", licenseHandler.Status)
+				r.Get("/request-file", licenseHandler.RequestFile)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-activate", 10, time.Hour)).Post("/activate", licenseHandler.Activate)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-upload", 20, time.Hour)).Post("/upload", licenseHandler.Upload)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-refresh", 6, time.Hour)).Post("/refresh", licenseHandler.Refresh)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-release", 10, time.Hour)).Post("/release", licenseHandler.Release)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial", 5, time.Hour)).Post("/trial", licenseHandler.StartTrial)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-trial-verify", 10, time.Hour)).Post("/trial/verify", licenseHandler.VerifyTrial)
+			})
 			// PatchMon-native Billing page (managed/cloud only). Both endpoints are
 			// double-gated: AdminMode=on AND can_manage_billing permission. When
 			// either fails we return 404 (not 403) so the surface area is invisible
@@ -482,13 +501,13 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
 			if sshTicketHandler != nil {
 				// Gated by ssh_terminal module (Max tier).
-				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore), hostctx.RequireModule("ssh_terminal")).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
+				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore)).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
 			}
 			if rdpEnabled {
 				// Gated by rdp module (Max tier).
 				r.With(
 					middleware.RequirePermission("can_use_remote_access", permissionsStore),
-					hostctx.RequireModule("rdp"),
+					lic.RequireModule("rdp"),
 					middleware.RateLimitPerUser(redisResolver, "rdp-ticket", rdpTicketRateLimit, time.Minute),
 				).Post("/auth/rdp-ticket", rdpHandler.ServeCreateTicket)
 			}
@@ -500,9 +519,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			// Custom role CRUD gated by rbac_custom module (Plus tier). Built-in roles
 			// (superadmin/admin/user) are handled by the Roles tab and are immutable in the
 			// handler itself, so these write paths are effectively the custom-role surface.
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("rbac_custom")).Get("/permissions/roles/{role}", permissionsHandler.GetRole)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("rbac_custom")).Put("/permissions/roles/{role}", permissionsHandler.UpdateRole)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("rbac_custom")).Delete("/permissions/roles/{role}", permissionsHandler.DeleteRole)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/permissions/roles/{role}", permissionsHandler.GetRole)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/permissions/roles/{role}", permissionsHandler.UpdateRole)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Delete("/permissions/roles/{role}", permissionsHandler.DeleteRole)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/settings", settingsHandler.Get)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/settings/env-config", settingsHandler.GetEnvConfig)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/settings/environment", settingsHandler.GetEnvironmentConfig)
@@ -516,14 +535,14 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.Get("/version/current", settingsHandler.VersionCurrent(cfg.Version))
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/version/check-updates", settingsHandler.VersionCheckUpdates(cfg.Version))
 			// AI routes gated by the ai module (Max tier).
-			r.With(hostctx.RequireModule("ai")).Get("/ai/status", settingsHandler.AIStatus)
-			r.With(hostctx.RequireModule("ai")).Get("/ai/providers", aiHandler.GetProviders)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("ai")).Get("/ai/settings", aiHandler.GetSettings)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("ai")).Put("/ai/settings", aiHandler.UpdateSettings)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("ai")).Get("/ai/debug", aiHandler.GetDebug)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("ai")).Post("/ai/test", aiHandler.TestConnection)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("ai")).Post("/ai/assist", aiHandler.Assist)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("ai")).Post("/ai/complete", aiHandler.Complete)
+			r.Get("/ai/status", settingsHandler.AIStatus)
+			r.Get("/ai/providers", aiHandler.GetProviders)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/settings", aiHandler.GetSettings)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/ai/settings", aiHandler.UpdateSettings)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/debug", aiHandler.GetDebug)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/ai/test", aiHandler.TestConnection)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/ai/assist", aiHandler.Assist)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/ai/complete", aiHandler.Complete)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/search", searchHandler.HandleGlobalSearch)
 			r.Get("/dashboard-preferences/defaults", dashboardPrefsHandler.GetDefaults)
 			r.Get("/dashboard-preferences/layout", dashboardPrefsHandler.GetLayout)
@@ -535,8 +554,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			// Logo upload/reset gated by custom_branding module (Plus tier).
 			// The read path (GET /settings/logos/{type}) stays open so non-Plus tenants
 			// still see the default branding.
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("custom_branding")).Post("/settings/logos/upload", settingsHandler.UploadLogo)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("custom_branding")).Post("/settings/logos/reset", settingsHandler.ResetLogo)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/settings/logos/upload", settingsHandler.UploadLogo)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/settings/logos/reset", settingsHandler.ResetLogo)
 			r.Get("/agent/version", agentVersionHandler.GetVersionInfo)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/agent/download", agentVersionHandler.ServeAgentDownload)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Get("/agent/macos-pkg", agentVersionHandler.ServeMacOSPkg)
@@ -551,10 +570,10 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/integrations", hostsHandler.GetIntegrations)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/integrations/{integrationName}/status", hostsHandler.GetIntegrationStatus)
 			// Compliance host-integration configuration is part of the compliance feature (Max).
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("compliance")).Post("/hosts/{hostId}/integrations/compliance/request-status", hostsHandler.RequestComplianceStatus)
-			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), hostctx.RequireModule("compliance")).Post("/hosts/{hostId}/integrations/compliance/mode", hostsHandler.SetComplianceMode)
-			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), hostctx.RequireModule("compliance")).Post("/hosts/{hostId}/integrations/compliance/scanners", hostsHandler.SetComplianceScanners)
-			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), hostctx.RequireModule("compliance")).Post("/hosts/{hostId}/integrations/compliance/default-profile", hostsHandler.SetComplianceDefaultProfile)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/compliance/request-status", hostsHandler.RequestComplianceStatus)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/compliance/mode", hostsHandler.SetComplianceMode)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/compliance/scanners", hostsHandler.SetComplianceScanners)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/compliance/default-profile", hostsHandler.SetComplianceDefaultProfile)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/apply-pending-config", hostsHandler.ApplyPendingConfig)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/{integrationName}/toggle", hostsHandler.ToggleIntegration)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}", hostsHandler.GetByID)
@@ -611,58 +630,58 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_automation", permissionsStore)).Post("/automation/trigger/{jobType}", automationHandler.Trigger)
 			// Compliance (OpenSCAP + CIS + Docker Bench) is a Max-only feature; all routes
 			// in this feature area are gated by the compliance module.
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/profiles", complianceHandler.ListProfiles)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/dashboard", complianceHandler.GetDashboard)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/active", complianceHandler.GetActiveScans)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/history", complianceHandler.GetScanHistory)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/stalled", complianceHandler.GetStalledScans)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/{hostId}", complianceHandler.GetHostScans)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/{hostId}/latest", complianceHandler.GetLatestScan)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/scans/{hostId}/latest-by-type", complianceHandler.GetLatestScansByType)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/results/{scanId}", complianceHandler.GetScanResults)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/rules", complianceHandler.GetRules)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/rules/{ruleId}", complianceHandler.GetRuleDetail)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/trends/{hostId}", complianceHandler.GetTrends)
-			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/trigger/{hostId}", complianceHandler.TriggerScan)
-			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/trigger/bulk", complianceHandler.TriggerBulkScan)
-			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/cancel/{hostId}", complianceHandler.CancelScan)
-			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/install-scanner/{hostId}", complianceHandler.InstallScanner)
-			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/install-scanner/{hostId}/cancel", complianceHandler.CancelInstall)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/install-job/{hostId}", complianceHandler.GetInstallJobStatus)
-			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/upgrade-ssg/{hostId}", complianceHandler.UpgradeSSG)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/ssg-upgrade-job/{hostId}", complianceHandler.GetSSGUpgradeJobStatus)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("compliance")).Get("/compliance/ssg-info", complianceHandler.SSGVersion)
-			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/remediate/{hostId}", complianceHandler.RemediateRule)
-			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore), hostctx.RequireModule("compliance")).Post("/compliance/scans/cleanup", automationHandler.ComplianceScanCleanup)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/profiles", complianceHandler.ListProfiles)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/dashboard", complianceHandler.GetDashboard)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/scans/active", complianceHandler.GetActiveScans)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/scans/history", complianceHandler.GetScanHistory)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/scans/stalled", complianceHandler.GetStalledScans)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/scans/{hostId}", complianceHandler.GetHostScans)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/scans/{hostId}/latest", complianceHandler.GetLatestScan)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/scans/{hostId}/latest-by-type", complianceHandler.GetLatestScansByType)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/results/{scanId}", complianceHandler.GetScanResults)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/rules", complianceHandler.GetRules)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/rules/{ruleId}", complianceHandler.GetRuleDetail)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/trends/{hostId}", complianceHandler.GetTrends)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/trigger/{hostId}", complianceHandler.TriggerScan)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/trigger/bulk", complianceHandler.TriggerBulkScan)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/cancel/{hostId}", complianceHandler.CancelScan)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/install-scanner/{hostId}", complianceHandler.InstallScanner)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/install-scanner/{hostId}/cancel", complianceHandler.CancelInstall)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/install-job/{hostId}", complianceHandler.GetInstallJobStatus)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/upgrade-ssg/{hostId}", complianceHandler.UpgradeSSG)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/ssg-upgrade-job/{hostId}", complianceHandler.GetSSGUpgradeJobStatus)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/compliance/ssg-info", complianceHandler.SSGVersion)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/remediate/{hostId}", complianceHandler.RemediateRule)
+			r.With(middleware.RequirePermission("can_manage_compliance", permissionsStore)).Post("/compliance/scans/cleanup", automationHandler.ComplianceScanCleanup)
 
 			// Patching (can_view_hosts for read, can_manage_patching for write).
 			// Manual patch runs are gated by the patching module (Plus tier); scheduling and
 			// policy management are gated by the patching_policies module (Plus tier).
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching")).Get("/patching/dashboard", patchingHandler.Dashboard)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching")).Get("/patching/preview-run", patchingHandler.PreviewRun)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching")).Get("/patching/runs/active", patchingHandler.ActiveRuns)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching")).Get("/patching/runs", patchingHandler.ListRuns)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching")).Get("/patching/runs/{id}", patchingHandler.GetRun)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/dashboard", patchingHandler.Dashboard)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/preview-run", patchingHandler.PreviewRun)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/active", patchingHandler.ActiveRuns)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs", patchingHandler.ListRuns)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/{id}", patchingHandler.GetRun)
 			// Live patch-run output stream (WebSocket, JWT cookie/bearer auth via outer group).
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching")).Get("/patching/runs/{id}/stream", patchingHandler.ServeRunStream)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching")).Post("/patching/runs/{id}/approve", patchingHandler.ApproveRun)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching")).Post("/patching/runs/{id}/retry-validation", patchingHandler.RetryValidation)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching")).Post("/patching/runs/{id}/stop", patchingHandler.StopRun)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching")).Delete("/patching/runs/{id}", patchingHandler.DeleteRun)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching")).Post("/patching/trigger", patchingHandler.Trigger)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/runs/{id}/stream", patchingHandler.ServeRunStream)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/approve", patchingHandler.ApproveRun)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/retry-validation", patchingHandler.RetryValidation)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/stop", patchingHandler.StopRun)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/runs/{id}", patchingHandler.DeleteRun)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/trigger", patchingHandler.Trigger)
 			// Policies + approval workflow: patching_policies module.
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching_policies")).Get("/patching/policies", patchingHandler.ListPolicies)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching_policies")).Post("/patching/policies", patchingHandler.CreatePolicy)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching_policies")).Get("/patching/policies/{id}", patchingHandler.GetPolicy)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching_policies")).Put("/patching/policies/{id}", patchingHandler.UpdatePolicy)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching_policies")).Delete("/patching/policies/{id}", patchingHandler.DeletePolicy)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching_policies")).Get("/patching/policies/{id}/assignments", patchingHandler.ListPolicyAssignments)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching_policies")).Post("/patching/policies/{id}/assignments", patchingHandler.AddPolicyAssignment)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching_policies")).Delete("/patching/policies/{id}/assignments/{assignmentId}", patchingHandler.RemovePolicyAssignment)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching_policies")).Post("/patching/policies/{id}/exclusions", patchingHandler.AddPolicyExclusion)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore), hostctx.RequireModule("patching_policies")).Delete("/patching/policies/{id}/exclusions/{hostId}", patchingHandler.RemovePolicyExclusion)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies", patchingHandler.ListPolicies)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies", patchingHandler.CreatePolicy)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies/{id}", patchingHandler.GetPolicy)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Put("/patching/policies/{id}", patchingHandler.UpdatePolicy)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}", patchingHandler.DeletePolicy)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies/{id}/assignments", patchingHandler.ListPolicyAssignments)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies/{id}/assignments", patchingHandler.AddPolicyAssignment)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}/assignments/{assignmentId}", patchingHandler.RemovePolicyAssignment)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies/{id}/exclusions", patchingHandler.AddPolicyExclusion)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}/exclusions/{hostId}", patchingHandler.RemovePolicyExclusion)
 			// Windows Update metadata for a host (UI-facing). Part of the patching feature set.
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("patching")).Get("/patching/windows-updates/{hostId}", windowsUpdatesHandler.ListForHost)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/windows-updates/{hostId}", windowsUpdatesHandler.ListForHost)
 
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/host-groups", hostGroupsHandler.List)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/host-groups/{id}", hostGroupsHandler.GetByID)
@@ -681,12 +700,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			// Advanced alert configuration (gated by alerts_advanced module, Plus tier).
 			// Basic alerting (host-down, threshold) remains in every tier — the dedicated
 			// alerts_advanced module covers tuning and custom rules.
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("alerts_advanced")).Get("/alerts/config", alertConfigHandler.GetAll)
-			r.With(middleware.RequirePermission("can_view_reports", permissionsStore), hostctx.RequireModule("alerts_advanced")).Get("/alerts/config/{alertType}", alertConfigHandler.GetByType)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("alerts_advanced")).Put("/alerts/config/{alertType}", alertConfigHandler.Update)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("alerts_advanced")).Post("/alerts/config/bulk-update", alertConfigHandler.BulkUpdate)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("alerts_advanced")).Get("/alerts/cleanup/preview", alertConfigHandler.PreviewCleanup)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore), hostctx.RequireModule("alerts_advanced")).Post("/alerts/cleanup", alertConfigHandler.TriggerCleanup)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/alerts/config", alertConfigHandler.GetAll)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/config/{alertType}", alertConfigHandler.GetByType)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/alerts/config/{alertType}", alertConfigHandler.Update)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/alerts/config/bulk-update", alertConfigHandler.BulkUpdate)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/alerts/cleanup/preview", alertConfigHandler.PreviewCleanup)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/alerts/cleanup", alertConfigHandler.TriggerCleanup)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/{id}", alertsHandler.GetByID)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/{id}/history", alertsHandler.GetHistory)
 			r.With(middleware.RequirePermission("can_manage_alerts", permissionsStore)).Post("/alerts/{id}/action", alertsHandler.PerformAction)
@@ -723,22 +742,22 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 
 			// Docker inventory (can_view_hosts for read, can_manage_docker for delete).
 			// Gated by the docker module (Plus tier).
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/dashboard", dockerHandler.Dashboard)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/containers", dockerHandler.ListContainers)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/containers/{id}", dockerHandler.GetContainer)
-			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore), hostctx.RequireModule("docker")).Delete("/docker/containers/{id}", dockerHandler.DeleteContainer)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/images", dockerHandler.ListImages)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/images/{id}", dockerHandler.GetImage)
-			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore), hostctx.RequireModule("docker")).Delete("/docker/images/{id}", dockerHandler.DeleteImage)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/hosts", dockerHandler.ListHosts)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/hosts/{id}", dockerHandler.GetHostDockerDetail)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/volumes", dockerHandler.ListVolumes)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/volumes/{id}", dockerHandler.GetVolume)
-			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore), hostctx.RequireModule("docker")).Delete("/docker/volumes/{id}", dockerHandler.DeleteVolume)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/networks", dockerHandler.ListNetworks)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore), hostctx.RequireModule("docker")).Get("/docker/networks/{id}", dockerHandler.GetNetwork)
-			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore), hostctx.RequireModule("docker")).Delete("/docker/networks/{id}", dockerHandler.DeleteNetwork)
-			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore), hostctx.RequireModule("docker"), middleware.RateLimitPerContext(redisResolver, "docker-image-checks-run", 6, time.Minute)).Post("/docker/image-checks/run", dockerHandler.RunImageChecks)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/dashboard", dockerHandler.Dashboard)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/containers", dockerHandler.ListContainers)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/containers/{id}", dockerHandler.GetContainer)
+			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore)).Delete("/docker/containers/{id}", dockerHandler.DeleteContainer)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/images", dockerHandler.ListImages)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/images/{id}", dockerHandler.GetImage)
+			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore)).Delete("/docker/images/{id}", dockerHandler.DeleteImage)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/hosts", dockerHandler.ListHosts)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/hosts/{id}", dockerHandler.GetHostDockerDetail)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/volumes", dockerHandler.ListVolumes)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/volumes/{id}", dockerHandler.GetVolume)
+			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore)).Delete("/docker/volumes/{id}", dockerHandler.DeleteVolume)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/networks", dockerHandler.ListNetworks)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/docker/networks/{id}", dockerHandler.GetNetwork)
+			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore)).Delete("/docker/networks/{id}", dockerHandler.DeleteNetwork)
+			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore), middleware.RateLimitPerContext(redisResolver, "docker-image-checks-run", 6, time.Minute)).Post("/docker/image-checks/run", dockerHandler.RunImageChecks)
 
 			// Auto-enrollment tokens
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auto-enrollment/tokens", autoEnrollmentHandler.List)

@@ -16,8 +16,8 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientip"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
-	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
@@ -707,14 +707,6 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		machineID = "pending-" + uuid.New().String()
 	}
 
-	if entry := hostctx.EntryFromContext(ctx); entry != nil && entry.MaxHosts != nil {
-		count, countErr := h.hosts.Count(ctx)
-		if countErr == nil && count >= *entry.MaxHosts {
-			Error(w, http.StatusForbidden, "Host limit reached for this host's package")
-			return nil, "", false
-		}
-	}
-
 	host := newPendingHost(friendlyName, machineID, apiID, string(apiKeyHash))
 	host.ComplianceEnabled = complianceEnabled
 	host.ComplianceOnDemandOnly = complianceOnDemandOnly
@@ -725,6 +717,10 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		host.EnrolmentMachineID = &machineID
 	}
 	if err := h.hosts.Create(ctx, host); err != nil {
+		if ref, ok := license.AsRefusal(err); ok {
+			license.WriteRefusal(w, ref)
+			return nil, "", false
+		}
 		if h.log != nil {
 			h.log.Error("auto-enrollment create host failed", "error", err)
 		}

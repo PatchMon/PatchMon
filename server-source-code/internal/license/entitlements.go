@@ -1,0 +1,228 @@
+package license
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	revisionCheckEvery = 60 * time.Second
+	staleHoldLimit     = 10 * time.Minute
+)
+
+// Entitlements is the merged view of the registry and the verified licence for one context.
+type Entitlements struct {
+	Licence          Verified
+	Modules          map[string]ModuleState
+	From             map[string][]string
+	MaxHosts         *int
+	RegistryMaxHosts *int
+	LicenceMaxHosts  *int
+	Limits           map[string]int
+	OverLimit        string
+}
+
+// Module returns the state of a module key.
+func (e Entitlements) Module(key string) ModuleState {
+	if s, ok := e.Modules[key]; ok {
+		return s
+	}
+	return ModuleAbsent
+}
+
+type cacheEntry struct {
+	v         Verified
+	revision  int64
+	checkedAt time.Time
+	okAt      time.Time
+}
+
+// Service owns licence verification, entitlements and flows for every context in the process.
+type Service struct {
+	store    *store.LicenseStore
+	keyring  licfmt.Keyring
+	registry *hostctx.Registry
+	now      func() time.Time
+	cfg      Config
+	client   *client
+	enc      *util.Encryption
+	audit    Auditor
+
+	mu    sync.Mutex
+	cache map[string]*cacheEntry
+	sf    singleflight.Group
+	log   *slog.Logger
+}
+
+// NewService builds the licence service; registry is nil in single-context mode.
+func NewService(st *store.LicenseStore, kr licfmt.Keyring, registry *hostctx.Registry, cfg Config, log *slog.Logger) *Service {
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Service{store: st, keyring: kr, registry: registry, now: time.Now, cfg: cfg, cache: map[string]*cacheEntry{}, log: log}
+	s.client = newClient(cfg)
+	return s
+}
+
+// EvictHost drops the cached licence of a context.
+func (s *Service) EvictHost(host string) {
+	s.mu.Lock()
+	delete(s.cache, host)
+	s.mu.Unlock()
+}
+
+func (s *Service) verified(ctx context.Context, host string) Verified {
+	now := s.now().UTC()
+	s.mu.Lock()
+	e := s.cache[host]
+	s.mu.Unlock()
+	if e != nil && now.Before(e.v.Recompute) {
+		if now.Sub(e.checkedAt) < revisionCheckEvery {
+			return e.v
+		}
+		rev, err := s.store.Revision(ctx)
+		if err == nil && rev == e.revision {
+			s.mu.Lock()
+			e.checkedAt = now
+			s.mu.Unlock()
+			return e.v
+		}
+	}
+	res, err, _ := s.sf.Do(host, func() (any, error) {
+		return s.compute(ctx, now)
+	})
+	if err != nil {
+		if e != nil && now.Sub(e.okAt) < staleHoldLimit {
+			return e.v
+		}
+		s.log.Warn("licence state unavailable; treating the context as unlicensed", "error", err)
+		return Verified{State: StateUnlicensed, Recompute: now.Add(time.Minute)}
+	}
+	ne := res.(*cacheEntry)
+	s.mu.Lock()
+	s.cache[host] = ne
+	s.mu.Unlock()
+	return ne.v
+}
+
+func (s *Service) compute(ctx context.Context, now time.Time) (*cacheEntry, error) {
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in := verifyInput{token: st.Token, keyring: s.keyring, now: now}
+	if st.Token != "" {
+		id, err := s.store.InstallIdentity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		in.installID = id.InstallID
+	}
+	if st.HighWaterAt != nil {
+		in.highWater = *st.HighWaterAt
+	}
+	if st.ClockHighWaterAt != nil {
+		in.clockHighWater = *st.ClockHighWaterAt
+	}
+	return &cacheEntry{v: evaluate(in), revision: st.Revision, checkedAt: now, okAt: now}, nil
+}
+
+// Entitlements returns the entitlements of the request's context.
+func (s *Service) Entitlements(ctx context.Context) Entitlements {
+	return merge(hostctx.EntryFromContext(ctx), s.verified(ctx, hostctx.TenantHostKey(ctx)))
+}
+
+// ForHost returns the entitlements of a context in a worker, whose ctx must already carry that context's database.
+func (s *Service) ForHost(ctx context.Context, host string) Entitlements {
+	var entry *hostctx.Entry
+	if host != "" && s.registry != nil {
+		entry = s.registry.GetByHost(host)
+	}
+	return merge(entry, s.verified(ctx, host))
+}
+
+// Has returns the state of a module in the request's context.
+func (s *Service) Has(ctx context.Context, key string) ModuleState {
+	return s.Entitlements(ctx).Module(key)
+}
+
+func registryCore(entry *hostctx.Entry) []string {
+	core := CoreModuleKeys()
+	if entry == nil || entry.Modules == nil {
+		return core
+	}
+	mods := strings.TrimSpace(*entry.Modules)
+	if mods == "" || mods == "*" {
+		return core
+	}
+	var out []string
+	for _, m := range strings.Split(mods, ",") {
+		m = strings.TrimSpace(m)
+		if isCoreModule(m) && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	if !slices.Contains(out, "core") {
+		out = append(out, "core")
+	}
+	return out
+}
+
+func merge(entry *hostctx.Entry, v Verified) Entitlements {
+	e := Entitlements{Licence: v, Modules: map[string]ModuleState{}, From: map[string][]string{}, OverLimit: v.OverLimitMode()}
+	coreFrom := "core"
+	if entry != nil {
+		coreFrom = "plan"
+	}
+	for _, k := range registryCore(entry) {
+		e.Modules[k] = ModuleActive
+		e.From[k] = append(e.From[k], coreFrom)
+	}
+	for _, k := range v.Modules {
+		switch {
+		case v.Usable():
+			e.Modules[k] = ModuleActive
+			e.From[k] = append(e.From[k], "licence")
+		case v.State == StateReadOnly && !isCoreModule(k):
+			if e.Modules[k] != ModuleActive {
+				e.Modules[k] = ModuleReadOnly
+				e.From[k] = append(e.From[k], "licence")
+			}
+		}
+	}
+	if entry != nil {
+		e.RegistryMaxHosts = entry.MaxHosts
+	}
+	if v.Usable() && v.Payload != nil {
+		e.LicenceMaxHosts = v.Payload.MaxHosts
+		e.Limits = v.Limits
+	}
+	e.MaxHosts = minCap(e.RegistryMaxHosts, e.LicenceMaxHosts)
+	return e
+}
+
+func minCap(a, b *int) *int {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	case *a <= *b:
+		return a
+	default:
+		return b
+	}
+}
+
+func sortStrings(s []string) { sort.Strings(s) }

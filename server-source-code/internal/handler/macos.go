@@ -19,13 +19,24 @@ const (
 	macOSPkgFileName    = "PatchMonAgent.pkg"
 )
 
-// macOSAgentsEnabled is the single licensing seam for every darwin-specific path.
-func macOSAgentsEnabled(_ context.Context) bool {
-	return true
+var macOSGate func(context.Context) bool
+
+// SetMacOSGate installs the licence check for every darwin-specific path.
+func SetMacOSGate(fn func(context.Context) bool) {
+	macOSGate = fn
+}
+
+func macOSAgentsEnabled(ctx context.Context) bool {
+	return macOSGate != nil && macOSGate(ctx)
 }
 
 func writeMacOSAgentsDisabled(w http.ResponseWriter) {
-	JSON(w, http.StatusForbidden, map[string]string{"error": "macOS agents are not enabled on this server"})
+	JSON(w, http.StatusPaymentRequired, map[string]string{
+		"error":  "macOS agents need a licence with the macOS module",
+		"code":   "module_not_available",
+		"module": "macos",
+		"state":  "unlicensed",
+	})
 }
 
 // macToolsRequested reports whether the install request opted in to installing Homebrew.

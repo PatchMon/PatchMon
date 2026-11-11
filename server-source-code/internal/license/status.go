@@ -1,0 +1,282 @@
+package license
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+// StatusLicence is the decoded, verified document shown on the Licence page.
+type StatusLicence struct {
+	LicenceID string    `json:"licence_id"`
+	Customer  string    `json:"customer"`
+	Plan      string    `json:"plan"`
+	Mode      string    `json:"mode"`
+	Issued    time.Time `json:"issued"`
+	NotBefore time.Time `json:"not_before"`
+	Expires   time.Time `json:"expires"`
+	GraceEnds time.Time `json:"grace_ends"`
+	TermEnd   time.Time `json:"term_end"`
+	Kid       string    `json:"kid"`
+	KeyHint   string    `json:"key_hint,omitempty"`
+	OverLimit string    `json:"over_limit"`
+}
+
+// StatusLimit is one licence limit with its usage.
+type StatusLimit struct {
+	Key    string `json:"key"`
+	Label  string `json:"label"`
+	Module string `json:"module"`
+	Limit  *int   `json:"limit"`
+	Used   *int   `json:"used"`
+	Over   bool   `json:"over"`
+}
+
+// StatusModule is one module row.
+type StatusModule struct {
+	Key   string      `json:"key"`
+	Label string      `json:"label"`
+	EE    bool        `json:"ee"`
+	State ModuleState `json:"state"`
+	From  []string    `json:"from"`
+}
+
+// Status is the GET /license/status body.
+type Status struct {
+	State        State          `json:"state"`
+	Reason       *string        `json:"reason"`
+	Trial        bool           `json:"trial"`
+	Source       string         `json:"source"`
+	Managed      bool           `json:"managed"`
+	Flags        []string       `json:"flags"`
+	Licence      *StatusLicence `json:"licence"`
+	DaysLeft     map[string]any `json:"days_left"`
+	Install      map[string]any `json:"install"`
+	Seats        map[string]any `json:"seats"`
+	Limits       []StatusLimit  `json:"limits"`
+	Modules      []StatusModule `json:"modules"`
+	Online       map[string]any `json:"online"`
+	PendingTrial map[string]any `json:"pending_trial"`
+	EnvFilePath  *string        `json:"env_file_path"`
+	Actions      map[string]any `json:"actions"`
+}
+
+func daysUntil(t, now time.Time) *int {
+	if t.IsZero() {
+		return nil
+	}
+	d := int(math.Ceil(t.Sub(now).Hours() / 24))
+	if d < 0 {
+		d = 0
+	}
+	return &d
+}
+
+type usageView struct {
+	seats  int
+	limits map[string]int
+}
+
+func (s *Service) usageView(ctx context.Context) (usageView, error) {
+	out := usageView{limits: map[string]int{}}
+	err := s.store.Read(ctx, func(tx store.SeatTx) error {
+		n, err := tx.Seats(ctx)
+		if err != nil {
+			return err
+		}
+		out.seats = n
+		for _, l := range registeredLimits() {
+			if l.Usage == nil {
+				continue
+			}
+			u, err := l.Usage(ctx, tx)
+			if err != nil {
+				return err
+			}
+			out.limits[l.Key] = u
+		}
+		return nil
+	})
+	return out, err
+}
+
+// Status builds the Licence page status for the request's context.
+func (s *Service) Status(ctx context.Context) (*Status, error) {
+	now := s.now().UTC()
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	id, err := s.installIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e := s.Entitlements(ctx)
+	v := e.Licence
+	u, err := s.usageView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &Status{
+		State:    v.State,
+		Trial:    v.Trial(),
+		Source:   st.Source,
+		Managed:  s.cfg.AdminMode || st.Source == SourceProvisioned,
+		Flags:    []string{},
+		DaysLeft: map[string]any{"term": nil, "document": nil, "grace": nil},
+		Install:  map[string]any{"install_id": id.InstallID},
+		Limits:   []StatusLimit{},
+		Modules:  []StatusModule{},
+	}
+	if v.Reason != "" {
+		r := v.Reason
+		out.Reason = &r
+	}
+	if v.Reason == ReasonClockRollback {
+		out.Flags = append(out.Flags, "clock_rollback")
+	}
+	if v.Reason == "unknown_kid" {
+		out.Flags = append(out.Flags, "upgrade_required")
+	}
+	if p := v.Payload; p != nil {
+		out.Licence = &StatusLicence{
+			LicenceID: p.LicenceID, Customer: p.Customer, Plan: p.Plan, Mode: p.Mode,
+			Issued: p.Issued, NotBefore: p.NotBefore, Expires: p.Expires, GraceEnds: v.GraceEnds, TermEnd: p.TermEnd,
+			Kid: v.Kid, KeyHint: st.LicenceKeyHint, OverLimit: v.OverLimitMode(),
+		}
+		out.DaysLeft["term"] = daysUntil(p.TermEnd, now)
+		out.DaysLeft["document"] = daysUntil(p.Expires, now)
+		if v.State == StateGrace {
+			out.DaysLeft["grace"] = daysUntil(v.GraceEnds, now)
+		}
+	}
+	over := e.MaxHosts != nil && u.seats > *e.MaxHosts
+	out.Seats = map[string]any{
+		"active_hosts_30d":   u.seats,
+		"max_hosts":          e.LicenceMaxHosts,
+		"registry_max_hosts": e.RegistryMaxHosts,
+		"over":               over,
+	}
+	for _, l := range registeredLimits() {
+		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module}
+		if lim, ok := e.Limits[l.Key]; ok {
+			lim := lim
+			sl.Limit = &lim
+		}
+		if used, ok := u.limits[l.Key]; ok {
+			used := used
+			sl.Used = &used
+		}
+		sl.Over = sl.Limit != nil && sl.Used != nil && *sl.Used > *sl.Limit
+		over = over || sl.Over
+		if sl.Limit != nil || e.Module(l.Module) != ModuleAbsent {
+			out.Limits = append(out.Limits, sl)
+		}
+	}
+	if over {
+		out.Flags = append(out.Flags, "over_limit")
+	}
+	for _, m := range Catalogue() {
+		from := e.From[m.Key]
+		if from == nil {
+			from = []string{}
+		}
+		out.Modules = append(out.Modules, StatusModule{Key: m.Key, Label: m.Label, EE: m.EE, State: e.Module(m.Key), From: from})
+	}
+	online := map[string]any{"enabled": s.cfg.OnlineAvailable(), "last_ok": st.LastRefreshOkAt, "next": st.NextRefreshAt, "last_error": nil, "notices": []Notice{}}
+	if st.LastRefreshError != "" {
+		online["last_error"] = st.LastRefreshError
+		if st.LastRefreshOkAt == nil || now.Sub(*st.LastRefreshOkAt) > 7*24*time.Hour {
+			out.Flags = append(out.Flags, "refresh_failing")
+		}
+	}
+	if st.RefreshBlockedReason == "bound_elsewhere" {
+		out.Flags = append(out.Flags, "bound_elsewhere")
+	}
+	if st.LastRefreshError == "upgrade_required" {
+		out.Flags = append(out.Flags, "upgrade_required")
+	}
+	var notices []Notice
+	if len(st.ServerNotices) > 0 && json.Unmarshal(st.ServerNotices, &notices) == nil {
+		online["notices"] = notices
+	}
+	out.Online = online
+	if st.TrialRequestID != "" && st.TrialRequestExpiresAt != nil && st.TrialRequestExpiresAt.After(now) {
+		out.PendingTrial = map[string]any{"email": st.TrialEmail, "expires_at": st.TrialRequestExpiresAt, "code_length": 6}
+	}
+	if s.cfg.File != "" {
+		p := s.cfg.File
+		out.EnvFilePath = &p
+	}
+	mutable := s.guardMutation(ctx) == nil && st.Source != SourceProvisioned
+	onlineOK := mutable && s.cfg.OnlineAvailable()
+	isOnline := st.Source == SourceOnline || st.Source == SourceProvisioned
+	out.Actions = map[string]any{
+		"activate":     onlineOK,
+		"trial":        onlineOK && v.State == StateUnlicensed && st.TrialRequestID == "",
+		"upload":       mutable,
+		"refresh":      onlineOK && isOnline,
+		"release":      mutable && st.Source != SourceNone,
+		"request_file": true,
+	}
+	return out, nil
+}
+
+// EntitlementsView is the GET /license/entitlements body.
+type EntitlementsView struct {
+	State     State                  `json:"state"`
+	Trial     bool                   `json:"trial"`
+	Modules   map[string]ModuleState `json:"modules"`
+	Catalogue []ModuleInfo           `json:"catalogue"`
+	Banner    map[string]string      `json:"banner"`
+}
+
+// View builds the entitlements body; the banner is only computed for licence managers.
+func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
+	e := s.Entitlements(ctx)
+	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue()}
+	if withBanner {
+		out.Banner = s.banner(ctx, e)
+	}
+	return out
+}
+
+func (s *Service) banner(ctx context.Context, e Entitlements) map[string]string {
+	v := e.Licence
+	switch {
+	case v.Reason == ReasonClockRollback:
+		return map[string]string{"level": "danger", "message": "The server clock is behind the last licence check. Correct the clock; nothing has been deleted."}
+	case v.State == StateReadOnly:
+		return map[string]string{"level": "danger", "message": "Your licence has ended. Licensed modules are read-only; nothing has been deleted and core features are unaffected."}
+	case v.State == StateGrace:
+		return map[string]string{"level": "warning", "message": fmt.Sprintf("Your licence expired on %s. Licensed modules keep working until %s.", v.Payload.Expires.Format("2 Jan 2006"), v.GraceEnds.Format("2 Jan 2006"))}
+	case v.State == StateInvalid:
+		return map[string]string{"level": "danger", "message": "The stored licence is not valid on this server. Open Settings, Licence."}
+	}
+	if e.MaxHosts == nil && len(e.Limits) == 0 {
+		return nil
+	}
+	u, err := s.usageView(ctx)
+	if err != nil {
+		return nil
+	}
+	if e.MaxHosts != nil && u.seats > *e.MaxHosts {
+		msg := fmt.Sprintf("%d hosts active in the last 30 days, licence allows %d.", u.seats, *e.MaxHosts)
+		if e.OverLimit == "block" {
+			msg += " New hosts cannot be added. Remove unused hosts or contact us to raise the limit."
+		}
+		return map[string]string{"level": "warning", "message": msg}
+	}
+	for _, l := range registeredLimits() {
+		lim, ok := e.Limits[l.Key]
+		used, uok := u.limits[l.Key]
+		if ok && uok && used > lim {
+			return map[string]string{"level": "warning", "message": fmt.Sprintf("%s: %d in use, licence allows %d.", l.Label, used, lim)}
+		}
+	}
+	return nil
+}

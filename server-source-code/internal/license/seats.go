@@ -1,0 +1,133 @@
+package license
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+// SeatCheck implements store.SeatPolicy; entitlements are resolved before the transaction so it never waits on a second connection.
+func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.Context, store.SeatTx) error, error) {
+	e := s.Entitlements(ctx)
+	var limits []LimitInfo
+	for _, l := range registeredLimits() {
+		if l.Consumes != nil && l.Consumes(h) {
+			limits = append(limits, l)
+		}
+	}
+	return func(ctx context.Context, tx store.SeatTx) error {
+		if err := s.admitSeat(ctx, tx, e, h); err != nil {
+			return err
+		}
+		for _, l := range limits {
+			if err := s.admitLimit(ctx, tx, e, l); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
+}
+
+func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements, h *models.Host) error {
+	if e.RegistryMaxHosts == nil && e.LicenceMaxHosts == nil {
+		return nil
+	}
+	held, err := tx.HeldByDeletedMachine(ctx, h.MachineID)
+	if err != nil {
+		return err
+	}
+	if held {
+		return nil
+	}
+	seats, err := tx.Seats(ctx)
+	if err != nil {
+		return err
+	}
+	if e.RegistryMaxHosts != nil && seats >= *e.RegistryMaxHosts {
+		return hostLimitRefusal(*e.RegistryMaxHosts, seats)
+	}
+	if e.LicenceMaxHosts != nil && seats >= *e.LicenceMaxHosts {
+		if e.OverLimit == licfmt.OverLimitBlock {
+			return hostLimitRefusal(*e.LicenceMaxHosts, seats)
+		}
+		s.log.Warn("licence host limit exceeded; enrolling because the licence is in warn mode", "max_hosts", *e.LicenceMaxHosts, "active_hosts_30d", seats)
+	}
+	return nil
+}
+
+func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlements, l LimitInfo) error {
+	if st := e.Module(l.Module); st != ModuleActive {
+		return s.moduleRefusal(l.Module, st)
+	}
+	limit, capped := e.Limits[l.Key]
+	if !capped || l.Usage == nil {
+		return nil
+	}
+	used, err := l.Usage(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if used < limit {
+		return nil
+	}
+	if e.OverLimit == licfmt.OverLimitBlock {
+		return &Refusal{Body: map[string]any{
+			"error":     fmt.Sprintf("Licence limit reached: %s", l.Label),
+			"code":      "module_limit_reached",
+			"limit_key": l.Key,
+			"limit":     limit,
+			"used":      used,
+		}}
+	}
+	s.log.Warn("licence limit exceeded; allowing because the licence is in warn mode", "limit_key", l.Key, "limit", limit, "used", used)
+	return nil
+}
+
+// AdmitHostChange admits an existing host whose report would make it consume a limit it did not consume before.
+func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Host) error {
+	var pending []LimitInfo
+	for _, l := range registeredLimits() {
+		if l.Consumes != nil && l.Consumes(after) && !l.Consumes(before) {
+			pending = append(pending, l)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	e := s.Entitlements(ctx)
+	return s.store.WithSeatLock(ctx, func(tx store.SeatTx) error {
+		for _, l := range pending {
+			if err := s.admitLimit(ctx, tx, e, l); err != nil {
+				return err
+			}
+			if l.Mark != nil {
+				if err := l.Mark(ctx, tx, before.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// TouchSeat records a report from a host in the seat ledger.
+func (s *Service) TouchSeat(ctx context.Context, h *models.Host) {
+	if h == nil {
+		return
+	}
+	if err := s.store.TouchSeat(ctx, h.MachineID, h.ID); err != nil {
+		s.log.Debug("seat ledger write failed", "host_id", h.ID, "error", err)
+	}
+}
+
+func hostLimitRefusal(max, seats int) *Refusal {
+	return &Refusal{Body: map[string]any{
+		"error":            "Licence host limit reached",
+		"code":             "host_limit_reached",
+		"max_hosts":        max,
+		"active_hosts_30d": seats,
+	}}
+}
