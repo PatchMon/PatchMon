@@ -488,6 +488,9 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	if h.lic != nil {
 		if err := h.lic.AdmitHostChange(r.Context(), &checkin.Seat, &checkin.Seat); err != nil {
 			if ref, ok := license.AsRefusal(err); ok {
+				if serr := h.hosts.SetLicenseRefused(r.Context(), checkin.ID, reportedPlatform(&checkin.Seat)); serr != nil {
+					slog.Warn("ping: could not mark host refused by licence", "host_id", checkin.ID, "error", serr)
+				}
 				license.WriteRefusal(w, ref)
 				return
 			}
