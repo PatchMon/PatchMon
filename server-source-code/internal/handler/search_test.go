@@ -160,10 +160,10 @@ func TestHandleGlobalSearch(t *testing.T) {
 		}
 	})
 
-	t.Run("docker module disabled hides docker", func(t *testing.T) {
+	t.Run("docker is core whatever the registry modules", func(t *testing.T) {
 		out := totals(t, get(t, full, &hostctx.Entry{Host: "a.example.com", Modules: &noDocker}, "q="+q+"&include_totals=true"))
-		if out.Totals["docker_container"] != 0 || countType(out.Results, "docker_container") != 0 {
-			t.Errorf("docker leaked: totals=%v", out.Totals)
+		if out.Totals["docker_container"] == 0 {
+			t.Errorf("docker hidden: totals=%v", out.Totals)
 		}
 	})
 

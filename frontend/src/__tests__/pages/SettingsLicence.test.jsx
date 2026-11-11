@@ -1,0 +1,580 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import SettingsLicence, {
+	MAX_LICENCE_FILE_BYTES,
+} from "../../pages/settings/SettingsLicence";
+import { licenseAPI } from "../../utils/api";
+
+const toast = vi.hoisted(() => ({
+	success: vi.fn(),
+	error: vi.fn(),
+	warning: vi.fn(),
+	info: vi.fn(),
+}));
+const confirm = vi.hoisted(() => vi.fn());
+const auth = vi.hoisted(() => ({ hasPermission: () => false }));
+const publicSettings = vi.hoisted(() => ({ value: { admin_mode: false } }));
+
+vi.mock("../../contexts/ToastContext", () => ({ useToast: () => toast }));
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => confirm }));
+vi.mock("../../contexts/AuthContext", () => ({ useAuth: () => auth }));
+vi.mock("../../contexts/SettingsContext", () => ({
+	useSettings: () => ({ settings: publicSettings.value }),
+}));
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isGlass: false }),
+	useThemeOptional: () => null,
+}));
+vi.mock("../../utils/api", async (importOriginal) => ({
+	...(await importOriginal()),
+	licenseAPI: {
+		getStatus: vi.fn(),
+		getEntitlements: vi.fn(() =>
+			Promise.resolve({ data: { state: "unlicensed", modules: {} } }),
+		),
+		activate: vi.fn(),
+		upload: vi.fn(),
+		refresh: vi.fn(),
+		release: vi.fn(),
+		startTrial: vi.fn(),
+		verifyTrial: vi.fn(),
+		downloadRequestFile: vi.fn(),
+	},
+}));
+
+const ALL_ACTIONS = {
+	activate: true,
+	trial: true,
+	upload: true,
+	refresh: true,
+	release: true,
+	request_file: true,
+};
+const NO_ACTIONS = Object.fromEntries(
+	Object.keys(ALL_ACTIONS).map((k) => [k, false]),
+);
+
+const base = {
+	state: "unlicensed",
+	reason: null,
+	trial: false,
+	source: "none",
+	managed: false,
+	flags: [],
+	licence: null,
+	days_left: { term: null, document: null, grace: null },
+	install: { install_id: "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b" },
+	seats: {
+		active_hosts_30d: 12,
+		max_hosts: null,
+		registry_max_hosts: null,
+		over: false,
+	},
+	limits: [],
+	modules: [
+		{
+			key: "core",
+			label: "Core",
+			ee: false,
+			state: "active",
+			from: ["core"],
+		},
+		{
+			key: "eeone",
+			label: "Server label one",
+			ee: true,
+			state: "absent",
+			from: [],
+		},
+	],
+	online: {
+		enabled: true,
+		last_ok: null,
+		next: null,
+		last_error: null,
+		notices: [],
+	},
+	pending_trial: null,
+	env_file_path: null,
+	actions: { ...ALL_ACTIONS, release: false, refresh: false },
+};
+
+const licence = {
+	licence_id: "lic_1",
+	customer: "Example Ltd",
+	plan: "pro",
+	mode: "online",
+	issued: "2026-11-01T00:00:00Z",
+	not_before: "2026-11-01T00:00:00Z",
+	expires: "2026-12-09T00:00:00Z",
+	grace_ends: "2027-01-08T00:00:00Z",
+	term_end: "2027-11-09T00:00:00Z",
+	kid: "on-2026a",
+	key_hint: "7KQ2",
+	over_limit: "warn",
+};
+
+const renderPage = (status) => {
+	licenseAPI.getStatus.mockResolvedValue({ data: status });
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	const utils = render(
+		<QueryClientProvider client={queryClient}>
+			<MemoryRouter>
+				<SettingsLicence />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+	return { ...utils, queryClient };
+};
+
+describe("SettingsLicence states", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.hasPermission = () => false;
+		publicSettings.value = { admin_mode: false };
+	});
+
+	it("renders unlicensed as Community with add, trial and modules", async () => {
+		renderPage(base);
+		expect(await screen.findByText("Community")).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"Every core feature is free. A licence adds PRO modules.",
+			),
+		).toBeInTheDocument();
+		expect(screen.getByText("Add or change licence")).toBeInTheDocument();
+		expect(screen.getByText("Free trial")).toBeInTheDocument();
+		expect(screen.getAllByText("Server label one").length).toBeGreaterThan(0);
+		expect(screen.getAllByText("Locked").length).toBeGreaterThan(0);
+		expect(screen.getAllByText("Needs a licence").length).toBeGreaterThan(0);
+		expect(
+			screen.queryByRole("button", { name: "Remove licence" }),
+		).not.toBeInTheDocument();
+	});
+
+	it("renders an active online licence with plan, term and over-limit mode", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "online",
+			licence,
+			days_left: { term: 364, document: 29, grace: null },
+			seats: { ...base.seats, max_hosts: 250 },
+			actions: { ...ALL_ACTIONS, trial: false },
+		});
+		expect(await screen.findByText("Active")).toBeInTheDocument();
+		expect(
+			screen.getByText("Online", { selector: ".badge-primary" }),
+		).toBeInTheDocument();
+		expect(screen.getByText("pro plan · Example Ltd")).toBeInTheDocument();
+		expect(screen.getByText(/364 days left/)).toBeInTheDocument();
+		expect(
+			screen.getByText("When over a limit: warn and keep enrolling"),
+		).toBeInTheDocument();
+		expect(screen.getByText("Ending 7KQ2")).toBeInTheDocument();
+		expect(screen.queryByText("Free trial")).not.toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Remove licence" }),
+		).toBeInTheDocument();
+	});
+
+	it("shows the block mode text", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			licence: { ...licence, over_limit: "block" },
+		});
+		expect(
+			await screen.findByText("When over a limit: block new hosts"),
+		).toBeInTheDocument();
+	});
+
+	it("shows a trial with days left and a warning style near the end", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			trial: true,
+			licence: { ...licence, plan: "trial" },
+			days_left: { term: 5, document: 5, grace: null },
+		});
+		const badge = await screen.findByText("Trial, 5 days left");
+		expect(badge).toHaveClass("badge-warning");
+	});
+
+	it("renders grace with dates and the refresh error", async () => {
+		renderPage({
+			...base,
+			state: "grace",
+			licence,
+			flags: ["refresh_failing"],
+			online: { ...base.online, last_error: "connection refused" },
+			days_left: { term: null, document: null, grace: 20 },
+		});
+		expect(await screen.findByText("Grace period")).toBeInTheDocument();
+		expect(screen.getByText(/Your licence expired on/)).toBeInTheDocument();
+		expect(screen.getByText("connection refused")).toBeInTheDocument();
+		expect(screen.getByText("20 days")).toBeInTheDocument();
+	});
+
+	it("renders read-only", async () => {
+		renderPage({ ...base, state: "read_only", licence });
+		expect(await screen.findByText("Read-only")).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"PRO modules are read-only. Nothing has been deleted. Core features are unaffected.",
+			),
+		).toBeInTheDocument();
+	});
+
+	it("renders invalid with the mapped reason", async () => {
+		renderPage({ ...base, state: "invalid", reason: "wrong_install" });
+		expect(await screen.findByText("Not valid")).toBeInTheDocument();
+		expect(
+			screen.getByText(/issued for a different server/),
+		).toBeInTheDocument();
+	});
+
+	it("marks a host pill and limit pill as over", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			licence,
+			seats: {
+				...base.seats,
+				active_hosts_30d: 260,
+				max_hosts: 250,
+				over: true,
+			},
+			limits: [
+				{
+					key: "eeone",
+					label: "Server limit label",
+					module: "eeone",
+					limit: 3,
+					used: 4,
+					over: true,
+					enforced: true,
+				},
+				{
+					key: "eetwo",
+					label: "Second limit label",
+					module: "eetwo",
+					limit: 2,
+					used: null,
+					over: false,
+					enforced: false,
+				},
+			],
+		});
+		expect(
+			await screen.findByText(/You are over a licence limit/),
+		).toBeInTheDocument();
+		expect(screen.getByText("Server limit label")).toBeInTheDocument();
+		expect(
+			screen.getByText("Second limit label (not enforced yet)"),
+		).toBeInTheDocument();
+	});
+
+	it("shows included usage, with no usage reported and with overage", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			licence,
+			pools: [
+				{
+					key: "poolone",
+					label: "Pooled lookups",
+					module: "eeone",
+					included: 30,
+					used: null,
+					reset_at: null,
+					reported_at: null,
+					over_by: 0,
+				},
+				{
+					key: "pooltwo",
+					label: "Second pool",
+					module: "eeone",
+					included: 30,
+					used: 42,
+					reset_at: "2026-12-01T00:00:00Z",
+					reported_at: "2026-11-11T00:00:00Z",
+					over_by: 12,
+				},
+			],
+		});
+		expect(await screen.findByText("Included usage")).toBeInTheDocument();
+		expect(screen.getByText("No usage reported yet")).toBeInTheDocument();
+		expect(screen.getByText(/42 used, resets/)).toBeInTheDocument();
+		expect(screen.getByText("Over by 12")).toBeInTheDocument();
+	});
+
+	it("shows the env-managed path and no action buttons", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			source: "env_file",
+			licence: { ...licence, mode: "offline" },
+			env_file_path: "/etc/patchmon/licence.pmlic",
+			actions: NO_ACTIONS,
+		});
+		expect(
+			await screen.findByText("/etc/patchmon/licence.pmlic"),
+		).toBeInTheDocument();
+		expect(screen.queryByText("Add or change licence")).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Remove licence" }),
+		).not.toBeInTheDocument();
+	});
+
+	it("replaces the online form when online activation is off", async () => {
+		renderPage({
+			...base,
+			online: { ...base.online, enabled: false },
+			actions: { ...base.actions, activate: false },
+		});
+		await screen.findByText("Add or change licence");
+		fireEvent.click(screen.getByRole("button", { name: "Online" }));
+		expect(
+			screen.getByText("Online activation is turned off on this server."),
+		).toBeInTheDocument();
+	});
+
+	it("shows managed text, a billing link and no actions in admin mode", async () => {
+		auth.hasPermission = (p) => p === "can_manage_billing";
+		publicSettings.value = { admin_mode: true };
+		renderPage({
+			...base,
+			state: "active",
+			source: "provisioned",
+			managed: true,
+			licence,
+			actions: ALL_ACTIONS,
+		});
+		expect(
+			await screen.findByText("Your licence is managed by PatchMon Cloud."),
+		).toBeInTheDocument();
+		expect(screen.getByRole("link", { name: "Open Billing" })).toHaveAttribute(
+			"href",
+			"/billing",
+		);
+		expect(screen.queryByText("Add or change licence")).not.toBeInTheDocument();
+		expect(screen.queryByText("Free trial")).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Remove licence" }),
+		).not.toBeInTheDocument();
+	});
+
+	it("shows the error panel and retries", async () => {
+		licenseAPI.getStatus.mockRejectedValueOnce({
+			response: { status: 500, data: { error: "boom" } },
+		});
+		const queryClient = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={queryClient}>
+				<MemoryRouter>
+					<SettingsLicence />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+		expect(
+			await screen.findByText("Error loading licence"),
+		).toBeInTheDocument();
+		licenseAPI.getStatus.mockResolvedValue({ data: base });
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(await screen.findByText("Community")).toBeInTheDocument();
+	});
+
+	it("wraps the install ID instead of truncating it", async () => {
+		renderPage(base);
+		const id = await screen.findByText(base.install.install_id);
+		expect(id).toHaveClass("break-all");
+		expect(id.className).not.toMatch(/truncate/);
+	});
+});
+
+describe("SettingsLicence actions", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.hasPermission = () => false;
+		publicSettings.value = { admin_mode: false };
+	});
+
+	it("activates a key, toasts and invalidates the licence queries", async () => {
+		licenseAPI.activate.mockResolvedValue({ data: base });
+		const { queryClient } = renderPage(base);
+		const spy = vi.spyOn(queryClient, "invalidateQueries");
+		fireEvent.change(await screen.findByLabelText("Licence key"), {
+			target: { value: "  PMK1-AAAA  " },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Activate" }));
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith("Licence activated"),
+		);
+		expect(licenseAPI.activate).toHaveBeenCalledWith("PMK1-AAAA");
+		expect(spy).toHaveBeenCalledWith({ queryKey: ["license"] });
+	});
+
+	it("maps an activation error code to friendly text", async () => {
+		licenseAPI.activate.mockRejectedValue({
+			response: {
+				status: 409,
+				data: { error: "raw", code: "licence_bound_elsewhere" },
+			},
+		});
+		renderPage(base);
+		fireEvent.change(await screen.findByLabelText("Licence key"), {
+			target: { value: "PMK1-AAAA" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Activate" }));
+		await waitFor(() =>
+			expect(toast.error).toHaveBeenCalledWith(
+				expect.stringMatching(/already in use on another server/),
+			),
+		);
+	});
+
+	it("uploads a licence file read in the browser", async () => {
+		licenseAPI.upload.mockResolvedValue({ data: base });
+		renderPage(base);
+		await screen.findByText("Add or change licence");
+		fireEvent.click(screen.getByRole("button", { name: "Offline" }));
+		const file = new File(['{"licence":"x"}'], "a.pmlic", {
+			type: "application/json",
+		});
+		fireEvent.change(screen.getByTestId("licence-file-input"), {
+			target: { files: [file] },
+		});
+		await waitFor(() =>
+			expect(licenseAPI.upload).toHaveBeenCalledWith('{"licence":"x"}'),
+		);
+	});
+
+	it("refuses a licence file over 16 KiB without uploading", async () => {
+		renderPage(base);
+		await screen.findByText("Add or change licence");
+		fireEvent.click(screen.getByRole("button", { name: "Offline" }));
+		const file = new File(["x".repeat(MAX_LICENCE_FILE_BYTES + 1)], "a.pmlic");
+		fireEvent.change(screen.getByTestId("licence-file-input"), {
+			target: { files: [file] },
+		});
+		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(licenseAPI.upload).not.toHaveBeenCalled();
+	});
+
+	it("removes the licence only after a danger confirm", async () => {
+		confirm.mockResolvedValueOnce(false);
+		renderPage({ ...base, state: "active", licence, actions: ALL_ACTIONS });
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Remove licence" }),
+		);
+		await waitFor(() => expect(confirm).toHaveBeenCalled());
+		expect(confirm.mock.calls[0][0]).toMatchObject({
+			variant: "danger",
+			confirmLabel: "Remove licence",
+		});
+		expect(licenseAPI.release).not.toHaveBeenCalled();
+	});
+
+	it("offers a local-only removal when the licence service is unreachable", async () => {
+		confirm.mockResolvedValue(true);
+		licenseAPI.release
+			.mockRejectedValueOnce({
+				response: {
+					status: 502,
+					data: { error: "x", code: "license_server_unreachable" },
+				},
+			})
+			.mockResolvedValueOnce({ data: base });
+		renderPage({ ...base, state: "active", licence, actions: ALL_ACTIONS });
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Remove licence" }),
+		);
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith(
+				"Licence removed from this server",
+			),
+		);
+		expect(confirm).toHaveBeenCalledTimes(2);
+		expect(confirm.mock.calls[1][0]).toMatchObject({
+			confirmLabel: "Remove from this server only",
+			variant: "danger",
+		});
+		expect(licenseAPI.release).toHaveBeenNthCalledWith(1, false);
+		expect(licenseAPI.release).toHaveBeenNthCalledWith(2, true);
+	});
+
+	it("runs the trial email then code flow", async () => {
+		licenseAPI.startTrial.mockResolvedValue({
+			data: {
+				trial_request_id: "t1",
+				verification_expires_at: new Date(Date.now() + 900000).toISOString(),
+				code_length: 6,
+			},
+		});
+		licenseAPI.verifyTrial.mockResolvedValue({ data: base });
+		renderPage(base);
+		fireEvent.change(await screen.findByLabelText("Email"), {
+			target: { value: "admin@example.com" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Send code" }));
+		const codeInput = await screen.findByLabelText("Verification code");
+		expect(
+			screen.getByText(/Code sent to admin@example.com/),
+		).toBeInTheDocument();
+		const start = screen.getByRole("button", { name: "Start trial" });
+		expect(start).toBeDisabled();
+		fireEvent.change(codeInput, { target: { value: "12a3456" } });
+		expect(codeInput).toHaveValue("123456");
+		fireEvent.click(start);
+		await waitFor(() =>
+			expect(licenseAPI.verifyTrial).toHaveBeenCalledWith("123456"),
+		);
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith("Trial started"),
+		);
+	});
+
+	it("goes back to the email step when the code has expired", async () => {
+		licenseAPI.verifyTrial.mockRejectedValue({
+			response: { status: 410, data: { code: "verification_expired" } },
+		});
+		renderPage({
+			...base,
+			pending_trial: {
+				email: "admin@example.com",
+				expires_at: new Date(Date.now() + 60000).toISOString(),
+			},
+		});
+		fireEvent.change(await screen.findByLabelText("Verification code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Start trial" }));
+		expect(await screen.findByLabelText("Email")).toHaveValue(
+			"admin@example.com",
+		);
+	});
+
+	it("renders module rows as a desktop table and mobile cards", async () => {
+		const { container } = renderPage(base);
+		await screen.findByText("Modules");
+		const table = container.querySelector("table");
+		const headers = within(table)
+			.getAllByRole("columnheader")
+			.map((th) => th.textContent);
+		expect(headers).toEqual(["Module", "Edition", "Status", "Source"]);
+		expect(container.querySelector(".md\\:hidden")).not.toBeNull();
+	});
+});

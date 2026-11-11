@@ -33,6 +33,7 @@ func dbRolePermissionToModel(r db.RolePermission) models.RolePermission {
 		CanManageAutomation:     r.CanManageAutomation,
 		CanUseRemoteAccess:      r.CanUseRemoteAccess,
 		CanManageBilling:        r.CanManageBilling,
+		CanManageLicense:        r.CanManageLicense,
 		CreatedAt:               pgTime(r.CreatedAt),
 		UpdatedAt:               pgTime(r.UpdatedAt),
 	}
@@ -483,6 +484,7 @@ func dbHostToModel(h db.Host) *models.Host {
 		NeedsReboot:                  h.NeedsReboot,
 		RebootReason:                 h.RebootReason,
 		InstallWarning:               h.InstallWarning,
+		LicenseRefusedPlatform:       h.LicenseRefusedPlatform,
 		DockerEnabled:                h.DockerEnabled,
 		ComplianceEnabled:            h.ComplianceEnabled,
 		ComplianceOnDemandOnly:       h.ComplianceOnDemandOnly,

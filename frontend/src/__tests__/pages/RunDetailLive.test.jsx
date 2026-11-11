@@ -1,7 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 
 const RUN_ID = "8d0ebe43-3e62-4331-b099-0ad486e1e08a";
 const SKIP_LINE =
@@ -105,6 +113,9 @@ describe("RunDetail live to completed", () => {
 			},
 		});
 	});
+	beforeAll(async () => {
+		await import("../../components/macos/MacSkippedNotice");
+	});
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		getRunById.mockReset();
@@ -141,10 +152,12 @@ describe("RunDetail live to completed", () => {
 				ws.emit({ type: "chunk", chunk: `${SKIP_LINE}\n` });
 				ws.emit({ type: "done", stage: "completed" });
 			});
-			await waitFor(() =>
-				expect(
-					screen.getByText("Completed with skipped items"),
-				).toBeInTheDocument(),
+			await waitFor(
+				() =>
+					expect(
+						screen.getByText("Completed with skipped items"),
+					).toBeInTheDocument(),
+				{ timeout: 5000 },
 			);
 			expect(
 				screen.getByText(

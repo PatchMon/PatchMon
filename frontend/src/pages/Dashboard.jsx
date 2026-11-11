@@ -234,7 +234,7 @@ const Dashboard = () => {
 	const query_client = useQueryClient();
 	const toast = useToast();
 	const { isDark, isGlass } = useTheme();
-	const { permissions, hasModule } = useAuth();
+	const { permissions } = useAuth();
 
 	// First-time setup celebration
 	useEffect(() => {
@@ -455,10 +455,7 @@ const Dashboard = () => {
 		queryKey: ["compliance-dashboard"],
 		queryFn: () => complianceAPI.getDashboard().then((res) => res.data),
 		staleTime: 60 * 1000,
-		enabled:
-			has_view_hosts &&
-			is_any_compliance_card_enabled &&
-			hasModule("compliance"),
+		enabled: has_view_hosts && is_any_compliance_card_enabled,
 	});
 
 	// Fetch patching dashboard only when at least one patching card is enabled
@@ -470,8 +467,7 @@ const Dashboard = () => {
 		queryFn: () => patchingAPI.getDashboard(),
 		staleTime: 30 * 1000,
 		refetchInterval: 30 * 1000,
-		enabled:
-			has_view_hosts && is_any_patching_card_enabled && hasModule("patching"),
+		enabled: has_view_hosts && is_any_patching_card_enabled,
 	});
 
 	// Fetch alerting data only when at least one alerting card is enabled

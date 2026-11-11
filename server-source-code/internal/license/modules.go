@@ -1,0 +1,136 @@
+package license
+
+import (
+	"context"
+	"slices"
+	"sync"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+// ModuleInfo describes a module the server knows.
+type ModuleInfo struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	EE          bool   `json:"ee"`
+}
+
+// LimitInfo describes a licence limit and how this server measures it.
+type LimitInfo struct {
+	Key      string
+	Label    string
+	Module   string
+	Usage    func(ctx context.Context, tx store.SeatTx) (int, error)
+	Consumes func(h *models.Host) bool
+	Mark     func(ctx context.Context, tx store.SeatTx, hostID string) error
+	Pooled   bool
+}
+
+var coreModules = []ModuleInfo{
+	{Key: "core", Label: "Core", Description: "Monitoring, patching, compliance, Docker, remote access, alerts, reports and integrations"},
+	{Key: "rdp", Label: "Remote desktop (RDP)"},
+}
+
+type registry struct {
+	mu      sync.RWMutex
+	modules []ModuleInfo
+	limits  []LimitInfo
+	uiFlags map[string]func(Entitlements) string
+}
+
+var reg = &registry{}
+
+// CoreModuleKeys returns the module keys core grants without a licence.
+func CoreModuleKeys() []string {
+	out := make([]string, 0, len(coreModules))
+	for _, m := range coreModules {
+		out = append(out, m.Key)
+	}
+	return out
+}
+
+func isCoreModule(key string) bool {
+	return slices.ContainsFunc(coreModules, func(m ModuleInfo) bool { return m.Key == key })
+}
+
+// RegisterModule adds a licensed module key; only ee.Register calls it.
+func RegisterModule(key, label, description string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if isCoreModule(key) || slices.ContainsFunc(reg.modules, func(m ModuleInfo) bool { return m.Key == key }) {
+		return
+	}
+	reg.modules = append(reg.modules, ModuleInfo{Key: key, Label: label, Description: description, EE: true})
+}
+
+// RegisterLimit adds a licence limit key; only ee.Register calls it.
+func RegisterLimit(l LimitInfo) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if slices.ContainsFunc(reg.limits, func(x LimitInfo) bool { return x.Key == l.Key }) {
+		return
+	}
+	reg.limits = append(reg.limits, l)
+}
+
+// RegisterUIFlag adds a server-computed value the frontend reads from entitlements.ui; only ee.Register calls it.
+func RegisterUIFlag(name string, fn func(Entitlements) string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.uiFlags == nil {
+		reg.uiFlags = map[string]func(Entitlements) string{}
+	}
+	reg.uiFlags[name] = fn
+}
+
+func uiFlags(e Entitlements) map[string]string {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	out := make(map[string]string, len(reg.uiFlags))
+	for name, fn := range reg.uiFlags {
+		out[name] = fn(e)
+	}
+	return out
+}
+
+// Catalogue returns every module this build knows, core first.
+func Catalogue() []ModuleInfo {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	out := append([]ModuleInfo{}, coreModules...)
+	return append(out, reg.modules...)
+}
+
+func knownModules() []string {
+	cat := Catalogue()
+	out := make([]string, 0, len(cat))
+	for _, m := range cat {
+		out = append(out, m.Key)
+	}
+	return out
+}
+
+func registeredLimits() []LimitInfo {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return append([]LimitInfo{}, reg.limits...)
+}
+
+func knownLimitKeys() []string {
+	ls := registeredLimits()
+	out := make([]string, 0, len(ls))
+	for _, l := range ls {
+		out = append(out, l.Key)
+	}
+	return out
+}
+
+func resetRegistryForTest() {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.modules = nil
+	reg.limits = nil
+	reg.uiFlags = nil
+}

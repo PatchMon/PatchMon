@@ -1,0 +1,17 @@
+// Package ee wires the PatchMon Enterprise modules into the server.
+package ee
+
+import (
+	"github.com/PatchMon/PatchMon/server-source-code/ee/macos"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+)
+
+// Register adds the Enterprise modules and limits to the licence registry and installs their hooks.
+func Register(lic *license.Service) {
+	macos.Register(lic)
+	license.RegisterModule("pmvas", "CVE scanning", "Vulnerability assessment per host")
+	license.RegisterModule("msp", "MSP mode", "Manage many customers from one server")
+	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: "CVE scanning hosts", Module: "pmvas"})
+	license.RegisterLimit(license.LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: "pmvas"})
+	license.RegisterLimit(license.LimitInfo{Key: "pmvas_lookups_month", Label: "CVE lookups per month", Module: "pmvas", Pooled: true})
+}

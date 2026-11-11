@@ -102,7 +102,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection.
-- **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, packages need permission to view packages, and Docker results appear only when the Docker module is enabled. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
+- **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
 
 ---
 
@@ -177,11 +177,11 @@ The settings menu groups pages into four sections, and only shows the pages your
 1. **User Management**: your own profile (everyone), users and roles, and social/SSO authentication
 2. **Host Management**: host groups (`can_manage_hosts`) and agent update behaviour
 3. **Integrations**: API integrations (auto-enrolment tokens) and AI Terminal
-4. **Server**: server URL, environment variables, branding, server version, and metrics
+4. **Server**: server URL, environment variables, branding, server version, metrics, and licence
 
 Some pages with more than one part, such as **Users** and **Roles** or **Agent Updates** and **Agent Version**, also show those parts as tabs at the top of the page.
 
-Some items only appear depending on your deployment or your edition. For example, **Server URL**, **Environment**, **Server Version** and **Metrics** are only shown on the self-hosted version, and features like **Roles** (custom RBAC), **Branding**, and **AI Terminal** are gated by the corresponding capability modules on paid tiers.
+Some items only appear depending on your deployment. For example, **Server URL**, **Environment**, **Server Version** and **Metrics** are only shown on the self-hosted version. **Roles**, **Branding** and **AI Terminal** are part of every edition, including Community.
 
 ---
 
@@ -190,7 +190,7 @@ Some items only appear depending on your deployment or your edition. For example
 | Page | Path | Purpose | Required permission |
 |---|---|---|---|
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
-| Roles | `/settings/roles` | Create and edit custom RBAC roles (Plus tier) | `can_manage_settings` + `rbac_custom` module |
+| Roles | `/settings/roles` | Create and edit custom RBAC roles | `can_manage_settings` |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
 | Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
 | OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on | `can_manage_settings` |
@@ -198,12 +198,13 @@ Some items only appear depending on your deployment or your edition. For example
 | Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
 | Agent Version | `/settings/agent-version` | Check and manage bundled agent binary versions | `can_manage_settings` |
 | API integrations | `/settings/integrations` | Auto-enrolment tokens, Proxmox LXC, getHomepage, etc. | `can_manage_settings` |
-| AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist (Max tier) | `can_manage_settings` + `ai` module |
+| AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist | `can_manage_settings` |
 | Server URL | `/settings/server-url` | Protocol, host, and port agents use to connect back | `can_manage_settings` |
 | Environment | `/settings/environment` | Read and edit server environment variables from the UI | `can_manage_settings` |
-| Branding | `/settings/branding` | Upload custom logo and favicon (Plus tier) | `can_manage_settings` + `custom_branding` module |
+| Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
 | Server Version | `/settings/server-version` | Show the running version; check for updates | `can_manage_settings` |
 | Metrics | `/settings/metrics` | Control the optional telemetry opt-in | `can_manage_settings` |
+| Licence | `/settings/licence` | Edition, licence status, limits and usage; add, renew or remove a licence | `can_manage_license` |
 
 Notifications, alert channels, alert settings, and patch management policies live outside the Settings area in 2.0, see [Where alerts and patch policies live](#where-alerts-and-patch-policies-live) below.
 
@@ -228,12 +229,11 @@ Users also get a one-click button to create an auto-enrolment-style API token sc
 #### Roles
 
 **Path:** `/settings/roles`
-**Requires:** `rbac_custom` module (Plus tier)
 
 The Roles editor is where custom roles are authored. A role is a named bundle of permission flags:
 
 - `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`
-- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_manage_automation`, `can_manage_docker`
+- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
 - `can_use_remote_access` (SSH terminal and RDP)
 
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
@@ -340,7 +340,7 @@ The profile uses the server URL from **Settings → Server URL** and your **Igno
 #### AI Terminal
 
 **Path:** `/settings/ai-terminal`
-**Requires:** `ai` module (Max tier)
+**Requires:** `can_manage_settings`
 
 Configure the AI provider used by the in-browser SSH terminal's assist feature. Supported providers: OpenAI, Anthropic, Google Gemini, OpenRouter. Credentials are encrypted at rest using `AI_ENCRYPTION_KEY` (see Environment Variables Reference). The page includes a "Test connection" button so you can confirm the key works before saving.
 
@@ -377,9 +377,9 @@ Full reference: PatchMon Environment Variables Reference.
 #### Branding
 
 **Path:** `/settings/branding`
-**Requires:** `custom_branding` module (Plus tier)
+**Requires:** `can_manage_settings`
 
-Upload a custom logo and favicon. The assets are stored in the database and served via `GET /api/v1/settings/logos/{type}`, so they live through container restarts without a persistent volume. Both dark-mode and light-mode variants can be uploaded separately. The read path is public (so the login page can show your branding before the user authenticates) but upload/reset are gated behind the `custom_branding` module.
+Upload a custom logo and favicon. The assets are stored in the database and served via `GET /api/v1/settings/logos/{type}`, so they live through container restarts without a persistent volume. Both dark-mode and light-mode variants can be uploaded separately. The read path is public, so the login page can show your branding before the user authenticates.
 
 Logos can be PNG, JPEG or SVG, up to 5 MB. SVG files are cleaned on upload: scripts, event handlers, embedded HTML, animation elements, external links and editor metadata (for example Inkscape or Illustrator data) are removed, and an SVG that is not well-formed XML is rejected with "Invalid SVG file". If your logo looks different after uploading, export it again as a plain SVG.
 
@@ -399,6 +399,51 @@ The **Show GitHub Version / Release Notes on Login Screen** toggle controls the 
 
 Opt-in anonymous telemetry. PatchMon sends a small heartbeat (server version, number of hosts, rough OS distribution) to the upstream metrics endpoint once a day. You can turn this off, regenerate your anonymous instance ID, or send a one-off payload immediately. See [Metrics and telemetry](#metrics-and-telemetry) for exactly what is sent.
 
+#### Licence {#licence}
+
+**Path:** `/settings/licence`
+**Requires:** `can_manage_license` (**Manage licence**)
+
+Shows which edition this server runs, the licence status, its limits and usage, and which modules are on. From here you add, renew or remove a PatchMon PRO licence.
+
+**What Community includes.** Without a licence PatchMon runs as **Community**: monitoring, patching and patch policies, compliance scanning, Docker, the SSH terminal and AI assist, alerts and notifications, custom roles, branding, SSO, reports, the API and integrations. Community has no host limit.
+
+**PRO modules.** The **macOS agent**, **CVE scanning** and **MSP mode** come only from a licence that includes them. Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it. PatchMon does not start patch runs, including queued and scheduled ones, on a host whose last report or check-in the licence refused.
+
+**Edition badge.** The badge next to the logo shows **PRO** when the licence holds a PRO module, including during the grace period and when it is read-only. Otherwise it shows **CE** (Community Edition).
+
+**macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers, or **Billing** in PatchMon Cloud for billing managers. Anyone else sees a message asking them to contact an administrator.
+
+The page shows:
+
+- **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, plan, expiry date and the over-limit mode.
+- **Hosts, last 30 days**, against the host limit that applies (the lower of the licence and, in PatchMon Cloud, your plan), and each licence limit with its usage, such as **macOS agents**. CVE scanning limits are shown but not yet enforced by this version; their label says **not enforced yet**.
+- **Included usage**: allowances counted by another service, such as **CVE lookups per month**, with the amount included in the licence, how much has been used, when it resets and how far over it is. Until the service reports usage, the page says **No usage reported yet**. PatchMon never blocks on these: when CVE lookups run out, scanning and assessment keep working and only new CVE details wait for the reset.
+- The server's **install ID**, with a copy button. A licence is bound to this ID. The install fingerprint sent to the licence service also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint but not the install ID.
+- **Modules**: each module with **On**, **Read-only** or **Locked**, and where it comes from.
+
+To add a licence, use one of the two tabs:
+
+- **Online**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
+- **Offline**: offline licence files are not available yet. This version ships no offline signing key, so **Upload licence file** refuses every offline licence file; use an online licence key. **Download licence request** already works.
+
+When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email.
+
+**Remove licence** turns the PRO modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.
+
+If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PATCHMON_LICENSE_FILE** and the licence cannot be changed here. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**; plan changes are made in **Billing**. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
+
+**When a licence ends.** After the expiry date the licence enters its grace period and everything keeps working. When grace ends, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
+
+**Over a limit.** A licence counts as a seat every host active in the last 30 days (a pending host counts from when it was created), plus any deleted machine that reported in the last 30 days. Re-enrolling a deleted machine within those 30 days does not take a new seat. A host that has not reported for 30 days (or a pending host older than 30 days) gives up its seat; when it reports again it needs a free seat, like a new host. What happens over a limit depends on the licence's over-limit mode, shown on the page:
+
+| Mode | New hosts | Existing hosts |
+|---|---|---|
+| **Warn and keep enrolling** | Accepted. A banner tells users with **Manage licence** how far over the limit you are. | Keep working |
+| **Block new hosts** | Refused with HTTP 402 (`host_limit_reached`, or `module_limit_reached` for a module limit such as macOS agents) | Keep working |
+
+Remove hosts you no longer use, or contact us to raise the limit. On PatchMon Cloud, the host limit of your plan always refuses new hosts once reached.
+
 ---
 
 ### Where Alerts and Patch Policies Live
@@ -406,7 +451,7 @@ Opt-in anonymous telemetry. PatchMon sends a small heartbeat (server version, nu
 In 1.4.x these lived inside Settings. In 2.0 they've moved to more natural homes:
 
 - **Alerts (Open alerts, History)**: `/reporting` → **Alerts** tab
-- **Alert Lifecycle** `/reporting` → **Alert Lifecycle** tab (retention, auto-resolve, cleanup jobs) → **Alert Lifecycle** tab (requires `alerts_advanced` module, Plus tier)
+- **Alert Lifecycle**: `/reporting` → **Alert Lifecycle** tab (retention, auto-resolve, cleanup jobs)
 - **Destinations** (SMTP, webhook, ntfy): `/reporting` → **Destinations** tab
 - **Event Rules** (routing alerts to destinations): `/reporting` → **Event Rules** tab
 - **Delivery Log**: `/reporting` → **Delivery Log** tab
@@ -433,9 +478,9 @@ docker compose restart server
 
 Most Environment page settings (rate limits, password policy, lockout and session timeouts, body limits) are re-resolved on every request and don't require a restart. The confirmation shown after saving tells you which case you are in.
 
-#### "Branding / AI Terminal / Roles is greyed out"
+#### "A Mac cannot enrol" or "the Licence page is missing"
 
-These are paid-tier features. Self-hosted users on the free tier see them in the sidebar but can't click through; clicking redirects to an upgrade page. If you're on a paid tier and still see them as locked, click **Settings → My Profile → Subscription** to confirm the module is listed under your enabled modules.
+macOS agents need a licence with the macOS module; see [Licence](#licence). The **Licence** page only appears for roles with `can_manage_license` (**Manage licence**), which `superadmin` and `admin` have by default.
 
 ---
 
@@ -519,8 +564,8 @@ If you have no groups yet, this section is empty. Create groups first from **Set
 
 Two toggles:
 
-- **Docker**: enables container, image, volume, and network discovery via the Docker socket. Requires the `docker` module on your plan.
-- **Compliance**: enables OpenSCAP CIS benchmark scanning. Requires the `compliance` module on your plan.
+- **Docker**: enables container, image, volume, and network discovery via the Docker socket.
+- **Compliance**: enables OpenSCAP CIS benchmark scanning.
 
 These toggles write the initial `docker_enabled` / `compliance_enabled` state on the host record. The agent picks them up on its first connection and updates `config.yml` accordingly. If you're not sure, leave them off; you can switch them on later from the Host Detail → Integrations tab. See [Enabling Docker Integration](#enabling-docker-integration).
 
@@ -555,6 +600,8 @@ On Windows the command is a PowerShell snippet that downloads the installer via 
 The Windows command must be run in an **elevated PowerShell** (Run as Administrator).
 
 #### macOS hosts (alpha) {#adding-a-macos-host}
+
+Macs need a PatchMon PRO licence with the macOS module. Without it, PatchMon refuses to create the Mac's host record and shows a message that this needs the macOS agent module, with a link to **Licence** settings for users who can manage the licence. See [Licence](#licence).
 
 For a Mac, step 3 shows three install methods instead of one command. The wizard starts waiting for the agent as soon as this step opens and moves on by itself when the agent connects, so you do not need to copy anything to reach the waiting screen.
 
@@ -776,10 +823,10 @@ The tab strip is context-aware. Some tabs only appear under certain conditions:
 | **Notes** | Yes | Free-text notes. |
 | **Integrations** | Yes | Per-host Docker / Compliance toggles. |
 | **Reporting** | Conditional | Hidden when global alerts are off. |
-| **Docker** | Conditional | Only when the host has reported a working Docker integration. Gated by the `docker` module; shows a PLUS badge if your plan doesn't have it. |
-| **Patching** | Yes | Gated by the `patching` module; shows a tier badge if your plan doesn't have it. |
-| **Compliance** | Conditional | Only when the host has reported the compliance integration. Gated by the `compliance` module. |
-| **Terminal** | Yes | Browser-based SSH. Windows hosts need OpenSSH Server enabled. Gated by the `ssh_terminal` module. |
+| **Docker** | Conditional | Only when the host has reported a working Docker integration. |
+| **Patching** | Yes | |
+| **Compliance** | Conditional | Only when the host has reported the compliance integration. |
+| **Terminal** | Yes | Browser-based SSH. Windows hosts need OpenSSH Server enabled. |
 | **RDP** | Windows hosts only | Browser-based RDP via Guacamole. Gated by the `rdp` module. |
 
 Each tab below is described as what you see and what you can do.
@@ -915,8 +962,6 @@ Sub-tabs: **Stacks**, **Containers**, **Images**, **Volumes**, **Networks**. Eac
 
 The containers and images lists show an update status for each row, and users with `can_manage_hosts` get a **Check for updates** button that runs the image update check on this host straight away. See [Image Update Checks](#image-update-checks).
 
-Requires the `docker` module to be enabled on your plan. Plans without the module show a tier badge on the tab and an upgrade prompt inside.
-
 ### Patching
 
 Per-host patch run history and trigger point. Shows:
@@ -926,15 +971,11 @@ Per-host patch run history and trigger point. Shows:
 - Inline output for completed runs.
 - The **Patch all** button at the top of the Host Detail page is the quick way to start a new run scoped to this host.
 
-Requires the `patching` module. The tab displays a tier badge when unavailable.
-
 ### Compliance (conditional)
 
 Appears when the compliance integration has been set up and at least one scan has run. Shows the latest benchmark results, failed rules with remediation guidance, and history. The agent installs OpenSCAP automatically when the integration is enabled; this tab surfaces that install's progress plus scan output.
 
 On a Mac the tab shows NIST mSCP results. There is no scanner to install, the profile picker lists the mSCP baselines (CIS Level 1 and 2 via the NIST mSCP mapping, NIST 800-53r5, NIST 800-171, CMMC, DISA STIG), and results are report-only.
-
-Requires the `compliance` module.
 
 ### Terminal
 
@@ -947,7 +988,7 @@ Browser-based SSH session to the host, proxied through the agent. No inbound por
 
 On a Mac the connection form shows a **Connecting to a Mac** panel: turn on Remote Login, enable the agent's SSH proxy, and sign in with your macOS user name. See [Web SSH Terminal](#web-ssh-terminal).
 
-Gated by the `ssh_terminal` module. The agent-side `ssh-proxy-enabled` switch in `config.yml` must also be on. This is **not** a UI toggle, due to its security implications. See the SSH section of Agent Configuration Reference.
+The agent-side `ssh-proxy-enabled` switch in `config.yml` must be on. This is **not** a UI toggle, due to its security implications. See the SSH section of Agent Configuration Reference.
 
 On Windows hosts the tab connects to the Windows OpenSSH Server, which is not enabled by default. See [Windows hosts](#web-ssh-terminal-windows).
 
@@ -1541,22 +1582,15 @@ Patching in 2.0 is a first-class module rather than a side-feature. Runs are per
 
 ---
 
-### Module Gate
+### Availability
 
-Both halves of the feature are gated by a capability module. If the module is not enabled on your plan, the relevant UI appears locked with an "Upgrade required" placeholder and the corresponding API routes reject the request.
-
-| UI area | Required module |
-|---|---|
-| Patching dashboard, Runs & History, trigger a patch run, approve, stop, retry | `patching` |
-| Policies tab, policy assignments, exclusions, scheduled runs | `patching_policies` |
-
-Fleet-wide the Patching page is hidden from the sidebar when `patching` is not enabled. The Policies tab inside the page is shown with a tier badge when `patching` is enabled but `patching_policies` is not.
+Patching and patch policies are part of every edition, including Community. Patching Macs needs a PatchMon PRO licence with the macOS module; without it, a patch run on a Mac is refused with HTTP 402. See [Licence](#licence).
 
 ---
 
 ### Who Can Use It
 
-Patching uses two RBAC permissions on top of the module gate:
+Patching uses two RBAC permissions:
 
 | Action | Permission | Route pattern |
 |---|---|---|
@@ -1873,7 +1907,7 @@ The terminal pane on Run Detail shows Windows Update and winget progress instead
 
 #### macOS patching (alpha) {#macos-patching}
 
-macOS hosts are patched from the same places as other hosts: Host Detail, the Packages page and the Patch wizard. macOS support is in alpha.
+macOS hosts are patched from the same places as other hosts: Host Detail, the Packages page and the Patch wizard. macOS support is in alpha and needs a PatchMon PRO licence with the macOS module; see [Licence](#licence).
 
 ##### What can be patched
 
@@ -1944,7 +1978,7 @@ PatchMon never restarts a Mac. After a real run the agent sends a fresh inventor
 There are two ways into patching from the left-hand navigation:
 
 1. **Patching** (top-level sidebar item): the fleet-wide view. This is the page described in [Running a Patch](#running-a-patch), [Patch Policies and Scheduling](#patch-policies-and-scheduling), and [Patch History and Live Logs](#patch-history-and-live-logs).
-2. **Hosts → *select a host* → Patching tab**: the per-host view. Start a **Patch all** run for that host, watch its packages list, open any previous patch run for this host. The tab is hidden when the `patching` module is disabled.
+2. **Hosts → *select a host* → Patching tab**: the per-host view. Start a **Patch all** run for that host, watch its packages list, open any previous patch run for this host.
 
 You can also enter the Patching UI from:
 
@@ -1984,7 +2018,7 @@ See [Running a Patch](#running-a-patch) for the step-by-step operator walkthroug
 
 This page walks you through starting a patch run from the PatchMon web UI, from the initial click through dry-run validation, approval and live log streaming, to the final "patched" state. Everything here happens in the browser against a logged-in session.
 
-Assumes you have the `patching` module enabled and the `can_manage_patching` permission. If the action buttons are missing, see [Patching Overview](#patching-overview) for the permission matrix.
+Assumes you have the `can_manage_patching` permission. If the action buttons are missing, see [Patching Overview](#patching-overview) for the permission matrix.
 
 ---
 
@@ -2208,7 +2242,7 @@ PatchMon allows one queued, validating or running patch run per host at a time, 
 
 ### Related Documentation
 
-- [Patching Overview](#patching-overview): the three core concepts, module gates, and supported OS coverage.
+- [Patching Overview](#patching-overview): the three core concepts, availability, and supported OS coverage.
 - [Patch Policies and Scheduling](#patch-policies-and-scheduling): control when approved runs actually fire.
 - [Patch History and Live Logs](#patch-history-and-live-logs): the Runs & History table, filtering, and deeper dive into the live log stream.
 - Managing the PatchMon Agent: agent CLI, service management, and troubleshooting connection issues.
@@ -2225,18 +2259,16 @@ This page walks through the policy model, how effective policies are resolved, t
 
 ---
 
-### Module Gate and Permissions
+### Permissions
 
-Patch policies are gated by the `patching_policies` capability module, which is separate from the base `patching` module. A deployment with `patching` enabled but not `patching_policies` can still trigger patch runs; they just run immediately and cannot be scheduled through a policy.
+Patch policies are part of every edition, including Community.
 
-| Action | Required module | Required permission |
-|---|---|---|
-| View policies and their assignments | `patching_policies` | `can_view_hosts` |
-| Create, edit, delete policies | `patching_policies` | `can_manage_patching` |
-| Add or remove policy assignments (host / host group) | `patching_policies` | `can_manage_patching` |
-| Add or remove host exclusions | `patching_policies` | `can_manage_patching` |
-
-If `patching_policies` is not enabled, the **Policies** tab on the Patching page is shown with an "Upgrade required" placeholder and a tier badge.
+| Action | Required permission |
+|---|---|
+| View policies and their assignments | `can_view_hosts` |
+| Create, edit, delete policies | `can_manage_patching` |
+| Add or remove policy assignments (host / host group) | `can_manage_patching` |
+| Add or remove host exclusions | `can_manage_patching` |
 
 ---
 
@@ -2675,8 +2707,6 @@ The PatchMon agent includes an optional **Docker integration** that discovers co
 
 This page covers what the integration does, how to enable it per host from the PatchMon UI, what the agent needs on the host, how `config.yml` reflects the toggle, and what to check when the integration doesn't report.
 
-**Module gate:** The Docker views (`/docker/*` routes, Docker tabs on Host Detail) require the `docker` module to be enabled on your plan. Plans without the module show a tier badge on the Docker tab and an upgrade prompt when you navigate to `/docker`.
-
 **Permission required:** `can_manage_hosts` to toggle the integration; `can_view_hosts` to see the resulting inventory.
 
 ### What the Integration Does
@@ -2849,10 +2879,6 @@ Back in the UI, on the Host Detail page, click **Fetch Report**. The agent colle
 #### 6. Refresh integration status
 
 On the **Integrations** tab, the **Refresh Status** button asks the agent to report its current integration readiness state. Useful after installing Docker, fixing socket permissions, or starting the Docker service.
-
-#### 7. Module gate
-
-If the Docker tab shows a tier badge instead of content, the `docker` module is not enabled on your plan. Contact your PatchMon administrator to enable it on the subscription plan.
 
 ### Related Pages
 
@@ -3133,27 +3159,19 @@ Compliance scanning evaluates your hosts against published security benchmarks: 
 
 Scanning is performed by the PatchMon agent on each host, not by the server. The agent runs the scanner locally, parses the output, and submits structured results back to the server via `POST /api/v1/compliance/scans`. The server aggregates the data into dashboards and rule views.
 
-This page covers the overall model: what the scanners are, how SSG content is delivered in 2.0, the module gate, and the permission matrix. For walkthroughs of actually running scans and reading results, see [Running Compliance Scans](#running-compliance-scans) and [Results and Remediation](#results-and-remediation).
+This page covers the overall model: what the scanners are, how SSG content is delivered in 2.0, and the permission matrix. For walkthroughs of actually running scans and reading results, see [Running Compliance Scans](#running-compliance-scans) and [Results and Remediation](#results-and-remediation).
 
 ---
 
-### Module Gate
+### Availability
 
-All compliance UI and API routes are gated by the `compliance` capability module. Some plans (smaller tiers) do not include compliance at all; on those plans the **Security Compliance** sidebar item is hidden and the corresponding API endpoints return 403.
-
-| UI area | Required module |
-|---|---|
-| Security Compliance page (all tabs) | `compliance` |
-| Host Detail → Compliance tab | `compliance` |
-| Compliance-related per-host settings (mode, scanner toggles, default profile) | `compliance` |
-
-If the module is disabled, the Host Detail page shows an "Upgrade required" placeholder in the Compliance tab and the dashboard hides compliance cards.
+Compliance scanning is part of every edition, including Community.
 
 ---
 
 ### Permission Matrix
 
-Compliance uses three RBAC permissions on top of the module gate. Each API route applies a specific combination:
+Compliance uses three RBAC permissions. Each API route applies a specific combination:
 
 | Action | Required permission | Example route |
 |---|---|---|
@@ -3305,7 +3323,7 @@ There are three ways in:
 
 1. **Security Compliance** (top-level sidebar): the fleet-wide view. Five tabs: Overview (dashboard), Hosts (per-host table with scan controls), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content).
 2. **Hosts → select a host → Compliance tab**: per-host drill-down with the same scan controls, latest scan summary, rule breakdown by status / severity / section, and a per-rule remediation action.
-3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied. Hidden when the `compliance` module is disabled.
+3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied.
 
 The top of every compliance view has five status cards: Total hosts, Compliant, Warning, Critical, Never scanned. Clicking "Never scanned" filters the Hosts tab to just the never-scanned subset so you can fix coverage gaps.
 
@@ -3352,7 +3370,7 @@ The `GET /compliance/scans/stalled` endpoint lets you see which scans are about 
 
 ## Chapter 15: Running Compliance Scans {#running-compliance-scans}
 
-This page covers how to trigger a compliance scan, watch it progress, cancel it if needed, and set up scheduled scans across the fleet. All actions are from the web UI; everything runs against a logged-in session with the `compliance` module enabled.
+This page covers how to trigger a compliance scan, watch it progress, cancel it if needed, and set up scheduled scans across the fleet. All actions are from the web UI; everything runs against a logged-in session.
 
 You need `can_manage_compliance` to trigger, cancel, or install scanners; `can_view_reports` to watch progress without changing anything; and `can_manage_hosts` to change per-host compliance mode or scanner toggles.
 
@@ -3624,7 +3642,7 @@ Server-side scan triggers are not individually rate-limited beyond the general-a
 
 ### Related Documentation
 
-- [Compliance Overview](#compliance-overview): module gate, permissions, scanner architecture, bundled SSG content.
+- [Compliance Overview](#compliance-overview): availability, permissions, scanner architecture, bundled SSG content.
 - [Results and Remediation](#results-and-remediation): what to do with scan results once they land.
 - Docker Monitoring: the Docker integration you need for Docker Bench scans.
 - Managing the PatchMon Agent: diagnostics and the Apply Pending Config flow used to push compliance settings.
@@ -3866,7 +3884,7 @@ A typical compliance cycle in PatchMon looks like:
 
 ### Related Documentation
 
-- [Compliance Overview](#compliance-overview): scanner architecture, permissions, module gate.
+- [Compliance Overview](#compliance-overview): scanner architecture, permissions, availability.
 - [Running Compliance Scans](#running-compliance-scans): triggering, cancelling, scheduling, stuck-scan handling.
 - Docker Monitoring: the Docker integration prerequisite for Docker Bench scans.
 - Alerts and Notifications: routing `compliance_scan_completed` and `compliance_scan_failed` events to your destinations.
@@ -3935,7 +3953,7 @@ Alerts are managed from **Reporting** in the main navigation. The page has a fix
 |-----|---------|
 | **Overview** | Dashboards: alerts by severity, volume trend, alerts by type, recent alerts, responder workload, deliveries by destination |
 | **Alerts** | The filterable table of open and historical alerts |
-| **Alert Lifecycle** | Per-type configuration (gated by the `alerts_advanced` module) |
+| **Alert Lifecycle** | Per-type configuration |
 | **Destinations** | Notification destinations (SMTP, webhook, ntfy, internal) |
 | **Event Rules** | Routing rules that fan events out to destinations |
 | **Scheduled Reports** | Cron-scheduled fleet reports delivered to destinations |
@@ -4026,7 +4044,7 @@ The number of selected alerts is shown on the left. Use the checkbox in the tabl
 
 ### Per-alert-type configuration
 
-Each alert type has its own row in **Reporting → Alert Lifecycle**. This tab is gated by the `alerts_advanced` module; plans without it show an upgrade prompt here.
+Each alert type has its own row in **Reporting → Alert Lifecycle**.
 
 Each row exposes:
 
@@ -4966,9 +4984,9 @@ If a saved model has since been retired by its provider, PatchMon uses that prov
 
 Pick one provider per PatchMon deployment. To change providers, edit the AI settings. The API key is cleared automatically when you switch, and you'll be asked to enter a new one for the new provider.
 
-### Module gate
+### Availability
 
-The AI assistant is part of the **ai** capability module (also referred to as **ai_assist** in some settings). If your subscription does not include the AI module, the settings page is visible but cannot be enabled. Ask your account administrator if the AI features are missing entirely from your instance.
+The AI assistant is part of every edition, including Community. You supply your own provider API key.
 
 ### Permissions
 
@@ -5174,6 +5192,7 @@ Organisation-wide control.
 | `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping |
 | `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO (the provider and role mapping also need `can_manage_superusers`), AI, alert config, enrollment tokens |
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
+| `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence, and start a trial. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_export_data` | Export Data | Download and export data and reports |
 
 > **Billing:** On PatchMon Cloud there is also a `can_manage_billing` permission that governs access to the Billing page. On self-hosted instances this permission exists in the schema but the Billing page is not enabled by default.
@@ -5193,8 +5212,6 @@ Each column header also shows an `n/N` counter showing the number of permissions
 ### Creating a Custom Role
 
 Custom roles let you tailor the permission set beyond the built-in five.
-
-> **Availability:** The **Add Role** button is only shown when the `rbac_custom` module is enabled on your PatchMon deployment. On self-hosted installs this module is typically enabled by default; on PatchMon Cloud it depends on your plan. If you don't see **Add Role** and the URL `https://patchmon.example.com/settings/roles` shows a "Not Available" screen, the module isn't enabled on your plan.
 
 To create one:
 
@@ -5399,11 +5416,10 @@ Changing a role revokes all existing sessions, but the user's browser may still 
 
 #### "Add User" / "Add Role" button is missing
 
-Three possible causes:
+Two possible causes:
 
 1. **Your role doesn't have `can_manage_settings` or `can_view_users`.** Check `/settings/users`: if the page is empty or you get a Forbidden, your role lacks the view permission.
 2. **OIDC role sync is on.** See [When OIDC Role Sync Is Enabled](#when-oidc-role-sync-is-enabled).
-3. **The `rbac_custom` module is not enabled.** This only affects the **Add Role** button on the Roles tab. Custom role creation is a gated feature. The **Add User** button on the Users tab is always available when the other two conditions are met.
 
 ---
 

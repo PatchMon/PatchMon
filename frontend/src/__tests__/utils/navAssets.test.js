@@ -1,13 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { buildAssetNavItems } from "../../utils/navAssets";
 
-const build = (flags = {}, modules = ["docker"]) =>
+const build = (flags = {}) =>
 	buildAssetNavItems({
 		canViewHosts: () => !!flags.hosts,
 		canViewPackages: () => !!flags.packages,
 		canViewReports: () => !!flags.reports,
-		hasModule: (name) => modules.includes(name),
-		getRequiredTier: (name) => `tier-${name}`,
 	});
 
 const names = (items) => items.map((item) => item.name);
@@ -51,13 +49,9 @@ describe("buildAssetNavItems", () => {
 		expect(names(items)).toEqual(["Inventory", "Docker"]);
 	});
 
-	it("carries plan-lock fields when the docker module is missing", () => {
-		const [docker] = build({ reports: true }, []);
-		expect(docker.lockedModule).toBe("docker");
-		expect(docker.lockedTier).toBe("tier-docker");
-		const [unlocked] = build({ reports: true });
-		expect(unlocked.lockedModule).toBeNull();
-		expect(unlocked.lockedTier).toBeNull();
+	it("never marks Docker as plan-locked", () => {
+		const [docker] = build({ reports: true });
+		expect(docker.lockedModule).toBeUndefined();
 	});
 
 	it("never sets a new flag", () => {

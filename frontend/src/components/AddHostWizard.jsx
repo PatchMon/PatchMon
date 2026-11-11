@@ -14,6 +14,8 @@ import { useEffect, useRef, useState } from "react";
 import { DiWindows } from "react-icons/di";
 import { SiApple, SiFreebsd, SiLinux } from "react-icons/si";
 import { Link, useNavigate } from "react-router-dom";
+import { useAuth } from "../contexts/AuthContext";
+import { useMacLicenceGate } from "../hooks/useMacLicenceGate";
 import {
 	adminHostsAPI,
 	dashboardAPI,
@@ -21,14 +23,15 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { MSCP_SCANNER_LABEL } from "../utils/complianceProfiles";
+import { isLicenseLimitError, LICENCE_SETTINGS_PATH } from "../utils/license";
 import {
 	MAC_TOOLS_HINT,
 	MAC_TOOLS_LABEL,
 	MACOS_PLATFORM,
 } from "../utils/macosAgent";
 import { invalidateHostScope } from "../utils/queryScopes";
-import MacOSPackageInstall from "./macos/MacOSPackageInstall";
-import OptionToggle from "./macos/OptionToggle";
+import NoLicenceBadge from "./licence/NoLicenceBadge";
+import { MacOSPackageInstall, OptionToggle } from "./macos/lazy";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import AlphaBadge from "./ui/AlphaBadge";
 import ModalPortal from "./ui/ModalPortal";
@@ -69,6 +72,8 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	});
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [error, setError] = useState("");
+	const [licenceLimitHit, setLicenceLimitHit] = useState(false);
+	const { canManageLicense } = useAuth();
 	const [createdHost, setCreatedHost] = useState(null);
 	const [plaintextApiKey, setPlaintextApiKey] = useState(null);
 	const [connectionStage, setConnectionStage] = useState("waiting");
@@ -79,6 +84,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const transitionTimeoutRef = useRef(null);
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
+	const macGate = useMacLicenceGate();
 
 	const { data: hostGroups } = useQuery({
 		queryKey: ["hostGroups"],
@@ -268,6 +274,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		e.preventDefault();
 		setIsSubmitting(true);
 		setError("");
+		setLicenceLimitHit(false);
 		try {
 			const response = await adminHostsAPI.create({
 				...formData,
@@ -288,6 +295,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 			else if (err.response?.data?.error)
 				errorMessage = err.response.data.error;
 			else if (err.message) errorMessage = err.message;
+			setLicenceLimitHit(isLicenseLimitError(err));
 			setError(errorMessage);
 		} finally {
 			setIsSubmitting(false);
@@ -338,9 +346,25 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		setWindowsUseCurl(false);
 		setMacTools(true);
 		setError("");
+		setLicenceLimitHit(false);
 	};
 
 	if (!isOpen) return null;
+
+	const sendToMacLicence = () => {
+		if (macGate.redirect()) {
+			resetWizard();
+			onClose();
+		}
+	};
+
+	const chooseMac = () => {
+		if (macGate.locked) {
+			sendToMacLicence();
+			return;
+		}
+		setPlatform(MACOS_PLATFORM);
+	};
 
 	const currentStepKey = Math.min(step, 4);
 	const stepIndicator = (
@@ -426,7 +450,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							</button>
 							<button
 								type="button"
-								onClick={() => setPlatform(MACOS_PLATFORM)}
+								onClick={chooseMac}
 								className={`flex flex-col items-center justify-center p-6 rounded-lg border-2 transition-all ${
 									platform === MACOS_PLATFORM
 										? "border-primary-500 bg-primary-50 dark:bg-primary-900/30"
@@ -435,13 +459,23 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							>
 								<SiApple className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
 								<span className="text-sm font-medium">macOS</span>
-								<AlphaBadge className="mt-1" />
+								{macGate.locked ? (
+									<NoLicenceBadge className="mt-1" />
+								) : (
+									<AlphaBadge className="mt-1" />
+								)}
 							</button>
 						</div>
 						<div className="flex justify-end pt-2">
 							<button
 								type="button"
-								onClick={() => setStep(2)}
+								onClick={() => {
+									if (macGate.locked && platform === MACOS_PLATFORM) {
+										sendToMacLicence();
+										return;
+									}
+									setStep(2);
+								}}
 								className="btn-primary px-6 py-3 min-h-[44px]"
 							>
 								Next
@@ -564,6 +598,15 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 								<p className="text-sm text-danger-700 dark:text-danger-300">
 									{error}
 								</p>
+								{licenceLimitHit && canManageLicense() && (
+									<Link
+										to={LICENCE_SETTINGS_PATH}
+										onClick={onClose}
+										className="mt-2 inline-flex min-h-[44px] items-center text-sm font-medium text-danger-800 underline dark:text-danger-200 md:min-h-0"
+									>
+										Open Licence settings
+									</Link>
+								)}
 							</div>
 						)}
 						<div className="flex justify-between pt-2">

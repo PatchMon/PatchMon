@@ -86,6 +86,7 @@ func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *
 			notifications.QueueNotifications: 2,
 			QueueScheduledReports:            1,
 			QueueMetricsSend:                 1,
+			QueueLicense:                     1,
 		},
 	})
 
@@ -114,6 +115,9 @@ type MuxOpts struct {
 	// Same restart-free pattern as GetPatchRunStallTimeoutMin. If nil, the
 	// worker falls back to 30.
 	GetAgentReportsRetentionDays func() int
+	LicenseSweep                 LicenseSweepFunc
+	LicenseRefresh               LicenseRefreshFunc
+	PatchGuard                   PatchGuardFunc
 }
 
 // Mux returns a ServeMux with all handlers registered.
@@ -153,7 +157,9 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeRunScan, wrap(TypeRunScan, NewRunScanHandler(registry, db, opts.PoolCache, complianceStore, integrationStatusStore, log)))
 	mux.Handle(TypeInstallComplianceTools, wrap(TypeInstallComplianceTools, NewInstallComplianceToolsHandler(registry, db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
 	patchRunsStore := store.NewPatchRunsStore(&hostctx.DBResolver{Default: db})
-	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log)))
+	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard)))
+	mux.Handle(TypeLicenseSweep, wrap(TypeLicenseSweep, NewLicenseSweepHandler(db, opts.PoolCache, opts.LicenseSweep, opts.QueueClient, log)))
+	mux.Handle(TypeLicenseRefresh, wrap(TypeLicenseRefresh, NewLicenseRefreshHandler(db, opts.PoolCache, opts.LicenseRefresh)))
 	mux.Handle(TypeMetricsSend, wrap(TypeMetricsSend, NewMetricsSendHandler(db, opts.PoolCache, opts.ServerVersion, log)))
 	return mux
 }
@@ -310,6 +316,10 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	}
 
 	metricsSendTask := asynq.NewTask(TypeMetricsSend, nil)
+	licenseSweepTask := asynq.NewTask(TypeLicenseSweep, nil)
+	if _, err := scheduler.Register("*/15 * * * *", licenseSweepTask, asynq.Queue(QueueLicense), asynq.Unique(14*time.Minute), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
 	if _, err := scheduler.Register("0 6 * * *", metricsSendTask, asynq.Queue(QueueMetricsSend), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err
 	}

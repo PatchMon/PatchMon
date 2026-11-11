@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -132,7 +133,7 @@ func TestCreateEnrolledHost_DuplicateGuard(t *testing.T) {
 			if friendlyName == "" {
 				friendlyName = "web-01"
 			}
-			host, apiKey, ok := h.createEnrolledHost(context.Background(), rec, friendlyName, tt.machineID, nil, "token-1")
+			host, apiKey, ok := h.createEnrolledHost(context.Background(), rec, friendlyName, tt.machineID, nil, "token-1", nil)
 
 			if got := len(fake.lookups); got != tt.wantLookups {
 				t.Fatalf("lookups = %d, want %d", got, tt.wantLookups)
@@ -181,5 +182,22 @@ func TestCreateEnrolledHost_DuplicateGuard(t *testing.T) {
 				t.Fatalf("enrolment_token_id = %v, want token-1", host.EnrolmentTokenID)
 			}
 		})
+	}
+}
+
+func TestEnrolPlatformMarksMacs(t *testing.T) {
+	cases := map[string]bool{
+		`{"os_info":"macOS 15.1"}`:           true,
+		`{"os_info":"Darwin 24.1"}`:          true,
+		`{"os_info":"Ubuntu 24.04.1 LTS"}`:   false,
+		`{"os_info":"FreeBSD 14.1-RELEASE"}`: false,
+		`{}`:                                 false,
+		`not json`:                           false,
+	}
+	for in, mac := range cases {
+		got := enrolPlatform(json.RawMessage(in))
+		if (got != nil && *got == "darwin") != mac {
+			t.Errorf("enrolPlatform(%s) = %v, want mac=%v", in, got, mac)
+		}
 	}
 }

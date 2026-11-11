@@ -1,4 +1,5 @@
 import {
+	BadgeCheck,
 	BellRing,
 	Bot,
 	Boxes,
@@ -177,6 +178,13 @@ export const PERMISSION_GROUPS = [
 				label: "Manage Notifications",
 				description: "Configure notification destinations and routing rules",
 				icon: Send,
+			},
+			{
+				key: "can_manage_license",
+				label: "Manage licence",
+				description:
+					"Activate, upload, refresh and remove the licence, and start a trial",
+				icon: BadgeCheck,
 			},
 			{
 				key: "can_export_data",

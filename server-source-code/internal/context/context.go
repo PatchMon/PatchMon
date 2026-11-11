@@ -2,10 +2,8 @@ package context
 
 import (
 	stdctx "context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -144,48 +142,4 @@ func keyPrefixForLog(key string) string {
 		return key[:i]
 	}
 	return key
-}
-
-// HasModule checks whether the context entry includes the given module.
-// Returns true if: no entry in context (single-context mode), or entry.Modules is nil (all allowed),
-// or entry.Modules is "*" (wildcard = all modules), or the module is present in the comma-separated
-// Modules list.
-func HasModule(ctx stdctx.Context, module string) bool {
-	entry := EntryFromContext(ctx)
-	if entry == nil {
-		return true // single-context mode - no restrictions
-	}
-	if entry.Modules == nil {
-		return true // nil = all modules allowed
-	}
-	modules := strings.TrimSpace(*entry.Modules)
-	if modules == "" || modules == "*" {
-		return true // wildcard or empty string = all modules allowed
-	}
-	for _, m := range strings.Split(modules, ",") {
-		if strings.TrimSpace(m) == module {
-			return true
-		}
-	}
-	return false
-}
-
-// RequireModule returns middleware that checks if the context's package includes
-// the given module. Returns 403 if the module is not enabled.
-// In single-context mode (no entry in context), the request is always allowed.
-func RequireModule(module string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !HasModule(r.Context(), module) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"error": "module not available in your plan",
-					"code":  "module_not_available",
-				})
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
 }
