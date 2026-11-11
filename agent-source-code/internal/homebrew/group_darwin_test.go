@@ -21,7 +21,8 @@ func shRunner(t *testing.T) *brewRunner {
 
 func startChild(ctx context.Context, t *testing.T) (wait func() error, child int) {
 	t.Helper()
-	cmd := shRunner(t).command(ctx, "-c", "sleep 60 & echo $!; wait")
+	cmd, release := shRunner(t).command(ctx, "-c", "sleep 60 & echo $!; wait")
+	t.Cleanup(release)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -91,8 +92,25 @@ func TestStopAllKillsRunningGroups(t *testing.T) {
 	if !Stopping() {
 		t.Fatal("Stopping is false after StopAll")
 	}
-	cmd := shRunner(t).command(context.Background(), "-c", "sleep 60")
+	cmd, release := shRunner(t).command(context.Background(), "-c", "sleep 60")
+	defer release()
 	if err := cmd.Run(); err == nil {
 		t.Fatal("a command started after StopAll ran")
+	}
+}
+
+func TestReleaseFreesTheEntryWithoutAContextEnd(t *testing.T) {
+	before := live.count()
+	cmd, release := shRunner(t).command(context.Background(), "-c", "exit 0")
+	if live.count() != before+1 {
+		t.Fatalf("command not tracked: %d entries, want %d", live.count(), before+1)
+	}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	release()
+	if got := live.count(); got != before {
+		t.Fatalf("%d entries after release, want %d", got, before)
 	}
 }

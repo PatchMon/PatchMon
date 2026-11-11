@@ -120,8 +120,8 @@ func (r *brewRunner) env() []string {
 	}
 }
 
-func (r *brewRunner) command(ctx context.Context, args ...string) *exec.Cmd {
-	ctx = live.track(ctx)
+func (r *brewRunner) command(ctx context.Context, args ...string) (*exec.Cmd, func()) {
+	ctx, release := live.track(ctx)
 	cmd := exec.CommandContext(ctx, r.path, args...)
 	cmd.Env = r.env()
 	cmd.Dir = r.home
@@ -136,7 +136,7 @@ func (r *brewRunner) command(ctx context.Context, args ...string) *exec.Cmd {
 		}
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	return cmd
+	return cmd, release
 }
 
 // brew runs in its own process group, so launchd no longer kills it with the
@@ -150,24 +150,32 @@ type liveCommands struct {
 
 var live = &liveCommands{cancels: map[int]context.CancelFunc{}}
 
-func (l *liveCommands) track(parent context.Context) context.Context {
+func (l *liveCommands) track(parent context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	l.mu.Lock()
 	if l.stopping {
 		l.mu.Unlock()
 		cancel()
-		return ctx
+		return ctx, func() {}
 	}
 	id := l.next
 	l.next++
 	l.cancels[id] = cancel
 	l.mu.Unlock()
-	context.AfterFunc(ctx, func() {
+	release := func() {
 		l.mu.Lock()
 		delete(l.cancels, id)
 		l.mu.Unlock()
-	})
-	return ctx
+		cancel()
+	}
+	context.AfterFunc(ctx, release)
+	return ctx, release
+}
+
+func (l *liveCommands) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.cancels)
 }
 
 func (l *liveCommands) stop(grace time.Duration) {
@@ -199,13 +207,15 @@ func Stopping() bool {
 }
 
 // Command builds a brew invocation that runs as the Homebrew prefix owner
-// with a clean environment. The caller owns ctx, stdout and stderr.
-func Command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+// with a clean environment. The caller owns ctx, stdout and stderr, and calls
+// release once the command has been waited on.
+func Command(ctx context.Context, args ...string) (cmd *exec.Cmd, release func(), err error) {
 	r, err := locateBrew()
 	if err != nil {
-		return nil, err
+		return nil, func() {}, err
 	}
-	return r.command(ctx, args...), nil
+	cmd, release = r.command(ctx, args...)
+	return cmd, release, nil
 }
 
 // Status returns nil when a usable Homebrew install exists, or why not.
@@ -218,7 +228,8 @@ func Status() error {
 func Run(timeout time.Duration, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd, err := Command(ctx, args...)
+	cmd, release, err := Command(ctx, args...)
+	defer release()
 	if err != nil {
 		return nil, err
 	}

@@ -130,7 +130,8 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 		for _, a := range actions {
 			args = append(args, a.Name)
 		}
-		cmd, err := homebrew.Command(ctx, args...)
+		cmd, release, err := homebrew.Command(ctx, args...)
+		defer release()
 		if err != nil {
 			failures = append(failures, err.Error())
 			for _, a := range actions {

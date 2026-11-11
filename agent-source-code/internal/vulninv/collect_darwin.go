@@ -180,7 +180,8 @@ var (
 )
 
 func brewOutput(ctx context.Context, args ...string) ([]byte, error) {
-	cmd, err := homebrew.Command(ctx, args...)
+	cmd, release, err := homebrew.Command(ctx, args...)
+	defer release()
 	if err != nil {
 		return nil, err
 	}
