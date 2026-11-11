@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest";
+import { sortThreatRows } from "../../components/vulnerabilities/ThreatMap";
+import { asItems } from "../../utils/vulnApi";
+import {
+	actionHosts,
+	actionPackageNames,
+	canPatchAction,
+	certLabel,
+	daysUntil,
+	exposureLevel,
+	formatCvss,
+	formatEpss,
+	heatIntensity,
+	planImpact,
+	riskTone,
+	sortActions,
+	sortListening,
+	userFlags,
+} from "../../utils/vulnerabilities";
+import { actionsFixture, summaryFixture } from "../fixtures/vulnerabilities";
+
+describe("vulnerability helpers", () => {
+	it("ranks actions by priority, then KEV, critical and reach", () => {
+		const ranked = sortActions(actionsFixture).map((a) => a.id);
+		expect(ranked).toEqual(["a-openssl", "a-kernel", "a-fw"]);
+		const tie = sortActions([
+			{ id: "a", priority: 1, impact: { kev: 0, critical: 5, cves: 9 } },
+			{ id: "b", priority: 1, impact: { kev: 1, critical: 0, cves: 1 } },
+			{ id: "c", priority: 1, impact: { kev: 0, critical: 5, cves: 20 } },
+		]).map((a) => a.id);
+		expect(tie).toEqual(["b", "c", "a"]);
+	});
+
+	it("sums plan impact and counts distinct hosts", () => {
+		expect(planImpact(actionsFixture)).toEqual({
+			cves: 26,
+			kev: 2,
+			critical: 5,
+			hosts: 3,
+		});
+	});
+
+	it("only offers patching when the server says so and there is something to patch", () => {
+		const [reboot, openssl, fw] = actionsFixture;
+		expect(canPatchAction(openssl)).toBe(true);
+		expect(canPatchAction(reboot)).toBe(false);
+		expect(canPatchAction(fw)).toBe(false);
+		expect(canPatchAction({ ...openssl, packages: [] })).toBe(false);
+		expect(actionPackageNames(openssl)).toEqual(["openssl"]);
+		expect(actionHosts({ hosts: [{ host_id: "x", name: "n" }, "y"] })).toEqual([
+			{ id: "x", hostname: "n" },
+			{ id: "y", hostname: "y" },
+		]);
+	});
+
+	it("formats EPSS as a percentage and CVSS to one decimal", () => {
+		expect(formatEpss(0.9731)).toBe("97%");
+		expect(formatEpss(0.0523)).toBe("5.2%");
+		expect(formatEpss(0.0004)).toBe("<0.1%");
+		expect(formatEpss(null)).toBe("-");
+		expect(formatCvss(9.8)).toBe("9.8");
+		expect(formatCvss(7)).toBe("7.0");
+		expect(formatCvss(undefined)).toBe("-");
+	});
+
+	it("maps risk scores to tones", () => {
+		expect(riskTone(0)).toBe("none");
+		expect(riskTone(10)).toBe("low");
+		expect(riskTone(15)).toBe("medium");
+		expect(riskTone(40)).toBe("high");
+		expect(riskTone(88)).toBe("critical");
+	});
+
+	it("scales heat intensity on a log curve within bounds", () => {
+		expect(heatIntensity(0, 10)).toBe(0);
+		expect(heatIntensity(10, 10)).toBe(0.95);
+		const mid = heatIntensity(3, 100);
+		expect(mid).toBeGreaterThan(0.2);
+		expect(mid).toBeLessThan(0.95);
+	});
+
+	it("puts exposed and vulnerable listeners first", () => {
+		const rows = sortListening([
+			{ port: 22, public: true },
+			{ port: 8080, public: false, vulnerable: true },
+			{ port: 5432, public: true, vulnerable: true },
+			{ port: 53 },
+		]);
+		expect(rows.map((r) => r.port)).toEqual([5432, 22, 8080, 53]);
+		expect(exposureLevel(rows[0])).toBe("exposed_vulnerable");
+		expect(exposureLevel(rows[3])).toBe("local");
+	});
+
+	it("derives risky user flags from the account state", () => {
+		expect(
+			userFlags({ name: "toor", uid: 0, password: "empty" }).sort(),
+		).toEqual(["empty_password", "uid0"]);
+		expect(userFlags({ name: "root", uid: 0, flags: ["stale"] })).toEqual([
+			"stale",
+		]);
+	});
+
+	it("labels certificate expiry", () => {
+		const now = Date.parse("2026-11-11T00:00:00Z");
+		expect(daysUntil("2026-11-21T00:00:00Z", now)).toBe(10);
+		expect(certLabel(10)).toBe("10d left");
+		expect(certLabel(-3)).toBe("Expired 3d ago");
+		expect(certLabel(null)).toBe("Unknown");
+	});
+
+	it("sorts the threat map by risk, then KEV", () => {
+		const rows = sortThreatRows([
+			...summaryFixture.severity_by_host,
+			{ host_id: "z", hostname: "zeta", risk: 88, kev: 5 },
+		]);
+		expect(rows.map((r) => r.host_id)).toEqual(["z", "h-web", "h-db", "h-ci"]);
+	});
+
+	it("accepts list responses as a bare array or wrapped in items", () => {
+		expect(asItems([1])).toEqual([1]);
+		expect(asItems({ items: [2] })).toEqual([2]);
+		expect(asItems(null)).toEqual([]);
+	});
+});

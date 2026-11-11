@@ -57,6 +57,7 @@ const DiscordSettings = lazy(pageLoaders.DiscordSettings);
 const OidcSettings = lazy(pageLoaders.OidcSettings);
 const Billing = lazy(pageLoaders.Billing);
 const SettingsLicence = lazy(pageLoaders.SettingsLicence);
+const Vulnerabilities = lazy(pageLoaders.Vulnerabilities);
 
 // Full-screen loading fallback (for initial app load / auth check)
 const LoadingFallback = () => (
@@ -238,6 +239,14 @@ function AppRoutes() {
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
 								<ComplianceRuleDetail />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/vulnerabilities"
+						element={
+							<ProtectedRoute requirePermission="can_view_hosts">
+								<Vulnerabilities />
 							</ProtectedRoute>
 						}
 					/>

@@ -1,0 +1,446 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+	ArrowUpRight,
+	CheckCircle,
+	RefreshCw,
+	RotateCcw,
+	ScanSearch,
+	Search,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
+import { useToast } from "../../contexts/ToastContext";
+import { vulnActionsQuery } from "../../queries/pageQueries";
+import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
+import {
+	actionHosts,
+	actionPackageNames,
+	formatCvss,
+	formatEpss,
+	SEVERITIES,
+	SEVERITY_META,
+	severityRank,
+	sortActions,
+} from "../../utils/vulnerabilities";
+import TableShell from "../ui/TableShell";
+import ActionCard from "./ActionCard";
+import CveDrawer from "./CveDrawer";
+import { EXPOSURE_SECTIONS, HostExposureSection } from "./ExposureTab";
+import { FirewallBadge } from "./HostsTab";
+import PatchActionWizard from "./PatchActionWizard";
+import {
+	EmptyState,
+	ErrorPanel,
+	KevBadge,
+	LoadingBlock,
+	RelativeTime,
+	RiskMeter,
+	ROW_CLASS,
+	SELECT_CLASS,
+	SearchBox,
+	SectionTitle,
+	SeverityBadge,
+	StatusBadge,
+	TABLE_CLASS,
+	TBODY_CLASS,
+	TD_CLASS,
+	TH_CLASS,
+	THEAD_CLASS,
+	useDebouncedValue,
+} from "./shared";
+
+const Stat = ({ label, value, tone = "" }) => (
+	<div className="rounded-lg bg-secondary-50 dark:bg-white/5 px-3 py-2 min-w-[5.5rem]">
+		<p className="text-xs text-secondary-500 dark:text-white/70">{label}</p>
+		<p
+			className={`text-lg font-semibold tabular-nums text-secondary-900 dark:text-white ${tone}`}
+		>
+			{Number(value) || 0}
+		</p>
+	</div>
+);
+
+const sortVulns = (rows) =>
+	[...rows].sort(
+		(a, b) =>
+			(b.kev ? 1 : 0) - (a.kev ? 1 : 0) ||
+			severityRank(b.severity) - severityRank(a.severity) ||
+			(Number(b.epss) || 0) - (Number(a.epss) || 0),
+	);
+
+const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
+	const toast = useToast();
+	const { canManageHosts, entitlements } = useAuth();
+	const canManage = canManageHosts();
+	const canScan = canManage && entitlements?.modules?.pmvas !== "read_only";
+	const [cveId, setCveId] = useState(null);
+	const [patchTarget, setPatchTarget] = useState(null);
+	const [search, setSearch] = useState("");
+	const [severity, setSeverity] = useState("all");
+	const q = useDebouncedValue(search.trim().toLowerCase());
+
+	const { data, isLoading, error, refetch, isFetching } = useQuery({
+		queryKey: vulnKeys.host(hostId),
+		queryFn: () => vulnAPI.getHost(hostId),
+		enabled: Boolean(hostId),
+	});
+	const actionsQ = useQuery(vulnActionsQuery);
+
+	const scan = useMutation({
+		mutationFn: () => vulnAPI.scan({ host_ids: [hostId] }),
+		onSuccess: (res) => {
+			const skipped = res?.skipped?.[0];
+			if (skipped) toast.warning(`Scan not started: ${skipped.reason}`);
+			else
+				toast.success(
+					"Scan requested. Results appear when the agent reports back.",
+				);
+		},
+		onError: (e) =>
+			toast.error(
+				e?.response?.data?.error || e?.message || "Could not start the scan",
+			),
+	});
+
+	const host = data?.host || {};
+	const name = host.hostname || hostName || hostId;
+	const vulns = useMemo(() => sortVulns(data?.vulnerabilities || []), [data]);
+	const filtered = useMemo(
+		() =>
+			vulns.filter((v) => {
+				if (severity !== "all" && v.severity !== severity) return false;
+				if (!q) return true;
+				return `${v.cve_id} ${v.package}`.toLowerCase().includes(q);
+			}),
+		[vulns, severity, q],
+	);
+	const hostActions = useMemo(
+		() =>
+			sortActions(
+				(actionsQ.data || []).filter((a) =>
+					actionHosts(a).some((h) => h.id === hostId),
+				),
+			).slice(0, 5),
+		[actionsQ.data, hostId],
+	);
+	const presetHost = { id: hostId, hostname: name, friendly_name: name };
+
+	if (isLoading) return <LoadingBlock />;
+	if (error) {
+		if (error?.response?.status === 404) {
+			return (
+				<div className="card">
+					<EmptyState
+						icon={ScanSearch}
+						title="This host has not been scanned yet"
+						action={
+							canScan ? (
+								<button
+									type="button"
+									onClick={() => scan.mutate()}
+									disabled={scan.isPending}
+									className="btn-primary inline-flex items-center gap-2 min-h-[44px] disabled:opacity-50"
+								>
+									<ScanSearch className="h-4 w-4" />
+									Scan this host now
+								</button>
+							) : null
+						}
+					>
+						The agent sends an inventory once a day. Results show here after the
+						first scan.
+					</EmptyState>
+				</div>
+			);
+		}
+		return <ErrorPanel error={error} onRetry={refetch} />;
+	}
+
+	const firewallRows = data?.firewall
+		? [{ ...data.firewall, host_id: hostId, hostname: name }]
+		: [];
+	const exposure = {
+		listening: data?.listening || [],
+		firewall: firewallRows,
+		user: data?.users || [],
+		website: data?.websites || [],
+		unmanaged: data?.unmanaged || [],
+	};
+
+	return (
+		<div className="space-y-6">
+			<div className="card p-4 sm:p-6">
+				<div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+					<div className="flex flex-wrap items-center gap-3">
+						<div className="min-w-[10rem]">
+							<p className="text-xs text-secondary-500 dark:text-white/70 mb-1">
+								Risk score
+							</p>
+							<RiskMeter score={host.risk} />
+						</div>
+						<Stat
+							label="Critical"
+							value={host.critical}
+							tone="text-danger-600 dark:text-danger-400"
+						/>
+						<Stat
+							label="High"
+							value={host.high}
+							tone="text-orange-600 dark:text-orange-400"
+						/>
+						<Stat
+							label="Known exploited"
+							value={host.kev}
+							tone="text-danger-700 dark:text-danger-300"
+						/>
+						<Stat
+							label="Fixable"
+							value={host.fixable}
+							tone="text-success-600 dark:text-success-400"
+						/>
+					</div>
+					<div className="flex flex-wrap items-center gap-2">
+						{host.reboot_pending && (
+							<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200">
+								<RotateCcw className="h-3 w-3" />
+								Reboot required
+							</span>
+						)}
+						<FirewallBadge firewall={data?.firewall || host.firewall} />
+						<span className="text-xs text-secondary-500 dark:text-white/70">
+							Scanned <RelativeTime value={host.last_scan_at} />
+						</span>
+						<button
+							type="button"
+							onClick={() => refetch()}
+							disabled={isFetching}
+							aria-label="Refresh host vulnerabilities"
+							className="btn-outline p-0 h-[38px] w-[38px] min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 disabled:opacity-50"
+						>
+							<RefreshCw
+								className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`}
+							/>
+						</button>
+						{canScan && (
+							<button
+								type="button"
+								onClick={() => scan.mutate()}
+								disabled={scan.isPending}
+								className="btn-outline flex items-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50"
+							>
+								<ScanSearch className="h-4 w-4" />
+								Scan now
+							</button>
+						)}
+						<Link
+							to={`/vulnerabilities?tab=cves&host_id=${encodeURIComponent(hostId)}`}
+							className="btn-outline flex items-center gap-2 min-h-[44px] md:min-h-0"
+						>
+							Open in Vulnerabilities
+							<ArrowUpRight className="h-4 w-4" />
+						</Link>
+					</div>
+				</div>
+			</div>
+
+			<div className="card p-4 sm:p-6">
+				<SectionTitle>What to do on this host</SectionTitle>
+				{actionsQ.isLoading ? (
+					<LoadingBlock className="h-24" />
+				) : hostActions.length === 0 ? (
+					<p className="flex items-center gap-2 text-sm text-success-700 dark:text-success-300">
+						<CheckCircle className="h-4 w-4" />
+						Nothing to do on this host right now.
+					</p>
+				) : (
+					<ol className="divide-y divide-secondary-200 dark:divide-secondary-600">
+						{hostActions.map((a, i) => (
+							<ActionCard
+								key={a.id || `${a.kind}-${i}`}
+								action={{
+									...a,
+									hosts: [presetHost],
+									impact: { ...a.impact, hosts: 1 },
+								}}
+								rank={i + 1}
+								canManage={canManage}
+								onPatch={(act) =>
+									setPatchTarget({
+										packageNames: actionPackageNames(act),
+										presetHosts: [presetHost],
+									})
+								}
+								onViewCves={setCveId}
+							/>
+						))}
+					</ol>
+				)}
+			</div>
+
+			<div className="card p-4 sm:p-6 flex flex-col gap-4">
+				<SectionTitle>Vulnerabilities ({vulns.length})</SectionTitle>
+				{vulns.length === 0 ? (
+					<EmptyState icon={CheckCircle} title="No known vulnerabilities">
+						No installed package on this host matches a known CVE.
+					</EmptyState>
+				) : (
+					<>
+						<div className="flex flex-col sm:flex-row gap-3">
+							<SearchBox
+								value={search}
+								onChange={setSearch}
+								placeholder="Search CVE or package"
+							/>
+							<select
+								className={SELECT_CLASS}
+								value={severity}
+								onChange={(e) => setSeverity(e.target.value)}
+								aria-label="Severity"
+							>
+								<option value="all">All severities</option>
+								{SEVERITIES.map((s) => (
+									<option key={s} value={s}>
+										{SEVERITY_META[s].label}
+									</option>
+								))}
+							</select>
+						</div>
+						{filtered.length === 0 ? (
+							<EmptyState icon={Search} title="No CVEs match your filters" />
+						) : (
+							<>
+								<TableShell className="hidden md:block">
+									<table className={TABLE_CLASS}>
+										<thead className={THEAD_CLASS}>
+											<tr>
+												<th className={TH_CLASS}>CVE</th>
+												<th className={TH_CLASS}>Severity</th>
+												<th className={TH_CLASS}>CVSS</th>
+												<th className={TH_CLASS}>EPSS</th>
+												<th className={TH_CLASS}>Package</th>
+												<th className={TH_CLASS}>Installed</th>
+												<th className={TH_CLASS}>Fixed in</th>
+												<th className={TH_CLASS}>Status</th>
+											</tr>
+										</thead>
+										<tbody className={TBODY_CLASS}>
+											{filtered.map((v) => (
+												<tr
+													key={`${v.cve_id}-${v.package}`}
+													className={ROW_CLASS}
+												>
+													<td className={`${TD_CLASS} whitespace-nowrap`}>
+														<div className="flex items-center gap-2">
+															<button
+																type="button"
+																onClick={() => setCveId(v.cve_id)}
+																className="font-mono text-primary-700 dark:text-primary-300 hover:underline"
+															>
+																{v.cve_id}
+															</button>
+															<KevBadge kev={v.kev} />
+														</div>
+													</td>
+													<td className={TD_CLASS}>
+														<SeverityBadge severity={v.severity} />
+													</td>
+													<td className={`${TD_CLASS} tabular-nums`}>
+														{formatCvss(v.cvss)}
+													</td>
+													<td className={`${TD_CLASS} tabular-nums`}>
+														{formatEpss(v.epss)}
+													</td>
+													<td className={`${TD_CLASS} font-mono`}>
+														{v.package}
+													</td>
+													<td className={`${TD_CLASS} font-mono text-xs`}>
+														{v.installed_version || "-"}
+													</td>
+													<td className={`${TD_CLASS} font-mono text-xs`}>
+														{v.fixed_version || "-"}
+													</td>
+													<td className={`${TD_CLASS} whitespace-nowrap`}>
+														<StatusBadge status={v.status} />
+													</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+								</TableShell>
+								<ul className="md:hidden space-y-3" data-glass-table>
+									{filtered.map((v) => (
+										<li key={`${v.cve_id}-${v.package}`}>
+											<button
+												type="button"
+												onClick={() => setCveId(v.cve_id)}
+												className="card w-full text-left p-4 space-y-2"
+											>
+												<div className="flex items-center justify-between gap-2">
+													<span className="font-mono text-base font-semibold text-primary-700 dark:text-primary-300">
+														{v.cve_id}
+													</span>
+													<SeverityBadge severity={v.severity} />
+												</div>
+												<div className="flex flex-wrap gap-2">
+													<KevBadge kev={v.kev} />
+													<StatusBadge status={v.status} />
+												</div>
+												<p className="font-mono text-xs text-secondary-600 dark:text-white/80 break-all">
+													{v.package} {v.installed_version}
+													{v.fixed_version ? ` → ${v.fixed_version}` : ""}
+												</p>
+											</button>
+										</li>
+									))}
+								</ul>
+							</>
+						)}
+					</>
+				)}
+			</div>
+
+			<div className="card p-4 sm:p-6 space-y-6">
+				<SectionTitle>Exposure</SectionTitle>
+				{EXPOSURE_SECTIONS.map((s) => {
+					const rows = exposure[s.id];
+					const Icon = s.icon;
+					return (
+						<section key={s.id} aria-label={s.label} className="space-y-3">
+							<h4 className="flex items-center gap-2 text-sm font-medium text-secondary-900 dark:text-white">
+								<Icon className="h-4 w-4 text-secondary-500 dark:text-white/70" />
+								{s.label}
+								<span className="text-secondary-500 dark:text-white/60 tabular-nums">
+									({rows.length})
+								</span>
+							</h4>
+							{rows.length === 0 ? (
+								<p className="text-sm text-secondary-500 dark:text-white/70">
+									Nothing reported.
+								</p>
+							) : (
+								<HostExposureSection kind={s.id} rows={rows} />
+							)}
+						</section>
+					);
+				})}
+			</div>
+
+			<CveDrawer
+				cveId={cveId}
+				onClose={() => setCveId(null)}
+				canManage={canManage}
+				onPatch={(target) => {
+					setCveId(null);
+					setPatchTarget({ ...target, presetHosts: [presetHost] });
+				}}
+			/>
+			<PatchActionWizard
+				target={patchTarget}
+				onClose={() => setPatchTarget(null)}
+			/>
+		</div>
+	);
+};
+
+export default HostVulnerabilitiesTab;

@@ -5,6 +5,7 @@ import {
 	BarChart3,
 	Bell,
 	BookOpen,
+	Bug,
 	Calendar,
 	ChevronDown,
 	ChevronLeft,
@@ -16,12 +17,17 @@ import {
 	LayoutDashboard,
 	Link2,
 	ListChecks,
+	ListTodo,
 	LogOut,
 	Menu,
+	Network,
+	Package,
 	RefreshCw,
 	Search,
+	Server,
 	Settings,
 	Shield,
+	ShieldAlert,
 	UserCircle,
 	Users,
 	Wrench,
@@ -418,6 +424,47 @@ const Layout = ({ children }) => {
 				});
 			}
 
+			if (canViewHosts()) {
+				opsItems.push({
+					name: "Vulnerabilities",
+					href: "/vulnerabilities",
+					icon: ShieldAlert,
+					children: [
+						{
+							name: "Overview",
+							href: "/vulnerabilities?tab=overview",
+							icon: BarChart3,
+						},
+						{
+							name: "Actions",
+							href: "/vulnerabilities?tab=actions",
+							icon: ListTodo,
+						},
+						{ name: "CVEs", href: "/vulnerabilities?tab=cves", icon: Bug },
+						{
+							name: "Packages",
+							href: "/vulnerabilities?tab=packages",
+							icon: Package,
+						},
+						{
+							name: "Hosts",
+							href: "/vulnerabilities?tab=hosts",
+							icon: Server,
+						},
+						{
+							name: "Exposure",
+							href: "/vulnerabilities?tab=exposure",
+							icon: Network,
+						},
+						{
+							name: "Scans",
+							href: "/vulnerabilities?tab=scans",
+							icon: History,
+						},
+					],
+				});
+			}
+
 			if (canViewReports() && settings?.alerts_enabled !== false) {
 				const reportingChildren = [
 					{
@@ -559,6 +606,7 @@ const Layout = ({ children }) => {
 			return "Patching";
 		if (path === "/compliance" || path.startsWith("/compliance/"))
 			return "Compliance";
+		if (path === "/vulnerabilities") return "Vulnerabilities";
 		if (path === "/users") return "Users";
 		if (path === "/permissions") return "Permissions";
 		if (path === "/settings") return "Settings";

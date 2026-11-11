@@ -1,0 +1,310 @@
+export const SEVERITIES = ["critical", "high", "medium", "low"];
+
+export const SEVERITY_META = {
+	critical: {
+		label: "Critical",
+		hex: "#EF4444",
+		badge: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
+		rank: 4,
+	},
+	high: {
+		label: "High",
+		hex: "#f97316",
+		badge:
+			"bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
+		rank: 3,
+	},
+	medium: {
+		label: "Medium",
+		hex: "#F59E0B",
+		badge:
+			"bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+		rank: 2,
+	},
+	low: {
+		label: "Low",
+		hex: "#3B82F6",
+		badge: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
+		rank: 1,
+	},
+	unknown: {
+		label: "Unknown",
+		hex: "#6B7280",
+		badge:
+			"bg-secondary-100 text-secondary-700 dark:bg-secondary-700 dark:text-secondary-200",
+		rank: 0,
+	},
+};
+
+export const severityMeta = (severity) =>
+	SEVERITY_META[String(severity || "").toLowerCase()] || SEVERITY_META.unknown;
+
+export const severityRank = (severity) => severityMeta(severity).rank;
+
+export const STATUS_META = {
+	fixable: { label: "Fix available", badge: "badge-success" },
+	reboot_required: { label: "Reboot to apply", badge: "badge-warning" },
+	no_fix: { label: "No fix yet", badge: "badge-danger" },
+	mitigated: { label: "Mitigated", badge: "badge-primary" },
+	resolved: { label: "Resolved", badge: "badge-secondary" },
+};
+
+export const statusMeta = (status) =>
+	STATUS_META[status] || {
+		label: status || "Unknown",
+		badge: "badge-secondary",
+	};
+
+export const ACTION_KINDS = [
+	"upgrade_package",
+	"reboot",
+	"mitigate_no_fix",
+	"close_port",
+	"enable_firewall",
+	"lock_user",
+	"renew_cert",
+	"investigate_unmanaged",
+];
+
+export const ACTION_KIND_LABELS = {
+	upgrade_package: "Upgrade packages",
+	reboot: "Reboot",
+	mitigate_no_fix: "Mitigate (no fix)",
+	close_port: "Close ports",
+	enable_firewall: "Enable firewall",
+	lock_user: "Lock users",
+	renew_cert: "Renew certificates",
+	investigate_unmanaged: "Investigate software",
+};
+
+export const PRIORITY_META = {
+	1: { label: "Urgent", badge: "badge-danger" },
+	2: { label: "High", badge: "badge-warning" },
+	3: { label: "Medium", badge: "badge-primary" },
+	4: { label: "Low", badge: "badge-secondary" },
+};
+
+export const priorityMeta = (priority) =>
+	PRIORITY_META[priority] || PRIORITY_META[4];
+
+export const riskTone = (score) => {
+	const s = Number(score) || 0;
+	if (s >= 70) return "critical";
+	if (s >= 40) return "high";
+	if (s >= 15) return "medium";
+	if (s > 0) return "low";
+	return "none";
+};
+
+export const RISK_TONE_META = {
+	critical: {
+		label: "Critical",
+		hex: "#EF4444",
+		text: "text-danger-600 dark:text-danger-400",
+	},
+	high: {
+		label: "High",
+		hex: "#f97316",
+		text: "text-orange-600 dark:text-orange-400",
+	},
+	medium: {
+		label: "Medium",
+		hex: "#F59E0B",
+		text: "text-warning-600 dark:text-warning-400",
+	},
+	low: {
+		label: "Low",
+		hex: "#3B82F6",
+		text: "text-primary-600 dark:text-primary-400",
+	},
+	none: {
+		label: "Clear",
+		hex: "#10B981",
+		text: "text-success-600 dark:text-success-400",
+	},
+};
+
+export const riskMeta = (score) => RISK_TONE_META[riskTone(score)];
+
+export const heatIntensity = (count, max) => {
+	const c = Number(count) || 0;
+	const m = Number(max) || 0;
+	if (c <= 0 || m <= 0) return 0;
+	const ratio = Math.log1p(c) / Math.log1p(Math.max(m, c));
+	return Math.round((0.2 + 0.75 * ratio) * 100) / 100;
+};
+
+export const hexToRgba = (hex, alpha) => {
+	const h = hex.replace("#", "");
+	const r = Number.parseInt(h.slice(0, 2), 16);
+	const g = Number.parseInt(h.slice(2, 4), 16);
+	const b = Number.parseInt(h.slice(4, 6), 16);
+	return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+};
+
+export const formatEpss = (epss) => {
+	if (epss === null || epss === undefined || epss === "") return "-";
+	const n = Number(epss);
+	if (!Number.isFinite(n)) return "-";
+	const pct = n <= 1 ? n * 100 : n;
+	if (pct > 0 && pct < 0.1) return "<0.1%";
+	return `${pct.toFixed(pct >= 10 ? 0 : 1)}%`;
+};
+
+export const formatCvss = (cvss) => {
+	if (cvss === null || cvss === undefined || cvss === "") return "-";
+	const n = Number(cvss);
+	return Number.isFinite(n) ? n.toFixed(1) : "-";
+};
+
+export const packageName = (p) =>
+	typeof p === "string" ? p : p?.name || p?.package || "";
+
+export const actionPackageNames = (action) => [
+	...new Set((action?.packages || []).map(packageName).filter(Boolean)),
+];
+
+export const actionHosts = (action) =>
+	(action?.hosts || [])
+		.map((h) =>
+			typeof h === "string"
+				? { id: h, hostname: h }
+				: { id: h?.id ?? h?.host_id, hostname: h?.hostname ?? h?.name },
+		)
+		.filter((h) => h.id);
+
+export const actionPatchHosts = (action) =>
+	actionHosts(action).map((h) => ({
+		id: h.id,
+		hostname: h.hostname,
+		friendly_name: h.hostname,
+	}));
+
+export const canPatchAction = (action) =>
+	Boolean(action?.can_patch) &&
+	actionPackageNames(action).length > 0 &&
+	actionHosts(action).length > 0;
+
+export const sortActions = (actions) =>
+	[...(actions || [])].sort((a, b) => {
+		const pa = Number(a.priority) || 4;
+		const pb = Number(b.priority) || 4;
+		if (pa !== pb) return pa - pb;
+		const ka = a.impact?.kev || 0;
+		const kb = b.impact?.kev || 0;
+		if (ka !== kb) return kb - ka;
+		const ca = a.impact?.critical || 0;
+		const cb = b.impact?.critical || 0;
+		if (ca !== cb) return cb - ca;
+		return (b.impact?.cves || 0) - (a.impact?.cves || 0);
+	});
+
+export const planImpact = (actions) => {
+	const hostIds = new Set();
+	let cves = 0;
+	let kev = 0;
+	let critical = 0;
+	for (const a of actions || []) {
+		cves += a.impact?.cves || 0;
+		kev += a.impact?.kev || 0;
+		critical += a.impact?.critical || 0;
+		for (const h of actionHosts(a)) hostIds.add(h.id);
+	}
+	return { cves, kev, critical, hosts: hostIds.size };
+};
+
+export const countByKind = (actions) => {
+	const counts = {};
+	for (const a of actions || []) counts[a.kind] = (counts[a.kind] || 0) + 1;
+	return counts;
+};
+
+export const pct = (part, whole) => {
+	const p = Number(part) || 0;
+	const w = Number(whole) || 0;
+	if (w <= 0) return 0;
+	return Math.min(100, Math.round((p / w) * 100));
+};
+
+export const daysUntil = (iso, now = Date.now()) => {
+	if (!iso) return null;
+	const t = new Date(iso).getTime();
+	if (Number.isNaN(t)) return null;
+	return Math.floor((t - now) / 86400000);
+};
+
+export const certTone = (days) => {
+	if (days === null || days === undefined) return "badge-secondary";
+	if (days < 0) return "badge-danger";
+	if (days <= 14) return "badge-danger";
+	if (days <= 30) return "badge-warning";
+	return "badge-success";
+};
+
+export const certLabel = (days) => {
+	if (days === null || days === undefined) return "Unknown";
+	if (days < 0) return `Expired ${Math.abs(days)}d ago`;
+	if (days === 0) return "Expires today";
+	return `${days}d left`;
+};
+
+export const USER_FLAG_LABELS = {
+	stale: "Stale",
+	never_logged_in: "Never logged in",
+	uid0: "Extra UID 0",
+	empty_password: "Empty password",
+	no_lock: "Shell, no password lock",
+	sudo: "Sudo",
+};
+
+export const userFlags = (user) => {
+	const flags = new Set(user?.flags || []);
+	if (user?.password === "empty") flags.add("empty_password");
+	if (Number(user?.uid) === 0 && user?.name !== "root") flags.add("uid0");
+	return [...flags];
+};
+
+export const RISKY_USER_FLAGS = new Set(["uid0", "empty_password", "no_lock"]);
+
+export const sortListening = (rows) =>
+	[...(rows || [])].sort((a, b) => {
+		const sa = (a.public ? 2 : 0) + (a.vulnerable ? 1 : 0);
+		const sb = (b.public ? 2 : 0) + (b.vulnerable ? 1 : 0);
+		if (sa !== sb) return sb - sa;
+		return (Number(a.port) || 0) - (Number(b.port) || 0);
+	});
+
+export const exposureLevel = (row) => {
+	if (row?.public && row?.vulnerable) return "exposed_vulnerable";
+	if (row?.public) return "exposed";
+	if (row?.vulnerable) return "vulnerable";
+	return "local";
+};
+
+export const scanStatusBadge = (status) => {
+	switch (status) {
+		case "completed":
+		case "complete":
+		case "success":
+			return { label: "Completed", badge: "badge-success" };
+		case "running":
+		case "matching":
+			return { label: "Running", badge: "badge-primary" };
+		case "queued":
+		case "pending":
+			return { label: "Queued", badge: "badge-secondary" };
+		case "failed":
+		case "error":
+			return { label: "Failed", badge: "badge-danger" };
+		default:
+			return { label: status || "Unknown", badge: "badge-secondary" };
+	}
+};
+
+export const isScanActive = (scan) =>
+	["queued", "pending", "running", "matching"].includes(scan?.status);
+
+export const nvdUrl = (cveId) =>
+	/^CVE-\d{4}-\d+$/i.test(cveId || "")
+		? `https://nvd.nist.gov/vuln/detail/${cveId.toUpperCase()}`
+		: null;

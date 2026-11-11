@@ -1,0 +1,275 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import Vulnerabilities, {
+	scanErrorMessage,
+	scanResultMessage,
+} from "../../pages/Vulnerabilities";
+import { vulnAPI } from "../../utils/vulnApi";
+import {
+	actionsFixture,
+	cveDetailFixture,
+	cvesFixture,
+	summaryFixture,
+} from "../fixtures/vulnerabilities";
+
+const toast = vi.hoisted(() => ({
+	success: vi.fn(),
+	error: vi.fn(),
+	warning: vi.fn(),
+	info: vi.fn(),
+}));
+const auth = vi.hoisted(() => ({
+	manage: true,
+	module: true,
+}));
+const patchWizard = vi.hoisted(() => ({ props: null }));
+
+vi.mock("../../contexts/ToastContext", () => ({ useToast: () => toast }));
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		canManageHosts: () => auth.manage,
+		hasModule: () => auth.module,
+		hasPermission: () => true,
+		canManageLicense: () => true,
+		entitlements: { modules: { pmvas: auth.module ? "active" : "absent" } },
+	}),
+}));
+vi.mock("../../contexts/SettingsContext", () => ({
+	useSettings: () => ({ settings: {} }),
+}));
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isDark: false, isGlass: false }),
+	useThemeOptional: () => null,
+}));
+vi.mock("react-chartjs-2", () => ({
+	Doughnut: () => <div data-testid="doughnut" />,
+	Line: () => <div data-testid="line" />,
+}));
+vi.mock("../../components/PatchWizard", () => ({
+	default: (props) => {
+		patchWizard.props = props;
+		return <div data-testid="patch-wizard" />;
+	},
+}));
+vi.mock("../../utils/vulnApi", async (importOriginal) => {
+	const mod = await importOriginal();
+	return {
+		...mod,
+		vulnAPI: {
+			getSummary: vi.fn(),
+			getActions: vi.fn(),
+			getCves: vi.fn(),
+			getCve: vi.fn(),
+			getPackages: vi.fn(() => Promise.resolve([])),
+			getHosts: vi.fn(() => Promise.resolve([])),
+			getHost: vi.fn(),
+			getFindings: vi.fn(() => Promise.resolve([])),
+			getScans: vi.fn(() => Promise.resolve([])),
+			scan: vi.fn(),
+		},
+	};
+});
+
+const renderPage = (url = "/vulnerabilities") => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	return render(
+		<QueryClientProvider client={client}>
+			<MemoryRouter initialEntries={[url]}>
+				<Vulnerabilities />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+};
+
+describe("Vulnerabilities page", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.manage = true;
+		auth.module = true;
+		patchWizard.props = null;
+		vulnAPI.getSummary.mockResolvedValue(summaryFixture);
+		vulnAPI.getActions.mockResolvedValue(actionsFixture);
+		vulnAPI.getCves.mockResolvedValue(cvesFixture);
+		vulnAPI.getCve.mockResolvedValue(cveDetailFixture);
+		vulnAPI.scan.mockResolvedValue({ queued: ["h-web", "h-db"], skipped: [] });
+	});
+
+	it("leads the overview with ranked actions and their impact", async () => {
+		renderPage();
+		const next = await screen.findByRole("region", {
+			name: /what to do next/i,
+		});
+		await within(next).findByText("Upgrade openssl on 3 hosts");
+		const items = within(next).getAllByRole("listitem");
+		expect(items[0]).toHaveTextContent("Upgrade openssl on 3 hosts");
+		expect(items[1]).toHaveTextContent("Reboot db-01");
+		expect(next).toHaveTextContent("up to 26 CVEs");
+		expect(next).toHaveTextContent("2 known exploited");
+		expect(screen.getByText("Threat map")).toBeInTheDocument();
+		expect(screen.getByText("Can it be fixed?")).toBeInTheDocument();
+		expect(screen.getByText("Top vulnerable packages")).toBeInTheDocument();
+	});
+
+	it("hands a patchable action to the existing patch wizard, locked to its hosts", async () => {
+		renderPage();
+		const button = await screen.findByRole("button", {
+			name: /patch 3 hosts: upgrade openssl/i,
+		});
+		expect(
+			screen.queryByRole("button", { name: /patch 1 host: reboot/i }),
+		).not.toBeInTheDocument();
+		fireEvent.click(button);
+		await screen.findByTestId("patch-wizard");
+		expect(patchWizard.props).toMatchObject({
+			mode: "trigger",
+			patchType: "patch_package",
+			packageNames: ["openssl"],
+			lockHosts: true,
+			lockPackages: true,
+		});
+		expect(patchWizard.props.presetHosts.map((h) => h.id)).toEqual([
+			"h-web",
+			"h-db",
+			"h-ci",
+		]);
+	});
+
+	it("hides patch buttons from users who cannot manage hosts", async () => {
+		auth.manage = false;
+		renderPage();
+		await screen.findByText("Upgrade openssl on 3 hosts");
+		expect(
+			screen.queryByRole("button", { name: /patch 3 hosts/i }),
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /scan all hosts now/i }),
+		).not.toBeInTheDocument();
+	});
+
+	it("filters the action plan by kind", async () => {
+		renderPage("/vulnerabilities?tab=actions");
+		await screen.findByText("Turn on the firewall on web-01");
+		fireEvent.click(screen.getByRole("button", { name: /^Reboot\s*1$/ }));
+		await waitFor(() =>
+			expect(
+				screen.queryByText("Turn on the firewall on web-01"),
+			).not.toBeInTheDocument(),
+		);
+		expect(
+			screen.getByText("Reboot db-01 to load the patched kernel"),
+		).toBeInTheDocument();
+	});
+
+	it("loads the full advisory only when asked", async () => {
+		renderPage("/vulnerabilities?tab=cves&cve=CVE-2026-0001");
+		const dialog = await screen.findByRole("dialog");
+		await within(dialog).findByText("Remote code execution in openssl.");
+		expect(vulnAPI.getCve).toHaveBeenCalledTimes(1);
+		expect(vulnAPI.getCve).toHaveBeenLastCalledWith("CVE-2026-0001");
+		vulnAPI.getCve.mockResolvedValueOnce({
+			...cveDetailFixture,
+			cve: {
+				...cveDetailFixture.cve,
+				full: { details: "Full advisory text." },
+				full_fetched_at: "2026-11-11T03:00:00Z",
+			},
+		});
+		fireEvent.click(
+			within(dialog).getByRole("button", { name: /load full advisory/i }),
+		);
+		await within(dialog).findByText("Full advisory text.");
+		expect(vulnAPI.getCve).toHaveBeenLastCalledWith("CVE-2026-0001", {
+			full: true,
+		});
+	});
+
+	it("passes CVE filters from the URL to the API", async () => {
+		renderPage(
+			"/vulnerabilities?tab=cves&severity=critical&kev=1&host_id=h-web&status=no_fix",
+		);
+		await screen.findAllByText("CVE-2026-0001");
+		expect(vulnAPI.getCves).toHaveBeenCalledWith(
+			expect.objectContaining({
+				severity: "critical",
+				kev: "true",
+				host_id: "h-web",
+				status: "no_fix",
+				fixable: "false",
+				page: 1,
+			}),
+		);
+		expect(screen.getByText(/Host: web-01/)).toBeInTheDocument();
+	});
+
+	it("asks to enrol a host when none exist", async () => {
+		vulnAPI.getSummary.mockResolvedValue({
+			...summaryFixture,
+			totals: { ...summaryFixture.totals, hosts_total: 0, hosts_scanned: 0 },
+		});
+		renderPage();
+		expect(
+			await screen.findByText("Enrol a host to start"),
+		).toBeInTheDocument();
+		expect(screen.getByRole("link", { name: /go to hosts/i })).toHaveAttribute(
+			"href",
+			"/hosts",
+		);
+	});
+
+	it("offers the first scan when hosts exist but none was scanned", async () => {
+		vulnAPI.getSummary.mockResolvedValue({
+			...summaryFixture,
+			totals: { ...summaryFixture.totals, hosts_total: 4, hosts_scanned: 0 },
+		});
+		renderPage();
+		fireEvent.click(
+			await screen.findByRole("button", { name: /scan 4 hosts now/i }),
+		);
+		await waitFor(() =>
+			expect(vulnAPI.scan).toHaveBeenCalledWith({ all: true }),
+		);
+		expect(toast.success).toHaveBeenCalled();
+	});
+
+	it("shows the upgrade screen without the pmvas module", () => {
+		auth.module = false;
+		renderPage();
+		expect(
+			screen.getByText(/needs a licence that includes/i),
+		).toBeInTheDocument();
+		expect(vulnAPI.getSummary).not.toHaveBeenCalled();
+	});
+});
+
+describe("scan messages", () => {
+	it("reports queued and skipped hosts", () => {
+		expect(
+			scanResultMessage(
+				{ queued: ["a"], skipped: [{ host_id: "b", reason: "agent offline" }] },
+				{ host_ids: ["a", "b"] },
+			),
+		).toEqual({
+			level: "warning",
+			text: "Scan requested for 1 host. 1 skipped (agent offline).",
+		});
+		expect(
+			scanResultMessage({ queued: [], skipped: [{ reason: "limit" }] }, {}),
+		).toEqual({ level: "warning", text: "No scans started. limit" });
+	});
+
+	it("explains the daily scan limit", () => {
+		expect(scanErrorMessage({ response: { status: 429, data: {} } })).toMatch(
+			/daily scan limit/i,
+		);
+	});
+});
