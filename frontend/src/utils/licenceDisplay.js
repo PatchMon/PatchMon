@@ -51,17 +51,17 @@ export const statusSummary = (status) => {
 	const licence = status?.licence;
 	switch (status?.state) {
 		case "unlicensed":
-			return "Every core feature is free. A licence adds Enterprise modules.";
+			return "Every core feature is free. A licence adds PRO modules.";
 		case "grace": {
 			const expired = formatLicenceDate(licence?.expires);
 			const graceEnds = formatLicenceDate(licence?.grace_ends);
 			if (expired && graceEnds) {
-				return `Your licence expired on ${expired}. Enterprise modules keep working until ${graceEnds}.`;
+				return `Your licence expired on ${expired}. PRO modules keep working until ${graceEnds}.`;
 			}
-			return "Your licence has expired. Enterprise modules keep working during the grace period.";
+			return "Your licence has expired. PRO modules keep working during the grace period.";
 		}
 		case "read_only":
-			return "Enterprise modules are read-only. Nothing has been deleted. Core features are unaffected.";
+			return "PRO modules are read-only. Nothing has been deleted. Core features are unaffected.";
 		case "invalid":
 			return invalidReasonText(status.reason);
 		default:
@@ -71,7 +71,7 @@ export const statusSummary = (status) => {
 
 export const FLAG_TEXT = {
 	clock_rollback:
-		"This server's clock has gone backwards. Enterprise modules are read-only until the clock is correct.",
+		"This server's clock has gone backwards. PRO modules are read-only until the clock is correct.",
 	bound_elsewhere: "This licence is now in use on another server.",
 	upgrade_required:
 		"This licence needs a newer version of PatchMon. Update PatchMon to use it.",

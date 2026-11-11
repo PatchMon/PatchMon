@@ -149,7 +149,7 @@ describe("SettingsLicence states", () => {
 		expect(await screen.findByText("Community")).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"Every core feature is free. A licence adds Enterprise modules.",
+				"Every core feature is free. A licence adds PRO modules.",
 			),
 		).toBeInTheDocument();
 		expect(screen.getByText("Add or change licence")).toBeInTheDocument();
@@ -231,7 +231,7 @@ describe("SettingsLicence states", () => {
 		expect(await screen.findByText("Read-only")).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"Enterprise modules are read-only. Nothing has been deleted. Core features are unaffected.",
+				"PRO modules are read-only. Nothing has been deleted. Core features are unaffected.",
 			),
 		).toBeInTheDocument();
 	});
@@ -263,6 +263,16 @@ describe("SettingsLicence states", () => {
 					limit: 3,
 					used: 4,
 					over: true,
+					enforced: true,
+				},
+				{
+					key: "eetwo",
+					label: "Second limit label",
+					module: "eetwo",
+					limit: 2,
+					used: null,
+					over: false,
+					enforced: false,
 				},
 			],
 		});
@@ -270,6 +280,9 @@ describe("SettingsLicence states", () => {
 			await screen.findByText(/You are over a licence limit/),
 		).toBeInTheDocument();
 		expect(screen.getByText("Server limit label")).toBeInTheDocument();
+		expect(
+			screen.getByText("Second limit label (not enforced yet)"),
+		).toBeInTheDocument();
 	});
 
 	it("shows the env-managed path and no action buttons", async () => {

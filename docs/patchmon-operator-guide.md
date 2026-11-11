@@ -2726,7 +2726,7 @@ PatchMon can send anonymous usage heartbeats (version, host count, rough OS dist
 
 **Applies to: PatchMon PRO 2.2.0+**
 
-Without a licence, PatchMon runs as **Community**: every core feature (monitoring, patching, compliance, Docker, the SSH terminal, alerts, custom roles, branding and the rest) with no host limit. A licence adds the Enterprise modules: the macOS agent, CVE scanning and MSP mode. You manage the licence in **Settings → Licence**; see the Admin Guide, *Settings in the Web UI*, *Licence*.
+Without a licence, PatchMon runs as **Community**: every core feature (monitoring, patching, compliance, Docker, the SSH terminal, alerts, custom roles, branding and the rest) with no host limit. A licence adds the PRO modules: the macOS agent, CVE scanning and MSP mode. You manage the licence in **Settings → Licence**; see the Admin Guide, *Settings in the Web UI*, *Licence*.
 
 These variables are read from the environment only. They are not shown or editable in **Settings → Environment**, and a change needs a server restart.
 

@@ -408,12 +408,12 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 **What Community includes.** Without a licence PatchMon runs as **Community**: monitoring, patching and patch policies, compliance scanning, Docker, the SSH terminal and AI assist, alerts and notifications, custom roles, branding, SSO, reports, the API and integrations. Community has no host limit.
 
-**Enterprise modules (PatchMon PRO).** The **macOS agent**, **CVE scanning** and **MSP mode** come only from a licence that includes them. Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it.
+**PRO modules.** The **macOS agent**, **CVE scanning** and **MSP mode** come only from a licence that includes them. Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it.
 
 The page shows:
 
 - **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, plan, expiry date and the over-limit mode.
-- **Hosts, last 30 days**, and each licence limit with its usage, such as **macOS agents**.
+- **Hosts, last 30 days**, against the host limit that applies (the lower of the licence and, in PatchMon Cloud, your plan), and each licence limit with its usage, such as **macOS agents**. CVE scanning limits are shown but not yet enforced by this version; their label says **not enforced yet**.
 - The server's **install ID**, with a copy button. An offline licence is issued for this ID.
 - **Modules**: each module with **On**, **Read-only** or **Locked**, and where it comes from.
 
@@ -422,13 +422,13 @@ To add a licence, use one of the two tabs:
 - **Online**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
 - **Offline**: click **Download licence request**, send the file to us [TBC – where to send offline licence requests], then click **Upload licence file** and choose the file you receive (at most 16 KiB). An offline licence never contacts the licence service.
 
-When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every Enterprise module: enter your email address, then the 6-digit code from the email.
+When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email.
 
-**Remove licence** turns the Enterprise modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.
+**Remove licence** turns the PRO modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.
 
 If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PATCHMON_LICENSE_FILE** and the licence cannot be changed here. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**; plan changes are made in **Billing**. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
 
-**When a licence ends.** After the expiry date the licence enters its grace period and everything keeps working. When grace ends, Enterprise modules turn **Read-only**: nothing is deleted and core features are unaffected, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
+**When a licence ends.** After the expiry date the licence enters its grace period and everything keeps working. When grace ends, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
 
 **Over a limit.** A licence counts as a seat every host active in the last 30 days (a pending host counts from when it was created), plus any deleted machine that reported in the last 30 days. Re-enrolling a deleted machine within those 30 days does not take a new seat. What happens over a limit depends on the licence's over-limit mode, shown on the page:
 

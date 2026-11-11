@@ -251,7 +251,11 @@ const StatusCard = ({ status, onRelease, releasing }) => {
 								? "text-danger-600 dark:text-danger-400"
 								: "text-primary-600 dark:text-primary-400"
 						}
-						label={limit.label}
+						label={
+							limit.enforced === false
+								? `${limit.label} (not enforced yet)`
+								: limit.label
+						}
 						value={<CountUp value={usageText(limit.used, limit.limit)} />}
 						valueClass={
 							limit.over
@@ -614,8 +618,8 @@ const TrialCard = ({ status, onChanged }) => {
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">
 			<SectionTitle>Free trial</SectionTitle>
 			<p className="text-sm text-secondary-600 dark:text-secondary-300">
-				Try every Enterprise module free for 14 days. When it ends, Enterprise
-				modules become read-only and nothing is deleted.
+				Try every PRO module free for 14 days. When it ends, PRO modules become
+				read-only and nothing is deleted.
 			</p>
 			{sent ? (
 				<form
@@ -740,7 +744,7 @@ const ModulesCard = ({ modules }) => (
 											{module.label}
 										</td>
 										<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
-											{module.ee ? "Enterprise" : "Core"}
+											{module.ee ? "PRO" : "Core"}
 										</td>
 										<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm">
 											<span className={`${badge.className} w-fit`}>
@@ -769,7 +773,7 @@ const ModulesCard = ({ modules }) => (
 								</p>
 								<div className="flex flex-wrap gap-2">
 									<span className="badge-secondary">
-										{module.ee ? "Enterprise" : "Core"}
+										{module.ee ? "PRO" : "Core"}
 									</span>
 									<span className={badge.className}>{badge.label}</span>
 								</div>
@@ -820,7 +824,7 @@ const SettingsLicence = () => {
 		const ok = await confirm({
 			title: "Remove licence",
 			message:
-				"Enterprise modules stop working on this server. Their data is kept. Core features are unaffected.",
+				"PRO modules stop working on this server. Their data is kept. Core features are unaffected.",
 			confirmLabel: "Remove licence",
 			variant: "danger",
 		});
