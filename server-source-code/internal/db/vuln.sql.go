@@ -45,18 +45,6 @@ func (q *Queries) CountVulnFullLookupsThisMonth(ctx context.Context) (int64, err
 	return count, err
 }
 
-const countVulnLookupsThisMonth = `-- name: CountVulnLookupsThisMonth :one
-SELECT ((SELECT COALESCE(SUM(items_sent), 0) FROM vuln_scans WHERE started_at >= date_trunc('month', NOW()))
-      + (SELECT COUNT(*) FROM vuln_cves WHERE full_fetched_at >= date_trunc('month', NOW())))::bigint
-`
-
-func (q *Queries) CountVulnLookupsThisMonth(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, countVulnLookupsThisMonth)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const countVulnScannedHosts = `-- name: CountVulnScannedHosts :one
 SELECT COUNT(*) FROM vuln_host_state
 `

@@ -122,12 +122,31 @@ func (c *cveapiClient) match(ctx context.Context, cred credential, path string, 
 	return out.Results, nil
 }
 
-func (c *cveapiClient) vuln(ctx context.Context, cred credential, id string) (json.RawMessage, error) {
-	var out json.RawMessage
-	if err := c.do(ctx, cred, http.MethodGet, "/v1/vuln/"+url.PathEscape(id), nil, &out); err != nil {
-		return nil, err
+// lookupUsage is cveapi's report of the licence's monthly lookup pool, from the X-Lookups-* headers.
+type lookupUsage struct {
+	Used     string `json:"used"`
+	Included string `json:"included"`
+	Reset    string `json:"reset"`
+}
+
+func usageFrom(h http.Header) *lookupUsage {
+	if h == nil || h.Get("X-Lookups-Used") == "" {
+		return nil
 	}
-	return out, nil
+	return &lookupUsage{Used: h.Get("X-Lookups-Used"), Included: h.Get("X-Lookups-Included"), Reset: h.Get("X-Lookups-Reset")}
+}
+
+func (c *cveapiClient) vuln(ctx context.Context, cred credential, id string) (json.RawMessage, *lookupUsage, error) {
+	var out json.RawMessage
+	h, err := c.doH(ctx, cred, http.MethodGet, "/v1/vuln/"+url.PathEscape(id), nil, &out)
+	if err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests && strings.Contains(ae.Body, "lookups_exhausted") {
+			return nil, usageFrom(h), errLookupsExhausted
+		}
+		return nil, usageFrom(h), err
+	}
+	return out, usageFrom(h), nil
 }
 
 // searchID returns the projection of one CVE through /v1/search, or nil when cveapi does not know it.
@@ -151,17 +170,22 @@ func (c *cveapiClient) searchID(ctx context.Context, cred credential, id string)
 }
 
 func (c *cveapiClient) do(ctx context.Context, cred credential, method, path string, in, out any) error {
+	_, err := c.doH(ctx, cred, method, path, in, out)
+	return err
+}
+
+func (c *cveapiClient) doH(ctx context.Context, cred credential, method, path string, in, out any) (http.Header, error) {
 	var rdr io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rdr = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rdr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", cred.header)
 	req.Header.Set("Accept", "application/json")
@@ -171,22 +195,22 @@ func (c *cveapiClient) do(ctx context.Context, cred credential, method, path str
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(raw) > maxResponseBytes {
-		return fmt.Errorf("cveapi response is larger than %d bytes", maxResponseBytes)
+		return resp.Header, fmt.Errorf("cveapi response is larger than %d bytes", maxResponseBytes)
 	}
 	if resp.StatusCode/100 != 2 {
 		msg := string(raw)
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return &apiError{Status: resp.StatusCode, Body: msg}
+		return resp.Header, &apiError{Status: resp.StatusCode, Body: msg}
 	}
-	return json.Unmarshal(raw, out)
+	return resp.Header, json.Unmarshal(raw, out)
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -142,7 +141,6 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	}
 	missing := missingKeys(items, hits)
 	st.cacheHits = st.total - len(missing)
-	budget := m.lookupBudget(ctx, q, p.Host)
 	var cred credential
 	var credErr error
 	credOnce := false
@@ -154,9 +152,6 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 		return cred, credErr
 	}
 	if len(missing) > 0 {
-		if budget >= 0 && len(missing) > budget {
-			return st, errLookupsExhausted
-		}
 		c, err := getCred()
 		if err != nil {
 			return st, err
@@ -166,9 +161,6 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 		}
 	}
 	if ids := m.unknownChangelogCVEs(ctx, q, items, now); len(ids) > 0 {
-		if budget >= 0 {
-			ids = ids[:max(0, min(len(ids), budget-st.sent))]
-		}
 		if c, err := getCred(); err == nil && len(ids) > 0 {
 			st.sent += m.enrich(ctx, q, c, ids)
 		}
@@ -208,23 +200,6 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	}
 	st.superseded = superseded
 	return st, nil
-}
-
-// lookupBudget returns the cveapi items this context may still send this month, or -1 when unlimited.
-func (m *matcher) lookupBudget(ctx context.Context, q *db.Queries, host string) int {
-	if m.lic == nil {
-		return -1
-	}
-	e := m.lic.ForHost(ctx, host)
-	lim, ok := e.Limits["pmvas_lookups_month"]
-	if !ok || e.OverLimit != licfmt.OverLimitBlock {
-		return -1
-	}
-	used, err := q.CountVulnLookupsThisMonth(ctx)
-	if err != nil {
-		return 0
-	}
-	return max(0, lim-int(used))
 }
 
 const (

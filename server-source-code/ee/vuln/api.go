@@ -475,8 +475,10 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusForbidden, "Fetching the full CVE record needs the Manage hosts permission")
 		return
 	}
+	var lookups *lookupUsage
 	if r.URL.Query().Get("full") == "1" && c.FullDoc == nil {
-		doc, err := a.fetchFull(r, id)
+		doc, usage, err := a.fetchFull(r, id)
+		lookups = usage
 		if errors.Is(err, errLookupsExhausted) {
 			handler.JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Licence limit reached: CVE lookups per month", "code": "module_limit_reached", "limit_key": "pmvas_lookups_month"})
 			return
@@ -513,25 +515,26 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 			"epss_percentile": c.EpssPercentile, "kev": c.Kev, "kev_ransomware": c.KevRansomware, "has_exploit": c.HasExploit,
 			"remote": c.Remote, "published": tsPtr(c.Published), "summary": c.Summary, "full_fetched_at": tsPtr(c.FullFetchedAt), "full_doc": full},
 		"affected": aff,
+		"lookups":  lookups,
 	})
 }
 
-func (a *api) fetchFull(r *http.Request, id string) (json.RawMessage, error) {
+func (a *api) fetchFull(r *http.Request, id string) (json.RawMessage, *lookupUsage, error) {
 	doc := ""
 	if a.d.License != nil {
 		doc = a.d.License.OnlineDocument(r.Context(), hostctx.TenantHostKey(r.Context()), Module)
 	}
 	cred, err := a.cve.credential(doc, hostctx.TenantHostKey(r.Context()))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if lim, ok := a.limit(r, "pmvas_lookups_month"); ok {
-		n, err := a.q(r).CountVulnLookupsThisMonth(r.Context())
+		n, err := a.q(r).CountVulnFullLookupsThisMonth(r.Context())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if n >= int64(lim) && a.overLimitBlocks(r, "pmvas_lookups_month", lim) {
-			return nil, errLookupsExhausted
+			return nil, nil, errLookupsExhausted
 		}
 	}
 	return a.cve.vuln(r.Context(), cred, id)
