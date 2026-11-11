@@ -224,3 +224,9 @@ WHERE NOT EXISTS (SELECT 1 FROM compliance_scans cs WHERE cs.host_id = h.id)
 
 -- name: SetHostAwaitingPostPatchReport :exec
 UPDATE hosts SET awaiting_post_patch_report_run_id = $1, updated_at = NOW() WHERE id = $2;
+
+-- name: SetHostLicenseRefused :exec
+UPDATE hosts SET license_refused_platform = $2 WHERE id = $1;
+
+-- name: ClearHostLicenseRefused :exec
+UPDATE hosts SET license_refused_platform = NULL WHERE id = $1 AND license_refused_platform IS NOT NULL;

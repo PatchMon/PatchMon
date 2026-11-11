@@ -270,7 +270,8 @@ CREATE TABLE IF NOT EXISTS hosts (
     identity_fingerprint_changed_at TIMESTAMP(3),
     identity_conflict_at TIMESTAMP(3),
     enrolment_machine_id TEXT,
-    install_warning TEXT
+    install_warning TEXT,
+    license_refused_platform TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_hosts_machine_id

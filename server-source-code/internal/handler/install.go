@@ -35,6 +35,13 @@ type InstallHandler struct {
 	lic        *license.Service
 }
 
+func reportedPlatform(h *models.Host) string {
+	if store.IsMacOSHost(h.PackageManager, h.OSType) {
+		return "darwin"
+	}
+	return util.InferHostOS(nil, h.OSType)
+}
+
 // WithLicense enables seat tracking and licence limits on agent reports.
 func (h *InstallHandler) WithLicense(lic *license.Service) *InstallHandler {
 	h.lic = lic
@@ -58,7 +65,17 @@ func (h *InstallHandler) admitReport(ctx context.Context, host *models.Host, pay
 		after.MachineID = &mid
 	}
 	if err := h.lic.AdmitHostChange(ctx, host, &after); err != nil {
+		if _, refused := license.AsRefusal(err); refused {
+			if serr := h.hosts.SetLicenseRefused(ctx, host.ID, reportedPlatform(&after)); serr != nil {
+				slog.Warn("update: could not mark host refused by licence", "host_id", host.ID, "error", serr)
+			}
+		}
 		return err
+	}
+	if host.LicenseRefusedPlatform != nil {
+		if err := h.hosts.SetLicenseRefused(ctx, host.ID, ""); err != nil {
+			slog.Warn("update: could not clear licence refusal", "host_id", host.ID, "error", err)
+		}
 	}
 	h.lic.TouchSeat(ctx, &after)
 	return nil

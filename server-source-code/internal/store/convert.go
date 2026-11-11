@@ -484,6 +484,7 @@ func dbHostToModel(h db.Host) *models.Host {
 		NeedsReboot:                  h.NeedsReboot,
 		RebootReason:                 h.RebootReason,
 		InstallWarning:               h.InstallWarning,
+		LicenseRefusedPlatform:       h.LicenseRefusedPlatform,
 		DockerEnabled:                h.DockerEnabled,
 		ComplianceEnabled:            h.ComplianceEnabled,
 		ComplianceOnDemandOnly:       h.ComplianceOnDemandOnly,

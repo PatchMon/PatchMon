@@ -539,3 +539,22 @@ func TestFingerprintIncludesTheClusterIdentifierWhenReadable(t *testing.T) {
 		t.Fatal("fingerprint is not 64 hex characters")
 	}
 }
+
+func TestLicenceRefusalMarkRoundTrips(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	hs := store.NewHostsStore(d)
+	ctx := hostctx.WithDB(context.Background(), d)
+	id := insertHost(t, d, "pending", "pending-x", time.Now().UTC())
+	if err := hs.SetLicenseRefused(ctx, id, "darwin"); err != nil {
+		t.Fatal(err)
+	}
+	if h := loadHost(t, d, id); h.LicenseRefusedPlatform == nil || *h.LicenseRefusedPlatform != "darwin" {
+		t.Fatalf("mark not stored: %v", h.LicenseRefusedPlatform)
+	}
+	if err := hs.SetLicenseRefused(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if h := loadHost(t, d, id); h.LicenseRefusedPlatform != nil {
+		t.Fatal("mark not cleared")
+	}
+}

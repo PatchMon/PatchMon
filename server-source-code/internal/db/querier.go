@@ -109,6 +109,7 @@ type Querier interface {
 	// the operator re-enables docker. If the agent was already streaming docker
 	// data (docker_enabled stays true) the hash is left alone.
 	ClearHostDockerHashOnEnable(ctx context.Context, arg ClearHostDockerHashOnEnableParams) error
+	ClearHostLicenseRefused(ctx context.Context, id string) error
 	ClearLicenseState(ctx context.Context, updatedByUserID *string) error
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLink(ctx context.Context, id string) error
@@ -621,6 +622,7 @@ type Querier interface {
 	SetHostAwaitingPostPatchReport(ctx context.Context, arg SetHostAwaitingPostPatchReportParams) error
 	SetHostExpectedPlatform(ctx context.Context, arg SetHostExpectedPlatformParams) error
 	SetHostInstallWarning(ctx context.Context, arg SetHostInstallWarningParams) error
+	SetHostLicenseRefused(ctx context.Context, arg SetHostLicenseRefusedParams) error
 	SetHostPatchRebootPending(ctx context.Context, arg SetHostPatchRebootPendingParams) error
 	SetNewsletterSubscribed(ctx context.Context, id string) error
 	SetPatchRunPolicySnapshot(ctx context.Context, arg SetPatchRunPolicySnapshotParams) error

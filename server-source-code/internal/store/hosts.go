@@ -789,3 +789,12 @@ func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, in
 
 	return hosts, groupsMap, statsMap, nil
 }
+
+// SetLicenseRefused records the platform a host's report declared when the licence refused it; empty clears it.
+func (s *HostsStore) SetLicenseRefused(ctx context.Context, id, platform string) error {
+	d := s.db.DB(ctx)
+	if platform == "" {
+		return d.Queries.ClearHostLicenseRefused(ctx, id)
+	}
+	return d.Queries.SetHostLicenseRefused(ctx, db.SetHostLicenseRefusedParams{ID: id, LicenseRefusedPlatform: &platform})
+}

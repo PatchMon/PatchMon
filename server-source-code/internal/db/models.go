@@ -343,6 +343,7 @@ type Host struct {
 	IdentityConflictAt           pgtype.Timestamp   `json:"identity_conflict_at"`
 	EnrolmentMachineID           *string            `json:"enrolment_machine_id"`
 	InstallWarning               *string            `json:"install_warning"`
+	LicenseRefusedPlatform       *string            `json:"license_refused_platform"`
 }
 
 type HostGroup struct {

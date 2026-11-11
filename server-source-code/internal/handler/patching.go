@@ -705,8 +705,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if isMacOSHost(host) && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(r.Context(), w)
+	if refusePatchByLicence(w, r, host) {
 		return
 	}
 	if e := selectedPatchRefusal(host, valRun.PatchType); e != nil {
@@ -1123,8 +1122,7 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isMacOSHost(host) && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(r.Context(), w)
+	if refusePatchByLicence(w, r, host) {
 		return
 	}
 
@@ -1926,4 +1924,20 @@ func selectedPatchRefusal(host *models.Host, patchType string) *runRequestError 
 		return badRunRequest(store.PacmanSelectedPatchUnsupported)
 	}
 	return nil
+}
+
+func refusePatchByLicence(w http.ResponseWriter, r *http.Request, host *models.Host) bool {
+	if host.LicenseRefusedPlatform != nil {
+		JSON(w, http.StatusPaymentRequired, map[string]string{
+			"error":    "This host's last report was refused by the licence, so it cannot be patched",
+			"code":     "host_license_refused",
+			"platform": *host.LicenseRefusedPlatform,
+		})
+		return true
+	}
+	if isMacOSHost(host) && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(r.Context(), w)
+		return true
+	}
+	return false
 }
