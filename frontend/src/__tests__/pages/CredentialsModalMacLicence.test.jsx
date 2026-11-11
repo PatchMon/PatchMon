@@ -87,11 +87,12 @@ describe("CredentialsModal macOS licence", () => {
 		state.adminMode = true;
 		state.perms = { can_manage_billing: true };
 		const onClose = renderModal();
-		expect(screen.getAllByText("No licence")).toHaveLength(2);
+		expect(screen.getAllByText("No licence")).toHaveLength(1);
+		expect(screen.queryByText("One-Line Installation")).toBeNull();
 		expect(screen.queryByTestId("mac-package-install")).toBeNull();
 		expect(screen.queryByTestId("mac-option-toggle")).toBeNull();
 		expect(installCommand()).toBeUndefined();
-		fireEvent.click(screen.getAllByRole("button", { name: /Open Billing/ })[0]);
+		fireEvent.click(screen.getByRole("button", { name: /Open Billing/ }));
 		expect(state.navigate).toHaveBeenCalledWith("/billing");
 		expect(onClose).toHaveBeenCalled();
 	});
@@ -99,10 +100,10 @@ describe("CredentialsModal macOS licence", () => {
 	it("tells users without licence rights to ask an administrator", () => {
 		renderModal();
 		expect(
-			screen.getAllByText(
+			screen.getByText(
 				"macOS agents need a licence. Ask an administrator to add one.",
 			),
-		).toHaveLength(2);
+		).toBeInTheDocument();
 		expect(installCommand()).toBeUndefined();
 		expect(screen.queryByRole("button", { name: /Open/ })).toBeNull();
 		expect(screen.queryByTestId("mac-package-install")).toBeNull();

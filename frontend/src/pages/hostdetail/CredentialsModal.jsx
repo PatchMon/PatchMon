@@ -324,22 +324,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 								)}
 							</div>
 						)}
-						{isMacHost && macGate.locked ? (
-							<div className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-3 md:p-4">
-								<div className="flex items-center gap-2 mb-3">
-									<h4 className="text-xs md:text-sm font-medium text-secondary-900 dark:text-white">
-										One-Line Installation
-									</h4>
-									<NoLicenceBadge />
-								</div>
-								<MacLicenceNotice
-									destination={macGate.destination}
-									onOpen={() => {
-										if (macGate.redirect()) onClose();
-									}}
-								/>
-							</div>
-						) : (
+						{!(isMacHost && macGate.locked) && (
 							<div className="bg-primary-50 dark:bg-primary-900 border border-primary-200 dark:border-primary-700 rounded-lg p-3 md:p-4">
 								<h4 className="text-xs md:text-sm font-medium text-primary-900 dark:text-primary-200 mb-2">
 									One-Line Installation
