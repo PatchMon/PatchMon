@@ -498,6 +498,11 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Licence check failed"})
 			return
 		}
+		if rp := checkin.Seat.LicenseRefusedPlatform; rp != nil && *rp == reportedPlatform(&checkin.Seat) {
+			if err := h.hosts.SetLicenseRefused(r.Context(), checkin.ID, ""); err != nil {
+				slog.Warn("ping: could not clear licence refusal", "host_id", checkin.ID, "error", err)
+			}
+		}
 	}
 	if hasBody {
 		mp := buildMetricsParams(&req)

@@ -12,6 +12,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -49,7 +50,7 @@ func TestPingRefusedByTheLicenceMarksTheHost(t *testing.T) {
 	if err := svc.Upload(ctx, "", tok); err != nil {
 		t.Fatal(err)
 	}
-	newTestHost(t, hosts, "active")
+	other := newTestHost(t, hosts, "active")
 	stale := newTestHost(t, hosts, "active")
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -62,13 +63,9 @@ func TestPingRefusedByTheLicenceMarksTheHost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := NewInstallHandler(hosts, nil, nil, nil, nil).WithLicense(svc)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/hosts/ping", nil).WithContext(ctx)
-	req.ContentLength = 0
-	req.Header.Set("X-API-ID", stale.ApiID)
-	req.Header.Set("X-API-KEY", stale.ApiKey)
+	h := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil).WithLicense(svc)
 	rec := httptest.NewRecorder()
-	h.ServePing(rec, req)
+	h.ServePing(rec, pingRequest(ctx, stale))
 	if rec.Code != http.StatusPaymentRequired {
 		t.Fatalf("ping from a host outside the seat window over the cap: %d %s", rec.Code, rec.Body.String())
 	}
@@ -76,4 +73,25 @@ func TestPingRefusedByTheLicenceMarksTheHost(t *testing.T) {
 	if err != nil || got == nil || got.LicenseRefusedPlatform == nil {
 		t.Fatalf("host not marked refused: %+v %v", got, err)
 	}
+
+	if err := hosts.Delete(ctx, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	h.ServePing(rec, pingRequest(ctx, stale))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ping after a seat was freed: %d %s", rec.Code, rec.Body.String())
+	}
+	got, err = hosts.GetByID(ctx, stale.ID)
+	if err != nil || got == nil || got.LicenseRefusedPlatform != nil {
+		t.Fatalf("refusal not cleared by an admitted ping: %+v %v", got, err)
+	}
+}
+
+func pingRequest(ctx context.Context, host *models.Host) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/hosts/ping", nil).WithContext(ctx)
+	req.ContentLength = 0
+	req.Header.Set("X-API-ID", host.ApiID)
+	req.Header.Set("X-API-KEY", host.ApiKey)
+	return req
 }
