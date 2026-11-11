@@ -29,6 +29,8 @@ const (
 	vulnUnavailablePause = 7 * 24 * time.Hour
 )
 
+var errVulnPolicyRefused = errors.New("refused by host policy")
+
 var (
 	vulnScanRunning  atomic.Bool
 	vulnPauseMu      sync.Mutex
@@ -64,13 +66,17 @@ func collectVulnInventory(ctx context.Context) (*vulninv.Inventory, error) {
 	if !useHelper() {
 		if runtime.GOOS == "linux" {
 			if pol, _ := privileged.LoadPolicy(privileged.PolicyPath); pol.CheckVulnInventory() != nil {
-				return nil, pol.CheckVulnInventory()
+				return nil, fmt.Errorf("%w: %w", errVulnPolicyRefused, pol.CheckVulnInventory())
 			}
 		}
 		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version}), nil
 	}
 	res, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpVulnCollect}, nil, nil)
 	if err != nil {
+		var re *privileged.RemoteError
+		if errors.As(err, &re) && re.Code == privileged.ExitPolicy {
+			return nil, fmt.Errorf("%w: %w", errVulnPolicyRefused, err)
+		}
 		return nil, fmt.Errorf("vulnerability inventory via the privileged helper: %w", err)
 	}
 	var inv vulninv.Inventory
@@ -95,6 +101,11 @@ func runVulnScan(reason string, scheduled bool) {
 	defer cancel()
 	start := time.Now()
 	inv, err := collectVulnInventory(ctx)
+	if errors.Is(err, errVulnPolicyRefused) {
+		pauseVuln()
+		logger.WithError(err).Info("vuln scan: host policy refuses collection; scheduled scans paused for a week")
+		return
+	}
 	if err != nil {
 		logger.WithError(err).Warn("vuln scan: collection failed")
 		return
