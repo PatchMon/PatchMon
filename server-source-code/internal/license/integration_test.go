@@ -365,3 +365,16 @@ func TestCacheRevisionCheckIsRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSeatCheckFailsClosedWhenLicenceStateIsUnreadable(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, hosts := cappedService(t, d, 10, licfmt.OverLimitBlock)
+	svc.EvictHost("")
+	d.Close()
+	mid := "pending-" + uuid.NewString()
+	h := &models.Host{MachineID: &mid, FriendlyName: "x", OSType: "unknown", OSVersion: "unknown", Status: "pending", ApiID: uuid.NewString(), ApiKey: uuid.NewString()}
+	err := hosts.Create(hostctx.WithDB(context.Background(), d), h)
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("create with an unreadable licence: %v, want ErrUnavailable", err)
+	}
+}

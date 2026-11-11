@@ -1,6 +1,7 @@
 package license
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -49,6 +50,15 @@ func (s *Service) moduleRefusal(key string, state ModuleState) *Refusal {
 		body["upgrade_url"] = s.cfg.UpgradeURL
 	}
 	return &Refusal{Body: body}
+}
+
+// Refuse returns the 402 refusal for a module that is not active in the request's context, or nil.
+func (s *Service) Refuse(ctx context.Context, key string) *Refusal {
+	st := s.Has(ctx, key)
+	if st == ModuleActive {
+		return nil
+	}
+	return s.moduleRefusal(key, st)
 }
 
 func safeMethod(m string) bool {

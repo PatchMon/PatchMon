@@ -195,3 +195,17 @@ func TestCacheIsPerContext(t *testing.T) {
 		t.Fatal("evicting a dropped b")
 	}
 }
+
+func TestRefuseCarriesStateAndUpgradeURL(t *testing.T) {
+	registerEE(t)
+	s := &Service{cfg: Config{UpgradeURL: "https://example.invalid/upgrade"}, cache: map[string]*cacheEntry{}, now: time.Now}
+	s.cache[""] = &cacheEntry{v: Verified{State: StateReadOnly, Modules: []string{"macos"}, Recompute: time.Now().Add(time.Hour)}, checkedAt: time.Now()}
+	ref := s.Refuse(context.Background(), "macos")
+	if ref == nil || ref.Body["state"] != "read_only" || ref.Body["upgrade_url"] != "https://example.invalid/upgrade" {
+		t.Fatalf("refusal %+v", ref)
+	}
+	s.cache[""] = &cacheEntry{v: Verified{State: StateActive, Modules: []string{"macos"}, Recompute: time.Now().Add(time.Hour)}, checkedAt: time.Now()}
+	if ref := s.Refuse(context.Background(), "macos"); ref != nil {
+		t.Fatalf("active module refused: %+v", ref)
+	}
+}

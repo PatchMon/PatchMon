@@ -28,7 +28,7 @@ type MacOSDeps struct {
 
 // MacOSHooks are installed by the macOS module; unset hooks refuse every darwin-specific path.
 type MacOSHooks struct {
-	Enabled        func(context.Context) bool
+	Refusal        func(context.Context) map[string]any
 	ServePkg       func(w http.ResponseWriter, r *http.Request, binDir string)
 	EnrollmentCode func(w http.ResponseWriter, r *http.Request, d MacOSDeps)
 	Profile        func(w http.ResponseWriter, r *http.Request, d MacOSDeps)
@@ -42,10 +42,16 @@ func SetMacOS(h MacOSHooks) {
 }
 
 func macOSAgentsEnabled(ctx context.Context) bool {
-	return macOS.Enabled != nil && macOS.Enabled(ctx)
+	return macOS.Refusal != nil && macOS.Refusal(ctx) == nil
 }
 
-func writeMacOSAgentsDisabled(w http.ResponseWriter) {
+func writeMacOSAgentsDisabled(ctx context.Context, w http.ResponseWriter) {
+	if macOS.Refusal != nil {
+		if body := macOS.Refusal(ctx); body != nil {
+			JSON(w, http.StatusPaymentRequired, body)
+			return
+		}
+	}
 	JSON(w, http.StatusPaymentRequired, map[string]string{
 		"error":  "macOS agents need a licence with the macOS module",
 		"code":   "module_not_available",
@@ -119,7 +125,7 @@ func macOSComplianceRefusal(host *models.Host, action complianceAction) string {
 
 func serveMacOSPkg(w http.ResponseWriter, r *http.Request, binDir string) {
 	if !macOSAgentsEnabled(r.Context()) || macOS.ServePkg == nil {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 	macOS.ServePkg(w, r, binDir)
@@ -128,7 +134,7 @@ func serveMacOSPkg(w http.ResponseWriter, r *http.Request, binDir string) {
 // EnrollmentCode handles POST /api/v1/hosts/{hostId}/enrollment-code.
 func (h *InstallHandler) EnrollmentCode(w http.ResponseWriter, r *http.Request) {
 	if !macOSAgentsEnabled(r.Context()) || macOS.EnrollmentCode == nil {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 	macOS.EnrollmentCode(w, r, MacOSDeps{Hosts: h.hosts, Settings: h.settings, Bootstrap: h.bootstrap, Log: h.log})
@@ -137,7 +143,7 @@ func (h *InstallHandler) EnrollmentCode(w http.ResponseWriter, r *http.Request) 
 // MacOSProfile handles POST /api/v1/auto-enrollment/tokens/{tokenId}/macos-profile.
 func (h *AutoEnrollmentHandler) MacOSProfile(w http.ResponseWriter, r *http.Request) {
 	if !macOSAgentsEnabled(r.Context()) || macOS.Profile == nil {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 	macOS.Profile(w, r, MacOSDeps{Settings: h.settings, Tokens: h.tokens, Log: h.log})

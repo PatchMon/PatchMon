@@ -706,7 +706,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isMacOSHost(host) && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 	if e := selectedPatchRefusal(host, valRun.PatchType); e != nil {
@@ -1124,7 +1124,7 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if isMacOSHost(host) && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 

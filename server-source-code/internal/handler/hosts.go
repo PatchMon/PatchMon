@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -215,6 +216,10 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if err := h.hosts.Create(r.Context(), host); err != nil {
 		if ref, ok := license.AsRefusal(err); ok {
 			license.WriteRefusal(w, ref)
+			return
+		}
+		if errors.Is(err, license.ErrUnavailable) {
+			Error(w, http.StatusServiceUnavailable, "The licence check could not be completed. Try again shortly.")
 			return
 		}
 		Error(w, http.StatusInternalServerError, "Failed to create host")

@@ -28,8 +28,14 @@ func Register(lic *license.Service) {
 		},
 	})
 	handler.SetMacOS(handler.MacOSHooks{
-		Enabled: func(ctx context.Context) bool {
-			return lic != nil && lic.Has(ctx, Module) == license.ModuleActive
+		Refusal: func(ctx context.Context) map[string]any {
+			if lic == nil {
+				return map[string]any{"error": "macOS agents need a licence with the macOS module", "code": "module_not_available", "module": Module, "state": "unlicensed"}
+			}
+			if ref := lic.Refuse(ctx, Module); ref != nil {
+				return ref.Body
+			}
+			return nil
 		},
 		ServePkg:       servePkg,
 		EnrollmentCode: enrollmentCode,

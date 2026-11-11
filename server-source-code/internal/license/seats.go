@@ -2,6 +2,7 @@ package license
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
@@ -13,7 +14,7 @@ import (
 func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.Context, store.SeatTx) error, error) {
 	e, err := s.entitlementsStrict(ctx)
 	if err != nil {
-		return nil, err
+		return nil, unavailable(err)
 	}
 	var limits []LimitInfo
 	for _, l := range registeredLimits() {
@@ -23,11 +24,11 @@ func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.C
 	}
 	return func(ctx context.Context, tx store.SeatTx) error {
 		if err := s.admitSeat(ctx, tx, e, h); err != nil {
-			return err
+			return unavailable(err)
 		}
 		for _, l := range limits {
 			if err := s.admitLimit(ctx, tx, e, l); err != nil {
-				return err
+				return unavailable(err)
 			}
 		}
 		return nil
@@ -102,7 +103,7 @@ func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Hos
 	}
 	e, err := s.entitlementsStrict(ctx)
 	if err != nil {
-		return err
+		return unavailable(err)
 	}
 	return s.store.WithSeatLock(ctx, func(tx store.SeatTx) error {
 		for _, l := range pending {
@@ -127,6 +128,19 @@ func (s *Service) TouchSeat(ctx context.Context, h *models.Host) {
 	if err := s.store.TouchSeat(ctx, h.MachineID, h.ID); err != nil {
 		s.log.Debug("seat ledger write failed", "host_id", h.ID, "error", err)
 	}
+}
+
+// ErrUnavailable means the licence state or seat count could not be read, so a host was not admitted.
+var ErrUnavailable = errors.New("licence check unavailable")
+
+func unavailable(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := AsRefusal(err); ok {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnavailable, err)
 }
 
 func hostLimitRefusal(max, seats int) *Refusal {

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -720,6 +721,10 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 	if err := h.hosts.Create(ctx, host); err != nil {
 		if ref, ok := license.AsRefusal(err); ok {
 			license.WriteRefusal(w, ref)
+			return nil, "", false
+		}
+		if errors.Is(err, license.ErrUnavailable) {
+			Error(w, http.StatusServiceUnavailable, "The licence check could not be completed. Try again shortly.")
 			return nil, "", false
 		}
 		if h.log != nil {

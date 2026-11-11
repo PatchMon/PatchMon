@@ -189,7 +189,7 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		osParam = inferHostOS(host.ExpectedPlatform, host.OSType)
 	}
 	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 	hostIDValue := ""
@@ -1049,7 +1049,7 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 
@@ -1204,7 +1204,7 @@ func (h *InstallHandler) ServeAgentDownload(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 
