@@ -488,7 +488,7 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host, apiKey, ok := h.createEnrolledHost(ctx, w, req.FriendlyName, req.MachineID, token.DefaultHostGroupID, token.ID)
+	host, apiKey, ok := h.createEnrolledHost(ctx, w, req.FriendlyName, req.MachineID, token.DefaultHostGroupID, token.ID, enrolPlatform(req.Metadata))
 	if !ok {
 		return
 	}
@@ -652,7 +652,7 @@ func (h *AutoEnrollmentHandler) reenrolExistingHost(ctx context.Context, w http.
 	JSON(w, http.StatusOK, enrolResponse("Host credentials re-issued", existing, apiKey, nil, true))
 }
 
-func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.ResponseWriter, friendlyName, machineID string, defaultGroupID *string, tokenID string) (*models.Host, string, bool) {
+func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.ResponseWriter, friendlyName, machineID string, defaultGroupID *string, tokenID string, expectedPlatform *string) (*models.Host, string, bool) {
 	machineID = strings.TrimSpace(machineID)
 	usable := usableMachineID(machineID)
 	if usable {
@@ -708,6 +708,7 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 	}
 
 	host := newPendingHost(friendlyName, machineID, apiID, string(apiKeyHash))
+	host.ExpectedPlatform = expectedPlatform
 	host.ComplianceEnabled = complianceEnabled
 	host.ComplianceOnDemandOnly = complianceOnDemandOnly
 	if tokenID != "" {
@@ -732,6 +733,20 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		_ = h.hosts.SetHostGroups(ctx, host.ID, []string{*defaultGroupID})
 	}
 	return host, apiKey, true
+}
+
+func enrolPlatform(metadata json.RawMessage) *string {
+	var meta struct {
+		OSInfo string `json:"os_info"`
+	}
+	if len(metadata) == 0 || json.Unmarshal(metadata, &meta) != nil {
+		return nil
+	}
+	if store.IsMacOSHost(nil, meta.OSInfo) {
+		p := "darwin"
+		return &p
+	}
+	return nil
 }
 
 func mustRand(n int) []byte {
