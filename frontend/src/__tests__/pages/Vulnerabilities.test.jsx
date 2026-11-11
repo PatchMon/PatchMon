@@ -101,7 +101,13 @@ describe("Vulnerabilities page", () => {
 		vulnAPI.getActions.mockResolvedValue(actionsFixture);
 		vulnAPI.getCves.mockResolvedValue(cvesFixture);
 		vulnAPI.getCve.mockResolvedValue(cveDetailFixture);
-		vulnAPI.scan.mockResolvedValue({ queued: ["h-web", "h-db"], skipped: [] });
+		vulnAPI.scan.mockResolvedValue({
+			queued: [
+				{ host_id: "h-web", hostname: "web-01" },
+				{ host_id: "h-db", hostname: "db-01" },
+			],
+			skipped: [],
+		});
 	});
 
 	it("leads the overview with ranked actions and their impact", async () => {
@@ -255,7 +261,10 @@ describe("scan messages", () => {
 	it("reports queued and skipped hosts", () => {
 		expect(
 			scanResultMessage(
-				{ queued: ["a"], skipped: [{ host_id: "b", reason: "agent offline" }] },
+				{
+					queued: [{ host_id: "a", hostname: "web-01" }],
+					skipped: [{ host_id: "b", hostname: "db-01", reason: "offline" }],
+				},
 				{ host_ids: ["a", "b"] },
 			),
 		).toEqual({
@@ -263,8 +272,14 @@ describe("scan messages", () => {
 			text: "Scan requested for 1 host. 1 skipped (agent offline).",
 		});
 		expect(
-			scanResultMessage({ queued: [], skipped: [{ reason: "limit" }] }, {}),
-		).toEqual({ level: "warning", text: "No scans started. limit" });
+			scanResultMessage(
+				{ queued: [], skipped: [{ host_id: "a", reason: "daily_limit" }] },
+				{ all: true },
+			),
+		).toEqual({
+			level: "warning",
+			text: "No scans started: daily scan limit reached.",
+		});
 	});
 
 	it("explains the daily scan limit", () => {

@@ -14,6 +14,7 @@ import TableShell from "../ui/TableShell";
 import {
 	EmptyState,
 	ErrorPanel,
+	ExploitBadge,
 	KevBadge,
 	LoadingBlock,
 	Pager,
@@ -257,6 +258,7 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 													{r.id}
 												</button>
 												<KevBadge kev={r.kev} />
+												<ExploitBadge exploit={r.has_exploit} />
 											</div>
 										</td>
 										<td className={TD_CLASS}>
@@ -303,6 +305,7 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 									</div>
 									<div className="flex flex-wrap gap-2">
 										<KevBadge kev={r.kev} />
+										<ExploitBadge exploit={r.has_exploit} />
 										<StatusBadge status={r.status} />
 									</div>
 									{r.summary && (

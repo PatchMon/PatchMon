@@ -1,5 +1,6 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
+	Cpu,
 	EyeOff,
 	Globe,
 	Network,
@@ -7,27 +8,21 @@ import {
 	ShieldCheck,
 	Users,
 } from "lucide-react";
-import { createContext, useContext } from "react";
+import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
-import {
-	certLabel,
-	certTone,
-	daysUntil,
-	exposureLevel,
-	RISKY_USER_FLAGS,
-	sortListening,
-	USER_FLAG_LABELS,
-	userFlags,
-} from "../../utils/vulnerabilities";
+import { certLabel, certTone, severityRank } from "../../utils/vulnerabilities";
 import { useGlassSegmented } from "../glass/useGlassSegmented";
 import TableShell from "../ui/TableShell";
+import { FirewallBadge } from "./HostsTab";
+import { certDays, unmanagedIdentity } from "./InventorySections";
 import {
 	Chip,
 	EmptyState,
 	ErrorPanel,
 	LoadingBlock,
 	RelativeTime,
+	SeverityBadge,
 	TABLE_CLASS,
 	TBODY_CLASS,
 	TD_CLASS,
@@ -35,469 +30,299 @@ import {
 	THEAD_CLASS,
 } from "./shared";
 
-export const EXPOSURE_SECTIONS = [
-	{ id: "listening", label: "Listening ports", icon: Network },
-	{ id: "firewall", label: "Firewall", icon: Shield },
-	{ id: "user", label: "Users", icon: Users },
-	{ id: "website", label: "Websites", icon: Globe },
-	{ id: "unmanaged", label: "Blind spots", icon: EyeOff },
+export const FINDING_KINDS = [
+	{
+		id: "port",
+		label: "Ports",
+		icon: Network,
+		empty: "No exposed or risky listening ports.",
+	},
+	{
+		id: "firewall",
+		label: "Firewall",
+		icon: Shield,
+		empty: "Every scanned host has an active firewall.",
+	},
+	{
+		id: "user",
+		label: "Users",
+		icon: Users,
+		empty: "No stale or insecure accounts were found.",
+	},
+	{
+		id: "website",
+		label: "Websites",
+		icon: Globe,
+		empty: "No website or certificate problems were found.",
+	},
+	{
+		id: "unmanaged",
+		label: "Blind spots",
+		icon: EyeOff,
+		empty: "Every running binary belongs to a package.",
+	},
+	{
+		id: "kernel",
+		label: "Kernel",
+		icon: Cpu,
+		empty: "Every host runs its newest installed kernel.",
+	},
 ];
 
-const flat = (f) => ({ ...f, ...(f?.data || {}) });
+const KIND_IDS = new Set(FINDING_KINDS.map((k) => k.id));
 
-const HideHost = createContext(false);
-
-const HostLink = ({ row }) =>
-	useContext(HideHost) ? null : (
-		<Link
-			to={`/hosts/${row.host_id}?tab=vulnerabilities`}
-			className="font-mono text-primary-700 dark:text-primary-300 hover:underline"
-		>
-			{row.hostname || row.host_id}
-		</Link>
-	);
-
-const HostCell = ({ row }) =>
-	useContext(HideHost) ? null : (
-		<td className={TD_CLASS}>
-			<HostLink row={row} />
-		</td>
-	);
-
-const EXPOSURE_BADGE = {
-	exposed_vulnerable: { label: "Exposed and vulnerable", cls: "badge-danger" },
-	exposed: { label: "Exposed", cls: "badge-warning" },
-	vulnerable: { label: "Local, vulnerable", cls: "badge-primary" },
-	local: { label: "Local only", cls: "badge-secondary" },
-};
-
-const Table = ({ headers, children }) => {
-	const hideHost = useContext(HideHost);
-	return (
-		<TableShell className="hidden md:block">
-			<table className={TABLE_CLASS}>
-				<thead className={THEAD_CLASS}>
-					<tr>
-						{headers
-							.filter((h) => !hideHost || h !== "Host")
-							.map((h) => (
-								<th key={h} className={TH_CLASS}>
-									{h}
-								</th>
-							))}
-					</tr>
-				</thead>
-				<tbody className={TBODY_CLASS}>{children}</tbody>
-			</table>
-		</TableShell>
-	);
-};
-
-const MobileList = ({ children }) => (
-	<ul className="md:hidden space-y-3" data-glass-table>
-		{children}
-	</ul>
-);
-
-const ListeningSection = ({ rows }) => {
-	const sorted = sortListening(rows);
-	const hot = sorted.filter((r) => exposureLevel(r) === "exposed_vulnerable");
-	return (
-		<>
-			{hot.length > 0 && (
-				<p className="text-sm text-danger-700 dark:text-danger-300">
-					{hot.length} {hot.length === 1 ? "port is" : "ports are"} reachable
-					from outside and served by vulnerable software. Patch the package or
-					close the port first.
-				</p>
-			)}
-			<Table
-				headers={[
-					"Host",
-					"Port",
-					"Address",
-					"Process",
-					"Package",
-					"Exposure",
-					"CVEs",
-				]}
-			>
-				{sorted.map((r) => {
-					const level = exposureLevel(r);
-					const b = EXPOSURE_BADGE[level];
-					return (
-						<tr
-							key={`${r.host_id}-${r.proto}-${r.address}-${r.port}-${r.pid ?? r.process}`}
-							className={
-								level === "exposed_vulnerable"
-									? "bg-danger-50 dark:bg-danger-900/20"
-									: "row-hover"
-							}
-						>
-							<HostCell row={r} />
-							<td className={`${TD_CLASS} font-mono whitespace-nowrap`}>
-								{r.port}/{r.proto}
-							</td>
-							<td className={`${TD_CLASS} font-mono text-xs`}>{r.address}</td>
-							<td className={`${TD_CLASS} font-mono`}>{r.process || "-"}</td>
-							<td className={`${TD_CLASS} font-mono text-xs`}>
-								{r.package || "-"}
-							</td>
-							<td className={TD_CLASS}>
-								<span className={`${b.cls} whitespace-nowrap`}>{b.label}</span>
-							</td>
-							<td className={`${TD_CLASS} tabular-nums`}>
-								{r.cves || (r.vulnerable ? "Yes" : 0)}
-							</td>
-						</tr>
-					);
-				})}
-			</Table>
-			<MobileList>
-				{sorted.map((r) => {
-					const level = exposureLevel(r);
-					const b = EXPOSURE_BADGE[level];
-					return (
-						<li
-							key={`${r.host_id}-${r.proto}-${r.address}-${r.port}-${r.pid ?? r.process}`}
-							className={`card p-4 space-y-2 ${level === "exposed_vulnerable" ? "ring-2 ring-danger-500" : ""}`}
-						>
-							<div className="flex items-center justify-between gap-2">
-								<span className="font-mono text-base font-semibold text-secondary-900 dark:text-white">
-									{r.port}/{r.proto}
-								</span>
-								<span className={b.cls}>{b.label}</span>
-							</div>
-							<p className="text-sm">
-								<HostLink row={r} />{" "}
-								<span className="font-mono text-secondary-500 dark:text-white/70">
-									{r.address}
-								</span>
-							</p>
-							<p className="text-sm font-mono text-secondary-600 dark:text-white/80">
-								{r.process || "-"}
-								{r.package ? ` (${r.package})` : ""}
-							</p>
-						</li>
-					);
-				})}
-			</MobileList>
-		</>
-	);
-};
-
-const FirewallSection = ({ rows }) => (
-	<>
-		<Table headers={["Host", "Backend", "State", "Default inbound", "Rules"]}>
-			{rows.map((r) => (
-				<tr
-					key={r.host_id}
-					className={
-						r.active ? "row-hover" : "bg-danger-50 dark:bg-danger-900/20"
-					}
-				>
-					<HostCell row={r} />
-					<td className={`${TD_CLASS} font-mono`}>{r.backend || "none"}</td>
-					<td className={TD_CLASS}>
-						{r.active ? (
-							<span className="badge-success">Active</span>
-						) : (
-							<span className="badge-danger">Off</span>
-						)}
-					</td>
-					<td className={TD_CLASS}>
-						<span
-							className={
-								r.default_inbound === "deny"
-									? "badge-success"
-									: r.default_inbound === "allow"
-										? "badge-danger"
-										: "badge-secondary"
-							}
-						>
-							{r.default_inbound || "unknown"}
-						</span>
-					</td>
-					<td className={`${TD_CLASS} tabular-nums`}>
-						{(r.rules || []).length}
-					</td>
-				</tr>
-			))}
-		</Table>
-		<MobileList>
-			{rows.map((r) => (
-				<li
-					key={r.host_id}
-					className={`card p-4 space-y-2 ${r.active ? "" : "ring-2 ring-danger-500"}`}
-				>
-					<div className="flex items-center justify-between gap-2">
-						<HostLink row={r} />
-						{r.active ? (
-							<span className="badge-success">Active</span>
-						) : (
-							<span className="badge-danger">Off</span>
-						)}
-					</div>
-					<p className="text-sm text-secondary-600 dark:text-white/80">
-						{r.backend || "No firewall"}, default inbound{" "}
-						{r.default_inbound || "unknown"}, {(r.rules || []).length} rules
-					</p>
-				</li>
-			))}
-		</MobileList>
-	</>
-);
-
-const FlagBadges = ({ user }) => (
-	<div className="flex flex-wrap gap-1">
-		{userFlags(user).map((f) => (
-			<span
-				key={f}
-				className={RISKY_USER_FLAGS.has(f) ? "badge-danger" : "badge-warning"}
-			>
-				{USER_FLAG_LABELS[f] || f}
-			</span>
-		))}
-		{user.sudo && <span className="badge-primary">Sudo</span>}
-	</div>
-);
-
-const UsersSection = ({ rows }) => (
-	<>
-		<Table headers={["Host", "User", "UID", "Shell", "Findings", "Last login"]}>
-			{rows.map((r) => (
-				<tr key={`${r.host_id}-${r.name}`} className="row-hover">
-					<HostCell row={r} />
-					<td className={`${TD_CLASS} font-mono`}>{r.name}</td>
-					<td className={`${TD_CLASS} font-mono tabular-nums`}>{r.uid}</td>
-					<td className={`${TD_CLASS} font-mono text-xs`}>{r.shell}</td>
-					<td className={TD_CLASS}>
-						<FlagBadges user={r} />
-					</td>
-					<td className={`${TD_CLASS} whitespace-nowrap`}>
-						<RelativeTime value={r.last_login} fallback="Never" />
-					</td>
-				</tr>
-			))}
-		</Table>
-		<MobileList>
-			{rows.map((r) => (
-				<li key={`${r.host_id}-${r.name}`} className="card p-4 space-y-2">
-					<div className="flex items-center justify-between gap-2">
-						<span className="font-mono text-base font-semibold text-secondary-900 dark:text-white">
-							{r.name}
-						</span>
-						<span className="text-xs text-secondary-500 dark:text-white/70">
-							UID {r.uid}
-						</span>
-					</div>
-					<HostLink row={r} />
-					<FlagBadges user={r} />
-					<p className="text-xs text-secondary-500 dark:text-white/70">
-						Last login <RelativeTime value={r.last_login} fallback="never" />
-					</p>
-				</li>
-			))}
-		</MobileList>
-	</>
-);
-
-const certDays = (r) => r.days_to_expiry ?? daysUntil(r.tls?.not_after);
-
-const WebsitesSection = ({ rows }) => {
-	const sorted = [...rows].sort(
-		(a, b) => (certDays(a) ?? 1e9) - (certDays(b) ?? 1e9),
-	);
-	return (
-		<>
-			<Table
-				headers={["Host", "Server", "Names", "Listen", "Certificate", "Issuer"]}
-			>
-				{sorted.map((r) => {
-					const days = certDays(r);
-					return (
-						<tr
-							key={`${r.host_id}-${r.config_file}-${(r.server_names || []).join(",")}-${(r.listen || []).join(",")}`}
-							className="row-hover"
-						>
-							<HostCell row={r} />
-							<td className={`${TD_CLASS} font-mono whitespace-nowrap`}>
-								{r.server} {r.server_version}
-							</td>
-							<td
-								className={`${TD_CLASS} font-mono text-xs [overflow-wrap:anywhere] max-w-xs`}
-							>
-								{(r.server_names || []).join(", ") || "-"}
-							</td>
-							<td className={`${TD_CLASS} font-mono text-xs`}>
-								{(r.listen || []).join(", ")}
-							</td>
-							<td className={TD_CLASS}>
-								{r.tls ? (
-									<span className={`${certTone(days)} whitespace-nowrap`}>
-										{certLabel(days)}
-									</span>
-								) : (
-									<span className="badge-secondary">No TLS</span>
-								)}
-							</td>
-							<td className={`${TD_CLASS} text-xs`}>{r.tls?.issuer || "-"}</td>
-						</tr>
-					);
-				})}
-			</Table>
-			<MobileList>
-				{sorted.map((r) => {
-					const days = certDays(r);
-					return (
-						<li
-							key={`${r.host_id}-${r.config_file}-${(r.server_names || []).join(",")}-${(r.listen || []).join(",")}`}
-							className="card p-4 space-y-2"
-						>
-							<div className="flex items-center justify-between gap-2">
-								<span className="font-mono text-sm font-semibold text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
-									{(r.server_names || [])[0] || r.server}
-								</span>
-								{r.tls ? (
-									<span className={certTone(days)}>{certLabel(days)}</span>
-								) : (
-									<span className="badge-secondary">No TLS</span>
-								)}
-							</div>
-							<HostLink row={r} />
-							<p className="text-xs font-mono text-secondary-500 dark:text-white/70">
-								{r.server} {r.server_version}
-							</p>
-						</li>
-					);
-				})}
-			</MobileList>
-		</>
-	);
-};
-
-const identity = (r) =>
-	(r.purls || []).join(", ") ||
-	r.cpe ||
-	(r.version ? `version ${r.version}` : "Not identified");
-
-const UnmanagedSection = ({ rows }) => (
-	<>
-		<p className="text-sm text-secondary-600 dark:text-white/80">
-			Running software that no package manager owns, so patching cannot update
-			it. Identified items are still checked against known CVEs.
-		</p>
-		<Table
-			headers={["Host", "Path", "Process", "Kind", "Identified as", "CVEs"]}
-		>
-			{rows.map((r) => (
-				<tr key={`${r.host_id}-${r.path}-${r.pid ?? ""}`} className="row-hover">
-					<HostCell row={r} />
-					<td
-						className={`${TD_CLASS} font-mono text-xs [overflow-wrap:anywhere] max-w-xs`}
-					>
-						{r.path}
-					</td>
-					<td className={`${TD_CLASS} font-mono`}>
-						{r.process || "-"}
-						{r.user ? (
-							<span className="text-xs text-secondary-500 dark:text-white/60">
-								{" "}
-								({r.user})
-							</span>
-						) : null}
-					</td>
-					<td className={TD_CLASS}>
-						<span className="badge-secondary">{r.kind || "unknown"}</span>
-					</td>
-					<td
-						className={`${TD_CLASS} font-mono text-xs [overflow-wrap:anywhere] max-w-xs`}
-					>
-						{identity(r)}
-					</td>
-					<td className={`${TD_CLASS} tabular-nums`}>
-						{Number(r.cves) > 0 ? (
-							<span className="font-semibold text-danger-600 dark:text-danger-400">
-								{r.cves}
-							</span>
-						) : (
-							0
-						)}
-					</td>
-				</tr>
-			))}
-		</Table>
-		<MobileList>
-			{rows.map((r) => (
-				<li
-					key={`${r.host_id}-${r.path}-${r.pid ?? ""}`}
-					className="card p-4 space-y-2"
-				>
-					<p className="font-mono text-sm font-semibold text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
-						{r.path}
-					</p>
-					<HostLink row={r} />
-					<p className="text-xs font-mono text-secondary-500 dark:text-white/70 [overflow-wrap:anywhere]">
-						{identity(r)}
-					</p>
-				</li>
-			))}
-		</MobileList>
-	</>
-);
-
-const SECTION_BODY = {
-	listening: ListeningSection,
-	firewall: FirewallSection,
-	user: UsersSection,
-	website: WebsitesSection,
-	unmanaged: UnmanagedSection,
-};
-
-const EMPTY_TEXT = {
-	listening: "No listening sockets were reported.",
-	firewall: "No firewall data was reported.",
-	user: "No risky accounts were found.",
-	website: "No nginx or Apache sites were found.",
-	unmanaged: "Every running binary belongs to a package.",
-};
-
-export const attentionCount = (id, rows) => {
-	switch (id) {
-		case "listening":
-			return rows.filter((r) => exposureLevel(r) === "exposed_vulnerable")
-				.length;
-		case "firewall":
-			return rows.filter((r) => !r.active).length;
+export const findingContext = (f) => {
+	const d = f?.data || {};
+	switch (f?.kind) {
+		case "port":
+			return [
+				d.port ? `${d.port}/${d.proto || "tcp"}` : null,
+				d.address,
+				d.process,
+				d.package ? `(${d.package})` : null,
+			]
+				.filter(Boolean)
+				.join(" ");
 		case "user":
-			return rows.filter((r) =>
-				userFlags(r).some((f) => RISKY_USER_FLAGS.has(f)),
-			).length;
+			return [d.name, d.uid !== undefined ? `uid ${d.uid}` : null, d.shell]
+				.filter(Boolean)
+				.join(", ");
 		case "website":
-			return rows.filter((r) => {
-				const d = certDays(r);
-				return d !== null && d !== undefined && d <= 30;
-			}).length;
+			return [(d.server_names || []).join(", "), d.server, d.server_version]
+				.filter(Boolean)
+				.join(" ");
+		case "unmanaged":
+			return [d.path, unmanagedIdentity(d)].filter(Boolean).join(", ");
+		case "kernel":
+			return [
+				d.running ? `running ${d.running}` : null,
+				(d.installed || []).length
+					? `installed ${d.installed.join(", ")}`
+					: null,
+			]
+				.filter(Boolean)
+				.join(", ");
+		case "firewall":
+			return [
+				d.backend,
+				d.default_inbound ? `inbound ${d.default_inbound}` : null,
+			]
+				.filter(Boolean)
+				.join(", ");
 		default:
-			return rows.length;
+			return f?.ref || "";
 	}
 };
 
+const sortFindings = (rows) =>
+	[...rows].sort(
+		(a, b) =>
+			severityRank(b.severity) - severityRank(a.severity) ||
+			String(a.hostname || "").localeCompare(String(b.hostname || "")),
+	);
+
+const findingKey = (f) => `${f.host_id}-${f.kind}-${f.ref ?? f.title}`;
+
+const HostLink = ({ row }) => (
+	<Link
+		to={`/hosts/${row.host_id}?tab=vulnerabilities`}
+		className="font-mono text-primary-700 dark:text-primary-300 hover:underline"
+	>
+		{row.hostname || row.host_id}
+	</Link>
+);
+
+const CertBadge = ({ finding }) => {
+	if (finding.kind !== "website") return null;
+	const d = finding.data || {};
+	if (!d.tls && !d.not_after) return null;
+	const days = certDays(d);
+	return (
+		<span className={`${certTone(days)} whitespace-nowrap`}>
+			{certLabel(days)}
+		</span>
+	);
+};
+
+export const FindingsList = ({ rows }) => {
+	const sorted = sortFindings(rows);
+	return (
+		<>
+			<TableShell className="hidden md:block">
+				<table className={TABLE_CLASS}>
+					<thead className={THEAD_CLASS}>
+						<tr>
+							<th className={TH_CLASS}>Severity</th>
+							<th className={TH_CLASS}>Host</th>
+							<th className={TH_CLASS}>Finding</th>
+							<th className={TH_CLASS}>Where</th>
+							<th className={TH_CLASS}>First seen</th>
+						</tr>
+					</thead>
+					<tbody className={TBODY_CLASS}>
+						{sorted.map((f) => (
+							<tr
+								key={findingKey(f)}
+								className={
+									f.severity === "critical"
+										? "bg-danger-50 dark:bg-danger-900/20"
+										: "row-hover"
+								}
+							>
+								<td className={TD_CLASS}>
+									<SeverityBadge severity={f.severity} />
+								</td>
+								<td className={`${TD_CLASS} whitespace-nowrap`}>
+									<HostLink row={f} />
+								</td>
+								<td className={`${TD_CLASS} min-w-[16rem] max-w-lg`}>
+									<p className="font-medium">{f.title}</p>
+									{f.detail && (
+										<p className="text-xs text-secondary-600 dark:text-white/70 mt-0.5">
+											{f.detail}
+										</p>
+									)}
+								</td>
+								<td
+									className={`${TD_CLASS} font-mono text-xs [overflow-wrap:anywhere] max-w-xs`}
+								>
+									<div className="flex flex-wrap items-center gap-2">
+										<span>{findingContext(f) || "-"}</span>
+										<CertBadge finding={f} />
+									</div>
+								</td>
+								<td
+									className={`${TD_CLASS} whitespace-nowrap text-secondary-600 dark:text-white/80`}
+								>
+									<RelativeTime value={f.first_seen} fallback="-" />
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</TableShell>
+			<ul className="md:hidden space-y-3" data-glass-table>
+				{sorted.map((f) => (
+					<li
+						key={findingKey(f)}
+						className={`card p-4 space-y-2 ${f.severity === "critical" ? "ring-2 ring-danger-500" : ""}`}
+					>
+						<div className="flex items-start justify-between gap-2">
+							<p className="text-sm font-medium text-secondary-900 dark:text-white">
+								{f.title}
+							</p>
+							<SeverityBadge severity={f.severity} />
+						</div>
+						<HostLink row={f} />
+						{f.detail && (
+							<p className="text-sm text-secondary-600 dark:text-white/80">
+								{f.detail}
+							</p>
+						)}
+						{findingContext(f) && (
+							<p className="font-mono text-xs text-secondary-500 dark:text-white/70 [overflow-wrap:anywhere]">
+								{findingContext(f)}
+							</p>
+						)}
+						<CertBadge finding={f} />
+					</li>
+				))}
+			</ul>
+		</>
+	);
+};
+
+const FirewallHosts = ({ hosts, findings }) => {
+	const byHost = useMemo(() => {
+		const m = new Map();
+		for (const f of findings) {
+			if (!m.has(f.host_id)) m.set(f.host_id, []);
+			m.get(f.host_id).push(f);
+		}
+		return m;
+	}, [findings]);
+	const rows = [...hosts]
+		.filter((h) => h.scanned !== false)
+		.sort(
+			(a, b) =>
+				Number(Boolean(a.firewall?.active)) -
+					Number(Boolean(b.firewall?.active)) ||
+				String(a.hostname || "").localeCompare(String(b.hostname || "")),
+		);
+	if (rows.length === 0) return null;
+	return (
+		<div className="space-y-3">
+			<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
+				Firewall per host
+			</h4>
+			<TableShell className="hidden md:block">
+				<table className={TABLE_CLASS}>
+					<thead className={THEAD_CLASS}>
+						<tr>
+							<th className={TH_CLASS}>Host</th>
+							<th className={TH_CLASS}>Firewall</th>
+							<th className={TH_CLASS}>Exposed ports</th>
+							<th className={TH_CLASS}>Findings</th>
+						</tr>
+					</thead>
+					<tbody className={TBODY_CLASS}>
+						{rows.map((h) => (
+							<tr key={h.host_id} className="row-hover">
+								<td className={TD_CLASS}>
+									<HostLink row={h} />
+								</td>
+								<td className={TD_CLASS}>
+									<FirewallBadge firewall={h.firewall} />
+								</td>
+								<td className={`${TD_CLASS} tabular-nums`}>
+									{h.exposed_ports || 0}
+								</td>
+								<td className={`${TD_CLASS} text-xs`}>
+									{(byHost.get(h.host_id) || [])
+										.map((f) => f.title)
+										.join("; ") || "-"}
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</TableShell>
+			<ul className="md:hidden space-y-3" data-glass-table>
+				{rows.map((h) => (
+					<li key={h.host_id} className="card p-4 space-y-2">
+						<div className="flex items-center justify-between gap-2">
+							<HostLink row={h} />
+							<FirewallBadge firewall={h.firewall} />
+						</div>
+						<p className="text-xs text-secondary-500 dark:text-white/70">
+							{h.exposed_ports || 0} exposed{" "}
+							{h.exposed_ports === 1 ? "port" : "ports"}
+						</p>
+					</li>
+				))}
+			</ul>
+		</div>
+	);
+};
+
 const ExposureTab = ({ section, onSection }) => {
-	const active = EXPOSURE_SECTIONS.some((s) => s.id === section)
-		? section
-		: "listening";
+	const active = KIND_IDS.has(section) ? section : "port";
 	const seg = useGlassSegmented([active]);
 	const results = useQueries({
-		queries: EXPOSURE_SECTIONS.map((s) => ({
-			queryKey: vulnKeys.findings(s.id),
-			queryFn: () => vulnAPI.getFindings(s.id),
+		queries: FINDING_KINDS.map((k) => ({
+			queryKey: vulnKeys.findings(k.id),
+			queryFn: () => vulnAPI.getFindings(k.id),
 		})),
 	});
-	const idx = EXPOSURE_SECTIONS.findIndex((s) => s.id === active);
+	const hostsQ = useQuery({
+		queryKey: vulnKeys.hosts,
+		queryFn: vulnAPI.getHosts,
+		enabled: active === "firewall",
+	});
+	const idx = FINDING_KINDS.findIndex((k) => k.id === active);
+	const meta = FINDING_KINDS[idx];
 	const current = results[idx];
-	const rows = (current.data || []).map(flat);
-	const Body = SECTION_BODY[active];
+	const rows = current.data || [];
 
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">
@@ -507,19 +332,17 @@ const ExposureTab = ({ section, onSection }) => {
 				data-tone="soft"
 			>
 				{seg.indicator}
-				{EXPOSURE_SECTIONS.map((s, i) => {
-					const data = (results[i].data || []).map(flat);
-					const n = results[i].data ? attentionCount(s.id, data) : undefined;
-					const Icon = s.icon;
+				{FINDING_KINDS.map((k, i) => {
+					const Icon = k.icon;
 					return (
 						<Chip
-							key={s.id}
-							active={active === s.id}
-							onClick={() => onSection(s.id)}
-							count={n}
+							key={k.id}
+							active={active === k.id}
+							onClick={() => onSection(k.id)}
+							count={results[i].data ? results[i].data.length : undefined}
 						>
 							<Icon className="h-3.5 w-3.5" aria-hidden="true" />
-							{s.label}
+							{k.label}
 						</Chip>
 					);
 				})}
@@ -529,24 +352,17 @@ const ExposureTab = ({ section, onSection }) => {
 			) : current.error ? (
 				<ErrorPanel error={current.error} onRetry={current.refetch} />
 			) : rows.length === 0 ? (
-				<EmptyState icon={ShieldCheck} title="Nothing to show">
-					{EMPTY_TEXT[active]}
+				<EmptyState icon={ShieldCheck} title="Nothing to fix here">
+					{meta.empty}
 				</EmptyState>
 			) : (
-				<Body rows={rows} />
+				<FindingsList rows={rows} />
+			)}
+			{active === "firewall" && hostsQ.data && (
+				<FirewallHosts hosts={hostsQ.data} findings={rows} />
 			)}
 		</div>
 	);
 };
 
 export default ExposureTab;
-
-export const HostExposureSection = ({ kind, rows }) => {
-	const Body = SECTION_BODY[kind];
-	if (!Body) return null;
-	return (
-		<HideHost.Provider value>
-			<Body rows={(rows || []).map(flat)} />
-		</HideHost.Provider>
-	);
-};

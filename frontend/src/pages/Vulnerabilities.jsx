@@ -44,7 +44,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useTabParam } from "../hooks/useTabParam";
 import { vulnActionsQuery, vulnSummaryQuery } from "../queries/pageQueries";
-import { VULN_KEY, vulnAPI } from "../utils/vulnApi";
+import { skipReasonText, VULN_KEY, vulnAPI } from "../utils/vulnApi";
 import { riskMeta } from "../utils/vulnerabilities";
 
 export const VULN_TABS = [
@@ -65,7 +65,7 @@ export const scanResultMessage = (res, body) => {
 	if (!queued && skipped.length) {
 		return {
 			level: "warning",
-			text: `No scans started. ${skipped[0]?.reason || "Hosts were skipped."}`,
+			text: `No scans started: ${skipReasonText(skipped[0]?.reason)}.`,
 		};
 	}
 	const base = body?.all
@@ -74,7 +74,7 @@ export const scanResultMessage = (res, body) => {
 	return {
 		level: skipped.length ? "warning" : "success",
 		text: skipped.length
-			? `${base} ${skipped.length} skipped (${skipped[0]?.reason || "not available"}).`
+			? `${base} ${skipped.length} skipped (${skipReasonText(skipped[0]?.reason)}).`
 			: `${base} Results appear when the agents report back.`,
 	};
 };

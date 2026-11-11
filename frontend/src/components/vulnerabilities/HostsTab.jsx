@@ -186,7 +186,13 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 												)}
 											</td>
 											<td className={TD_CLASS}>
-												<RiskMeter score={h.risk} />
+												{h.scanned === false ? (
+													<span className="badge-secondary whitespace-nowrap">
+														Not scanned
+													</span>
+												) : (
+													<RiskMeter score={h.risk} />
+												)}
 											</td>
 											<td className={TD_CLASS}>
 												<button
@@ -295,7 +301,11 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 										</div>
 										<FirewallBadge firewall={h.firewall} />
 									</div>
-									<RiskMeter score={h.risk} />
+									{h.scanned === false ? (
+										<span className="badge-secondary">Not scanned</span>
+									) : (
+										<RiskMeter score={h.risk} />
+									)}
 									<div className="grid grid-cols-4 gap-2 text-center text-xs text-secondary-500 dark:text-white/70">
 										<div>
 											<Count

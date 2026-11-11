@@ -32,10 +32,20 @@ const duration = (s) => {
 const cacheText = (s) => {
 	const sent = Number(s.items_sent) || 0;
 	const hits = Number(s.cache_hits) || 0;
-	const total = sent + hits;
+	const total = Number(s.items_total) || sent + hits;
 	if (!total) return "-";
 	return `${hits.toLocaleString("en-GB")} (${pct(hits, total)}%)`;
 };
+
+const TRIGGER_LABELS = {
+	manual: "Manual",
+	schedule: "Daily",
+	scheduled: "Daily",
+	agent: "Agent",
+	report: "Agent report",
+};
+
+const triggerLabel = (t) => TRIGGER_LABELS[t] || t || "-";
 
 const ScanNowButton = ({ onScan, scanning }) => (
 	<button
@@ -95,6 +105,7 @@ const ScansTab = ({ canManage, onScan, scanning }) => {
 							<th className={TH_CLASS}>Started</th>
 							<th className={TH_CLASS}>Duration</th>
 							<th className={TH_CLASS}>Status</th>
+							<th className={TH_CLASS}>Trigger</th>
 							<th className={TH_CLASS}>Items looked up</th>
 							<th className={TH_CLASS}>Cache hits</th>
 							<th className={TH_CLASS}>CVEs found</th>
@@ -123,8 +134,15 @@ const ScansTab = ({ canManage, onScan, scanning }) => {
 									<td className={TD_CLASS}>
 										<span className={st.badge}>{st.label}</span>
 									</td>
+									<td className={TD_CLASS}>{triggerLabel(s.trigger)}</td>
 									<td className={`${TD_CLASS} tabular-nums`}>
 										{(Number(s.items_sent) || 0).toLocaleString("en-GB")}
+										{s.items_total ? (
+											<span className="text-secondary-500 dark:text-white/60">
+												{" "}
+												of {Number(s.items_total).toLocaleString("en-GB")}
+											</span>
+										) : null}
 									</td>
 									<td className={`${TD_CLASS} tabular-nums`}>{cacheText(s)}</td>
 									<td className={`${TD_CLASS} tabular-nums`}>

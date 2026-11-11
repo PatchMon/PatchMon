@@ -36,6 +36,16 @@ export const KevBadge = ({ kev }) =>
 		</span>
 	) : null;
 
+export const ExploitBadge = ({ exploit }) =>
+	exploit ? (
+		<span
+			className="inline-flex w-fit items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200"
+			title="Public exploit code is available"
+		>
+			Exploit
+		</span>
+	) : null;
+
 export const StatusBadge = ({ status }) => {
 	const meta = statusMeta(status);
 	return <span className={`${meta.badge} w-fit`}>{meta.label}</span>;

@@ -12,7 +12,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
-import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
+import { skipReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import {
 	actionHosts,
 	actionPackageNames,
@@ -26,8 +26,9 @@ import {
 import TableShell from "../ui/TableShell";
 import ActionCard from "./ActionCard";
 import CveDrawer from "./CveDrawer";
-import { EXPOSURE_SECTIONS, HostExposureSection } from "./ExposureTab";
+import { FindingsList } from "./ExposureTab";
 import { FirewallBadge } from "./HostsTab";
+import { INVENTORY_SECTIONS, InventorySection } from "./InventorySections";
 import PatchActionWizard from "./PatchActionWizard";
 import {
 	EmptyState,
@@ -91,7 +92,8 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 		mutationFn: () => vulnAPI.scan({ host_ids: [hostId] }),
 		onSuccess: (res) => {
 			const skipped = res?.skipped?.[0];
-			if (skipped) toast.warning(`Scan not started: ${skipped.reason}`);
+			if (skipped)
+				toast.warning(`Scan not started: ${skipReasonText(skipped.reason)}`);
 			else
 				toast.success(
 					"Scan requested. Results appear when the agent reports back.",
@@ -127,34 +129,35 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const presetHost = { id: hostId, hostname: name, friendly_name: name };
 
 	if (isLoading) return <LoadingBlock />;
-	if (error) {
-		if (error?.response?.status === 404) {
-			return (
-				<div className="card">
-					<EmptyState
-						icon={ScanSearch}
-						title="This host has not been scanned yet"
-						action={
-							canScan ? (
-								<button
-									type="button"
-									onClick={() => scan.mutate()}
-									disabled={scan.isPending}
-									className="btn-primary inline-flex items-center gap-2 min-h-[44px] disabled:opacity-50"
-								>
-									<ScanSearch className="h-4 w-4" />
-									Scan this host now
-								</button>
-							) : null
-						}
-					>
-						The agent sends an inventory once a day. Results show here after the
-						first scan.
-					</EmptyState>
-				</div>
-			);
-		}
+	if (error && error?.response?.status !== 404) {
 		return <ErrorPanel error={error} onRetry={refetch} />;
+	}
+
+	if (error || data?.host?.scanned === false) {
+		return (
+			<div className="card">
+				<EmptyState
+					icon={ScanSearch}
+					title="This host has not been scanned yet"
+					action={
+						canScan ? (
+							<button
+								type="button"
+								onClick={() => scan.mutate()}
+								disabled={scan.isPending}
+								className="btn-primary inline-flex items-center gap-2 min-h-[44px] disabled:opacity-50"
+							>
+								<ScanSearch className="h-4 w-4" />
+								Scan this host now
+							</button>
+						) : null
+					}
+				>
+					The agent sends an inventory once a day. Results show here after the
+					first scan.
+				</EmptyState>
+			</div>
+		);
 	}
 
 	const firewallRows = data?.firewall
@@ -163,8 +166,8 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const exposure = {
 		listening: data?.listening || [],
 		firewall: firewallRows,
-		user: data?.users || [],
-		website: data?.websites || [],
+		users: data?.users || [],
+		websites: data?.websites || [],
 		unmanaged: data?.unmanaged || [],
 	};
 
@@ -400,9 +403,30 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				)}
 			</div>
 
+			{(data?.findings || []).length > 0 && (
+				<div className="card p-4 sm:p-6 flex flex-col gap-4">
+					<SectionTitle>Other findings ({data.findings.length})</SectionTitle>
+					<FindingsList
+						rows={data.findings.map((f) => ({
+							...f,
+							host_id: f.host_id || hostId,
+							hostname: f.hostname || name,
+						}))}
+					/>
+				</div>
+			)}
+
 			<div className="card p-4 sm:p-6 space-y-6">
 				<SectionTitle>Exposure</SectionTitle>
-				{EXPOSURE_SECTIONS.map((s) => {
+				{(data?.collector_errors || []).length > 0 && (
+					<p className="text-sm text-warning-700 dark:text-warning-300">
+						Some checks could not run on this host:{" "}
+						{data.collector_errors
+							.map((e) => `${e.collector} (${e.error})`)
+							.join("; ")}
+					</p>
+				)}
+				{INVENTORY_SECTIONS.map((s) => {
 					const rows = exposure[s.id];
 					const Icon = s.icon;
 					return (
@@ -410,16 +434,18 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<h4 className="flex items-center gap-2 text-sm font-medium text-secondary-900 dark:text-white">
 								<Icon className="h-4 w-4 text-secondary-500 dark:text-white/70" />
 								{s.label}
-								<span className="text-secondary-500 dark:text-white/60 tabular-nums">
-									({rows.length})
-								</span>
+								{s.id !== "firewall" && (
+									<span className="text-secondary-500 dark:text-white/60 tabular-nums">
+										({rows.length})
+									</span>
+								)}
 							</h4>
 							{rows.length === 0 ? (
 								<p className="text-sm text-secondary-500 dark:text-white/70">
 									Nothing reported.
 								</p>
 							) : (
-								<HostExposureSection kind={s.id} rows={rows} />
+								<InventorySection kind={s.id} rows={rows} />
 							)}
 						</section>
 					);

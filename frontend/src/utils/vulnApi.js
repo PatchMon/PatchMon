@@ -15,31 +15,112 @@ const clean = (params = {}) =>
 		),
 	);
 
+export const normaliseCveRow = (row) => ({
+	...row,
+	hosts_count: row?.hosts_count ?? row?.host_count ?? row?.hosts?.length ?? 0,
+});
+
+export const normaliseCveDetail = (data) => {
+	const cve = data?.cve || {};
+	return {
+		...data,
+		cve: { ...cve, full: cve.full ?? cve.full_doc ?? null },
+		affected: data?.affected || [],
+	};
+};
+
+export const normaliseHostRow = (row) => ({
+	...row,
+	exposed_ports: row?.exposed_ports ?? row?.exposed ?? 0,
+});
+
+const findingRef = (f) => f?.ref ?? f?.data?.name ?? f?.data?.path ?? null;
+
+export const normaliseHostView = (data) => {
+	if (!data) return data;
+	const vulns = data.vulnerabilities || [];
+	const findings = data.findings || [];
+	const cvesByPackage = new Map();
+	for (const v of vulns) {
+		for (const name of [v.package, v.source_package]) {
+			if (!name) continue;
+			cvesByPackage.set(
+				name,
+				(cvesByPackage.get(name) || new Set()).add(v.cve_id),
+			);
+		}
+	}
+	const titlesFor = (kind, ref) =>
+		findings
+			.filter((f) => f.kind === kind && ref && findingRef(f) === ref)
+			.map((f) => f.title)
+			.filter(Boolean);
+	return {
+		...data,
+		host: normaliseHostRow(data.host || {}),
+		listening: (data.listening || []).map((l) => {
+			const cves = l.package ? cvesByPackage.get(l.package)?.size || 0 : 0;
+			return {
+				...l,
+				vulnerable: l.vulnerable ?? cves > 0,
+				cves: l.cves ?? cves,
+			};
+		}),
+		users: (data.users || []).map((u) => ({
+			...u,
+			finding_titles: titlesFor("user", u.name),
+		})),
+		unmanaged: (data.unmanaged || []).map((u) => ({
+			...u,
+			finding_titles: titlesFor("unmanaged", u.path),
+		})),
+	};
+};
+
 export const vulnAPI = {
 	getSummary: () => api.get(`${BASE}/summary`).then((res) => res.data),
 	getActions: () => api.get(`${BASE}/actions`).then((res) => asItems(res.data)),
 	getCves: (params = {}) =>
-		api.get(`${BASE}/cves`, { params: clean(params) }).then((res) => res.data),
+		api.get(`${BASE}/cves`, { params: clean(params) }).then((res) => ({
+			...res.data,
+			items: asItems(res.data).map(normaliseCveRow),
+		})),
 	getCve: (id, { full = false } = {}) =>
 		api
 			.get(`${BASE}/cves/${encodeURIComponent(id)}`, {
 				params: full ? { full: 1 } : {},
 			})
-			.then((res) => res.data),
+			.then((res) => normaliseCveDetail(res.data)),
 	getPackages: () =>
 		api.get(`${BASE}/packages`).then((res) => asItems(res.data)),
-	getHosts: () => api.get(`${BASE}/hosts`).then((res) => asItems(res.data)),
+	getHosts: () =>
+		api
+			.get(`${BASE}/hosts`)
+			.then((res) => asItems(res.data).map(normaliseHostRow)),
 	getHost: (hostId) =>
 		api
 			.get(`${BASE}/hosts/${encodeURIComponent(hostId)}`)
-			.then((res) => res.data),
+			.then((res) => normaliseHostView(res.data)),
 	getFindings: (kind) =>
 		api
 			.get(`${BASE}/findings`, { params: clean({ kind }) })
 			.then((res) => asItems(res.data)),
-	getScans: () => api.get(`${BASE}/scans`).then((res) => asItems(res.data)),
+	getScans: () =>
+		api
+			.get(`${BASE}/scans`, { params: { page_size: 100 } })
+			.then((res) => asItems(res.data)),
 	scan: (body) => api.post(`${BASE}/scan`, body).then((res) => res.data),
 };
+
+export const SCAN_SKIP_REASONS = {
+	offline: "agent offline",
+	host_limit: "licence host limit reached",
+	daily_limit: "daily scan limit reached",
+	not_linux: "only Linux hosts are scanned",
+};
+
+export const skipReasonText = (reason) =>
+	SCAN_SKIP_REASONS[reason] || reason || "not available";
 
 export const VULN_KEY = "vulnerabilities";
 

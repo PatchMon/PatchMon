@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { sortThreatRows } from "../../components/vulnerabilities/ThreatMap";
-import { asItems } from "../../utils/vulnApi";
+import {
+	asItems,
+	normaliseCveDetail,
+	normaliseCveRow,
+	normaliseHostRow,
+	normaliseHostView,
+	skipReasonText,
+} from "../../utils/vulnApi";
 import {
 	actionHosts,
 	actionPackageNames,
@@ -120,5 +127,45 @@ describe("vulnerability helpers", () => {
 		expect(asItems([1])).toEqual([1]);
 		expect(asItems({ items: [2] })).toEqual([2]);
 		expect(asItems(null)).toEqual([]);
+	});
+
+	it("normalises the backend field names in one place", () => {
+		expect(normaliseCveRow({ id: "x", host_count: 4 }).hosts_count).toBe(4);
+		expect(
+			normaliseCveDetail({ cve: { id: "x", full_doc: { a: 1 } } }).cve.full,
+		).toEqual({ a: 1 });
+		expect(normaliseCveDetail({ cve: { id: "x" } }).cve.full).toBeNull();
+		expect(normaliseHostRow({ exposed: 3 }).exposed_ports).toBe(3);
+		expect(skipReasonText("daily_limit")).toBe("daily scan limit reached");
+		expect(skipReasonText("something_new")).toBe("something_new");
+	});
+
+	it("marks listening sockets whose package has open CVEs", () => {
+		const view = normaliseHostView({
+			host: { host_id: "h", exposed: 1 },
+			vulnerabilities: [
+				{
+					cve_id: "CVE-1",
+					package: "openssh-server",
+					source_package: "openssh",
+				},
+				{
+					cve_id: "CVE-2",
+					package: "openssh-client",
+					source_package: "openssh",
+				},
+			],
+			findings: [{ kind: "user", ref: "deploy", title: "Never logged in" }],
+			listening: [
+				{ port: 22, proto: "tcp", package: "openssh-server", public: true },
+				{ port: 53, proto: "udp", package: "systemd-resolved", public: false },
+			],
+			users: [{ name: "deploy" }, { name: "root" }],
+		});
+		expect(view.host.exposed_ports).toBe(1);
+		expect(view.listening[0]).toMatchObject({ vulnerable: true, cves: 1 });
+		expect(view.listening[1]).toMatchObject({ vulnerable: false, cves: 0 });
+		expect(view.users[0].finding_titles).toEqual(["Never logged in"]);
+		expect(view.users[1].finding_titles).toEqual([]);
 	});
 });

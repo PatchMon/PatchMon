@@ -16,6 +16,7 @@ import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import {
 	ErrorPanel,
+	ExploitBadge,
 	KevBadge,
 	LoadingBlock,
 	RelativeTime,
@@ -92,6 +93,12 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 	const description = fullText(fullDoc) || cve.summary || "";
 	const refs = fullReferences(fullDoc, cve);
 	const nvd = nvdUrl(cveId);
+	const fixedIn =
+		cve.fixed_in ||
+		[...new Set(affected.map((a) => a.fixed_version).filter(Boolean))].join(
+			", ",
+		);
+	const published = cve.published ? new Date(cve.published) : null;
 	const patchHosts = [
 		...new Map(
 			affected
@@ -139,6 +146,13 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 							<div className="mt-2 flex flex-wrap items-center gap-2">
 								<SeverityBadge severity={cve.severity} />
 								<KevBadge kev={cve.kev} />
+								<ExploitBadge exploit={cve.has_exploit} />
+								{cve.kev_ransomware && (
+									<span className="badge-danger">Used by ransomware</span>
+								)}
+								{cve.remote && (
+									<span className="badge-warning">Remotely exploitable</span>
+								)}
 								{cve.status && <StatusBadge status={cve.status} />}
 							</div>
 						</div>
@@ -161,20 +175,51 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 						) : (
 							<>
 								<dl className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-									<Fact label="CVSS">{formatCvss(cve.cvss)}</Fact>
-									<Fact label="EPSS">{formatEpss(cve.epss)}</Fact>
-									<Fact label="Fixed in">
-										<span className="font-mono text-xs break-all">
-											{cve.fixed_in || "No fix yet"}
+									<Fact label="CVSS">
+										<span title={cve.cvss_vector || undefined}>
+											{formatCvss(cve.cvss)}
 										</span>
+									</Fact>
+									<Fact label="EPSS">
+										{formatEpss(cve.epss)}
+										{cve.epss_percentile ? (
+											<span className="block text-xs font-normal text-secondary-500 dark:text-white/60">
+												higher than {formatEpss(cve.epss_percentile)} of CVEs
+											</span>
+										) : null}
+									</Fact>
+									<Fact label="Published">
+										{published && !Number.isNaN(published.getTime())
+											? published.toLocaleDateString("en-GB", {
+													day: "numeric",
+													month: "short",
+													year: "numeric",
+												})
+											: "-"}
 									</Fact>
 									<Fact label="Hosts">{affected.length}</Fact>
 								</dl>
 
-								{description && (
+								<div className="rounded-lg bg-secondary-50 dark:bg-white/5 px-3 py-2">
+									<p className="text-xs text-secondary-500 dark:text-white/70">
+										Fixed in
+									</p>
+									<p className="mt-0.5 text-sm font-mono text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
+										{fixedIn || "No fix yet"}
+									</p>
+								</div>
+
+								{description ? (
 									<p className="text-sm text-secondary-700 dark:text-white/90 whitespace-pre-line">
 										{description}
 									</p>
+								) : (
+									!hasFull && (
+										<p className="text-sm text-secondary-500 dark:text-white/70">
+											No summary is stored for this CVE yet. Load the full
+											advisory below to read it.
+										</p>
+									)
 								)}
 
 								{canManage && onPatch && patchHosts.length > 0 && (

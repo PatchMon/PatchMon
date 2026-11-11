@@ -30,7 +30,9 @@ const ACCESSORS = {
 };
 
 const versions = (p) =>
-	(p.installed_versions || p.versions || []).filter(Boolean).join(", ");
+	(p.binaries || p.installed_versions || p.versions || [])
+		.filter(Boolean)
+		.join(", ");
 
 const PatchButton = ({ pkg, onPatch }) => (
 	<button
@@ -83,7 +85,7 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 							<thead className={THEAD_CLASS}>
 								<tr>
 									<SortTh label="Package" field="name" sort={sort} />
-									<th className={TH_CLASS}>Installed</th>
+									<th className={TH_CLASS}>Binary packages</th>
 									<SortTh label="Worst" field="severity" sort={sort} />
 									<SortTh label="CVEs" field="cves" sort={sort} />
 									<SortTh
