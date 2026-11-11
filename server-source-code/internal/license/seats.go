@@ -3,11 +3,10 @@ package license
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
-	"fmt"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
