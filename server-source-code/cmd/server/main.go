@@ -212,6 +212,7 @@ func main() {
 		GetPatchRunStallTimeoutMin:   getPatchRunStallTimeoutMin,
 		GetAgentReportsRetentionDays: getAgentReportsRetentionDays,
 		LicenseSweep:                 licSvc.Sweep,
+		LicenseRefresh:               licSvc.RefreshIfDue,
 	})
 	go func() {
 		if err := queueSrv.Run(queueMux); err != nil {

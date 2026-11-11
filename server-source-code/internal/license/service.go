@@ -747,8 +747,8 @@ func (s *Service) LoadEnvFile(ctx context.Context) {
 	s.record(ctx, "", "license.env_file_loaded", true, docMeta(v, SourceEnvFile))
 }
 
-// Sweep is the periodic per-context licence maintenance.
-func (s *Service) Sweep(ctx context.Context, host string) {
+// Sweep is the periodic per-context licence maintenance; it reports whether an online refresh is due.
+func (s *Service) Sweep(ctx context.Context, host string) bool {
 	now := s.now().UTC()
 	if err := s.store.AdvanceClockHighWater(ctx, now); err != nil {
 		s.log.Debug("licence clock mark not advanced", "error", err)
@@ -767,14 +767,20 @@ func (s *Service) Sweep(ctx context.Context, host string) {
 	if before != after {
 		s.record(ctx, "", "license.state_changed", true, map[string]any{"from": string(before), "to": string(after)})
 	}
-	if !s.cfg.OnlineAvailable() {
-		return
-	}
 	st, err := s.store.State(ctx)
-	if err != nil || (st.Source != SourceOnline && st.Source != SourceProvisioned) {
-		return
-	}
-	if st.RefreshBlockedReason != "" || st.NextRefreshAt == nil || st.NextRefreshAt.After(now) {
+	return err == nil && s.refreshDue(st, now)
+}
+
+func (s *Service) refreshDue(st *store.LicenseState, now time.Time) bool {
+	return s.cfg.OnlineAvailable() &&
+		(st.Source == SourceOnline || st.Source == SourceProvisioned) &&
+		st.RefreshBlockedReason == "" && st.NextRefreshAt != nil && !st.NextRefreshAt.After(now)
+}
+
+// RefreshIfDue renews an online licence when it is still due; run from the per-context refresh task.
+func (s *Service) RefreshIfDue(ctx context.Context) {
+	st, err := s.store.State(ctx)
+	if err != nil || !s.refreshDue(st, s.now().UTC()) {
 		return
 	}
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
