@@ -576,7 +576,7 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 				continue
 			}
 			seen[v.VulnID] = true
-			hs = append(hs, cachedHit{ID: v.VulnID, Fixed: v.FixedVersions, Range: v.MatchedRange})
+			hs = append(hs, cachedHit{ID: v.VulnID, Fixed: v.FixedVersions, Range: v.MatchedRange, NotMacOS: kind == "cpe" && notMacOS(v)})
 			if len(v.Summary) > 0 {
 				docs[v.VulnID] = v.Summary
 			} else if _, ok := docs[v.VulnID]; !ok {
@@ -853,4 +853,33 @@ func uniq(in []string) []string {
 
 func ts(t time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: t, Valid: true}
+}
+
+var macOSTargets = map[string]bool{"*": true, "-": true, "macos": true, "mac_os_x": true, "mac_os": true, "macosx": true}
+
+// notMacOS reports a CPE hit that applies only elsewhere: every matched criterion targets another OS, or its configuration requires a platform that is not macOS.
+func notMacOS(h matchHit) bool {
+	if len(h.Criteria) > 0 {
+		applies := false
+		for _, c := range h.Criteria {
+			f := strings.Split(c, ":")
+			if len(f) < 11 || macOSTargets[strings.ToLower(f[10])] {
+				applies = true
+				break
+			}
+		}
+		if !applies {
+			return true
+		}
+	}
+	if !h.RequiresOS || len(h.Platforms) == 0 {
+		return false
+	}
+	for _, p := range h.Platforms {
+		f := strings.Split(strings.ToLower(p), ":")
+		if len(f) < 5 || f[2] != "o" || (f[3] == "apple" && strings.HasPrefix(f[4], "mac")) {
+			return false
+		}
+	}
+	return true
 }

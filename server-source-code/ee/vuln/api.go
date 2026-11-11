@@ -702,9 +702,9 @@ func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
 	handler.JSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": page, "page_size": size})
 }
 
-func notLinux(osType string) bool {
+func unsupportedOS(osType string) bool {
 	o := strings.ToLower(osType)
-	for _, k := range []string{"windows", "freebsd", "macos", "darwin", "mac os"} {
+	for _, k := range []string{"windows", "freebsd"} {
 		if strings.Contains(o, k) {
 			return true
 		}
@@ -743,8 +743,8 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 		if !req.All && !want[s.HostID] {
 			continue
 		}
-		if notLinux(s.OsType) {
-			skip(s, "not_linux")
+		if unsupportedOS(s.OsType) {
+			skip(s, "unsupported_os")
 			continue
 		}
 		if hasHostLimit && !s.HasSlot && scanned >= int64(hostLimit) {

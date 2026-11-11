@@ -81,6 +81,9 @@ type matchHit struct {
 	VersionCheck  string          `json:"version_check"`
 	MatchedVia    matchVia        `json:"matched_via"`
 	FixedVersions []string        `json:"fixed_versions"`
+	Criteria      []string        `json:"criteria,omitempty"`
+	RequiresOS    bool            `json:"requires_platform,omitempty"`
+	Platforms     []string        `json:"platforms,omitempty"`
 	Summary       json.RawMessage `json:"summary,omitempty"`
 }
 

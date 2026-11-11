@@ -42,7 +42,7 @@ type Kernel struct {
 	RebootRequired bool     `json:"reboot_required"`
 }
 
-// Package is one installed OS package.
+// Package is one installed package; a macOS application or Homebrew formula carries a CPE instead of a purl.
 type Package struct {
 	Name          string `json:"name"`
 	Version       string `json:"version"`
@@ -50,6 +50,7 @@ type Package struct {
 	SourceVersion string `json:"source_version,omitempty"`
 	Arch          string `json:"arch,omitempty"`
 	PURL          string `json:"purl,omitempty"`
+	CPE           string `json:"cpe,omitempty"`
 }
 
 // PendingFix is a pending package update and the CVEs its changelog names.
@@ -367,6 +368,7 @@ func (inv *Inventory) bound() ([]string, error) {
 		p := &inv.Packages[i]
 		short(&p.Name, &p.Version, &p.Source, &p.SourceVersion, &p.Arch)
 		str(&p.PURL, maxLongField)
+		str(&p.CPE, maxLongField)
 	}
 	cves, badIDs, cutCVEs := 0, 0, 0
 	for i := range inv.PendingFixCVEs {
