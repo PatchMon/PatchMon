@@ -170,7 +170,7 @@ func (st *darwinState) ownerOf(exe string) string {
 		strings.HasPrefix(exe, "/bin/"), strings.HasPrefix(exe, "/sbin/"), strings.HasPrefix(exe, "/Library/Apple/"):
 		return st.osName
 	}
-	for _, prefix := range []string{"/opt/homebrew/Cellar/", "/usr/local/Cellar/"} {
+	for _, prefix := range []string{"/opt/homebrew/Cellar/", "/usr/local/Cellar/", "/opt/homebrew/opt/", "/usr/local/opt/"} {
 		if rest, ok := strings.CutPrefix(exe, prefix); ok {
 			name, _, _ := strings.Cut(rest, "/")
 			return st.formulaPkg[name]

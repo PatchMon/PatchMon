@@ -108,6 +108,8 @@ func TestNotMacOS(t *testing.T) {
 		{"runs on macos", matchHit{Criteria: []string{"cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*"}, RequiresOS: true, Platforms: []string{"cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*", "cpe:2.3:o:apple:macos:-:*:*:*:*:*:*:*"}}, false},
 		{"hardware platform", matchHit{RequiresOS: true, Platforms: []string{"cpe:2.3:h:apple:macbook_pro:-:*:*:*:*:*:*:*"}}, false},
 		{"no criteria", matchHit{}, false},
+		{"non-OS target", matchHit{Criteria: []string{"cpe:2.3:a:nodejs:undici:*:*:*:*:*:node.js:*:*"}}, false},
+		{"platform list at the cap", matchHit{RequiresOS: true, Platforms: []string{"cpe:2.3:o:microsoft:windows_10:-", "cpe:2.3:o:microsoft:windows_11:-", "cpe:2.3:o:microsoft:windows_7:-", "cpe:2.3:o:microsoft:windows_8:-", "cpe:2.3:o:microsoft:windows_8.1:-", "cpe:2.3:o:microsoft:windows_server_2016:-", "cpe:2.3:o:microsoft:windows_server_2019:-", "cpe:2.3:o:microsoft:windows_server_2022:-", "cpe:2.3:o:microsoft:windows_server_2025:-", "cpe:2.3:o:microsoft:windows_xp:-"}}, false},
 	}
 	for _, c := range cases {
 		if got := notMacOS(c.hit); got != c.want {

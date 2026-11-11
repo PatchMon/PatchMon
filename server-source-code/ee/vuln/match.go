@@ -855,7 +855,10 @@ func ts(t time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: t, Valid: true}
 }
 
-var macOSTargets = map[string]bool{"*": true, "-": true, "macos": true, "mac_os_x": true, "mac_os": true, "macosx": true}
+var otherOSTargets = map[string]bool{"windows": true, "android": true, "iphone_os": true, "ipados": true, "linux": true, "linux_kernel": true, "chrome_os": true, "freebsd": true}
+
+// cveapi caps the platforms it lists per hit, so a full list may have lost the macOS entry.
+const cveapiMaxPlatforms = 10
 
 // notMacOS reports a CPE hit that applies only elsewhere: every matched criterion targets another OS, or its configuration requires a platform that is not macOS.
 func notMacOS(h matchHit) bool {
@@ -863,7 +866,7 @@ func notMacOS(h matchHit) bool {
 		applies := false
 		for _, c := range h.Criteria {
 			f := strings.Split(c, ":")
-			if len(f) < 11 || macOSTargets[strings.ToLower(f[10])] {
+			if len(f) < 11 || !otherOSTargets[strings.ToLower(f[10])] {
 				applies = true
 				break
 			}
@@ -872,7 +875,7 @@ func notMacOS(h matchHit) bool {
 			return true
 		}
 	}
-	if !h.RequiresOS || len(h.Platforms) == 0 {
+	if !h.RequiresOS || len(h.Platforms) == 0 || len(h.Platforms) >= cveapiMaxPlatforms {
 		return false
 	}
 	for _, p := range h.Platforms {
