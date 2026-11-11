@@ -37,6 +37,18 @@ type StatusLimit struct {
 	Enforced bool   `json:"enforced"`
 }
 
+// StatusPool is a pooled allowance that another service enforces; PatchMon only shows it.
+type StatusPool struct {
+	Key        string     `json:"key"`
+	Label      string     `json:"label"`
+	Module     string     `json:"module"`
+	Included   *int       `json:"included"`
+	Used       *int       `json:"used"`
+	ResetAt    *time.Time `json:"reset_at"`
+	ReportedAt *time.Time `json:"reported_at"`
+	OverBy     int        `json:"over_by"`
+}
+
 // StatusModule is one module row.
 type StatusModule struct {
 	Key   string      `json:"key"`
@@ -59,6 +71,7 @@ type Status struct {
 	Install      map[string]any `json:"install"`
 	Seats        map[string]any `json:"seats"`
 	Limits       []StatusLimit  `json:"limits"`
+	Pools        []StatusPool   `json:"pools"`
 	Modules      []StatusModule `json:"modules"`
 	Online       map[string]any `json:"online"`
 	PendingTrial map[string]any `json:"pending_trial"`
@@ -166,6 +179,11 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	rows, limitsOver := limitRows(e, u.limits)
 	out.Limits = rows
 	over = over || limitsOver
+	pools, err := s.store.PoolUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out.Pools = poolRows(e, pools)
 	if over {
 		out.Flags = append(out.Flags, "over_limit")
 	}
@@ -274,7 +292,7 @@ func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
 	rows := []StatusLimit{}
 	over := false
 	for _, l := range registeredLimits() {
-		if e.Module(l.Module) == ModuleAbsent {
+		if l.Pooled || e.Module(l.Module) == ModuleAbsent {
 			continue
 		}
 		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.Usage != nil && l.Consumes != nil}
@@ -289,4 +307,29 @@ func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
 		rows = append(rows, sl)
 	}
 	return rows, over
+}
+
+func poolRows(e Entitlements, reported map[string]store.PoolUsage) []StatusPool {
+	rows := []StatusPool{}
+	for _, l := range registeredLimits() {
+		if !l.Pooled || e.Module(l.Module) == ModuleAbsent {
+			continue
+		}
+		p := StatusPool{Key: l.Key, Label: l.Label, Module: l.Module}
+		if lim, ok := e.Limits[l.Key]; ok {
+			p.Included = &lim
+		}
+		if r, ok := reported[l.Key]; ok {
+			used, at := r.Used, r.ReportedAt
+			p.Used, p.ResetAt, p.ReportedAt = &used, r.ResetAt, &at
+			if p.Included == nil {
+				p.Included = r.Included
+			}
+			if p.Included != nil && used > *p.Included {
+				p.OverBy = used - *p.Included
+			}
+		}
+		rows = append(rows, p)
+	}
+	return rows
 }

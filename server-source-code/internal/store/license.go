@@ -10,6 +10,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -465,4 +466,48 @@ func withSeatLock(ctx context.Context, d *database.DB, fn func(*db.Queries) erro
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// PoolUsage is the latest usage an external service reported for a pooled licence limit.
+type PoolUsage struct {
+	Key        string
+	Included   *int
+	Used       int
+	ResetAt    *time.Time
+	ReportedAt time.Time
+}
+
+// RecordPoolUsage stores the latest reported usage of a pooled limit.
+func (s *LicenseStore) RecordPoolUsage(ctx context.Context, u PoolUsage) error {
+	d := s.db.DB(ctx)
+	var inc *int32
+	if u.Included != nil {
+		v := safeconv.ClampToInt32(*u.Included)
+		inc = &v
+	}
+	return d.Queries.UpsertPoolUsage(ctx, db.UpsertPoolUsageParams{
+		LimitKey: u.Key,
+		Included: inc,
+		Used:     safeconv.ClampToInt32(u.Used),
+		ResetAt:  pgtime.FromPtr(u.ResetAt),
+	})
+}
+
+// PoolUsage returns the latest reported usage of every pooled limit, keyed by limit.
+func (s *LicenseStore) PoolUsage(ctx context.Context) (map[string]PoolUsage, error) {
+	d := s.db.DB(ctx)
+	rows, err := d.Queries.ListPoolUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]PoolUsage, len(rows))
+	for _, r := range rows {
+		u := PoolUsage{Key: r.LimitKey, Used: int(r.Used), ResetAt: tsPtr(r.ResetAt), ReportedAt: r.ReportedAt.Time.UTC()}
+		if r.Included != nil {
+			v := int(*r.Included)
+			u.Included = &v
+		}
+		out[r.LimitKey] = u
+	}
+	return out, nil
 }

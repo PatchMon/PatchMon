@@ -13,6 +13,7 @@ import (
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 const testInstall = "6b1d2f0e-8c4a-4e57-9a1b-3c2d4e5f6a7b"
@@ -220,5 +221,27 @@ func TestLimitRowsNeedTheirModule(t *testing.T) {
 	}
 	if rows[0].Limit == nil || *rows[0].Limit != 0 || !over {
 		t.Fatalf("a present 0 limit must show and count as over: %+v over=%v", rows[0], over)
+	}
+}
+
+func TestPoolRowsShowIncludedUsedAndOverage(t *testing.T) {
+	registerEE(t)
+	RegisterLimit(LimitInfo{Key: "eepool", Label: "Pooled lookups", Module: "macos", Pooled: true})
+	e := merge(nil, Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: payload(nil, 30), Limits: map[string]int{"eepool": 30}})
+	rows := poolRows(e, nil)
+	if len(rows) != 1 || rows[0].Included == nil || *rows[0].Included != 30 || rows[0].Used != nil {
+		t.Fatalf("no usage reported: %+v", rows)
+	}
+	reset := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	rows = poolRows(e, map[string]store.PoolUsage{"eepool": {Key: "eepool", Used: 42, ResetAt: &reset, ReportedAt: reset}})
+	if rows[0].Used == nil || *rows[0].Used != 42 || rows[0].OverBy != 12 || rows[0].ResetAt == nil {
+		t.Fatalf("reported usage: %+v", rows[0])
+	}
+	if limits, _ := limitRows(e, nil); len(limits) != 1 || limits[0].Key != "macos" {
+		t.Fatalf("a pooled limit must not show as an enforced limit row: %+v", limits)
+	}
+	none := merge(nil, Verified{State: StateActive, Modules: []string{"core"}, Payload: payload(nil, 30), Limits: map[string]int{"eepool": 30}})
+	if rows := poolRows(none, nil); len(rows) != 0 {
+		t.Fatalf("pool shown without its module: %+v", rows)
 	}
 }

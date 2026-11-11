@@ -265,6 +265,36 @@ func (q *Queries) LicenseSeatLock(ctx context.Context) error {
 	return err
 }
 
+const listPoolUsage = `-- name: ListPoolUsage :many
+SELECT limit_key, included, used, reset_at, reported_at FROM license_pool_usage
+`
+
+func (q *Queries) ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error) {
+	rows, err := q.db.Query(ctx, listPoolUsage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LicensePoolUsage
+	for rows.Next() {
+		var i LicensePoolUsage
+		if err := rows.Scan(
+			&i.LimitKey,
+			&i.Included,
+			&i.Used,
+			&i.ResetAt,
+			&i.ReportedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pruneLicenseDocuments = `-- name: PruneLicenseDocuments :exec
 DELETE FROM license_documents
 WHERE doc_id NOT IN (SELECT doc_id FROM license_documents ORDER BY received_at DESC LIMIT 20)
@@ -499,5 +529,29 @@ type TouchSeatLedgerParams struct {
 
 func (q *Queries) TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error {
 	_, err := q.db.Exec(ctx, touchSeatLedger, arg.MachineKey, arg.LastHostID)
+	return err
+}
+
+const upsertPoolUsage = `-- name: UpsertPoolUsage :exec
+INSERT INTO license_pool_usage (limit_key, included, used, reset_at, reported_at)
+VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+ON CONFLICT (limit_key) DO UPDATE SET
+    included = EXCLUDED.included, used = EXCLUDED.used, reset_at = EXCLUDED.reset_at, reported_at = CURRENT_TIMESTAMP
+`
+
+type UpsertPoolUsageParams struct {
+	LimitKey string           `json:"limit_key"`
+	Included *int32           `json:"included"`
+	Used     int32            `json:"used"`
+	ResetAt  pgtype.Timestamp `json:"reset_at"`
+}
+
+func (q *Queries) UpsertPoolUsage(ctx context.Context, arg UpsertPoolUsageParams) error {
+	_, err := q.db.Exec(ctx, upsertPoolUsage,
+		arg.LimitKey,
+		arg.Included,
+		arg.Used,
+		arg.ResetAt,
+	)
 	return err
 }

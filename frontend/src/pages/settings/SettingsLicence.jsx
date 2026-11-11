@@ -36,6 +36,7 @@ import {
 	moduleSourceText,
 	moduleStateBadge,
 	overLimitModeText,
+	poolUsageText,
 	sourceLabel,
 	statusBadge,
 	statusSummary,
@@ -705,6 +706,40 @@ const TrialCard = ({ status, onChanged }) => {
 	);
 };
 
+const PoolsCard = ({ pools }) => (
+	<div className="card p-4 sm:p-6 flex flex-col gap-3">
+		<SectionTitle>Included usage</SectionTitle>
+		<p className="text-sm text-secondary-600 dark:text-secondary-300">
+			These allowances are counted by the service that provides them. When one
+			runs out, scanning and assessment keep working; only new details wait
+			until it resets.
+		</p>
+		<ul className="flex flex-col gap-2">
+			{pools.map((pool) => (
+				<li
+					key={pool.key}
+					className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 rounded-lg border border-secondary-200 dark:border-secondary-600 p-3"
+				>
+					<span className="text-sm font-medium text-secondary-900 dark:text-white">
+						{pool.label}
+						{pool.included != null && (
+							<span className="ml-2 text-secondary-500 dark:text-secondary-300 font-normal">
+								{pool.included} included each month
+							</span>
+						)}
+					</span>
+					<span className="flex items-center gap-2 text-sm text-secondary-700 dark:text-secondary-200">
+						{poolUsageText(pool)}
+						{pool.over_by > 0 && (
+							<span className="badge-warning">Over by {pool.over_by}</span>
+						)}
+					</span>
+				</li>
+			))}
+		</ul>
+	</div>
+);
+
 const ModulesCard = ({ modules }) => (
 	<div className="card p-4 sm:p-6 flex flex-col gap-4">
 		<SectionTitle>Modules</SectionTitle>
@@ -937,6 +972,8 @@ const SettingsLicence = () => {
 			{actions.trial && (
 				<TrialCard status={viewStatus} onChanged={invalidate} />
 			)}
+
+			{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
 
 			<ModulesCard modules={status.modules ?? []} />
 		</div>

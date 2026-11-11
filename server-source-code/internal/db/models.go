@@ -452,6 +452,14 @@ type LicenseDocument struct {
 	ReceivedAt pgtype.Timestamp `json:"received_at"`
 }
 
+type LicensePoolUsage struct {
+	LimitKey   string           `json:"limit_key"`
+	Included   *int32           `json:"included"`
+	Used       int32            `json:"used"`
+	ResetAt    pgtype.Timestamp `json:"reset_at"`
+	ReportedAt pgtype.Timestamp `json:"reported_at"`
+}
+
 type LicenseSeatLedger struct {
 	MachineKey  string           `json:"machine_key"`
 	FirstSeenAt pgtype.Timestamp `json:"first_seen_at"`

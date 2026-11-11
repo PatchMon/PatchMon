@@ -13,5 +13,5 @@ func Register(lic *license.Service) {
 	license.RegisterModule("msp", "MSP mode", "Manage many customers from one server")
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: "CVE scanning hosts", Module: "pmvas"})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: "pmvas"})
-	license.RegisterLimit(license.LimitInfo{Key: "pmvas_lookups_month", Label: "CVE lookups per month", Module: "pmvas"})
+	license.RegisterLimit(license.LimitInfo{Key: "pmvas_lookups_month", Label: "CVE lookups per month", Module: "pmvas", Pooled: true})
 }

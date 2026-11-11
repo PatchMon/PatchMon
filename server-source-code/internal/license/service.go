@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -819,4 +821,25 @@ func (s *Service) RefreshIfDue(ctx context.Context) {
 	if err := s.refresh(rctx, st); err != nil {
 		s.log.Info("licence refresh did not complete", "error", err)
 	}
+}
+
+// RecordPoolUsage stores the pool state another service reported in X-Lookups-Included, X-Lookups-Used and X-Lookups-Reset.
+func (s *Service) RecordPoolUsage(ctx context.Context, key string, h http.Header) error {
+	usedRaw := strings.TrimSpace(h.Get("X-Lookups-Used"))
+	if usedRaw == "" {
+		return nil
+	}
+	used, err := strconv.Atoi(usedRaw)
+	if err != nil || used < 0 {
+		return fmt.Errorf("invalid X-Lookups-Used %q", usedRaw)
+	}
+	u := store.PoolUsage{Key: key, Used: used}
+	if v, err := strconv.Atoi(strings.TrimSpace(h.Get("X-Lookups-Included"))); err == nil && v >= 0 {
+		u.Included = &v
+	}
+	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(h.Get("X-Lookups-Reset"))); err == nil {
+		t = t.UTC()
+		u.ResetAt = &t
+	}
+	return s.store.RecordPoolUsage(ctx, u)
 }

@@ -414,6 +414,7 @@ The page shows:
 
 - **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, plan, expiry date and the over-limit mode.
 - **Hosts, last 30 days**, against the host limit that applies (the lower of the licence and, in PatchMon Cloud, your plan), and each licence limit with its usage, such as **macOS agents**. CVE scanning limits are shown but not yet enforced by this version; their label says **not enforced yet**.
+- **Included usage**: allowances counted by another service, such as **CVE lookups per month**, with the amount included in the licence, how much has been used, when it resets and how far over it is. Until the service reports usage, the page says **No usage reported yet**. PatchMon never blocks on these: when CVE lookups run out, scanning and assessment keep working and only new CVE details wait for the reset.
 - The server's **install ID**, with a copy button. An offline licence is issued for this ID.
 - **Modules**: each module with **On**, **Read-only** or **Locked**, and where it comes from.
 

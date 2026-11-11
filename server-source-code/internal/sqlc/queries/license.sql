@@ -185,3 +185,12 @@ SELECT pg_advisory_xact_lock(7243150917204551);
 
 -- name: SetHostExpectedPlatform :exec
 UPDATE hosts SET expected_platform = $2 WHERE id = $1;
+
+-- name: UpsertPoolUsage :exec
+INSERT INTO license_pool_usage (limit_key, included, used, reset_at, reported_at)
+VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+ON CONFLICT (limit_key) DO UPDATE SET
+    included = EXCLUDED.included, used = EXCLUDED.used, reset_at = EXCLUDED.reset_at, reported_at = CURRENT_TIMESTAMP;
+
+-- name: ListPoolUsage :many
+SELECT limit_key, included, used, reset_at, reported_at FROM license_pool_usage;

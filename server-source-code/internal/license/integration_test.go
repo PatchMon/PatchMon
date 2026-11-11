@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -556,5 +557,34 @@ func TestLicenceRefusalMarkRoundTrips(t *testing.T) {
 	}
 	if h := loadHost(t, d, id); h.LicenseRefusedPlatform != nil {
 		t.Fatal("mark not cleared")
+	}
+}
+
+func TestRecordPoolUsageFromHeaders(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	st := store.NewLicenseStore(d)
+	svc := NewService(st, nil, nil, Config{}, nil)
+	ctx := hostctx.WithDB(context.Background(), d)
+	h := http.Header{}
+	h.Set("X-Lookups-Included", "60")
+	h.Set("X-Lookups-Used", "75")
+	h.Set("X-Lookups-Reset", "2026-12-01T00:00:00Z")
+	if err := svc.RecordPoolUsage(ctx, "eepool", h); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordPoolUsage(ctx, "eepool", http.Header{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.PoolUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := got["eepool"]
+	if u.Used != 75 || u.Included == nil || *u.Included != 60 || u.ResetAt == nil || u.ResetAt.Day() != 1 {
+		t.Fatalf("stored %+v", u)
+	}
+	h.Set("X-Lookups-Used", "-1")
+	if err := svc.RecordPoolUsage(ctx, "eepool", h); err == nil {
+		t.Fatal("negative usage accepted")
 	}
 }

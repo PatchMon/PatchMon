@@ -285,6 +285,40 @@ describe("SettingsLicence states", () => {
 		).toBeInTheDocument();
 	});
 
+	it("shows included usage, with no usage reported and with overage", async () => {
+		renderPage({
+			...base,
+			state: "active",
+			licence,
+			pools: [
+				{
+					key: "poolone",
+					label: "Pooled lookups",
+					module: "eeone",
+					included: 30,
+					used: null,
+					reset_at: null,
+					reported_at: null,
+					over_by: 0,
+				},
+				{
+					key: "pooltwo",
+					label: "Second pool",
+					module: "eeone",
+					included: 30,
+					used: 42,
+					reset_at: "2026-12-01T00:00:00Z",
+					reported_at: "2026-11-11T00:00:00Z",
+					over_by: 12,
+				},
+			],
+		});
+		expect(await screen.findByText("Included usage")).toBeInTheDocument();
+		expect(screen.getByText("No usage reported yet")).toBeInTheDocument();
+		expect(screen.getByText(/42 of 30 used, resets/)).toBeInTheDocument();
+		expect(screen.getByText("Over by 12")).toBeInTheDocument();
+	});
+
 	it("shows the env-managed path and no action buttons", async () => {
 		renderPage({
 			...base,
