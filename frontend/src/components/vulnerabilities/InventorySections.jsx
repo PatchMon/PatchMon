@@ -347,10 +347,16 @@ const Websites = ({ rows }) => {
 	);
 };
 
-export const unmanagedIdentity = (r) =>
-	(r.purls || []).join(", ") ||
-	r.cpe ||
-	(r.version ? `version ${r.version}` : "Not identified");
+export const unmanagedIdentity = (r) => {
+	const purls = (r.purls || []).filter(
+		(p) => !p.startsWith("pkg:golang/stdlib"),
+	);
+	if (purls.length) {
+		const shown = purls.slice(0, 2).join(", ");
+		return purls.length > 2 ? `${shown} and ${purls.length - 2} more` : shown;
+	}
+	return r.cpe || (r.version ? `version ${r.version}` : "Not identified");
+};
 
 const Unmanaged = ({ rows }) => (
 	<>
@@ -358,7 +364,7 @@ const Unmanaged = ({ rows }) => (
 			Running software that no package manager owns, so patching cannot update
 			it. Identified items are still checked against known CVEs.
 		</p>
-		<Table headers={["Path", "Process", "Kind", "Identified as"]}>
+		<Table headers={["Path", "Process", "Kind", "Identified as", "CVEs"]}>
 			{rows.map((r) => (
 				<tr key={`${r.path}-${r.pid ?? ""}`} className="row-hover">
 					<td
@@ -382,6 +388,15 @@ const Unmanaged = ({ rows }) => (
 						className={`${TD_CLASS} font-mono text-xs [overflow-wrap:anywhere] max-w-xs`}
 					>
 						{unmanagedIdentity(r)}
+					</td>
+					<td className={`${TD_CLASS} tabular-nums`}>
+						{Number(r.cves) > 0 ? (
+							<span className="font-semibold text-danger-600 dark:text-danger-400">
+								{r.cves}
+							</span>
+						) : (
+							0
+						)}
 					</td>
 				</tr>
 			))}

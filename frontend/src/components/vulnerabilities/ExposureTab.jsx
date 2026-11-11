@@ -84,7 +84,11 @@ export const findingContext = (f) => {
 				.filter(Boolean)
 				.join(" ");
 		case "user":
-			return [d.name, d.uid !== undefined ? `uid ${d.uid}` : null, d.shell]
+			return [
+				d.name ?? d.user,
+				d.uid !== undefined ? `uid ${d.uid}` : null,
+				d.shell,
+			]
 				.filter(Boolean)
 				.join(", ");
 		case "website":
@@ -92,7 +96,13 @@ export const findingContext = (f) => {
 				.filter(Boolean)
 				.join(" ");
 		case "unmanaged":
-			return [d.path, unmanagedIdentity(d)].filter(Boolean).join(", ");
+			return [
+				d.path,
+				Number(d.cves) > 0 ? `${d.cves} CVEs` : null,
+				d.purls ? unmanagedIdentity(d) : null,
+			]
+				.filter(Boolean)
+				.join(", ");
 		case "kernel":
 			return [
 				d.running ? `running ${d.running}` : null,

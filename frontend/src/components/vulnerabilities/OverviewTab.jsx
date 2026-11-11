@@ -25,7 +25,8 @@ export const WhatToDoNext = ({
 		[actions],
 	);
 	const impact = planImpact(top);
-	const share = pct(impact.cves, totals?.cves);
+	const share =
+		impact.cves <= (totals?.cves || 0) ? pct(impact.cves, totals?.cves) : 0;
 
 	return (
 		<section

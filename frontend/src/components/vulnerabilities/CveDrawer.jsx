@@ -29,6 +29,11 @@ import {
 	THEAD_CLASS,
 } from "./shared";
 
+const epssTop = (p) => {
+	const top = Math.max(0, (1 - Number(p)) * 100);
+	return `${top < 1 ? top.toFixed(1) : Math.round(top)}%`;
+};
+
 const Fact = ({ label, children }) => (
 	<div className="rounded-lg bg-secondary-50 dark:bg-white/5 px-3 py-2">
 		<dt className="text-xs text-secondary-500 dark:text-white/70">{label}</dt>
@@ -90,7 +95,9 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 	const affected = data?.affected || [];
 	const fullDoc = cve.full || null;
 	const hasFull = Boolean(fullDoc);
-	const description = fullText(fullDoc) || cve.summary || "";
+	const description = (fullText(fullDoc) || cve.summary || "")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
 	const refs = fullReferences(fullDoc, cve);
 	const nvd = nvdUrl(cveId);
 	const fixedIn =
@@ -184,7 +191,7 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 										{formatEpss(cve.epss)}
 										{cve.epss_percentile ? (
 											<span className="block text-xs font-normal text-secondary-500 dark:text-white/60">
-												higher than {formatEpss(cve.epss_percentile)} of CVEs
+												top {epssTop(cve.epss_percentile)} of CVEs
 											</span>
 										) : null}
 									</Fact>

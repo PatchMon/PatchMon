@@ -81,6 +81,10 @@ export const normaliseHostView = (data) => {
 		})),
 		unmanaged: (data.unmanaged || []).map((u) => ({
 			...u,
+			cves:
+				u.cves ??
+				findings.find((f) => f.kind === "unmanaged" && findingRef(f) === u.path)
+					?.data?.cves,
 			finding_titles: titlesFor("unmanaged", u.path),
 		})),
 	};

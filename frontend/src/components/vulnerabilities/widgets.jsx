@@ -99,7 +99,7 @@ export const FixabilityDoughnut = ({ fixability, onSlice }) => {
 						</span>{" "}
 						can be fixed today by patching or rebooting.
 					</p>
-					<div className="flex flex-1 flex-col sm:flex-row items-center gap-4 min-h-0">
+					<div className="flex flex-1 flex-col sm:flex-row lg:flex-col 2xl:flex-row items-center gap-4 min-h-0">
 						<div className="relative w-40 h-40 flex-shrink-0">
 							<div className="absolute inset-0">
 								<FitChart
@@ -117,7 +117,7 @@ export const FixabilityDoughnut = ({ fixability, onSlice }) => {
 										type="button"
 										onClick={() => onSlice?.(sl.filter)}
 										disabled={!onSlice || values[i] === 0}
-										className="w-full flex items-center justify-between gap-3 rounded-md px-2 py-1.5 min-h-[44px] sm:min-h-[32px] text-sm text-secondary-700 dark:text-white/90 enabled:hover:bg-secondary-100 dark:enabled:hover:bg-white/10 disabled:opacity-60"
+										className="w-full flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left min-h-[44px] sm:min-h-[32px] text-sm text-secondary-700 dark:text-white/90 enabled:hover:bg-secondary-100 dark:enabled:hover:bg-white/10 disabled:opacity-60"
 										aria-label={`${sl.label}: ${values[i]}. View these CVEs`}
 									>
 										<span className="flex items-center gap-2">
@@ -266,7 +266,9 @@ export const RiskTrend = ({ trend }) => {
 				</div>
 			) : (
 				<div className="flex flex-1 items-center justify-center py-10 text-sm text-center text-secondary-500 dark:text-white">
-					The trend appears after scans on two different days.
+					{points.length === 1
+						? `Risk score ${points[0].score} today. The trend appears after scans on two different days.`
+						: "The trend appears after scans on two different days."}
 				</div>
 			)}
 		</div>

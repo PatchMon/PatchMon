@@ -3,6 +3,7 @@ import { Bug, Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { asItems, vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import {
+	firstSentence,
 	formatCvss,
 	formatEpss,
 	SEVERITIES,
@@ -214,31 +215,35 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 						<table className={TABLE_CLASS}>
 							<thead className={THEAD_CLASS}>
 								<tr>
-									<th className={TH_CLASS}>CVE</th>
+									<th className={TH_CLASS}>CVE and summary</th>
 									<th className={TH_CLASS}>Severity</th>
 									<th className={TH_CLASS}>CVSS</th>
 									<th className={TH_CLASS}>EPSS</th>
 									<th className={TH_CLASS}>Fix status</th>
 									<th className={TH_CLASS}>Packages</th>
 									<th className={TH_CLASS}>Hosts</th>
-									<th className={TH_CLASS}>Summary</th>
 								</tr>
 							</thead>
 							<tbody className={TBODY_CLASS}>
 								{rows.map((r) => (
 									<tr key={r.id} className={ROW_CLASS}>
-										<td className={`${TD_CLASS} whitespace-nowrap`}>
-											<div className="flex items-center gap-2">
+										<td className={`${TD_CLASS} min-w-[20rem] max-w-xl`}>
+											<div className="flex flex-wrap items-center gap-2">
 												<button
 													type="button"
 													onClick={() => onOpenCve(r.id)}
-													className="font-mono text-primary-700 dark:text-primary-300 hover:underline"
+													className="font-mono text-primary-700 dark:text-primary-300 hover:underline whitespace-nowrap"
 												>
 													{r.id}
 												</button>
 												<KevBadge kev={r.kev} />
 												<ExploitBadge exploit={r.has_exploit} />
 											</div>
+											{r.summary && (
+												<p className="mt-1 text-xs text-secondary-600 dark:text-white/70">
+													{firstSentence(r.summary)}
+												</p>
+											)}
 										</td>
 										<td className={TD_CLASS}>
 											<SeverityBadge severity={r.severity} />
@@ -257,11 +262,6 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 										</td>
 										<td className={`${TD_CLASS} whitespace-nowrap`}>
 											{hostLabel(r)}
-										</td>
-										<td
-											className={`${TD_CLASS} text-secondary-600 dark:text-white/80 min-w-[16rem] max-w-md`}
-										>
-											{r.summary}
 										</td>
 									</tr>
 								))}
@@ -289,7 +289,7 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 									</div>
 									{r.summary && (
 										<p className="text-sm text-secondary-600 dark:text-white/80">
-											{r.summary}
+											{firstSentence(r.summary)}
 										</p>
 									)}
 									<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600 grid grid-cols-2 gap-1 text-xs text-secondary-600 dark:text-white/80">

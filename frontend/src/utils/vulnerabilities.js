@@ -308,3 +308,11 @@ export const nvdUrl = (cveId) =>
 	/^CVE-\d{4}-\d+$/i.test(cveId || "")
 		? `https://nvd.nist.gov/vuln/detail/${cveId.toUpperCase()}`
 		: null;
+
+export const firstSentence = (text) => {
+	const t = String(text || "")
+		.replace(/\s+/g, " ")
+		.trim();
+	const m = t.match(/^(.{20,}?[.!?])\s/);
+	return m ? m[1] : t;
+};

@@ -15,6 +15,7 @@ import {
 	certLabel,
 	daysUntil,
 	exposureLevel,
+	firstSentence,
 	formatCvss,
 	formatEpss,
 	heatIntensity,
@@ -175,5 +176,17 @@ describe("vulnerability helpers", () => {
 		expect(view.listening[1]).toMatchObject({ vulnerable: false, cves: 0 });
 		expect(view.users[0].finding_titles).toEqual(["Never logged in"]);
 		expect(view.users[1].finding_titles).toEqual([]);
+	});
+
+	it("keeps the first sentence of a long summary for table rows", () => {
+		expect(
+			firstSentence(
+				"A buffer overflow in the decoder allows code execution.\n\nUsers need to update.",
+			),
+		).toBe("A buffer overflow in the decoder allows code execution.");
+		expect(firstSentence("Short text without a full stop")).toBe(
+			"Short text without a full stop",
+		);
+		expect(firstSentence(null)).toBe("");
 	});
 });

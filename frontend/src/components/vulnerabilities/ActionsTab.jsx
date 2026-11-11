@@ -20,6 +20,8 @@ import {
 	useUrlSearch,
 } from "./shared";
 
+const PAGE = 20;
+
 const ActionsTab = ({
 	actions,
 	isLoading,
@@ -33,6 +35,7 @@ const ActionsTab = ({
 }) => {
 	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const [patchableOnly, setPatchableOnly] = useState(false);
+	const [limit, setLimit] = useState(PAGE);
 	const q = urlSearch.toLowerCase();
 	const seg = useGlassSegmented([kind]);
 
@@ -149,7 +152,7 @@ const ActionsTab = ({
 					</EmptyState>
 				) : (
 					<ol className="divide-y divide-secondary-200 dark:divide-secondary-600">
-						{filtered.map((a, i) => (
+						{filtered.slice(0, limit).map((a, i) => (
 							<ActionCard
 								key={a.id || `${a.kind}-${i}`}
 								action={a}
@@ -160,6 +163,18 @@ const ActionsTab = ({
 							/>
 						))}
 					</ol>
+				)}
+				{filtered.length > limit && (
+					<div className="mt-4 flex justify-center">
+						<button
+							type="button"
+							onClick={() => setLimit((n) => n + PAGE)}
+							className="btn-outline min-h-[44px] sm:min-h-[36px]"
+						>
+							Show {Math.min(PAGE, filtered.length - limit)} more of{" "}
+							{filtered.length - limit} remaining
+						</button>
+					</div>
 				)}
 			</div>
 		</div>
