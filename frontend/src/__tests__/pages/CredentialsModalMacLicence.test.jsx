@@ -55,12 +55,15 @@ const host = {
 	expected_platform: "macos",
 };
 
-const renderModal = (onClose = vi.fn()) => {
+const installCommand = () =>
+	screen.queryAllByRole("textbox").find((el) => /install/.test(el.value ?? ""));
+
+const renderModal = (onClose = vi.fn(), target = host) => {
 	render(
 		<QueryClientProvider client={new QueryClient()}>
 			<MemoryRouter>
 				<CredentialsModal
-					host={host}
+					host={target}
 					isOpen
 					onClose={onClose}
 					plaintextApiKey="key-1"
@@ -84,10 +87,11 @@ describe("CredentialsModal macOS licence", () => {
 		state.adminMode = true;
 		state.perms = { can_manage_billing: true };
 		const onClose = renderModal();
-		expect(screen.getByText("No licence")).toBeInTheDocument();
+		expect(screen.getAllByText("No licence")).toHaveLength(2);
 		expect(screen.queryByTestId("mac-package-install")).toBeNull();
 		expect(screen.queryByTestId("mac-option-toggle")).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: /Open Billing/ }));
+		expect(installCommand()).toBeUndefined();
+		fireEvent.click(screen.getAllByRole("button", { name: /Open Billing/ })[0]);
 		expect(state.navigate).toHaveBeenCalledWith("/billing");
 		expect(onClose).toHaveBeenCalled();
 	});
@@ -95,10 +99,11 @@ describe("CredentialsModal macOS licence", () => {
 	it("tells users without licence rights to ask an administrator", () => {
 		renderModal();
 		expect(
-			screen.getByText(
+			screen.getAllByText(
 				"macOS agents need a licence. Ask an administrator to add one.",
 			),
-		).toBeInTheDocument();
+		).toHaveLength(2);
+		expect(installCommand()).toBeUndefined();
 		expect(screen.queryByRole("button", { name: /Open/ })).toBeNull();
 		expect(screen.queryByTestId("mac-package-install")).toBeNull();
 	});
@@ -108,5 +113,17 @@ describe("CredentialsModal macOS licence", () => {
 		renderModal();
 		expect(screen.queryByText("No licence")).toBeNull();
 		expect(screen.getByTestId("mac-package-install")).toBeInTheDocument();
+		expect(installCommand()).toBeDefined();
+	});
+
+	it("leaves the install command alone for other hosts", () => {
+		renderModal(vi.fn(), {
+			id: "host-2",
+			api_id: "api-2",
+			friendly_name: "web-01",
+			expected_platform: "linux",
+		});
+		expect(screen.queryByText("No licence")).toBeNull();
+		expect(installCommand()).toBeDefined();
 	});
 });

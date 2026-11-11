@@ -410,6 +410,10 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 **PRO modules.** The **macOS agent**, **CVE scanning** and **MSP mode** come only from a licence that includes them. Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it. PatchMon does not start patch runs on a host whose last report the licence refused.
 
+**Edition badge.** The badge next to the logo shows **PRO** when the licence holds a PRO module, including during the grace period and when it is read-only. Otherwise it shows **CE** (Community Edition).
+
+**macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers, or **Billing** in PatchMon Cloud for billing managers. Anyone else sees a message asking them to contact an administrator.
+
 The page shows:
 
 - **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, plan, expiry date and the over-limit mode.
