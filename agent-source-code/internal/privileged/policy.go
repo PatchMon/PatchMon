@@ -153,7 +153,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 // Check returns why the policy refuses req, or nil.
 func (p Policy) Check(req *Request) error {
 	switch req.Op {
-	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate, OpTrustUpdate:
+	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate, OpTrustUpdate, OpVulnCollect:
 		return nil
 	}
 	if p.Mode == ModeReportOnly && req.Mutating() {
