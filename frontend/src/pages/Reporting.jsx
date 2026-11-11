@@ -45,10 +45,9 @@ import PageHeader, {
 	HeaderTabs,
 } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
-import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
-import { getRequiredTier, TIERS } from "../constants/tiers";
+import TableShell from "../components/ui/TableShell";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
@@ -120,8 +119,7 @@ const readStoredPageSize = () => {
 };
 
 const Reporting = () => {
-	const { user: _user, hasModule } = useAuth();
-	const alertLifecycleLocked = !hasModule("alerts_advanced");
+	const { user: _user } = useAuth();
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
@@ -799,10 +797,6 @@ const Reporting = () => {
 							id: tab.id,
 							label: tab.name,
 							icon: tab.icon,
-							badge:
-								tab.id === "alert-settings" && alertLifecycleLocked
-									? TIERS[getRequiredTier("alerts_advanced")]?.name
-									: null,
 						}))}
 						active={activeTab}
 						onChange={setActiveTab}
@@ -1051,7 +1045,7 @@ const Reporting = () => {
 								</p>
 							</div>
 						) : (
-							<div className="table-shell">
+							<TableShell>
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700">
 									<thead className="bg-secondary-50 dark:bg-secondary-800">
 										<tr>
@@ -1287,7 +1281,7 @@ const Reporting = () => {
 										))}
 									</tbody>
 								</table>
-							</div>
+							</TableShell>
 						)}
 
 						{/* Pagination Controls */}
@@ -1420,12 +1414,7 @@ const Reporting = () => {
 			)}
 
 			{/* Alert Settings Tab */}
-			{activeTab === "alert-settings" &&
-				(alertLifecycleLocked ? (
-					<UpgradeRequiredContent module="alerts_advanced" variant="inline" />
-				) : (
-					<AlertSettings />
-				))}
+			{activeTab === "alert-settings" && <AlertSettings />}
 
 			{/* Destinations Tab */}
 			{activeTab === "destinations" && (

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1499,6 +1500,72 @@ func (h *ComplianceHandler) enqueueScan(task *asynq.Task, hostID string) (*asynq
 	return h.queueClient.Enqueue(task)
 }
 
+// replaceDeadSSGUpgrade handles a uniqueness lock still held by an archived ssg_upgrade, which would otherwise make
+// the host's upgrades report "already queued" until the lock expires. It returns the live task's ID when one exists.
+func (h *ComplianceHandler) replaceDeadSSGUpgrade(task *asynq.Task, hostID, contextHost string) (string, *asynq.TaskInfo, error) {
+	if h.queueInspector == nil {
+		return "", nil, asynq.ErrDuplicateTask
+	}
+	live, archived, err := findSSGUpgradeTasks(h.queueInspector, hostID, contextHost, task.Payload())
+	if err != nil {
+		return "", nil, asynq.ErrDuplicateTask
+	}
+	if live != "" {
+		return live, nil, nil
+	}
+	for _, id := range archived {
+		if err := h.queueInspector.DeleteTask(queue.QueueCompliance, id); err != nil && !errors.Is(err, asynq.ErrTaskNotFound) {
+			return "", nil, asynq.ErrDuplicateTask
+		}
+	}
+	info, err := h.queueClient.Enqueue(task)
+	return "", info, err
+}
+
+const ssgUpgradeListPageSize = 500
+
+// findSSGUpgradeTasks returns a live upgrade for hostID in contextHost, or else the archived tasks with this exact
+// payload, which share its uniqueness lock.
+func findSSGUpgradeTasks(in *asynq.Inspector, hostID, contextHost string, payload []byte) (live string, archived []string, err error) {
+	lists := []struct {
+		list func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+		live bool
+	}{
+		{in.ListActiveTasks, true},
+		{in.ListPendingTasks, true},
+		{in.ListScheduledTasks, true},
+		{in.ListRetryTasks, true},
+		{in.ListArchivedTasks, false},
+	}
+	for _, l := range lists {
+		for page := 1; ; page++ {
+			tasks, err := l.list(queue.QueueCompliance, asynq.Page(page), asynq.PageSize(ssgUpgradeListPageSize))
+			if err != nil {
+				return "", nil, err
+			}
+			for _, t := range tasks {
+				if t.Type != queue.TypeSSGUpgrade {
+					continue
+				}
+				var p queue.SSGUpgradePayload
+				if json.Unmarshal(t.Payload, &p) != nil || p.HostID != hostID || p.Host != contextHost {
+					continue
+				}
+				if l.live {
+					return t.ID, nil, nil
+				}
+				if bytes.Equal(t.Payload, payload) {
+					archived = append(archived, t.ID)
+				}
+			}
+			if len(tasks) < ssgUpgradeListPageSize {
+				break
+			}
+		}
+	}
+	return "", archived, nil
+}
+
 const installAgentReportWindow = 20 * time.Minute
 
 // installStatusAwaitingAgent covers the gap between the queue handing the
@@ -1547,6 +1614,30 @@ func (h *ComplianceHandler) UpgradeSSG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := h.queueClient.Enqueue(task)
+	if errors.Is(err, asynq.ErrDuplicateTask) {
+		var live string
+		live, info, err = h.replaceDeadSSGUpgrade(task, hostID, hostFromRequest(r))
+		if live != "" {
+			if h.integrationStatus != nil {
+				_ = h.integrationStatus.SetSSGUpgradeJob(r.Context(), hostID, live)
+			}
+			JSON(w, http.StatusOK, map[string]interface{}{
+				"success": true,
+				"message": "SSG upgrade already queued",
+				"version": ssgVersion,
+				"jobId":   live,
+			})
+			return
+		}
+		if errors.Is(err, asynq.ErrDuplicateTask) {
+			JSON(w, http.StatusOK, map[string]interface{}{
+				"success": true,
+				"message": "An SSG upgrade was requested for this host in the last 15 minutes",
+				"version": ssgVersion,
+			})
+			return
+		}
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to enqueue SSG upgrade")
 		return
@@ -1658,10 +1749,21 @@ func (h *ComplianceHandler) agentSSGVersionPayload() (map[string]interface{}, bo
 	if version == "" {
 		return nil, false
 	}
-	return map[string]interface{}{
+	files := h.listSSGFiles()
+	payload := map[string]interface{}{
 		"version": version,
-		"files":   h.listSSGFiles(),
-	}, true
+		"files":   files,
+	}
+	signatures := map[string]string{}
+	for _, f := range files {
+		if sig := util.ReadSignatureFile(filepath.Join(h.ssgContentDir, f)); sig != "" {
+			signatures[f] = sig
+		}
+	}
+	if len(signatures) > 0 {
+		payload["signatures"] = signatures
+	}
+	return payload, true
 }
 
 // SSGContent handles GET /compliance/ssg-content/{filename} (agent auth).

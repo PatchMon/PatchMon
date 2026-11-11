@@ -1,0 +1,22 @@
+Package "rcj8753069015167341064.pkg":
+   Status: signed by Apple for the App Store
+   Signed with a trusted timestamp on: 2026-11-09 22:59:47 +0000
+   Certificate Chain:
+    1. Apple Mac OS Installer Package Signing
+       Expires: 2028-07-25 18:55:33 +0000
+       SHA256 Fingerprint:
+           95 9B 96 CE F0 DC 7F 8C EF 53 13 67 A3 39 4E 11 C4 A1 26 43 DB 8B 
+           9F BC 90 95 06 7E 24 80 FB BA
+       ------------------------------------------------------------------------
+    2. Apple Worldwide Developer Relations Certification Authority
+       Expires: 2030-12-10 00:00:00 +0000
+       SHA256 Fingerprint:
+           53 FD 00 82 78 E5 A5 95 FE 1E 90 8A E9 C5 E5 67 5F 26 24 32 64 A5 
+           A6 43 8C 02 3E 3C E2 87 07 60
+       ------------------------------------------------------------------------
+    3. Apple Root CA
+       Expires: 2035-02-09 21:40:36 +0000
+       SHA256 Fingerprint:
+           B0 B1 73 0E CB C7 FF 45 05 14 2C 49 F1 29 5E 6E DA 6B CA ED 7E 2C 
+           68 C5 BE 91 B5 A1 10 01 F0 24
+

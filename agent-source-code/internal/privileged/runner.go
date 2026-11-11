@@ -1,0 +1,159 @@
+package privileged
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"time"
+)
+
+// Runner executes privileged operations. Output is streamed to stdout and stderr.
+type Runner interface {
+	Run(ctx context.Context, req *Request, stdout, stderr io.Writer) (json.RawMessage, error)
+}
+
+// Grant carries what the host policy adds to a permitted request.
+type Grant struct {
+	SecurityOnly bool
+}
+
+// Handler performs one permitted request in the calling process.
+type Handler func(ctx context.Context, req *Request, grant Grant, stdout, stderr io.Writer) (any, error)
+
+// Local runs requests in this process. It is the transport for an agent that is root.
+type Local struct {
+	Handler Handler
+}
+
+// Run implements Runner.
+func (l Local) Run(ctx context.Context, req *Request, stdout, stderr io.Writer) (json.RawMessage, error) {
+	res, err := l.Handler(ctx, req, Grant{}, orDiscard(stdout), orDiscard(stderr))
+	if err != nil {
+		return nil, err
+	}
+	return marshalResult(res)
+}
+
+func marshalResult(res any) (json.RawMessage, error) {
+	if res == nil {
+		return nil, nil
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		return nil, fmt.Errorf("encoding result: %w", err)
+	}
+	return b, nil
+}
+
+func orDiscard(w io.Writer) io.Writer {
+	if w == nil {
+		return io.Discard
+	}
+	return w
+}
+
+// RemoteError is a failure reported by the helper.
+type RemoteError struct {
+	Code int
+	Msg  string
+}
+
+func (e *RemoteError) Error() string {
+	if e.Msg != "" {
+		return e.Msg
+	}
+	return fmt.Sprintf("privileged helper failed with exit code %d", e.Code)
+}
+
+// ErrUntrustedContent marks SCAP content the helper will not use until a signed update replaces it.
+var ErrUntrustedContent = errors.New("untrusted SCAP content")
+
+// ErrHelperUnavailable wraps a failure to reach the helper socket.
+var ErrHelperUnavailable = errors.New("privileged helper unavailable")
+
+// Client sends requests to the helper over its Unix socket.
+type Client struct {
+	Path string
+	// CancelGrace is how long to keep reading after a cancel while the helper stops the child.
+	CancelGrace time.Duration
+}
+
+// Run implements Runner. Cancelling ctx half-closes the socket and keeps reading the stopped child's output.
+func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer) (json.RawMessage, error) {
+	stdout, stderr = orDiscard(stdout), orDiscard(stderr)
+	path := c.Path
+	if path == "" {
+		path = SocketPath
+	}
+	grace := c.CancelGrace
+	if grace <= 0 {
+		grace = 2 * time.Minute
+	}
+	d := net.Dialer{Timeout: 10 * time.Second}
+	conn, err := d.DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("%w at %s: %w", ErrHelperUnavailable, path, err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := WriteRequest(conn, req); err != nil {
+		return nil, fmt.Errorf("sending %s to the privileged helper: %w", req.Op, err)
+	}
+	stop := context.AfterFunc(ctx, func() {
+		if uc, ok := conn.(*net.UnixConn); ok {
+			_ = uc.CloseWrite()
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(grace))
+	})
+	defer stop()
+
+	br := bufio.NewReaderSize(conn, 64<<10)
+	for {
+		line, err := readLine(br, maxEventLineLen)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("privileged helper closed the connection before %s finished: %w", req.Op, err)
+		}
+		var ev Event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return nil, fmt.Errorf("privileged helper sent a malformed event: %w", err)
+		}
+		switch ev.T {
+		case EventOut:
+			_, _ = io.WriteString(stdout, ev.D)
+		case EventErr:
+			_, _ = io.WriteString(stderr, ev.D)
+		case EventExit:
+			if ev.Code != 0 || ev.Error != "" {
+				remote := &RemoteError{Code: ev.Code, Msg: ev.Error}
+				if ctx.Err() != nil {
+					return nil, errors.Join(ctx.Err(), remote)
+				}
+				return nil, remote
+			}
+			return ev.Result, nil
+		}
+	}
+}
+
+func readLine(br *bufio.Reader, limit int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		line = append(line, chunk...)
+		if len(line) > limit {
+			return nil, fmt.Errorf("event line exceeds %d bytes", limit)
+		}
+		if err == nil {
+			return line, nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, err
+		}
+	}
+}

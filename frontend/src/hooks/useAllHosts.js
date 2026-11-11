@@ -2,10 +2,11 @@ import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { flattenHostChunks, hostsAllQuery } from "../queries/pageQueries";
 
-export const useAllHosts = (params, enabled) => {
+export const useAllHosts = (params, enabled, refetchInterval = false) => {
 	const query = useInfiniteQuery({
 		...hostsAllQuery(params),
 		enabled,
+		refetchInterval,
 		placeholderData: keepPreviousData,
 	});
 	const {

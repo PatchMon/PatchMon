@@ -71,6 +71,9 @@ func (s *DockerBenchScanner) RunScan(ctx context.Context) (*models.ComplianceSca
 	if !s.available {
 		return nil, fmt.Errorf("docker is not available")
 	}
+	if ops := privilegedOps(); ops != nil {
+		return ops.DockerBench(ctx, false)
+	}
 
 	startTime := time.Now()
 
@@ -448,6 +451,11 @@ func (s *DockerBenchScanner) EnsureInstalled() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+
+	if ops := privilegedOps(); ops != nil {
+		_, err := ops.DockerBench(ctx, true)
+		return err
+	}
 
 	pullCmd := exec.CommandContext(ctx, dockerBinary, "pull", dockerBenchImage)
 	output, err := pullCmd.CombinedOutput()

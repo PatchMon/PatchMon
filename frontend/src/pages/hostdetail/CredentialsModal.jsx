@@ -10,11 +10,13 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
-import MacOSPackageInstall from "../../components/macos/MacOSPackageInstall";
-import OptionToggle from "../../components/macos/OptionToggle";
+import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
+import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
+import { MacOSPackageInstall, OptionToggle } from "../../components/macos/lazy";
 import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
+import { useMacLicenceGate } from "../../hooks/useMacLicenceGate";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
 import {
 	isMacOSHost,
@@ -34,6 +36,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
 	const [macTools, setMacTools] = useState(true);
+	const macGate = useMacLicenceGate();
 	const [regeneratedCredentials, setRegeneratedCredentials] = useState(null);
 	const [isRegenerating, setIsRegenerating] = useState(false);
 	const [showWaitingScreen, setShowWaitingScreen] = useState(false);
@@ -291,143 +294,156 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 									<h4 className="text-xs md:text-sm font-medium text-secondary-900 dark:text-white">
 										macOS installer package
 									</h4>
-									<AlphaBadge />
+									{macGate.locked ? <NoLicenceBadge /> : <AlphaBadge />}
 								</div>
-								<OptionToggle
-									checked={macTools}
-									onChange={setMacTools}
-									label={MAC_TOOLS_LABEL}
-									hint={MAC_TOOLS_HINT}
-								/>
-								<p className="text-xs text-secondary-500 dark:text-secondary-300 mb-3">
-									Applies to the installer package and the one-line command
-									below.
-								</p>
-								<MacOSPackageInstall
-									hostId={host.id}
-									apiKey={hasValidPlaintextKey ? effectiveApiKey : null}
-									macTools={macTools}
-								/>
-							</div>
-						)}
-						<div className="bg-primary-50 dark:bg-primary-900 border border-primary-200 dark:border-primary-700 rounded-lg p-3 md:p-4">
-							<h4 className="text-xs md:text-sm font-medium text-primary-900 dark:text-primary-200 mb-2">
-								One-Line Installation
-							</h4>
-							<p className="text-xs md:text-sm text-primary-700 dark:text-primary-300 mb-3">
-								Copy and run this command on the target host to securely install
-								and configure the PatchMon agent:
-							</p>
-
-							{/* Force Install Toggle (Linux/FreeBSD only) */}
-							{!isWindowsHost && !isMacHost && (
-								<div className="mb-3">
-									<Toggle
-										size="sm"
-										checked={forceInstall}
-										onChange={setForceInstall}
-										label="Force install (bypass broken packages)"
-										description="Enable this if the target host has broken packages (CloudPanel, WHM, etc.) that block apt-get operations"
-									/>
-								</div>
-							)}
-
-							{/* Windows options: SSL bypass and curl alternative */}
-							{isWindowsHost && (
-								<div className="mb-3 flex flex-wrap items-center gap-4">
-									<Toggle
-										size="sm"
-										checked={windowsIgnoreSsl}
-										onChange={setWindowsIgnoreSsl}
-										label="Self-signed certificate (SSL bypass)"
-									/>
-									<Toggle
-										size="sm"
-										checked={windowsUseCurl}
-										onChange={setWindowsUseCurl}
-										label="Use curl instead of Invoke-WebRequest"
-									/>
-								</div>
-							)}
-
-							{isApiKeyHash && (
-								<div className="mb-3 p-3 bg-warning-50 dark:bg-warning-900/20 border border-warning-200 dark:border-warning-700 rounded-lg">
-									<div className="flex items-start justify-between gap-2">
-										<div className="flex items-start gap-2">
-											<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
-											<div>
-												<p className="text-xs md:text-sm font-medium text-warning-800 dark:text-warning-200">
-													API Key Not Available
-												</p>
-												<p className="text-xs text-warning-700 dark:text-warning-300 mt-1">
-													The plaintext API key is only shown once when the host
-													is created. Regenerating replaces both the API ID and
-													key, so any machine still using the old ones stops
-													reporting until the agent is reinstalled.
-												</p>
-											</div>
-										</div>
-										<button
-											type="button"
-											onClick={handleRegenerateCredentials}
-											disabled={isRegenerating}
-											className="btn-outline flex items-center gap-1 text-xs whitespace-nowrap"
-										>
-											<RotateCcw
-												className={`h-3 w-3 ${isRegenerating ? "animate-spin" : ""}`}
-											/>
-											{isRegenerating ? "Regenerating..." : "Regenerate"}
-										</button>
-									</div>
-								</div>
-							)}
-
-							<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-								{isWindowsHost ? (
-									<textarea
-										readOnly
-										rows={windowsIgnoreSsl && !windowsUseCurl ? 6 : 2}
-										value={
-											isApiKeyHash
-												? "API key not available - click Regenerate above"
-												: getWindowsInstallCommand()
-										}
-										disabled={isApiKeyHash}
-										className={`flex-1 px-3 py-2 border rounded-md text-xs md:text-sm font-mono break-all resize-none ${isApiKeyHash ? "border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 text-warning-700 dark:text-warning-300" : "border-primary-300 dark:border-primary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"}`}
+								{macGate.locked ? (
+									<MacLicenceNotice
+										destination={macGate.destination}
+										onOpen={() => {
+											if (macGate.redirect()) onClose();
+										}}
 									/>
 								) : (
-									<input
-										type="text"
-										value={
-											isApiKeyHash
-												? "API key not available - click Regenerate above"
-												: getLinuxInstallCommand()
-										}
-										readOnly
-										disabled={isApiKeyHash}
-										className={`flex-1 px-3 py-2 border rounded-md text-xs md:text-sm font-mono break-all ${isApiKeyHash ? "border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 text-warning-700 dark:text-warning-300" : "border-primary-300 dark:border-primary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"}`}
-									/>
+									<>
+										<OptionToggle
+											checked={macTools}
+											onChange={setMacTools}
+											label={MAC_TOOLS_LABEL}
+											hint={MAC_TOOLS_HINT}
+										/>
+										<p className="text-xs text-secondary-500 dark:text-secondary-300 mb-3">
+											Applies to the installer package and the one-line command
+											below.
+										</p>
+										<MacOSPackageInstall
+											hostId={host.id}
+											apiKey={hasValidPlaintextKey ? effectiveApiKey : null}
+											macTools={macTools}
+										/>
+									</>
 								)}
-								<button
-									type="button"
-									onClick={async () => {
-										const command = isWindowsHost
-											? getWindowsInstallCommand()
-											: getLinuxInstallCommand();
-										await copyToClipboard(command);
-										// Show waiting screen after copying
-										if (!isApiKeyHash) {
-											setShowWaitingScreen(true);
-										}
-									}}
-									disabled={isApiKeyHash}
-									className="btn-outline flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									<Copy className="h-4 w-4" />
-									Copy
-								</button>
 							</div>
-						</div>
+						)}
+						{!(isMacHost && macGate.locked) && (
+							<div className="bg-primary-50 dark:bg-primary-900 border border-primary-200 dark:border-primary-700 rounded-lg p-3 md:p-4">
+								<h4 className="text-xs md:text-sm font-medium text-primary-900 dark:text-primary-200 mb-2">
+									One-Line Installation
+								</h4>
+								<p className="text-xs md:text-sm text-primary-700 dark:text-primary-300 mb-3">
+									Copy and run this command on the target host to securely
+									install and configure the PatchMon agent:
+								</p>
+
+								{/* Force Install Toggle (Linux/FreeBSD only) */}
+								{!isWindowsHost && !isMacHost && (
+									<div className="mb-3">
+										<Toggle
+											size="sm"
+											checked={forceInstall}
+											onChange={setForceInstall}
+											label="Force install (bypass broken packages)"
+											description="Enable this if the target host has broken packages (CloudPanel, WHM, etc.) that block apt-get operations"
+										/>
+									</div>
+								)}
+
+								{/* Windows options: SSL bypass and curl alternative */}
+								{isWindowsHost && (
+									<div className="mb-3 flex flex-wrap items-center gap-4">
+										<Toggle
+											size="sm"
+											checked={windowsIgnoreSsl}
+											onChange={setWindowsIgnoreSsl}
+											label="Self-signed certificate (SSL bypass)"
+										/>
+										<Toggle
+											size="sm"
+											checked={windowsUseCurl}
+											onChange={setWindowsUseCurl}
+											label="Use curl instead of Invoke-WebRequest"
+										/>
+									</div>
+								)}
+
+								{isApiKeyHash && (
+									<div className="mb-3 p-3 bg-warning-50 dark:bg-warning-900/20 border border-warning-200 dark:border-warning-700 rounded-lg">
+										<div className="flex items-start justify-between gap-2">
+											<div className="flex items-start gap-2">
+												<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
+												<div>
+													<p className="text-xs md:text-sm font-medium text-warning-800 dark:text-warning-200">
+														API Key Not Available
+													</p>
+													<p className="text-xs text-warning-700 dark:text-warning-300 mt-1">
+														The plaintext API key is only shown once when the
+														host is created. Regenerating replaces both the API
+														ID and key, so any machine still using the old ones
+														stops reporting until the agent is reinstalled.
+													</p>
+												</div>
+											</div>
+											<button
+												type="button"
+												onClick={handleRegenerateCredentials}
+												disabled={isRegenerating}
+												className="btn-outline flex items-center gap-1 text-xs whitespace-nowrap"
+											>
+												<RotateCcw
+													className={`h-3 w-3 ${isRegenerating ? "animate-spin" : ""}`}
+												/>
+												{isRegenerating ? "Regenerating..." : "Regenerate"}
+											</button>
+										</div>
+									</div>
+								)}
+
+								<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+									{isWindowsHost ? (
+										<textarea
+											readOnly
+											rows={windowsIgnoreSsl && !windowsUseCurl ? 6 : 2}
+											value={
+												isApiKeyHash
+													? "API key not available - click Regenerate above"
+													: getWindowsInstallCommand()
+											}
+											disabled={isApiKeyHash}
+											className={`flex-1 px-3 py-2 border rounded-md text-xs md:text-sm font-mono break-all resize-none ${isApiKeyHash ? "border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 text-warning-700 dark:text-warning-300" : "border-primary-300 dark:border-primary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"}`}
+										/>
+									) : (
+										<input
+											type="text"
+											value={
+												isApiKeyHash
+													? "API key not available - click Regenerate above"
+													: getLinuxInstallCommand()
+											}
+											readOnly
+											disabled={isApiKeyHash}
+											className={`flex-1 px-3 py-2 border rounded-md text-xs md:text-sm font-mono break-all ${isApiKeyHash ? "border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 text-warning-700 dark:text-warning-300" : "border-primary-300 dark:border-primary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"}`}
+										/>
+									)}
+									<button
+										type="button"
+										onClick={async () => {
+											const command = isWindowsHost
+												? getWindowsInstallCommand()
+												: getLinuxInstallCommand();
+											await copyToClipboard(command);
+											// Show waiting screen after copying
+											if (!isApiKeyHash) {
+												setShowWaitingScreen(true);
+											}
+										}}
+										disabled={isApiKeyHash}
+										className="btn-outline flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										<Copy className="h-4 w-4" />
+										Copy
+									</button>
+								</div>
+							</div>
+						)}
 					</div>
 				)}
 

@@ -10,9 +10,11 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -20,9 +22,27 @@ import (
 // Spreads catch-up reports on a fleet-wide reconnect; report_now uploads a full report.
 const catchUpJitterWindow = 60 * time.Second
 
+// Reconnect nudges wait for the agent's own startup work before they land.
+const reconnectNudgeBaseDelay = 30 * time.Second
+
+// Spreads agent downloads after a server restart; one process serves every context's agents.
+const agentUpdateJitterWindow = 10 * time.Minute
+
+func serverAutoUpdate(ctx context.Context, d *database.DB) bool {
+	settings, err := d.Queries.GetFirstSettings(ctx)
+	return err == nil && settings.AutoUpdate
+}
+
+func agentUpdateDelay(apiID string) time.Duration {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(apiID))
+	return reconnectNudgeBaseDelay + time.Duration(h.Sum32()%uint32(agentUpdateJitterWindow/time.Second))*time.Second
+}
+
 // NewAgentConnectHandler returns an OnAgentConnect callback that resolves host_down
 // alerts when an agent's WebSocket reconnects, expedites any queued compliance
-// scan for that host, and pulls a report from a host that has missed its cadence.
+// scan for that host, pulls a report from a host that has missed its cadence,
+// and offers newer agent and SSG content to a host that is behind this server.
 func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, queueInspector *asynq.Inspector, integrationStatus *store.IntegrationStatusStore, emit *notifications.Emitter, log *slog.Logger) OnAgentConnect {
 	return func(ctx context.Context, apiID string) {
 		d := db.DB(ctx)
@@ -34,6 +54,11 @@ func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, q
 					expediteScannerInstall(ctx, queueInspector, integrationStatus, apiID, host.ID, log)
 				}
 				requestCatchUpReport(ctx, db, queueClient, apiID, host.Status, host.LastUpdate, log)
+				if host.AutoUpdate && serverAutoUpdate(ctx, d) && !agentUpdateRecentlySent(ctx, d, host.ID) {
+					bundled := util.BundledAgentVersion(ctx, inferHostOS(host.ExpectedPlatform, host.OsType))
+					offerAgentUpdate(ctx, queueClient, apiID, host.Status, host.AgentVersion, bundled, agentUpdateDelay(apiID), log)
+				}
+				requestSSGCheck(ctx, queueClient, host.ID, host.Status, host.ComplianceEnabled, reconnectNudgeBaseDelay+catchUpReportDelay(apiID), log)
 			}
 		}
 
@@ -66,6 +91,50 @@ func expediteScannerInstall(ctx context.Context, queueInspector *asynq.Inspector
 	}
 	if err := queueInspector.RunTask(queue.QueueCompliance, jobID); err == nil {
 		log.Info("agent connect: expedited queued scanner install", "api_id", apiID, "host_id", hostID)
+	}
+}
+
+// Agents check for updates only after a full report, which a steady host sends once a day, so without this a server
+// upgrade reaches most agents up to a day later. The worker re-checks the settings and patch-run guard before sending.
+func offerAgentUpdate(ctx context.Context, queueClient *asynq.Client, apiID, status string, agentVersion *string, bundled string, delay time.Duration, log *slog.Logger) {
+	if !queue.AgentBehind(status, agentVersion, bundled) {
+		return
+	}
+	task, err := queue.NewReconnectAgentUpdateTask(apiID, hostctx.TenantHostKey(ctx), delay)
+	if err != nil {
+		log.Debug("agent connect: failed to build agent update task", "api_id", apiID, "error", err)
+		return
+	}
+	if _, err := queueClient.Enqueue(task); err != nil {
+		if !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+			log.Debug("agent connect: failed to enqueue agent update", "api_id", apiID, "error", err)
+		}
+		return
+	}
+	log.Debug("agent connect: offered agent update", "api_id", apiID, "agent_version", *agentVersion, "bundled_version", bundled)
+}
+
+// An updated agent reconnects before its first report, while the host row still holds the old version.
+func agentUpdateRecentlySent(ctx context.Context, d *database.DB, hostID string) bool {
+	recent, err := d.Queries.HostHasRecentCompletedJob(ctx, db.HostHasRecentCompletedJobParams{
+		HostID:        &hostID,
+		JobName:       queue.TypeUpdateAgent,
+		WithinSeconds: queue.ReconnectUniqueTTL.Seconds(),
+	})
+	return err == nil && recent
+}
+
+func requestSSGCheck(ctx context.Context, queueClient *asynq.Client, hostID, status string, complianceEnabled bool, delay time.Duration, log *slog.Logger) {
+	if !complianceEnabled || status != store.StatusActive {
+		return
+	}
+	task, err := queue.NewHostSSGUpdateCheckTask(hostctx.TenantHostKey(ctx), hostID, delay)
+	if err != nil {
+		log.Debug("agent connect: failed to build SSG check task", "host_id", hostID, "error", err)
+		return
+	}
+	if _, err := queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		log.Debug("agent connect: failed to enqueue SSG check", "host_id", hostID, "error", err)
 	}
 }
 

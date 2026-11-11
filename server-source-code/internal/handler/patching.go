@@ -705,6 +705,9 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if refusePatchByLicence(w, r, host) {
+		return
+	}
 	if e := selectedPatchRefusal(host, valRun.PatchType); e != nil {
 		writeRunRequestError(w, e)
 		return
@@ -927,6 +930,9 @@ func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	if refusePatchByLicence(w, r, host) {
+		return
+	}
 	if e := selectedPatchRefusal(host, run.PatchType); e != nil {
 		writeRunRequestError(w, e)
 		return
@@ -1116,6 +1122,10 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 
 	if body.DryRun && body.PatchType != "patch_package" && !patchAllDryRunSupported(host) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "dry_run is only supported for patch_package"})
+		return
+	}
+
+	if refusePatchByLicence(w, r, host) {
 		return
 	}
 
@@ -1917,4 +1927,51 @@ func selectedPatchRefusal(host *models.Host, patchType string) *runRequestError 
 		return badRunRequest(store.PacmanSelectedPatchUnsupported)
 	}
 	return nil
+}
+
+type patchLicenceBlock int
+
+const (
+	patchLicenceAllowed patchLicenceBlock = iota
+	patchLicenceHostRefused
+	patchLicenceMacOS
+)
+
+func patchLicenceCheck(ctx context.Context, host *models.Host) patchLicenceBlock {
+	switch {
+	case host == nil:
+		return patchLicenceAllowed
+	case host.LicenseRefusedPlatform != nil:
+		return patchLicenceHostRefused
+	case isMacOSHost(host) && !macOSAgentsEnabled(ctx):
+		return patchLicenceMacOS
+	}
+	return patchLicenceAllowed
+}
+
+func refusePatchByLicence(w http.ResponseWriter, r *http.Request, host *models.Host) bool {
+	switch patchLicenceCheck(r.Context(), host) {
+	case patchLicenceHostRefused:
+		JSON(w, http.StatusPaymentRequired, map[string]string{
+			"error":    "The licence refused this host's last check-in, so it cannot be patched",
+			"code":     "host_license_refused",
+			"platform": *host.LicenseRefusedPlatform,
+		})
+		return true
+	case patchLicenceMacOS:
+		writeMacOSAgentsDisabled(r.Context(), w)
+		return true
+	}
+	return false
+}
+
+// PatchLicenceRefusal explains why the licence stops a patch run on host now, or returns "".
+func PatchLicenceRefusal(ctx context.Context, host *models.Host) string {
+	switch patchLicenceCheck(ctx, host) {
+	case patchLicenceHostRefused:
+		return "Refused by the licence: the licence refused this host's last check-in"
+	case patchLicenceMacOS:
+		return "Refused by the licence: macOS agents need a licence with the macOS module"
+	}
+	return ""
 }

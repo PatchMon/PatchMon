@@ -349,6 +349,10 @@ func (s *OscapDockerScanner) EnsureInstalled() error {
 		// See: https://answers.launchpad.net/ubuntu/+source/openscap/+question/242354
 		s.logger.Warn("oscap-docker is not supported on Ubuntu/Debian - it requires the 'atomic' package which is only available on RHEL/Fedora")
 		return fmt.Errorf("oscap-docker is not available on Ubuntu/Debian (requires 'atomic' package)")
+	} else if ops := privilegedOps(); ops != nil && hasDNFOrYum() {
+		if err := ops.Install(ctx, "openscap-containers"); err != nil {
+			return fmt.Errorf("failed to install openscap-containers: %w", err)
+		}
 	} else if _, err := exec.LookPath("dnf"); err == nil {
 		// RHEL 8+/Fedora - oscap-docker is available via openscap-containers
 		s.logger.Info("Installing openscap-containers for RHEL/Fedora...")

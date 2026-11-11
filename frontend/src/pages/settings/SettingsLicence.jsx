@@ -1,0 +1,983 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	AlertTriangle,
+	Check,
+	Clock,
+	Copy,
+	Download,
+	Layers,
+	RefreshCw,
+	Server,
+	Trash2,
+	Upload,
+} from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import CountUp from "../../components/glass/CountUp";
+import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
+import PageHeader, {
+	HeaderIconButton,
+} from "../../components/layout/PageHeader";
+import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
+import TableShell from "../../components/ui/TableShell";
+import { useAuth } from "../../contexts/AuthContext";
+import { useConfirm } from "../../contexts/ConfirmContext";
+import { useSettings } from "../../contexts/SettingsContext";
+import { useToast } from "../../contexts/ToastContext";
+import {
+	licenseEntitlementsQuery,
+	licenseStatusQuery,
+} from "../../queries/pageQueries";
+import { formatRelativeTime, licenseAPI } from "../../utils/api";
+import {
+	daysText,
+	FLAG_TEXT,
+	formatLicenceDate,
+	moduleSourceText,
+	moduleStateBadge,
+	overLimitModeText,
+	poolUsageText,
+	sourceLabel,
+	statusBadge,
+	statusSummary,
+	usageText,
+} from "../../utils/licenceDisplay";
+import { LICENSE_QUERY_KEY, licenseErrorMessage } from "../../utils/license";
+
+export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
+const REQUEST_FILE_NAME = "patchmon-licence-request.json";
+
+const copyToClipboard = async (text) => {
+	if (navigator.clipboard && window.isSecureContext) {
+		try {
+			await navigator.clipboard.writeText(text);
+			return true;
+		} catch {}
+	}
+	const ta = document.createElement("textarea");
+	ta.value = text;
+	ta.style.position = "fixed";
+	ta.style.left = "-999999px";
+	document.body.appendChild(ta);
+	ta.select();
+	let ok = false;
+	try {
+		ok = document.execCommand("copy");
+	} catch {
+		ok = false;
+	}
+	document.body.removeChild(ta);
+	return ok;
+};
+
+const readFileText = (file) =>
+	typeof file.text === "function"
+		? file.text()
+		: new Promise((resolve, reject) => {
+				const reader = new FileReader();
+				reader.onload = () => resolve(String(reader.result ?? ""));
+				reader.onerror = () => reject(reader.error);
+				reader.readAsText(file);
+			});
+
+const blobErrorMessage = async (error, fallback) => {
+	const data = error?.response?.data;
+	if (data instanceof Blob) {
+		try {
+			const parsed = JSON.parse(await data.text());
+			return licenseErrorMessage({ response: { data: parsed } }, fallback);
+		} catch {
+			return fallback;
+		}
+	}
+	return licenseErrorMessage(error, fallback);
+};
+
+const fileNameFrom = (disposition) => {
+	const match = /filename="?([^";]+)"?/i.exec(disposition || "");
+	return match?.[1] || REQUEST_FILE_NAME;
+};
+
+const ButtonSpinner = ({ active }) =>
+	active ? <RefreshCw className="h-4 w-4 animate-spin" /> : null;
+
+const SectionTitle = ({ children }) => (
+	<h2 className="text-lg font-medium text-secondary-900 dark:text-white">
+		{children}
+	</h2>
+);
+
+const Notice = ({ tone = "warning", children }) => {
+	const cls =
+		tone === "danger"
+			? "bg-danger-50 border-danger-200 text-danger-800 dark:bg-danger-900/30 dark:border-danger-700 dark:text-danger-200"
+			: "bg-warning-50 border-warning-200 text-warning-800 dark:bg-warning-900/30 dark:border-warning-700 dark:text-warning-200";
+	return (
+		<div
+			className={`flex items-start gap-2 rounded-md border p-3 text-sm ${cls}`}
+		>
+			<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+			<div className="min-w-0">{children}</div>
+		</div>
+	);
+};
+
+const StatusCard = ({ status, onRelease, releasing }) => {
+	const toast = useToast();
+	const [copied, setCopied] = useState(false);
+	const badge = statusBadge(status);
+	const licence = status.licence;
+	const summary = statusSummary(status);
+	const flags = status.flags ?? [];
+	const mode = sourceLabel(status.source, licence?.mode);
+	const installId = status.install?.install_id;
+	const seats = status.seats ?? {};
+	const limits = status.limits ?? [];
+	const overLimitMode = overLimitModeText(licence?.over_limit);
+	const termEnd = formatLicenceDate(licence?.term_end);
+	const documentEnd = formatLicenceDate(licence?.expires);
+	const lastChecked = status.online?.last_ok;
+
+	const pillCount =
+		1 + limits.length + (status.days_left?.grace != null ? 1 : 0);
+
+	const handleCopy = async () => {
+		const ok = await copyToClipboard(installId);
+		if (ok) {
+			setCopied(true);
+			setTimeout(() => setCopied(false), 2000);
+		} else {
+			toast.error("Could not copy the install ID");
+		}
+	};
+
+	return (
+		<div className="card p-4 sm:p-6 flex flex-col gap-4">
+			<div className="flex flex-wrap items-center gap-2">
+				<span className={badge.className}>{badge.label}</span>
+				{mode && <span className="badge-primary">{mode}</span>}
+			</div>
+
+			<div className="flex flex-col gap-1 text-sm text-secondary-700 dark:text-secondary-200">
+				{licence && (licence.plan || licence.customer) && (
+					<p className="text-base font-medium text-secondary-900 dark:text-white">
+						{[licence.plan && `${licence.plan} plan`, licence.customer]
+							.filter(Boolean)
+							.join(" · ")}
+					</p>
+				)}
+				{summary && <p>{summary}</p>}
+				{termEnd && (
+					<p>
+						Licence term ends {termEnd}
+						{status.days_left?.term != null &&
+							` (${daysText(status.days_left.term)} left)`}
+					</p>
+				)}
+				{documentEnd && status.state !== "invalid" && (
+					<p>
+						{licence?.mode === "online"
+							? `This copy is valid until ${documentEnd} and renews daily.`
+							: `This copy is valid until ${documentEnd}.`}
+						{licence?.mode === "online" &&
+							lastChecked &&
+							` Last checked ${formatRelativeTime(lastChecked)}.`}
+					</p>
+				)}
+				{overLimitMode && <p>{overLimitMode}</p>}
+				{status.managed && <p>Your licence is managed by PatchMon Cloud.</p>}
+				{status.source === "env_file" && (
+					<p>
+						Supplied by PATCHMON_LICENSE_FILE
+						{status.env_file_path ? (
+							<>
+								{" "}
+								at{" "}
+								<span className="font-mono break-all">
+									{status.env_file_path}
+								</span>
+							</>
+						) : null}
+						. Change the file and restart, or wait up to 15 minutes.
+					</p>
+				)}
+			</div>
+
+			{flags
+				.filter((flag) => FLAG_TEXT[flag])
+				.map((flag) => (
+					<Notice
+						key={flag}
+						tone={flag === "clock_rollback" ? "danger" : "warning"}
+					>
+						<p>{FLAG_TEXT[flag]}</p>
+						{flag === "refresh_failing" && status.online?.last_error && (
+							<p className="mt-1 break-words">{status.online.last_error}</p>
+						)}
+					</Notice>
+				))}
+
+			{(status.online?.notices ?? []).map((notice) => (
+				<Notice key={notice.code}>{notice.message}</Notice>
+			))}
+
+			<div className={statPillGridClass(pillCount)}>
+				<StatPill
+					icon={Server}
+					iconClass={
+						seats.over
+							? "text-danger-600 dark:text-danger-400"
+							: "text-primary-600 dark:text-primary-400"
+					}
+					label="Hosts, last 30 days"
+					short="Hosts"
+					value={
+						<CountUp
+							value={usageText(seats.active_hosts_30d, seats.max_hosts)}
+						/>
+					}
+					valueClass={
+						seats.over
+							? "text-danger-600 dark:text-danger-400"
+							: "text-secondary-900 dark:text-white"
+					}
+					className={seats.over ? "ring-2 ring-danger-500" : ""}
+				/>
+				{limits.map((limit) => (
+					<StatPill
+						key={limit.key}
+						icon={Layers}
+						iconClass={
+							limit.over
+								? "text-danger-600 dark:text-danger-400"
+								: "text-primary-600 dark:text-primary-400"
+						}
+						label={
+							limit.enforced === false
+								? `${limit.label} (not enforced yet)`
+								: limit.label
+						}
+						value={<CountUp value={usageText(limit.used, limit.limit)} />}
+						valueClass={
+							limit.over
+								? "text-danger-600 dark:text-danger-400"
+								: "text-secondary-900 dark:text-white"
+						}
+						className={limit.over ? "ring-2 ring-danger-500" : ""}
+					/>
+				))}
+				{status.days_left?.grace != null && (
+					<StatPill
+						icon={Clock}
+						iconClass="text-warning-600 dark:text-warning-400"
+						label="Grace left"
+						short="Grace"
+						value={daysText(status.days_left.grace)}
+					/>
+				)}
+			</div>
+
+			{(seats.over || limits.some((l) => l.over)) && (
+				<Notice tone="danger">
+					{licence?.over_limit === "block"
+						? "You are over a licence limit. New hosts are refused until you remove hosts or raise the limit. Existing hosts keep working."
+						: "You are over a licence limit. New hosts are still accepted. Remove hosts or raise the limit."}
+				</Notice>
+			)}
+
+			<div className="flex flex-col gap-3 border-t border-secondary-200 dark:border-secondary-600 pt-4 sm:flex-row sm:items-end sm:justify-between">
+				<dl className="flex flex-col gap-2 text-sm min-w-0">
+					{installId && (
+						<div>
+							<dt className="text-secondary-500 dark:text-secondary-400">
+								Install ID
+							</dt>
+							<dd className="flex items-start gap-2">
+								<span className="font-mono break-all text-secondary-900 dark:text-white">
+									{installId}
+								</span>
+								<button
+									type="button"
+									onClick={handleCopy}
+									aria-label="Copy install ID"
+									className="flex-shrink-0 rounded p-1 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center text-secondary-500 hover:bg-secondary-100 hover:text-secondary-700 dark:text-secondary-300 dark:hover:bg-secondary-700"
+								>
+									{copied ? (
+										<Check className="h-4 w-4 text-success-600" />
+									) : (
+										<Copy className="h-4 w-4" />
+									)}
+								</button>
+							</dd>
+						</div>
+					)}
+					{licence?.key_hint && (
+						<div>
+							<dt className="text-secondary-500 dark:text-secondary-400">
+								Licence key
+							</dt>
+							<dd className="text-secondary-900 dark:text-white">
+								Ending {licence.key_hint}
+							</dd>
+						</div>
+					)}
+				</dl>
+				{status.actions?.release && (
+					<button
+						type="button"
+						onClick={onRelease}
+						disabled={releasing}
+						className="btn-danger flex items-center gap-2 min-h-[44px] self-start sm:self-auto disabled:opacity-50 disabled:cursor-not-allowed"
+					>
+						{releasing ? (
+							<RefreshCw className="h-4 w-4 animate-spin" />
+						) : (
+							<Trash2 className="h-4 w-4" />
+						)}
+						{releasing ? "Removing..." : "Remove licence"}
+					</button>
+				)}
+			</div>
+		</div>
+	);
+};
+
+const AddLicenceCard = ({ status, onChanged }) => {
+	const toast = useToast();
+	const actions = status.actions ?? {};
+	const onlineOff = status.online?.enabled === false;
+	const [tab, setTab] = useState(
+		!actions.activate && (actions.upload || actions.request_file)
+			? "offline"
+			: "online",
+	);
+	const seg = useGlassSegmented([tab]);
+	const [key, setKey] = useState("");
+	const [downloading, setDownloading] = useState(false);
+	const fileRef = useRef(null);
+	const keyId = useId();
+
+	const activate = useMutation({
+		mutationFn: (licenceKey) => licenseAPI.activate(licenceKey),
+		onSuccess: () => {
+			setKey("");
+			toast.success("Licence activated");
+			onChanged();
+		},
+		onError: (error) =>
+			toast.error(licenseErrorMessage(error, "Could not activate the licence")),
+	});
+
+	const upload = useMutation({
+		mutationFn: (text) => licenseAPI.upload(text),
+		onSuccess: () => {
+			toast.success("Licence file installed");
+			onChanged();
+		},
+		onError: (error) =>
+			toast.error(
+				licenseErrorMessage(error, "Could not install the licence file"),
+			),
+	});
+
+	const handleActivate = (event) => {
+		event.preventDefault();
+		const trimmed = key.trim();
+		if (!trimmed) return;
+		activate.mutate(trimmed);
+	};
+
+	const handleFile = async (event) => {
+		const file = event.target.files?.[0];
+		event.target.value = "";
+		if (!file) return;
+		if (file.size > MAX_LICENCE_FILE_BYTES) {
+			toast.error("That file is too large to be a licence (over 16 KiB).");
+			return;
+		}
+		try {
+			const text = await readFileText(file);
+			upload.mutate(text);
+		} catch {
+			toast.error("Could not read that file");
+		}
+	};
+
+	const handleDownload = async () => {
+		setDownloading(true);
+		try {
+			const res = await licenseAPI.downloadRequestFile();
+			const url = URL.createObjectURL(res.data);
+			const a = document.createElement("a");
+			a.href = url;
+			a.download = fileNameFrom(res.headers?.["content-disposition"]);
+			document.body.appendChild(a);
+			a.click();
+			document.body.removeChild(a);
+			URL.revokeObjectURL(url);
+		} catch (error) {
+			toast.error(
+				await blobErrorMessage(error, "Could not download the request file"),
+			);
+		} finally {
+			setDownloading(false);
+		}
+	};
+
+	const tabs = [
+		{ id: "online", label: "Online" },
+		{ id: "offline", label: "Offline" },
+	];
+
+	return (
+		<div className="card p-4 sm:p-6 flex flex-col gap-4">
+			<SectionTitle>Add or change licence</SectionTitle>
+			<div
+				ref={seg.ref}
+				className="glass-segmented inline-flex w-fit gap-1 rounded-lg bg-secondary-100 p-1 dark:bg-secondary-700"
+				data-track
+			>
+				{seg.indicator}
+				{tabs.map((t) => (
+					<button
+						key={t.id}
+						type="button"
+						aria-pressed={tab === t.id}
+						onClick={() => setTab(t.id)}
+						className={`min-h-[44px] md:min-h-0 rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${
+							tab === t.id
+								? "bg-white text-secondary-900 shadow-sm dark:bg-secondary-800 dark:text-white"
+								: "text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white"
+						}`}
+					>
+						{t.label}
+					</button>
+				))}
+			</div>
+
+			{tab === "online" &&
+				(onlineOff || !actions.activate ? (
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						{onlineOff
+							? "Online activation is turned off on this server."
+							: "Online activation is not available here."}
+					</p>
+				) : (
+					<form onSubmit={handleActivate} className="flex flex-col gap-2">
+						<label htmlFor={keyId} className="label">
+							Licence key
+						</label>
+						<div className="flex flex-col gap-2 sm:flex-row">
+							<input
+								id={keyId}
+								type="text"
+								value={key}
+								onChange={(e) => setKey(e.target.value)}
+								placeholder="PMK1-XXXX-XXXX-XXXX-XXXX"
+								autoComplete="off"
+								spellCheck={false}
+								className="input font-mono flex-1 min-w-0 min-h-[44px] md:min-h-0"
+							/>
+							<button
+								type="submit"
+								disabled={!key.trim() || activate.isPending}
+								className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+							>
+								<ButtonSpinner active={activate.isPending} />
+								{activate.isPending ? "Activating..." : "Activate"}
+							</button>
+						</div>
+						<p className="text-xs text-secondary-500 dark:text-secondary-400">
+							This server will contact the PatchMon licence service once a day
+							to renew.
+						</p>
+					</form>
+				))}
+
+			{tab === "offline" && (
+				<div className="flex flex-col gap-3">
+					<ol className="flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:flex-wrap sm:items-center">
+						{actions.request_file && (
+							<li className="flex items-center gap-2">
+								<span>1.</span>
+								<button
+									type="button"
+									onClick={handleDownload}
+									disabled={downloading}
+									className="btn-outline flex items-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+								>
+									{downloading ? (
+										<RefreshCw className="h-4 w-4 animate-spin" />
+									) : (
+										<Download className="h-4 w-4" />
+									)}
+									Download licence request
+								</button>
+							</li>
+						)}
+						{actions.request_file && (
+							<li className="flex items-center gap-2">
+								<span>2.</span>
+								<span>Send it to us</span>
+							</li>
+						)}
+						{actions.upload && (
+							<li className="flex items-center gap-2">
+								<span>{actions.request_file ? "3." : "1."}</span>
+								<button
+									type="button"
+									onClick={() => fileRef.current?.click()}
+									disabled={upload.isPending}
+									className="btn-primary flex items-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+								>
+									{upload.isPending ? (
+										<RefreshCw className="h-4 w-4 animate-spin" />
+									) : (
+										<Upload className="h-4 w-4" />
+									)}
+									{upload.isPending ? "Uploading..." : "Upload licence file"}
+								</button>
+								<input
+									ref={fileRef}
+									type="file"
+									accept=".pmlic,application/json,text/plain"
+									onChange={handleFile}
+									className="hidden"
+									data-testid="licence-file-input"
+								/>
+							</li>
+						)}
+					</ol>
+					{!actions.request_file && !actions.upload ? (
+						<p className="text-sm text-secondary-600 dark:text-secondary-300">
+							Offline licences are not available here.
+						</p>
+					) : (
+						<p className="text-xs text-secondary-500 dark:text-secondary-400">
+							An offline licence never contacts us. It lasts up to 12 months.
+						</p>
+					)}
+				</div>
+			)}
+		</div>
+	);
+};
+
+const TrialCard = ({ status, onChanged }) => {
+	const toast = useToast();
+	const pending = status.pending_trial;
+	const [email, setEmail] = useState(pending?.email ?? "");
+	const [sent, setSent] = useState(
+		pending
+			? { email: pending.email, expires: pending.expires_at, length: 6 }
+			: null,
+	);
+	const [code, setCode] = useState("");
+	const emailId = useId();
+	const codeId = useId();
+
+	const start = useMutation({
+		mutationFn: (address) => licenseAPI.startTrial(address),
+		onSuccess: (res, address) => {
+			setSent({
+				email: address,
+				expires: res.data?.verification_expires_at,
+				length: res.data?.code_length || 6,
+			});
+			setCode("");
+			toast.success(`Code sent to ${address}`);
+		},
+		onError: (error) =>
+			toast.error(licenseErrorMessage(error, "Could not start the trial")),
+	});
+
+	const verify = useMutation({
+		mutationFn: (value) => licenseAPI.verifyTrial(value),
+		onSuccess: () => {
+			setSent(null);
+			setCode("");
+			toast.success("Trial started");
+			onChanged();
+		},
+		onError: (error) => {
+			const errCode = error?.response?.data?.code;
+			if (
+				errCode === "verification_expired" ||
+				error?.response?.status === 410
+			) {
+				setSent(null);
+				setCode("");
+			}
+			toast.error(licenseErrorMessage(error, "Could not verify the code"));
+		},
+	});
+
+	const length = sent?.length || 6;
+	const expiresIn = sent?.expires ? formatRelativeTime(sent.expires) : null;
+
+	return (
+		<div className="card p-4 sm:p-6 flex flex-col gap-4">
+			<SectionTitle>Free trial</SectionTitle>
+			<p className="text-sm text-secondary-600 dark:text-secondary-300">
+				Try every PRO module free for 14 days. When it ends, PRO modules become
+				read-only and nothing is deleted.
+			</p>
+			{sent ? (
+				<form
+					onSubmit={(e) => {
+						e.preventDefault();
+						if (code.length === length) verify.mutate(code);
+					}}
+					className="flex flex-col gap-2"
+				>
+					<label htmlFor={codeId} className="label">
+						Verification code
+					</label>
+					<div className="flex flex-col gap-2 sm:flex-row">
+						<input
+							id={codeId}
+							type="text"
+							inputMode="numeric"
+							autoComplete="one-time-code"
+							maxLength={length}
+							value={code}
+							onChange={(e) =>
+								setCode(e.target.value.replace(/\D/g, "").slice(0, length))
+							}
+							className="input font-mono tracking-widest sm:w-48 min-h-[44px] md:min-h-0"
+						/>
+						<button
+							type="submit"
+							disabled={code.length !== length || verify.isPending}
+							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<ButtonSpinner active={verify.isPending} />
+							{verify.isPending ? "Starting..." : "Start trial"}
+						</button>
+						<button
+							type="button"
+							onClick={() => {
+								setSent(null);
+								setCode("");
+							}}
+							className="btn-outline min-h-[44px]"
+						>
+							Use a different email
+						</button>
+					</div>
+					<p className="text-xs text-secondary-500 dark:text-secondary-400">
+						Code sent to {sent.email}
+						{expiresIn ? `. It expires ${expiresIn}.` : "."}
+					</p>
+				</form>
+			) : (
+				<form
+					onSubmit={(e) => {
+						e.preventDefault();
+						const trimmed = email.trim();
+						if (trimmed) start.mutate(trimmed);
+					}}
+					className="flex flex-col gap-2"
+				>
+					<label htmlFor={emailId} className="label">
+						Email
+					</label>
+					<div className="flex flex-col gap-2 sm:flex-row">
+						<input
+							id={emailId}
+							type="email"
+							value={email}
+							onChange={(e) => setEmail(e.target.value)}
+							autoComplete="email"
+							className="input flex-1 min-w-0 min-h-[44px] md:min-h-0"
+						/>
+						<button
+							type="submit"
+							disabled={!email.trim() || start.isPending}
+							className="btn-primary flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<ButtonSpinner active={start.isPending} />
+							{start.isPending ? "Sending..." : "Send code"}
+						</button>
+					</div>
+				</form>
+			)}
+		</div>
+	);
+};
+
+const PoolsCard = ({ pools }) => (
+	<div className="card p-4 sm:p-6 flex flex-col gap-3">
+		<SectionTitle>Included usage</SectionTitle>
+		<p className="text-sm text-secondary-600 dark:text-secondary-300">
+			These allowances are counted by the service that provides them. When one
+			runs out, scanning and assessment keep working; only new details wait
+			until it resets.
+		</p>
+		<ul className="flex flex-col gap-2">
+			{pools.map((pool) => (
+				<li
+					key={pool.key}
+					className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 rounded-lg border border-secondary-200 dark:border-secondary-600 p-3"
+				>
+					<span className="text-sm font-medium text-secondary-900 dark:text-white">
+						{pool.label}
+						{pool.included != null && (
+							<span className="ml-2 text-secondary-500 dark:text-secondary-300 font-normal">
+								{pool.included} included each month
+							</span>
+						)}
+					</span>
+					<span className="flex items-center gap-2 text-sm text-secondary-700 dark:text-secondary-200">
+						{poolUsageText(pool)}
+						{pool.over_by > 0 && (
+							<span className="badge-warning">Over by {pool.over_by}</span>
+						)}
+					</span>
+				</li>
+			))}
+		</ul>
+	</div>
+);
+
+const ModulesCard = ({ modules }) => (
+	<div className="card p-4 sm:p-6 flex flex-col gap-4">
+		<SectionTitle>Modules</SectionTitle>
+		{modules.length === 0 ? (
+			<p className="text-sm text-secondary-500 dark:text-secondary-400">
+				No modules reported.
+			</p>
+		) : (
+			<div className="flex flex-col gap-3">
+				<TableShell className="hidden md:block" unbounded>
+					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+						<thead className="bg-secondary-50 dark:bg-secondary-700">
+							<tr>
+								<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+									Module
+								</th>
+								<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+									Edition
+								</th>
+								<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+									Status
+								</th>
+								<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
+									Source
+								</th>
+							</tr>
+						</thead>
+						<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
+							{modules.map((module) => {
+								const badge = moduleStateBadge(module.state);
+								return (
+									<tr
+										key={module.key}
+										className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+									>
+										<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
+											{module.label}
+										</td>
+										<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
+											{module.ee ? "PRO" : "Core"}
+										</td>
+										<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm">
+											<span className={`${badge.className} w-fit`}>
+												{badge.label}
+											</span>
+										</td>
+										<td className="px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200">
+											{moduleSourceText(module)}
+										</td>
+									</tr>
+								);
+							})}
+						</tbody>
+					</table>
+				</TableShell>
+				<div className="md:hidden flex flex-col gap-3" data-glass-table>
+					{modules.map((module) => {
+						const badge = moduleStateBadge(module.state);
+						return (
+							<div
+								key={module.key}
+								className="rounded-lg border border-secondary-200 dark:border-secondary-600 p-3 flex flex-col gap-2 min-h-[44px]"
+							>
+								<p className="text-base font-semibold text-secondary-900 dark:text-white">
+									{module.label}
+								</p>
+								<div className="flex flex-wrap gap-2">
+									<span className="badge-secondary">
+										{module.ee ? "PRO" : "Core"}
+									</span>
+									<span className={badge.className}>{badge.label}</span>
+								</div>
+								<p className="text-sm text-secondary-600 dark:text-secondary-300">
+									{moduleSourceText(module)}
+								</p>
+							</div>
+						);
+					})}
+				</div>
+			</div>
+		)}
+	</div>
+);
+
+const SettingsLicence = () => {
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const confirm = useConfirm();
+	const { hasPermission } = useAuth();
+	const { settings: publicSettings } = useSettings();
+	const {
+		data: status,
+		isLoading,
+		error,
+		refetch,
+	} = useQuery(licenseStatusQuery);
+	useQuery(licenseEntitlementsQuery);
+
+	const invalidate = () =>
+		queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
+
+	const refresh = useMutation({
+		mutationFn: () => licenseAPI.refresh(),
+		onSuccess: () => {
+			toast.success("Licence refreshed");
+			invalidate();
+		},
+		onError: (err) =>
+			toast.error(licenseErrorMessage(err, "Could not refresh the licence")),
+	});
+
+	const release = useMutation({
+		mutationFn: (localOnly) => licenseAPI.release(localOnly),
+	});
+
+	const handleRelease = async () => {
+		const ok = await confirm({
+			title: "Remove licence",
+			message:
+				"PRO modules stop working on this server. Their data is kept. Core features are unaffected.",
+			confirmLabel: "Remove licence",
+			variant: "danger",
+		});
+		if (!ok) return;
+		try {
+			await release.mutateAsync(false);
+			toast.success("Licence removed");
+			invalidate();
+		} catch (err) {
+			if (err?.response?.data?.code !== "license_server_unreachable") {
+				toast.error(licenseErrorMessage(err, "Could not remove the licence"));
+				return;
+			}
+			const local = await confirm({
+				title: "Remove from this server only",
+				message:
+					"The PatchMon licence service could not be reached, so the licence stays assigned to this server on our side. Remove it from this server anyway? You may need to contact us before using it elsewhere.",
+				confirmLabel: "Remove from this server only",
+				variant: "danger",
+			});
+			if (!local) return;
+			try {
+				await release.mutateAsync(true);
+				toast.success("Licence removed from this server");
+				invalidate();
+			} catch (err2) {
+				toast.error(licenseErrorMessage(err2, "Could not remove the licence"));
+			}
+		}
+	};
+
+	if (isLoading) {
+		return (
+			<div className="page-fallback-delayed flex items-center justify-center h-64">
+				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
+			</div>
+		);
+	}
+
+	if (error || !status) {
+		return (
+			<div className="bg-danger-50 border border-danger-200 rounded-md p-4 dark:bg-danger-900/30 dark:border-danger-700">
+				<div className="flex">
+					<AlertTriangle className="h-5 w-5 text-danger-400" />
+					<div className="ml-3">
+						<h3 className="text-sm font-medium text-danger-800 dark:text-danger-200">
+							Error loading licence
+						</h3>
+						<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
+							{licenseErrorMessage(
+								error,
+								"The licence status could not be loaded.",
+							)}
+						</p>
+						<button
+							type="button"
+							onClick={() => refetch()}
+							className="mt-2 btn-danger text-xs min-h-[44px] md:min-h-0"
+						>
+							Try again
+						</button>
+					</div>
+				</div>
+			</div>
+		);
+	}
+
+	const managed = status.managed === true;
+	const actions = managed ? {} : (status.actions ?? {});
+	const viewStatus = { ...status, actions };
+	const showAdd = actions.activate || actions.upload || actions.request_file;
+	const showBillingLink =
+		managed &&
+		publicSettings?.admin_mode === true &&
+		hasPermission("can_manage_billing");
+
+	return (
+		<div className="flex flex-col gap-6">
+			<PageHeader
+				actions={
+					actions.refresh ? (
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh licence now"
+							onClick={() => refresh.mutate()}
+							disabled={refresh.isPending}
+							spinning={refresh.isPending}
+						/>
+					) : null
+				}
+			/>
+
+			<StatusCard
+				status={viewStatus}
+				onRelease={handleRelease}
+				releasing={release.isPending}
+			/>
+
+			{showBillingLink && (
+				<div className="card p-4 sm:p-6 flex flex-col gap-2 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:items-center sm:justify-between">
+					<p>Plan changes are made in Billing.</p>
+					<Link to="/billing" className="btn-outline min-h-[44px] w-fit">
+						Open Billing
+					</Link>
+				</div>
+			)}
+
+			{showAdd && <AddLicenceCard status={viewStatus} onChanged={invalidate} />}
+
+			{actions.trial && (
+				<TrialCard status={viewStatus} onChanged={invalidate} />
+			)}
+
+			{status.pools?.length > 0 && <PoolsCard pools={status.pools} />}
+
+			<ModulesCard modules={status.modules ?? []} />
+		</div>
+	);
+};
+
+export default SettingsLicence;

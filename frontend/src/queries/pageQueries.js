@@ -1,4 +1,15 @@
-import { dashboardAPI } from "../utils/api";
+import { dashboardAPI, licenseAPI } from "../utils/api";
+
+export const licenseEntitlementsQuery = {
+	queryKey: ["license", "entitlements"],
+	queryFn: () => licenseAPI.getEntitlements().then((res) => res.data),
+	staleTime: 5 * 60 * 1000,
+};
+
+export const licenseStatusQuery = {
+	queryKey: ["license", "status"],
+	queryFn: () => licenseAPI.getStatus().then((res) => res.data),
+};
 
 export const dashboardStatsQuery = {
 	queryKey: ["dashboardStats"],
@@ -57,4 +68,13 @@ export const hostsAllQuery = (params) => ({
 	staleTime: HOSTS_ALL_STALE_TIME,
 	refetchOnWindowFocus: false,
 	refetchOnReconnect: false,
+});
+
+export const hostFacetQuery = (column, params, search) => ({
+	queryKey: ["hosts", "facets", column, params, search],
+	queryFn: ({ signal }) =>
+		dashboardAPI
+			.getHostFacets({ ...params, column, q: search || undefined }, { signal })
+			.then((res) => res.data),
+	staleTime: 30 * 1000,
 });

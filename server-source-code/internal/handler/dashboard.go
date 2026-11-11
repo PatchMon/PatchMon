@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -23,6 +26,28 @@ type DashboardHandler struct {
 	docker    *store.DockerStore
 	activity  *store.AgentActivityStore
 	inspector *asynq.Inspector
+	agents    connectedAgents
+}
+
+type connectedAgents interface {
+	GetConnectedApiIDs(scope string) []string
+}
+
+// WithConnectedAgents sets the source of live agent connections used by the
+// Connection and Reporting filters.
+func (h *DashboardHandler) WithConnectedAgents(a connectedAgents) *DashboardHandler {
+	h.agents = a
+	return h
+}
+
+func (h *DashboardHandler) attachConnectedAgents(r *http.Request, p *store.HostsListParams, facetColumn string) {
+	if p.Connection == "" && p.Reporting == "" && facetColumn != "connection" && facetColumn != "reporting" {
+		return
+	}
+	p.ConnectedAPIIDs = []string{}
+	if h.agents != nil {
+		p.ConnectedAPIIDs = h.agents.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context()))
+	}
 }
 
 // NewDashboardHandler creates a new dashboard handler.
@@ -116,58 +141,17 @@ func validHostsListFilter(filter string) bool {
 // `{items, total, limit, offset}` and can render a pager.
 func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	search := q.Get("search")
-	if len(search) > 200 {
-		search = search[:200]
-	}
 	limitRaw := q.Get("limit")
-	filter := q.Get("filter")
-	if !validHostsListFilter(filter) {
-		Error(w, http.StatusBadRequest, "Unsupported host filter")
-		return
-	}
-	if filter == "offline" && limitRaw != "" {
+	if q.Get("filter") == "offline" && limitRaw != "" {
 		Error(w, http.StatusBadRequest, "offline filter is not supported with server-side pagination")
 		return
 	}
-	sortKey := q.Get("sort")
-	if _, ok := store.HostsListSortKey(sortKey); !ok {
-		Error(w, http.StatusBadRequest, "Unsupported sort field")
+	params, ok := hostsListParamsFromQuery(w, q)
+	if !ok {
 		return
 	}
-	order := strings.ToLower(q.Get("order"))
-	if order != "" && order != "asc" && order != "desc" {
-		Error(w, http.StatusBadRequest, "Unsupported sort order")
-		return
-	}
-	selectedIDs := []string{}
-	if filter == "selected" {
-		selectedRaw := q.Get("selected")
-		if len(selectedRaw) > maxSelectedHostIDsQueryLength {
-			Error(w, http.StatusBadRequest, "selected query is too large")
-			return
-		}
-		ids, tooMany := parseCSVQuery(selectedRaw, maxSelectedHostIDs)
-		if tooMany {
-			Error(w, http.StatusBadRequest, "too many selected hosts requested")
-			return
-		}
-		selectedIDs = ids
-	}
-	params := store.HostsListParams{
-		Search:      search,
-		Group:       q.Get("group"),
-		Status:      q.Get("status"),
-		OS:          q.Get("os"),
-		OSVersion:   q.Get("osVersion"),
-		Filter:      filter,
-		SelectedIDs: selectedIDs,
-		RebootOnly:  q.Get("reboot") == "true",
-		HideStale:   q.Get("hideStale") == "true",
-		Sort:        sortKey,
-		Order:       order,
-		Offset:      clampOffset(parseIntQuery(r, "offset", 0)),
-	}
+	h.attachConnectedAgents(r, &params, "")
+	params.Offset = clampOffset(parseIntQuery(r, "offset", 0))
 	if limitRaw == "" {
 		// Legacy "give me everything" path — bare-array response, store
 		// uses its broader cap so 1k-host fleets keep working.
@@ -194,6 +178,88 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	JSON(w, http.StatusOK, res)
+}
+
+// hostsListParamsFromQuery parses the parameters shared by the hosts list and
+// its facets; on a bad parameter it writes the 400 itself and returns false.
+func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsListParams, bool) {
+	search := truncateUTF8(q.Get("search"), 200)
+	if !utf8.ValidString(search) {
+		Error(w, http.StatusBadRequest, "Invalid search text")
+		return store.HostsListParams{}, false
+	}
+	filter := q.Get("filter")
+	if !validHostsListFilter(filter) {
+		Error(w, http.StatusBadRequest, "Unsupported host filter")
+		return store.HostsListParams{}, false
+	}
+	sortKey := q.Get("sort")
+	if _, ok := store.HostsListSortKey(sortKey); !ok {
+		Error(w, http.StatusBadRequest, "Unsupported sort field")
+		return store.HostsListParams{}, false
+	}
+	order := strings.ToLower(q.Get("order"))
+	if order != "" && order != "asc" && order != "desc" {
+		Error(w, http.StatusBadRequest, "Unsupported sort order")
+		return store.HostsListParams{}, false
+	}
+	selectedIDs := []string{}
+	if filter == "selected" {
+		selectedRaw := q.Get("selected")
+		if len(selectedRaw) > maxSelectedHostIDsQueryLength {
+			Error(w, http.StatusBadRequest, "selected query is too large")
+			return store.HostsListParams{}, false
+		}
+		ids, tooMany := parseCSVQuery(selectedRaw, maxSelectedHostIDs)
+		if tooMany {
+			Error(w, http.StatusBadRequest, "too many selected hosts requested")
+			return store.HostsListParams{}, false
+		}
+		selectedIDs = ids
+	}
+	columns, err := parseHostColumnFilters(q)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "Unsupported column filter")
+		return store.HostsListParams{}, false
+	}
+	connection, ok := liveFilterValue(q.Get("connection"), "connected", "offline")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported connection filter")
+		return store.HostsListParams{}, false
+	}
+	reporting, ok := liveFilterValue(q.Get("reporting"), "reporting", "overdue", "stale", "awaiting")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported reporting filter")
+		return store.HostsListParams{}, false
+	}
+	return store.HostsListParams{
+		Search:      search,
+		Group:       q.Get("group"),
+		Status:      q.Get("status"),
+		OS:          q.Get("os"),
+		OSVersion:   q.Get("osVersion"),
+		Filter:      filter,
+		SelectedIDs: selectedIDs,
+		RebootOnly:  q.Get("reboot") == "true",
+		HideStale:   q.Get("hideStale") == "true",
+		Columns:     columns,
+		Connection:  connection,
+		Reporting:   reporting,
+		Sort:        sortKey,
+		Order:       order,
+	}, true
+}
+
+func liveFilterValue(v string, allowed ...string) (string, bool) {
+	if v == "" || v == "all" {
+		return "", true
+	}
+	for _, a := range allowed {
+		if v == a {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // HostCounts handles GET /dashboard/host-counts.

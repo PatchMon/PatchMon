@@ -3,6 +3,7 @@ import {
 	buildOsHostsHref,
 	groupOsDistribution,
 	segmentTone,
+	topOsSlices,
 	versionLabelFits,
 } from "../../components/dashboard/osDistributionGroups";
 
@@ -101,5 +102,44 @@ describe("segmentTone and label fit", () => {
 	it("only shows labels that fit", () => {
 		expect(versionLabelFits(20, "24.04")).toBe(false);
 		expect(versionLabelFits(120, "24.04")).toBe(true);
+	});
+});
+
+describe("topOsSlices", () => {
+	const items = [
+		{ name: "Ubuntu 24.04", os_type: "Ubuntu", os_version: "24.04", count: 50 },
+		{ name: "Debian 12", os_type: "Debian", os_version: "12", count: 40 },
+		{ name: "Ubuntu 22.04", os_type: "Ubuntu", os_version: "22.04", count: 30 },
+		{ name: "Rocky 9", os_type: "Rocky", os_version: "9", count: 8 },
+		{ name: "FreeBSD 14.3", os_type: "FreeBSD", os_version: "14.3", count: 5 },
+		{ name: "Alma 9", os_type: "Alma", os_version: "9", count: 4 },
+		{ name: "Windows 24H2", os_type: "Windows", os_version: "24H2", count: 3 },
+		{ name: "Empty", os_type: "Arch", os_version: "", count: 0 },
+	];
+
+	it("keeps the top five and groups the rest by count", () => {
+		const { slices, others } = topOsSlices(items);
+		expect(slices.map((s) => s.label)).toEqual([
+			"Ubuntu 24.04",
+			"Debian 12",
+			"Ubuntu 22.04",
+			"Rocky 9",
+			"FreeBSD 14.3",
+		]);
+		expect(others.map((s) => [s.label, s.count])).toEqual([
+			["Alma 9", 4],
+			["Windows 24H2", 3],
+		]);
+		expect(others[0].href).toBe(buildOsHostsHref("Alma", "9"));
+	});
+
+	it("shows a single leftover as its own slice instead of a group", () => {
+		const { slices, others } = topOsSlices(items.slice(0, 6));
+		expect(slices).toHaveLength(6);
+		expect(others).toEqual([]);
+	});
+
+	it("handles missing data", () => {
+		expect(topOsSlices(undefined)).toEqual({ slices: [], others: [] });
 	});
 });

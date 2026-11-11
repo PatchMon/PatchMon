@@ -3,8 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const SRC_ROOT = path.resolve(__dirname, "../..");
-const LOOKBACK_LINES = 3;
-const SHELL_MARKERS = ["table-shell", "rounded-xl"];
+const LOOKBACK_LINES = 4;
+const SHELL_MARKERS = ["table-shell", "rounded-xl", "<TableShell"];
 
 const EXCEPTIONS = [];
 

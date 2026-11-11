@@ -186,7 +186,7 @@ func (h *AgentVersionHandler) ServeAgentDownload(w http.ResponseWriter, r *http.
 		return
 	}
 	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
-		writeMacOSAgentsDisabled(w)
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 	binaryName, supported := util.AgentBinaryName(osParam, architecture)

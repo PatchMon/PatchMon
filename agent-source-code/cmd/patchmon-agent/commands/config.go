@@ -44,7 +44,7 @@ kept when the API ID is unchanged and cleared otherwise, then learned again
 from the server.`,
 	Args: cobra.ExactArgs(3),
 	RunE: func(_ *cobra.Command, args []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 
@@ -73,7 +73,7 @@ var configSyncHostIDCmd = &cobra.Command{
 that host ID to config.yml, replacing any different value already there.`,
 	Args: cobra.NoArgs,
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 		return syncHostID()

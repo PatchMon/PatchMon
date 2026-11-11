@@ -14,7 +14,7 @@ import { barLabelsAbovePlugin, fitChart } from "./chartFit";
 const PLUGINS = [barLabelsAbovePlugin];
 
 const FitChart = forwardRef(
-	({ chart: ChartComponent, data, options, className }, ref) => {
+	({ chart: ChartComponent, data, options, className, legendAction }, ref) => {
 		const boxRef = useRef(null);
 		const chartRef = useRef(null);
 		const [size, setSize] = useState(null);
@@ -121,30 +121,37 @@ const FitChart = forwardRef(
 							: { height: arc.legendHeight }
 					}
 				>
-					{arc.items.map((item, i) => (
-						<li
-							key={item.label}
-							className="flex min-h-[44px] min-w-0 max-w-full items-center md:min-h-0"
-						>
-							<button
-								type="button"
-								onClick={() => toggle(i)}
-								aria-label={`${isHidden(i) ? "Show" : "Hide"} ${item.label}`}
-								title={item.label}
-								className="relative flex items-start gap-1.5 min-h-[20px] min-w-0 max-w-full py-0.5 text-left text-xs leading-4 text-secondary-700 hover:text-secondary-900 dark:text-secondary-200 dark:hover:text-white before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] md:before:inset-y-0"
+					{arc.items.map((item, i) => {
+						const action = legendAction?.(i);
+						return (
+							<li
+								key={item.label}
+								className="flex min-h-[44px] min-w-0 max-w-full items-center md:min-h-0"
 							>
-								<span
-									className="mt-[3px] h-2.5 w-2.5 flex-shrink-0 rounded-full"
-									style={{ backgroundColor: item.colour }}
-								/>
-								<span
-									className={`min-w-0 break-words ${isHidden(i) ? "line-through opacity-50" : ""}`}
+								<button
+									type="button"
+									onClick={action ? action.onClick : () => toggle(i)}
+									aria-label={
+										action
+											? action.label
+											: `${isHidden(i) ? "Show" : "Hide"} ${item.label}`
+									}
+									title={item.label}
+									className="relative flex items-start gap-1.5 min-h-[20px] min-w-0 max-w-full py-0.5 text-left text-xs leading-4 text-secondary-700 hover:text-secondary-900 dark:text-secondary-200 dark:hover:text-white before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] md:before:inset-y-0"
 								>
-									{item.label}
-								</span>
-							</button>
-						</li>
-					))}
+									<span
+										className="mt-[3px] h-2.5 w-2.5 flex-shrink-0 rounded-full"
+										style={{ backgroundColor: item.colour }}
+									/>
+									<span
+										className={`min-w-0 break-words ${isHidden(i) ? "line-through opacity-50" : ""}`}
+									>
+										{item.label}
+									</span>
+								</button>
+							</li>
+						);
+					})}
 					{arc.more?.length > 0 && (
 						<li
 							className="flex items-center h-5 text-xs text-secondary-500 dark:text-secondary-300"

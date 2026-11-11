@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	act,
 	render,
@@ -7,6 +8,13 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTH_PHASES } from "../../constants/authPhases";
 import { AuthProvider, useAuth } from "../../contexts/AuthContext";
+
+vi.mock("../../queries/pageQueries", () => ({
+	licenseEntitlementsQuery: {
+		queryKey: ["license", "entitlements"],
+		queryFn: () => Promise.resolve({ state: "unlicensed", modules: {} }),
+	},
+}));
 
 const waitFor = (assertion) => rtlWaitFor(assertion, { timeout: 5000 });
 
@@ -29,10 +37,15 @@ const mountWith = (routes) => {
 		const handler = routes[url];
 		return handler ? handler() : json(404, {});
 	});
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
 	render(
-		<AuthProvider>
-			<Probe />
-		</AuthProvider>,
+		<QueryClientProvider client={queryClient}>
+			<AuthProvider>
+				<Probe />
+			</AuthProvider>
+		</QueryClientProvider>,
 	);
 };
 

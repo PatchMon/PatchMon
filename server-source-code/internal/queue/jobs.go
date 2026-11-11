@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -13,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/hibiken/asynq"
@@ -129,7 +131,33 @@ func NewSSGUpgradeTask(p SSGUpgradePayload) (*asynq.Task, error) {
 	return asynq.NewTask(TypeSSGUpgrade, payload,
 		asynq.Queue(QueueCompliance),
 		asynq.MaxRetry(3),
-		asynq.TaskID("ssg-upgrade-"+p.HostID),
+		asynq.Unique(SSGUpgradeUniqueTTL),
+	), nil
+}
+
+// SSGUpgradeUniqueTTL must stay a Unique TTL, not a TaskID: an archived task keeps its ID for the 90-day archive retention.
+const SSGUpgradeUniqueTTL = 15 * time.Minute
+
+// ReconnectUniqueTTL deduplicates reconnect nudges for a host while one is still waiting to run.
+const ReconnectUniqueTTL = 15 * time.Minute
+
+// SSGUpdateCheckPayload scopes an ssg-update-check to one context and, optionally, one host.
+type SSGUpdateCheckPayload struct {
+	Host   string `json:"host,omitempty"`
+	HostID string `json:"host_id,omitempty"`
+}
+
+// NewHostSSGUpdateCheckTask checks one reconnecting host's SSG content against the server's.
+func NewHostSSGUpdateCheckTask(host, hostID string, delay time.Duration) (*asynq.Task, error) {
+	payload, err := json.Marshal(SSGUpdateCheckPayload{Host: host, HostID: hostID})
+	if err != nil {
+		return nil, err
+	}
+	return asynq.NewTask(TypeSSGUpdateCheck, payload,
+		asynq.Queue(QueueCompliance),
+		asynq.MaxRetry(1),
+		asynq.Unique(ReconnectUniqueTTL),
+		asynq.ProcessIn(delay),
 	), nil
 }
 
@@ -273,6 +301,21 @@ func NewUpdateAgentTask(apiID, host string, bypassSettings bool) (*asynq.Task, e
 		return nil, err
 	}
 	return asynq.NewTask(TypeUpdateAgent, payload, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3)), nil
+}
+
+// NewReconnectAgentUpdateTask offers the bundled agent to a reconnecting host that runs an older one, subject to the
+// server and host auto-update settings.
+func NewReconnectAgentUpdateTask(apiID, host string, delay time.Duration) (*asynq.Task, error) {
+	payload, err := json.Marshal(UpdateAgentPayload{ApiID: apiID, Host: host})
+	if err != nil {
+		return nil, err
+	}
+	return asynq.NewTask(TypeUpdateAgent, payload,
+		asynq.Queue(QueueAgentCommands),
+		asynq.MaxRetry(1),
+		asynq.Unique(ReconnectUniqueTTL),
+		asynq.ProcessIn(delay),
+	), nil
 }
 
 // AutomationRetention keeps completed automation tasks in Redis for 7 days for dashboard visibility.
@@ -587,15 +630,44 @@ func (h *DockerInventoryRefreshHandler) ProcessTask(ctx context.Context, t *asyn
 
 // UpdateAgentHandler handles update_agent jobs.
 type UpdateAgentHandler struct {
-	registry  *agentregistry.Registry
-	db        *database.DB
-	poolCache *hostctx.PoolCache
-	log       *slog.Logger
+	registry       *agentregistry.Registry
+	db             *database.DB
+	poolCache      *hostctx.PoolCache
+	bundledVersion func(ctx context.Context, osName string) string
+	log            *slog.Logger
 }
 
 // NewUpdateAgentHandler creates an update_agent handler.
 func NewUpdateAgentHandler(registry *agentregistry.Registry, db *database.DB, poolCache *hostctx.PoolCache, log *slog.Logger) *UpdateAgentHandler {
-	return &UpdateAgentHandler{registry: registry, db: db, poolCache: poolCache, log: log}
+	return &UpdateAgentHandler{registry: registry, db: db, poolCache: poolCache, bundledVersion: util.BundledAgentVersion, log: log}
+}
+
+// AgentBehind reports whether an active host runs an agent older than bundled. An unknown version on either side is
+// never behind, and a newer agent is never offered an older bundle.
+func AgentBehind(status string, agentVersion *string, bundled string) bool {
+	if status != store.StatusActive || agentVersion == nil || bundled == "" {
+		return false
+	}
+	current := strings.TrimPrefix(strings.TrimSpace(*agentVersion), "v")
+	return current != "" && util.CompareVersions(strings.TrimPrefix(bundled, "v"), current) > 0
+}
+
+type hostByAPIID interface {
+	GetHostByApiID(ctx context.Context, apiID string) (db.Host, error)
+}
+
+// agentOfferStale is true when the host no longer runs an agent older than what this server bundles: it updated
+// after the offer was queued, or the server was downgraded since.
+func agentOfferStale(ctx context.Context, q hostByAPIID, apiID string, bundledVersion func(context.Context, string) string) (bool, *string, string, error) {
+	host, err := q.GetHostByApiID(ctx, apiID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, "", nil
+	}
+	if err != nil {
+		return false, nil, "", err
+	}
+	bundled := bundledVersion(ctx, util.InferHostOS(host.ExpectedPlatform, host.OsType))
+	return !AgentBehind(host.Status, host.AgentVersion, bundled), host.AgentVersion, bundled, nil
 }
 
 // ProcessTask implements asynq.Handler.
@@ -612,6 +684,25 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 	taskID, _ := asynq.GetTaskID(ctx)
 	retryCount, _ := asynq.GetRetryCount(ctx)
 	attempt := int32(retryCount + 1)
+
+	if !p.BypassSettings && d != nil {
+		stale, agentVersion, bundled, err := agentOfferStale(ctx, d.Queries, p.ApiID, h.bundledVersion)
+		if err != nil {
+			return err
+		}
+		if stale {
+			current := ""
+			if agentVersion != nil {
+				current = *agentVersion
+			}
+			if taskID != "" && retryCount > 0 {
+				msg := "Agent is already up to date"
+				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
+			}
+			h.log.Info("update_agent: dropped, agent is not behind the bundled version", "api_id", p.ApiID, "agent_version", current, "bundled_version", bundled)
+			return nil
+		}
+	}
 
 	if d != nil && taskID != "" && retryCount == 0 {
 		host, err := d.Queries.GetHostByApiID(ctx, p.ApiID)
@@ -703,6 +794,16 @@ type RunPatchHandler struct {
 	poolCache   *hostctx.PoolCache
 	queueClient *asynq.Client
 	log         *slog.Logger
+	guard       PatchGuardFunc
+}
+
+// PatchGuardFunc returns why the licence refuses a patch run on hostID now, or "" to allow it; ctx carries the context's database.
+type PatchGuardFunc func(ctx context.Context, hostID string) string
+
+// WithGuard checks every run against the licence before it is activated or sent.
+func (h *RunPatchHandler) WithGuard(g PatchGuardFunc) *RunPatchHandler {
+	h.guard = g
+	return h
 }
 
 // NewRunPatchHandler creates a run_patch handler.
@@ -758,6 +859,16 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 	if rd != nil {
 		ctx = hostctx.WithDB(hctx, rd)
+	}
+
+	if h.guard != nil {
+		if reason := h.guard(ctx, p.HostID); reason != "" {
+			if _, err := h.patchRuns.Cancel(ctx, p.PatchRunID, reason); err != nil {
+				return err
+			}
+			h.log.Info("run_patch: refused by the licence", "patch_run_id", p.PatchRunID, "reason", reason)
+			return nil
+		}
 	}
 
 	proceed, err := activateIfScheduled(ctx, h.patchRuns, h.log, p)

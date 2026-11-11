@@ -8,8 +8,6 @@ on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
   pull_request_target:
     types: [opened, synchronize, labeled]
   workflow_dispatch:
@@ -19,6 +17,16 @@ on:
         required: false
         type: boolean
         default: false
+      release_publish:
+        description: Publish a locally signed release (run on the tag by docker/sign-release.sh)
+        required: false
+        type: boolean
+        default: false
+
+# A release publish run for a tag never overlaps another for the same tag; other runs are unaffected.
+concurrency:
+  group: ${{ inputs.release_publish && format('release-publish-{0}', github.ref) || format('docker-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
@@ -65,9 +73,12 @@ jobs:
     # adds exactly `approved-for-build` (an exact `==`, not a substring match),
     # never on mere label presence, so a push after approval cannot reuse it.
     if: |
+      !(github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && (
       github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
-      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build')
+      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
+    outputs:
+      version: ${{ steps.ctx.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -104,12 +115,16 @@ jobs:
         with:
           go-version-file: 'agent-source-code/go.mod'
           cache-dependency-path: 'agent-source-code/go.sum'
+          cache: ${{ github.ref_type != 'tag' }}
 
       - name: Build all agent binaries
         working-directory: agent-source-code
         env:
           CGO_ENABLED: 0
           VERSION: ${{ steps.ctx.outputs.version }}
+          # Release agents trust ProductionKeys only; main and PR builds add their own track's keys.
+          AGENT_TAGS: ${{ github.ref_type == 'tag' && '' || (github.event_name == 'pull_request_target' && 'previewkeys' || 'edgekeys') }}
+          BUILDVCS: ${{ github.ref_type == 'tag' && 'true' || 'false' }}
         run: |
           mkdir -p ../agents-prebuilt
           for target in "linux/amd64" "linux/arm64" "linux/386" "linux/arm" \
@@ -120,7 +135,7 @@ jobs:
             export GOOS GOARCH
             case "$GOARCH" in arm) export GOARM=6 ;; *) unset GOARM ;; esac
             SUFFIX=""; case "$GOOS" in windows) SUFFIX=".exe" ;; esac
-            go build -buildvcs=false \
+            go build -buildvcs="$BUILDVCS" ${AGENT_TAGS:+-tags "$AGENT_TAGS"} \
               -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=$VERSION" \
               -o "../agents-prebuilt/patchmon-agent-${GOOS}-${GOARCH}${SUFFIX}" ./cmd/patchmon-agent
           done
@@ -131,28 +146,302 @@ jobs:
           name: agent-binaries
           path: agents-prebuilt/
 
-  # Darwin binaries and the pkg need Apple tooling to be signed, so they come
-  # from here rather than the Linux agent job. Signing secrets are withheld from
-  # pull_request_target so fork code is never signed with the Developer ID. A
-  # failure here ships the image and release without macOS artefacts.
-  build-macos-pkg:
-    name: Build macOS binaries and installer package
+  # Release publish run (dispatched on the tag by docker/sign-release.sh). Reads the
+  # draft release, so it alone gets contents: write; it runs no repository code but the signer.
+  verify-release:
+    name: Verify the locally signed release
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      ssg_version: ${{ steps.verify.outputs.ssg_version }}
+    steps:
+      - name: Check out the trusted verifier
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-trusted-verify
+          sparse-checkout: agent-source-code
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: '.ci-trusted-verify/agent-source-code/go.mod'
+          cache: false
+
+      - name: Fetch and verify the draft release
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          in="$RUNNER_TEMP/release"
+          out="$RUNNER_TEMP/release-verified"
+          mkdir -p "$in/sigs" "$in/ssg" "$out/agents" "$out/ssg" "$RUNNER_TEMP/release-notes"
+          (cd .ci-trusted-verify/agent-source-code && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
+          if [ -z "$("$RUNNER_TEMP/patchmon-sign" root-keys)" ]; then
+            echo "::error::RootKeys is empty at ${GITHUB_SHA}; releases are refused until the root key is in the source"; exit 1
+          fi
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$in" \
+            -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' -p 'patchmon-agent-darwin-*' \
+            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle \
+            -p PatchMonAgent.pkg -p PatchMonAgent.pkg.sig
+          prev_tag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
+            | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
+          covers=()
+          if [ -n "$prev_tag" ]; then
+            printf '%s\n' "$prev_tag" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || { echo "::error::unexpected tag $prev_tag"; exit 1; }
+            [ -e "$in/keys.bundle" ] || { echo "::error::${prev_tag} shipped keys.bundle but this release has none"; exit 1; }
+            mkdir -p "$RUNNER_TEMP/prev-bundle"
+            gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" -p keys.bundle -D "$RUNNER_TEMP/prev-bundle"
+            covers=(--covers "$RUNNER_TEMP/prev-bundle/keys.bundle")
+          fi
+          if [ -e "$in/keys.bundle" ]; then
+            [ -f "$in/keys.bundle" ] && [ ! -L "$in/keys.bundle" ] || { echo "::error::keys.bundle is not a regular file"; exit 1; }
+            "$RUNNER_TEMP/patchmon-sign" verify-bundle --release "${covers[@]}" "$in/keys.bundle"
+            cmp -s "$in/keys.bundle" .ci-trusted-verify/agent-source-code/internal/release/keys.bundle \
+              || { echo "::error::keys.bundle differs from the one built into the agents at ${GITHUB_SHA}"; exit 1; }
+            cp "$in/keys.bundle" "$out/agents/keys.bundle"
+          elif [ -s .ci-trusted-verify/agent-source-code/internal/release/keys.bundle ]; then
+            echo "::error::the agents at ${GITHUB_SHA} embed a key bundle but the release has none"; exit 1
+          fi
+          if tar -tzf "$in/release-signatures-${GITHUB_REF_NAME}.tar.gz" | grep -Evx 'agents/|ssg/|agents/patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?\.sig|ssg/ssg-[a-z0-9]+-ds\.xml\.sig'; then
+            echo "::error::unexpected entry in the signature archive"; exit 1
+          fi
+          if tar -tzf "$in/ssg-content-${GITHUB_REF_NAME}.tar.gz" | grep -Evx '\./|\./ssg-[a-z0-9]+-ds\.xml|\./\.ssg-version|\./\.ssg-source'; then
+            echo "::error::unexpected entry in the SCAP content archive"; exit 1
+          fi
+          tar -xzf "$in/release-signatures-${GITHUB_REF_NAME}.tar.gz" -C "$in/sigs" --no-same-owner --no-same-permissions
+          tar -xzf "$in/ssg-content-${GITHUB_REF_NAME}.tar.gz" -C "$in/ssg" --no-same-owner --no-same-permissions
+          if [ -n "$(find "$in/sigs" "$in/ssg" ! -type f ! -type d)" ]; then
+            echo "::error::an archive contained something other than regular files"; exit 1
+          fi
+          ssg_version="$(head -n 1 "$in/ssg/.ssg-version")"
+          printf '%s\n' "$ssg_version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
+          bins=()
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
+            n="patchmon-agent-${target}"
+            [ -f "$in/$n" ] && [ ! -L "$in/$n" ] || { echo "::error::${n} is missing from the release"; exit 1; }
+            [ -f "$in/sigs/agents/$n.sig" ] || { echo "::error::${n} has no signature"; exit 1; }
+            cp "$in/$n" "$in/sigs/agents/$n.sig" "$out/agents/"
+            bins+=("$out/agents/$n")
+          done
+          for n in PatchMonAgent.pkg PatchMonAgent.pkg.sig; do
+            [ -f "$in/$n" ] && [ ! -L "$in/$n" ] || { echo "::error::${n} is missing from the release"; exit 1; }
+            cp "$in/$n" "$out/agents/"
+          done
+          for field in "os: darwin" "arch: pkg" "version: ${GITHUB_REF_NAME#v}"; do
+            grep -qxF "$field" "$out/agents/PatchMonAgent.pkg.sig" || { echo "::error::PatchMonAgent.pkg.sig does not have '${field}'"; exit 1; }
+          done
+          bins+=("$out/agents/PatchMonAgent.pkg")
+          for f in "$in"/ssg/ssg-*-ds.xml; do
+            n="$(basename "$f")"
+            [ -f "$in/sigs/ssg/$n.sig" ] || { echo "::error::${n} has no signature"; exit 1; }
+            cp "$f" "$in/sigs/ssg/$n.sig" "$out/ssg/"
+          done
+          "$RUNNER_TEMP/patchmon-sign" verify --channel release --production "${bins[@]}" "$out"/ssg/ssg-*-ds.xml
+          echo "ssg_version=$ssg_version" >> "$GITHUB_OUTPUT"
+          TAG="$GITHUB_REF_NAME" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG) | .body' > "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
+          case "$GITHUB_REF_NAME" in
+            *-*) ;;
+            *) [ -n "$(tr -d '[:space:]' < "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md")" ] || { echo "::error::the draft release for ${GITHUB_REF_NAME} has no notes"; exit 1; } ;;
+          esac
+
+      - name: Upload the verified release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-verified
+          path: ${{ runner.temp }}/release-verified/
+
+      - name: Upload the release notes
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes/
+
+  # Main pushes are signed with the edge key and approved PR previews with the
+  # preview key; each secret is only ever placed in its own event's step.
+  sign-test-build:
+    name: Sign edge or preview build
+    needs: [build-agents, build-macos-pkg]
+    if: ${{ !cancelled() && needs.build-agents.result == 'success' && github.ref_type != 'tag' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request_target') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TRACK: ${{ github.event_name == 'pull_request_target' && 'preview' || 'edge' }}
+      HAS_EDGE_SIGNING: ${{ github.event_name == 'push' && secrets.AGENT_EDGE_SIGNING_KEY != '' }}
+      HAS_PREVIEW_SIGNING: ${{ github.event_name == 'pull_request_target' && secrets.AGENT_PREVIEW_SIGNING_KEY != '' }}
+      AGENT_VERSION: ${{ needs.build-agents.outputs.version }}
+    outputs:
+      signed: ${{ steps.done.outputs.signed }}
+      ssg_version: ${{ steps.done.outputs.ssg_version }}
+    steps:
+      - name: Note unsigned build
+        if: env.HAS_EDGE_SIGNING != 'true' && env.HAS_PREVIEW_SIGNING != 'true'
+        run: echo "::warning::No signing key for the ${TRACK} track; agents and SCAP content are unsigned."
+
+      - name: Check out trusted signing sources
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.sha || github.sha }}
+          path: .ci-trusted
+          sparse-checkout: |
+            agent-source-code
+            docker/ssg-fetch.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Go
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: '.ci-trusted/agent-source-code/go.mod'
+          cache: false
+
+      - name: Download agent binaries
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: agent-binaries
+          path: agents-prebuilt/
+
+      - name: Download darwin agent binaries
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: agent-darwin-binaries
+          path: ${{ runner.temp }}/darwin/
+
+      - name: Stage darwin agent binaries by exact name
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        run: |
+          for n in patchmon-agent-darwin-arm64 patchmon-agent-darwin-amd64; do
+            if [ -f "$RUNNER_TEMP/darwin/$n" ] && [ ! -L "$RUNNER_TEMP/darwin/$n" ]; then cp "$RUNNER_TEMP/darwin/$n" agents-prebuilt/; fi
+          done
+
+      - name: Build the signer and check the agents without running them
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$AGENT_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' || { echo "::error::bad agent version"; exit 1; }
+          (cd .ci-trusted/agent-source-code && CGO_ENABLED=0 go build -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
+          sed -n 's/^[[:space:]]*"\([A-Za-z0-9+/]\{43\}=\)",$/\1/p' ".ci-trusted/agent-source-code/internal/release/${TRACK}keys.go" > "$RUNNER_TEMP/track-keys"
+          [ -s "$RUNNER_TEMP/track-keys" ] || { echo "::error::no ${TRACK} keys in the trusted source"; exit 1; }
+          for f in agents-prebuilt/patchmon-agent-*; do
+            tags="$(go version -m "$f" | awk -F'\t' '$2 == "build" && $3 ~ /^-tags=/ { sub(/^-tags=/, "", $3); print $3 }')"
+            [ "$tags" = "${TRACK}keys" ] || { echo "::error::${f} was built with tags '${tags}', expected ${TRACK}keys"; exit 1; }
+          done
+          sh .ci-trusted/docker/ssg-fetch.sh "$RUNNER_TEMP/ssg" "" > /dev/null
+
+      - name: Write the signing step
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        run: |
+          cat > "$RUNNER_TEMP/sign.sh" <<'SIGN'
+          set -euo pipefail
+          ssg_version="$(cat "$RUNNER_TEMP/ssg/.ssg-version")"
+          bins=()
+          for f in agents-prebuilt/patchmon-agent-*; do case "$f" in *.sig) ;; *) bins+=("$f") ;; esac; done
+          "$RUNNER_TEMP/patchmon-sign" sign --channel "$TRACK" --version "$AGENT_VERSION" "${bins[@]}"
+          "$RUNNER_TEMP/patchmon-sign" sign-ssg --channel "$TRACK" --version "$ssg_version" "$RUNNER_TEMP"/ssg/ssg-*-ds.xml
+          SIGN
+
+      - name: Sign with the edge key
+        if: env.HAS_EDGE_SIGNING == 'true'
+        env:
+          PATCHMON_AGENT_SIGNING_KEY: ${{ secrets.AGENT_EDGE_SIGNING_KEY }}
+        run: bash "$RUNNER_TEMP/sign.sh"
+
+      - name: Sign with the preview key
+        if: env.HAS_PREVIEW_SIGNING == 'true'
+        env:
+          PATCHMON_AGENT_SIGNING_KEY: ${{ secrets.AGENT_PREVIEW_SIGNING_KEY }}
+        run: bash "$RUNNER_TEMP/sign.sh"
+
+      - name: Verify and stage
+        id: done
+        if: env.HAS_EDGE_SIGNING == 'true' || env.HAS_PREVIEW_SIGNING == 'true'
+        run: |
+          set -euo pipefail
+          args=()
+          while read -r key; do args+=(--key "$key"); done < "$RUNNER_TEMP/track-keys"
+          bins=()
+          for f in agents-prebuilt/patchmon-agent-*; do case "$f" in *.sig) ;; *) bins+=("$f") ;; esac; done
+          "$RUNNER_TEMP/patchmon-sign" verify --channel "$TRACK" "${args[@]}" "${bins[@]}" "$RUNNER_TEMP"/ssg/ssg-*-ds.xml
+          out="$RUNNER_TEMP/signed-content"
+          mkdir -p "$out/agents" "$out/ssg"
+          cp agents-prebuilt/*.sig "$out/agents/"
+          cp "$RUNNER_TEMP"/ssg/ssg-*-ds.xml "$RUNNER_TEMP"/ssg/ssg-*-ds.xml.sig "$out/ssg/"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "ssg_version=$(cat "$RUNNER_TEMP/ssg/.ssg-version")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed content
+        if: steps.done.outputs.signed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: signed-content
+          path: ${{ runner.temp }}/signed-content/
+
+  # Signing secrets are withheld from pull_request_target so fork code is never
+  # signed with the Developer ID. Release publish runs take darwin agents from the draft.
+  build-macos-mas:
+    name: Build mas without signing secrets
     runs-on: macos-latest
     continue-on-error: true
+    permissions:
+      contents: read
     if: |
-      github.repository == 'PatchMon/PatchMon' &&
-      (github.event_name != 'pull_request_target' ||
+      !inputs.release_publish && (
+      github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
-      contains(join(github.event.pull_request.labels.*.name, ', '), 'approved-for-build'))
+      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
+          persist-credentials: false
+
+      - name: Build mas from mas.pin
+        run: ./agent-source-code/packaging/macos/mas/build-mas.sh build "$RUNNER_TEMP/mas"
+
+      - name: Upload the unsigned mas
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mas-unsigned
+          path: ${{ runner.temp }}/mas/
+          if-no-files-found: error
+
+  build-macos-pkg:
+    name: Build macOS binaries and installer package
+    needs: build-macos-mas
+    runs-on: macos-latest
+    continue-on-error: true
+    environment: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'macos-signing' || '' }}
+    if: |
+      !cancelled() && !inputs.release_publish && (
+      github.event_name != 'pull_request_target' ||
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
     env:
-      HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
-      HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
+      AGENT_EDGE_KEYS: ${{ github.ref_type != 'tag' && github.event_name != 'pull_request_target' && '1' || '' }}
+      AGENT_PREVIEW_KEYS: ${{ github.ref_type != 'tag' && github.event_name == 'pull_request_target' && '1' || '' }}
+      HAS_SIGNING: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MACOS_DEVELOPER_ID_APP_P12 != '' && secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
+      HAS_NOTARY: ${{ github.event_name != 'pull_request_target' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.MACOS_NOTARY_KEY_ID != '' && secrets.MACOS_NOTARY_ISSUER != '' && secrets.MACOS_NOTARY_KEY_P8 != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve version
         id: ctx
@@ -165,7 +454,7 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
         with:
           go-version-file: 'agent-source-code/go.mod'
-          cache-dependency-path: 'agent-source-code/go.sum'
+          cache: false
 
       - name: Refuse to ship unsigned macOS artefacts on a release tag
         if: github.ref_type == 'tag' && (env.HAS_SIGNING != 'true' || env.HAS_NOTARY != 'true')
@@ -242,9 +531,18 @@ jobs:
           path: darwin-prebuilt/
           if-no-files-found: error
 
+      - name: Download the unsigned mas
+        if: needs.build-macos-mas.result == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mas-unsigned
+          path: ${{ runner.temp }}/mas
+
       - name: Build PatchMonAgent.pkg
+        if: needs.build-macos-mas.result == 'success'
         env:
           VERSION: ${{ steps.ctx.outputs.version }}
+          PREBUILT_MAS_DIR: ${{ runner.temp }}/mas
         run: ./agent-source-code/packaging/macos/build-pkg.sh
 
       - name: Remove signing material
@@ -264,6 +562,7 @@ jobs:
 
   build-server-binaries:
     name: Build server binaries
+    needs: verify-release
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -271,9 +570,10 @@ jobs:
     # event. This job runs `npm ci`, i.e. fork-controlled lifecycle scripts, so
     # it must stay read-only and secret-free.
     if: |
+      !cancelled() && needs.verify-release.result != 'failure' && (
       github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
-      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build')
+      (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -291,6 +591,13 @@ jobs:
           sparse-checkout: .github/actions
           persist-credentials: false
 
+      - name: Download the draft release notes
+        if: needs.verify-release.result == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes/
+
       # On a release tag this also writes the release notes into
       # release_notes_data/ so //go:embed compiles them in. Nothing is committed.
       - name: Resolve version and inject release notes
@@ -298,6 +605,7 @@ jobs:
         uses: ./.ci-trusted/.github/actions/release-context
         with:
           token: ${{ github.token }}
+          notes-file: ${{ needs.verify-release.result == 'success' && format('{0}/release-notes/RELEASE_NOTES.md', runner.temp) || '' }}
 
       - name: Fetch community counts
         id: social
@@ -327,7 +635,7 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: "package.json"
-          cache: "npm"
+          cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
 
       # Built once for every architecture: the output is static JS/CSS/HTML and
       # is embedded into each binary by //go:embed.
@@ -344,6 +652,7 @@ jobs:
         with:
           go-version-file: 'server-source-code/go.mod'
           cache-dependency-path: 'server-source-code/go.sum'
+          cache: ${{ github.ref_type != 'tag' }}
 
       # A release needs all four architectures for the release page. Every other
       # event only needs the two the image is built for, so PRs do not pay for
@@ -397,8 +706,8 @@ jobs:
 
   build-server:
     name: Build server image
-    needs: [build-agents, build-server-binaries, build-macos-pkg]
-    if: ${{ !cancelled() && needs.build-agents.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    needs: [build-agents, build-server-binaries, build-macos-pkg, sign-test-build]
+    if: ${{ !cancelled() && needs.build-server-binaries.result == 'success' && github.ref_type != 'tag' && needs.build-agents.result == 'success' && needs.sign-test-build.result != 'failure' && needs.sign-test-build.result != 'cancelled' }}
     runs-on: ubuntu-latest
     # These write scopes live here, not at workflow level, so the leaf build
     # jobs that run fork code (go/npm) never receive them. After the trusted
@@ -452,14 +761,22 @@ jobs:
           sparse-checkout: .github/actions
           persist-credentials: false
 
-      # Resolves the version and, on a release tag, writes the release notes
-      # from the GitHub release into release_notes_data/ so //go:embed compiles
-      # them into the image. Nothing is committed.
-      - name: Resolve version and inject release notes
+      - name: Resolve version
         id: ctx
         uses: ./.ci-trusted/.github/actions/release-context
         with:
           token: ${{ github.token }}
+
+      - name: Require empty staging directories
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files agents-prebuilt ssg-prebuilt)"
+          if [ -n "$(printf '%s\n' "$tracked" | grep -vx 'ssg-prebuilt/.gitkeep' | grep -v '^$' || true)" ]; then
+            echo "::error::agents-prebuilt/ or ssg-prebuilt/ contains tracked files: $tracked"
+            exit 1
+          fi
+          rm -rf agents-prebuilt ssg-prebuilt
+          mkdir agents-prebuilt ssg-prebuilt
 
       - name: Download agent binaries
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -473,20 +790,52 @@ jobs:
           name: server-binaries
           path: server-prebuilt/
 
+      - name: Download signed edge or preview content
+        if: needs.sign-test-build.outputs.signed == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: signed-content
+          path: ${{ runner.temp }}/signed-content/
+
+      - name: Stage signed edge or preview content
+        if: needs.sign-test-build.outputs.signed == 'true'
+        env:
+          SSG_VERSION_IN: ${{ needs.sign-test-build.outputs.ssg_version }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SSG_VERSION_IN" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
+          src="$RUNNER_TEMP/signed-content"
+          for f in "$src"/agents/*; do
+            n="$(basename "$f")"
+            printf '%s\n' "$n" | grep -Eqx 'patchmon-agent-[a-z0-9]+-[a-z0-9]+(\.exe)?\.sig' && cp "$f" agents-prebuilt/
+          done
+          for f in "$src"/ssg/*; do
+            n="$(basename "$f")"
+            printf '%s\n' "$n" | grep -Eqx 'ssg-[a-z0-9]+-ds\.xml(\.sig)?' && cp "$f" ssg-prebuilt/
+          done
+          printf '%s\n' "$SSG_VERSION_IN" > ssg-prebuilt/.ssg-version
+          echo "SSG_VERSION=$SSG_VERSION_IN" >> "$GITHUB_ENV"
+
       # Optional: the image ships without macOS artefacts if the macOS job failed.
       - name: Download darwin agent binaries
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: agent-darwin-binaries
-          path: agents-prebuilt/
+          path: ${{ runner.temp }}/darwin/
 
       - name: Download macOS package
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: agent-macos-pkg
-          path: agents-prebuilt/
+          path: ${{ runner.temp }}/darwin/
+
+      - name: Stage darwin artefacts by exact name
+        run: |
+          for n in patchmon-agent-darwin-arm64 patchmon-agent-darwin-amd64 PatchMonAgent.pkg; do
+            if [ -f "$RUNNER_TEMP/darwin/$n" ] && [ ! -L "$RUNNER_TEMP/darwin/$n" ]; then cp "$RUNNER_TEMP/darwin/$n" agents-prebuilt/; fi
+          done
 
       - name: Log in to container registry (GHCR)
         if: github.event_name != 'pull_request_target'
@@ -508,15 +857,11 @@ jobs:
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051
         with:
-          images: ${{ env.REGISTRY }}/${{ github.repository }}-server
-          # `latest=auto` tags release builds (semver pushes) as `:latest` but
-          # leaves branch/edge builds alone.
+          # Edge images go to their own package so this job's token never writes release tags.
+          images: ${{ env.REGISTRY }}/${{ github.repository }}-server-edge
           flavor: |
-            latest=auto
+            latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
             type=edge,branch=main
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
@@ -536,7 +881,7 @@ jobs:
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
             type=ref,event=pr,prefix=pr-
 
-      - name: Build and push server image to GHCR (main/tags only)
+      - name: Build and push server image to GHCR (main only)
         id: build
         if: github.event_name != 'pull_request_target' && steps.meta.outputs.tags != ''
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
@@ -544,6 +889,8 @@ jobs:
           context: .
           file: docker/server.Dockerfile
           platforms: linux/amd64,linux/arm64
+          build-args: |
+            SSG_VERSION=${{ env.SSG_VERSION }}
           push: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -593,7 +940,7 @@ jobs:
         env:
           REPO: ${{ github.repository }}
         run: |
-          echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server" >> "$GITHUB_OUTPUT"
+          echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server-edge" >> "$GITHUB_OUTPUT"
           echo "staging=${HARBOR_REGISTRY}/pr/patchmon-server" >> "$GITHUB_OUTPUT"
 
       # Source-side SBOM. This is not redundant with the image scan below:
@@ -672,6 +1019,8 @@ jobs:
           context: .
           file: docker/server.Dockerfile
           platforms: linux/amd64,linux/arm64
+          build-args: |
+            SSG_VERSION=${{ env.SSG_VERSION }}
           push: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
           tags: ${{ steps.meta-harbor.outputs.tags }}
           labels: ${{ steps.meta-harbor.outputs.labels }}
@@ -683,7 +1032,7 @@ jobs:
           # the image has already been built and pushed, which made the job look
           # like a build failure when it was not.
           #
-          # On main and tags the GHCR step above already exports to this exact
+          # On main the GHCR step above already exports to this exact
           # scope from an identical build, so exporting again here would just
           # repeat ~50s of "preparing build cache for export" for no benefit.
           #
@@ -768,13 +1117,241 @@ jobs:
             ```
 
 
-  # Release artefacts. Runs only on a tag, and takes its binaries from the two
-  # build jobs above rather than the release page, so there is no cross-workflow
-  # race over which assets exist yet.
+  # Release publish runs only. Pushes to GHCR with the token held in the release-publish
+  # environment, so no GITHUB_TOKEN in a publish run can write packages.
+  release-image:
+    name: Build release image
+    needs: [build-server-binaries, verify-release]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && inputs.push && needs.verify-release.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release-publish
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check out the trusted verifier
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          path: .ci-trusted-verify
+          sparse-checkout: agent-source-code
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: '.ci-trusted-verify/agent-source-code/go.mod'
+          cache: false
+
+      - name: Require empty staging directories
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files agents-prebuilt ssg-prebuilt)"
+          if [ -n "$(printf '%s\n' "$tracked" | grep -vx 'ssg-prebuilt/.gitkeep' | grep -v '^$' || true)" ]; then
+            echo "::error::agents-prebuilt/ or ssg-prebuilt/ contains tracked files: $tracked"
+            exit 1
+          fi
+          rm -rf agents-prebuilt ssg-prebuilt
+          mkdir agents-prebuilt ssg-prebuilt
+
+      - name: Download server binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: server-binaries
+          path: server-prebuilt/
+
+      - name: Download the verified release
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-verified
+          path: ${{ runner.temp }}/release-verified/
+
+      - name: Stage the verified release
+        env:
+          SSG_VERSION_IN: ${{ needs.verify-release.outputs.ssg_version }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SSG_VERSION_IN" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::invalid SSG version"; exit 1; }
+          src="$RUNNER_TEMP/release-verified"
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
+            for n in "patchmon-agent-${target}" "patchmon-agent-${target}.sig"; do
+              [ -f "$src/agents/$n" ] && [ ! -L "$src/agents/$n" ] || { echo "::error::missing verified $n"; exit 1; }
+              cp "$src/agents/$n" agents-prebuilt/
+            done
+          done
+          for f in "$src"/ssg/*; do
+            n="$(basename "$f")"
+            printf '%s\n' "$n" | grep -Eqx 'ssg-[a-z0-9]+-ds\.xml(\.sig)?' && cp "$f" ssg-prebuilt/
+          done
+          for n in PatchMonAgent.pkg PatchMonAgent.pkg.sig; do
+            [ -f "$src/agents/$n" ] && [ ! -L "$src/agents/$n" ] || { echo "::error::missing verified $n"; exit 1; }
+            cp "$src/agents/$n" agents-prebuilt/
+          done
+          if [ -f "$src/agents/keys.bundle" ] && [ ! -L "$src/agents/keys.bundle" ]; then
+            cp "$src/agents/keys.bundle" agents-prebuilt/keys.bundle
+          fi
+          printf '%s\n' "$SSG_VERSION_IN" > ssg-prebuilt/.ssg-version
+          echo "SSG_VERSION=$SSG_VERSION_IN" >> "$GITHUB_ENV"
+
+      - name: Verify the staged signatures again
+        run: |
+          set -euo pipefail
+          (cd .ci-trusted-verify/agent-source-code && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
+          bins=()
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
+            bins+=("agents-prebuilt/patchmon-agent-${target}")
+          done
+          bins+=(agents-prebuilt/PatchMonAgent.pkg)
+          ds=(ssg-prebuilt/ssg-*-ds.xml)
+          [ -f "${ds[0]}" ] || { echo "::error::no datastreams staged"; exit 1; }
+          for f in "${ds[@]}"; do [ -f "$f.sig" ] || { echo "::error::$f has no signature"; exit 1; }; done
+          "$RUNNER_TEMP/patchmon-sign" verify --channel release --production "${bins[@]}" "${ds[@]}"
+          [ -z "$("$RUNNER_TEMP/patchmon-sign" root-keys)" ] && { echo "::error::RootKeys is empty"; exit 1; }
+          if [ -e agents-prebuilt/keys.bundle ]; then "$RUNNER_TEMP/patchmon-sign" verify-bundle --release agents-prebuilt/keys.bundle; fi
+          rm -rf .ci-trusted-verify
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: linux/arm64
+          cache-image: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          driver-opts: image=moby/buildkit@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+          cache-binary: false
+
+      - name: Resolve image name
+        id: img
+        env:
+          REPO: ${{ github.repository }}
+        run: echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server" >> "$GITHUB_OUTPUT"
+
+      - name: Require the release registry token
+        env:
+          HAS_TOKEN: ${{ secrets.RELEASE_GHCR_TOKEN != '' && secrets.RELEASE_GHCR_USERNAME != '' }}
+        run: |
+          [ "$HAS_TOKEN" = "true" ] || { echo "::error::RELEASE_GHCR_USERNAME and RELEASE_GHCR_TOKEN must be set in the release-publish environment"; exit 1; }
+
+      - name: Log in to container registry (GHCR)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.RELEASE_GHCR_USERNAME }}
+          password: ${{ secrets.RELEASE_GHCR_TOKEN }}
+          logout: true
+
+      # Pushed by digest only; release-promote.yml adds the version tags after sign-release.sh checks the draft.
+      - name: Build and push the release image by digest
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: docker/server.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            SSG_VERSION=${{ env.SSG_VERSION }}
+          no-cache: true
+          provenance: false
+          outputs: type=image,name=${{ steps.img.outputs.ghcr }},push-by-digest=true,name-canonical=true,push=true,compression=gzip,force-compression=true
+
+      - name: Check the image carries the verified macOS package
+        env:
+          IMAGE: ${{ steps.img.outputs.ghcr }}@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull --quiet --platform linux/amd64 "$IMAGE" > /dev/null
+          cid="$(docker create --platform linux/amd64 "$IMAGE")"
+          docker cp "$cid:/app/agents/PatchMonAgent.pkg" "$RUNNER_TEMP/image-PatchMonAgent.pkg"
+          docker rm "$cid" > /dev/null
+          cmp -s "$RUNNER_TEMP/image-PatchMonAgent.pkg" agents-prebuilt/PatchMonAgent.pkg \
+            || { echo "::error::/app/agents/PatchMonAgent.pkg in the release image is not the verified package"; exit 1; }
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout "$REGISTRY"
+
+      - name: Record the image digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::no image digest"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/image-digest"
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/image-digest/digest"
+
+      - name: Upload the image digest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-image-digest
+          path: ${{ runner.temp }}/image-digest/
+
+  release-sbom:
+    name: Generate release SBOMs
+    needs: release-image
+    if: ${{ !cancelled() && needs.release-image.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Log in to container registry (GHCR)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Resolve image name
+        id: img
+        env:
+          REPO: ${{ github.repository }}
+        run: echo "ghcr=${REGISTRY}/$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')-server" >> "$GITHUB_OUTPUT"
+
+      - name: Generate source SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom-source.cdx.json
+          upload-artifact: false
+
+      - name: Generate image SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          image: ${{ steps.img.outputs.ghcr }}@${{ needs.release-image.outputs.digest }}
+          format: cyclonedx-json
+          output-file: sbom-image.cdx.json
+          upload-artifact: false
+
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sbom-server-${{ github.ref_name }}
+          path: |
+            sbom-image.cdx.json
+            sbom-source.cdx.json
+
   release-assets:
     name: Publish release binaries, checksums and provenance
-    needs: [build-agents, build-server-binaries, build-macos-pkg]
-    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.build-agents.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    needs: [build-server-binaries, release-image, verify-release]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && needs.release-image.result == 'success' && needs.build-server-binaries.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -797,11 +1374,29 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Download agent binaries
+      - name: Download the verified agent binaries and signatures
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: agent-binaries
-          path: dist/
+          name: release-verified
+          path: ${{ runner.temp }}/release-verified/
+
+      - name: Stage the verified agents by exact name
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
+            n="patchmon-agent-${target}"
+            for f in "$n" "$n.sig"; do
+              src="$RUNNER_TEMP/release-verified/agents/$f"
+              [ -f "$src" ] && [ ! -L "$src" ] || { echo "::error::missing verified $f"; exit 1; }
+              cp "$src" dist/
+            done
+          done
+          for f in PatchMonAgent.pkg PatchMonAgent.pkg.sig; do
+            src="$RUNNER_TEMP/release-verified/agents/$f"
+            [ -f "$src" ] && [ ! -L "$src" ] || { echo "::error::missing verified $f"; exit 1; }
+            cp "$src" dist/
+          done
 
       - name: Download server binaries
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -809,26 +1404,16 @@ jobs:
           name: server-binaries
           path: dist/
 
-      # Absent when the macOS job refused to build unsigned artefacts.
-      - name: Download darwin agent binaries
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: agent-darwin-binaries
-          path: dist/
-
       - name: Verify binaries
         working-directory: dist
         run: |
           set -euo pipefail
-          darwin=$(find . -maxdepth 1 -name 'patchmon-agent-darwin-*' | wc -l)
-          case "$darwin" in
-            0) echo "::warning::No signed darwin agent binaries; this release ships without macOS." ;;
-            2) ;;
-            *) echo "::error::expected 0 or 2 darwin binaries, found ${darwin}"; exit 1 ;;
-          esac
-          expected=$((14 + darwin))
-          found=$(ls patchmon-* | wc -l)
+          expected=16
+          found=$(find . -maxdepth 1 -name 'patchmon-*' ! -name '*.sig' | wc -l)
+          for f in patchmon-agent-*; do
+            case "$f" in *.sig) continue ;; esac
+            [ -f "$f.sig" ] || { echo "::error::${f} has no release signature"; exit 1; }
+          done
           if [ "$found" -ne "$expected" ]; then
             echo "::error::expected ${expected} binaries, found ${found}"
             ls -la
@@ -836,6 +1421,7 @@ jobs:
           fi
 
           for f in patchmon-*; do
+            case "$f" in *.sig) continue ;; esac
             chmod +x "$f"
             case "$f" in
               *windows*) pattern="PE32|MS Windows" ;;
@@ -855,6 +1441,8 @@ jobs:
             fi
           done
           file patchmon-*
+          [ -f PatchMonAgent.pkg.sig ] || { echo "::error::PatchMonAgent.pkg has no release signature"; exit 1; }
+          file PatchMonAgent.pkg | grep -q 'xar archive' || { echo "::error::PatchMonAgent.pkg is not a xar archive: $(file PatchMonAgent.pkg)"; exit 1; }
 
       # Proves the binaries actually execute, not merely that they are the
       # right shape. Only the native arch can run on the runner.
@@ -869,28 +1457,27 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: dist
         run: |
-          sha256sum patchmon-* > SHA256SUMS
+          find . -maxdepth 1 \( -name 'patchmon-*' -o -name PatchMonAgent.pkg \) ! -name '*.sig' | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
 
       - name: Attest binary provenance
         if: github.repository == 'PatchMon/PatchMon'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: 'dist/patchmon-*'
-
-      - name: Upload binaries, checksums and SBOM to release
-        uses: softprops/action-gh-release@b25b93d384199fc0fc8c2e126b2d937a0cbeb2ae
-        with:
-          tag_name: ${{ github.ref_name }}
-          files: |
+          subject-path: |
             dist/patchmon-*
-            dist/SHA256SUMS
-            sbom-source.cdx.json
+            dist/PatchMonAgent.pkg
+
+      # Never publishes: docker/sign-release.sh publishes the draft with a user token so release workflows fire.
+      - name: Upload binaries, checksums and SBOM to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/patchmon-* dist/PatchMonAgent.pkg dist/PatchMonAgent.pkg.sig dist/SHA256SUMS sbom-source.cdx.json
 
   deploy-pmon:
     name: Deploy release (canary)
-    needs: build-server
-    if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    needs: [release-image, release-assets]
+    if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && (github.event_name != 'workflow_dispatch' || inputs.push)
     runs-on: ubuntu-latest
     permissions: {}
     environment: deploy-pmon
@@ -920,7 +1507,7 @@ jobs:
   deploy-cloud:
     name: Deploy release (Cloud)
     needs: deploy-pmon
-    if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && (github.event_name != 'workflow_dispatch' || inputs.push)
     runs-on: ubuntu-latest
     permissions: {}
     environment: deploy-cloud

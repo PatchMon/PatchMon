@@ -12,6 +12,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import TableShell from "../../components/ui/TableShell";
 import Toggle from "../../components/ui/Toggle";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
@@ -402,7 +403,7 @@ const AlertSettings = () => {
 						</button>
 					</div>
 
-					<div className="table-shell">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
@@ -771,7 +772,7 @@ const AlertSettings = () => {
 								})}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 				</div>
 			)}
 

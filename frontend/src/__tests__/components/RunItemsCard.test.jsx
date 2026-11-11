@@ -39,7 +39,7 @@ describe("RunItemsCard", () => {
 		expect(cards).toHaveLength(2);
 
 		const table = rows[0].closest("table");
-		expect(table.parentElement).toHaveClass("hidden", "md:block");
+		expect(table.closest(".table-frame")).toHaveClass("hidden", "md:block");
 		expect(cards[0].parentElement).toHaveClass("md:hidden");
 
 		for (const view of [rows[0], cards[0]]) {
@@ -125,13 +125,13 @@ describe("RunItemsCard", () => {
 						title: "Windows Terminal",
 						status: "skipped",
 						message:
-							"Microsoft Store app: it updates through the Store for each user, not as SYSTEM",
+							"Microsoft Store app: no Store package matches this winget Id",
 					},
 				]}
 			/>,
 		);
 		const row = within(screen.getByTestId("run-item-row"));
 		expect(row.getByText("Skipped")).toHaveClass("badge-secondary");
-		expect(row.getByText(/updates through the Store/)).toBeInTheDocument();
+		expect(row.getByText(/no Store package matches/)).toBeInTheDocument();
 	});
 });

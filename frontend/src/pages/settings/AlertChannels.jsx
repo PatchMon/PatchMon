@@ -28,6 +28,7 @@ import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
+import TableShell from "../../components/ui/TableShell";
 import Toggle from "../../components/ui/Toggle";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -1752,7 +1753,7 @@ export const NotificationPanel = ({ panel }) => {
 					)}
 
 					{destinations.length > 0 && (
-						<div className="table-shell">
+						<TableShell>
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -1839,7 +1840,7 @@ export const NotificationPanel = ({ panel }) => {
 									})}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					)}
 				</div>
 			)}
@@ -1874,7 +1875,7 @@ export const NotificationPanel = ({ panel }) => {
 					)}
 
 					{routes.length > 0 && (
-						<div className="table-shell">
+						<TableShell>
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -1966,7 +1967,7 @@ export const NotificationPanel = ({ panel }) => {
 									))}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					)}
 				</div>
 			)}
@@ -2001,7 +2002,7 @@ export const NotificationPanel = ({ panel }) => {
 					)}
 
 					{scheduledReports.length > 0 && (
-						<div className="table-shell">
+						<TableShell>
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -2082,7 +2083,7 @@ export const NotificationPanel = ({ panel }) => {
 									))}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					)}
 				</div>
 			)}
@@ -2103,7 +2104,7 @@ export const NotificationPanel = ({ panel }) => {
 						</p>
 					) : (
 						<>
-							<div className="table-shell">
+							<TableShell>
 								<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 									<thead className="bg-secondary-50 dark:bg-secondary-700">
 										<tr>
@@ -2172,7 +2173,7 @@ export const NotificationPanel = ({ panel }) => {
 										))}
 									</tbody>
 								</table>
-							</div>
+							</TableShell>
 							<div className="flex items-center justify-between pt-2">
 								<p className="text-xs text-secondary-500">
 									Page {logPage + 1}

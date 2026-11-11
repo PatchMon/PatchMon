@@ -35,6 +35,7 @@ import {
 } from "../../utils/api";
 import { isRenderableAvatarSrc } from "../../utils/avatar";
 import ModalPortal from "../ui/ModalPortal";
+import TableShell from "../ui/TableShell";
 import Toggle from "../ui/Toggle";
 import Tooltip from "../ui/Tooltip";
 import { useDialogFocus } from "../ui/useDialogFocus";
@@ -778,7 +779,7 @@ const UsersTab = () => {
 						</div>
 
 						{/* Desktop Table Layout */}
-						<div className="hidden md:block table-shell">
+						<TableShell className="hidden md:block">
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -904,7 +905,7 @@ const UsersTab = () => {
 									})}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					</>
 				) : (
 					<div className="p-12 text-center">

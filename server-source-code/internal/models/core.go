@@ -105,6 +105,7 @@ type RolePermission struct {
 	CanManageAutomation     bool      `db:"can_manage_automation"`
 	CanUseRemoteAccess      bool      `db:"can_use_remote_access"`
 	CanManageBilling        bool      `db:"can_manage_billing"`
+	CanManageLicense        bool      `db:"can_manage_license"`
 	CreatedAt               time.Time `db:"created_at"`
 	UpdatedAt               time.Time `db:"updated_at"`
 }
@@ -124,6 +125,7 @@ type Settings struct {
 	ComplianceScanInterval          int        `db:"compliance_scan_interval"`
 	PackageCacheRefreshMode         string     `db:"package_cache_refresh_mode"`
 	PackageCacheRefreshMaxAge       int        `db:"package_cache_refresh_max_age"`
+	AptDisableRetries               bool       `db:"apt_disable_retries"`
 	GithubRepoURL                   string     `db:"github_repo_url"`
 	SSHKeyPath                      *string    `db:"ssh_key_path"`
 	RepositoryType                  string     `db:"repository_type"`

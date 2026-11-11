@@ -31,18 +31,20 @@ Suggested review order:
 2. `consent.go`, `connections.go` and `storage.go`: browser session binding,
    consent, revocation, persistence and transactional code exchange.
 3. `tools.go`: four read-only tools, permission checks and returned fields.
-4. Migration `000063_v2-1-50_mcp_oauth`, router/config integration, and the Profile
+4. Migration `000068_v2-2-0_mcp_oauth`, router/config integration, and the Profile
    connection card. Go paths above are relative to `server-source-code/`.
 5. Tests in `internal/mcpserver/*_test.go` and the verification sections below.
 
-Migration 63 creates the OAuth storage even when the endpoint is disabled.
+Migration 68 creates the OAuth storage even when the endpoint is disabled.
 Single-instance startup uses the existing migration runner; multi-context tenant
 rollout follows the existing tenant migration process. Disabling `MCP_ENABLED`
 and restarting removes the routes without deleting grants. Re-enabling with the
 same secret can restore access for unexpired, unrevoked tokens. Revoke grants or
 rotate `MCP_SECRET` when existing credentials must remain unusable. Rolling back
 the OAuth migration deletes its grants, codes and consent state; back up first.
-Confirm the migration number against the target branch before merging.
+The migration follows upstream migrations through 67. Earlier development builds
+used 63; recreate disposable demo databases from those builds before testing this
+branch. Do not relabel an existing database migration version to skip migrations.
 
 ## Enable the endpoint
 
@@ -74,7 +76,7 @@ confidential clients and refresh tokens are not implemented in this first slice.
 In multi-context deployments, the verified registry entry determines the HTTPS
 issuer and MCP resource for that tenant. Grants, consent intents and token state
 live in the resolved tenant database. `MCP_CLIENTS` and `MCP_SECRET` currently
-apply at the process level. Apply migration 63 to tenant databases using the
+apply at the process level. Apply migration 68 to tenant databases using the
 existing tenant migration process before enabling MCP there.
 
 ## Connect with Codex

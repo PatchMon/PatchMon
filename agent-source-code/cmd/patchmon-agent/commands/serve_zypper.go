@@ -26,7 +26,7 @@ type zypperPatchIO struct {
 
 // runPatchZypper holds the in-process zypper slot for the whole run, so a report collected
 // meanwhile waits instead of failing on the zypp lock.
-func runPatchZypper(ctx context.Context, sink *streamSink, env []string, patchType string, packageNames []string, dryRun bool) error {
+func runPatchZypper(ctx context.Context, sink patchSink, env []string, patchType string, packageNames []string, dryRun bool) error {
 	release, err := packages.AcquireZypper(ctx, func() {
 		sink.WriteString("[patchmon] Waiting for another zypper operation by this agent to finish.\n")
 		sink.Flush()

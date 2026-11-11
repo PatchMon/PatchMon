@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -63,6 +64,8 @@ type ServerVersionInfo struct {
 	LastChecked              string   `json:"lastChecked"`
 	SupportedArchitectures   []string `json:"supportedArchitectures"`
 	Hash                     string   `json:"hash"` // SHA256 hash for integrity verification
+	Signature                string   `json:"signature,omitempty"`
+	KeyBundle                string   `json:"keyBundle,omitempty"`
 }
 
 // checkVersionCmd represents the check-version command
@@ -71,7 +74,10 @@ var checkVersionCmd = &cobra.Command{
 	Short: "Check for agent updates",
 	Long:  "Check if there are any updates available for the PatchMon agent.",
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
+			return err
+		}
+		if err := refuseRootOnConvertedHost(false); err != nil {
 			return err
 		}
 
@@ -85,11 +91,17 @@ var updateAgentCmd = &cobra.Command{
 	Short: "Update agent to latest version",
 	Long:  "Download and install the latest version of the PatchMon agent.",
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
+			return err
+		}
+		if err := refuseRootOnConvertedHost(false); err != nil {
 			return err
 		}
 
-		return updateAgent()
+		if err := updateAgent(); !errors.Is(err, errAgentCurrent) {
+			return err
+		}
+		return nil
 	},
 }
 
@@ -131,6 +143,16 @@ func checkVersion() error {
 // rename over the same live binary.
 var updateInFlight atomic.Bool
 
+// errUpdateSkipped is returned when no update was installed and none should be retried until the server's offer changes.
+var errUpdateSkipped = errors.New("agent update not applied")
+
+var errAgentCurrent = fmt.Errorf("%w: the agent is already at the latest version", errUpdateSkipped)
+
+var (
+	serverVersionInfo = getServerVersionInfo
+	latestBinary      = getLatestBinaryFromServer
+)
+
 func updateAgent() error {
 	if !updateInFlight.CompareAndSwap(false, true) {
 		return fmt.Errorf("update skipped: another update is already in progress")
@@ -168,22 +190,26 @@ func updateAgent() error {
 
 	// First, check server version info to see if update is needed
 	logger.Debug("Checking server for latest version...")
-	versionInfo, err := getServerVersionInfo()
+	versionInfo, err := serverVersionInfo()
 	if err != nil {
-		logger.WithError(err).Warn("Failed to get version info, proceeding with update anyway")
-	} else {
-		latestVersion := strings.TrimPrefix(versionInfo.LatestVersion, "v")
-		logger.WithField("current", currentVersion).WithField("latest", latestVersion).Debug("Version check")
+		return fmt.Errorf("failed to get version info: %w", err)
+	}
+	latestVersion := strings.TrimPrefix(versionInfo.LatestVersion, "v")
+	logger.WithField("current", currentVersion).WithField("latest", latestVersion).Debug("Version check")
 
-		// Check if update is actually needed
-		if currentVersion == latestVersion && !versionInfo.HasUpdate {
-			logger.WithField("version", currentVersion).Info("Agent is already at the latest version, skipping update")
-			return nil
-		}
+	// Check if update is actually needed
+	if currentVersion == latestVersion && !versionInfo.HasUpdate {
+		logger.WithField("version", currentVersion).Info("Agent is already at the latest version, skipping update")
+		return errAgentCurrent
+	}
+
+	signed := releaseSignatureRequired(runtime.GOOS)
+	if signed && !signedUpdateOffered(versionInfo) {
+		return fmt.Errorf("%w: the server offered no signed release", errUpdateSkipped)
 	}
 
 	// Get latest binary info from server
-	binaryInfo, err := getLatestBinaryFromServer()
+	binaryInfo, err := latestBinary()
 	if err != nil {
 		return fmt.Errorf("failed to get latest binary information: %w", err)
 	}
@@ -211,14 +237,19 @@ func updateAgent() error {
 	}
 	logger.WithField("hash", actualHash).Info("Binary integrity verified successfully")
 
-	// Get the new version from server version info (more reliable than parsing binary output)
-	newVersion := currentVersion // Default to current if we can't determine
-	if versionInfo != nil && versionInfo.LatestVersion != "" {
-		newVersion = strings.TrimPrefix(versionInfo.LatestVersion, "v")
+	if useHelper() {
+		return updateAgentViaHelper(newAgentData, versionInfo.Signature, versionInfo.KeyBundle)
 	}
 
+	newVersion := strings.TrimPrefix(versionInfo.LatestVersion, "v")
+	if signed {
+		sig, err := verifyUpdateInProcess(newAgentData, versionInfo.Signature, versionInfo.KeyBundle)
+		if err != nil {
+			return err
+		}
+		newVersion = sig.Version
+	}
 	logger.WithField("current", currentVersion).WithField("new", newVersion).Info("Proceeding with update")
-	logger.Info("Using downloaded agent binary...")
 
 	// Clean up old backups before creating new one (keep only last 3)
 	cleanupOldBackups(executablePath)
@@ -236,7 +267,7 @@ func updateAgent() error {
 	// into the locked install directory.
 	tempPath := executablePath + ".new"
 	if runtime.GOOS == "windows" {
-		dir, dirErr := winsec.SecureUpdateDir()
+		dir, dirErr := winsec.SecureAgentDir("update")
 		if dirErr != nil {
 			return fmt.Errorf("failed to prepare update directory: %w", dirErr)
 		}
@@ -245,7 +276,7 @@ func updateAgent() error {
 	// Never write into an existing file: macOS kills a process exec'd from a
 	// signed binary whose pages were modified in place.
 	_ = os.Remove(tempPath)
-	if err := os.WriteFile(tempPath, newAgentData, 0755); err != nil {
+	if err := writeStagedFile(tempPath, newAgentData, 0755); err != nil {
 		return fmt.Errorf("failed to write new agent: %w", err)
 	}
 	if runtime.GOOS == "darwin" {
@@ -255,53 +286,9 @@ func updateAgent() error {
 		}
 	}
 
-	// Verify the new executable works and check its version.
-	// Bounded: this contacts the server, and a hang here strands the host with
-	// the backup taken and the replacement not yet renamed into place.
-	logger.Debug("Validating new executable...")
-	testCtx, testCancel := context.WithTimeout(context.Background(), serverTimeout+30*time.Second)
-	testCmd := exec.CommandContext(testCtx, tempPath, "check-version")
-	testCmd.Env = os.Environ() // Preserve environment variables
-	testErr := testCmd.Run()
-	testCancel()
-	if testErr != nil {
-		if removeErr := os.Remove(tempPath); removeErr != nil {
-			logger.WithError(removeErr).Warn("Failed to remove temporary file after validation failure")
-		}
-		return fmt.Errorf("new agent executable is invalid: %w", testErr)
-	}
-	logger.Debug("New executable validation passed")
-
-	// Verify the downloaded binary version matches expected version.
-	// The binary only exposes --version (cobra's version flag); there is no
-	// "version" subcommand, and asking for one silently skipped this check.
-	logger.Debug("Verifying downloaded binary version...")
-	versionCtx, versionCancel := context.WithTimeout(context.Background(), versionCheckTimeout)
-	versionCmd := exec.CommandContext(versionCtx, tempPath, "--version")
-	versionCmd.Env = os.Environ()
-	versionOutput, versionErr := versionCmd.CombinedOutput()
-	versionCancel()
-	if versionErr == nil {
-		versionStr := ""
-		if m := agentVersionOutputRe.FindStringSubmatch(string(versionOutput)); len(m) >= 2 {
-			versionStr = m[1]
-		}
-
-		switch {
-		case versionStr == "":
-			logger.Debug("Could not parse version from downloaded binary (non-critical)")
-		case versionStr != newVersion:
-			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-				"expected": newVersion,
-				"actual":   versionStr,
-			})).Warn("Downloaded binary version mismatch - this may indicate server issue, but proceeding")
-			// Prefer what the binary reports over what the server advertised.
-			newVersion = versionStr
-		default:
-			logger.WithField("version", versionStr).Debug("Downloaded binary version verified")
-		}
-	} else {
-		logger.WithError(versionErr).Debug("Could not verify binary version (non-critical)")
+	newVersion, err = validateNewAgent(tempPath, newVersion, signed)
+	if err != nil {
+		return err
 	}
 
 	// Windows: os.Rename cannot overwrite a running .exe (file locked by SCM).
@@ -356,6 +343,47 @@ func updateAgent() error {
 	return nil // Unreachable, but satisfies function signature
 }
 
+func validateNewAgent(tempPath, newVersion string, signed bool) (string, error) {
+	// Verify the new executable works and check its version.
+	// Bounded: this contacts the server, and a hang here strands the host with
+	// the backup taken and the replacement not yet renamed into place.
+	logger.Debug("Validating new executable...")
+	testCtx, testCancel := context.WithTimeout(context.Background(), serverTimeout+30*time.Second)
+	testCmd := exec.CommandContext(testCtx, tempPath, "check-version")
+	testCmd.Env = os.Environ() // Preserve environment variables
+	testErr := testCmd.Run()
+	testCancel()
+	if testErr != nil {
+		if removeErr := os.Remove(tempPath); removeErr != nil {
+			logger.WithError(removeErr).Warn("Failed to remove temporary file after validation failure")
+		}
+		return newVersion, fmt.Errorf("new agent executable is invalid: %w", testErr)
+	}
+	logger.Debug("New executable validation passed")
+
+	// The binary only exposes --version (cobra's version flag); there is no
+	// "version" subcommand, and asking for one silently skipped this check.
+	versionCtx, versionCancel := context.WithTimeout(context.Background(), versionCheckTimeout)
+	versionCmd := exec.CommandContext(versionCtx, tempPath, "--version")
+	versionCmd.Env = os.Environ()
+	versionOutput, versionErr := versionCmd.CombinedOutput()
+	versionCancel()
+	reported := ""
+	if m := agentVersionOutputRe.FindStringSubmatch(string(versionOutput)); versionErr == nil && len(m) >= 2 {
+		reported = m[1]
+	}
+	switch {
+	case reported == newVersion:
+	case signed:
+		_ = os.Remove(tempPath)
+		return newVersion, fmt.Errorf("update refused: the binary reports version %q but is signed as %s", reported, newVersion)
+	case reported != "":
+		logger.WithField("expected", logutil.Sanitize(newVersion)).WithField("actual", logutil.Sanitize(reported)).Warn("Downloaded binary version mismatch - this may indicate server issue, but proceeding")
+		newVersion = reported
+	}
+	return newVersion, nil
+}
+
 // serviceName is the Windows service name. Declared here rather than in the
 // windows-only file because the update path builds PowerShell referencing it
 // from code that compiles on every platform, and a second literal would drift.
@@ -369,6 +397,13 @@ func psQuote(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
+func writeStagedFile(path string, data []byte, perm os.FileMode) error {
+	if runtime.GOOS == "windows" {
+		return winsec.WriteNewFile(path, data)
+	}
+	return os.WriteFile(path, data, perm)
+}
+
 // updateAgentWindows handles the Windows-specific update path.
 //
 // On Windows, os.Rename cannot overwrite a running executable because the SCM
@@ -379,7 +414,7 @@ func psQuote(s string) string {
 //  3. Launch that script detached so it outlives this process.
 //  4. Exit immediately — the script takes over.
 func updateAgentWindows(executablePath, tempPath, newVersion string) error {
-	dir, err := winsec.SecureUpdateDir()
+	dir, err := winsec.SecureAgentDir("update")
 	if err != nil {
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to prepare update directory: %w", err)
@@ -411,7 +446,7 @@ try {
 }
 `, serviceName, psQuote(tempPath), psQuote(executablePath), serviceName, psQuote(tempPath))
 
-	if err := os.WriteFile(psScriptPath, []byte(psScript), 0600); err != nil {
+	if err := winsec.WriteNewFile(psScriptPath, []byte(psScript)); err != nil {
 		_ = os.Remove(tempPath)
 		return fmt.Errorf("failed to write Windows update script: %w", err)
 	}
@@ -506,6 +541,7 @@ func getServerVersionInfo() (*ServerVersionInfo, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&versionInfo); err != nil {
 		return nil, fmt.Errorf("failed to decode version info: %w", err)
 	}
+	offerKeyBundle(versionInfo.KeyBundle)
 
 	return &versionInfo, nil
 }
@@ -735,21 +771,28 @@ func cleanupOldBackups(executablePath string) {
 	}
 }
 
+var updateMarkerDir = func() string {
+	if runtime.GOOS == "windows" {
+		return config.WindowsDataDir()
+	}
+	return "/etc/patchmon"
+}
+
 // checkRecentUpdate checks if we updated recently to prevent update loops
 func checkRecentUpdate() error {
-	updateMarkerPath := "/etc/patchmon/.last_update_timestamp"
-	if runtime.GOOS == "windows" {
-		updateMarkerPath = `C:\ProgramData\PatchMon\.last_update_timestamp`
-	}
+	updateMarkerPath := filepath.Join(updateMarkerDir(), ".last_update_timestamp")
 
 	// Check if marker file exists
-	info, err := os.Stat(updateMarkerPath)
+	info, err := os.Lstat(updateMarkerPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// No recent update, allow update
 			return nil
 		}
 		// Other error, allow update (non-critical)
+		return nil
+	}
+	if !ownedRegularFile(info) {
 		return nil
 	}
 
@@ -765,12 +808,8 @@ func checkRecentUpdate() error {
 
 // markRecentUpdate creates a timestamp file to mark that we just updated
 func markRecentUpdate() {
-	updateMarkerPath := "/etc/patchmon/.last_update_timestamp"
-	markerDir := "/etc/patchmon"
-	if runtime.GOOS == "windows" {
-		updateMarkerPath = `C:\ProgramData\PatchMon\.last_update_timestamp`
-		markerDir = `C:\ProgramData\PatchMon`
-	}
+	markerDir := updateMarkerDir()
+	updateMarkerPath := filepath.Join(markerDir, ".last_update_timestamp")
 
 	// SECURITY: restrictive on Unix. On Windows the mode is not applied, so
 	// the marker directory inherits the ProgramData ACL; it is a hint used to
@@ -781,18 +820,17 @@ func markRecentUpdate() {
 	}
 
 	// Create or update the timestamp file
-	file, err := os.Create(updateMarkerPath)
+	file, err := openOwnedNoFollow(updateMarkerPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		logger.WithError(err).Debug("Could not create update marker file (non-critical)")
 		return
 	}
+	// Set permissions
+	if err := file.Chmod(0644); err != nil {
+		logger.WithError(err).Debug("Could not set permissions on update marker file (non-critical)")
+	}
 	if err := file.Close(); err != nil {
 		logger.WithError(err).Debug("Could not close update marker file (non-critical)")
-	}
-
-	// Set permissions
-	if err := os.Chmod(updateMarkerPath, 0644); err != nil {
-		logger.WithError(err).Debug("Could not set permissions on update marker file (non-critical)")
 	}
 	logger.Debug("Marked recent update to prevent update loops")
 }
@@ -806,7 +844,7 @@ func restartService(_ string, _ string) error {
 	// This branch is a safety net; the primary Windows update path goes through
 	// updateAgentWindows() before restartService is ever called.
 	if runtime.GOOS == "windows" {
-		dir, dirErr := winsec.SecureUpdateDir()
+		dir, dirErr := winsec.SecureAgentDir("update")
 		if dirErr != nil {
 			logger.WithError(dirErr).Error("Failed to prepare update directory for restart script")
 			os.Exit(0)
@@ -820,7 +858,7 @@ Start-Sleep -Seconds 2
 Start-Service -Name '%s'
 Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 `, serviceName, serviceName)
-		if err := os.WriteFile(psScriptPath, []byte(psScript), 0600); err != nil {
+		if err := winsec.WriteNewFile(psScriptPath, []byte(psScript)); err != nil {
 			logger.WithError(err).Error("Failed to write Windows restart script")
 			os.Exit(0)
 			return nil
@@ -844,6 +882,11 @@ Remove-Item -Path $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyConti
 
 	if runtime.GOOS == "darwin" {
 		launchdRestartSelf()
+		return nil
+	}
+
+	if useHelper() {
+		restartViaHelper(ctx)
 		return nil
 	}
 

@@ -102,7 +102,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection.
-- **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, packages need permission to view packages, and Docker results appear only when the Docker module is enabled. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
+- **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
 
 ---
 
@@ -177,11 +177,11 @@ The settings menu groups pages into four sections, and only shows the pages your
 1. **User Management**: your own profile (everyone), users and roles, and social/SSO authentication
 2. **Host Management**: host groups (`can_manage_hosts`) and agent update behaviour
 3. **Integrations**: API integrations (auto-enrolment tokens) and AI Terminal
-4. **Server**: server URL, environment variables, branding, server version, and metrics
+4. **Server**: server URL, environment variables, branding, server version, metrics, and licence
 
 Some pages with more than one part, such as **Users** and **Roles** or **Agent Updates** and **Agent Version**, also show those parts as tabs at the top of the page.
 
-Some items only appear depending on your deployment or your edition. For example, **Server URL**, **Environment**, **Server Version** and **Metrics** are only shown on the self-hosted version, and features like **Roles** (custom RBAC), **Branding**, and **AI Terminal** are gated by the corresponding capability modules on paid tiers.
+Some items only appear depending on your deployment. For example, **Server URL**, **Environment**, **Server Version** and **Metrics** are only shown on the self-hosted version. **Roles**, **Branding** and **AI Terminal** are part of every edition, including Community.
 
 ---
 
@@ -190,7 +190,7 @@ Some items only appear depending on your deployment or your edition. For example
 | Page | Path | Purpose | Required permission |
 |---|---|---|---|
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
-| Roles | `/settings/roles` | Create and edit custom RBAC roles (Plus tier) | `can_manage_settings` + `rbac_custom` module |
+| Roles | `/settings/roles` | Create and edit custom RBAC roles | `can_manage_settings` |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
 | Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
 | OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on | `can_manage_settings` |
@@ -198,12 +198,13 @@ Some items only appear depending on your deployment or your edition. For example
 | Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
 | Agent Version | `/settings/agent-version` | Check and manage bundled agent binary versions | `can_manage_settings` |
 | API integrations | `/settings/integrations` | Auto-enrolment tokens, Proxmox LXC, getHomepage, etc. | `can_manage_settings` |
-| AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist (Max tier) | `can_manage_settings` + `ai` module |
+| AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist | `can_manage_settings` |
 | Server URL | `/settings/server-url` | Protocol, host, and port agents use to connect back | `can_manage_settings` |
 | Environment | `/settings/environment` | Read and edit server environment variables from the UI | `can_manage_settings` |
-| Branding | `/settings/branding` | Upload custom logo and favicon (Plus tier) | `can_manage_settings` + `custom_branding` module |
+| Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
 | Server Version | `/settings/server-version` | Show the running version; check for updates | `can_manage_settings` |
 | Metrics | `/settings/metrics` | Control the optional telemetry opt-in | `can_manage_settings` |
+| Licence | `/settings/licence` | Edition, licence status, limits and usage; add, renew or remove a licence | `can_manage_license` |
 
 Notifications, alert channels, alert settings, and patch management policies live outside the Settings area in 2.0, see [Where alerts and patch policies live](#where-alerts-and-patch-policies-live) below.
 
@@ -228,12 +229,11 @@ Users also get a one-click button to create an auto-enrolment-style API token sc
 #### Roles
 
 **Path:** `/settings/roles`
-**Requires:** `rbac_custom` module (Plus tier)
 
 The Roles editor is where custom roles are authored. A role is a named bundle of permission flags:
 
 - `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`
-- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_manage_automation`, `can_manage_docker`
+- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
 - `can_use_remote_access` (SSH terminal and RDP)
 
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
@@ -249,7 +249,7 @@ Your own account settings. Every authenticated user has access. Covers:
 - **Two-Factor Authentication**: enable or disable TOTP, regenerate backup codes
 - **Trusted Devices**: list and revoke "remember this device" exemptions from MFA challenges
 - **Dashboard preferences**: light/dark mode, card layout, default landing tab
-- **Appearance**: interface style (**Classic**, the original look, or **Glass**, with frosted panels, a softly moving colour backdrop tinted by your colour theme, and gentle motion) and, in Glass, a **Reduce motion** switch that turns off its animations. Glass also respects your operating system's reduced-motion setting. Both are saved to your account, so they follow you between browsers
+- **Appearance**: interface style (**Glass**, the default, with frosted panels, a softly moving colour backdrop tinted by your colour theme, and gentle motion, or **Classic**, the original look) and, in Glass, a **Reduce motion** switch that turns off its animations. Glass also respects your operating system's reduced-motion setting. Both are saved to your account, so they follow you between browsers
 
 Password policy rules are live: you cannot save a password that fails the server's policy. Spaces at the start or end of a password are ignored, both when it is set and when you sign in, and the policy is checked on the password without them. See PatchMon Environment Variables Reference: Password Policy.
 
@@ -294,6 +294,7 @@ Controls how and when PatchMon agents talk to the server and update themselves:
 
 - **Update interval**: how often agents perform a check-in (default: 60 minutes); hosts with the WebSocket channel open pick up interval changes live. From v2.0.3 each tick is a hash-gated check-in: the agent ships content hashes per section, and the server only requests full content for sections whose hash has changed. Steady-state cycles are a few KB instead of a few MB.
 - **Auto-update behaviour**: global on/off for automatic agent binary updates. Per-host overrides live on the host detail page.
+- **Disable apt download retries**: on by default. On apt-based hosts (Debian, Ubuntu and derivatives) running agent 2.1.8 or later, PatchMon patch runs call `apt-get upgrade` and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`, so apt does not retry a failed or redirected download. This protects patch runs against CVE-2026-109518; you still need to update `apt` itself. Turn it off only if your mirrors are unreliable: with retries off, a transient download failure fails the patch run instead of being retried. Connected agents receive a change straight away and every agent picks up the current value when it starts, replacing any per-host `apt.disable_retries` in `config.yml`. `apt-get update`, dry runs and manual or unattended-upgrades runs are not affected. The compliance scanner install always runs with retries off, whatever this setting says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
 - **Signup enabled**: whether the first-time setup wizard still serves the initial-admin endpoint.
 
 #### Agent Version
@@ -339,7 +340,7 @@ The profile uses the server URL from **Settings → Server URL** and your **Igno
 #### AI Terminal
 
 **Path:** `/settings/ai-terminal`
-**Requires:** `ai` module (Max tier)
+**Requires:** `can_manage_settings`
 
 Configure the AI provider used by the in-browser SSH terminal's assist feature. Supported providers: OpenAI, Anthropic, Google Gemini, OpenRouter. Credentials are encrypted at rest using `AI_ENCRYPTION_KEY` (see Environment Variables Reference). The page includes a "Test connection" button so you can confirm the key works before saving.
 
@@ -376,9 +377,9 @@ Full reference: PatchMon Environment Variables Reference.
 #### Branding
 
 **Path:** `/settings/branding`
-**Requires:** `custom_branding` module (Plus tier)
+**Requires:** `can_manage_settings`
 
-Upload a custom logo and favicon. The assets are stored in the database and served via `GET /api/v1/settings/logos/{type}`, so they live through container restarts without a persistent volume. Both dark-mode and light-mode variants can be uploaded separately. The read path is public (so the login page can show your branding before the user authenticates) but upload/reset are gated behind the `custom_branding` module.
+Upload a custom logo and favicon. The assets are stored in the database and served via `GET /api/v1/settings/logos/{type}`, so they live through container restarts without a persistent volume. Both dark-mode and light-mode variants can be uploaded separately. The read path is public, so the login page can show your branding before the user authenticates.
 
 Logos can be PNG, JPEG or SVG, up to 5 MB. SVG files are cleaned on upload: scripts, event handlers, embedded HTML, animation elements, external links and editor metadata (for example Inkscape or Illustrator data) are removed, and an SVG that is not well-formed XML is rejected with "Invalid SVG file". If your logo looks different after uploading, export it again as a plain SVG.
 
@@ -389,12 +390,59 @@ Logos can be PNG, JPEG or SVG, up to 5 MB. SVG files are cleaned on upload: scri
 
 Shows the running PatchMon server version, the latest upstream version (checked daily by the `version-update-check` automation job, see Background jobs and automation), and a manual "Check for updates" button. It does not perform the upgrade. To upgrade, PatchMon is a container-image swap (see Installing PatchMon Server on Docker).
 
+The **Show GitHub Version / Release Notes on Login Screen** toggle controls the release panel on the login page. Turning it off also stops the login page from revealing the installed server version to anyone who is not signed in.
+
 #### Metrics
 
 **Path:** `/settings/metrics`
 **Hidden on:** PatchMon Cloud
 
 Opt-in anonymous telemetry. PatchMon sends a small heartbeat (server version, number of hosts, rough OS distribution) to the upstream metrics endpoint once a day. You can turn this off, regenerate your anonymous instance ID, or send a one-off payload immediately. See [Metrics and telemetry](#metrics-and-telemetry) for exactly what is sent.
+
+#### Licence {#licence}
+
+**Path:** `/settings/licence`
+**Requires:** `can_manage_license` (**Manage licence**)
+
+Shows which edition this server runs, the licence status, its limits and usage, and which modules are on. From here you add, renew or remove a PatchMon PRO licence.
+
+**What Community includes.** Without a licence PatchMon runs as **Community**: monitoring, patching and patch policies, compliance scanning, Docker, the SSH terminal and AI assist, alerts and notifications, custom roles, branding, SSO, reports, the API and integrations. Community has no host limit.
+
+**PRO modules.** The **macOS agent**, **CVE scanning** and **MSP mode** come only from a licence that includes them. Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it. PatchMon does not start patch runs, including queued and scheduled ones, on a host whose last report or check-in the licence refused.
+
+**Edition badge.** The badge next to the logo shows **PRO** when the licence holds a PRO module, including during the grace period and when it is read-only. Otherwise it shows **CE** (Community Edition).
+
+**macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers, or **Billing** in PatchMon Cloud for billing managers. Anyone else sees a message asking them to contact an administrator.
+
+The page shows:
+
+- **Status**: **Community**, **Active**, **Trial** (with days left), **Grace period**, **Read-only** or **Not valid**, with the licence ID, customer, plan, expiry date and the over-limit mode.
+- **Hosts, last 30 days**, against the host limit that applies (the lower of the licence and, in PatchMon Cloud, your plan), and each licence limit with its usage, such as **macOS agents**. CVE scanning limits are shown but not yet enforced by this version; their label says **not enforced yet**.
+- **Included usage**: allowances counted by another service, such as **CVE lookups per month**, with the amount included in the licence, how much has been used, when it resets and how far over it is. Until the service reports usage, the page says **No usage reported yet**. PatchMon never blocks on these: when CVE lookups run out, scanning and assessment keep working and only new CVE details wait for the reset.
+- The server's **install ID**, with a copy button. A licence is bound to this ID. The install fingerprint sent to the licence service also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint but not the install ID.
+- **Modules**: each module with **On**, **Read-only** or **Locked**, and where it comes from.
+
+To add a licence, use one of the two tabs:
+
+- **Online**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
+- **Offline**: offline licence files are not available yet. This version ships no offline signing key, so **Upload licence file** refuses every offline licence file; use an online licence key. **Download licence request** already works.
+
+When the server can reach the licence service and has no licence, a **Free trial** card lets you start a trial of every PRO module: enter your email address, then the 6-digit code from the email.
+
+**Remove licence** turns the PRO modules off on this server; their data is kept and core features are unaffected. For an online licence it also releases the licence so you can activate it on another server. If the licence service cannot be reached, PatchMon offers **Remove from this server only**; you may need to contact us before using that licence elsewhere.
+
+If the operator has set `PATCHMON_LICENSE_FILE`, the page shows **Supplied by PATCHMON_LICENSE_FILE** and the licence cannot be changed here. On PatchMon Cloud the page is read-only and says **Your licence is managed by PatchMon Cloud**; plan changes are made in **Billing**. See the Operator Guide, *PatchMon Environment Variables Reference*, *18. Licensing*.
+
+**When a licence ends.** After the expiry date the licence enters its grace period and everything keeps working. When grace ends, PRO modules turn **Read-only**: nothing is deleted and core features are unaffected, and the licence's limits no longer apply. Macs that are already enrolled keep reporting, but new Macs cannot enrol and Macs cannot be patched.
+
+**Over a limit.** A licence counts as a seat every host active in the last 30 days (a pending host counts from when it was created), plus any deleted machine that reported in the last 30 days. Re-enrolling a deleted machine within those 30 days does not take a new seat. A host that has not reported for 30 days (or a pending host older than 30 days) gives up its seat; when it reports again it needs a free seat, like a new host. What happens over a limit depends on the licence's over-limit mode, shown on the page:
+
+| Mode | New hosts | Existing hosts |
+|---|---|---|
+| **Warn and keep enrolling** | Accepted. A banner tells users with **Manage licence** how far over the limit you are. | Keep working |
+| **Block new hosts** | Refused with HTTP 402 (`host_limit_reached`, or `module_limit_reached` for a module limit such as macOS agents) | Keep working |
+
+Remove hosts you no longer use, or contact us to raise the limit. On PatchMon Cloud, the host limit of your plan always refuses new hosts once reached.
 
 ---
 
@@ -403,7 +451,7 @@ Opt-in anonymous telemetry. PatchMon sends a small heartbeat (server version, nu
 In 1.4.x these lived inside Settings. In 2.0 they've moved to more natural homes:
 
 - **Alerts (Open alerts, History)**: `/reporting` → **Alerts** tab
-- **Alert Lifecycle** `/reporting` → **Alert Lifecycle** tab (retention, auto-resolve, cleanup jobs) → **Alert Lifecycle** tab (requires `alerts_advanced` module, Plus tier)
+- **Alert Lifecycle**: `/reporting` → **Alert Lifecycle** tab (retention, auto-resolve, cleanup jobs)
 - **Destinations** (SMTP, webhook, ntfy): `/reporting` → **Destinations** tab
 - **Event Rules** (routing alerts to destinations): `/reporting` → **Event Rules** tab
 - **Delivery Log**: `/reporting` → **Delivery Log** tab
@@ -430,9 +478,9 @@ docker compose restart server
 
 Most Environment page settings (rate limits, password policy, lockout and session timeouts, body limits) are re-resolved on every request and don't require a restart. The confirmation shown after saving tells you which case you are in.
 
-#### "Branding / AI Terminal / Roles is greyed out"
+#### "A Mac cannot enrol" or "the Licence page is missing"
 
-These are paid-tier features. Self-hosted users on the free tier see them in the sidebar but can't click through; clicking redirects to an upgrade page. If you're on a paid tier and still see them as locked, click **Settings → My Profile → Subscription** to confirm the module is listed under your enabled modules.
+macOS agents need a licence with the macOS module; see [Licence](#licence). The **Licence** page only appears for roles with `can_manage_license` (**Manage licence**), which `superadmin` and `admin` have by default.
 
 ---
 
@@ -516,8 +564,8 @@ If you have no groups yet, this section is empty. Create groups first from **Set
 
 Two toggles:
 
-- **Docker**: enables container, image, volume, and network discovery via the Docker socket. Requires the `docker` module on your plan.
-- **Compliance**: enables OpenSCAP CIS benchmark scanning. Requires the `compliance` module on your plan.
+- **Docker**: enables container, image, volume, and network discovery via the Docker socket.
+- **Compliance**: enables OpenSCAP CIS benchmark scanning.
 
 These toggles write the initial `docker_enabled` / `compliance_enabled` state on the host record. The agent picks them up on its first connection and updates `config.yml` accordingly. If you're not sure, leave them off; you can switch them on later from the Host Detail → Integrations tab. See [Enabling Docker Integration](#enabling-docker-integration).
 
@@ -553,6 +601,8 @@ The Windows command must be run in an **elevated PowerShell** (Run as Administra
 
 #### macOS hosts (alpha) {#adding-a-macos-host}
 
+Macs need a PatchMon PRO licence with the macOS module. Without it, PatchMon refuses to create the Mac's host record and shows a message that this needs the macOS agent module, with a link to **Licence** settings for users who can manage the licence. See [Licence](#licence).
+
 For a Mac, step 3 shows three install methods instead of one command. The wizard starts waiting for the agent as soon as this step opens and moves on by itself when the agent connects, so you do not need to copy anything to reach the waiting screen.
 
 **Installer package.** Click **Download PatchMon Agent.pkg** and open it on the Mac. It installs the agent and the PatchMon Agent menu bar app. Then click **Get enrolment code**:
@@ -567,7 +617,7 @@ To move an enrolled Mac to another server or host record, use **Re-enrol…** in
 
 An enrolment code needs the host's plaintext API key, so it is only available while the key is on screen: in the wizard straight after the host is created, or in **Deploy Agent** after **Regenerate**. Without it the section reads "An enrolment code needs this host's API key, which is only available straight after the host is created. Regenerate the credentials to get a code." If the server has no installer package, the download says so; use the Terminal method instead.
 
-**Terminal.** Copy the command and run it in Terminal on the Mac. It asks for an administrator password and installs the agent without the menu bar app. Like the other install commands it is valid for 5 minutes.
+**Terminal.** Copy the command and run it in Terminal on the Mac. It asks for an administrator password and installs the agent, plus the menu bar app when the server has the installer package. If the package is missing or fails its signature checks, the agent is still installed and the script says why the app was not. Like the other install commands it is valid for 5 minutes.
 
 **Fleet / MDM.** For many Macs, create a direct host auto-enrolment token and download its macOS configuration profile (see [macOS configuration profiles](#macos-configuration-profile)). Deploy the profile and the package through your MDM, or install the package silently with `sudo installer -pkg PatchMonAgent.pkg -target /`.
 
@@ -773,10 +823,10 @@ The tab strip is context-aware. Some tabs only appear under certain conditions:
 | **Notes** | Yes | Free-text notes. |
 | **Integrations** | Yes | Per-host Docker / Compliance toggles. |
 | **Reporting** | Conditional | Hidden when global alerts are off. |
-| **Docker** | Conditional | Only when the host has reported a working Docker integration. Gated by the `docker` module; shows a PLUS badge if your plan doesn't have it. |
-| **Patching** | Yes | Gated by the `patching` module; shows a tier badge if your plan doesn't have it. |
-| **Compliance** | Conditional | Only when the host has reported the compliance integration. Gated by the `compliance` module. |
-| **Terminal** | Yes | Browser-based SSH. Windows hosts need OpenSSH Server enabled. Gated by the `ssh_terminal` module. |
+| **Docker** | Conditional | Only when the host has reported a working Docker integration. |
+| **Patching** | Yes | |
+| **Compliance** | Conditional | Only when the host has reported the compliance integration. |
+| **Terminal** | Yes | Browser-based SSH. Windows hosts need OpenSSH Server enabled. |
 | **RDP** | Windows hosts only | Browser-based RDP via Guacamole. Gated by the `rdp` module. |
 
 Each tab below is described as what you see and what you can do.
@@ -912,8 +962,6 @@ Sub-tabs: **Stacks**, **Containers**, **Images**, **Volumes**, **Networks**. Eac
 
 The containers and images lists show an update status for each row, and users with `can_manage_hosts` get a **Check for updates** button that runs the image update check on this host straight away. See [Image Update Checks](#image-update-checks).
 
-Requires the `docker` module to be enabled on your plan. Plans without the module show a tier badge on the tab and an upgrade prompt inside.
-
 ### Patching
 
 Per-host patch run history and trigger point. Shows:
@@ -923,15 +971,11 @@ Per-host patch run history and trigger point. Shows:
 - Inline output for completed runs.
 - The **Patch all** button at the top of the Host Detail page is the quick way to start a new run scoped to this host.
 
-Requires the `patching` module. The tab displays a tier badge when unavailable.
-
 ### Compliance (conditional)
 
 Appears when the compliance integration has been set up and at least one scan has run. Shows the latest benchmark results, failed rules with remediation guidance, and history. The agent installs OpenSCAP automatically when the integration is enabled; this tab surfaces that install's progress plus scan output.
 
 On a Mac the tab shows NIST mSCP results. There is no scanner to install, the profile picker lists the mSCP baselines (CIS Level 1 and 2 via the NIST mSCP mapping, NIST 800-53r5, NIST 800-171, CMMC, DISA STIG), and results are report-only.
-
-Requires the `compliance` module.
 
 ### Terminal
 
@@ -944,7 +988,7 @@ Browser-based SSH session to the host, proxied through the agent. No inbound por
 
 On a Mac the connection form shows a **Connecting to a Mac** panel: turn on Remote Login, enable the agent's SSH proxy, and sign in with your macOS user name. See [Web SSH Terminal](#web-ssh-terminal).
 
-Gated by the `ssh_terminal` module. The agent-side `ssh-proxy-enabled` switch in `config.yml` must also be on. This is **not** a UI toggle, due to its security implications. See the SSH section of Agent Configuration Reference.
+The agent-side `ssh-proxy-enabled` switch in `config.yml` must be on. This is **not** a UI toggle, due to its security implications. See the SSH section of Agent Configuration Reference.
 
 On Windows hosts the tab connects to the Windows OpenSSH Server, which is not enabled by default. See [Windows hosts](#web-ssh-terminal-windows).
 
@@ -1106,7 +1150,7 @@ Once the group is empty, return to **Settings → Host Groups** and delete it.
 
 #### On the Hosts page
 
-The Hosts search and its **Filters**, **Columns**, grouping and **Hide Stale** controls sit in the top header (on a phone, in a row under the page name). On a wider screen the search starts as a compact **Search hosts** button: click it to expand the box, which pushes the other controls to the right. It stays open while a search is active and closes again when you click away with the box empty or press Escape.
+The Hosts search and its **Filters**, **Columns**, grouping, **Hide Stale** and **Export** controls sit in the top header (on a phone, in a row under the page name). On a wider screen the search starts as a compact **Search hosts** button: click it to expand the box, which pushes the other controls to the right. It stays open while a search is active and closes again when you click away with the box empty or press Escape.
 
 1. Click **Filters** in the header. A filters popover opens under the button.
 2. Open the **Host Group** dropdown. It lists every group plus an **Ungrouped** option.
@@ -1117,7 +1161,34 @@ Each active filter is shown as a chip above the table (for example `Group: Produ
 
 You can also deep-link by visiting `/hosts?group=<groupId>`; group-clicks from other parts of the UI (for example the Host Groups page's host count badge) do exactly this.
 
-Every filter on the Hosts page is kept in the address bar: the search box, Host Group, Reporting, Connection, Operating System and OS Version, the grouping, **Hide Stale**, and the column sort. Reloading the page, using the browser's back and forward buttons, or sharing or bookmarking the link brings back the same view. Filters left at their default are not added to the address.
+Every filter on the Hosts page is kept in the address bar: the search box, Host Group, Reporting, Connection, Operating System and OS Version, the column filters, the grouping, **Hide Stale**, and the column sort. Reloading the page, using the browser's back and forward buttons, or sharing or bookmarking the link brings back the same view. Filters left at their default are not added to the address.
+
+#### Filtering by column
+
+Most column headers on the Hosts table have a small funnel next to the column name. Click it to filter that column; the filter runs on the server, so it covers every host in your inventory, not just the page on screen.
+
+- **Value columns** (Group, OS, OS version, Agent, Config version, SSG version, Auto-update, Reboot, Integrations) open a list of the values your hosts actually have, most common first, with a host count beside each. Tick one or more values to show hosts with any of them. Type in the search box to find a value that is not in the first 50. **(Blanks)** matches hosts with no value, and **No group** in the Group list matches hosts that are in no group.
+- **Text columns** (Name, Hostname, IP address, Notes) take a "contains" search. Hostname, IP address and Notes also offer **Only (blanks)**.
+- **Reporting** and **WebSocket** offer the same choices as the Reporting and Connection filters in the **Filters** popover, with a host count next to each choice. They use each agent's live connection. While either filter is applied, the list refreshes when the number of connected agents changes and at least every 30 seconds while the tab is visible; when showing all hosts it refreshes once a minute instead, not when the count changes. Between refreshes the result can briefly differ from the status pills while an agent connects or drops.
+
+Filters on different columns combine (a host must match all of them), and the counts in each list already take your other filters into account. A filled funnel marks a column with an active filter, and each one also appears as a chip above the table, for example `OS: Ubuntu, Debian`. Click **Clear** in the funnel, the chip, or **Clear all** to remove it.
+
+Column filters are not available on a phone, where the table is shown as cards; their chips still appear and can be removed there. Uptime, Updates, Security and Last update have no column filter yet: use the dashboard cards or the **Needs Updates** stat for those.
+
+#### Exporting the host list
+
+Click **Export** in the header to download the hosts as a CSV file named `patchmon-hosts-<date>.csv`. The export:
+
+- includes every host matching your current search and filters, across all pages, not just the rows on screen,
+- keeps your current sort order,
+- contains the columns you have made visible, in the same order (the selection checkbox and actions column are left out),
+- writes counts as numbers, groups and integrations as a `;` separated list, and Last update as an ISO 8601 timestamp.
+
+Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so that a spreadsheet application does not run them as formulas. The file is UTF-8 with a byte order mark so that Excel shows non-English characters correctly.
+
+#### Scrolling the table
+
+The column headers stay in place while you scroll down the Hosts table. When the table is wider than the window, a scrollbar runs along the bottom of the table and a soft shadow appears on the side that has more columns; scroll sideways with the scrollbar, a trackpad, or Shift and the mouse wheel. The other tables in PatchMon behave the same way.
 
 #### Grouping the table
 
@@ -1511,22 +1582,15 @@ Patching in 2.0 is a first-class module rather than a side-feature. Runs are per
 
 ---
 
-### Module Gate
+### Availability
 
-Both halves of the feature are gated by a capability module. If the module is not enabled on your plan, the relevant UI appears locked with an "Upgrade required" placeholder and the corresponding API routes reject the request.
-
-| UI area | Required module |
-|---|---|
-| Patching dashboard, Runs & History, trigger a patch run, approve, stop, retry | `patching` |
-| Policies tab, policy assignments, exclusions, scheduled runs | `patching_policies` |
-
-Fleet-wide the Patching page is hidden from the sidebar when `patching` is not enabled. The Policies tab inside the page is shown with a tier badge when `patching` is enabled but `patching_policies` is not.
+Patching and patch policies are part of every edition, including Community. Patching Macs needs a PatchMon PRO licence with the macOS module; without it, a patch run on a Mac is refused with HTTP 402. See [Licence](#licence).
 
 ---
 
 ### Who Can Use It
 
-Patching uses two RBAC permissions on top of the module gate:
+Patching uses two RBAC permissions:
 
 | Action | Permission | Route pattern |
 |---|---|---|
@@ -1727,18 +1791,28 @@ Windows hosts are patched from the same places as Linux hosts: Host Detail, the 
 | Windows Updates: cumulative, security, .NET, definition, driver and optional updates, and feature upgrades | The Windows Update Agent on the host, from the host's configured update source (Microsoft Update or WSUS) | Source **Windows Update** |
 | Applications that winget can upgrade | winget, by the app's exact winget Id | Source **winget** |
 | Applications found only in the registry | Nothing | **Not patchable** |
-| Microsoft Store apps | Nothing: they update through the Microsoft Store | The available update, with a **Microsoft Store app** badge; not selectable |
+| Microsoft Store apps, on a host running agent 2.1.9 or later | The Microsoft Store install service on the host, asked by the agent | Source **winget**; selectable with **Patch selected** |
+| Microsoft Store apps, on a host running an older agent | Nothing | The available update, with a **Microsoft Store app** badge; not selectable |
 | Apps pinned with `winget pin` | Nothing until the pin is removed | The available update, with a **Pinned in winget** badge; not selectable |
 
 The agent reads installed applications from the Windows registry and matches them against winget. PatchMon only ever asks winget to upgrade a package by its exact winget Id. An app that winget has no match for has no Id, so there is no safe way to tell winget which package to upgrade. These apps still report their available version, but they cannot be selected; the tooltip reads "Not patchable: this app was not found in winget. Update it with its own updater." Use the vendor's updater or your software deployment tool for them.
 
 Hosts without winget (it ships with the App Installer package, which Windows Server 2019 and 2022, Server Core and LTSC editions often do not have) list every app as Not patchable. Windows Updates still patch. Windows Server 2025 includes winget as standard.
 
-**Microsoft Store apps** (apps installed from the Store or as MSIX packages) keep showing their available update, but cannot be patched: "Microsoft Store app: updates through the Microsoft Store". The agent runs as the Local System account, and winget run as Local System only updates the machine's staged copy of a Store app, never the copy each user runs, so an upgrade would report success and change nothing. Let the Microsoft Store update them, or manage them with your Store or Intune policy.
+**Microsoft Store apps** (apps installed from the Store or as MSIX packages) are not upgraded with winget, because winget run as the Local System account only updates the machine's staged copy, never the copy each user runs. On a host running agent 2.1.9 or later the agent asks the Microsoft Store install service to update the app instead, waits for it to finish and checks the installed version. This works when automatic Store updates are turned off by policy. Select Store apps individually with **Patch selected**; **Patch all** leaves them out. In a run, Store apps are updated after the apps winget upgrades, and App Installer (the package that contains winget) goes last.
+
+Agent 2.1.9 and later also read the host's Microsoft Store update queue, so a Store app with an update waiting there is listed with an update available even when winget does not know about it, including apps installed for a single user. Windows' own scheduled Store scan fills the queue; the agent only reads it and never starts a scan or a download. Apps listed only from the queue show no available version, because the Store does not say which version it will install.
+
+- If a user is signed in, the update is installed for them and the item ends **Installed** with "Updated through the Microsoft Store".
+- If nobody who has the app is signed in, the Store stages the new version for the whole machine and each user gets it the next time they sign in. The item ends **Installed** with "Updated through the Microsoft Store; each user gets the new version at their next sign-in".
+- If the Store has no update for the app, the item ends **Not applicable** with "No Microsoft Store update available".
+- If the Store reports an error, pauses the update (for example on a metered connection) or does not finish within 30 minutes, the item ends **Failed** with the Store's error code where there is one. A timed-out update may still finish later.
+
+On a host running an older agent, Store apps keep showing their available update with a **Microsoft Store app** badge and cannot be selected: "Microsoft Store app: update the PatchMon agent on this host to v2.1.9 or later to patch it".
 
 **Pinned apps.** An app you have pinned on the host with `winget pin add` also keeps showing its update, with a **Pinned in winget** badge, and cannot be selected: "Pinned with winget pin; remove the pin on the host to update it". Pinned apps are left out of Patch all. Remove the pin (`winget pin remove`) and wait for the next report to patch it.
 
-If you select a Store app or a pinned app anyway, for example from an out-of-date page, the wizard refuses the run and lists the app with the same reason.
+If you select a pinned app, or a Store app on a host with an older agent, anyway, for example from an out-of-date page, the wizard refuses the run and lists the app with the same reason.
 
 Windows Update rows also carry badges: **Security**, **Optional**, **Driver** and **Feature upgrade**.
 
@@ -1747,7 +1821,7 @@ Windows Update rows also carry badges: **Security**, **Optional**, **Driver** an
 On a Windows host the wizard shows two scope boxes, both ticked by default. At least one must stay ticked:
 
 - **Windows Updates**: installs every pending Windows update except drivers, optional updates and feature upgrades.
-- **Applications (winget)**: upgrades each app that winget reports an upgrade for, one at a time.
+- **Applications (winget)**: upgrades each app that winget reports an upgrade for, one at a time. Microsoft Store apps are not included; select them with **Patch selected**.
 
 Patch all checks the host again when the run starts, so it installs whatever is pending at that moment, not what was pending when the run was queued or validated. Approving a validated Patch all works the same way.
 
@@ -1757,7 +1831,7 @@ To keep something out of Patch all on one host, hide the update in Windows (hidd
 
 ##### Validate first
 
-Windows supports a dry run for both **Patch selected** and **Patch all**, so the wizard offers the **Validate** step for both. A dry run searches Windows Update and asks winget whether an upgrade is available. Nothing is downloaded or installed. Each item ends **Would install**, with its expected restart behaviour, **Not applicable**, or **Skipped** when it could not be installed as things stand: a Microsoft Store app, an app pinned in winget, an update that needs user input, or an update that cannot install until the host has restarted. You can validate up to 100 packages per Windows host in one run.
+Windows supports a dry run for both **Patch selected** and **Patch all**, so the wizard offers the **Validate** step for both. A dry run searches Windows Update and asks winget whether an upgrade is available. Nothing is downloaded or installed. A dry run does not contact the Microsoft Store, so a selected Store app ends **Would install** with "Microsoft Store update would be requested" (or **Skipped** if no Store package on the host matches it); the real run reports **Not applicable** if the Store turns out to have no update. Each item ends **Would install**, with its expected restart behaviour, **Not applicable**, or **Skipped** when it could not be installed as things stand: an app pinned in winget, an update that needs user input, or an update that cannot install until the host has restarted. You can validate up to 100 packages per Windows host in one run.
 
 Approve the result as you would on Linux. When you approve a validated **Patch selected** run, only the items that would install are carried into the real run.
 
@@ -1773,7 +1847,7 @@ Run Detail shows an **Updates** card above the terminal, with one row per update
 | **Already installed** | Installed before the run reached it, for example by Windows' own automatic updates. |
 | **Would install** | Dry run only: this would be installed. |
 | **Not applicable** | No longer offered by Windows Update (installed, superseded or withdrawn), no upgrade available, or an app installed for a single user (see below). |
-| **Skipped** | The run was stopped, the run time limit was reached, a restart is needed before more updates can install, the update needs interactive input, an earlier update in the run timed out while installing, the app was pinned with `winget pin` since the last report, or the app is a Microsoft Store app ("Microsoft Store app: it updates through the Store for each user, not as SYSTEM"). |
+| **Skipped** | The run was stopped, the run time limit was reached, a restart is needed before more updates can install, the update needs interactive input, an earlier update in the run timed out while installing, the app was pinned with `winget pin` since the last report, the app is a Microsoft Store app that matches no Store package ("Microsoft Store app: no Store package matches this winget Id"), or the host has no Microsoft Store ("Microsoft Store is not available on this host"). |
 | **Failed** / **Aborted** | The install did not succeed. The Result column has the code and a hint, for example "Application is in use: close the app and retry". |
 
 One failed item does not stop the others. The run ends **Failed** if any item failed or was aborted, and its summary lists the first few ("2 of 7 failed: ..."). Skipped items never fail a run. They are listed in the run's summary instead, for example "1 skipped: 7zip.7zip (pinned in winget)", and a run whose only non-successful items were skipped ends **Completed** with that summary shown as a note.
@@ -1802,6 +1876,7 @@ Restart the host when it suits you. If a restart is still pending from an earlie
 | Downloading the run's Windows Updates | 60 minutes, or 180 minutes when a feature upgrade is included |
 | Installing one Windows Update | 180 minutes, or 240 minutes for a feature upgrade |
 | Upgrading one app with winget | 30 minutes |
+| Updating one Microsoft Store app | 30 minutes |
 
 A step that runs out of time says so. Windows usually carries on installing an update in the background after its install step times out, so the agent then asks Windows about that update once a minute for up to 10 minutes:
 
@@ -1813,6 +1888,8 @@ Stopping the run during those 10 minutes ends the check straight away. The limit
 ##### Apps installed for a single user
 
 The agent runs as the Local System account, so winget acts on apps installed for all users. An app installed for one user only cannot be upgraded by the agent: it ends **Not applicable** with "Not found for the system account: the app is probably installed for a single user, which the agent cannot upgrade". Upgrade it from that user's session, or reinstall it for all users.
+
+An app installed as 32-bit on 64-bit Windows stays 32-bit: when its programs are 32-bit and it is installed under `Program Files (x86)`, the agent asks winget for the 32-bit installer. If the new version has no 32-bit installer, the app is left as it is and ends **Not applicable** with "Installed as 32-bit, but the new version has no 32-bit installer: not upgraded, so a 64-bit copy is not installed alongside it". To move such an app to 64-bit, uninstall it and install the 64-bit build.
 
 ##### WSUS-managed hosts
 
@@ -1830,7 +1907,7 @@ The terminal pane on Run Detail shows Windows Update and winget progress instead
 
 #### macOS patching (alpha) {#macos-patching}
 
-macOS hosts are patched from the same places as other hosts: Host Detail, the Packages page and the Patch wizard. macOS support is in alpha.
+macOS hosts are patched from the same places as other hosts: Host Detail, the Packages page and the Patch wizard. macOS support is in alpha and needs a PatchMon PRO licence with the macOS module; see [Licence](#licence).
 
 ##### What can be patched
 
@@ -1840,7 +1917,7 @@ macOS hosts are patched from the same places as other hosts: Host Detail, the Pa
 | Homebrew casks | `brew upgrade --cask`, run as the prefix owner | Casks that install through a macOS installer package are report-only; pinned casks are skipped |
 | Apple updates that need no restart (for example Safari or Command Line Tools) | `softwareupdate --install <label> --agree-to-license` | Installing accepts Apple's licence terms on your behalf |
 | macOS updates that need a restart | Nothing | Report-only: install them from System Settings or your MDM |
-| Mac App Store apps | `mas update <app ID>`, run as the user logged in at the Mac's screen | Experimental. Only when `mas` is installed and that user is signed in to the App Store; otherwise report-only |
+| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Experimental. Only when the PatchMon Agent package is installed and the logged-in user is an administrator signed in to the App Store; otherwise report-only. Optionally, the agent installs downloads macOS will not let `mas` install (see *App Store apps*) |
 
 Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
 
@@ -1850,13 +1927,44 @@ When a cask has the same name as an installed formula, the cask is listed as `<t
 
 App Store apps carry an **App Store** badge on the Packages page and on the package's own page. An app whose name clashes with a Homebrew package or Apple update is listed as `<name> (App Store)`. Whether an app is outdated comes from Apple's App Store lookup, which a Mac's administrator can turn off; with it off, App Store apps are listed but never shown as outdated. An app whose newer version needs a later macOS is listed with a note and is not counted as outdated.
 
-When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when mas is installed and signed in on the Mac. Otherwise, update these apps through the App Store." Without `mas`, the run skips each app with `update via the App Store (mas not installed or not signed in)`. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
+When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when the PatchMon Agent package is installed and an administrator is logged in at the Mac and signed in to the App Store. Otherwise, update these apps through the App Store." When that is not the case, the run prints one line saying why, reports each App Store app as skipped with the same reason, and still counts the Homebrew and Apple updates it installed. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
+
+**Installing App Store updates that macOS refuses.** On current macOS, `mas` can download an App Store update but macOS may not let it install it; the run then reports the app as skipped with "macOS did not let mas install the update; ...". The agent can install those downloads itself when both lines below are in `/etc/patchmon/policy.yaml` on the Mac (the file must be owned by root and not writable by group or others):
+
+```yaml
+macos_mas_drop_root: true
+macos_appstore_install: true
+```
+
+`macos_mas_drop_root` runs `mas` as the logged-in user instead of as root. `macos_appstore_install` has no effect without it, and the run output says so.
+
+- **New Macs:** when the agent's service is installed on a Mac that has no `/etc/patchmon/policy.yaml` (by the PatchMon Agent package, the install script, or `sudo patchmon-agent service install`), a file containing exactly these two lines is written, so this is on. The same happens when the service is installed again on a Mac that still has no policy file.
+- **Macs already running the agent:** an agent that only updates itself never writes the file, so these Macs keep today's behaviour (both off) until an administrator adds the two lines, with `sudo` (for example `sudo nano /etc/patchmon/policy.yaml`), keeping the file owned by root.
+- **Turning it off:** set both to `false` in `/etc/patchmon/policy.yaml` (or remove the two lines). Do not delete the file to turn it off: installing the package again would write it back with both on. The agent reads the file at the start of every patch run.
+
+With both on, the agent keeps a copy of the package `mas` downloads and checks, in a folder only root can use, that:
+
+- Apple signed it for the Mac App Store and Gatekeeper accepts it as coming from the Mac App Store
+- it is for the same app (bundle ID and name) as the one installed and strictly newer than the installed version, so it can never downgrade the app (it must also not be older than the version the patch run planned)
+- it runs no installer scripts and contains nothing but the app, with no setuid or special files, and there is enough free disk space to unpack it
+- the app inside carries Apple's Mac App Store code signature for that bundle ID and the package's version
+- the App Store receipt is signed by Apple's Mac App Store receipt certificate, is a production receipt, and names exactly that app's App Store ID, bundle ID and version
+
+It then removes write access for groups and others from the new app, puts it, with its App Store receipt, in place of the app in `/Applications` in one step, checks that the app now in place is the one it verified and reports the expected version, and restores the previous version if not. It never runs Apple's `installer`. Only apps installed directly in `/Applications` and owned by root, as the App Store installs them, are updated this way. A check that fails before the swap leaves the app unchanged and the run reports which check failed.
+
+If the agent ever finds an app it should not delete in its working folder `/private/var/db/patchmon/appstore` (for example a previous version it could not put back), it keeps it in a `kept-` folder there, and every later run with this setting prints "An earlier App Store install kept an app it would not delete in <folder>; check it and remove that directory" until an administrator removes the folder.
+
+If the app itself is open when its update starts (helpers such as login items do not count), the agent asks before anything is downloaded. The logged-in user sees a dialog titled "PatchMon", with the app's icon where the agent can find it, saying "An update for <App> is ready to install. <App> needs to quit first." with the buttons **Quit <App> and Update** and **Later**. **Quit <App> and Update** asks the app to quit, as if the user had chosen Quit (it may ask to save documents), waits up to 60 seconds and then downloads and installs the update. **Later**, no answer within 10 minutes, or an app that is still open skips the app for this run, and nothing is downloaded. The agent never force-quits an app. macOS may ask the user to allow the request to control the app the first time; if the user does not allow it, the app stays open and is skipped as still open after 60 seconds.
+
+If the app was open when its update started and is no longer running when the agent has finished with it, the agent opens it again as the logged-in user, whatever the outcome: after the update is installed, and also when the update was skipped or failed after the app had quit, or the patch run was stopped. If opening it fails, the run says so and the update's result is unchanged. An app that was not open when its update started is never opened, and an app the user kept open (for example by choosing **Later**) is left as it is.
+
+If the user opens the app again while it downloads, Apple's App Store may show its own prompt ("“<App>” cannot be open during installation...") with **Cancel** and **Continue**. **Continue** quits the app and the update is installed; **Cancel** skips the app (see the table below). If the app was open when the update started, the agent opens it again afterwards as described above. If the agent finds the app open again after the download, it shows its own prompt as above.
 
 The agent never runs Homebrew as root. Casks that run an installer package ask for an administrator, which the prefix owner cannot provide, so the agent leaves them alone.
 
 ##### Patch all
 
-Patch all upgrades every outdated Homebrew formula and cask except pinned and installer-package casks, installs every Apple update that needs no restart, and updates every outdated App Store app (when `mas` is ready). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
+Patch all upgrades every outdated Homebrew formula and cask except pinned and installer-package casks, installs every Apple update that needs no restart, and updates every outdated App Store app (when App Store updates can run on that Mac). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
 
 ##### Validate first
 
@@ -1878,9 +1986,36 @@ Each package ends with a line the server uses to fill in the run's affected pack
 | `requires a restart; install it from System Settings` | A macOS update that restarts the Mac |
 | `Homebrew is not usable: …` | No Homebrew at `/opt/homebrew` or `/usr/local`, or its prefix is owned by root |
 | `upgrade did not complete` | Homebrew ran but the package is still outdated |
-| `could not confirm the upgrade` | The agent could not read the inventory after upgrading |
-| `update via the App Store (mas not installed or not signed in)` | An App Store app, and `mas` is missing or the logged-in user is not signed in to the App Store |
-| `mas update failed: …` | `mas` ran but returned an error |
+| `could not confirm upgrade` | The agent could not read the inventory after upgrading |
+| `App Store updates need the latest PatchMon Agent package installed` | The agent was installed without the package (script-only install) or from a package older than this feature. Install the current `PatchMonAgent.pkg` |
+| `App Store updates need a user logged in at the Mac` | Nobody is logged in at the screen |
+| `App Store updates need an administrator to be logged in` | The user logged in at the screen is a standard user. App Store updates run only for administrators |
+| `App Store updates need the agent to run as root` | The agent is not running as its LaunchDaemon |
+| `App Store updates are off because the bundled mas failed its integrity check` | The agent's `mas`, or a directory above it, is not owned by root, is a symlink, can be written by a group or by others (including through an access control list), or `mas` is not signed by PatchMon. The agent log has the detail; reinstall the package |
+| `update via the App Store (mas not installed or not signed in)` | Reported by older agents |
+| `mas update failed: …` | `mas` ran but returned an error, for example because the user is not signed in to the App Store. This counts as a failed run |
+| `the App Store would not download this app for the signed-in Apple Account, …` | Usually the app is installed but is not in the purchases of the Apple Account signed in at the Mac, for example apps that came with the Mac or were installed from another account. Open the app's page in the App Store once with that account to get it, or update it from the account that owns it. If the account does own it, check it is fully signed in to the App Store. Not counted as a failure |
+| `the user chose Cancel when the App Store asked to quit <App>` | The app was open, and the user chose **Cancel** in Apple's prompt asking to quit it for the update. Update the app later. Not counted as a failure |
+| `macOS did not let mas install the update; the App Store installs it when automatic updates are on …` | macOS refused to let `mas` install this update, so it is left to the App Store. When the agent can read the setting, the message says whether automatic updates are on; if they are off, turn them on in App Store settings or update the app there. Not counted as a failure |
+| `the agent did not install the App Store package: …` | `macos_appstore_install` is on, but the agent could not prepare the install, for example because the app is not directly in `/Applications`, is not owned by root, or is installed more than once. Not counted as a failure |
+| `the agent did not capture the App Store package mas downloaded` | macOS removed the download before the agent kept a copy, or `mas` did not download one. Run the patch again. Not counted as a failure |
+| `the App Store package could not be handed to the agent: …` | The copy of the download did not reach the agent whole, was too large, or there was not enough free disk space. Not counted as a failure |
+| `the App Store package needs more free disk space: …` | There is not enough free space to unpack the app. Free some space and run the patch again. Not counted as a failure |
+| `the agent's App Store staging directory is not safe to use: …` | `/private/var/db/patchmon/appstore` or a directory above it is not owned by root, is a symlink, or can be written by a group or by others (including through an access control list). Not counted as a failure |
+| `App Store package failed verification: …` | The downloaded package failed one of the checks listed under *App Store apps*; the message names the check. Nothing was changed. Not counted as a failure |
+| `<App> was open; the user chose Later` | The user chose **Later** in the update prompt. Not counted as a failure |
+| `<App> was open and nobody answered the update prompt within 10 minutes` | Nobody answered the prompt. Not counted as a failure |
+| `<App> was open and the agent could not ask the user to quit it…` | The prompt could not be shown or gave no answer; the message may add the reason. Not counted as a failure |
+| `<App> was open and the request to quit it failed: …` | The agent could not run the request to quit the app as the logged-in user. Not counted as a failure |
+| `<App> was still open 60 seconds after the user chose to quit it` | The app did not quit, for example because it was waiting for the user to save a document, or because the user did not allow the request to control it. Not counted as a failure |
+| `<App> was opened again before the update could be installed` | The app was started again after it quit. Not counted as a failure |
+| `… changed after the update started; nothing was changed` or `… changed while it was being replaced; nothing was changed` | The app in `/Applications` was moved or replaced during the run. Not counted as a failure |
+| `… changed while it was being replaced; the app that was there was moved back to …` or `… is kept in …` | The app in `/Applications` was replaced at the moment of the swap and the agent could not undo the swap; the message says where the app it found there is now. Counted as a failed run |
+| `the new version did not pass its checks after it was put in place …` | The agent put back the previous version, or, when it could not, the message says which `kept-` folder holds the previous version. Counted as a failed run |
+| `the agent could not install the App Store package: …` | An unexpected error before the app was replaced; nothing in `/Applications` changed. Not counted as a failure |
+| `the run was stopped before the update was put in place` | The patch run was stopped while the agent was preparing the install; nothing in `/Applications` changed. Once the swap has started the agent finishes it and its checks, even if the run is stopped. Not counted as a failure |
+| `the patch run's time limit was reached before this app was updated` or `… before the update was put in place` | The patch run hit its time limit (for example during a long download) before this app was updated; nothing in `/Applications` changed. Run the patch again. Not counted as a failure |
+| `the App Store download collector had already stopped; …` | The part of the agent that keeps a copy of the download allows 40 minutes for the download after the update prompt; the download took longer, or it failed. Not counted as a failure |
 | `no App Store ID; update via the App Store` | The agent could not read the app's App Store ID |
 | `App Store update requires macOS …` | The newer version needs a later macOS than the Mac runs |
 | `App Store version check is low confidence for this app` | Apple's answer may describe another platform's version, so the app is not treated as outdated |
@@ -1896,7 +2031,7 @@ PatchMon never restarts a Mac. After a real run the agent sends a fresh inventor
 There are two ways into patching from the left-hand navigation:
 
 1. **Patching** (top-level sidebar item): the fleet-wide view. This is the page described in [Running a Patch](#running-a-patch), [Patch Policies and Scheduling](#patch-policies-and-scheduling), and [Patch History and Live Logs](#patch-history-and-live-logs).
-2. **Hosts → *select a host* → Patching tab**: the per-host view. Start a **Patch all** run for that host, watch its packages list, open any previous patch run for this host. The tab is hidden when the `patching` module is disabled.
+2. **Hosts → *select a host* → Patching tab**: the per-host view. Start a **Patch all** run for that host, watch its packages list, open any previous patch run for this host.
 
 You can also enter the Patching UI from:
 
@@ -1936,7 +2071,7 @@ See [Running a Patch](#running-a-patch) for the step-by-step operator walkthroug
 
 This page walks you through starting a patch run from the PatchMon web UI, from the initial click through dry-run validation, approval and live log streaming, to the final "patched" state. Everything here happens in the browser against a logged-in session.
 
-Assumes you have the `patching` module enabled and the `can_manage_patching` permission. If the action buttons are missing, see [Patching Overview](#patching-overview) for the permission matrix.
+Assumes you have the `can_manage_patching` permission. If the action buttons are missing, see [Patching Overview](#patching-overview) for the permission matrix.
 
 ---
 
@@ -2160,7 +2295,7 @@ PatchMon allows one queued, validating or running patch run per host at a time, 
 
 ### Related Documentation
 
-- [Patching Overview](#patching-overview): the three core concepts, module gates, and supported OS coverage.
+- [Patching Overview](#patching-overview): the three core concepts, availability, and supported OS coverage.
 - [Patch Policies and Scheduling](#patch-policies-and-scheduling): control when approved runs actually fire.
 - [Patch History and Live Logs](#patch-history-and-live-logs): the Runs & History table, filtering, and deeper dive into the live log stream.
 - Managing the PatchMon Agent: agent CLI, service management, and troubleshooting connection issues.
@@ -2177,18 +2312,16 @@ This page walks through the policy model, how effective policies are resolved, t
 
 ---
 
-### Module Gate and Permissions
+### Permissions
 
-Patch policies are gated by the `patching_policies` capability module, which is separate from the base `patching` module. A deployment with `patching` enabled but not `patching_policies` can still trigger patch runs; they just run immediately and cannot be scheduled through a policy.
+Patch policies are part of every edition, including Community.
 
-| Action | Required module | Required permission |
-|---|---|---|
-| View policies and their assignments | `patching_policies` | `can_view_hosts` |
-| Create, edit, delete policies | `patching_policies` | `can_manage_patching` |
-| Add or remove policy assignments (host / host group) | `patching_policies` | `can_manage_patching` |
-| Add or remove host exclusions | `patching_policies` | `can_manage_patching` |
-
-If `patching_policies` is not enabled, the **Policies** tab on the Patching page is shown with an "Upgrade required" placeholder and a tier badge.
+| Action | Required permission |
+|---|---|
+| View policies and their assignments | `can_view_hosts` |
+| Create, edit, delete policies | `can_manage_patching` |
+| Add or remove policy assignments (host / host group) | `can_manage_patching` |
+| Add or remove host exclusions | `can_manage_patching` |
 
 ---
 
@@ -2429,6 +2562,8 @@ The table has eight columns on desktop:
 
 On mobile (<768px) the table collapses into per-run cards with the same information stacked vertically. Actions sit at the bottom of each card as full-width buttons.
 
+Long package names in the desktop **Type** column are shortened with an ellipsis to keep the other columns readable. Hover over the name to see the full package name.
+
 #### Pagination and page size
 
 The table is paginated server-side via `GET /patching/runs?limit=<N>&offset=<M>`. The default is 25 rows per page. You can change the page size to 50, 100, or 200 from the dropdown at the bottom; your choice is remembered in `localStorage` under `patching-runs-limit`.
@@ -2625,8 +2760,6 @@ The PatchMon agent includes an optional **Docker integration** that discovers co
 
 This page covers what the integration does, how to enable it per host from the PatchMon UI, what the agent needs on the host, how `config.yml` reflects the toggle, and what to check when the integration doesn't report.
 
-**Module gate:** The Docker views (`/docker/*` routes, Docker tabs on Host Detail) require the `docker` module to be enabled on your plan. Plans without the module show a tier badge on the Docker tab and an upgrade prompt when you navigate to `/docker`.
-
 **Permission required:** `can_manage_hosts` to toggle the integration; `can_view_hosts` to see the resulting inventory.
 
 ### What the Integration Does
@@ -2770,7 +2903,8 @@ If the file still shows `docker: false`, the **Apply** button wasn't clicked or 
 
 ```bash
 ls -l /var/run/docker.sock
-sudo docker ps        # agent runs as root, so sudo mimics its view
+sudo docker ps        # as root; on a converted Linux host the agent runs as patchmon
+id patchmon           # on a converted host "docker" must be listed (allow_docker_socket: true)
 ```
 
 If the socket is missing, Docker isn't installed or isn't running. Install / start Docker and watch the next report.
@@ -2798,10 +2932,6 @@ Back in the UI, on the Host Detail page, click **Fetch Report**. The agent colle
 #### 6. Refresh integration status
 
 On the **Integrations** tab, the **Refresh Status** button asks the agent to report its current integration readiness state. Useful after installing Docker, fixing socket permissions, or starting the Docker service.
-
-#### 7. Module gate
-
-If the Docker tab shows a tier badge instead of content, the `docker` module is not enabled on your plan. Contact your PatchMon administrator to enable it on the subscription plan.
 
 ### Related Pages
 
@@ -3082,27 +3212,19 @@ Compliance scanning evaluates your hosts against published security benchmarks: 
 
 Scanning is performed by the PatchMon agent on each host, not by the server. The agent runs the scanner locally, parses the output, and submits structured results back to the server via `POST /api/v1/compliance/scans`. The server aggregates the data into dashboards and rule views.
 
-This page covers the overall model: what the scanners are, how SSG content is delivered in 2.0, the module gate, and the permission matrix. For walkthroughs of actually running scans and reading results, see [Running Compliance Scans](#running-compliance-scans) and [Results and Remediation](#results-and-remediation).
+This page covers the overall model: what the scanners are, how SSG content is delivered in 2.0, and the permission matrix. For walkthroughs of actually running scans and reading results, see [Running Compliance Scans](#running-compliance-scans) and [Results and Remediation](#results-and-remediation).
 
 ---
 
-### Module Gate
+### Availability
 
-All compliance UI and API routes are gated by the `compliance` capability module. Some plans (smaller tiers) do not include compliance at all; on those plans the **Security Compliance** sidebar item is hidden and the corresponding API endpoints return 403.
-
-| UI area | Required module |
-|---|---|
-| Security Compliance page (all tabs) | `compliance` |
-| Host Detail → Compliance tab | `compliance` |
-| Compliance-related per-host settings (mode, scanner toggles, default profile) | `compliance` |
-
-If the module is disabled, the Host Detail page shows an "Upgrade required" placeholder in the Compliance tab and the dashboard hides compliance cards.
+Compliance scanning is part of every edition, including Community.
 
 ---
 
 ### Permission Matrix
 
-Compliance uses three RBAC permissions on top of the module gate. Each API route applies a specific combination:
+Compliance uses three RBAC permissions. Each API route applies a specific combination:
 
 | Action | Required permission | Example route |
 |---|---|---|
@@ -3254,7 +3376,7 @@ There are three ways in:
 
 1. **Security Compliance** (top-level sidebar): the fleet-wide view. Five tabs: Overview (dashboard), Hosts (per-host table with scan controls), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content).
 2. **Hosts → select a host → Compliance tab**: per-host drill-down with the same scan controls, latest scan summary, rule breakdown by status / severity / section, and a per-rule remediation action.
-3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied. Hidden when the `compliance` module is disabled.
+3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied.
 
 The top of every compliance view has five status cards: Total hosts, Compliant, Warning, Critical, Never scanned. Clicking "Never scanned" filters the Hosts tab to just the never-scanned subset so you can fix coverage gaps.
 
@@ -3301,7 +3423,7 @@ The `GET /compliance/scans/stalled` endpoint lets you see which scans are about 
 
 ## Chapter 15: Running Compliance Scans {#running-compliance-scans}
 
-This page covers how to trigger a compliance scan, watch it progress, cancel it if needed, and set up scheduled scans across the fleet. All actions are from the web UI; everything runs against a logged-in session with the `compliance` module enabled.
+This page covers how to trigger a compliance scan, watch it progress, cancel it if needed, and set up scheduled scans across the fleet. All actions are from the web UI; everything runs against a logged-in session.
 
 You need `can_manage_compliance` to trigger, cancel, or install scanners; `can_view_reports` to watch progress without changing anything; and `can_manage_hosts` to change per-host compliance mode or scanner toggles.
 
@@ -3520,16 +3642,18 @@ If the status panel shows **Partial Installation**, some scanners are present an
 
 When the server is upgraded to a newer PatchMon version with newer bundled SSG content, existing hosts may still have older content cached locally.
 
-You do not normally need to do anything. A daily check compares each host's reported SSG version against the version bundled with the server and pushes an upgrade to any host that is behind, so the fleet converges on its own within a day of a server upgrade.
+You do not normally need to do anything. The server compares each compliance-enabled host's reported SSG version with the version bundled on the server and pushes an upgrade to any host that is behind. It does this when the host's agent connects (30 to 90 seconds after), at server startup, and once a day, so after a server upgrade the fleet normally converges within minutes. A host must have the OpenSCAP scanner installed to be included.
+
+On the host's **Compliance** tab, **SSG content on this host** is the version the agent last reported; "(synced from PatchMon)" means it came from this server rather than the OS package. When it is older than the server's copy, the tab also shows **SSG bundled on server** and a warning.
 
 To push it to one host sooner:
 
-1. Call `POST /api/v1/compliance/upgrade-ssg/{hostId}` (requires the `can_manage_compliance` permission). The server enqueues an `ssg_upgrade` task and the agent downloads the current `ssg-*-ds.xml` for its OS from the server.
+1. Call `POST /api/v1/compliance/upgrade-ssg/{hostId}` (requires the `can_manage_compliance` permission). The server enqueues an `ssg_upgrade` task and the agent downloads the current `ssg-*-ds.xml` for its OS from the server. If an upgrade for that host is already waiting or running, the reply says "SSG upgrade already queued" and gives that job's `jobId`; an earlier upgrade that failed does not block a new one.
 2. Poll `GET /api/v1/compliance/ssg-upgrade-job/{hostId}` for `waiting`, `active`, or `completed` with a message.
 
 Re-running **Install Scanner** from Host Detail also re-syncs content from the server as part of the install.
 
-The Compliance Settings page always shows the currently-active server-side SSG version under **OpenSCAP Content → SSG *x.y.z***.
+The Compliance Settings page always shows the server's own SSG version under **OpenSCAP Content → Bundled on server: SSG *x.y.z***. That is what the server offers to hosts, not what any one host has installed.
 
 ---
 
@@ -3571,7 +3695,7 @@ Server-side scan triggers are not individually rate-limited beyond the general-a
 
 ### Related Documentation
 
-- [Compliance Overview](#compliance-overview): module gate, permissions, scanner architecture, bundled SSG content.
+- [Compliance Overview](#compliance-overview): availability, permissions, scanner architecture, bundled SSG content.
 - [Results and Remediation](#results-and-remediation): what to do with scan results once they land.
 - Docker Monitoring: the Docker integration you need for Docker Bench scans.
 - Managing the PatchMon Agent: diagnostics and the Apply Pending Config flow used to push compliance settings.
@@ -3813,7 +3937,7 @@ A typical compliance cycle in PatchMon looks like:
 
 ### Related Documentation
 
-- [Compliance Overview](#compliance-overview): scanner architecture, permissions, module gate.
+- [Compliance Overview](#compliance-overview): scanner architecture, permissions, availability.
 - [Running Compliance Scans](#running-compliance-scans): triggering, cancelling, scheduling, stuck-scan handling.
 - Docker Monitoring: the Docker integration prerequisite for Docker Bench scans.
 - Alerts and Notifications: routing `compliance_scan_completed` and `compliance_scan_failed` events to your destinations.
@@ -3882,7 +4006,7 @@ Alerts are managed from **Reporting** in the main navigation. The page has a fix
 |-----|---------|
 | **Overview** | Dashboards: alerts by severity, volume trend, alerts by type, recent alerts, responder workload, deliveries by destination |
 | **Alerts** | The filterable table of open and historical alerts |
-| **Alert Lifecycle** | Per-type configuration (gated by the `alerts_advanced` module) |
+| **Alert Lifecycle** | Per-type configuration |
 | **Destinations** | Notification destinations (SMTP, webhook, ntfy, internal) |
 | **Event Rules** | Routing rules that fan events out to destinations |
 | **Scheduled Reports** | Cron-scheduled fleet reports delivered to destinations |
@@ -3973,7 +4097,7 @@ The number of selected alerts is shown on the left. Use the checkbox in the tabl
 
 ### Per-alert-type configuration
 
-Each alert type has its own row in **Reporting → Alert Lifecycle**. This tab is gated by the `alerts_advanced` module; plans without it show an upgrade prompt here.
+Each alert type has its own row in **Reporting → Alert Lifecycle**.
 
 Each row exposes:
 
@@ -4913,9 +5037,9 @@ If a saved model has since been retired by its provider, PatchMon uses that prov
 
 Pick one provider per PatchMon deployment. To change providers, edit the AI settings. The API key is cleared automatically when you switch, and you'll be asked to enter a new one for the new provider.
 
-### Module gate
+### Availability
 
-The AI assistant is part of the **ai** capability module (also referred to as **ai_assist** in some settings). If your subscription does not include the AI module, the settings page is visible but cannot be enabled. Ask your account administrator if the AI features are missing entirely from your instance.
+The AI assistant is part of every edition, including Community. You supply your own provider API key.
 
 ### Permissions
 
@@ -5121,6 +5245,7 @@ Organisation-wide control.
 | `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping |
 | `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO (the provider and role mapping also need `can_manage_superusers`), AI, alert config, enrollment tokens |
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
+| `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence, and start a trial. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_export_data` | Export Data | Download and export data and reports |
 
 > **Billing:** On PatchMon Cloud there is also a `can_manage_billing` permission that governs access to the Billing page. On self-hosted instances this permission exists in the schema but the Billing page is not enabled by default.
@@ -5140,8 +5265,6 @@ Each column header also shows an `n/N` counter showing the number of permissions
 ### Creating a Custom Role
 
 Custom roles let you tailor the permission set beyond the built-in five.
-
-> **Availability:** The **Add Role** button is only shown when the `rbac_custom` module is enabled on your PatchMon deployment. On self-hosted installs this module is typically enabled by default; on PatchMon Cloud it depends on your plan. If you don't see **Add Role** and the URL `https://patchmon.example.com/settings/roles` shows a "Not Available" screen, the module isn't enabled on your plan.
 
 To create one:
 
@@ -5275,6 +5398,12 @@ Effects:
 - The user's row is shown with a red **Inactive** badge in the users table.
 - A sign-in attempt with a wrong password gets the usual `Invalid credentials` message. Only someone who enters the account's correct password is told `Account is disabled`, so the message cannot be used to find out which accounts exist.
 
+Restrictions:
+
+- You cannot deactivate your own account.
+- You cannot deactivate or demote the last active `superadmin`, and if there are no active superadmins you cannot deactivate or demote the last active `admin` (`Cannot deactivate or demote the last active superadmin` / `... admin`).
+- These checks cover changes made here and through the user-management API. When SSO role sync is on, a user's role follows their identity provider groups at each SSO sign-in instead; see the operator guide's *Group-to-Role Mapping* section.
+
 To re-enable: edit and tick **Active** again.
 
 #### Deleting a User
@@ -5332,7 +5461,7 @@ Before a role can be deleted, reassign every user who holds it. Use **Settings �
 
 #### "Cannot delete the last superadmin user" / "Cannot delete the last admin user"
 
-At least one `superadmin` must always exist. If there are no superadmins at all, at least one `admin` must exist. Create a replacement first (and sign in as them to confirm the login works) before deleting the final one.
+At least one `superadmin` must always exist. If there are no superadmins at all, at least one `admin` must exist. Create a replacement first (and sign in as them to confirm the login works) before deleting the final one. The same rule applies to deactivating or demoting the last one. If administrator access has been lost entirely, see the operator guide's *Recovering administrator access* section.
 
 #### User's old role is still in effect after I changed it
 
@@ -5340,11 +5469,10 @@ Changing a role revokes all existing sessions, but the user's browser may still 
 
 #### "Add User" / "Add Role" button is missing
 
-Three possible causes:
+Two possible causes:
 
 1. **Your role doesn't have `can_manage_settings` or `can_view_users`.** Check `/settings/users`: if the page is empty or you get a Forbidden, your role lacks the view permission.
 2. **OIDC role sync is on.** See [When OIDC Role Sync Is Enabled](#when-oidc-role-sync-is-enabled).
-3. **The `rbac_custom` module is not enabled.** This only affects the **Add Role** button on the Roles tab. Custom role creation is a gated feature. The **Add User** button on the Users tab is always available when the other two conditions are met.
 
 ---
 

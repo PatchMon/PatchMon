@@ -35,7 +35,7 @@ var reportCmd = &cobra.Command{
 	Short: "Report system and package information to server",
 	Long:  "Collect and report system, package, and repository information to the PatchMon server.",
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 
@@ -71,10 +71,7 @@ func collectReportData() (*collectedReport, error) {
 	runtime.GC()
 
 	systemDetector := system.New(logger)
-	packageMgr := packages.New(logger, packages.CacheRefreshConfig{
-		Mode:   cfgManager.GetPackageCacheRefreshMode(),
-		MaxAge: cfgManager.GetPackageCacheRefreshMaxAge(),
-	})
+	packageMgr := packages.New(logger, cacheRefreshConfig())
 	packageMgr.SetAPKSecDBEnabled(cfgManager.GetAPKSecDBEnabled())
 	packageMgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
 	repoMgr := repositories.New(logger)
@@ -207,6 +204,7 @@ func collectReportData() (*collectedReport, error) {
 		ExecutionTime:          executionTime,
 		NeedsReboot:            needsReboot,
 		RebootReason:           rebootReason,
+		InstallWarning:         installWarning(),
 		PackageManager:         detectedPackageMgr,
 		AgentExecutionMs:       &executionMs,
 	}
@@ -331,8 +329,10 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 		}).Info("PatchMon agent update detected")
 
 		logger.Info("Automatically updating PatchMon agent to latest version...")
-		if deferred, err := updateAgentUnlessPatching(); err != nil {
-			logger.WithError(err).Warn("PatchMon agent update failed, but data was sent successfully")
+		if deferred, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+			logger.WithField("reason", err.Error()).Info("PatchMon agent update not applied")
+		} else if err != nil {
+			logger.WithError(err).Warn("PatchMon agent update failed; the agent keeps running its current version, and data was sent successfully")
 		} else if !deferred {
 			logger.Info("PatchMon agent update completed successfully")
 			// updateAgent() will exit the process after restart, so we won't reach here
@@ -373,8 +373,10 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 					"latest":  versionInfo.LatestVersion,
 				}).Info("Update available, automatically updating...")
 
-				if deferred, err := updateAgentUnlessPatching(); err != nil {
-					logger.WithError(err).Warn("PatchMon agent update failed, but data was sent successfully")
+				if deferred, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+					logger.WithField("reason", err.Error()).Info("PatchMon agent update not applied")
+				} else if err != nil {
+					logger.WithError(err).Warn("PatchMon agent update failed; the agent keeps running its current version, and data was sent successfully")
 				} else if !deferred {
 					logger.Info("PatchMon agent update completed successfully")
 					// updateAgent() will exit after restart, so this won't be reached
@@ -712,16 +714,17 @@ func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 			ComplianceHash: complianceHash,
 		},
 		Metrics: models.PingMetrics{
-			CPUCores:     intPtr(payload.CPUCores),
-			CPUModel:     strPtrIfNonEmpty(payload.CPUModel),
-			RAMInstalled: float64Ptr(payload.RAMInstalled),
-			SwapSize:     float64Ptr(payload.SwapSize),
-			DiskDetails:  payload.DiskDetails,
-			SystemUptime: strPtrIfNonEmpty(payload.SystemUptime),
-			BootTime:     payload.BootTime,
-			LoadAverage:  payload.LoadAverage,
-			NeedsReboot:  boolPtr(payload.NeedsReboot),
-			RebootReason: strPtrIfNonEmpty(payload.RebootReason),
+			CPUCores:       intPtr(payload.CPUCores),
+			CPUModel:       strPtrIfNonEmpty(payload.CPUModel),
+			RAMInstalled:   float64Ptr(payload.RAMInstalled),
+			SwapSize:       float64Ptr(payload.SwapSize),
+			DiskDetails:    payload.DiskDetails,
+			SystemUptime:   strPtrIfNonEmpty(payload.SystemUptime),
+			BootTime:       payload.BootTime,
+			LoadAverage:    payload.LoadAverage,
+			NeedsReboot:    boolPtr(payload.NeedsReboot),
+			RebootReason:   strPtrIfNonEmpty(payload.RebootReason),
+			InstallWarning: payload.InstallWarning,
 		},
 		AgentExecutionMs: payload.AgentExecutionMs,
 		HostID:           payload.HostID,

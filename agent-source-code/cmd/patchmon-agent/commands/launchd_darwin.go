@@ -45,6 +45,9 @@ func launchdInstall() error {
 	if err := checkTrustedPath(macAgentBinary, fileOwnerUID); err != nil {
 		return fmt.Errorf("refusing to install the service: %w", err)
 	}
+	if err := macos.CheckRootOnlyChain(context.Background(), macAgentBinary); err != nil {
+		return fmt.Errorf("refusing to install the service: %w", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(launchdLogPath), 0o750); err != nil {
 		return err
 	}
@@ -62,6 +65,24 @@ func launchdInstall() error {
 	}
 	_, err := launchctl("bootstrap", "system", launchdPlistPath)
 	return err
+}
+
+// launchdMigratePlist adds keys newer agents write to a plist an older agent
+// installed. launchd reads it at the next bootstrap; the running job is not reloaded.
+func launchdMigratePlist() {
+	current, err := os.ReadFile(launchdPlistPath)
+	if err != nil {
+		return
+	}
+	updated, ok := migrateLaunchdPlist(current, macAgentBinary)
+	if !ok {
+		return
+	}
+	if err := writeRootFile(launchdPlistPath, updated, 0o644); err != nil {
+		logger.WithError(err).Warn("Could not add AssociatedBundleIdentifiers to the LaunchDaemon plist")
+		return
+	}
+	logger.Info("Added AssociatedBundleIdentifiers to the LaunchDaemon plist")
 }
 
 func launchdUninstall() error {

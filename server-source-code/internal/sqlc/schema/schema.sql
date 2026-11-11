@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     can_manage_automation BOOLEAN NOT NULL DEFAULT false,
     can_use_remote_access BOOLEAN NOT NULL DEFAULT false,
     can_manage_billing BOOLEAN NOT NULL DEFAULT false,
+    can_manage_license BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
 );
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS settings (
     compliance_scan_interval INTEGER NOT NULL DEFAULT 1440,
     package_cache_refresh_mode TEXT NOT NULL DEFAULT 'always',
     package_cache_refresh_max_age INTEGER NOT NULL DEFAULT 60,
+    apt_disable_retries BOOLEAN NOT NULL DEFAULT true,
     github_repo_url TEXT NOT NULL DEFAULT 'https://github.com/PatchMon/PatchMon.git',
     ssh_key_path TEXT,
     repository_type TEXT NOT NULL DEFAULT 'public',
@@ -267,7 +269,9 @@ CREATE TABLE IF NOT EXISTS hosts (
     identity_prev_fingerprint TEXT,
     identity_fingerprint_changed_at TIMESTAMP(3),
     identity_conflict_at TIMESTAMP(3),
-    enrolment_machine_id TEXT
+    enrolment_machine_id TEXT,
+    install_warning TEXT,
+    license_refused_platform TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_hosts_machine_id
@@ -611,6 +615,77 @@ CREATE TABLE IF NOT EXISTS release_notes_acceptances (
     version TEXT NOT NULL,
     accepted_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(user_id, version)
+);
+
+-- install_state
+CREATE TABLE IF NOT EXISTS install_state (
+    id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    setup_completed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- install_identity
+CREATE TABLE IF NOT EXISTS install_identity (
+    id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    install_id UUID NOT NULL,
+    first_seen_at TIMESTAMP(3) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- license_state
+CREATE TABLE IF NOT EXISTS license_state (
+    id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    revision BIGINT NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'none',
+    token TEXT,
+    doc_issued_at TIMESTAMP(3),
+    high_water_at TIMESTAMP(3),
+    clock_high_water_at TIMESTAMP(3),
+    licence_key_enc TEXT,
+    licence_key_hint TEXT,
+    activation_id TEXT,
+    activation_token_enc TEXT,
+    next_refresh_at TIMESTAMP(3),
+    last_refresh_attempt_at TIMESTAMP(3),
+    last_refresh_ok_at TIMESTAMP(3),
+    last_refresh_error TEXT,
+    refresh_failures INTEGER NOT NULL DEFAULT 0,
+    refresh_blocked_reason TEXT,
+    server_notices JSONB,
+    env_file_mtime TIMESTAMP(3),
+    trial_request_id TEXT,
+    trial_request_expires_at TIMESTAMP(3),
+    trial_email TEXT,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_by_user_id TEXT
+);
+
+-- license_documents
+CREATE TABLE IF NOT EXISTS license_documents (
+    doc_id TEXT PRIMARY KEY,
+    licence_id TEXT NOT NULL,
+    kid TEXT NOT NULL,
+    token TEXT NOT NULL,
+    source TEXT NOT NULL,
+    issued_at TIMESTAMP(3) NOT NULL,
+    expires_at TIMESTAMP(3) NOT NULL,
+    received_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- license_seat_ledger
+CREATE TABLE IF NOT EXISTS license_seat_ledger (
+    machine_key TEXT PRIMARY KEY,
+    first_seen_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TIMESTAMP(3) NOT NULL,
+    last_host_id TEXT
+);
+
+-- license_pool_usage
+CREATE TABLE IF NOT EXISTS license_pool_usage (
+    limit_key TEXT PRIMARY KEY,
+    included INTEGER,
+    used INTEGER NOT NULL,
+    reset_at TIMESTAMP(3),
+    reported_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- audit_logs

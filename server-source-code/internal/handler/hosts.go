@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -205,15 +207,6 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		complianceOnDemandOnly = false
 	}
 
-	// Enforce host limit if a package is applied.
-	if entry := hostctx.EntryFromContext(r.Context()); entry != nil && entry.MaxHosts != nil {
-		count, countErr := h.hosts.Count(r.Context())
-		if countErr == nil && count >= *entry.MaxHosts {
-			Error(w, http.StatusForbidden, "Host limit reached for this host's package")
-			return
-		}
-	}
-
 	machineID := "pending-" + uuid.New().String()
 	host := newPendingHost(req.FriendlyName, machineID, apiID, apiKeyHash)
 	host.DockerEnabled = req.DockerEnabled != nil && *req.DockerEnabled
@@ -221,6 +214,14 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	host.ComplianceOnDemandOnly = complianceOnDemandOnly
 	host.ExpectedPlatform = req.ExpectedPlatform
 	if err := h.hosts.Create(r.Context(), host); err != nil {
+		if ref, ok := license.AsRefusal(err); ok {
+			license.WriteRefusal(w, ref)
+			return
+		}
+		if errors.Is(err, license.ErrUnavailable) {
+			Error(w, http.StatusServiceUnavailable, "The licence check could not be completed. Try again shortly.")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create host")
 		return
 	}

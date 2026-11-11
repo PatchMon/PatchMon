@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Bar } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { notificationsAPI } from "../../../utils/api";
 import { decorateBarDatasets } from "../../charts/chartGradients";
 import { chartGridColor } from "../../compliance/widgets/chartOptions";
 import { useGlassSegmented } from "../../glass/useGlassSegmented";
+import CardLinkIcon from "../../ui/CardLinkIcon";
 
 const DEST_COLORS = [
 	"#3b82f6",
@@ -180,32 +180,35 @@ const DeliveryByDestination = () => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<div className="flex items-center justify-between mb-4 flex-shrink-0">
+			<div className="flex items-center justify-between mb-4 flex-shrink-0 gap-2 flex-wrap">
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 					Delivery by Destination
 				</h3>
-				<div
-					ref={periodRef}
-					className="flex gap-1 glass-segmented"
-					data-tone="soft"
-				>
-					{periodIndicator}
-					<button
-						type="button"
-						onClick={() => setPeriod("7d")}
-						data-active={period === "7d"}
-						className={`${pill_base} ${period === "7d" ? pill_active : pill_inactive}`}
+				<div className="flex items-center gap-3">
+					<div
+						ref={periodRef}
+						className="flex gap-1 glass-segmented"
+						data-tone="soft"
 					>
-						7d
-					</button>
-					<button
-						type="button"
-						onClick={() => setPeriod("30d")}
-						data-active={period === "30d"}
-						className={`${pill_base} ${period === "30d" ? pill_active : pill_inactive}`}
-					>
-						30d
-					</button>
+						{periodIndicator}
+						<button
+							type="button"
+							onClick={() => setPeriod("7d")}
+							data-active={period === "7d"}
+							className={`${pill_base} ${period === "7d" ? pill_active : pill_inactive}`}
+						>
+							7d
+						</button>
+						<button
+							type="button"
+							onClick={() => setPeriod("30d")}
+							data-active={period === "30d"}
+							className={`${pill_base} ${period === "30d" ? pill_active : pill_inactive}`}
+						>
+							30d
+						</button>
+					</div>
+					<CardLinkIcon to="/reporting?tab=log" label="View delivery log" />
 				</div>
 			</div>
 			<div className="flex-1 min-h-0">
@@ -221,13 +224,6 @@ const DeliveryByDestination = () => {
 					</div>
 				)}
 			</div>
-			<Link
-				to="/reporting?tab=log"
-				className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-			>
-				View delivery log
-				<ChevronRight className="h-4 w-4" />
-			</Link>
 		</div>
 	);
 };

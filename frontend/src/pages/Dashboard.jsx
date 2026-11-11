@@ -23,7 +23,6 @@ import {
 	AlertTriangle,
 	BarChart3,
 	CheckCircle,
-	ChevronRight,
 	Eye,
 	EyeOff,
 	Folder,
@@ -66,6 +65,7 @@ import {
 } from "../components/compliance/widgets";
 import { chartGridColor } from "../components/compliance/widgets/chartOptions";
 import OsDistributionChart from "../components/dashboard/OsDistributionChart";
+import OsDistributionPie from "../components/dashboard/OsDistributionPie";
 import SortableDashboardCard, {
 	EDIT_CONTROL_BUTTON,
 	EDIT_CONTROLS_POSITION,
@@ -82,6 +82,7 @@ import {
 	PatchRunStatusBoxes,
 	PatchRunsByType,
 } from "../components/patching/widgets";
+import { ChartCardHeader } from "../components/ui/CardLinkIcon";
 import StatPill from "../components/ui/StatPill";
 import WidgetList from "../components/ui/WidgetList";
 import { useAuth } from "../contexts/AuthContext";
@@ -233,7 +234,7 @@ const Dashboard = () => {
 	const query_client = useQueryClient();
 	const toast = useToast();
 	const { isDark, isGlass } = useTheme();
-	const { permissions, hasModule } = useAuth();
+	const { permissions } = useAuth();
 
 	// First-time setup celebration
 	useEffect(() => {
@@ -309,23 +310,6 @@ const Dashboard = () => {
 
 	const handleUpdateStatusClick = () => {
 		navigate("/hosts?filter=needsUpdates", { replace: true });
-	};
-
-	// Chart click handlers - OS distribution (bar/pie/doughnut) click navigates to hosts filtered by os_type + os_version
-	const handleOSChartClick = (_, elements) => {
-		if (elements.length > 0 && stats?.charts?.osDistribution) {
-			const elementIndex = elements[0].index;
-			const osItem = stats.charts.osDistribution[elementIndex];
-			if (osItem?.name) {
-				const params = new URLSearchParams();
-				params.set("osFilter", (osItem.os_type || osItem.name).toLowerCase());
-				if (osItem.os_version) {
-					params.set("osVersionFilter", osItem.os_version);
-				}
-				params.set("showFilters", "true");
-				navigate(`/hosts?${params.toString()}`, { replace: true });
-			}
-		}
 	};
 
 	const handleUpdateStatusChartClick = (_, elements) => {
@@ -471,10 +455,7 @@ const Dashboard = () => {
 		queryKey: ["compliance-dashboard"],
 		queryFn: () => complianceAPI.getDashboard().then((res) => res.data),
 		staleTime: 60 * 1000,
-		enabled:
-			has_view_hosts &&
-			is_any_compliance_card_enabled &&
-			hasModule("compliance"),
+		enabled: has_view_hosts && is_any_compliance_card_enabled,
 	});
 
 	// Fetch patching dashboard only when at least one patching card is enabled
@@ -486,8 +467,7 @@ const Dashboard = () => {
 		queryFn: () => patchingAPI.getDashboard(),
 		staleTime: 30 * 1000,
 		refetchInterval: 30 * 1000,
-		enabled:
-			has_view_hosts && is_any_patching_card_enabled && hasModule("patching"),
+		enabled: has_view_hosts && is_any_patching_card_enabled,
 	});
 
 	// Fetch alerting data only when at least one alerting card is enabled
@@ -833,13 +813,11 @@ const Dashboard = () => {
 		return "fullwidth"; // Default to full width
 	};
 
-	// Tailwind grid-cols classes so they are included in the bundle (2–6 columns)
 	const GRID_COLS_CLASS = {
 		2: "lg:grid-cols-2",
 		3: "lg:grid-cols-3",
 		4: "lg:grid-cols-4",
-		5: "lg:grid-cols-5",
-		6: "lg:grid-cols-6",
+		5: "md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5",
 	};
 
 	const STATS_GRID_COLS = {
@@ -1124,52 +1102,20 @@ const Dashboard = () => {
 
 			case "osDistribution":
 				return (
-					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-							OS Distribution
-						</h3>
-						<div className="relative w-full flex-1 min-h-[12rem]">
-							<div className="absolute inset-0">
-								<FitChart
-									chart={Pie}
-									data={osChartData}
-									options={chartOptions}
-									className="w-full h-full"
-								/>
-							</div>
-						</div>
-						<div
-							aria-hidden="true"
-							className="mt-3 py-2 min-h-[44px] sm:min-h-0 text-sm flex-shrink-0"
-						>
-							&nbsp;
-						</div>
-					</div>
+					<OsDistributionPie
+						distribution={stats.charts.osDistribution}
+						chart={Pie}
+						options={chartOptions}
+					/>
 				);
 
 			case "osDistributionDoughnut":
 				return (
-					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-							OS Distribution
-						</h3>
-						<div className="relative w-full flex-1 min-h-[12rem]">
-							<div className="absolute inset-0">
-								<FitChart
-									chart={Doughnut}
-									data={osChartData}
-									options={doughnutChartOptions}
-									className="w-full h-full"
-								/>
-							</div>
-						</div>
-						<div
-							aria-hidden="true"
-							className="mt-3 py-2 min-h-[44px] sm:min-h-0 text-sm flex-shrink-0"
-						>
-							&nbsp;
-						</div>
-					</div>
+					<OsDistributionPie
+						distribution={stats.charts.osDistribution}
+						chart={Doughnut}
+						options={doughnutChartOptions}
+					/>
 				);
 
 			case "osDistributionBar":
@@ -1187,9 +1133,13 @@ const Dashboard = () => {
 			case "updateStatus":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-							Update Status
-						</h3>
+						<ChartCardHeader
+							title="Update Status"
+							link={{
+								onClick: handleUpdateStatusClick,
+								label: "View hosts needing updates",
+							}}
+						/>
 						<div className="relative w-full flex-1 min-h-[12rem]">
 							<div className="absolute inset-0">
 								<FitChart
@@ -1200,14 +1150,6 @@ const Dashboard = () => {
 								/>
 							</div>
 						</div>
-						<button
-							type="button"
-							onClick={handleUpdateStatusClick}
-							className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 min-h-[44px] sm:min-h-0 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-						>
-							View hosts needing updates
-							<ChevronRight className="h-4 w-4" />
-						</button>
 					</div>
 				);
 
@@ -1226,12 +1168,6 @@ const Dashboard = () => {
 									className="w-full h-full"
 								/>
 							</div>
-						</div>
-						<div
-							aria-hidden="true"
-							className="mt-3 py-2 min-h-[44px] sm:min-h-0 text-sm flex-shrink-0"
-						>
-							&nbsp;
 						</div>
 					</div>
 				);
@@ -1727,7 +1663,6 @@ const Dashboard = () => {
 				right: isMobile ? 10 : 20,
 			},
 		},
-		onClick: handleOSChartClick,
 	};
 
 	const doughnutChartOptions = {
@@ -1756,7 +1691,6 @@ const Dashboard = () => {
 				right: isMobile ? 10 : 20,
 			},
 		},
-		onClick: handleOSChartClick,
 	};
 
 	const updateStatusChartOptions = {
@@ -2044,24 +1978,6 @@ const Dashboard = () => {
 		},
 	};
 
-	const osChartData = {
-		labels: stats.charts.osDistribution.map((item) => item.name),
-		datasets: [
-			{
-				data: stats.charts.osDistribution.map((item) => item.count),
-				backgroundColor: [
-					"#3B82F6", // Blue
-					"#10B981", // Green
-					"#F59E0B", // Yellow
-					"#EF4444", // Red
-					"#8B5CF6", // Purple
-					"#06B6D4", // Cyan
-				],
-				borderWidth: 0,
-			},
-		],
-	};
-
 	const updateStatusChartData = {
 		labels: stats.charts.updateStatusDistribution.map((item) => item.name),
 		datasets: [
@@ -2223,7 +2139,7 @@ const Dashboard = () => {
 										}}
 										className="rounded-md border border-primary-300 dark:border-primary-700 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white text-sm py-1 px-2"
 									>
-										{[2, 3, 4].map((n) => (
+										{[2, 3, 4, 5].map((n) => (
 											<option key={n} value={n}>
 												{n} columns
 											</option>

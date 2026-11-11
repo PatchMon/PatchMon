@@ -22,7 +22,7 @@ type apkPatchIO struct {
 
 // runPatchAPK holds the in-process apk slot for the whole run, so a report collected
 // meanwhile does not start its own apk update against the database lock.
-func runPatchAPK(ctx context.Context, sink *streamSink, env []string, patchType string, packageNames []string, dryRun bool) error {
+func runPatchAPK(ctx context.Context, sink patchSink, env []string, patchType string, packageNames []string, dryRun bool) error {
 	if patchType != "patch_all" && len(packageNames) == 0 {
 		return errors.New("package_names required for patch_package")
 	}

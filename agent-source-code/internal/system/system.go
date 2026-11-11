@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/host"
@@ -16,8 +20,11 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"patchmon-agent/internal/constants"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 )
+
+var agentMachineIDPath = privileged.MachineIDPath
 
 // OSReleaseInfo holds parsed information from /etc/os-release
 type OSReleaseInfo struct {
@@ -164,10 +171,45 @@ func (d *Detector) getFreeBSDInfo() (osType, osVersion string, err error) {
 	return osType, osVersion, nil
 }
 
-// gopsutil returns DisplayVersion as PlatformVersion, and it is absent before
-// Server 2022, so 2016 and 2019 LTSC need the ReleaseId fallback.
-func resolveWindowsOSVersion(platformVersion, releaseID, kernelVersion string) string {
-	for _, v := range []string{platformVersion, releaseID, kernelVersion} {
+var windowsServerYears = map[int]string{
+	14393: "2016",
+	17763: "2019",
+	20348: "2022",
+	26100: "2025",
+}
+
+// windowsBuild reads the build from gopsutil's KernelVersion, e.g. "10.0.20348.2762 Build 20348.2762".
+func windowsBuild(kernelVersion string) int {
+	version, _, _ := strings.Cut(kernelVersion, " ")
+	fields := strings.Split(version, ".")
+	if len(fields) < 3 {
+		return 0
+	}
+	build, err := strconv.Atoi(fields[2])
+	if err != nil {
+		return 0
+	}
+	return build
+}
+
+// Desktop builds share the Server build numbers, so only a Server product type gets a year.
+func resolveWindowsOSVersion(platformFamily, platformVersion, releaseID, kernelVersion string) string {
+	feature := platformVersion
+	if feature == "" {
+		feature = releaseID
+	}
+	if strings.HasPrefix(platformFamily, "Server") {
+		if year, ok := windowsServerYears[windowsBuild(kernelVersion)]; ok {
+			if feature == "" {
+				return "Server " + year
+			}
+			return "Server " + year + " (" + feature + ")"
+		}
+		if feature != "" {
+			return "Server " + feature
+		}
+	}
+	for _, v := range []string{feature, kernelVersion} {
 		if v != "" {
 			return v
 		}
@@ -200,7 +242,7 @@ func (d *Detector) DetectOS() (osType, osVersion string, err error) {
 		if infoErr != nil {
 			return "Windows", "Unknown", nil
 		}
-		return "Windows", resolveWindowsOSVersion(info.PlatformVersion, windowsReleaseID(), info.KernelVersion), nil
+		return "Windows", resolveWindowsOSVersion(info.PlatformFamily, info.PlatformVersion, windowsReleaseID(), info.KernelVersion), nil
 	}
 	if runtime.GOOS == "darwin" {
 		return d.getMacOSInfo()
@@ -491,6 +533,75 @@ func (d *Detector) getLoadAverage(ctx context.Context) []float64 {
 
 // GetMachineID returns the system's machine ID using gopsutil
 func (d *Detector) GetMachineID() string {
+	src := machineIDSource.Load()
+	if src == nil {
+		return d.hostMachineID()
+	}
+	machineIDMu.Lock()
+	defer machineIDMu.Unlock()
+	if machineIDCached != "" {
+		return machineIDCached
+	}
+	if id, err := (*src)(); err == nil && strings.TrimSpace(id) != "" {
+		machineIDCached = strings.TrimSpace(id)
+		return machineIDCached
+	} else if err != nil {
+		d.logger.WithError(err).Warn("Privileged helper did not return the machine ID; using the copy recorded at conversion")
+	}
+	if id, ok := agentMachineID(); ok {
+		return id
+	}
+	return d.hostMachineID()
+}
+
+var (
+	machineIDSource atomic.Pointer[func() (string, error)]
+	machineIDMu     sync.Mutex
+	machineIDCached string
+)
+
+// SetMachineIDSource makes GetMachineID ask src (the helper, for the agent user) and cache the answer.
+func SetMachineIDSource(src func() (string, error)) {
+	machineIDMu.Lock()
+	defer machineIDMu.Unlock()
+	machineIDCached = ""
+	if src == nil {
+		machineIDSource.Store(nil)
+		return
+	}
+	machineIDSource.Store(&src)
+}
+
+func agentMachineID() (string, bool) {
+	if runtime.GOOS != "linux" {
+		return "", false
+	}
+	f, err := os.Open(agentMachineIDPath)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !privileged.OwnedByRoot(info) {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 257))
+	if err != nil || len(data) > 256 {
+		return "", false
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" || strings.ContainsAny(id, "\r\n") {
+		return "", false
+	}
+	return id, true
+}
+
+// HostMachineID returns the machine ID from the host, ignoring the copy captured at conversion.
+func (d *Detector) HostMachineID() string {
+	return d.hostMachineID()
+}
+
+func (d *Detector) hostMachineID() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 

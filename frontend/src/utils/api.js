@@ -1,4 +1,8 @@
 import axios from "axios";
+import {
+	isLicenseEventResponse,
+	LICENSE_MODULE_REQUIRED_EVENT,
+} from "./license";
 import { requestTokenRefresh } from "./sessionRefresh";
 import { consumeInteraction } from "./userActivity";
 
@@ -68,7 +72,16 @@ const isSessionEndpoint = (url) =>
 api.interceptors.response.use(
 	(response) => response,
 	async (error) => {
-		if (error.response?.status !== 401) return Promise.reject(error);
+		const status = error.response?.status;
+		if (isLicenseEventResponse(status, error.response?.data)) {
+			window.dispatchEvent(
+				new CustomEvent(LICENSE_MODULE_REQUIRED_EVENT, {
+					detail: error.response.data,
+				}),
+			);
+			return Promise.reject(error);
+		}
+		if (status !== 401) return Promise.reject(error);
 
 		// Don't redirect if we're on the login page or if it's a TFA-related error
 		const currentPath = window.location.pathname;
@@ -110,17 +123,32 @@ api.interceptors.response.use(
 	},
 );
 
+export const toQueryString = (params = {}) => {
+	const search = new URLSearchParams();
+	for (const [key, value] of Object.entries(params)) {
+		if (value === undefined || value === null) continue;
+		if (Array.isArray(value)) {
+			for (const item of value) search.append(key, String(item));
+		} else {
+			search.append(key, String(value));
+		}
+	}
+	return search.toString();
+};
+
 // Dashboard API
 export const dashboardAPI = {
 	getStats: () => api.get("/dashboard/stats"),
 	getNavigationStats: () => api.get("/dashboard/navigation-stats"),
 	getHosts: (params = {}, config) => {
-		const queryString = new URLSearchParams(params).toString();
+		const queryString = toQueryString(params);
 		return api.get(
 			`/dashboard/hosts${queryString ? `?${queryString}` : ""}`,
 			config,
 		);
 	},
+	getHostFacets: (params = {}, config) =>
+		api.get(`/dashboard/hosts/facets?${toQueryString(params)}`, config),
 	getHostOptions: (params = {}) => api.get("/hosts/options", { params }),
 	// Cheap host counts for the sidebar / navbar widgets — runs as a single
 	// COUNT query against `hosts`, returns sub-millisecond. Lets the
@@ -378,6 +406,27 @@ export const dashboardPreferencesAPI = {
 	getDefaults: () => api.get("/dashboard-preferences/defaults"),
 	getLayout: () => api.get("/dashboard-preferences/layout"),
 	updateLayout: (layout) => api.put("/dashboard-preferences/layout", layout),
+};
+
+export const licenseAPI = {
+	getEntitlements: () => api.get("/license/entitlements"),
+	getStatus: () => api.get("/license/status"),
+	activate: (licenceKey) =>
+		api.post(
+			"/license/activate",
+			{ licence_key: licenceKey },
+			{ timeout: 30000 },
+		),
+	upload: (licence) => api.post("/license/upload", { licence }),
+	refresh: () => api.post("/license/refresh", {}, { timeout: 30000 }),
+	release: (localOnly = false) =>
+		api.post("/license/release", { local_only: localOnly }, { timeout: 30000 }),
+	startTrial: (email) =>
+		api.post("/license/trial", { email }, { timeout: 30000 }),
+	verifyTrial: (code) =>
+		api.post("/license/trial/verify", { code }, { timeout: 30000 }),
+	downloadRequestFile: () =>
+		api.get("/license/request-file", { responseType: "blob" }),
 };
 
 // Billing API (customer-facing; requires can_manage_billing + ADMIN_MODE on)

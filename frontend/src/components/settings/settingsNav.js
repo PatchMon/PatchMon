@@ -1,4 +1,5 @@
 import {
+	BadgeCheck,
 	BarChart3,
 	Bot,
 	Code,
@@ -18,7 +19,6 @@ import {
 	Wrench,
 } from "lucide-react";
 import { useLocation } from "react-router-dom";
-import { getRequiredTier } from "../../constants/tiers";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import DiscordIcon from "../DiscordIcon";
@@ -29,20 +29,12 @@ const ACTIVE_ALIASES = {
 	"/settings/agent-config/management": "/settings/agent-version",
 };
 
-const tierLocked = (hasModule, module) => {
-	const locked = !hasModule(module);
-	return {
-		lockedModule: locked ? module : null,
-		lockedTier: locked ? getRequiredTier(module) : null,
-	};
-};
-
 export const buildSettingsNavigation = ({
 	canManageSettings,
 	canManageHosts,
 	canViewUsers,
 	canManageUsers,
-	hasModule,
+	canManageLicense,
 	isAdminMode,
 }) => {
 	const nav = [];
@@ -51,12 +43,7 @@ export const buildSettingsNavigation = ({
 	if (canViewUsers || canManageUsers) {
 		userItems.push(
 			{ name: "Users", href: "/settings/users", icon: Users },
-			{
-				name: "Roles",
-				href: "/settings/roles",
-				icon: Shield,
-				...tierLocked(hasModule, "rbac_custom"),
-			},
+			{ name: "Roles", href: "/settings/roles", icon: Shield },
 		);
 	}
 	userItems.push({
@@ -112,16 +99,13 @@ export const buildSettingsNavigation = ({
 					href: "/settings/integrations",
 					icon: Wrench,
 				},
-				{
-					name: "AI Terminal",
-					href: "/settings/ai-terminal",
-					icon: Bot,
-					...tierLocked(hasModule, "ai"),
-				},
+				{ name: "AI Terminal", href: "/settings/ai-terminal", icon: Bot },
 			],
 		});
+	}
 
-		const serverItems = [];
+	const serverItems = [];
+	if (canManageSettings) {
 		if (!isAdminMode) {
 			serverItems.push(
 				{ name: "Server URL", href: "/settings/server-url", icon: Wrench },
@@ -132,7 +116,6 @@ export const buildSettingsNavigation = ({
 			name: "Branding",
 			href: "/settings/branding",
 			icon: Image,
-			...tierLocked(hasModule, "custom_branding"),
 		});
 		if (!isAdminMode) {
 			serverItems.push(
@@ -144,6 +127,15 @@ export const buildSettingsNavigation = ({
 				{ name: "Metrics", href: "/settings/metrics", icon: BarChart3 },
 			);
 		}
+	}
+	if (canManageLicense) {
+		serverItems.push({
+			name: "Licence",
+			href: "/settings/licence",
+			icon: BadgeCheck,
+		});
+	}
+	if (serverItems.length > 0) {
 		nav.push({ section: "Server", icon: ServerCog, items: serverItems });
 	}
 
@@ -163,7 +155,7 @@ export const useSettingsNavigation = () => {
 		canManageHosts,
 		canViewUsers,
 		canManageUsers,
-		hasModule,
+		canManageLicense,
 	} = useAuth();
 	const { settings } = useSettings();
 	const sections = buildSettingsNavigation({
@@ -171,7 +163,7 @@ export const useSettingsNavigation = () => {
 		canManageHosts: canManageHosts(),
 		canViewUsers: canViewUsers(),
 		canManageUsers: canManageUsers(),
-		hasModule,
+		canManageLicense: canManageLicense(),
 		isAdminMode: Boolean(settings?.admin_mode),
 	});
 	const items = sections.flatMap((s) =>

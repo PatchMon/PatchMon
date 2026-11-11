@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<installer-gui-script minSpecVersion="2">
+    <pkg-ref id="com.tinyspeck.slackmacgap">
+        <bundle-version>
+            <bundle CFBundleShortVersionString="4.53.287" CFBundleVersion="453000287" id="com.tinyspeck.slackmacgap" path="Slack.app"/>
+        </bundle-version>
+    </pkg-ref>
+    <product id="com.tinyspeck.slackmacgap" version="4.53.287"/>
+    <title>Slack</title>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="13.0"/>
+        </allowed-os-versions>
+    </volume-check>
+    <choices-outline>
+        <line choice="default">
+            <line choice="com.tinyspeck.slackmacgap"/>
+        </line>
+    </choices-outline>
+    <choice id="default" title="Slack" versStr="4.53.287"/>
+    <choice id="com.tinyspeck.slackmacgap" title="Slack" visible="false" customLocation="/Applications">
+        <pkg-ref id="com.tinyspeck.slackmacgap"/>
+    </choice>
+    <pkg-ref id="com.tinyspeck.slackmacgap" version="4.53.287" onConclusion="none" installKBytes="516656" updateKBytes="0">#com.tinyspeck.slackmacgap.pkg</pkg-ref>
+</installer-gui-script>

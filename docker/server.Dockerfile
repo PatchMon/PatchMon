@@ -1,5 +1,5 @@
 # Development stage - run with go run, source can be volume-mounted for live reload
-FROM golang:1.26.10-alpine3.24 AS development
+FROM golang:1.26.11-alpine3.24 AS development
 
 RUN apk add --no-cache git ca-certificates tzdata curl nodejs npm
 
@@ -7,7 +7,7 @@ WORKDIR /app
 
 # Copy agent binaries (run `make build-all-for-docker` in agent-source-code if agents-prebuilt is missing).
 # Scripts are not copied: they are go:embed'ed into the server binary.
-COPY --chmod=755 agents-prebuilt/patchmon-agent-* agents-prebuilt/PatchMonAgent.pk[g] ./agents/
+COPY --chmod=755 agents-prebuilt/patchmon-agent-* agents-prebuilt/PatchMonAgent.pk[g] agents-prebuilt/keys.bundl[e] ./agents/
 
 # Build frontend for embed
 WORKDIR /app/frontend
@@ -42,26 +42,21 @@ CMD ["go", "run", "./cmd/server"]
 # target platform, and did the unpacking under QEMU for the non-native one.
 FROM --platform=$BUILDPLATFORM alpine:3.24 AS ssg-content
 ARG SSG_VERSION=""
-# Use shell variable VER to avoid Docker ARG substitution in the wget URL.
-# Docker substitutes ${SSG_VERSION} at parse time; when empty, the URL would be
-# .../v/scap-security-guide-.zip. VER is set once from ARG, then expanded by the shell.
-RUN apk add --no-cache wget unzip jq \
-    && VER="${SSG_VERSION}" \
-    && if [ -z "${VER}" ]; then \
-         VER=$(wget -qO- https://api.github.com/repos/ComplianceAsCode/content/releases/latest | jq -r '.tag_name' | sed 's/^v//'); \
-         echo "Resolved latest SSG version from GitHub API: ${VER}"; \
-       else \
-         echo "Using pinned SSG version: ${VER}"; \
-       fi \
-    && if [ -z "${VER}" ] || [ "${VER}" = "null" ]; then \
-         echo "ERROR: Could not resolve SSG version (GitHub API may be rate-limited). Pass --build-arg SSG_VERSION=x.y.z to pin." >&2; exit 1; \
-       fi \
-    && wget -q "https://github.com/ComplianceAsCode/content/releases/download/v${VER}/scap-security-guide-${VER}.zip" -O /tmp/ssg.zip \
-    && mkdir -p /tmp/ssg-extract /ssg-content \
-    && unzip -q /tmp/ssg.zip -d /tmp/ssg-extract \
-    && find /tmp/ssg-extract -name 'ssg-*-ds.xml' -exec cp {} /ssg-content/ \; \
-    && echo "${VER}" > /ssg-content/.ssg-version \
-    && rm -rf /tmp/ssg.zip /tmp/ssg-extract
+# ssg-prebuilt/ holds signed datastreams staged by docker/build.sh or CI; with only
+# .gitkeep in it the stage downloads unsigned content itself.
+COPY docker/ssg-fetch.sh /ssg-fetch.sh
+COPY ssg-prebuilt/ /ssg-prebuilt/
+RUN if [ -f /ssg-prebuilt/.ssg-version ]; then \
+      VER="$(cat /ssg-prebuilt/.ssg-version)"; \
+      if [ -n "${SSG_VERSION}" ] && [ "${SSG_VERSION}" != "${VER}" ]; then \
+        echo "ERROR: ssg-prebuilt holds ${VER}, SSG_VERSION is ${SSG_VERSION}" >&2; exit 1; \
+      fi; \
+      mkdir -p /ssg-content \
+      && cp /ssg-prebuilt/ssg-*-ds.xml /ssg-prebuilt/.ssg-version /ssg-content/ \
+      && for sig in /ssg-prebuilt/ssg-*-ds.xml.sig; do [ -f "$sig" ] && cp "$sig" /ssg-content/ || true; done; \
+    else \
+      apk add --no-cache wget unzip && sh /ssg-fetch.sh /ssg-content "${SSG_VERSION}"; \
+    fi
 
 # Production stage — hardened Alpine runtime (no -dev; no shell/apk). Use 3.24 for production.
 FROM dhi.io/alpine-base:3.24
@@ -81,7 +76,7 @@ COPY --from=ssg-content /ssg-content ./ssg-content/
 
 # Copy agent binaries to /app/agents (in-image, read-only; no volume).
 # Scripts are not copied: they are go:embed'ed into the server binary.
-COPY --chmod=755 agents-prebuilt/patchmon-agent-* agents-prebuilt/PatchMonAgent.pk[g] ./agents/
+COPY --chmod=755 agents-prebuilt/patchmon-agent-* agents-prebuilt/PatchMonAgent.pk[g] agents-prebuilt/keys.bundl[e] ./agents/
 
 # Entrypoint starts server (no volume copy; agents served from image)
 COPY --chmod=755 docker/backend.docker-entrypoint.sh ./entrypoint.sh

@@ -16,4 +16,8 @@ func launchdKickstartIfInstalled() error { return nil }
 
 func launchdRestartSelf() {}
 
+func launchdMigratePlist() {}
+
+func writeDefaultMacPolicy() (bool, error) { return false, errLaunchdUnsupported }
+
 func verifyCodeSignature(_, _ string) error { return errLaunchdUnsupported }

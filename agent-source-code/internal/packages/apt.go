@@ -2,6 +2,7 @@ package packages
 
 import (
 	"bufio"
+	"context"
 	"os"
 	"os/exec"
 	"regexp"
@@ -53,10 +54,18 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 		(m.cacheRefresh.Mode == "if_stale" && m.isCacheStale(m.cacheRefresh.MaxAge))
 	if shouldRefresh {
 		m.logger.WithField("mode", m.cacheRefresh.Mode).Debug("Refreshing package cache")
-		updateCmd, cancel := boundedCommand(networkCollectorTimeout, packageManager, "update", "-qq")
-		defer cancel()
-		if err := updateCmd.Run(); err != nil {
-			m.logger.WithError(err).WithField("manager", packageManager).Warn("Failed to update package lists")
+		if m.cacheRefresh.Refresher != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), networkCollectorTimeout)
+			if err := m.cacheRefresh.Refresher(ctx, "apt"); err != nil {
+				m.logger.WithError(err).WithField("manager", packageManager).Warn("Failed to update package lists")
+			}
+			cancel()
+		} else {
+			updateCmd, cancel := boundedCommand(networkCollectorTimeout, packageManager, aptUpdateArgs...)
+			defer cancel()
+			if err := updateCmd.Run(); err != nil {
+				m.logger.WithError(err).WithField("manager", packageManager).Warn("Failed to update package lists")
+			}
 		}
 	} else {
 		m.logger.WithField("mode", m.cacheRefresh.Mode).Debug("Skipping package cache refresh")

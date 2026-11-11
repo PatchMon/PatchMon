@@ -46,12 +46,9 @@ import {
 	PatchRunStatusBoxes,
 	PatchRunsByType,
 } from "../components/patching/widgets";
-import TierBadge from "../components/TierBadge";
-import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
-import { getRequiredTier } from "../constants/tiers";
-import { useAuth } from "../contexts/AuthContext";
+import TableShell from "../components/ui/TableShell";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useToast } from "../contexts/ToastContext";
@@ -77,8 +74,6 @@ const Patching = () => {
 	const [searchParams] = useSearchParams();
 	const location = useLocation();
 	const navigate = useNavigate();
-	const { hasModule } = useAuth();
-	const policiesLocked = !hasModule("patching_policies");
 	const urlTab = searchParams.get("tab");
 	const initialTab = ["runs", "policies"].includes(urlTab)
 		? urlTab
@@ -357,21 +352,7 @@ const Patching = () => {
 			<PageHeader
 				tabs={
 					<HeaderTabs
-						tabs={PATCHING_TABS.map((tab) =>
-							tab.id === "policies" && policiesLocked
-								? {
-										...tab,
-										label: (
-											<>
-												{tab.label}
-												<TierBadge
-													tier={getRequiredTier("patching_policies")}
-												/>
-											</>
-										),
-									}
-								: tab,
-						)}
+						tabs={PATCHING_TABS}
 						active={activeTab}
 						onChange={setActiveTab}
 						label="Patching sections"
@@ -483,12 +464,7 @@ const Patching = () => {
 					setBulkApproveResult={setBulkApproveResult}
 				/>
 			)}
-			{activeTab === "policies" &&
-				(policiesLocked ? (
-					<UpgradeRequiredContent module="patching_policies" variant="inline" />
-				) : (
-					<PoliciesTab />
-				))}
+			{activeTab === "policies" && <PoliciesTab />}
 
 			{/* Flow 7: Approve wizard - single-row Approve/Skip & Patch and
 			    bulk Approve selected both route through here. Step 3 only
@@ -950,7 +926,7 @@ function RunsTab({
 						</div>
 
 						{/* Desktop table (§4.1) */}
-						<div className="hidden md:block table-shell">
+						<TableShell className="hidden md:block">
 							<table className="min-w-full w-full divide-y divide-secondary-200 dark:divide-secondary-600 table-auto">
 								<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 									<tr>
@@ -1101,7 +1077,7 @@ function RunsTab({
 													</div>
 												</td>
 												<td className="px-3 sm:px-4 py-2 text-sm text-secondary-900 dark:text-white min-w-0">
-													<div className="max-w-[320px]">
+													<div className="min-w-0 max-w-[320px] overflow-hidden">
 														<CompactPackageSummary run={run} />
 													</div>
 												</td>
@@ -1146,7 +1122,7 @@ function RunsTab({
 									})}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					</>
 				)}
 
@@ -1416,7 +1392,7 @@ function PoliciesTab() {
 						No policies yet. Create one to control when patches run.
 					</div>
 				) : (
-					<div className="table-shell">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
@@ -1533,7 +1509,7 @@ function PoliciesTab() {
 								))}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 				)}
 			</div>
 

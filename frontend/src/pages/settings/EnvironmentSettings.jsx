@@ -3,6 +3,7 @@ import { AlertTriangle, Edit2, Lock, RefreshCw } from "lucide-react";
 import { Fragment, useState } from "react";
 import { TimezoneSelect } from "../../components/TimezoneSelect";
 import InfoTooltip from "../../components/ui/InfoTooltip";
+import TableShell from "../../components/ui/TableShell";
 import { useToast } from "../../contexts/ToastContext";
 import { settingsAPI } from "../../utils/api";
 
@@ -432,7 +433,7 @@ const EnvironmentSettings = () => {
 				))}
 			</div>
 
-			<div className="hidden md:block card table-shell">
+			<TableShell className="hidden md:block card">
 				<table className="w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
@@ -488,7 +489,7 @@ const EnvironmentSettings = () => {
 						))}
 					</tbody>
 				</table>
-			</div>
+			</TableShell>
 		</div>
 	);
 };

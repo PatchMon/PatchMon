@@ -20,10 +20,21 @@ AGENTS_DOCKER=../docker/compose_dev_data/agents
 VERSION ?= $(patsubst v%,%,$(shell git describe --tags --abbrev=0 2>/dev/null))
 VERSION_RESOLVED = $(if $(strip $(VERSION)),$(strip $(VERSION)),0.0.0-dev)
 VERSION_X = -X patchmon-agent/internal/pkgversion.Version=$(VERSION_RESOLVED)
+# AGENT_TRUSTED_KEY adds a base64 Ed25519 key and the devkey build tag, for dev and e2e builds only.
+# AGENT_EDGE_KEYS=1 or AGENT_PREVIEW_KEYS=1 adds the edgekeys or previewkeys tag so the agent also
+# trusts main-branch or pull request build signatures. Release builds set none of these.
+TRUSTED_KEY_X = $(if $(strip $(AGENT_TRUSTED_KEY)),-X patchmon-agent/internal/release.extraTrustedKey=$(strip $(AGENT_TRUSTED_KEY)),)
+# AGENT_TRUSTED_ROOT_KEY adds a base64 root key for key bundles and the devkey tag (dev and e2e only).
+ROOT_KEY_X = $(if $(strip $(AGENT_TRUSTED_ROOT_KEY)),-X patchmon-agent/internal/release.extraRootKey=$(strip $(AGENT_TRUSTED_ROOT_KEY)),)
+comma := ,
+empty :=
+space := $(empty) $(empty)
+AGENT_BUILD_TAGS = $(strip $(if $(strip $(AGENT_TRUSTED_KEY)$(AGENT_TRUSTED_ROOT_KEY)),devkey) $(if $(filter 1,$(AGENT_EDGE_KEYS)),edgekeys) $(if $(filter 1,$(AGENT_PREVIEW_KEYS)),previewkeys))
+DEVKEY_TAGS = $(if $(AGENT_BUILD_TAGS),-tags $(subst $(space),$(comma),$(AGENT_BUILD_TAGS)),)
 # Strip debug info; inject the version resolved above.
-LDFLAGS=-ldflags "-s -w $(VERSION_X)"
+LDFLAGS=-ldflags "-s -w $(VERSION_X) $(TRUSTED_KEY_X) $(ROOT_KEY_X)"
 # Disable VCS stamping
-BUILD_FLAGS=-buildvcs=false
+BUILD_FLAGS=-buildvcs=false $(DEVKEY_TAGS)
 
 # Go variables
 GOBASE="$(shell pwd)"

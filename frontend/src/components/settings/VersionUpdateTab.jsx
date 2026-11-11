@@ -127,7 +127,7 @@ const VersionUpdateTab = () => {
 						disabled={settingsLoading}
 						loading={updateSettingsMutation.isPending}
 						label="Show GitHub Version / Release Notes on Login Screen"
-						description="When enabled, the login screen will display the latest GitHub release version and release notes information."
+						description="When enabled, the login screen will display the latest GitHub release version and release notes information. When disabled, the installed server version is not shown to signed-out visitors."
 					/>
 				</div>
 

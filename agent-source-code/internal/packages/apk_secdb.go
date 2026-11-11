@@ -60,7 +60,7 @@ func newAPKSecDB(logger *logrus.Logger) *apkSecDB {
 		},
 		baseURL:    apkSecDBBaseURL,
 		cacheDir:   apkSecDBCacheDir,
-		cacheOwner: 0,
+		cacheOwner: os.Geteuid(),
 		now:        time.Now,
 	}
 }

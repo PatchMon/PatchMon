@@ -15,7 +15,7 @@ export const MACOS_SCOPE_OPTIONS = [
 	{
 		key: "app_store",
 		label: "App Store apps",
-		hint: "Applied only when mas is installed and signed in on the Mac",
+		hint: "Needs the PatchMon Agent package and an administrator signed in to the App Store",
 	},
 	{
 		key: "system_updates",

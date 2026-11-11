@@ -22,7 +22,9 @@ var updateinfoPackageRe = regexp.MustCompile(`^\S+-(\d+:)?[^-\s]+-[^-\s]+\.[A-Za
 
 // DNFManager handles dnf/yum package information collection
 type DNFManager struct {
-	logger *logrus.Logger
+	logger      *logrus.Logger
+	refresher   Refresher
+	refreshMode string
 }
 
 // NewDNFManager creates a new DNF package manager
@@ -91,6 +93,14 @@ func (m *DNFManager) GetPackages() ([]models.Package, error) {
 	packageManager := m.detectPackageManager()
 
 	m.logger.WithField("manager", packageManager).Debug("Using package manager")
+
+	if m.refresher != nil && m.refreshMode != "never" {
+		ctx, cancel := context.WithTimeout(context.Background(), networkCollectorTimeout)
+		if err := m.refresher(ctx, packageManager); err != nil {
+			m.logger.WithError(err).WithField("manager", packageManager).Warn("Failed to refresh package metadata")
+		}
+		cancel()
+	}
 
 	// Note: We don't run 'makecache' because:
 	// 1. It causes delays on systems without internet (tries to reach remote repos)

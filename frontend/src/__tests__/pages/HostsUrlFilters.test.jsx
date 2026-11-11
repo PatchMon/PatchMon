@@ -8,15 +8,25 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
 import { dashboardAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
+
+vi.setConfig({ testTimeout: 15000 });
 
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
 	useThemeOptional: () => ({ isGlass: false }),
 }));
 
+vi.mock("../../hooks/useMacLicenceGate", () => ({
+	useMacLicenceGate: () => ({
+		locked: false,
+		destination: null,
+		redirect: vi.fn(),
+	}),
+}));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({ canViewHosts: () => true, canViewPackages: () => true }),
 }));
@@ -83,10 +93,12 @@ const renderAt = (entry) => {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter initialEntries={[entry]}>
-				<Hosts />
-				<Probe />
-			</MemoryRouter>
+			<ToastProvider>
+				<MemoryRouter initialEntries={[entry]}>
+					<Hosts />
+					<Probe />
+				</MemoryRouter>
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 };

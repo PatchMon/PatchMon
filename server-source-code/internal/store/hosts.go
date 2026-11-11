@@ -17,7 +17,19 @@ import (
 
 // HostsStore provides host access via sqlc.
 type HostsStore struct {
-	db database.DBProvider
+	db    database.DBProvider
+	seats SeatPolicy
+}
+
+// SeatPolicy prepares, outside any transaction, the check that admits or refuses a new host under the seat lock.
+type SeatPolicy interface {
+	SeatCheck(ctx context.Context, h *models.Host) (func(context.Context, SeatTx) error, error)
+}
+
+// WithSeatPolicy makes every Create run the policy under the seat lock.
+func (s *HostsStore) WithSeatPolicy(p SeatPolicy) *HostsStore {
+	s.seats = p
+	return s
 }
 
 // NewHostsStore creates a new hosts store.
@@ -222,7 +234,7 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 	h.UpdatedAt = now
 	h.LastUpdate = now
 	pgNow := pgtime.From(now)
-	return d.Queries.CreateHost(ctx, db.CreateHostParams{
+	params := db.CreateHostParams{
 		ID:                     h.ID,
 		MachineID:              h.MachineID,
 		FriendlyName:           h.FriendlyName,
@@ -244,6 +256,19 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 		ExpectedPlatform:       h.ExpectedPlatform,
 		EnrolmentTokenID:       h.EnrolmentTokenID,
 		EnrolmentMachineID:     h.EnrolmentMachineID,
+	}
+	if s.seats == nil {
+		return d.Queries.CreateHost(ctx, params)
+	}
+	check, err := s.seats.SeatCheck(ctx, h)
+	if err != nil {
+		return err
+	}
+	return withSeatLock(ctx, d, func(q *db.Queries) error {
+		if err := check(ctx, SeatTx{q: q}); err != nil {
+			return err
+		}
+		return q.CreateHost(ctx, params)
 	})
 }
 
@@ -478,6 +503,7 @@ type HostCheckin struct {
 	Hashes            HostHashes
 	ReportedHostID    *string
 	Identity          IdentityFingerprintState
+	Seat              models.Host
 }
 
 // IdentityFingerprintState is the stored clone-detection state for a host.
@@ -517,6 +543,17 @@ func (s *HostsStore) GetCheckin(ctx context.Context, apiID string) (*HostCheckin
 			PrevFingerprint: row.IdentityPrevFingerprint,
 			ChangedAt:       pgTimePtr(row.IdentityFingerprintChangedAt),
 			ConflictAt:      pgTimePtr(row.IdentityConflictAt),
+		},
+		Seat: models.Host{
+			ID:                     row.ID,
+			Status:                 row.Status,
+			CreatedAt:              row.CreatedAt.Time,
+			LastUpdate:             row.LastUpdate.Time,
+			MachineID:              row.MachineID,
+			OSType:                 row.OsType,
+			PackageManager:         row.PackageManager,
+			ExpectedPlatform:       row.ExpectedPlatform,
+			LicenseRefusedPlatform: row.LicenseRefusedPlatform,
 		},
 	}, nil
 }
@@ -565,6 +602,15 @@ func (s *HostsStore) UpdateMetrics(ctx context.Context, id string, m HostMetrics
 		ReportedHostID: m.ReportedHostID,
 		ID:             id,
 	})
+}
+
+// SetInstallWarning stores the agent's install-integrity warning; nil leaves it unchanged.
+func (s *HostsStore) SetInstallWarning(ctx context.Context, id string, warning *string) error {
+	w := normaliseInstallWarning(warning)
+	if w == nil {
+		return nil
+	}
+	return s.db.DB(ctx).Queries.SetHostInstallWarning(ctx, db.SetHostInstallWarningParams{ID: id, InstallWarning: *w})
 }
 
 // UpdateDockerHash sets docker_hash on the host. Called from the docker
@@ -743,4 +789,13 @@ func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, in
 	}
 
 	return hosts, groupsMap, statsMap, nil
+}
+
+// SetLicenseRefused records the platform a host's report declared when the licence refused it; empty clears it.
+func (s *HostsStore) SetLicenseRefused(ctx context.Context, id, platform string) error {
+	d := s.db.DB(ctx)
+	if platform == "" {
+		return d.Queries.ClearHostLicenseRefused(ctx, id)
+	}
+	return d.Queries.SetHostLicenseRefused(ctx, db.SetHostLicenseRefusedParams{ID: id, LicenseRefusedPlatform: &platform})
 }

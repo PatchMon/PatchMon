@@ -4,6 +4,7 @@ import {
 	runItemSourceLabel,
 	runItemStatus,
 } from "../../utils/windowsPatching";
+import TableShell from "../ui/TableShell";
 
 const itemKey = (item) => `${item.kind}:${item.identifier || item.id}`;
 
@@ -90,7 +91,7 @@ const RunItemsCard = ({ items }) => {
 				))}
 			</div>
 
-			<div className="hidden md:block table-shell">
+			<TableShell className="hidden md:block">
 				<table className="w-full min-w-[40rem] table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 					<colgroup>
 						<col />
@@ -139,7 +140,7 @@ const RunItemsCard = ({ items }) => {
 						))}
 					</tbody>
 				</table>
-			</div>
+			</TableShell>
 		</div>
 	);
 };

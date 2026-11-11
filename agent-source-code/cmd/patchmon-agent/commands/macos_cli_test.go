@@ -199,6 +199,46 @@ func TestRenderLaunchdPlist(t *testing.T) {
 	if len(args) != 2 || args[0] != macAgentBinary || args[1] != "serve" {
 		t.Fatalf("ProgramArguments: %v", args)
 	}
+	assoc, ok := m["AssociatedBundleIdentifiers"].([]any)
+	if !ok || len(assoc) != 1 || assoc[0] != macAppBundleID {
+		t.Fatalf("AssociatedBundleIdentifiers: %v", m["AssociatedBundleIdentifiers"])
+	}
+}
+
+func TestLaunchdAssociatedBundleIsTheApp(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "packaging", "macos", "app", "Resources", "Info.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := macos.ParsePlistXML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := v.(map[string]any)["CFBundleIdentifier"]; id != macAppBundleID {
+		t.Fatalf("app CFBundleIdentifier is %v, the LaunchDaemon associates %s", id, macAppBundleID)
+	}
+}
+
+func TestMigrateLaunchdPlist(t *testing.T) {
+	current := renderLaunchdPlist(macAgentBinary)
+	legacy := strings.Replace(current, launchdAssociatedBlock, "", 1)
+	if legacy == current || strings.Contains(legacy, "AssociatedBundleIdentifiers") {
+		t.Fatal("legacy plist still has AssociatedBundleIdentifiers")
+	}
+	got, ok := migrateLaunchdPlist([]byte(legacy), macAgentBinary)
+	if !ok || string(got) != current {
+		t.Fatalf("legacy plist not migrated: ok=%v\n%s", ok, got)
+	}
+	for name, in := range map[string]string{
+		"already current":    current,
+		"other binary":       strings.Replace(legacy, macAgentBinary, "/tmp/patchmon-agent", 1),
+		"edited by an admin": strings.Replace(legacy, "<integer>10</integer>", "<integer>30</integer>", 1),
+		"empty":              "",
+	} {
+		if out, ok := migrateLaunchdPlist([]byte(in), macAgentBinary); ok || out != nil {
+			t.Errorf("%s: migrated", name)
+		}
+	}
 }
 
 func TestParseLaunchctlPrint(t *testing.T) {

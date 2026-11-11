@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"patchmon-agent/internal/privileged"
+
 	"github.com/spf13/cobra"
 )
 
@@ -19,6 +21,7 @@ const (
 	launchdPlistPath = "/Library/LaunchDaemons/net.patchmon.agent.plist"
 	macAgentBinary   = "/usr/local/libexec/patchmon/patchmon-agent"
 	launchdLogPath   = "/Library/Logs/PatchMon/launchd.log"
+	macAppBundleID   = "net.patchmon.agent.app"
 )
 
 var serviceCmd = &cobra.Command{
@@ -37,6 +40,11 @@ var serviceInstallCmd = &cobra.Command{
 		}
 		if err := launchdInstall(); err != nil {
 			return err
+		}
+		if wrote, err := writeDefaultMacPolicy(); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: did not write the default %s: %v\n", privileged.PolicyPath, err)
+		} else if wrote {
+			fmt.Printf("Wrote the default %s (App Store updates on)\n", privileged.PolicyPath)
 		}
 		fmt.Println("PatchMon service installed and started")
 		return nil
@@ -87,7 +95,7 @@ func requireMacOSRoot(cmd *cobra.Command) error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("%s is only supported on macOS", cmd.CommandPath())
 	}
-	return checkRoot()
+	return checkPrivilege()
 }
 
 type serviceStatus struct {
@@ -154,9 +162,25 @@ func renderLaunchdPlist(binary string) string {
 	<string>` + launchdLogPath + `</string>
 	<key>StandardErrorPath</key>
 	<string>` + launchdLogPath + `</string>
-</dict>
+` + launchdAssociatedBlock + `</dict>
 </plist>
 `
+}
+
+const launchdAssociatedBlock = `	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>` + macAppBundleID + `</string>
+	</array>
+`
+
+// migrateLaunchdPlist returns the current plist when current is exactly what an
+// earlier agent rendered for binary, which lacked AssociatedBundleIdentifiers.
+func migrateLaunchdPlist(current []byte, binary string) ([]byte, bool) {
+	want := renderLaunchdPlist(binary)
+	if string(current) != strings.Replace(want, launchdAssociatedBlock, "", 1) {
+		return nil, false
+	}
+	return []byte(want), true
 }
 
 var (

@@ -27,7 +27,7 @@ func (d *Detector) checkMacOSRebootRequired() (bool, string) {
 	}
 	history, err := macos.ReadInstallHistory()
 	if err != nil {
-		d.logger.WithError(err).Debug("Failed to read install history")
+		d.logger.WithError(err).Warn("Failed to read install history")
 	}
 	return macos.RebootRequired(staged, history, boot)
 }

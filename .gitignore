@@ -154,3 +154,7 @@ test-*.sh
 
 # autoresearch working directory (experimental agent optimization workspace)
 agent-autoresearch/
+
+# SCAP content and signatures staged for the image (docker/build.sh, CI)
+ssg-prebuilt/*
+!ssg-prebuilt/.gitkeep

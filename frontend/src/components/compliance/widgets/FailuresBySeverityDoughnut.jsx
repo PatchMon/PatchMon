@@ -1,9 +1,9 @@
-import { ChevronRight } from "lucide-react";
 import { useRef } from "react";
 import { Doughnut } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import FitChart from "../../charts/FitChart";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 import { getDoughnutOptions } from "./chartOptions";
 
 const SEVERITY_COLORS = {
@@ -74,9 +74,18 @@ const FailuresBySeverityDoughnut = ({ data, onTabChange }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-				Failures by Severity
-			</h3>
+			<ChartCardHeader
+				title="Failures by Severity"
+				link={
+					onTabChange
+						? { onClick: () => goToScanResults(), label: "View scan results" }
+						: {
+								to: "/compliance",
+								state: { complianceTab: "scan-results" },
+								label: "View scan results",
+							}
+				}
+			/>
 			<div className="relative w-full flex-1 min-h-[12rem]">
 				<div className="absolute inset-0">
 					{has_data ? (
@@ -94,25 +103,6 @@ const FailuresBySeverityDoughnut = ({ data, onTabChange }) => {
 					)}
 				</div>
 			</div>
-			{onTabChange ? (
-				<button
-					type="button"
-					onClick={() => goToScanResults()}
-					className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-				>
-					View scan results
-					<ChevronRight className="h-4 w-4" />
-				</button>
-			) : (
-				<Link
-					to="/compliance"
-					state={{ complianceTab: "scan-results" }}
-					className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-				>
-					View scan results
-					<ChevronRight className="h-4 w-4" />
-				</Link>
-			)}
 		</div>
 	);
 };

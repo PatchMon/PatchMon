@@ -1,6 +1,6 @@
 module github.com/PatchMon/PatchMon/server-source-code
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/alicebob/miniredis/v2 v2.38.0
@@ -120,3 +120,5 @@ require (
 	gopkg.in/ini.v1 v1.67.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+godebug multipathtcp=0

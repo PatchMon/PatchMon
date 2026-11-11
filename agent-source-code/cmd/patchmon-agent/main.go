@@ -22,6 +22,6 @@ func main() {
 	runtime.GOMAXPROCS(2)
 
 	if err := commands.Execute(); err != nil {
-		os.Exit(1)
+		os.Exit(commands.ExitCode(err))
 	}
 }

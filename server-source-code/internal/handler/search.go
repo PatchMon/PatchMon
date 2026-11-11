@@ -5,7 +5,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -79,6 +78,6 @@ func (h *SearchHandler) searchScope(r *http.Request) (store.SearchScope, error) 
 		Hosts:    hosts,
 		Packages: middleware.HasPermission(p, "can_view_packages"),
 		Users:    middleware.HasPermission(p, "can_view_users"),
-		Docker:   hosts && hostctx.HasModule(r.Context(), "docker"),
+		Docker:   hosts,
 	}, nil
 }

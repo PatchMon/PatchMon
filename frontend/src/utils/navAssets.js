@@ -13,8 +13,6 @@ export const buildAssetNavItems = ({
 	canViewHosts,
 	canViewPackages,
 	canViewReports,
-	hasModule,
-	getRequiredTier,
 }) => {
 	const items = [];
 
@@ -53,13 +51,10 @@ export const buildAssetNavItems = ({
 	}
 
 	if (canViewReports()) {
-		const dockerLocked = !hasModule("docker");
 		items.push({
 			name: "Docker",
 			href: "/docker",
 			icon: Container,
-			lockedModule: dockerLocked ? "docker" : null,
-			lockedTier: dockerLocked ? getRequiredTier("docker") : null,
 			children: [
 				{ name: "Stacks", href: "/docker?tab=stacks", icon: Layers },
 				{

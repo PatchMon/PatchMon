@@ -26,11 +26,11 @@ describe("hexToRgba", () => {
 });
 
 describe("normaliseUiStyle", () => {
-	it("keeps known styles and falls back to classic", () => {
+	it("keeps known styles and falls back to glass", () => {
 		expect(normaliseUiStyle("glass")).toBe("glass");
 		expect(normaliseUiStyle("classic")).toBe("classic");
-		expect(normaliseUiStyle("neon")).toBe("classic");
-		expect(normaliseUiStyle(null)).toBe("classic");
+		expect(normaliseUiStyle("neon")).toBe("glass");
+		expect(normaliseUiStyle(null)).toBe("glass");
 	});
 });
 

@@ -34,7 +34,9 @@ const (
 
 // ZypperManager handles zypper package information collection.
 type ZypperManager struct {
-	logger *logrus.Logger
+	logger      *logrus.Logger
+	refresher   Refresher
+	refreshMode string
 }
 
 // NewZypperManager creates a new zypper package manager.
@@ -112,6 +114,12 @@ func (m *ZypperManager) GetPackages() ([]models.Package, error) {
 		return nil, fmt.Errorf("a zypper patch run is still in progress: %w", err)
 	}
 	defer release()
+
+	if m.refresher != nil && m.refreshMode != "never" {
+		if err := m.refresher(ctx, "zypper"); err != nil {
+			m.logger.WithError(err).Warn("Failed to refresh zypper repositories")
+		}
+	}
 
 	installed, err := m.installedPackages()
 	if err != nil {

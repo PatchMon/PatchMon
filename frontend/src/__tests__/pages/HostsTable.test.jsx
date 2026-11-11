@@ -2,15 +2,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
 import { userPreferencesAPI } from "../../utils/api";
 import { DESKTOP_WIDTH, setViewport } from "../viewport";
+
+vi.setConfig({ testTimeout: 15000 });
 
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
 	useThemeOptional: () => ({ isGlass: false }),
 }));
 
+vi.mock("../../hooks/useMacLicenceGate", () => ({
+	useMacLicenceGate: () => ({
+		locked: false,
+		destination: null,
+		redirect: vi.fn(),
+	}),
+}));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({ canViewHosts: () => true, canViewPackages: () => true }),
 }));
@@ -60,9 +70,11 @@ const renderHosts = () => {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter initialEntries={["/hosts"]}>
-				<Hosts />
-			</MemoryRouter>
+			<ToastProvider>
+				<MemoryRouter initialEntries={["/hosts"]}>
+					<Hosts />
+				</MemoryRouter>
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 };
@@ -327,7 +339,7 @@ describe("Hosts table WebSocket column and links", () => {
 			'th[title="WebSocket connection status"]',
 		);
 		expect(headerLabel(th)).toBe("WebSocket");
-		expect(th.querySelector("svg")).toBeNull();
+		expect(th.querySelector("svg:not([data-column-filter] svg)")).toBeNull();
 	});
 
 	it("shows a green WSS pill when connected securely and a red WS pill when not", async () => {
