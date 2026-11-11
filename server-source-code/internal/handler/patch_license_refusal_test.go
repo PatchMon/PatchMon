@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,5 +46,25 @@ func TestReportedPlatform(t *testing.T) {
 	}
 	if got := reportedPlatform(&models.Host{OSType: "Ubuntu"}); got != "linux" {
 		t.Fatalf("os Ubuntu: %q", got)
+	}
+}
+
+func TestPatchLicenceRefusalAtDispatch(t *testing.T) {
+	SetMacOS(MacOSHooks{})
+	darwin := "darwin"
+	ctx := httptest.NewRequest(http.MethodGet, "/", nil).Context()
+	if PatchLicenceRefusal(ctx, &models.Host{OSType: "Ubuntu"}) != "" {
+		t.Fatal("Linux host refused")
+	}
+	if PatchLicenceRefusal(ctx, &models.Host{OSType: "macOS"}) == "" {
+		t.Fatal("Mac without the macOS module allowed")
+	}
+	if PatchLicenceRefusal(ctx, &models.Host{OSType: "unknown", LicenseRefusedPlatform: &darwin}) == "" {
+		t.Fatal("host whose report was refused allowed")
+	}
+	SetMacOS(MacOSHooks{Refusal: func(context.Context) map[string]any { return nil }})
+	t.Cleanup(func() { SetMacOS(MacOSHooks{}) })
+	if PatchLicenceRefusal(ctx, &models.Host{OSType: "macOS"}) != "" {
+		t.Fatal("licensed Mac refused")
 	}
 }

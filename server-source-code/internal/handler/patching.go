@@ -930,6 +930,9 @@ func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	if refusePatchByLicence(w, r, host) {
+		return
+	}
 	if e := selectedPatchRefusal(host, run.PatchType); e != nil {
 		writeRunRequestError(w, e)
 		return
@@ -1940,4 +1943,18 @@ func refusePatchByLicence(w http.ResponseWriter, r *http.Request, host *models.H
 		return true
 	}
 	return false
+}
+
+// PatchLicenceRefusal explains why the licence stops a patch run on host now, or returns "".
+func PatchLicenceRefusal(ctx context.Context, host *models.Host) string {
+	if host == nil {
+		return ""
+	}
+	if host.LicenseRefusedPlatform != nil {
+		return "Refused by the licence: this host's last report was refused"
+	}
+	if isMacOSHost(host) && !macOSAgentsEnabled(ctx) {
+		return "Refused by the licence: macOS agents need a licence with the macOS module"
+	}
+	return ""
 }

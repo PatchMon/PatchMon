@@ -794,6 +794,16 @@ type RunPatchHandler struct {
 	poolCache   *hostctx.PoolCache
 	queueClient *asynq.Client
 	log         *slog.Logger
+	guard       PatchGuardFunc
+}
+
+// PatchGuardFunc returns why the licence refuses a patch run on hostID now, or "" to allow it; ctx carries the context's database.
+type PatchGuardFunc func(ctx context.Context, hostID string) string
+
+// WithGuard checks every run against the licence before it is activated or sent.
+func (h *RunPatchHandler) WithGuard(g PatchGuardFunc) *RunPatchHandler {
+	h.guard = g
+	return h
 }
 
 // NewRunPatchHandler creates a run_patch handler.
@@ -849,6 +859,16 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 	if rd != nil {
 		ctx = hostctx.WithDB(hctx, rd)
+	}
+
+	if h.guard != nil {
+		if reason := h.guard(ctx, p.HostID); reason != "" {
+			if _, err := h.patchRuns.Cancel(ctx, p.PatchRunID, reason); err != nil {
+				return err
+			}
+			h.log.Info("run_patch: refused by the licence", "patch_run_id", p.PatchRunID, "reason", reason)
+			return nil
+		}
 	}
 
 	proceed, err := activateIfScheduled(ctx, h.patchRuns, h.log, p)
