@@ -206,9 +206,9 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			return st, err
 		}
 	}
-	if ids := m.unknownChangelogCVEs(ctx, q, items, now); len(ids) > 0 {
+	if len(m.unknownChangelogCVEs(ctx, q, items, now)) > 0 {
 		if c, err := m.api.credential(m.licenceDoc(ctx, p.Host), p.Host); err == nil {
-			st.sent += m.enrich(ctx, q, c, ids)
+			st.sent += m.enrichLocked(ctx, d, c, items, now)
 		}
 	}
 	_ = q.PruneVulnMatchCache(ctx, ts(now.Add(-2*matchCacheTTL)))
@@ -369,12 +369,31 @@ func (m *matcher) unknownChangelogCVEs(ctx context.Context, q *db.Queries, items
 	return out
 }
 
+// enrichLocked takes the context's enrichment lock without waiting and skips when another scan holds it;
+// the next scan picks up whatever is still missing. Matching never waits on this lock.
+func (m *matcher) enrichLocked(ctx context.Context, d *database.DB, cred credential, items []plannedItem, now time.Time) int {
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		m.log.Warn("vuln: begin enrichment lock", "error", err)
+		return 0
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if ok, err := d.Queries.WithTx(tx).TryLockVulnEnrich(ctx); err != nil || !ok {
+		return 0
+	}
+	ids := m.unknownChangelogCVEs(ctx, d.Queries, items, now)
+	if len(ids) == 0 {
+		return 0
+	}
+	return m.enrich(ctx, d.Queries, cred, ids)
+}
+
 type cveStore interface {
 	UpsertVulnCve(ctx context.Context, arg db.UpsertVulnCveParams) error
 	TouchVulnCveStubs(ctx context.Context, ids []string) error
 }
 
-// enrich runs outside the fetch lock: concurrent scans may look up the same ids, which the upserts make harmless.
+// enrich looks up ids in batches of maxSearchIDs and falls back to one search per id on a cveapi without the ids filter.
 func (m *matcher) enrich(ctx context.Context, q cveStore, cred credential, ids []string) int {
 	valid := make([]string, 0, len(ids))
 	for _, id := range ids {
