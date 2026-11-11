@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import ReleaseNotesModal from "../../components/ReleaseNotesModal";
 
 const acceptReleaseNotes = vi.fn();
-const state = { glass: true, motion: false };
+const state = { glass: true, motion: false, adminMode: true };
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
@@ -13,7 +13,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 	}),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
-	useSettings: () => ({ settings: { admin_mode: true } }),
+	useSettings: () => ({ settings: { admin_mode: state.adminMode } }),
 }));
 vi.mock("../../contexts/ThemeContext", () => ({
 	useThemeOptional: () => ({ isGlass: state.glass }),
@@ -43,6 +43,7 @@ describe("ReleaseNotesModal", () => {
 	beforeEach(() => {
 		state.glass = true;
 		state.motion = false;
+		state.adminMode = true;
 		document.body.style.overflow = "";
 		acceptReleaseNotes.mockReset();
 		acceptReleaseNotes.mockResolvedValue({ success: true });
@@ -136,5 +137,21 @@ describe("ReleaseNotesModal", () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it("decides Cloud from admin_mode, not the hostname", async () => {
+		const cloud = await setup();
+		expect(screen.queryByText(/Join Membership/)).toBeNull();
+		expect(screen.queryByText(/Buy me a Coffee/)).toBeNull();
+		cloud.unmount();
+		state.adminMode = false;
+		await setup();
+		for (let i = 0; i < 5 && !screen.queryByText(/Buy me a Coffee/); i++) {
+			const next = screen.queryAllByRole("button", { name: /Next/ })[0];
+			if (!next) break;
+			await act(async () => fireEvent.click(next));
+		}
+		expect(screen.getByText(/Buy me a Coffee/)).toBeInTheDocument();
+		expect(screen.queryByText(/Join Membership/)).toBeNull();
 	});
 });
