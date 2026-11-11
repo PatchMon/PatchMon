@@ -186,6 +186,9 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	if err != nil {
 		return st, fmt.Errorf("decode inventory: %w", err)
 	}
+	if _, err := inv.bound(); err != nil {
+		return st, fmt.Errorf("bound inventory: %w", err)
+	}
 	items := planItems(inv)
 	st.total = len(items)
 	keys := make([]string, len(items))
