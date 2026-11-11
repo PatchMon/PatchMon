@@ -80,11 +80,15 @@ const ActionCard = ({
 	const Icon = ACTION_ICONS[action.kind] || Wrench;
 	const priority = Number(action.priority) || 4;
 	const pri = priorityMeta(priority);
-	const hosts = actionHosts(action);
+	const hosts = [
+		...new Map(actionHosts(action).map((h) => [h.id, h])).values(),
+	];
 	const packages = actionPackageNames(action);
-	const cves = (action.cves || []).map((c) =>
-		typeof c === "string" ? c : c?.id,
-	);
+	const cves = [
+		...new Set(
+			(action.cves || []).map((c) => (typeof c === "string" ? c : c?.id)),
+		),
+	];
 	const impact = action.impact || {};
 	const patchable = canPatchAction(action);
 

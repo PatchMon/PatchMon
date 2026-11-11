@@ -59,7 +59,7 @@ const ScanNowButton = ({ onScan, scanning }) => (
 	</button>
 );
 
-const ScansTab = ({ canManage, onScan, scanning }) => {
+const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.scans,
 		queryFn: vulnAPI.getScans,
@@ -85,7 +85,10 @@ const ScansTab = ({ canManage, onScan, scanning }) => {
 				>
 					Agents collect an inventory once a day. Run the first scan now to see
 					results straight away.
-					{!canManage && " Ask an administrator to start one."}
+					{!canManage &&
+						(readOnly
+							? " Your licence for vulnerability scanning is read-only, so new scans cannot start."
+							: " Ask an administrator to start one.")}
 				</EmptyState>
 			</div>
 		);

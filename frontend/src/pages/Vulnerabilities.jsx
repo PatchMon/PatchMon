@@ -1,8 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	BarChart3,
 	Bug,
-	CheckCircle,
 	Gauge,
 	History,
 	ListTodo,
@@ -40,11 +39,11 @@ import {
 	ErrorPanel,
 	LoadingBlock,
 } from "../components/vulnerabilities/shared";
+import { useVulnScan } from "../components/vulnerabilities/useVulnScan";
 import { useAuth } from "../contexts/AuthContext";
-import { useToast } from "../contexts/ToastContext";
 import { useTabParam } from "../hooks/useTabParam";
 import { vulnActionsQuery, vulnSummaryQuery } from "../queries/pageQueries";
-import { skipReasonText, VULN_KEY, vulnAPI } from "../utils/vulnApi";
+import { invalidateVulnData } from "../utils/vulnApi";
 import { riskMeta } from "../utils/vulnerabilities";
 
 export const VULN_TABS = [
@@ -59,43 +58,8 @@ export const VULN_TABS = [
 
 const TAB_IDS = new Set(VULN_TABS.map((t) => t.id));
 
-export const scanResultMessage = (res, body) => {
-	const queued = res?.queued?.length ?? (body?.host_ids?.length || 0);
-	const skipped = res?.skipped || [];
-	if (!queued && skipped.length) {
-		return {
-			level: "warning",
-			text: `No scans started: ${skipReasonText(skipped[0]?.reason)}.`,
-		};
-	}
-	const base = body?.all
-		? `Scan requested for ${queued || "all"} ${queued === 1 ? "host" : "hosts"}.`
-		: `Scan requested for ${queued} ${queued === 1 ? "host" : "hosts"}.`;
-	return {
-		level: skipped.length ? "warning" : "success",
-		text: skipped.length
-			? `${base} ${skipped.length} skipped (${skipReasonText(skipped[0]?.reason)}).`
-			: `${base} Results appear when the agents report back.`,
-	};
-};
-
-export const scanErrorMessage = (error) => {
-	const status = error?.response?.status;
-	const msg = error?.response?.data?.error;
-	if (status === 429)
-		return (
-			msg || "Daily scan limit reached for this licence. Try again tomorrow."
-		);
-	if (status === 402)
-		return (
-			msg || "Your licence host limit for vulnerability scanning is reached."
-		);
-	return msg || error?.message || "Could not start the scan";
-};
-
 const VulnerabilitiesPage = () => {
 	const queryClient = useQueryClient();
-	const toast = useToast();
 	const { canManageHosts, entitlements } = useAuth();
 	const canManage = canManageHosts();
 	const readOnly = entitlements?.modules?.pmvas === "read_only";
@@ -137,21 +101,10 @@ const VulnerabilitiesPage = () => {
 	const closeCve = () => setParam("cve", null);
 	const cveId = sp.get("cve");
 
-	const scan = useMutation({
-		mutationFn: ({ body }) => vulnAPI.scan(body),
-		onSuccess: (res, { body, done }) => {
-			const m = scanResultMessage(res, body);
-			if (m.level === "warning") toast.warning(m.text);
-			else toast.success(m.text);
-			done?.();
-			queryClient.invalidateQueries({ queryKey: [VULN_KEY, "scans"] });
-		},
-		onError: (error) => toast.error(scanErrorMessage(error)),
-	});
-	const runScan = (body, done) => scan.mutate({ body, done });
+	const scan = useVulnScan();
+	const runScan = scan.run;
 
-	const refreshAll = () =>
-		queryClient.invalidateQueries({ queryKey: [VULN_KEY] });
+	const refreshAll = () => invalidateVulnData(queryClient);
 	const fetching = summaryQ.isFetching || actionsQ.isFetching;
 
 	const hostName = useMemo(() => {
@@ -294,6 +247,7 @@ const VulnerabilitiesPage = () => {
 	const overlays = (
 		<>
 			<CveDrawer
+				key={cveId || "none"}
 				cveId={cveId}
 				onClose={closeCve}
 				canManage={canManage}
@@ -389,33 +343,26 @@ const VulnerabilitiesPage = () => {
 						none has been scanned yet. Agents collect an inventory once a day
 						{canScan
 							? ", or start one now."
-							: ". Ask an administrator to start a scan now."}
+							: readOnly
+								? ". Your licence for vulnerability scanning is read-only, so new scans cannot start."
+								: ". Ask an administrator to start a scan now."}
 					</EmptyState>
 				</div>
 			)}
 
 			{!blocking && activeTab === "overview" && (
-				<>
-					{totals.cves === 0 && (
-						<div className="card p-4 flex items-center gap-3">
-							<CheckCircle className="h-6 w-6 text-success-600 dark:text-success-400 flex-shrink-0" />
-							<p className="text-sm text-secondary-700 dark:text-white/90">
-								No known vulnerabilities on the {totals.hosts_scanned} scanned{" "}
-								{totals.hosts_scanned === 1 ? "host" : "hosts"}.
-							</p>
-						</div>
-					)}
-					<OverviewTab
-						summary={summary}
-						actions={actionsQ.data}
-						actionsLoading={actionsQ.isLoading}
-						canManage={canManage}
-						onPatch={setPatchTarget}
-						goTo={(tab, params) =>
-							params?.cve ? openCve(params.cve) : goTo(tab, params)
-						}
-					/>
-				</>
+				<OverviewTab
+					summary={summary}
+					actions={actionsQ.data}
+					actionsLoading={actionsQ.isLoading}
+					actionsError={actionsQ.error}
+					refetchActions={actionsQ.refetch}
+					canManage={canManage}
+					onPatch={setPatchTarget}
+					goTo={(tab, params) =>
+						params?.cve ? openCve(params.cve) : goTo(tab, params)
+					}
+				/>
 			)}
 
 			{!blocking && activeTab === "actions" && (
@@ -457,7 +404,7 @@ const VulnerabilitiesPage = () => {
 
 			{activeTab === "exposure" && (
 				<ExposureTab
-					section={sp.get("section") || "listening"}
+					section={sp.get("section") || "port"}
 					onSection={(s) => setParam("section", s)}
 				/>
 			)}
@@ -465,6 +412,7 @@ const VulnerabilitiesPage = () => {
 			{activeTab === "scans" && (
 				<ScansTab
 					canManage={canScan}
+					readOnly={canManage && readOnly}
 					onScan={runScan}
 					scanning={scan.isPending}
 				/>

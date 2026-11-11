@@ -31,7 +31,10 @@ export const normaliseCveDetail = (data) => {
 
 export const normaliseHostRow = (row) => ({
 	...row,
-	exposed_ports: row?.exposed_ports ?? row?.exposed ?? 0,
+	exposed:
+		typeof row?.exposed === "boolean"
+			? row.exposed
+			: Number(row?.exposed ?? row?.exposed_ports) > 0,
 });
 
 const findingRef = (f) => f?.ref ?? f?.data?.name ?? f?.data?.path ?? null;
@@ -52,7 +55,13 @@ export const normaliseHostView = (data) => {
 	}
 	const titlesFor = (kind, ref) =>
 		findings
-			.filter((f) => f.kind === kind && ref && findingRef(f) === ref)
+			.filter(
+				(f) =>
+					f.kind === kind &&
+					ref &&
+					(findingRef(f) === ref ||
+						String(findingRef(f) || "").split(":")[0] === ref),
+			)
 			.map((f) => f.title)
 			.filter(Boolean);
 	return {
@@ -135,4 +144,47 @@ export const vulnKeys = {
 	host: (hostId) => [VULN_KEY, "host", hostId],
 	findings: (kind) => [VULN_KEY, "findings", kind],
 	scans: [VULN_KEY, "scans"],
+};
+
+export const invalidateVulnData = (queryClient) =>
+	queryClient.invalidateQueries({
+		predicate: (q) => q.queryKey[0] === VULN_KEY && q.queryKey[1] !== "cve",
+	});
+
+export const scanResultMessage = (res, body) => {
+	const queued = res?.queued?.length ?? (body?.host_ids?.length || 0);
+	const skipped = res?.skipped || [];
+	if (!queued && skipped.length) {
+		return {
+			level: "warning",
+			text: `No scans started: ${skipReasonText(skipped[0]?.reason)}.`,
+		};
+	}
+	if (!queued) {
+		return {
+			level: "warning",
+			text: "No hosts were eligible for a scan.",
+		};
+	}
+	const base = `Scan requested for ${queued} ${queued === 1 ? "host" : "hosts"}.`;
+	return {
+		level: skipped.length ? "warning" : "success",
+		text: skipped.length
+			? `${base} ${skipped.length} skipped (${skipReasonText(skipped[0]?.reason)}).`
+			: `${base} Results appear when the agents report back.`,
+	};
+};
+
+export const scanErrorMessage = (error) => {
+	const status = error?.response?.status;
+	const msg = error?.response?.data?.error;
+	if (status === 429)
+		return (
+			msg || "Daily scan limit reached for this licence. Try again tomorrow."
+		);
+	if (status === 402)
+		return (
+			msg || "Your licence host limit for vulnerability scanning is reached."
+		);
+	return msg || error?.message || "Could not start the scan";
 };

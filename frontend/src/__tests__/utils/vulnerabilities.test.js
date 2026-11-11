@@ -135,14 +135,16 @@ describe("vulnerability helpers", () => {
 			normaliseCveDetail({ cve: { id: "x", full_doc: { a: 1 } } }).cve.full,
 		).toEqual({ a: 1 });
 		expect(normaliseCveDetail({ cve: { id: "x" } }).cve.full).toBeNull();
-		expect(normaliseHostRow({ exposed: 3 }).exposed_ports).toBe(3);
+		expect(normaliseHostRow({ exposed: true }).exposed).toBe(true);
+		expect(normaliseHostRow({ exposed: false }).exposed).toBe(false);
+		expect(normaliseHostRow({ exposed_ports: 2 }).exposed).toBe(true);
 		expect(skipReasonText("daily_limit")).toBe("daily scan limit reached");
 		expect(skipReasonText("something_new")).toBe("something_new");
 	});
 
 	it("marks listening sockets whose package has open CVEs", () => {
 		const view = normaliseHostView({
-			host: { host_id: "h", exposed: 1 },
+			host: { host_id: "h", exposed: true },
 			vulnerabilities: [
 				{
 					cve_id: "CVE-1",
@@ -155,14 +157,20 @@ describe("vulnerability helpers", () => {
 					source_package: "openssh",
 				},
 			],
-			findings: [{ kind: "user", ref: "deploy", title: "Never logged in" }],
+			findings: [
+				{
+					kind: "user",
+					ref: "deploy:never_logged_in",
+					title: "Never logged in",
+				},
+			],
 			listening: [
 				{ port: 22, proto: "tcp", package: "openssh-server", public: true },
 				{ port: 53, proto: "udp", package: "systemd-resolved", public: false },
 			],
 			users: [{ name: "deploy" }, { name: "root" }],
 		});
-		expect(view.host.exposed_ports).toBe(1);
+		expect(view.host.exposed).toBe(true);
 		expect(view.listening[0]).toMatchObject({ vulnerable: true, cves: 1 });
 		expect(view.listening[1]).toMatchObject({ vulnerable: false, cves: 0 });
 		expect(view.users[0].finding_titles).toEqual(["Never logged in"]);

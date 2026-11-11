@@ -8,11 +8,12 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import Vulnerabilities, {
+import Vulnerabilities from "../../pages/Vulnerabilities";
+import {
 	scanErrorMessage,
 	scanResultMessage,
-} from "../../pages/Vulnerabilities";
-import { vulnAPI } from "../../utils/vulnApi";
+	vulnAPI,
+} from "../../utils/vulnApi";
 import {
 	actionsFixture,
 	cveDetailFixture,
@@ -215,6 +216,72 @@ describe("Vulnerabilities page", () => {
 			}),
 		);
 		expect(screen.getByText(/Host: web-01/)).toBeInTheDocument();
+	});
+
+	it("does not carry a full-advisory request over to the next CVE", async () => {
+		const view = renderPage("/vulnerabilities?tab=cves&cve=CVE-2026-0001");
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(
+			await within(dialog).findByRole("button", {
+				name: /load full advisory/i,
+			}),
+		);
+		await waitFor(() =>
+			expect(vulnAPI.getCve).toHaveBeenCalledWith("CVE-2026-0001", {
+				full: true,
+			}),
+		);
+		fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+		);
+		vulnAPI.getCve.mockClear();
+		fireEvent.click(
+			within(view.container).getAllByRole("button", {
+				name: "CVE-2026-0001",
+			})[0],
+		);
+		await screen.findByRole("dialog");
+		await waitFor(() => expect(vulnAPI.getCve).toHaveBeenCalled());
+		expect(vulnAPI.getCve.mock.calls.filter((c) => c[1]?.full)).toHaveLength(0);
+	});
+
+	it("clears the search box and URL with Clear all", async () => {
+		renderPage("/vulnerabilities?tab=cves&search=openssl&severity=high");
+		const box = await screen.findByRole("searchbox", {
+			name: /search cve id/i,
+		});
+		expect(box).toHaveValue("openssl");
+		fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+		await waitFor(() => expect(box).toHaveValue(""));
+		await new Promise((r) => setTimeout(r, 600));
+		expect(box).toHaveValue("");
+		expect(vulnAPI.getCves).toHaveBeenLastCalledWith(
+			expect.not.objectContaining({ search: "openssl" }),
+		);
+	});
+
+	it("filters CVEs by fix status from the donut legend", async () => {
+		renderPage();
+		fireEvent.click(
+			await screen.findByRole("button", { name: /reboot to apply: 12/i }),
+		);
+		await waitFor(() =>
+			expect(vulnAPI.getCves).toHaveBeenCalledWith(
+				expect.objectContaining({ status: "reboot_required" }),
+			),
+		);
+	});
+
+	it("shows an error, not an all-clear, when the action plan fails", async () => {
+		vulnAPI.getActions.mockRejectedValue(new Error("boom"));
+		renderPage();
+		expect(
+			await screen.findByText("Could not load the action plan"),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText(/nothing to do right now/i),
+		).not.toBeInTheDocument();
 	});
 
 	it("asks to enrol a host when none exist", async () => {

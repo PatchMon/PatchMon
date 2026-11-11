@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import { pct, planImpact, sortActions } from "../../utils/vulnerabilities";
 import { ChartCardHeader } from "../ui/CardLinkIcon";
 import ActionCard from "./ActionCard";
-import { LoadingBlock } from "./shared";
+import { ErrorPanel, LoadingBlock } from "./shared";
 import ThreatMap from "./ThreatMap";
 import { FixabilityDoughnut, RiskTrend, TopPackages } from "./widgets";
 
@@ -12,6 +12,8 @@ const TOP_ACTIONS = 5;
 export const WhatToDoNext = ({
 	actions,
 	isLoading,
+	error,
+	onRetry,
 	totals,
 	canManage,
 	onPatch,
@@ -48,6 +50,12 @@ export const WhatToDoNext = ({
 			/>
 			{isLoading ? (
 				<LoadingBlock className="h-40" />
+			) : error ? (
+				<ErrorPanel
+					error={error}
+					onRetry={onRetry}
+					title="Could not load the action plan"
+				/>
 			) : top.length === 0 ? (
 				<div className="flex items-center gap-3 rounded-lg bg-success-50 dark:bg-success-900/20 border border-success-200 dark:border-success-700 p-4">
 					<CheckCircle className="h-6 w-6 flex-shrink-0 text-success-600 dark:text-success-400" />
@@ -99,6 +107,8 @@ const OverviewTab = ({
 	summary,
 	actions,
 	actionsLoading,
+	actionsError,
+	refetchActions,
 	canManage,
 	onPatch,
 	goTo,
@@ -107,6 +117,8 @@ const OverviewTab = ({
 		<WhatToDoNext
 			actions={actions}
 			isLoading={actionsLoading}
+			error={actionsError}
+			onRetry={refetchActions}
 			totals={summary?.totals}
 			canManage={canManage}
 			onPatch={onPatch}
@@ -131,7 +143,7 @@ const OverviewTab = ({
 			</div>
 			<FixabilityDoughnut
 				fixability={summary?.fixability}
-				onSlice={(filter) => goTo("cves", { fixable: filter })}
+				onSlice={(filter) => goTo("cves", { status: filter })}
 			/>
 			<div className="lg:col-span-2">
 				<RiskTrend trend={summary?.risk?.trend} />

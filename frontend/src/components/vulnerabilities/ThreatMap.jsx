@@ -36,7 +36,7 @@ const CELL =
 const EMPTY_CELL =
 	"bg-secondary-100 text-secondary-400 dark:bg-white/5 dark:text-white/30";
 
-const HeatCell = ({ count, max, hex, label, onClick }) => {
+const HeatCell = ({ count, max, hex, label, onClick, darkText }) => {
 	const n = Number(count) || 0;
 	if (n <= 0) {
 		return (
@@ -60,7 +60,7 @@ const HeatCell = ({ count, max, hex, label, onClick }) => {
 				className={`${CELL} ${strong ? "" : "text-secondary-900 dark:text-white"} enabled:hover:ring-2 enabled:hover:ring-primary-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 transition-shadow`}
 				style={{
 					backgroundColor: hexToRgba(hex, intensity),
-					color: strong ? "#ffffff" : undefined,
+					color: strong ? (darkText ? "#111827" : "#ffffff") : undefined,
 				}}
 			>
 				{n}
@@ -154,6 +154,7 @@ const ThreatMap = ({ rows, onCell, onHost, onViewAll }) => {
 												count={r[c.key]}
 												max={max[c.key]}
 												hex={c.hex}
+												darkText={c.key === "medium"}
 												label={`${name}: ${r[c.key] || 0} ${c.key === "kev" ? "known exploited" : c.label.toLowerCase()} CVEs`}
 												onClick={onCell ? () => onCell(r, c.key) : undefined}
 											/>

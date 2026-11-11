@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
 	ArrowUpRight,
 	CheckCircle,
@@ -10,9 +10,8 @@ import {
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
-import { useToast } from "../../contexts/ToastContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
-import { skipReasonText, vulnAPI, vulnKeys } from "../../utils/vulnApi";
+import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import {
 	actionHosts,
 	actionPackageNames,
@@ -50,6 +49,7 @@ import {
 	THEAD_CLASS,
 	useDebouncedValue,
 } from "./shared";
+import { useVulnScan } from "./useVulnScan";
 
 const Stat = ({ label, value, tone = "" }) => (
 	<div className="rounded-lg bg-secondary-50 dark:bg-white/5 px-3 py-2 min-w-[5.5rem]">
@@ -71,7 +71,6 @@ const sortVulns = (rows) =>
 	);
 
 const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
-	const toast = useToast();
 	const { canManageHosts, entitlements } = useAuth();
 	const canManage = canManageHosts();
 	const canScan = canManage && entitlements?.modules?.pmvas !== "read_only";
@@ -88,22 +87,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	});
 	const actionsQ = useQuery(vulnActionsQuery);
 
-	const scan = useMutation({
-		mutationFn: () => vulnAPI.scan({ host_ids: [hostId] }),
-		onSuccess: (res) => {
-			const skipped = res?.skipped?.[0];
-			if (skipped)
-				toast.warning(`Scan not started: ${skipReasonText(skipped.reason)}`);
-			else
-				toast.success(
-					"Scan requested. Results appear when the agent reports back.",
-				);
-		},
-		onError: (e) =>
-			toast.error(
-				e?.response?.data?.error || e?.message || "Could not start the scan",
-			),
-	});
+	const scan = useVulnScan();
 
 	const host = data?.host || {};
 	const name = host.hostname || hostName || hostId;
@@ -143,7 +127,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						canScan ? (
 							<button
 								type="button"
-								onClick={() => scan.mutate()}
+								onClick={() => scan.run({ host_ids: [hostId] })}
 								disabled={scan.isPending}
 								className="btn-primary inline-flex items-center gap-2 min-h-[44px] disabled:opacity-50"
 							>
@@ -228,7 +212,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						{canScan && (
 							<button
 								type="button"
-								onClick={() => scan.mutate()}
+								onClick={() => scan.run({ host_ids: [hostId] })}
 								disabled={scan.isPending}
 								className="btn-outline flex items-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50"
 							>
@@ -330,7 +314,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 										<tbody className={TBODY_CLASS}>
 											{filtered.map((v) => (
 												<tr
-													key={`${v.cve_id}-${v.package}`}
+													key={`${v.cve_id}-${v.package}-${v.source || ""}-${v.installed_version || ""}`}
 													className={ROW_CLASS}
 												>
 													<td className={`${TD_CLASS} whitespace-nowrap`}>
@@ -373,7 +357,9 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 								</TableShell>
 								<ul className="md:hidden space-y-3" data-glass-table>
 									{filtered.map((v) => (
-										<li key={`${v.cve_id}-${v.package}`}>
+										<li
+											key={`${v.cve_id}-${v.package}-${v.source || ""}-${v.installed_version || ""}`}
+										>
 											<button
 												type="button"
 												onClick={() => setCveId(v.cve_id)}
@@ -453,6 +439,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 			</div>
 
 			<CveDrawer
+				key={cveId || "none"}
 				cveId={cveId}
 				onClose={() => setCveId(null)}
 				canManage={canManage}

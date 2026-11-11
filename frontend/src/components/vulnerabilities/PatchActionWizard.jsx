@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { useToast } from "../../contexts/ToastContext";
-import { VULN_KEY } from "../../utils/vulnApi";
+import { invalidateVulnData } from "../../utils/vulnApi";
 import {
 	actionPackageNames,
 	actionPatchHosts,
@@ -21,7 +21,7 @@ const PatchActionWizard = ({ target, onClose }) => {
 		onClose();
 		queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
 		queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
-		queryClient.invalidateQueries({ queryKey: [VULN_KEY] });
+		invalidateVulnData(queryClient);
 		const runs = info?.runs || [];
 		if (mode === "approval") {
 			toast.success(

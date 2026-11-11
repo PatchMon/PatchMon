@@ -17,7 +17,7 @@ import {
 	ErrorPanel,
 	LoadingBlock,
 	SearchBox,
-	useDebouncedValue,
+	useUrlSearch,
 } from "./shared";
 
 const ActionsTab = ({
@@ -31,9 +31,9 @@ const ActionsTab = ({
 	kind,
 	onKind,
 }) => {
-	const [search, setSearch] = useState("");
+	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const [patchableOnly, setPatchableOnly] = useState(false);
-	const q = useDebouncedValue(search.trim().toLowerCase());
+	const q = urlSearch.toLowerCase();
 	const seg = useGlassSegmented([kind]);
 
 	const counts = useMemo(() => countByKind(actions), [actions]);
@@ -122,7 +122,7 @@ const ActionsTab = ({
 					severity and reach.{" "}
 					{filtered.length > 0 && (
 						<>
-							Doing all {filtered.length} fixes up to{" "}
+							Doing all {filtered.length} resolves up to{" "}
 							<strong className="text-secondary-900 dark:text-white">
 								{impact.cves.toLocaleString("en-GB")} CVEs
 							</strong>

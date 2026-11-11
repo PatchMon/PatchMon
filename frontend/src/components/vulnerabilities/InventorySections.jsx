@@ -280,7 +280,7 @@ const UsersList = ({ rows }) => (
 );
 
 export const certDays = (r) =>
-	r.days_to_expiry ?? daysUntil(r.tls?.not_after ?? r.not_after);
+	r.days_to_expiry ?? r.days_left ?? daysUntil(r.tls?.not_after ?? r.not_after);
 
 const siteKey = (r) =>
 	`${r.config_file}-${(r.server_names || []).join(",")}-${(r.listen || []).join(",")}`;

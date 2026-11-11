@@ -8,6 +8,7 @@ import {
 	Siren,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
 	riskMeta,
 	severityMeta,
@@ -151,6 +152,38 @@ export const useDebouncedValue = (value, delay = 400) => {
 		};
 	}, [value, delay]);
 	return debounced;
+};
+
+export const useUrlSearch = (key = "q") => {
+	const [sp, setSp] = useSearchParams();
+	const urlValue = sp.get(key) || "";
+	const [value, setValue] = useState(urlValue);
+	const debounced = useDebouncedValue(value.trim());
+	const pushed = useRef(urlValue);
+	const setSpRef = useRef(setSp);
+	setSpRef.current = setSp;
+
+	useEffect(() => {
+		if (pushed.current === debounced) return;
+		pushed.current = debounced;
+		setSpRef.current(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				if (debounced) next.set(key, debounced);
+				else next.delete(key);
+				next.delete("page");
+				return next;
+			},
+			{ replace: true },
+		);
+	}, [debounced, key]);
+
+	useEffect(() => {
+		pushed.current = urlValue;
+		setValue((cur) => (cur.trim() === urlValue ? cur : urlValue));
+	}, [urlValue]);
+
+	return [value, setValue, urlValue];
 };
 
 export const SearchBox = ({ value, onChange, placeholder, label }) => (

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Package, Search, Wrench } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import { severityRank } from "../../utils/vulnerabilities";
 import TableShell from "../ui/TableShell";
@@ -16,7 +16,7 @@ import {
 	TD_CLASS,
 	TH_CLASS,
 	THEAD_CLASS,
-	useDebouncedValue,
+	useUrlSearch,
 } from "./shared";
 import { SortTh, useSortable } from "./sortable";
 
@@ -37,7 +37,12 @@ const versions = (p) =>
 const PatchButton = ({ pkg, onPatch }) => (
 	<button
 		type="button"
-		onClick={() => onPatch({ packageNames: [pkg.name], presetHosts: [] })}
+		onClick={() =>
+			onPatch({
+				packageNames: pkg.binaries?.length ? pkg.binaries : [pkg.name],
+				presetHosts: [],
+			})
+		}
 		className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[32px] text-sm whitespace-nowrap"
 		aria-label={`Patch ${pkg.name}`}
 	>
@@ -47,8 +52,8 @@ const PatchButton = ({ pkg, onPatch }) => (
 );
 
 const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
-	const [search, setSearch] = useState("");
-	const q = useDebouncedValue(search.trim().toLowerCase());
+	const [search, setSearch, urlSearch] = useUrlSearch("q");
+	const q = urlSearch.toLowerCase();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.packages,
 		queryFn: vulnAPI.getPackages,

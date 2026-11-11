@@ -1,6 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Bug, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { asItems, vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import {
@@ -28,7 +27,7 @@ import {
 	TD_CLASS,
 	TH_CLASS,
 	THEAD_CLASS,
-	useDebouncedValue,
+	useUrlSearch,
 } from "./shared";
 
 const PAGE_SIZE = 50;
@@ -74,8 +73,7 @@ const packagesLabel = (row) => {
 
 const CvesTab = ({ onOpenCve, hostName }) => {
 	const [sp, setSp] = useSearchParams();
-	const [search, setSearch] = useState(sp.get("search") || "");
-	const debounced = useDebouncedValue(search.trim());
+	const [search, setSearch] = useUrlSearch("search");
 	const params = cveQueryParams(sp);
 
 	const setParam = (key, value) =>
@@ -97,25 +95,6 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 			},
 			{ replace: true },
 		);
-
-	useEffect(() => {
-		setSp(
-			(prev) => {
-				if ((prev.get("search") || "") === debounced) return prev;
-				const next = new URLSearchParams(prev);
-				if (debounced) next.set("search", debounced);
-				else next.delete("search");
-				next.delete("page");
-				return next;
-			},
-			{ replace: true },
-		);
-	}, [debounced, setSp]);
-
-	const urlSearch = sp.get("search") || "";
-	useEffect(() => {
-		setSearch((cur) => (cur.trim() === urlSearch ? cur : urlSearch));
-	}, [urlSearch]);
 
 	const { data, isLoading, error, refetch, isFetching } = useQuery({
 		queryKey: vulnKeys.cves(params),

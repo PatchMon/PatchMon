@@ -60,8 +60,11 @@ export const FixabilityDoughnut = ({ fixability, onSlice }) => {
 			},
 		],
 	};
+	const base = getDoughnutOptions(isDark, false);
 	const options = {
-		...getDoughnutOptions(isDark, false),
+		...base,
+		layout: { padding: 4 },
+		plugins: { ...base.plugins, legend: { display: false } },
 		onClick: (_e, elements) => {
 			if (elements.length > 0 && onSlice) {
 				onSlice(FIXABILITY_SLICES[elements[0].index].filter);
@@ -96,15 +99,42 @@ export const FixabilityDoughnut = ({ fixability, onSlice }) => {
 						</span>{" "}
 						can be fixed today by patching or rebooting.
 					</p>
-					<div className="relative w-full flex-1 min-h-[12rem]">
-						<div className="absolute inset-0">
-							<FitChart
-								chart={Doughnut}
-								data={data}
-								options={options}
-								className="w-full h-full"
-							/>
+					<div className="flex flex-1 flex-col sm:flex-row items-center gap-4 min-h-0">
+						<div className="relative w-40 h-40 flex-shrink-0">
+							<div className="absolute inset-0">
+								<FitChart
+									chart={Doughnut}
+									data={data}
+									options={options}
+									className="w-full h-full"
+								/>
+							</div>
 						</div>
+						<ul className="w-full space-y-1">
+							{FIXABILITY_SLICES.map((sl, i) => (
+								<li key={sl.key}>
+									<button
+										type="button"
+										onClick={() => onSlice?.(sl.filter)}
+										disabled={!onSlice || values[i] === 0}
+										className="w-full flex items-center justify-between gap-3 rounded-md px-2 py-1.5 min-h-[44px] sm:min-h-[32px] text-sm text-secondary-700 dark:text-white/90 enabled:hover:bg-secondary-100 dark:enabled:hover:bg-white/10 disabled:opacity-60"
+										aria-label={`${sl.label}: ${values[i]}. View these CVEs`}
+									>
+										<span className="flex items-center gap-2">
+											<span
+												aria-hidden="true"
+												className="h-2.5 w-2.5 rounded-full"
+												style={{ backgroundColor: sl.hex }}
+											/>
+											{sl.label}
+										</span>
+										<span className="tabular-nums font-semibold text-secondary-900 dark:text-white">
+											{values[i].toLocaleString("en-GB")}
+										</span>
+									</button>
+								</li>
+							))}
+						</ul>
 					</div>
 				</>
 			) : (

@@ -78,14 +78,14 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 			queryClient.setQueryData(vulnKeys.cve(cveId, false), data);
 			return data;
 		},
-		enabled: Boolean(cveId) && wantFull,
+		enabled: Boolean(cveId) && wantFull && !stored.data?.cve?.full,
 		staleTime: Number.POSITIVE_INFINITY,
 		retry: false,
 	});
 
 	if (!cveId) return null;
 
-	const data = full.data || stored.data;
+	const data = stored.data?.cve?.full ? stored.data : full.data || stored.data;
 	const cve = data?.cve || data || {};
 	const affected = data?.affected || [];
 	const fullDoc = cve.full || null;
@@ -262,7 +262,9 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 													</thead>
 													<tbody className={TBODY_CLASS}>
 														{affected.map((a) => (
-															<tr key={`${a.host_id}-${a.package}`}>
+															<tr
+																key={`${a.host_id}-${a.package}-${a.source || ""}-${a.installed_version || ""}`}
+															>
 																<td className={`${TD_CLASS} font-mono`}>
 																	<Link
 																		to={`/hosts/${a.host_id}?tab=vulnerabilities`}
@@ -291,7 +293,7 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 											<ul className="md:hidden space-y-2" data-glass-table>
 												{affected.map((a) => (
 													<li
-														key={`${a.host_id}-${a.package}`}
+														key={`${a.host_id}-${a.package}-${a.source || ""}-${a.installed_version || ""}`}
 														className="rounded-lg border border-secondary-200 dark:border-secondary-600 p-3 space-y-1"
 													>
 														<div className="flex items-center justify-between gap-2">

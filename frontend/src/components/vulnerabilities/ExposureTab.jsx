@@ -14,7 +14,7 @@ import { vulnAPI, vulnKeys } from "../../utils/vulnApi";
 import { certLabel, certTone, severityRank } from "../../utils/vulnerabilities";
 import { useGlassSegmented } from "../glass/useGlassSegmented";
 import TableShell from "../ui/TableShell";
-import { FirewallBadge } from "./HostsTab";
+import { ExposedBadge, FirewallBadge } from "./HostsTab";
 import { certDays, unmanagedIdentity } from "./InventorySections";
 import {
 	Chip,
@@ -96,9 +96,7 @@ export const findingContext = (f) => {
 		case "kernel":
 			return [
 				d.running ? `running ${d.running}` : null,
-				(d.installed || []).length
-					? `installed ${d.installed.join(", ")}`
-					: null,
+				d.newest ? `newest ${d.newest}` : null,
 			]
 				.filter(Boolean)
 				.join(", ");
@@ -135,7 +133,7 @@ const HostLink = ({ row }) => (
 const CertBadge = ({ finding }) => {
 	if (finding.kind !== "website") return null;
 	const d = finding.data || {};
-	if (!d.tls && !d.not_after) return null;
+	if (!d.tls && !d.not_after && d.days_left === undefined) return null;
 	const days = certDays(d);
 	return (
 		<span className={`${certTone(days)} whitespace-nowrap`}>
@@ -261,7 +259,7 @@ const FirewallHosts = ({ hosts, findings }) => {
 						<tr>
 							<th className={TH_CLASS}>Host</th>
 							<th className={TH_CLASS}>Firewall</th>
-							<th className={TH_CLASS}>Exposed ports</th>
+							<th className={TH_CLASS}>Exposed</th>
 							<th className={TH_CLASS}>Findings</th>
 						</tr>
 					</thead>
@@ -274,8 +272,8 @@ const FirewallHosts = ({ hosts, findings }) => {
 								<td className={TD_CLASS}>
 									<FirewallBadge firewall={h.firewall} />
 								</td>
-								<td className={`${TD_CLASS} tabular-nums`}>
-									{h.exposed_ports || 0}
+								<td className={TD_CLASS}>
+									<ExposedBadge exposed={h.exposed} />
 								</td>
 								<td className={`${TD_CLASS} text-xs`}>
 									{(byHost.get(h.host_id) || [])
@@ -294,10 +292,7 @@ const FirewallHosts = ({ hosts, findings }) => {
 							<HostLink row={h} />
 							<FirewallBadge firewall={h.firewall} />
 						</div>
-						<p className="text-xs text-secondary-500 dark:text-white/70">
-							{h.exposed_ports || 0} exposed{" "}
-							{h.exposed_ports === 1 ? "port" : "ports"}
-						</p>
+						<ExposedBadge exposed={h.exposed} />
 					</li>
 				))}
 			</ul>

@@ -24,7 +24,7 @@ import {
 	TD_CLASS,
 	TH_CLASS,
 	THEAD_CLASS,
-	useDebouncedValue,
+	useUrlSearch,
 } from "./shared";
 import { SortTh, useSortable } from "./sortable";
 
@@ -35,10 +35,22 @@ const ACCESSORS = {
 	high: (h) => Number(h.high) || 0,
 	kev: (h) => Number(h.kev) || 0,
 	fixable: (h) => Number(h.fixable) || 0,
-	exposed: (h) => Number(h.exposed_ports) || 0,
+	exposed: (h) => (h.exposed ? 1 : 0),
 	findings: (h) => Number(h.findings) || 0,
 	last_scan: (h) => (h.last_scan_at ? new Date(h.last_scan_at).getTime() : 0),
 };
+
+export const ExposedBadge = ({ exposed }) =>
+	exposed ? (
+		<span
+			className="badge-warning whitespace-nowrap"
+			title="A vulnerable package owns a port that other machines can reach"
+		>
+			Exposed
+		</span>
+	) : (
+		<span className="text-secondary-400 dark:text-white/40">No</span>
+	);
 
 export const FirewallBadge = ({ firewall }) => {
 	if (!firewall) return <span className="badge-secondary">Unknown</span>;
@@ -66,9 +78,9 @@ const Count = ({ value, tone }) => (
 );
 
 const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
-	const [search, setSearch] = useState("");
+	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const [selected, setSelected] = useState([]);
-	const q = useDebouncedValue(search.trim().toLowerCase());
+	const q = urlSearch.toLowerCase();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.hosts,
 		queryFn: vulnAPI.getHosts,
@@ -88,6 +100,9 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 		[data, q],
 	);
 	const sort = useSortable(filtered, ACCESSORS, "risk");
+	const visibleSelected = selected.filter((id) =>
+		filtered.some((h) => h.host_id === id),
+	);
 	const allSelected =
 		filtered.length > 0 && filtered.every((h) => selected.includes(h.host_id));
 	const toggle = (id) =>
@@ -143,7 +158,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 									<SortTh label="KEV" field="kev" sort={sort} />
 									<SortTh label="Fixable" field="fixable" sort={sort} />
 									<th className={TH_CLASS}>Reboot</th>
-									<SortTh label="Exposed ports" field="exposed" sort={sort} />
+									<SortTh label="Exposed" field="exposed" sort={sort} />
 									<th className={TH_CLASS}>Firewall</th>
 									<SortTh label="Findings" field="findings" sort={sort} />
 									<SortTh label="Last scan" field="last_scan" sort={sort} />
@@ -208,16 +223,30 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 												</button>
 											</td>
 											<td className={TD_CLASS}>
-												<Count
-													value={h.high}
-													tone="text-orange-600 dark:text-orange-400"
-												/>
+												<button
+													type="button"
+													onClick={() => onViewHostCves(h, "high")}
+													className="hover:underline"
+													aria-label={`View high CVEs on ${h.hostname}`}
+												>
+													<Count
+														value={h.high}
+														tone="text-orange-600 dark:text-orange-400"
+													/>
+												</button>
 											</td>
 											<td className={TD_CLASS}>
-												<Count
-													value={h.kev}
-													tone="text-danger-700 dark:text-danger-300"
-												/>
+												<button
+													type="button"
+													onClick={() => onViewHostCves(h, "kev")}
+													className="hover:underline"
+													aria-label={`View known exploited CVEs on ${h.hostname}`}
+												>
+													<Count
+														value={h.kev}
+														tone="text-danger-700 dark:text-danger-300"
+													/>
+												</button>
 											</td>
 											<td className={TD_CLASS}>
 												<Count
@@ -238,10 +267,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 												)}
 											</td>
 											<td className={TD_CLASS}>
-												<Count
-													value={h.exposed_ports}
-													tone="text-warning-600 dark:text-warning-400"
-												/>
+												<ExposedBadge exposed={h.exposed} />
 											</td>
 											<td className={TD_CLASS}>
 												<FirewallBadge firewall={h.firewall} />
@@ -329,10 +355,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 											<p>KEV</p>
 										</div>
 										<div>
-											<Count
-												value={h.exposed_ports}
-												tone="text-warning-600 dark:text-warning-400"
-											/>
+											<ExposedBadge exposed={h.exposed} />
 											<p>Exposed</p>
 										</div>
 									</div>
@@ -355,8 +378,8 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 			)}
 			{canManage && (
 				<BulkActionBar
-					open={selected.length > 0}
-					summary={`${selected.length} ${selected.length === 1 ? "host" : "hosts"} selected`}
+					open={visibleSelected.length > 0}
+					summary={`${visibleSelected.length} ${visibleSelected.length === 1 ? "host" : "hosts"} selected`}
 					onClear={() => setSelected([])}
 					label="Bulk vulnerability actions"
 				>
@@ -364,7 +387,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 						type="button"
 						disabled={scanning}
 						onClick={() =>
-							onScan({ host_ids: selected }, () => setSelected([]))
+							onScan({ host_ids: visibleSelected }, () => setSelected([]))
 						}
 						aria-label="Scan selected hosts now"
 						className="btn-primary flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm disabled:opacity-50 disabled:cursor-not-allowed"
