@@ -666,6 +666,12 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				} else {
 					logger.Debug("Compliance scan cancel requested but no scan is running")
 				}
+			case "reboot_host":
+				if ctx, ok := registerReboot(m.rebootID); ok {
+					go handleRebootHost(ctx, m.rebootID, m.rebootDelaySeconds)
+				}
+			case "reboot_cancel":
+				handleRebootCancel(m.rebootID)
 			case "patch_run_stop":
 				if v, ok := patchRunCancels.Load(m.patchRunID); ok {
 					if cancelFn, ok := v.(context.CancelFunc); ok && cancelFn != nil {
@@ -1486,14 +1492,16 @@ type wsMsg struct {
 	sshProxyCols       int    // Terminal columns
 	sshProxyRows       int    // Terminal rows
 	// run_patch fields
-	patchRunID      string
-	patchType       string
-	packageNames    []string
-	dryRun          bool
-	windowsPatch    packages.WindowsPatchRequest
-	macosScope      packages.MacOSPatchScope
-	patchParseError string
-	sshProxyData    string // SSH input data
+	patchRunID         string
+	patchType          string
+	packageNames       []string
+	dryRun             bool
+	windowsPatch       packages.WindowsPatchRequest
+	macosScope         packages.MacOSPatchScope
+	patchParseError    string
+	sshProxyData       string // SSH input data
+	rebootID           string
+	rebootDelaySeconds int
 	// RDP proxy fields
 	rdpProxySessionID string // Unique session ID for RDP proxy
 	rdpProxyHost      string // RDP target host (default localhost)
@@ -2024,6 +2032,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			IncludeUpdates *bool                         `json:"include_updates"`
 			MacOSScope     *packages.MacOSPatchScopeJSON `json:"macos_scope"`
 			IncludeApps    *bool                         `json:"include_apps"`
+			RebootID       string                        `json:"reboot_id"`
+			DelaySeconds   int                           `json:"delay_seconds"`
+			Reason         string                        `json:"reason"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
 			logger.WithError(err).WithField("message_bytes", len(data)).Warn("Failed to parse WebSocket message")
@@ -2157,6 +2168,23 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		case "compliance_scan_cancel":
 			logger.Info("compliance_scan_cancel received")
 			dispatchWSMessage(out, wsMsg{kind: "compliance_scan_cancel"})
+		case "reboot_host":
+			if !rebootIDPattern.MatchString(payload.RebootID) {
+				logger.Warn("reboot_host missing or invalid reboot_id")
+				continue
+			}
+			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
+				"reboot_id": payload.RebootID,
+				"reason":    payload.Reason,
+			})).Info("reboot_host received")
+			dispatchWSMessage(out, wsMsg{kind: "reboot_host", rebootID: payload.RebootID, rebootDelaySeconds: payload.DelaySeconds})
+		case "reboot_cancel":
+			if !rebootIDPattern.MatchString(payload.RebootID) {
+				logger.Warn("reboot_cancel missing or invalid reboot_id")
+				continue
+			}
+			logger.WithField("reboot_id", logutil.Sanitize(payload.RebootID)).Info("reboot_cancel received")
+			dispatchWSMessage(out, wsMsg{kind: "reboot_cancel", rebootID: payload.RebootID})
 		case "patch_run_stop":
 			if payload.PatchRunID == "" {
 				logger.Warn("patch_run_stop missing patch_run_id")

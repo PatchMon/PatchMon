@@ -19,6 +19,8 @@ type Runner interface {
 // Grant carries what the host policy adds to a permitted request.
 type Grant struct {
 	SecurityOnly bool
+	// PolicyPath is the policy file the helper checked; empty for an in-process request.
+	PolicyPath string
 }
 
 // Handler performs one permitted request in the calling process.
@@ -72,6 +74,15 @@ func (e *RemoteError) Error() string {
 // ErrUntrustedContent marks SCAP content the helper will not use until a signed update replaces it.
 var ErrUntrustedContent = errors.New("untrusted SCAP content")
 
+// ErrHelperDisconnected marks a helper connection that ended before the exit event arrived.
+var ErrHelperDisconnected = errors.New("privileged helper closed the connection")
+
+// ErrRebootCancelled marks a system.reboot stopped before its reboot command ran.
+var ErrRebootCancelled = errors.New("reboot cancelled before it started")
+
+// ErrRefusedByPolicy marks a request the host policy refused while the handler was running.
+var ErrRefusedByPolicy = errors.New("refused by host policy")
+
 // ErrHelperUnavailable wraps a failure to reach the helper socket.
 var ErrHelperUnavailable = errors.New("privileged helper unavailable")
 
@@ -117,7 +128,7 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, fmt.Errorf("privileged helper closed the connection before %s finished: %w", req.Op, err)
+			return nil, fmt.Errorf("%w before %s finished: %w", ErrHelperDisconnected, req.Op, err)
 		}
 		var ev Event
 		if err := json.Unmarshal(line, &ev); err != nil {

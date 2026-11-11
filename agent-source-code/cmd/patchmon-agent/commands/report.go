@@ -211,6 +211,7 @@ func collectReportData() (*collectedReport, error) {
 		InstallWarning:         installWarning(),
 		PackageManager:         detectedPackageMgr,
 		AgentExecutionMs:       &executionMs,
+		HostPermissions:        hostPermissions(),
 	}
 	return &collectedReport{Payload: payload, StartAt: startTime}, nil
 }
@@ -734,6 +735,7 @@ func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 		HostID:           payload.HostID,
 		ConfigVersion:    payload.ConfigVersion,
 		MachineID:        payload.MachineID,
+		HostPermissions:  payload.HostPermissions,
 	}
 
 	httpClient := client.New(cfgManager, logger)

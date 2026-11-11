@@ -788,8 +788,8 @@ func Status(o Options) string {
 		fmt.Fprintf(&b, "patchmon user:   missing\n")
 	}
 	pol, warnings := o.LoadPolicy(o.path(privileged.PolicyPath))
-	fmt.Fprintf(&b, "Policy:          mode %s, run_as_root %t, allow_compliance %t, allow_remediation %t, allow_docker_socket %t\n",
-		pol.Mode, pol.RunAsRoot, pol.AllowCompliance, pol.AllowRemediation, pol.AllowDockerSocket)
+	fmt.Fprintf(&b, "Policy:          mode %s, run_as_root %t, allow_compliance %t, allow_remediation %t, allow_docker_socket %t, allow_reboot %t, allow_package_cleanup %t, allow_hooks %t, hooks_remote_managed %t\n",
+		pol.Mode, pol.RunAsRoot, pol.AllowCompliance, pol.AllowRemediation, pol.AllowDockerSocket, pol.AllowReboot, pol.AllowPackageCleanup, pol.AllowHooks, pol.HooksRemoteManaged)
 	for _, w := range warnings {
 		fmt.Fprintf(&b, "  warning: %s\n", w)
 	}

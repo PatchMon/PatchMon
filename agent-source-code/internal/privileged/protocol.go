@@ -29,7 +29,11 @@ const (
 	OpMachineID         = "system.machine_id"
 	OpTrustUpdate       = "trust.update"
 	OpVulnCollect       = "vuln.collect"
+	OpSystemReboot      = "system.reboot"
 )
+
+// MaxRebootDelaySeconds bounds system.reboot's delay_seconds.
+const MaxRebootDelaySeconds = 3600
 
 // Patch kinds for pkg.patch.
 const (
@@ -79,6 +83,7 @@ type Request struct {
 	Version           string   `json:"version,omitempty"`
 	PullOnly          bool     `json:"pull_only,omitempty"`
 	KeyBundle         string   `json:"key_bundle,omitempty"`
+	DelaySeconds      int      `json:"delay_seconds,omitempty"`
 }
 
 // Event is one line of a helper response.
@@ -247,6 +252,11 @@ func (r *Request) Validate() error {
 		}
 	case OpDockerBench:
 		allowed["pull_only"] = true
+	case OpSystemReboot:
+		allowed["delay_seconds"] = true
+		if r.DelaySeconds < 0 || r.DelaySeconds > MaxRebootDelaySeconds {
+			return badRequest("system.reboot: delay_seconds must be between 0 and %d", MaxRebootDelaySeconds)
+		}
 	default:
 		return badRequest("unknown op %q", r.Op)
 	}
@@ -270,6 +280,7 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 		"version":             r.Version != "",
 		"pull_only":           r.PullOnly,
 		"key_bundle":          r.KeyBundle != "",
+		"delay_seconds":       r.DelaySeconds != 0,
 	}
 	for field, isSet := range set {
 		if isSet && !allowed[field] {

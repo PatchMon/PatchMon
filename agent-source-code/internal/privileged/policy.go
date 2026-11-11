@@ -35,21 +35,31 @@ type Policy struct {
 	MacOSMasDropRoot bool
 	// MacOSAppStoreInstall lets the agent install App Store packages macOS refuses to let mas install. It applies only with MacOSMasDropRoot.
 	MacOSAppStoreInstall bool
+	// AllowReboot lets the server restart the host.
+	AllowReboot bool
+	// AllowPackageCleanup lets the server remove unused packages and clean the package cache.
+	AllowPackageCleanup bool
+	// AllowHooks lets patch runs execute the root-owned hook scripts.
+	AllowHooks bool
+	// HooksRemoteManaged lets the server change AllowHooks remotely.
+	HooksRemoteManaged bool
 	// RevocationURL is an HTTPS URL the helper polls for root-signed key bundles; empty disables it.
 	RevocationURL string
 	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
 	Forced bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
-	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet bool
+	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet bool
 }
 
 // DefaultPolicy applies when policy.yaml is missing.
 func DefaultPolicy() Policy {
 	return Policy{
-		Mode:               ModeFull,
-		AllowCompliance:    true,
-		AllowRemediation:   true,
-		AllowVulnInventory: true,
+		Mode:                ModeFull,
+		AllowCompliance:     true,
+		AllowRemediation:    true,
+		AllowVulnInventory:  true,
+		AllowReboot:         true,
+		AllowPackageCleanup: true,
 	}
 }
 
@@ -62,6 +72,10 @@ allow_remediation: true
 allow_vuln_inventory: true
 allow_docker_socket: %t
 allow_remote_scap_fetch: false
+allow_reboot: true
+allow_package_cleanup: true
+allow_hooks: false
+hooks_remote_managed: false
 `, runAsRoot, allowDockerSocket)
 }
 
@@ -69,6 +83,11 @@ allow_remote_scap_fetch: false
 // missing: the defaults plus App Store updates without root and the install step.
 func DefaultMacPolicyYAML() []byte {
 	return []byte("macos_mas_drop_root: true\nmacos_appstore_install: true\n")
+}
+
+// ReportOnlyPolicy is the policy imposed when the policy file cannot be trusted.
+func ReportOnlyPolicy() Policy {
+	return reportOnlyPolicy()
 }
 
 func reportOnlyPolicy() Policy {
@@ -136,7 +155,8 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				continue
 			}
 			p.RevocationURL = u
-		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "macos_appstore_install", "allow_vuln_inventory":
+		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "macos_appstore_install", "allow_vuln_inventory",
+			"allow_reboot", "allow_package_cleanup", "allow_hooks", "hooks_remote_managed":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -158,6 +178,14 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.MacOSMasDropRoot = b
 			case "macos_appstore_install":
 				p.MacOSAppStoreInstall = b
+			case "allow_reboot":
+				p.AllowReboot, p.RebootSet = b, true
+			case "allow_package_cleanup":
+				p.AllowPackageCleanup, p.PackageCleanupSet = b, true
+			case "allow_hooks":
+				p.AllowHooks = b
+			case "hooks_remote_managed":
+				p.HooksRemoteManaged = b
 			}
 		default:
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))
@@ -225,8 +253,36 @@ func (p Policy) Check(req *Request) error {
 		return nil
 	case OpDockerGrant:
 		return explicit(p.DockerSocketSet, p.AllowDockerSocket, "allow_docker_socket")
+	case OpSystemReboot:
+		return explicit(p.RebootSet, p.AllowReboot, "allow_reboot")
 	}
 	return fmt.Errorf("op %q is not permitted", req.Op)
+}
+
+// Permissions is the effective host policy the agent reports to the server, which only displays it.
+type Permissions struct {
+	Mode                string `json:"mode"`
+	Privsep             bool   `json:"privsep"`
+	AllowReboot         bool   `json:"allow_reboot"`
+	AllowPackageCleanup bool   `json:"allow_package_cleanup"`
+	AllowHooks          bool   `json:"allow_hooks"`
+	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
+	Forced              bool   `json:"forced"`
+}
+
+// Effective reports what the policy actually permits, after mode and explicit-key rules.
+func (p Policy) Effective(privsep bool) Permissions {
+	cleanup := p.Mode == ModeFull && p.AllowPackageCleanup ||
+		p.Mode == ModeSecurityOnly && p.PackageCleanupSet && p.AllowPackageCleanup
+	return Permissions{
+		Mode:                p.Mode,
+		Privsep:             privsep,
+		AllowReboot:         p.Check(&Request{Op: OpSystemReboot}) == nil,
+		AllowPackageCleanup: cleanup,
+		AllowHooks:          p.Mode != ModeReportOnly && p.AllowHooks,
+		HooksRemoteManaged:  p.HooksRemoteManaged,
+		Forced:              p.Forced,
+	}
 }
 
 // SecurityOnlySupported reports whether manager can restrict a patch run to security updates.

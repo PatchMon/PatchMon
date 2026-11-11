@@ -464,6 +464,19 @@ func (c *Client) SendPatchFinal(ctx context.Context, patchRunID, stage, output, 
 	return c.postPatchJSON(ctx, url, body, "patch output")
 }
 
+// SendRebootStatus reports a reboot's progress: rebooting before the restart, or why it was refused or failed.
+func (c *Client) SendRebootStatus(ctx context.Context, rebootID, status, errorMessage string, bootTime *time.Time) error {
+	body := map[string]interface{}{"status": status}
+	if errorMessage != "" {
+		body["error"] = errorMessage
+	}
+	if bootTime != nil {
+		body["boot_time"] = bootTime.UTC().Format(time.RFC3339)
+	}
+	url := fmt.Sprintf("%s/api/%s/hosts/reboots/%s/status", c.config.PatchmonServer, c.config.APIVersion, rebootID)
+	return c.postPatchJSON(ctx, url, body, "reboot status")
+}
+
 // SendPatchRunItems reports per-update and per-app results for a patch run.
 func (c *Client) SendPatchRunItems(ctx context.Context, patchRunID string, items []models.PatchRunItem) error {
 	url := fmt.Sprintf("%s/api/%s/patching/runs/%s/items", c.config.PatchmonServer, c.config.APIVersion, patchRunID)

@@ -173,6 +173,8 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 	case privileged.OpDockerGrant:
 		changed, err := harden.GrantDocker(harden.Options{Logger: logger})
 		return map[string]bool{"changed": changed}, err
+	case privileged.OpSystemReboot:
+		return nil, performReboot(ctx, req.DelaySeconds, grant.PolicyPath)
 	}
 	return nil, fmt.Errorf("unsupported op %q", req.Op)
 }
