@@ -10,10 +10,13 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
+import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
+import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
 import { MacOSPackageInstall, OptionToggle } from "../../components/macos/lazy";
 import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
+import { useMacLicenceGate } from "../../hooks/useMacLicenceGate";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
 import {
 	isMacOSHost,
@@ -33,6 +36,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
 	const [macTools, setMacTools] = useState(true);
+	const macGate = useMacLicenceGate();
 	const [regeneratedCredentials, setRegeneratedCredentials] = useState(null);
 	const [isRegenerating, setIsRegenerating] = useState(false);
 	const [showWaitingScreen, setShowWaitingScreen] = useState(false);
@@ -290,23 +294,34 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 									<h4 className="text-xs md:text-sm font-medium text-secondary-900 dark:text-white">
 										macOS installer package
 									</h4>
-									<AlphaBadge />
+									{macGate.locked ? <NoLicenceBadge /> : <AlphaBadge />}
 								</div>
-								<OptionToggle
-									checked={macTools}
-									onChange={setMacTools}
-									label={MAC_TOOLS_LABEL}
-									hint={MAC_TOOLS_HINT}
-								/>
-								<p className="text-xs text-secondary-500 dark:text-secondary-300 mb-3">
-									Applies to the installer package and the one-line command
-									below.
-								</p>
-								<MacOSPackageInstall
-									hostId={host.id}
-									apiKey={hasValidPlaintextKey ? effectiveApiKey : null}
-									macTools={macTools}
-								/>
+								{macGate.locked ? (
+									<MacLicenceNotice
+										destination={macGate.destination}
+										onOpen={() => {
+											if (macGate.redirect()) onClose();
+										}}
+									/>
+								) : (
+									<>
+										<OptionToggle
+											checked={macTools}
+											onChange={setMacTools}
+											label={MAC_TOOLS_LABEL}
+											hint={MAC_TOOLS_HINT}
+										/>
+										<p className="text-xs text-secondary-500 dark:text-secondary-300 mb-3">
+											Applies to the installer package and the one-line command
+											below.
+										</p>
+										<MacOSPackageInstall
+											hostId={host.id}
+											apiKey={hasValidPlaintextKey ? effectiveApiKey : null}
+											macTools={macTools}
+										/>
+									</>
+								)}
 							</div>
 						)}
 						<div className="bg-primary-50 dark:bg-primary-900 border border-primary-200 dark:border-primary-700 rounded-lg p-3 md:p-4">
