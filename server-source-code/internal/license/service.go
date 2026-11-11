@@ -124,9 +124,9 @@ func (s *Service) installIdentity(ctx context.Context) (*store.InstallIdentity, 
 	return s.store.InstallIdentity(ctx)
 }
 
-func fingerprint(id *store.InstallIdentity) string {
+func fingerprint(id *store.InstallIdentity, clusterID string) string {
 	h := sha256.New()
-	h.Write([]byte("pmfp1\x00" + id.InstallID + "\x00" + id.FirstSeenAt.UTC().Format(time.RFC3339) + "\x00"))
+	h.Write([]byte("pmfp1\x00" + id.InstallID + "\x00" + id.FirstSeenAt.UTC().Format(time.RFC3339) + "\x00" + clusterID))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -170,7 +170,7 @@ func (s *Service) descriptor(ctx context.Context) (installDescriptor, *store.Ins
 	}
 	return installDescriptor{
 		InstallID:           id.InstallID,
-		InstallFingerprint:  fingerprint(id),
+		InstallFingerprint:  fingerprint(id, s.store.ClusterIdentifier(ctx)),
 		ProductVersion:      s.cfg.ProductVersion,
 		AcceptedKids:        AcceptedKids(s.keyring),
 		AcceptedDocVersions: []int{licfmt.Version},

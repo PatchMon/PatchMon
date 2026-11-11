@@ -123,6 +123,21 @@ func (s *LicenseStore) InstallIdentity(ctx context.Context) (*InstallIdentity, e
 	return &InstallIdentity{InstallID: uuidString(row.InstallID.Bytes), FirstSeenAt: row.FirstSeenAt.Time.UTC()}, nil
 }
 
+// ClusterIdentifier returns the Postgres cluster's system identifier, or "" when the role may not read it.
+func (s *LicenseStore) ClusterIdentifier(ctx context.Context) string {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var id string
+	if err := tx.QueryRow(ctx, "SELECT system_identifier::text FROM pg_control_system()").Scan(&id); err != nil {
+		return ""
+	}
+	return id
+}
+
 // EnsureInstallIdentity recreates a missing install identity row and reports whether it had to.
 func (s *LicenseStore) EnsureInstallIdentity(ctx context.Context) (bool, error) {
 	d := s.db.DB(ctx)

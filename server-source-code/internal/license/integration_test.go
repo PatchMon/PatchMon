@@ -519,3 +519,23 @@ func TestStoringALicenceLowersTheClockMarkByApplicationTimeNotDatabaseTime(t *te
 		t.Fatalf("clock mark %s, want the application's verification time %s", got.ClockHighWaterAt, appNow)
 	}
 }
+
+func TestFingerprintIncludesTheClusterIdentifierWhenReadable(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	st := store.NewLicenseStore(d)
+	ctx := context.Background()
+	id, err := st.InstallIdentity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := st.ClusterIdentifier(ctx)
+	if cluster == "" {
+		t.Skip("the test role cannot read pg_control_system()")
+	}
+	if fingerprint(id, cluster) == fingerprint(id, "") {
+		t.Fatal("fingerprint does not depend on the cluster identifier")
+	}
+	if len(fingerprint(id, cluster)) != 64 {
+		t.Fatal("fingerprint is not 64 hex characters")
+	}
+}
