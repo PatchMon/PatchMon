@@ -562,6 +562,8 @@ func TestLicenceRefusalMarkRoundTrips(t *testing.T) {
 
 func TestRecordPoolUsageFromHeaders(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
+	registerEE(t)
+	RegisterLimit(LimitInfo{Key: "eepool", Label: "Pooled lookups", Module: "macos", Pooled: true})
 	st := store.NewLicenseStore(d)
 	svc := NewService(st, nil, nil, Config{}, nil)
 	ctx := hostctx.WithDB(context.Background(), d)
@@ -586,6 +588,12 @@ func TestRecordPoolUsageFromHeaders(t *testing.T) {
 	h.Set("X-Lookups-Used", "-1")
 	if err := svc.RecordPoolUsage(ctx, "eepool", h); err == nil {
 		t.Fatal("negative usage accepted")
+	}
+	h.Set("X-Lookups-Used", "5")
+	for _, key := range []string{"macos", "anything"} {
+		if err := svc.RecordPoolUsage(ctx, key, h); err == nil {
+			t.Fatalf("usage stored for %q, which is not a pooled limit", key)
+		}
 	}
 }
 
