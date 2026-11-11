@@ -40,7 +40,7 @@ var rootCmd = &cobra.Command{
 
 A monitoring agent that sends package information to PatchMon.`,
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
-		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName || cmd.Name() == killUserCmdName || cmd.Name() == macos.MasAsUserCommand {
+		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName || cmd.Name() == killUserCmdName || cmd.Name() == macos.MasAsUserCommand || cmd.Name() == macos.MasStepAsUserCommand {
 			initialiseHelperLogger()
 			return
 		}

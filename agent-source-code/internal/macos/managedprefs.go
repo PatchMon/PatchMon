@@ -192,5 +192,5 @@ func convertPlistToXML(data []byte) ([]byte, error) {
 	cmd, cancel := boundedCommand(quickTimeout, PlutilPath, "-convert", "xml1", "-o", "-", "-")
 	defer cancel()
 	cmd.Stdin = bytes.NewReader(data)
-	return cmd.Output()
+	return cappedOutput(cmd)
 }
