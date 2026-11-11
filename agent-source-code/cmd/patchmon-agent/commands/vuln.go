@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -95,7 +96,7 @@ func runVulnScan(reason string, scheduled bool) {
 	err = client.New(cfgManager, logger).SendVulnInventory(ctx, inv)
 	var ve *client.VulnInventoryError
 	switch {
-	case errors.As(err, &ve) && (ve.Status == http.StatusPaymentRequired || ve.Status == http.StatusNotFound || ve.Status == http.StatusForbidden):
+	case errors.As(err, &ve) && (ve.Status == http.StatusNotFound || ve.Status == http.StatusForbidden || (ve.Status == http.StatusPaymentRequired && strings.Contains(ve.Body, "module_not_available"))):
 		pauseVuln()
 		logger.WithField("status", ve.Status).Info("vuln scan: server does not accept vulnerability inventories; scheduled scans paused for a week")
 	case err != nil:

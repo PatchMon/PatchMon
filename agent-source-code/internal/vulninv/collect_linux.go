@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -55,8 +56,7 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.WaitDelay = 5 * time.Second
+	cmd := groupCommand(ctx, path, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "DEBIAN_FRONTEND=noninteractive", "PAGER=cat")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -478,7 +478,7 @@ func (st *linuxState) collectUnmanaged(ctx context.Context, inv *Inventory) erro
 			u.Kind = "container"
 		}
 		exe := fmt.Sprintf("/proc/%d/exe", p.pid)
-		u.SHA256 = hashFile(exe)
+		u.SHA256 = hashFile(ctx, exe)
 		if bi, err := buildinfo.ReadFile(exe); err == nil {
 			if u.Kind != "container" {
 				u.Kind = "go"
@@ -505,17 +505,43 @@ func (st *linuxState) collectUnmanaged(ctx context.Context, inv *Inventory) erro
 	return nil
 }
 
-func hashFile(p string) string {
+func hashFile(ctx context.Context, p string) string {
 	f, err := os.Open(p)
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, maxHashBytes)); err != nil {
-		return ""
+	buf := make([]byte, 1<<20)
+	r := io.LimitReader(f, maxHashBytes)
+	for {
+		if ctx.Err() != nil {
+			return ""
+		}
+		n, err := r.Read(buf)
+		h.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return ""
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// groupCommand runs the child in its own process group and kills the whole group on timeout, so helpers it spawns do not outlive it.
+func groupCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 5 * time.Second
+	return cmd
 }
 
 func (st *linuxState) collectListening(ctx context.Context, inv *Inventory) error {
@@ -825,8 +851,7 @@ func runCombined(ctx context.Context, name string, args ...string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.WaitDelay = 5 * time.Second
+	cmd := groupCommand(ctx, path, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
