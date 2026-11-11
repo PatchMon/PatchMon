@@ -4,7 +4,6 @@ package vulninv
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"debug/buildinfo"
@@ -19,7 +18,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -50,32 +48,6 @@ func platformCollectors() []collector {
 		{"users", 30 * time.Second, st.collectUsers},
 		{"websites", 30 * time.Second, st.collectWebsites},
 	}
-}
-
-func run(ctx context.Context, name string, args ...string) (string, error) {
-	path, err := exec.LookPath(name)
-	if err != nil {
-		return "", err
-	}
-	cmd := groupCommand(ctx, path, args...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "DEBIAN_FRONTEND=noninteractive", "PAGER=cat")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err = cmd.Run()
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return stdout.String(), fmt.Errorf("%s: %w: %s", name, err, msg)
-	}
-	return stdout.String(), nil
-}
-
-func has(name string) bool {
-	_, err := exec.LookPath(name)
-	return err == nil
 }
 
 func (st *linuxState) collectOS(_ context.Context, inv *Inventory) error {
@@ -181,17 +153,22 @@ func (st *linuxState) collectPackages(ctx context.Context, inv *Inventory) error
 	return nil
 }
 
+func has(name string) bool {
+	_, err := exec.LookPath(name)
+	return err == nil
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
 func ubuntuCodename(c string) bool {
 	switch c {
 	case "trusty", "xenial", "bionic", "focal", "jammy", "kinetic", "lunar", "mantic", "noble", "oracular", "plucky", "questing", "resolute":
 		return true
 	}
 	return false
-}
-
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }
 
 func (st *linuxState) collectKernel(_ context.Context, inv *Inventory) error {
@@ -543,20 +520,6 @@ func hashFile(ctx context.Context, p string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// groupCommand runs the child in its own process group and kills the whole group on timeout, so helpers it spawns do not outlive it.
-func groupCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = 5 * time.Second
-	return cmd
-}
-
 func (st *linuxState) collectListening(ctx context.Context, inv *Inventory) error {
 	var ls []Listener
 	out, err := run(ctx, "ss", "-H", "-tulnp")
@@ -737,19 +700,6 @@ func (st *linuxState) collectUsers(ctx context.Context, inv *Inventory) error {
 		return fmt.Errorf("password states unknown: %w", shadowErr)
 	}
 	return nil
-}
-
-func loginShell(s string) bool {
-	return s != "" && !strings.HasSuffix(s, "/nologin") && !strings.HasSuffix(s, "/false") && s != "/bin/sync"
-}
-
-func hasKeys(home string) bool {
-	for _, n := range []string{"authorized_keys", "authorized_keys2"} {
-		if fi, err := os.Stat(filepath.Join(home, ".ssh", n)); err == nil && fi.Size() > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func loginDefsInt(key string, def int) int {

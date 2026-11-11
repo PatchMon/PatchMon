@@ -102,6 +102,7 @@ func (inv *Inventory) Bound() {
 			sh(f)
 		}
 		lg(&p.PURL)
+		lg(&p.CPE)
 	}
 	inv.PendingFixCVEs = capSlice(inv.PendingFixCVEs, maxPendingFixes, "pending fixes", &notes)
 	total, dropped := 0, 0

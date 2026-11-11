@@ -38,7 +38,7 @@ type Kernel struct {
 	RebootRequired bool     `json:"reboot_required"`
 }
 
-// Package is one installed OS package.
+// Package is one installed package or application; a macOS application or Homebrew formula carries a CPE instead of a purl.
 type Package struct {
 	Name          string `json:"name"`
 	Version       string `json:"version"`
@@ -46,6 +46,7 @@ type Package struct {
 	SourceVersion string `json:"source_version,omitempty"`
 	Arch          string `json:"arch,omitempty"`
 	PURL          string `json:"purl,omitempty"`
+	CPE           string `json:"cpe,omitempty"`
 }
 
 // PendingFix lists the CVEs a pending package update says it fixes.

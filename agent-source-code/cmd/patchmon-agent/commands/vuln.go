@@ -64,7 +64,7 @@ func init() {
 
 func collectVulnInventory(ctx context.Context) (*vulninv.Inventory, error) {
 	if !useHelper() {
-		if runtime.GOOS == "linux" {
+		if vulnSupported() {
 			if pol, _ := privileged.LoadPolicy(privileged.PolicyPath); pol.CheckVulnInventory() != nil {
 				return nil, fmt.Errorf("%w: %w", errVulnPolicyRefused, pol.CheckVulnInventory())
 			}
@@ -163,9 +163,13 @@ func vulnFirstDelay(apiID string) time.Duration {
 	return 10*time.Minute + time.Duration(h.Sum32()%1200)*time.Second
 }
 
-// startVulnScheduler runs a scan once a day on Linux, starting 10 to 30 minutes after start.
+func vulnSupported() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "darwin"
+}
+
+// startVulnScheduler runs a scan once a day on Linux and macOS, starting 10 to 30 minutes after start.
 func startVulnScheduler(stopCh <-chan struct{}, apiID string) {
-	if runtime.GOOS != "linux" {
+	if !vulnSupported() {
 		return
 	}
 	go func() {
