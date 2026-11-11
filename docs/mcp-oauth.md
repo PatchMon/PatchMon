@@ -130,8 +130,8 @@ populated inventory; the independent server's fixture host starts with empty
 package/repository inventory. The HTTP checks were followed by browser and real-client acceptance on a separate
 disposable instance, described below. Client acceptance results later in this
 guide describe the first phase unless explicitly marked otherwise. Maintainer
-policy review and renewal-specific checks in Codex, Goose and Claude remain
-follow-up work before claiming support across all those clients.
+policy review, Claude Desktop testing and a real-time expiry soak remain
+follow-up work. Renewal-specific checks in the CLI clients are recorded below.
 
 #### Browser and client acceptance (2026-11-11)
 
@@ -166,6 +166,32 @@ the actual discovered UUID and successfully called `list_host_repositories`,
 reporting `Fixture repository` of type `apt`. This is a recorded model limitation,
 not a passing claim for the combined four-step prompt. No patch/install/reboot
 operations or production inventory were involved.
+
+#### Additional renewal acceptance (2026-11-11)
+
+| Client | Renewal after forced access-session expiry | Revocation and recovery | AI conversation coverage in this round |
+| --- | --- | --- | --- |
+| Codex CLI 0.166.0-alpha.6 | New access and refresh sessions; authenticated discovery restored automatically | App-server reported `notLoggedIn` and no tools after revocation; explicit MCP login restored access and renewal | No new model conversation; app-server connection/discovery checks |
+| Claude Code 2.1.318 | `mcp get` renewed automatically and reported Connected | Reported Needs authentication after revocation; explicit MCP login restored access and renewal | No Anthropic model conversation or account sign-in required for these MCP checks |
+| Goose CLI 1.57.0 | New access and refresh sessions; actual `summarize_updates` call succeeded | Revocation triggered fresh consent; subsequent authorization restored tool execution and renewal | Local Ollama/Qwen2.5 Coder 14B with the same-model tool shim reported one host, two updates and one security update |
+
+These used separate temporary registrations/profiles and synthetic inventory.
+Codex configuration was supplied via per-command overrides rather than changing
+its normal configuration. Authorization used the real registered-client/PKCE
+flow and consent endpoint. Access sessions alone were expired in the disposable
+database; refresh sessions and grant deadlines were left intact. Renewal was
+verified by the stored session counts changing from one access/one refresh to
+two access/two refresh sessions with exactly one active refresh session. Consumed
+refresh signatures remain for replay detection. The same checks passed after
+fresh authorization following revocation. No client implementation was patched.
+
+Codex's app-server was exercised only for connection/discovery, not inference.
+Claude's MCP health check similarly proves transport/authentication behavior,
+not model-driven tool use. The Goose success applies to this local-model/tool-shim
+configuration and this focused summary prompt. Claude Desktop and hour-long
+wall-clock expiry behavior remain untested. Refer to the
+[official Codex MCP configuration documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+for CLI connection configuration; the test observations above come from local runs.
 
 Migration 69 down removes managed clients and activity, revokes/removes renewable
 grants, and removes refresh storage and last-use timestamps. Back up before
