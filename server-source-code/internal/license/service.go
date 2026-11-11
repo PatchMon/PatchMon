@@ -227,6 +227,9 @@ func uploadMessage(code string) string {
 }
 
 func (s *Service) saveDocument(ctx context.Context, doc store.StoredDocument) error {
+	if doc.VerifiedAt.IsZero() {
+		doc.VerifiedAt = s.now().UTC()
+	}
 	if err := s.store.StoreDocument(ctx, doc); err != nil {
 		return err
 	}

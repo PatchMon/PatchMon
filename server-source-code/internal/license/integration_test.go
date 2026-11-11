@@ -487,3 +487,35 @@ func TestRegistryCapCountsEveryHostRow(t *testing.T) {
 		t.Fatal("a third host row was created over a registry cap of 2")
 	}
 }
+
+func TestStoringALicenceLowersTheClockMarkByApplicationTimeNotDatabaseTime(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	registerEE(t)
+	kr, priv := testKey(t)
+	st := store.NewLicenseStore(d)
+	ctx := hostctx.WithDB(context.Background(), d)
+	id, err := st.InstallIdentity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := time.Now().UTC().Truncate(time.Second)
+	if err := st.AdvanceClockHighWater(ctx, real); err != nil {
+		t.Fatal(err)
+	}
+	p := payload([]string{"core"}, 30)
+	p.InstallID, p.Issued, p.NotBefore = id.InstallID, real.Add(-40*time.Hour), real.Add(-40*time.Hour)
+	p.Expires, p.TermEnd = real.Add(20*24*time.Hour), real.Add(20*24*time.Hour)
+	svc := NewService(st, kr, nil, Config{}, nil)
+	appNow := real.Add(-30 * time.Hour)
+	svc.now = func() time.Time { return appNow }
+	if err := svc.Upload(ctx, "", sign(t, priv, p)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.State(ctx)
+	if err != nil || got.ClockHighWaterAt == nil {
+		t.Fatalf("state %v %v", got, err)
+	}
+	if diff := got.ClockHighWaterAt.Sub(appNow); diff < -time.Second || diff > time.Second {
+		t.Fatalf("clock mark %s, want the application's verification time %s", got.ClockHighWaterAt, appNow)
+	}
+}

@@ -63,6 +63,7 @@ type StoredDocument struct {
 	ServerNotices      []byte
 	EnvFileMtime       *time.Time
 	UpdatedByUserID    string
+	VerifiedAt         time.Time
 }
 
 // RefreshFailure records an unsuccessful licence refresh.
@@ -222,6 +223,7 @@ func (s *LicenseStore) StoreDocument(ctx context.Context, doc StoredDocument) er
 		ServerNotices:      doc.ServerNotices,
 		EnvFileMtime:       pgtime.FromPtr(doc.EnvFileMtime),
 		UpdatedByUserID:    nilIfEmpty(doc.UpdatedByUserID),
+		VerifiedAt:         pgtime.From(doc.VerifiedAt),
 	}); err != nil {
 		return err
 	}

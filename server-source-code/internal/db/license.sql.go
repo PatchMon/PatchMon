@@ -393,11 +393,11 @@ UPDATE license_state SET
     trial_email = NULL,
     clock_high_water_at = CASE
         WHEN clock_high_water_at IS NOT NULL AND $3::timestamp >= clock_high_water_at - interval '48 hours'
-            THEN LEAST(clock_high_water_at, GREATEST($3::timestamp, CURRENT_TIMESTAMP::timestamp))
+            THEN LEAST(clock_high_water_at, GREATEST($3::timestamp, $12::timestamp))
         ELSE clock_high_water_at
     END,
     updated_at = CURRENT_TIMESTAMP,
-    updated_by_user_id = $12
+    updated_by_user_id = $13
 WHERE id = 1
 RETURNING revision
 `
@@ -414,6 +414,7 @@ type StoreLicenseDocumentParams struct {
 	LastRefreshOkAt    pgtype.Timestamp `json:"last_refresh_ok_at"`
 	ServerNotices      []byte           `json:"server_notices"`
 	EnvFileMtime       pgtype.Timestamp `json:"env_file_mtime"`
+	VerifiedAt         pgtype.Timestamp `json:"verified_at"`
 	UpdatedByUserID    *string          `json:"updated_by_user_id"`
 }
 
@@ -430,6 +431,7 @@ func (q *Queries) StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocu
 		arg.LastRefreshOkAt,
 		arg.ServerNotices,
 		arg.EnvFileMtime,
+		arg.VerifiedAt,
 		arg.UpdatedByUserID,
 	)
 	var revision int64
