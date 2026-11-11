@@ -715,10 +715,6 @@ export const AuthProvider = ({ children }) => {
 		}
 	};
 
-	const isAdmin = () => {
-		return user?.role === "admin";
-	};
-
 	// Permission checking functions
 	const hasPermission = (permission) => {
 		// If permissions are still loading, return false to show loading state
@@ -953,7 +949,6 @@ export const AuthProvider = ({ children }) => {
 		completeFirstTimeWizard,
 		refreshAccountSetup,
 		isAuthenticated,
-		isAdmin,
 		hasPermission,
 		canViewDashboard,
 		canViewHosts,
@@ -979,10 +974,6 @@ export const AuthProvider = ({ children }) => {
 		tenant,
 		entitlements,
 		hasModule,
-		// Refetch tenant.modules (and host/slug) without a full refetchUser.
-		// Call this after any flow that can change the tenant's plan (billing
-		// tier change, admin-side package swap) so ModuleGate and the nav
-		// locked badges update without a page reload.
 		refetchTenantContext: fetchTenantContext,
 	};
 

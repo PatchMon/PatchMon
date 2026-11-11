@@ -20,6 +20,7 @@ import {
 	HardDrive,
 	Key,
 	Loader2,
+	Lock,
 	MemoryStick,
 	MinusCircle,
 	Monitor,
@@ -67,7 +68,6 @@ import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
 import RdpViewer from "../components/RdpViewer";
 import SshTerminal from "../components/SshTerminal";
-import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import EmphasisFrame from "../components/ui/EmphasisFrame";
 import ModalPortal from "../components/ui/ModalPortal";
@@ -75,7 +75,6 @@ import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
-import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
@@ -1952,13 +1951,13 @@ const HostDetail = () => {
 	// Prefer live uptime computed from host.boot_time (ticks every 60s); fall
 	// back to the agent-formatted host.system_uptime string for older agents
 	// that haven't reported boot_time yet.
-	const tierLabel = (label, moduleKey) =>
+	const moduleLabel = (label, moduleKey) =>
 		hasModule(moduleKey) ? (
 			label
 		) : (
 			<span className="inline-flex items-center gap-1.5">
 				{label}
-				<TierBadge tier={getRequiredTier(moduleKey)} />
+				<Lock className="h-3 w-3" aria-label="Not licensed" />
 			</span>
 		);
 	const hostTabs = [
@@ -1985,7 +1984,7 @@ const HostDetail = () => {
 			id: "terminal",
 			label: "Terminal",
 		},
-		remoteAccessTabs.rdp && { id: "rdp", label: tierLabel("RDP", "rdp") },
+		remoteAccessTabs.rdp && { id: "rdp", label: moduleLabel("RDP", "rdp") },
 	].filter(Boolean);
 
 	const credentialsAction = host?.machine_id ? (
@@ -3813,7 +3812,7 @@ const HostDetail = () => {
 							</div>
 						)}
 
-						{/* RDP - Windows hosts only. Gated by the rdp module (Max tier). */}
+						{/* RDP - Windows hosts only. Gated by the rdp module. */}
 						{host && remoteAccessTabs.rdp && hasModule("rdp") && (
 							<div className={activeTab === "rdp" ? "" : "hidden"}>
 								<RdpViewer host={host} isOpen={activeTab === "rdp"} />

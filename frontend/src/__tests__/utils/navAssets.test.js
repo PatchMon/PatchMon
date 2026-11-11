@@ -52,7 +52,6 @@ describe("buildAssetNavItems", () => {
 	it("never marks Docker as plan-locked", () => {
 		const [docker] = build({ reports: true });
 		expect(docker.lockedModule).toBeUndefined();
-		expect(docker.lockedTier).toBeUndefined();
 	});
 
 	it("never sets a new flag", () => {

@@ -67,7 +67,6 @@ import ReleaseNotesModal from "./ReleaseNotesModal";
 import SearchModal from "./search/SearchModal";
 import { isMacPlatform } from "./search/searchConfig";
 import { useSettingsNavigation } from "./settings/settingsNav";
-import TierBadge from "./TierBadge";
 import UpgradeNotificationIcon from "./UpgradeNotificationIcon";
 import ProBadge from "./ui/ProBadge";
 import Tooltip from "./ui/Tooltip";
@@ -796,7 +795,6 @@ const Layout = ({ children }) => {
 							>
 								<item.icon className="h-4 w-4 shrink-0" />
 								<span>{item.name}</span>
-								{item.lockedTier && <TierBadge tier={item.lockedTier} />}
 							</Link>
 						</li>
 					);
@@ -1212,9 +1210,6 @@ const Layout = ({ children }) => {
 																	Beta
 																</span>
 															)}
-															{subItem.lockedTier && (
-																<TierBadge tier={subItem.lockedTier} />
-															)}
 															{subItem.showUpgradeIcon && (
 																<UpgradeNotificationIcon className="h-3 w-3" />
 															)}
@@ -1272,9 +1267,6 @@ const Layout = ({ children }) => {
 																				total={hostsBadgeTotal}
 																				connected={hostsConnected}
 																			/>
-																		)}
-																		{child.lockedTier && (
-																			<TierBadge tier={child.lockedTier} />
 																		)}
 																	</Link>
 																)}
@@ -1419,9 +1411,6 @@ const Layout = ({ children }) => {
 																Beta
 															</span>
 														)}
-														{subItem.lockedTier && (
-															<TierBadge tier={subItem.lockedTier} />
-														)}
 														{subItem.children && (
 															<ChevronDown
 																className={`ml-auto h-4 w-4 shrink-0 text-secondary-400 transition-transform duration-200 ${
@@ -1469,9 +1458,6 @@ const Layout = ({ children }) => {
 																			total={hostsBadgeTotal}
 																			connected={hostsConnected}
 																		/>
-																	)}
-																	{child.lockedTier && (
-																		<TierBadge tier={child.lockedTier} />
 																	)}
 																</Link>
 															)}

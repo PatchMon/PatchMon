@@ -8,7 +8,6 @@ import {
 } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useSettings } from "../contexts/SettingsContext";
-import TierBadge from "./TierBadge";
 
 const UpgradeRequiredContent = ({ module: moduleKey, variant = "page" }) => {
 	const { hasPermission, canManageLicense, entitlements } = useAuth();
@@ -72,12 +71,9 @@ const UpgradeRequiredContent = ({ module: moduleKey, variant = "page" }) => {
 				</div>
 
 				<div className="text-center mb-6">
-					<div className="flex items-center justify-center gap-2 mb-3">
-						<h2 className="text-2xl font-bold text-secondary-900 dark:text-white">
-							{featureName}
-						</h2>
-						<TierBadge tier={tierId} />
-					</div>
+					<h2 className="text-2xl font-bold text-secondary-900 dark:text-white mb-3">
+						{featureName}
+					</h2>
 					<p className="text-secondary-600 dark:text-secondary-300 text-base">
 						{tierDef.tagline}
 					</p>

@@ -760,11 +760,6 @@ const TierChangeModal = ({
 }) => {
 	const queryClient = useQueryClient();
 	const { error: toastError } = useToast();
-	// refetchTenantContext updates AuthContext.tenant.modules after a tier
-	// change so ModuleGate and the nav's locked badges re-render without a
-	// full page reload. The backend tier-change handler updates the registry
-	// synchronously, so by the time this promise resolves /me/context
-	// reflects the new tier.
 	const { refetchTenantContext } = useAuth();
 
 	// Default target: user-supplied CTA target, or current tier if the modal
