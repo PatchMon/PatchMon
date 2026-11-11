@@ -129,7 +129,7 @@ export const SCAN_SKIP_REASONS = {
 	offline: "agent offline",
 	host_limit: "licence host limit reached",
 	daily_limit: "daily scan limit reached",
-	not_linux: "only Linux hosts are scanned",
+	unsupported_os: "only Linux and macOS hosts are scanned",
 };
 
 export const skipReasonText = (reason) =>
