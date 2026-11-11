@@ -56,6 +56,7 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 		return "", err
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "DEBIAN_FRONTEND=noninteractive", "PAGER=cat")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -825,6 +826,7 @@ func runCombined(ctx context.Context, name string, args ...string) (string, erro
 		return "", err
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -858,6 +860,9 @@ func readConfigTree(patterns []string) string {
 
 func withCert(w Website) Website {
 	if w.TLS == nil || w.TLS.CertPath == "" || strings.Contains(w.TLS.CertPath, "$") {
+		return w
+	}
+	if fi, err := os.Stat(w.TLS.CertPath); err != nil || !fi.Mode().IsRegular() {
 		return w
 	}
 	b, err := readLimited(w.TLS.CertPath)
