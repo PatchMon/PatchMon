@@ -1877,7 +1877,8 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
-	if vulnSupported() {
+	vulnAnnounced := vulnCapable()
+	if vulnAnnounced {
 		header.Set("X-Agent-Capabilities", "vuln-inventory")
 	}
 
@@ -1908,6 +1909,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	}()
 
 	go runWSPingLoop(conn, wsPingPeriod, done)
+	if vulnSupported() {
+		go watchVulnCapability(vulnAnnounced, time.Minute, vulnCapable, func() { _ = conn.Close() }, done)
+	}
 
 	configureWSDeadlines(conn)
 

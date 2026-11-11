@@ -167,6 +167,33 @@ func vulnSupported() bool {
 	return runtime.GOOS == "linux" || runtime.GOOS == "darwin"
 }
 
+// vulnCapable is whether this agent will collect an inventory if asked: a supported OS and a host policy that allows it.
+func vulnCapable() bool {
+	if !vulnSupported() {
+		return false
+	}
+	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
+	return pol.CheckVulnInventory() == nil
+}
+
+// watchVulnCapability closes the connection when the policy changes what was announced on it, so the reconnect announces the new state.
+func watchVulnCapability(announced bool, every time.Duration, capable func() bool, closeConn func(), done <-chan struct{}) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			if capable() != announced {
+				logger.WithField("vuln_inventory", !announced).Info("Host policy for the vulnerability inventory changed; reconnecting to tell the server")
+				closeConn()
+				return
+			}
+		}
+	}
+}
+
 // startVulnScheduler runs a scan once a day on Linux and macOS, starting 10 to 30 minutes after start.
 func startVulnScheduler(stopCh <-chan struct{}, apiID string) {
 	if !vulnSupported() {
