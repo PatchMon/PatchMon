@@ -176,20 +176,27 @@ func vulnCapable() bool {
 	return pol.CheckVulnInventory() == nil
 }
 
-// watchVulnCapability closes the connection when the policy changes what was announced on it, so the reconnect announces the new state.
+// watchVulnCapability closes the connection when two reads in a row disagree with what was announced on it, so the reconnect announces the new state; one read alone may catch policy.yaml mid-save.
 func watchVulnCapability(announced bool, every time.Duration, capable func() bool, closeConn func(), done <-chan struct{}) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	disagreed := false
 	for {
 		select {
 		case <-done:
 			return
 		case <-t.C:
-			if capable() != announced {
-				logger.WithField("vuln_inventory", !announced).Info("Host policy for the vulnerability inventory changed; reconnecting to tell the server")
-				closeConn()
-				return
+			if capable() == announced {
+				disagreed = false
+				continue
 			}
+			if !disagreed {
+				disagreed = true
+				continue
+			}
+			logger.WithField("vuln_inventory", !announced).Info("Host policy for the vulnerability inventory changed; reconnecting to tell the server")
+			closeConn()
+			return
 		}
 	}
 }

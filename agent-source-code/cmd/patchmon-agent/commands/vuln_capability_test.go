@@ -27,6 +27,29 @@ func TestWatchVulnCapabilityReconnectsOnPolicyChange(t *testing.T) {
 	}
 }
 
+func TestWatchVulnCapabilityIgnoresOneDisagreeingRead(t *testing.T) {
+	reads := make(chan bool, 16)
+	for _, v := range []bool{true, false, true, false, true, true, true, true} {
+		reads <- v
+	}
+	closed := make(chan struct{})
+	done := make(chan struct{})
+	defer close(done)
+	go watchVulnCapability(true, 5*time.Millisecond, func() bool {
+		select {
+		case v := <-reads:
+			return v
+		default:
+			return true
+		}
+	}, func() { close(closed) }, done)
+	select {
+	case <-closed:
+		t.Fatal("a single disagreeing read closed a healthy connection")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
 func TestWatchVulnCapabilityStopsWithTheConnection(t *testing.T) {
 	done := make(chan struct{})
 	finished := make(chan struct{})

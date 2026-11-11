@@ -1904,7 +1904,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	done := make(chan struct{})
 	defer func() {
 		close(done) // Signal all goroutines to stop
-		if err := conn.Close(); err != nil {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			logger.WithError(err).Warn("Failed to close WebSocket connection")
 		}
 	}()
