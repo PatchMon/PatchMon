@@ -45,11 +45,9 @@ import PageHeader, {
 	HeaderTabs,
 } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
-import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
-import { getRequiredTier, TIERS } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
@@ -121,8 +119,7 @@ const readStoredPageSize = () => {
 };
 
 const Reporting = () => {
-	const { user: _user, hasModule } = useAuth();
-	const alertLifecycleLocked = !hasModule("alerts_advanced");
+	const { user: _user } = useAuth();
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
@@ -800,10 +797,6 @@ const Reporting = () => {
 							id: tab.id,
 							label: tab.name,
 							icon: tab.icon,
-							badge:
-								tab.id === "alert-settings" && alertLifecycleLocked
-									? TIERS[getRequiredTier("alerts_advanced")]?.name
-									: null,
 						}))}
 						active={activeTab}
 						onChange={setActiveTab}
@@ -1421,12 +1414,7 @@ const Reporting = () => {
 			)}
 
 			{/* Alert Settings Tab */}
-			{activeTab === "alert-settings" &&
-				(alertLifecycleLocked ? (
-					<UpgradeRequiredContent module="alerts_advanced" variant="inline" />
-				) : (
-					<AlertSettings />
-				))}
+			{activeTab === "alert-settings" && <AlertSettings />}
 
 			{/* Destinations Tab */}
 			{activeTab === "destinations" && (

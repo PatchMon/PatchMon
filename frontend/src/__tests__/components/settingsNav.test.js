@@ -12,7 +12,7 @@ const flags = (overrides) => ({
 	canManageHosts: false,
 	canViewUsers: false,
 	canManageUsers: false,
-	hasModule: () => true,
+	canManageLicense: false,
 	isAdminMode: false,
 	...overrides,
 });
@@ -60,12 +60,49 @@ describe("buildSettingsNavigation", () => {
 		expect(nav.Server).toEqual(["Branding"]);
 	});
 
-	it("marks tier-locked items", () => {
+	it("never marks a core item as plan-locked", () => {
 		const nav = buildSettingsNavigation(
-			flags({ canViewUsers: true, hasModule: (m) => m !== "rbac_custom" }),
+			flags({ canManageSettings: true, canViewUsers: true }),
 		);
-		const roles = nav[0].items.find((i) => i.name === "Roles");
-		expect(roles.lockedModule).toBe("rbac_custom");
+		for (const item of nav.flatMap((s) => s.items)) {
+			expect(item.lockedModule).toBeUndefined();
+		}
+	});
+
+	it("adds Licence to Server for can_manage_license", () => {
+		const nav = names(
+			buildSettingsNavigation(
+				flags({ canManageSettings: true, canManageLicense: true }),
+			),
+		);
+		expect(nav.Server.at(-1)).toBe("Licence");
+	});
+
+	it("shows Licence in admin mode", () => {
+		const nav = names(
+			buildSettingsNavigation(
+				flags({
+					canManageSettings: true,
+					canManageLicense: true,
+					isAdminMode: true,
+				}),
+			),
+		);
+		expect(nav.Server).toEqual(["Branding", "Licence"]);
+	});
+
+	it("gives a licence-only user a Server section with just Licence", () => {
+		const nav = names(
+			buildSettingsNavigation(flags({ canManageLicense: true })),
+		);
+		expect(nav.Server).toEqual(["Licence"]);
+	});
+
+	it("hides Licence without the permission", () => {
+		const nav = buildSettingsNavigation(flags({ canManageSettings: true }));
+		expect(
+			nav.flatMap((s) => s.items).some((i) => i.href === "/settings/licence"),
+		).toBe(false);
 	});
 });
 

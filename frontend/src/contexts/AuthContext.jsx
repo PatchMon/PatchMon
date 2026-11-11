@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	createContext,
 	useCallback,
@@ -7,7 +8,9 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { AUTH_PHASES, isAuthPhase } from "../constants/authPhases";
+import { licenseEntitlementsQuery } from "../queries/pageQueries";
 import { isCorsError } from "../utils/api";
+import { LICENSE_QUERY_KEY, moduleStatePresent } from "../utils/license";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
 
 // Development-only logging to prevent error details exposure in production
@@ -29,6 +32,7 @@ export const useAuth = () => {
 };
 
 export const AuthProvider = ({ children }) => {
+	const queryClient = useQueryClient();
 	const [user, setUser] = useState(null);
 	const [token, setToken] = useState(null);
 	const [permissions, setPermissions] = useState(null);
@@ -137,6 +141,7 @@ export const AuthProvider = ({ children }) => {
 			setUser(null);
 			setPermissions(null);
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
+			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
@@ -146,7 +151,7 @@ export const AuthProvider = ({ children }) => {
 		window.addEventListener("auth:session-expired", handleSessionExpired);
 		return () =>
 			window.removeEventListener("auth:session-expired", handleSessionExpired);
-	}, []);
+	}, [queryClient]);
 
 	// Initialize auth state - validate session via API (cookies) or localStorage.
 	// Only runs once on mount to prevent re-validation (and loading flash) on every navigation.
@@ -453,6 +458,7 @@ export const AuthProvider = ({ children }) => {
 			setUser(null);
 			setPermissions(null);
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
+			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
@@ -742,12 +748,18 @@ export const AuthProvider = ({ children }) => {
 	const canManageAlerts = () => hasPermission("can_manage_alerts");
 	const canManageAutomation = () => hasPermission("can_manage_automation");
 	const canUseRemoteAccess = () => hasPermission("can_use_remote_access");
+	const canManageLicense = () => hasPermission("can_manage_license");
 
-	// Module feature flagging (multi-context). `tenant.modules` is a comma-separated
-	// string, or "*" for wildcard (all modules). In single-context (self-hosted)
-	// deployments the backend always returns "*", so every feature is enabled.
+	const { data: entitlements } = useQuery({
+		...licenseEntitlementsQuery,
+		enabled: !!user && isAuthPhase.ready(authPhase),
+	});
+
 	const hasModule = (moduleKey) => {
 		if (!moduleKey) return true;
+		if (entitlements?.modules) {
+			return moduleStatePresent(entitlements.modules[moduleKey]);
+		}
 		const modules = tenant?.modules;
 		if (!modules) return true; // safety: empty/unknown -> treat as allowed
 		if (modules === "*") return true;
@@ -961,9 +973,11 @@ export const AuthProvider = ({ children }) => {
 		canManageAlerts,
 		canManageAutomation,
 		canUseRemoteAccess,
+		canManageLicense,
 		acceptReleaseNotes,
 		// Multi-context module feature flags
 		tenant,
+		entitlements,
 		hasModule,
 		// Refetch tenant.modules (and host/slug) without a full refetchUser.
 		// Call this after any flow that can change the tenant's plan (billing

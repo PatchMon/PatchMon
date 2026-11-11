@@ -2,6 +2,8 @@ import {
 	dashboardStatsQuery,
 	hostCountsQuery,
 	hostFilterOptionsQuery,
+	licenseEntitlementsQuery,
+	licenseStatusQuery,
 } from "../queries/pageQueries";
 
 export const pageLoaders = {
@@ -28,6 +30,7 @@ export const pageLoaders = {
 	DiscordSettings: () => import("../pages/settings/DiscordSettings"),
 	OidcSettings: () => import("../pages/settings/OidcSettings"),
 	Billing: () => import("../pages/Billing"),
+	SettingsLicence: () => import("../pages/settings/SettingsLicence"),
 };
 
 const pagePrefetchers = {
@@ -35,6 +38,10 @@ const pagePrefetchers = {
 	"/hosts": (qc) => [
 		qc.prefetchQuery(hostCountsQuery),
 		qc.prefetchQuery(hostFilterOptionsQuery),
+	],
+	"/settings/licence": (qc) => [
+		qc.prefetchQuery(licenseStatusQuery),
+		qc.prefetchQuery(licenseEntitlementsQuery),
 	],
 };
 

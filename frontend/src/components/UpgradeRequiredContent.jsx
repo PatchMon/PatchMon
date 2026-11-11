@@ -10,12 +10,8 @@ import { useAuth } from "../contexts/AuthContext";
 import { useSettings } from "../contexts/SettingsContext";
 import TierBadge from "./TierBadge";
 
-// Shared content block used by both the full-page UpgradeRequired screen and
-// the modal/inline variants. Renders no data fetching — pure render from
-// static constants + auth/settings context. This keeps the locked surfaces
-// free of any API calls that could leak information or trigger 403s.
 const UpgradeRequiredContent = ({ module: moduleKey, variant = "page" }) => {
-	const { hasPermission } = useAuth();
+	const { hasPermission, canManageLicense, entitlements } = useAuth();
 	const { settings: publicSettings } = useSettings();
 
 	const tierId = getRequiredTier(moduleKey);
@@ -27,14 +23,32 @@ const UpgradeRequiredContent = ({ module: moduleKey, variant = "page" }) => {
 		publicSettings?.admin_mode === true && hasPermission("can_manage_billing");
 
 	if (!tierDef) {
+		const catalogueLabel = entitlements?.catalogue?.find(
+			(entry) => entry.key === moduleKey,
+		)?.label;
 		return (
 			<div className="card p-6 text-center">
 				<h2 className="text-lg font-semibold text-secondary-900 dark:text-white mb-2">
-					Feature unavailable
+					{catalogueLabel ?? "Feature unavailable"}
 				</h2>
 				<p className="text-secondary-600 dark:text-secondary-300">
-					This feature is not included in your current plan.
+					{catalogueLabel
+						? "This needs a licence that includes this module."
+						: "This feature is not included in your current plan."}
 				</p>
+				{canManageLicense() ? (
+					<Link
+						to="/settings/licence"
+						className="btn-primary inline-flex items-center gap-2 min-h-[44px] mt-4"
+					>
+						Open Licence settings
+						<ArrowUpRight className="h-4 w-4" />
+					</Link>
+				) : (
+					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-3">
+						Ask an administrator.
+					</p>
+				)}
 			</div>
 		);
 	}

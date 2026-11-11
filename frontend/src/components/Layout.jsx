@@ -29,7 +29,6 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { getRequiredTier } from "../constants/tiers";
 import { useAuth } from "../contexts/AuthContext";
 import { useColorTheme } from "../contexts/ColorThemeContext";
 import { PageHeaderContext } from "../contexts/PageHeaderContext";
@@ -60,6 +59,10 @@ import { useMotionAllowed } from "./glass/useMotionAllowed";
 import LinksModal from "./LinksModal";
 import Logo from "./Logo";
 import MenuSwap, { MENU_SWAP_MS } from "./layout/MenuSwap";
+import {
+	LicenceBanner,
+	useLicenseModuleRequired,
+} from "./licence/LicenceNotices";
 import ReleaseNotesModal from "./ReleaseNotesModal";
 import SearchModal from "./search/SearchModal";
 import { isMacPlatform } from "./search/searchConfig";
@@ -221,7 +224,7 @@ const Layout = ({ children }) => {
 		canViewReports,
 		canExportData,
 		canManageSettings,
-		hasModule,
+		canManageLicense,
 		hasPermission,
 	} = useAuth();
 	const { settings: publicSettings, isLoading: publicSettingsLoading } =
@@ -229,6 +232,7 @@ const Layout = ({ children }) => {
 	const canManageBilling =
 		publicSettings?.admin_mode === true && hasPermission("can_manage_billing");
 	const canViewHostsAllowed = canViewHosts();
+	useLicenseModuleRequired();
 	const { updateAvailable } = useUpdateNotification();
 	const { themeConfig } = useColorTheme();
 	const { isGlass } = useTheme();
@@ -354,8 +358,6 @@ const Layout = ({ children }) => {
 			canViewHosts,
 			canViewPackages,
 			canViewReports,
-			hasModule,
-			getRequiredTier,
 		});
 		if (assetItems.length > 0) {
 			nav.push({
@@ -368,13 +370,7 @@ const Layout = ({ children }) => {
 		if (canViewHosts() || canViewReports()) {
 			const opsItems = [];
 
-			// Patching is a Plus-tier feature (module key: "patching"). Sub-tab
-			// "Policies" additionally requires the patching_policies module.
-			// Locked items stay visible with a TierBadge so users can discover
-			// and upgrade; the route renders an upgrade screen via <ModuleGate>.
 			if (canViewHosts()) {
-				const patchingLocked = !hasModule("patching");
-				const policiesLocked = !hasModule("patching_policies");
 				const patchingChildren = [
 					{
 						name: "Overview",
@@ -386,31 +382,21 @@ const Layout = ({ children }) => {
 						name: "Policies",
 						href: "/patching?tab=policies",
 						icon: Shield,
-						lockedModule: policiesLocked ? "patching_policies" : null,
-						lockedTier: policiesLocked
-							? getRequiredTier("patching_policies")
-							: null,
 					},
 				];
 				opsItems.push({
 					name: "Patching",
 					href: "/patching",
 					icon: Wrench,
-					lockedModule: patchingLocked ? "patching" : null,
-					lockedTier: patchingLocked ? getRequiredTier("patching") : null,
 					children: patchingChildren,
 				});
 			}
 
-			// Compliance is a Max-tier feature (module key: "compliance").
 			if (canViewReports()) {
-				const complianceLocked = !hasModule("compliance");
 				opsItems.push({
 					name: "Compliance",
 					href: "/compliance",
 					icon: Shield,
-					lockedModule: complianceLocked ? "compliance" : null,
-					lockedTier: complianceLocked ? getRequiredTier("compliance") : null,
 					children: [
 						{
 							name: "Overview",
@@ -434,9 +420,6 @@ const Layout = ({ children }) => {
 			}
 
 			if (canViewReports() && settings?.alerts_enabled !== false) {
-				// "Alert Lifecycle" uses /alerts/config endpoints (advanced alert tuning),
-				// which require the alerts_advanced module (Plus tier).
-				const alertLifecycleLocked = !hasModule("alerts_advanced");
 				const reportingChildren = [
 					{
 						name: "Overview",
@@ -452,10 +435,6 @@ const Layout = ({ children }) => {
 						name: "Alert Lifecycle",
 						href: "/reporting?tab=alert-settings",
 						icon: Settings,
-						lockedModule: alertLifecycleLocked ? "alerts_advanced" : null,
-						lockedTier: alertLifecycleLocked
-							? getRequiredTier("alerts_advanced")
-							: null,
 					},
 					{
 						name: "Destinations",
@@ -518,6 +497,7 @@ const Layout = ({ children }) => {
 
 			if (
 				canManageSettings() ||
+				canManageLicense() ||
 				canManageHosts() ||
 				canViewUsers() ||
 				canManageUsers() ||
@@ -1959,6 +1939,7 @@ const Layout = ({ children }) => {
 										className="mb-4 flex min-w-0 items-center empty:hidden"
 									/>
 								</div>
+								<LicenceBanner />
 								{content}
 							</div>
 						</main>
