@@ -179,7 +179,7 @@ func ParseAptUpgradable(out string) []AptUpgradable {
 
 var (
 	changelogHeaderRe = regexp.MustCompile(`^(\S+) \(([^)]+)\) `)
-	cveRe             = regexp.MustCompile(`CVE-\d{4}-\d{4,}`)
+	cveRe             = regexp.MustCompile(`\bCVE-\d{4}-\d{4,7}\b`)
 )
 
 // ChangelogCVEs returns the CVE ids in Debian changelog entries newer than installed.

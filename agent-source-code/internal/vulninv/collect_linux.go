@@ -27,6 +27,7 @@ const (
 	maxChangelogSources = 50
 	changelogTimeout    = 30 * time.Second
 	maxHashBytes        = 512 << 20
+	maxBuildInfoBytes   = 256 << 20
 	maxConfigBytes      = 8 << 20
 )
 
@@ -236,8 +237,9 @@ func (st *linuxState) collectPendingFixes(ctx context.Context, inv *Inventory) e
 			return err
 		}
 		ups := ParseAptUpgradable(out)
-		bySource := map[string][]AptUpgradable{}
+		bySource := map[string][]int{}
 		var sources []string
+		base := len(inv.PendingFixCVEs)
 		for _, u := range ups {
 			src := st.srcOf[u.Name]
 			if src == "" {
@@ -246,35 +248,37 @@ func (st *linuxState) collectPendingFixes(ctx context.Context, inv *Inventory) e
 			if _, ok := bySource[src]; !ok {
 				sources = append(sources, src)
 			}
-			bySource[src] = append(bySource[src], u)
+			bySource[src] = append(bySource[src], len(inv.PendingFixCVEs))
+			inv.PendingFixCVEs = append(inv.PendingFixCVEs, PendingFix{Package: u.Name, CandidateVersion: u.Candidate, CVEs: []string{}, Source: "unchecked"})
 		}
+		sources = KernelSourcesFirst(sources)
 		var errs []error
+		checked := 0
 		for i, src := range sources {
-			group := bySource[src]
 			if i >= maxChangelogSources {
-				for _, u := range group {
-					inv.PendingFixCVEs = append(inv.PendingFixCVEs, PendingFix{Package: u.Name, CandidateVersion: u.Candidate, CVEs: []string{}, Source: "unchecked"})
-				}
-				continue
+				break
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			idx := bySource[src]
+			first := ups[idx[0]-base]
+			checked++
 			cctx, cancel := context.WithTimeout(ctx, changelogTimeout)
-			log, err := run(cctx, "apt-get", "changelog", "--", group[0].Name)
+			log, err := run(cctx, "apt-get", "changelog", "--", first.Name)
 			cancel()
-			cves := []string{}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", src, err))
-			} else {
-				cves = ChangelogCVEs(log, group[0].Installed)
+				continue
 			}
-			for _, u := range group {
-				inv.PendingFixCVEs = append(inv.PendingFixCVEs, PendingFix{Package: u.Name, CandidateVersion: u.Candidate, CVEs: cves, Source: "changelog"})
+			cves := ChangelogCVEs(log, first.Installed)
+			for _, j := range idx {
+				inv.PendingFixCVEs[j].CVEs = cves
+				inv.PendingFixCVEs[j].Source = "changelog"
 			}
 		}
 		if len(errs) > 0 {
-			return fmt.Errorf("%d of %d changelogs failed, first: %w", len(errs), min(len(sources), maxChangelogSources), errs[0])
+			return fmt.Errorf("%d of %d changelogs failed, first: %w", len(errs), checked, errs[0])
 		}
 	case has("dnf") || has("yum"):
 		bin := "dnf"
@@ -484,6 +488,10 @@ func (st *linuxState) collectUnmanaged(ctx context.Context, inv *Inventory) erro
 			continue
 		}
 		u.SHA256 = hashFile(ctx, exe)
+		if fi.Size() > maxBuildInfoBytes {
+			inv.Unmanaged = append(inv.Unmanaged, u)
+			continue
+		}
 		if bi, err := buildinfo.ReadFile(exe); err == nil {
 			if u.Kind != "container" {
 				u.Kind = "go"

@@ -23,6 +23,7 @@ func Collect(ctx context.Context, opts Options) *Inventory {
 		}
 		runOne(ctx, inv, c)
 	}
+	inv.Bound()
 	return inv
 }
 
