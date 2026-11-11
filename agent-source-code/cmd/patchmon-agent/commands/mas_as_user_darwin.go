@@ -19,9 +19,9 @@ var masAsUserCmd = &cobra.Command{
 }
 
 var masStepAsUserCmd = &cobra.Command{
-	Use:          macos.MasStepAsUserCommand + " UID GID STEP ARG",
+	Use:          macos.MasStepAsUserCommand + " UID GID STEP ARG [ICON]",
 	Hidden:       true,
-	Args:         cobra.ExactArgs(4),
+	Args:         cobra.RangeArgs(4, 5),
 	SilenceUsage: true,
 	RunE: func(_ *cobra.Command, args []string) error {
 		return macos.RunMasStepAsUser(args)

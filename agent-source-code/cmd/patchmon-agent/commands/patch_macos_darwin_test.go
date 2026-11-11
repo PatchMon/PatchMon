@@ -238,7 +238,7 @@ func TestMasRefusalReasonNeedsTheExactLine(t *testing.T) {
 		"==> Downloading Error: PatchMon's build of mas does not run the App Store installer fallback; update this app in the App Store",
 		"Error: some other failure",
 	} {
-		if reason, ok := masRefusalReason(out, "361285480"); ok {
+		if reason, ok := masRefusalReason(out, "361285480", "Keynote"); ok {
 			t.Errorf("%q matched as %q", out, reason)
 		}
 	}
@@ -262,9 +262,19 @@ const slackInstallerRefusal = "==> Downloading Slack for Desktop (4.53.287)\nErr
 type fakePendingInstall struct {
 	version   string
 	err       error
+	closeErr  error
+	closed    int
+	reopened  int
 	finished  int
 	cancelled int
 	onFinish  func()
+}
+
+func (f *fakePendingInstall) Reopen(context.Context, io.Writer) { f.reopened++ }
+
+func (f *fakePendingInstall) CloseAppFirst(context.Context) error {
+	f.closed++
+	return f.closeErr
 }
 
 func (f *fakePendingInstall) Finish(_ context.Context, progress io.Writer) (string, error) {
@@ -486,5 +496,102 @@ func TestFinishAppStoreInstallTimeLimitAndStop(t *testing.T) {
 		if !strings.HasSuffix(full.String(), c.want) || len(failures) != 0 || (c.want == "" && strings.Contains(full.String(), "PATCHMON:")) {
 			t.Errorf("%s: output %q failures %v", label, full.String(), failures)
 		}
+	}
+}
+
+const slackCancelled = "Error: Failed to update app for ADAM ID 803453959\nError Domain=ISErrorDomain Code=10 \"The installation could not be started.\" UserInfo={NSLocalizedDescription=The installation could not be started., NSLocalizedFailureReason=User has cancelled install}"
+
+func TestMasRefusalReasonUserCancelled(t *testing.T) {
+	second := "Error Domain=ISErrorDomain Code=10 \"The installation could not be started.\" UserInfo={NSLocalizedDescription=The installation could not be started., NSLocalizedFailureReason=User has cancelled install}"
+	for label, out := range map[string]string{
+		"adjacent":           "==> Downloading Slack for Desktop (4.53.287)\n" + slackCancelled + "\n",
+		"not adjacent":       "Error: Failed to update app for ADAM ID 803453959\nsomething else\n" + second,
+		"stdout then stderr": second + "\n\nError: Failed to update app for ADAM ID 803453959\n",
+	} {
+		if reason, ok := masRefusalReason(out, "803453959", "Slack"); !ok || reason != "the user chose Cancel when the App Store asked to quit Slack" {
+			t.Errorf("%s: got %q %v", label, reason, ok)
+		}
+	}
+	for label, out := range map[string]string{
+		"other app":      strings.Replace(slackCancelled, "803453959", "803453958", 1),
+		"adam id suffix": strings.Replace(slackCancelled, "803453959", "8034539591", 1),
+		"other code":     strings.Replace(slackCancelled, "Code=10 ", "Code=11 ", 1),
+		"code prefix":    strings.Replace(slackCancelled, "Code=10 ", "Code=100 ", 1),
+		"other domain":   strings.Replace(slackCancelled, "ISErrorDomain", "PKInstallErrorDomain", 1),
+		"other reason":   strings.Replace(slackCancelled, "User has cancelled install}", "Network is down}", 1),
+		"trailing text":  slackCancelled + " extra",
+		"second only":    second,
+		"first only":     "Error: Failed to update app for ADAM ID 803453959",
+		"prefixed first": "x Error: Failed to update app for ADAM ID 803453959\n" + second,
+	} {
+		if reason, ok := masRefusalReason(out, "803453959", "Slack"); ok {
+			t.Errorf("%s matched as %q", label, reason)
+		}
+	}
+}
+
+func TestRunMacOSAppStoreUserCancelIsASkip(t *testing.T) {
+	for _, install := range []bool{false, true} {
+		pending := &fakePendingInstall{version: "9"}
+		stubInstallStep(t, slackCancelled, install, install, pending, nil)
+		out, failures := runSlackAppStore(t)
+		if len(failures) != 0 || !strings.HasSuffix(out, "PATCHMON: skipped Slack: the user chose Cancel when the App Store asked to quit Slack\n") {
+			t.Errorf("install %v: output %q failures %v", install, out, failures)
+		}
+		if install && (pending.closed != 1 || pending.cancelled != 1 || pending.finished != 0) {
+			t.Errorf("pending %+v", pending)
+		}
+	}
+}
+
+func TestRunMacOSAppStoreAsksBeforeTheDownload(t *testing.T) {
+	pending := &fakePendingInstall{closeErr: &macos.AppStoreInstallError{Reason: "Slack was open; the user chose Later"}}
+	stubInstallStep(t, slackInstallerRefusal, true, true, pending, nil)
+	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
+		return exec.CommandContext(ctx, "/bin/sh", "-c", "echo MAS-RAN; exit 1"), nil
+	}
+	out, failures := runSlackAppStore(t)
+	if len(failures) != 0 || !strings.HasSuffix(out, "PATCHMON: skipped Slack: Slack was open; the user chose Later\n") || strings.Contains(out, "MAS-RAN") || strings.Contains(out, "mas update") {
+		t.Fatalf("output %q failures %v", out, failures)
+	}
+	if pending.closed != 1 || pending.cancelled != 1 || pending.finished != 0 {
+		t.Errorf("pending %+v", pending)
+	}
+}
+
+func TestRunMacOSAppStoreReopensAfterEveryOutcome(t *testing.T) {
+	for label, c := range map[string]struct {
+		output  string
+		pending *fakePendingInstall
+	}{
+		"installed":       {slackInstallerRefusal, &fakePendingInstall{version: "4.53.287"}},
+		"install skipped": {slackInstallerRefusal, &fakePendingInstall{err: &macos.AppStoreInstallError{Reason: "App Store package failed verification: x"}}},
+		"install failed":  {slackInstallerRefusal, &fakePendingInstall{err: &macos.AppStoreInstallError{Reason: "the new version did not pass its checks", Failed: true}}},
+		"apple cancel":    {slackCancelled, &fakePendingInstall{}},
+		"other mas error": {"Error: some other failure", &fakePendingInstall{}},
+		"later":           {slackInstallerRefusal, &fakePendingInstall{closeErr: &macos.AppStoreInstallError{Reason: "Slack was open; the user chose Later"}}},
+	} {
+		stubInstallStep(t, c.output, true, true, c.pending, nil)
+		runSlackAppStore(t)
+		if c.pending.reopened != 1 {
+			t.Errorf("%s: Reopen called %d times", label, c.pending.reopened)
+		}
+	}
+	stubInstallStep(t, slackInstallerRefusal, true, true, nil, &macos.AppStoreInstallError{Reason: "the app is not installed in /Applications"})
+	out, failures := runSlackAppStore(t)
+	if len(failures) != 0 || !strings.HasSuffix(out, "PATCHMON: skipped Slack: the agent did not install the App Store package: the app is not installed in /Applications\n") || strings.Contains(out, "Opened") {
+		t.Errorf("start failed: output %q failures %v", out, failures)
+	}
+
+	pending := &fakePendingInstall{}
+	stubInstallStep(t, slackInstallerRefusal, true, true, pending, nil)
+	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
+		return exec.CommandContext(ctx, "/bin/sleep", "5"), nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	out, failures = runSlackAppStoreCtx(ctx, t)
+	if pending.reopened != 1 || pending.cancelled != 1 || len(failures) != 0 || !strings.HasSuffix(out, "PATCHMON: skipped Slack: "+macPatchTimeLimit+"\n") {
+		t.Errorf("time limit: pending %+v output %q failures %v", pending, out, failures)
 	}
 }

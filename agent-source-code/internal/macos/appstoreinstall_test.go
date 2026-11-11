@@ -237,7 +237,7 @@ func TestValidAppNameAndTarget(t *testing.T) {
 
 func TestAppStoreOsascriptArgsKeepValuesOutOfTheProgram(t *testing.T) {
 	hostile := `Slack" & (do shell script "id") & "`
-	args, err := appStoreAskArgs(hostile)
+	args, err := appStoreAskArgs(hostile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestAppStoreOsascriptArgsKeepValuesOutOfTheProgram(t *testing.T) {
 		t.Error("quit must only ask a running app to quit")
 	}
 	for _, bad := range []string{"-e", "a\nb", ""} {
-		if _, err := appStoreAskArgs(bad); err == nil {
+		if _, err := appStoreAskArgs(bad, ""); err == nil {
 			t.Errorf("ask %q accepted", bad)
 		}
 	}
@@ -322,6 +322,8 @@ func TestParseMasStepArgs(t *testing.T) {
 		{"501", "20", masStepAsk, "Final Cut Pro"},
 		{"501", "20", masStepQuit, "com.tinyspeck.slackmacgap"},
 		{"501", "20", masStepRegister, "/Applications/Slack.app"},
+		{"501", "20", masStepOpen, "com.tinyspeck.slackmacgap"},
+		{"501", "20", masStepAsk, "Slack", "/Applications/Slack.app/Contents/Resources/electron.icns"},
 	} {
 		st, err := parseMasStepArgs(ok, lookup)
 		if err != nil || st.User.Name != "alice" || st.Step != ok[2] || st.Arg != ok[3] {
@@ -335,6 +337,12 @@ func TestParseMasStepArgs(t *testing.T) {
 		{"501", "20", masStepRegister, "/etc/sudoers"},
 		{"501", "20", masStepRegister, "/Users/alice/Applications/Slack.app"},
 		{"501", "20", "exec", "/bin/sh"},
+		{"501", "20", masStepOpen, "-a"},
+		{"501", "20", masStepOpen, "/Applications/Calculator.app"},
+		{"501", "20", masStepQuit, "com.tinyspeck.slackmacgap", "extra"},
+		{"501", "20", masStepAsk, "Slack", "/Applications/Other.app/Contents/Resources/x.icns"},
+		{"501", "20", masStepAsk, "Slack", "/Applications/Slack.app/Contents/Resources/../../../../etc/x.icns"},
+		{"501", "20", masStepAsk, "Slack", "/Applications/Slack.app/Contents/Resources/x.png"},
 		{"0", "0", masStepAsk, "Slack"},
 		{"502", "20", masStepAsk, "Slack"},
 		{"501", "0", masStepAsk, "Slack"},
@@ -418,5 +426,60 @@ func TestAppStoreHandoverFraming(t *testing.T) {
 	err = readAppStoreHandover(bytes.NewReader(stream), func(byte, int64) (io.Writer, error) { return nil, sinkErr })
 	if !errors.Is(err, sinkErr) {
 		t.Errorf("sink error lost: %v", err)
+	}
+}
+
+func TestAppStoreDialogIconAndOpenArgs(t *testing.T) {
+	for icon, want := range map[string]string{
+		"electron.icns": "/Applications/Slack.app/Contents/Resources/electron.icns",
+		"AppIcon":       "/Applications/Slack.app/Contents/Resources/AppIcon.icns",
+		"":              "",
+		"../x":          "",
+		".hidden":       "",
+		"a/b.icns":      "",
+	} {
+		if got := appIconPath("Slack", icon); got != want {
+			t.Errorf("%q: got %q want %q", icon, got, want)
+		}
+	}
+	args, err := appStoreAskArgs("Slack", "/Applications/Slack.app/Contents/Resources/electron.icns")
+	if err != nil || len(args) != 5 || args[4] != "/Applications/Slack.app/Contents/Resources/electron.icns" {
+		t.Fatalf("ask argv %q %v", args, err)
+	}
+	if !strings.Contains(appStoreAskScript, `with title "PatchMon"`) || !strings.Contains(appStoreAskScript, "with icon (POSIX file (item 2 of argv))") {
+		t.Error("the prompt must name PatchMon and take the icon from argv")
+	}
+	if args, err := appStoreOpenArgs("com.tinyspeck.slackmacgap"); err != nil || strings.Join(args, " ") != "open -b com.tinyspeck.slackmacgap" {
+		t.Errorf("open argv %q %v", args, err)
+	}
+	for _, bad := range []string{"-a", "", "a b", "x;rm"} {
+		if _, err := appStoreOpenArgs(bad); err == nil {
+			t.Errorf("open %q accepted", bad)
+		}
+	}
+}
+
+func TestUserStepArgvNeverStartsAnOptionAfterTheProgram(t *testing.T) {
+	candidates := []string{"Slack", "-e", "--", "-b", "-a", "-help", " -x", "com.tinyspeck.slackmacgap", "-com.x", "Final Cut Pro", "x -e y", "\t-x"}
+	check := func(label string, argv []string, from int) {
+		for _, a := range argv[from:] {
+			if strings.HasPrefix(a, "-") {
+				t.Errorf("%s: argv %q passes %q, which starts with -", label, argv, a)
+			}
+		}
+	}
+	for _, c := range candidates {
+		if argv, err := appStoreAskArgs(c, ""); err == nil {
+			check("ask "+c, argv, 3)
+		}
+		if argv, err := appStoreAskArgs("Slack", "/Applications/Slack.app/Contents/Resources/"+c+".icns"); err == nil {
+			check("ask icon "+c, argv, 3)
+		}
+		if argv, err := appStoreQuitArgs(c); err == nil {
+			check("quit "+c, argv, 3)
+		}
+		if argv, err := appStoreOpenArgs(c); err == nil {
+			check("open "+c, argv, 2)
+		}
 	}
 }

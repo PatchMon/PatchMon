@@ -41,6 +41,7 @@ const (
 	masStepAsk      = "ask"
 	masStepQuit     = "quit"
 	masStepRegister = "register"
+	masStepOpen     = "open"
 )
 
 const (
@@ -467,7 +468,14 @@ const (
 	appStoreAskScript = `on run argv
 	set appName to item 1 of argv
 	set quitLabel to "Quit " & appName & " and Update"
-	set r to display dialog ("An update for " & appName & " is ready to install. " & appName & " needs to quit first.") with title "PatchMon" buttons {"Later", quitLabel} default button quitLabel giving up after 600
+	set msg to "An update for " & appName & " is ready to install. " & appName & " needs to quit first."
+	set r to missing value
+	if (count of argv) > 1 then
+		try
+			set r to display dialog msg with title "PatchMon" buttons {"Later", quitLabel} default button quitLabel with icon (POSIX file (item 2 of argv)) giving up after 600
+		end try
+	end if
+	if r is missing value then set r to display dialog msg with title "PatchMon" buttons {"Later", quitLabel} default button quitLabel giving up after 600
 	if gave up of r then return "timeout"
 	if button returned of r is quitLabel then return "quit"
 	return "later"
@@ -481,11 +489,39 @@ end run`
 end run`
 )
 
-func appStoreAskArgs(appName string) ([]string, error) {
+func appStoreAskArgs(appName, icon string) ([]string, error) {
 	if !validAppName(appName) {
 		return nil, fmt.Errorf("invalid app name %q", appName)
 	}
-	return []string{"osascript", "-e", appStoreAskScript, appName}, nil
+	argv := []string{"osascript", "-e", appStoreAskScript, appName}
+	if icon != "" {
+		if !validIconPath(appName, icon) {
+			return nil, fmt.Errorf("invalid icon path %q", icon)
+		}
+		argv = append(argv, icon)
+	}
+	return argv, nil
+}
+
+func appIconPath(appName, iconFile string) string {
+	if !strings.HasSuffix(iconFile, ".icns") {
+		iconFile += ".icns"
+	}
+	if !validAppName(appName) || !validAppName(strings.TrimSuffix(iconFile, ".icns")) {
+		return ""
+	}
+	return path.Join(applicationsPath, appName+".app", "Contents", "Resources", iconFile)
+}
+
+func validIconPath(appName, p string) bool {
+	return p != "" && path.Clean(p) == p && appIconPath(appName, path.Base(p)) == p
+}
+
+func appStoreOpenArgs(bundleID string) ([]string, error) {
+	if !validBundleID(bundleID) {
+		return nil, fmt.Errorf("invalid bundle identifier %q", bundleID)
+	}
+	return []string{"open", "-b", bundleID}, nil
 }
 
 func appStoreQuitArgs(bundleID string) ([]string, error) {
@@ -507,22 +543,26 @@ type masStep struct {
 	User ConsoleUser
 	Step string
 	Arg  string
+	Icon string
 }
 
 func parseMasStepArgs(args []string, lookup func(uid string) (*user.User, error)) (masStep, error) {
-	if len(args) != 4 {
+	if len(args) != 4 && (len(args) != 5 || args[2] != masStepAsk) {
 		return masStep{}, errors.New("expected UID GID STEP ARG")
 	}
-	step, arg := args[2], args[3]
+	step, arg, icon := args[2], args[3], ""
+	if len(args) == 5 {
+		icon = args[4]
+	}
 	adamID := "1"
 	switch step {
 	case masStepCollect:
 		adamID = arg
 	case masStepAsk:
-		if !validAppName(arg) {
-			return masStep{}, fmt.Errorf("invalid app name %q", arg)
+		if _, err := appStoreAskArgs(arg, icon); err != nil {
+			return masStep{}, err
 		}
-	case masStepQuit:
+	case masStepQuit, masStepOpen:
 		if !validBundleID(arg) {
 			return masStep{}, fmt.Errorf("invalid bundle identifier %q", arg)
 		}
@@ -537,7 +577,7 @@ func parseMasStepArgs(args []string, lookup func(uid string) (*user.User, error)
 	if err != nil {
 		return masStep{}, err
 	}
-	return masStep{User: cu, Step: step, Arg: arg}, nil
+	return masStep{User: cu, Step: step, Arg: arg, Icon: icon}, nil
 }
 
 const (

@@ -14,14 +14,16 @@ import (
 
 const (
 	osascriptPath  = "/usr/bin/osascript"
+	openPath       = "/usr/bin/open"
 	mdimportPath   = "/usr/bin/mdimport"
 	getconfPath    = "/usr/bin/getconf"
 	lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 )
 
 const (
-	collectPoll  = 200 * time.Millisecond
-	collectLimit = 40 * time.Minute
+	collectPoll          = 200 * time.Millisecond
+	collectDownloadLimit = 40 * time.Minute
+	collectLimit         = collectDownloadLimit + askPromptLimit + time.Minute
 )
 
 // RunMasAsUser permanently becomes the console user and replaces the process
@@ -65,7 +67,7 @@ func RunMasStepAsUser(args []string) error {
 		}
 		return collectAppStoreDownload(cache, st.Arg, os.Stdin, os.Stdout, collectPoll, collectLimit)
 	case masStepAsk:
-		argv, err := appStoreAskArgs(st.Arg)
+		argv, err := appStoreAskArgs(st.Arg, st.Icon)
 		if err != nil {
 			return err
 		}
@@ -76,6 +78,12 @@ func RunMasStepAsUser(args []string) error {
 			return err
 		}
 		return syscall.Exec(osascriptPath, argv, env)
+	case masStepOpen:
+		argv, err := appStoreOpenArgs(st.Arg)
+		if err != nil {
+			return err
+		}
+		return syscall.Exec(openPath, argv, env)
 	case masStepRegister:
 		return errors.Join(runAsStepUser(env, lsregisterPath, "-f", st.Arg), runAsStepUser(env, mdimportPath, st.Arg))
 	}

@@ -235,8 +235,10 @@ var (
 )
 
 type appStorePendingInstall interface {
+	CloseAppFirst(ctx context.Context) error
 	Finish(ctx context.Context, progress io.Writer) (string, error)
 	Cancel()
+	Reopen(ctx context.Context, progress io.Writer)
 }
 
 func unprivilegedAppStoreCommand(ctx context.Context, cu macos.ConsoleUser, adamID string) (*exec.Cmd, error) {
@@ -312,35 +314,51 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 			sink.WriteString(macPatchSkipped(a.ReportName, appStoreSkipReason(err)))
 			continue
 		}
-		var pending appStorePendingInstall
-		var pendingErr error
-		if installOn {
-			pending, pendingErr = startAppStoreInstall(ctx, cu, a)
+		ranOK, stop := func() (bool, bool) {
+			var pending appStorePendingInstall
+			var pendingErr error
+			if installOn {
+				pending, pendingErr = startAppStoreInstall(ctx, cu, a)
+			}
+			if pending != nil && pendingErr == nil {
+				defer pending.Reopen(ctx, sink)
+				if err := pending.CloseAppFirst(ctx); err != nil {
+					pending.Cancel()
+					sink.WriteString(macPatchSkipped(a.ReportName, err.Error()))
+					return false, false
+				}
+			}
+			sink.WriteString(formatCmd("mas", "update", a.Name))
+			sink.Flush()
+			out, err := runStreamingPatchCmd(sink, cmd)
+			if err != nil && installOn && masInstallerRefused(out) {
+				failures = append(failures, finishAppStoreInstall(ctx, sink, a, pending, pendingErr)...)
+				return false, false
+			}
+			if pending != nil {
+				pending.Cancel()
+			}
+			if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				timeUp(actions[i:])
+				return false, true
+			}
+			if err == nil {
+				return true, false
+			}
+			if reason, ok := masRefusalReason(out, a.Name, a.ReportName); ok {
+				sink.WriteString(macPatchSkipped(a.ReportName, reason))
+				return false, false
+			}
+			sink.WriteString(macPatchSkipped(a.ReportName, "mas update failed: "+err.Error()))
+			failures = append(failures, "mas update "+a.ReportName+": "+err.Error())
+			return false, false
+		}()
+		if ranOK {
+			ran = append(ran, a)
 		}
-		sink.WriteString(formatCmd("mas", "update", a.Name))
-		sink.Flush()
-		out, err := runStreamingPatchCmd(sink, cmd)
-		if err != nil && installOn && masInstallerRefused(out) {
-			failures = append(failures, finishAppStoreInstall(ctx, sink, a, pending, pendingErr)...)
-			continue
-		}
-		if pending != nil {
-			pending.Cancel()
-		}
-		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			timeUp(actions[i:])
+		if stop {
 			break
 		}
-		if err == nil {
-			ran = append(ran, a)
-			continue
-		}
-		if reason, ok := masRefusalReason(out, a.Name); ok {
-			sink.WriteString(macPatchSkipped(a.ReportName, reason))
-			continue
-		}
-		sink.WriteString(macPatchSkipped(a.ReportName, "mas update failed: "+err.Error()))
-		failures = append(failures, "mas update "+a.ReportName+": "+err.Error())
 	}
 	if len(ran) == 0 {
 		return failures
@@ -416,7 +434,16 @@ func finishAppStoreInstall(ctx context.Context, sink *streamSink, a packages.Mac
 	return nil
 }
 
-func masRefusalReason(output, adamID string) (string, bool) {
+func masRefusalReason(output, adamID, reportName string) (string, bool) {
+	failed, cancelled := false, false
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		failed = failed || line == "Error: Failed to update app for ADAM ID "+adamID
+		cancelled = cancelled || (strings.HasPrefix(line, "Error Domain=ISErrorDomain Code=10 ") && strings.HasSuffix(line, "NSLocalizedFailureReason=User has cancelled install}"))
+	}
+	if failed && cancelled {
+		return "the user chose Cancel when the App Store asked to quit " + reportName, true
+	}
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "Error: No downloads initiated for ADAM ID "+adamID {

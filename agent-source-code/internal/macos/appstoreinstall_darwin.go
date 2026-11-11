@@ -37,6 +37,7 @@ const (
 	staleRunAge       = 6 * time.Hour
 	askPromptLimit    = 11 * time.Minute
 	placeTimeout      = 2 * time.Minute
+	reopenTimeout     = 15 * time.Second
 	handoverDefault   = 30 * time.Minute
 )
 
@@ -69,6 +70,7 @@ type appStoreTarget struct {
 	BundleID   string
 	Version    string
 	Executable string
+	IconFile   string
 	dev, ino   uint64
 }
 
@@ -149,7 +151,7 @@ func inspectTarget(path string) (appStoreTarget, error) {
 	if err != nil {
 		return appStoreTarget{}, installSkip("%s: %v", path, err)
 	}
-	return appStoreTarget{Path: path, Name: name, BundleID: id, Version: version, Executable: exe, dev: uint64(st.Dev), ino: st.Ino}, nil
+	return appStoreTarget{Path: path, Name: name, BundleID: id, Version: version, Executable: exe, IconFile: bundleIconFile(xmlData), dev: uint64(st.Dev), ino: st.Ino}, nil
 }
 
 func bundleIdentity(plistXML []byte) (string, string, string, error) {
@@ -165,6 +167,16 @@ func bundleIdentity(plistXML []byte) (string, string, string, error) {
 		return "", "", "", errors.New("no usable bundle id, version and executable in Info.plist")
 	}
 	return id, version, exe, nil
+}
+
+func bundleIconFile(plistXML []byte) string {
+	v, err := ParsePlistXML(plistXML)
+	if err != nil {
+		return ""
+	}
+	m, _ := v.(map[string]any)
+	icon, _ := m["CFBundleIconFile"].(string)
+	return icon
 }
 
 func ownedBy(uid uint32) bool { return slices.Contains(appStoreOwners, uid) }
@@ -246,6 +258,7 @@ type AppStoreInstall struct {
 	done       chan error
 	exited     atomic.Bool
 	stopped    bool
+	wasOpen    bool
 }
 
 // StartAppStoreInstall resolves the app to replace and starts the collector
@@ -261,7 +274,7 @@ func StartAppStoreInstall(ctx context.Context, cu ConsoleUser, adamID, planned, 
 	if err != nil {
 		return nil, err
 	}
-	cmd, err := stepCommand(ctx, cu, trampoline, masStepCollect, adamID)
+	cmd, err := stepCommand(ctx, cu, trampoline, masStepCollect, []string{adamID})
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +383,7 @@ func (s *AppStoreInstall) finish(ctx context.Context, progress io.Writer) (strin
 		return "", stage(err)
 	}
 	_ = unix.Close(fd)
-	if err := s.closeApp(ctx); err != nil {
+	if _, err := s.closeApp(ctx); err != nil {
 		return "", stage(err)
 	}
 	if ctx.Err() != nil {
@@ -381,7 +394,7 @@ func (s *AppStoreInstall) finish(ctx context.Context, progress io.Writer) (strin
 	if err := placeAppStoreApp(pctx, run, s.target, version, s.stillOpen); err != nil {
 		return "", err
 	}
-	if _, err := appStoreStep(pctx, s.cu, s.trampoline, masStepRegister, s.target.Path, placeTimeout); err != nil {
+	if _, err := appStoreStep(pctx, s.cu, s.trampoline, masStepRegister, []string{s.target.Path}, placeTimeout); err != nil {
 		_, _ = fmt.Fprintf(progress, "%s was installed, but registering it with Launch Services and Spotlight failed: %v\n", s.target.Name, err)
 	}
 	return version, nil
@@ -395,7 +408,7 @@ func (s *AppStoreInstall) receive(ctx context.Context, run *stagingRun) error {
 	})
 	defer stop()
 	if s.exited.Load() {
-		return installSkip("the App Store download collector had already stopped; it gives up after %d minutes, so the download took too long or the collector failed", int(collectLimit/time.Minute))
+		return installSkip("the App Store download collector had already stopped; it allows %d minutes for the download after the update prompt, so the download took too long or the collector failed", int(collectDownloadLimit/time.Minute))
 	}
 	if _, err := io.WriteString(s.in, "send\n"); err != nil {
 		return installSkip("the agent could not reach its App Store download collector")
@@ -451,16 +464,71 @@ func (s *AppStoreInstall) stillOpen(ctx context.Context) (bool, error) {
 	return appMainRunning(out, s.target.mainExecutable()), nil
 }
 
-func (s *AppStoreInstall) closeApp(ctx context.Context) error {
+// CloseAppFirst asks the user to quit the app, if its main executable is
+// running, before mas downloads anything.
+func (s *AppStoreInstall) CloseAppFirst(ctx context.Context) error {
+	open, err := s.stillOpen(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return stoppedError(ctx)
+	case err != nil || !open:
+		return nil
+	}
+	s.wasOpen = true
+	if err := s.askAndQuit(ctx, s.askArgs()); err != nil {
+		if ctx.Err() != nil {
+			return stoppedError(ctx)
+		}
+		return err
+	}
+	return nil
+}
+
+// Reopen opens the app again as the console user when it was open when its
+// update started and is no longer running, whatever the outcome.
+func (s *AppStoreInstall) Reopen(ctx context.Context, progress io.Writer) {
+	if !s.wasOpen {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reopenTimeout)
+	defer cancel()
+	open, err := s.stillOpen(rctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(progress, "Could not check whether %s is open; not reopening it\n", s.target.Name)
+		return
+	}
+	if open {
+		return
+	}
+	if _, err := appStoreStep(rctx, s.cu, s.trampoline, masStepOpen, []string{s.target.BundleID}, reopenTimeout); err != nil {
+		_, _ = fmt.Fprintf(progress, "Could not open %s again: %v\n", s.target.Name, err)
+		return
+	}
+	_, _ = fmt.Fprintf(progress, "Opened %s again\n", s.target.Name)
+}
+
+func (s *AppStoreInstall) closeApp(ctx context.Context) (bool, error) {
 	name := s.target.Name
 	open, err := s.stillOpen(ctx)
 	if err != nil {
-		return installSkip("could not check whether %s is open: %v", name, err)
+		return false, installSkip("could not check whether %s is open: %v", name, err)
 	}
 	if !open {
-		return nil
+		return false, nil
 	}
-	out, err := appStoreStep(ctx, s.cu, s.trampoline, masStepAsk, name, askPromptLimit)
+	return true, s.askAndQuit(ctx, s.askArgs())
+}
+
+func (s *AppStoreInstall) askArgs() []string {
+	if icon := appIconPath(s.target.Name, s.target.IconFile); icon != "" {
+		return []string{s.target.Name, icon}
+	}
+	return []string{s.target.Name}
+}
+
+func (s *AppStoreInstall) askAndQuit(ctx context.Context, askArgs []string) error {
+	name := s.target.Name
+	out, err := appStoreStep(ctx, s.cu, s.trampoline, masStepAsk, askArgs, askPromptLimit)
 	answer := parseAskAnswer(out)
 	switch {
 	case answer == askLater:
@@ -472,7 +540,7 @@ func (s *AppStoreInstall) closeApp(ctx context.Context) error {
 	case answer != askQuit:
 		return installSkip("%s was open and the agent could not ask the user to quit it", name)
 	}
-	if _, err := appStoreStep(ctx, s.cu, s.trampoline, masStepQuit, s.target.BundleID, time.Minute); err != nil {
+	if _, err := appStoreStep(ctx, s.cu, s.trampoline, masStepQuit, []string{s.target.BundleID}, time.Minute); err != nil {
 		return installSkip("%s was open and the request to quit it failed: %v", name, err)
 	}
 	deadline := time.Now().Add(appStoreQuitWait)
@@ -1012,7 +1080,7 @@ func checkPlacedApp(t appStoreTarget, version string, fresh unix.Stat_t, isFresh
 	return nil
 }
 
-func stepCommand(ctx context.Context, cu ConsoleUser, trampoline, step, arg string) (*exec.Cmd, error) {
+func stepCommand(ctx context.Context, cu ConsoleUser, trampoline, step string, args []string) (*exec.Cmd, error) {
 	if err := CheckRootOnlyChain(ctx, trampoline); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrMasUntrusted, err)
 	}
@@ -1022,8 +1090,8 @@ func stepCommand(ctx context.Context, cu ConsoleUser, trampoline, step, arg stri
 	}
 	attr.Setpgid = true
 	uid := strconv.FormatUint(uint64(cu.UID), 10)
-	cmd := exec.CommandContext(ctx, LaunchctlPath, "asuser", uid, trampoline, MasStepAsUserCommand,
-		uid, strconv.FormatUint(uint64(cu.GID), 10), step, arg)
+	argv := append([]string{"asuser", uid, trampoline, MasStepAsUserCommand, uid, strconv.FormatUint(uint64(cu.GID), 10), step}, args...)
+	cmd := exec.CommandContext(ctx, LaunchctlPath, argv...)
 	cmd.SysProcAttr = attr
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=" + masExecPath}
@@ -1031,10 +1099,10 @@ func stepCommand(ctx context.Context, cu ConsoleUser, trampoline, step, arg stri
 	return cmd, nil
 }
 
-func runStepAsUser(ctx context.Context, cu ConsoleUser, trampoline, step, arg string, timeout time.Duration) (string, error) {
+func runStepAsUser(ctx context.Context, cu ConsoleUser, trampoline, step string, args []string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd, err := stepCommand(ctx, cu, trampoline, step, arg)
+	cmd, err := stepCommand(ctx, cu, trampoline, step, args)
 	if err != nil {
 		return "", err
 	}

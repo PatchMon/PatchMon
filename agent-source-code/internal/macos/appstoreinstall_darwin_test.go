@@ -53,8 +53,8 @@ func stubAppStoreEnv(t *testing.T) *appStoreEnv {
 		}
 		return "/usr/libexec/logd\n" + e.apps + "/Slack.app/Contents/Library/LoginItems/Helper.app/Contents/MacOS/Helper\n", nil
 	}
-	appStoreStep = func(_ context.Context, _ ConsoleUser, _ string, step, arg string, _ time.Duration) (string, error) {
-		e.steps = append(e.steps, step+" "+arg)
+	appStoreStep = func(_ context.Context, _ ConsoleUser, _ string, step string, args []string, _ time.Duration) (string, error) {
+		e.steps = append(e.steps, step+" "+strings.Join(args, " "))
 		return "", nil
 	}
 	appStoreTool = e.tool(t)
@@ -680,9 +680,9 @@ func stubSteps(t *testing.T, step func(step, arg string) (string, error)) *[]str
 	old := appStoreStep
 	t.Cleanup(func() { appStoreStep = old })
 	var calls []string
-	appStoreStep = func(_ context.Context, _ ConsoleUser, _ string, s, arg string, _ time.Duration) (string, error) {
-		calls = append(calls, s+" "+arg)
-		return step(s, arg)
+	appStoreStep = func(_ context.Context, _ ConsoleUser, _ string, s string, args []string, _ time.Duration) (string, error) {
+		calls = append(calls, s+" "+strings.Join(args, " "))
+		return step(s, args[0])
 	}
 	return &calls
 }
@@ -691,7 +691,7 @@ func TestCloseApp(t *testing.T) {
 	e := stubAppStoreEnv(t)
 	s := &AppStoreInstall{target: appStoreTarget{Path: e.apps + "/Slack.app", Name: "Slack", BundleID: slackID, Executable: "Slack"}}
 	calls := stubSteps(t, func(string, string) (string, error) { t.Fatal("no prompt for a closed app"); return "", nil })
-	if err := s.closeApp(context.Background()); err != nil || len(*calls) != 0 {
+	if open, err := s.closeApp(context.Background()); open || err != nil || len(*calls) != 0 {
 		t.Fatalf("closed app with a running login item: %v %v", err, *calls)
 	}
 	cases := map[string]struct {
@@ -723,7 +723,10 @@ func TestCloseApp(t *testing.T) {
 			}
 			return "", errors.New("unexpected step")
 		})
-		err := s.closeApp(context.Background())
+		open, err := s.closeApp(context.Background())
+		if !open {
+			t.Errorf("%s: an open app was reported closed", label)
+		}
 		switch {
 		case c.wantNil && err != nil:
 			t.Errorf("%s: %v", label, err)
@@ -944,7 +947,149 @@ func TestReceiveReportsAnExitedCollector(t *testing.T) {
 	s := fakeCollector(t, nil, false)
 	s.exited.Store(true)
 	err = s.receive(context.Background(), run)
-	if err == nil || !strings.Contains(err.Error(), "collector had already stopped; it gives up after 40 minutes") {
+	if err == nil || !strings.Contains(err.Error(), "collector had already stopped; it allows 40 minutes for the download after the update prompt") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCloseAppPassesTheIcon(t *testing.T) {
+	e := stubAppStoreEnv(t)
+	e.running = true
+	s := &AppStoreInstall{target: appStoreTarget{Path: e.apps + "/Slack.app", Name: "Slack", BundleID: slackID, Executable: "Slack", IconFile: "electron.icns"}}
+	calls := stubSteps(t, func(string, string) (string, error) { return "later\n", nil })
+	if _, err := s.closeApp(context.Background()); err == nil {
+		t.Fatal("Later must skip")
+	}
+	if (*calls)[0] != masStepAsk+" Slack /Applications/Slack.app/Contents/Resources/electron.icns" {
+		t.Errorf("calls %v", *calls)
+	}
+	s.target.IconFile = "../../etc/x"
+	*calls = nil
+	_, _ = s.closeApp(context.Background())
+	if (*calls)[0] != masStepAsk+" Slack" {
+		t.Errorf("a bad icon name must fall back to no icon: %v", *calls)
+	}
+}
+
+func TestCloseAppFirstRemembersTheAppWasOpen(t *testing.T) {
+	e := stubAppStoreEnv(t)
+	e.running = true
+	s := &AppStoreInstall{target: appStoreTarget{Path: e.apps + "/Slack.app", Name: "Slack", BundleID: slackID, Executable: "Slack"}}
+	stubSteps(t, func(step, _ string) (string, error) {
+		if step == masStepQuit {
+			e.running = false
+		}
+		return "quit\n", nil
+	})
+	if err := s.CloseAppFirst(context.Background()); err != nil || !s.wasOpen {
+		t.Fatalf("err %v wasOpen %v", err, s.wasOpen)
+	}
+	closed := &AppStoreInstall{target: s.target}
+	if err := closed.CloseAppFirst(context.Background()); err != nil || closed.wasOpen {
+		t.Fatalf("closed app: err %v wasOpen %v", err, closed.wasOpen)
+	}
+}
+
+func TestFinishLeavesReopeningToReopen(t *testing.T) {
+	e := stubAppStoreEnv(t)
+	tg := e.target(t)
+	p := goodPkg(t)
+	e.pkg = p
+	s := fakeCollector(t, handoverStream(t, [2]string{"P", "pkg"}, [2]string{"R", string(p.receipt)}), false)
+	s.target, s.adamID, s.wasOpen = tg, slackAdamID, true
+	if _, err := s.Finish(context.Background(), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(e.steps, "|") != masStepRegister+" "+tg.Path {
+		t.Errorf("steps %v", e.steps)
+	}
+}
+
+func TestReopen(t *testing.T) {
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	for label, c := range map[string]struct {
+		wasOpen, running bool
+		ctx              context.Context
+		openErr          error
+		want             string
+		wantOpen         bool
+	}{
+		"opened":            {wasOpen: true, ctx: context.Background(), want: "Opened Slack again\n", wantOpen: true},
+		"after a stop":      {wasOpen: true, ctx: stopped, want: "Opened Slack again\n", wantOpen: true},
+		"failed":            {wasOpen: true, ctx: context.Background(), openErr: errors.New("exit status 1: LSOpen failed"), want: "Could not open Slack again: exit status 1: LSOpen failed\n", wantOpen: true},
+		"still running":     {wasOpen: true, running: true, ctx: context.Background()},
+		"was not open":      {ctx: context.Background()},
+		"was not open, ran": {running: true, ctx: context.Background()},
+	} {
+		e := stubAppStoreEnv(t)
+		e.running = c.running
+		calls := stubSteps(t, func(step, _ string) (string, error) {
+			if step == masStepOpen {
+				return "", c.openErr
+			}
+			return "", errors.New("unexpected step")
+		})
+		s := &AppStoreInstall{wasOpen: c.wasOpen, target: appStoreTarget{Path: e.apps + "/Slack.app", Name: "Slack", BundleID: slackID, Executable: "Slack"}}
+		var progress strings.Builder
+		s.Reopen(c.ctx, &progress)
+		opened := len(*calls) == 1 && (*calls)[0] == masStepOpen+" "+slackID
+		if opened != c.wantOpen || len(*calls) > 1 || progress.String() != c.want {
+			t.Errorf("%s: calls %v progress %q", label, *calls, progress.String())
+		}
+	}
+}
+
+func TestCloseAppFirstLetsMasRunWhenTheCheckFails(t *testing.T) {
+	stubAppStoreEnv(t)
+	appStorePs = func(context.Context) (string, error) { return "", errors.New("ps failed") }
+	calls := stubSteps(t, func(string, string) (string, error) {
+		t.Fatal("no prompt without a working open check")
+		return "", nil
+	})
+	s := &AppStoreInstall{target: appStoreTarget{Path: "/Applications/Slack.app", Name: "Slack", BundleID: slackID, Executable: "Slack"}}
+	if err := s.CloseAppFirst(context.Background()); err != nil || s.wasOpen || len(*calls) != 0 {
+		t.Fatalf("err %v wasOpen %v calls %v", err, s.wasOpen, *calls)
+	}
+}
+
+func TestCloseAppFirstStopAndDeadline(t *testing.T) {
+	for label, deadline := range map[string]bool{"stop": false, "deadline": true} {
+		e := stubAppStoreEnv(t)
+		e.running = true
+		appStoreQuitWait = time.Minute
+		ctx, cancel := context.WithCancel(context.Background())
+		if deadline {
+			ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
+		}
+		stubSteps(t, func(step, _ string) (string, error) {
+			if step == masStepQuit && !deadline {
+				cancel()
+			}
+			return "quit\n", nil
+		})
+		s := &AppStoreInstall{target: appStoreTarget{Path: e.apps + "/Slack.app", Name: "Slack", BundleID: slackID, Executable: "Slack"}}
+		err := s.CloseAppFirst(ctx)
+		cancel()
+		want := "the run was stopped before the update was put in place"
+		if deadline {
+			want = "the patch run's time limit was reached before the update was put in place"
+		}
+		var ie *AppStoreInstallError
+		if !errors.As(err, &ie) || ie.Failed || err.Error() != want || !s.wasOpen {
+			t.Errorf("%s: err %v wasOpen %v", label, err, s.wasOpen)
+		}
+	}
+}
+
+func TestReopenSaysWhenItCannotCheck(t *testing.T) {
+	stubAppStoreEnv(t)
+	appStorePs = func(context.Context) (string, error) { return "", errors.New("ps failed") }
+	calls := stubSteps(t, func(string, string) (string, error) { return "", nil })
+	s := &AppStoreInstall{wasOpen: true, target: appStoreTarget{Path: "/Applications/Slack.app", Name: "Slack", BundleID: slackID, Executable: "Slack"}}
+	var progress strings.Builder
+	s.Reopen(context.Background(), &progress)
+	if progress.String() != "Could not check whether Slack is open; not reopening it\n" || len(*calls) != 0 {
+		t.Errorf("progress %q calls %v", progress.String(), *calls)
 	}
 }
