@@ -18,6 +18,11 @@ import {
 } from "../../utils/hostIdentity";
 import { deriveReportingState } from "../../utils/hostStatus";
 import { getOSDisplayName, OSIcon } from "../../utils/osIcons.jsx";
+import {
+	rebootBlocked,
+	rebootBlockReason,
+	withRebootHint,
+} from "../../utils/rebootApi";
 import HostStatusPills from "../HostStatusPills";
 import {
 	AgentVersionIndicators,
@@ -89,6 +94,17 @@ const shallowEqual = (a, b) => {
 	return keysA.every((key) => Object.is(a[key], b[key]));
 };
 
+const rebootClickable = (host, onRebootHost) =>
+	Boolean(onRebootHost) && !rebootBlocked(host);
+
+const rebootTooltip = (host, onRebootHost) => {
+	const reason = host.reboot_reason || "Reboot required";
+	if (!onRebootHost) return reason;
+	const blocked = rebootBlockReason(host);
+	if (!blocked) return withRebootHint(reason);
+	return `${reason.trim().replace(/\.?$/, ".")} ${blocked}`;
+};
+
 export const rowPropsEqual = (prev, next) => {
 	const keys = Object.keys(next);
 	if (keys.length !== Object.keys(prev).length) return false;
@@ -113,6 +129,7 @@ const renderHostCell = (column, host, p) => {
 		onGroupsChange,
 		onAutoUpdateToggle,
 		onNavigate,
+		onRebootHost,
 	} = p;
 	switch (column.id) {
 		case "select":
@@ -363,11 +380,21 @@ const renderHostCell = (column, host, p) => {
 			return (
 				<div className="flex justify-center">
 					{host.needs_reboot ? (
-						<Tooltip content={host.reboot_reason || "Reboot required"}>
+						<Tooltip content={rebootTooltip(host, onRebootHost)}>
 							<button
 								type="button"
-								className="badge bg-warning-100 text-warning-800 dark:bg-warning-900 dark:text-warning-200 gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
-								onClick={(e) => e.preventDefault()}
+								aria-label={
+									rebootClickable(host, onRebootHost)
+										? `Reboot required: reboot ${host.friendly_name || "this host"}`
+										: "Reboot required"
+								}
+								className={`badge bg-warning-100 text-warning-800 dark:bg-warning-900 dark:text-warning-200 gap-1 ${rebootClickable(host, onRebootHost) ? "cursor-pointer hover:brightness-95" : "cursor-help"} focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
+								onClick={(e) => {
+									e.preventDefault();
+									if (!rebootClickable(host, onRebootHost)) return;
+									e.stopPropagation();
+									onRebootHost(host);
+								}}
 							>
 								<RotateCcw className="h-3 w-3" />
 								Required
@@ -496,6 +523,7 @@ const HostMobileCardImpl = ({
 	updateIntervalMinutes,
 	onSelect,
 	onNavigate,
+	onRebootHost,
 }) => {
 	const has = (id) => visibleColumns.some((col) => col.id === id);
 	const isInactive = (host.effectiveStatus || host.status) === "inactive";
@@ -574,6 +602,12 @@ const HostMobileCardImpl = ({
 					hostDownThresholdSeconds={hostDownThresholdSeconds}
 					updateIntervalMinutes={updateIntervalMinutes}
 					compact
+					onRebootClick={
+						rebootClickable(host, onRebootHost) ? onRebootHost : undefined
+					}
+					rebootBlockedNote={
+						onRebootHost ? rebootBlockReason(host) || undefined : undefined
+					}
 				/>
 			</div>
 

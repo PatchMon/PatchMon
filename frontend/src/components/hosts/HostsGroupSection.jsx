@@ -117,6 +117,7 @@ const HostsGroupSection = ({
 							tickNow={tickNow}
 							onSelect={rowCtx.onSelect}
 							onNavigate={rowCtx.onNavigate}
+							onRebootHost={rowCtx.onRebootHost}
 						/>
 					))}
 					{windowed && bottomSpacer > 0 && (

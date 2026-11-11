@@ -26,6 +26,7 @@ import {
 	Trash2,
 	Wifi,
 	WifiOff,
+	Wrench,
 	X,
 } from "lucide-react";
 import {
@@ -44,9 +45,12 @@ import HostsGroupSection from "../components/hosts/HostsGroupSection";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
+import PatchWizard from "../components/PatchWizard";
+import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import ModalPortal from "../components/ui/ModalPortal";
 import ScrollFades from "../components/ui/ScrollFades";
 import StatPill from "../components/ui/StatPill";
+import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useAllHosts } from "../hooks/useAllHosts";
 import {
@@ -200,6 +204,10 @@ const Hosts = () => {
 	);
 	const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
 	const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+	const [showBulkPatchWizard, setShowBulkPatchWizard] = useState(false);
+	const [showBulkRebootModal, setShowBulkRebootModal] = useState(false);
+	const [rowRebootHost, setRowRebootHost] = useState(null);
+	const { canManagePatching, canRebootHosts } = useAuth();
 	const [bulkFetchReportMessage, setBulkFetchReportMessage] = useState({
 		text: "",
 		type: "success", // "success" or "error"
@@ -591,6 +599,22 @@ const Hosts = () => {
 	}, [activeResponse, offset, pageSize]);
 
 	const hosts = hostsPage.items;
+	const hostRecordCache = useRef(new Map());
+	const selectedHostRecords = useMemo(() => {
+		for (const h of hosts || []) hostRecordCache.current.set(h.id, h);
+		return selectedHosts.map((id) => {
+			const h = hostRecordCache.current.get(id);
+			return h
+				? {
+						id,
+						friendly_name: h.friendly_name,
+						hostname: h.hostname,
+						os_type: h.os_type,
+						agent_permissions: h.agent_permissions,
+					}
+				: { id };
+		});
+	}, [hosts, selectedHosts]);
 	const serverTotalHosts = hostsPage.total;
 
 	const paginationResetSignature = JSON.stringify({
@@ -1506,6 +1530,15 @@ const Hosts = () => {
 		handleAutoUpdateToggle(host, value),
 	);
 	const onNavigate = useStableCallback((path) => navigate(path));
+	const openRowReboot = useStableCallback((host) =>
+		setRowRebootHost({
+			id: host.id,
+			friendly_name: host.friendly_name,
+			hostname: host.hostname,
+			agent_permissions: host.agent_permissions,
+		}),
+	);
+	const onRebootHost = canRebootHosts() ? openRowReboot : undefined;
 	const rowCtx = useMemo(
 		() => ({
 			globalAutoUpdate,
@@ -1517,6 +1550,7 @@ const Hosts = () => {
 			onGroupsChange,
 			onAutoUpdateToggle,
 			onNavigate,
+			onRebootHost,
 		}),
 		[
 			globalAutoUpdate,
@@ -1528,6 +1562,7 @@ const Hosts = () => {
 			onGroupsChange,
 			onAutoUpdateToggle,
 			onNavigate,
+			onRebootHost,
 		],
 	);
 	const scrollerRef = useRef(null);
@@ -2264,6 +2299,28 @@ const Hosts = () => {
 					<FolderPlus className="h-4 w-4 flex-shrink-0" />
 					<span className="hidden sm:inline">Assign to Group</span>
 				</button>
+				{canManagePatching() && (
+					<button
+						type="button"
+						onClick={() => setShowBulkPatchWizard(true)}
+						aria-label="Patch selected hosts"
+						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<Wrench className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline">Patch selected</span>
+					</button>
+				)}
+				{canRebootHosts() && (
+					<button
+						type="button"
+						onClick={() => setShowBulkRebootModal(true)}
+						aria-label="Reboot selected hosts"
+						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<RotateCcw className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline">Reboot selected</span>
+					</button>
+				)}
 				<button
 					type="button"
 					onClick={() => setShowBulkDeleteModal(true)}
@@ -2291,6 +2348,45 @@ const Hosts = () => {
 					isLoading={bulkUpdateGroupMutation.isPending}
 				/>
 			)}
+
+			{showBulkPatchWizard && (
+				<PatchWizard
+					isOpen={showBulkPatchWizard}
+					onClose={() => setShowBulkPatchWizard(false)}
+					mode="trigger"
+					patchType="patch_all"
+					lockHosts
+					presetHosts={selectedHostRecords}
+					onSuccess={(mode, info) => {
+						setShowBulkPatchWizard(false);
+						queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
+						queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
+						const runs = info?.runs || [];
+						if (runs.length === 0) return;
+						setSelectedHosts([]);
+						toast.success(
+							mode === "approval"
+								? `Submitted ${runs.length} ${runs.length === 1 ? "run" : "runs"} for approval`
+								: `Patch queued on ${runs.length} ${runs.length === 1 ? "host" : "hosts"}. View progress in Patching.`,
+						);
+					}}
+				/>
+			)}
+
+			<RebootHostsModal
+				isOpen={showBulkRebootModal}
+				onClose={() => setShowBulkRebootModal(false)}
+				hosts={selectedHostRecords}
+				onDone={(result) => {
+					if (result.skipped.length === 0) setSelectedHosts([]);
+				}}
+			/>
+
+			<RebootHostsModal
+				isOpen={!!rowRebootHost}
+				onClose={() => setRowRebootHost(null)}
+				hosts={rowRebootHost ? [rowRebootHost] : []}
+			/>
 
 			{/* Bulk Delete Modal */}
 			{showBulkDeleteModal && (

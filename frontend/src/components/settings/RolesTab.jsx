@@ -2,11 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	Check,
+	CheckSquare,
 	Edit,
 	Info,
 	Minus,
 	Save,
 	Shield,
+	Square,
 	Trash2,
 	X,
 } from "lucide-react";
@@ -26,6 +28,23 @@ import { useToast } from "../../contexts/ToastContext";
 import { permissionsAPI } from "../../utils/api";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
+
+const PermissionCheckbox = ({ id, checked, onChange, disabled, className }) => (
+	<button
+		id={id}
+		type="button"
+		aria-pressed={checked}
+		disabled={disabled}
+		onClick={() => onChange(!checked)}
+		className={`flex items-center justify-center rounded focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed ${className || ""}`}
+	>
+		{checked ? (
+			<CheckSquare className="h-4 w-4 text-primary-600" />
+		) : (
+			<Square className="h-4 w-4 text-secondary-400" />
+		)}
+	</button>
+);
 
 const RolesTab = () => {
 	const confirm = useConfirm();
@@ -504,15 +523,13 @@ const RolePermissionsCard = ({
 									return (
 										<div key={field.key} className="flex items-start">
 											<div className="flex items-center h-5">
-												<input
+												<PermissionCheckbox
 													id={`${role.role}-${field.key}`}
-													type="checkbox"
-													checked={isChecked}
-													onChange={(e) =>
-														handlePermissionChange(field.key, e.target.checked)
+													checked={!!isChecked}
+													onChange={(next) =>
+														handlePermissionChange(field.key, next)
 													}
 													disabled={!isEditing || cannotEditPermissions}
-													className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded disabled:opacity-50"
 												/>
 											</div>
 											<div className="ml-3">
@@ -698,13 +715,16 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 											const PermIcon = perm.icon;
 											return (
 												<div key={perm.key} className="flex items-start gap-2">
-													<input
+													<PermissionCheckbox
 														id={`add-role-${perm.key}`}
-														type="checkbox"
-														name={perm.key}
-														checked={formData[perm.key]}
-														onChange={handleInputChange}
-														className="mt-0.5 h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded"
+														checked={!!formData[perm.key]}
+														onChange={(next) =>
+															setFormData((prev) => ({
+																...prev,
+																[perm.key]: next,
+															}))
+														}
+														className="mt-0.5"
 													/>
 													<label
 														htmlFor={`add-role-${perm.key}`}

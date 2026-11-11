@@ -76,7 +76,12 @@ vi.mock("../../hooks/useMacLicenceGate", () => ({
 	}),
 }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canViewHosts: () => true, canViewPackages: () => true }),
+	useAuth: () => ({
+		canViewHosts: () => true,
+		canViewPackages: () => true,
+		canManagePatching: () => true,
+		canRebootHosts: () => true,
+	}),
 }));
 
 vi.mock("../../utils/api", async (importOriginal) => {

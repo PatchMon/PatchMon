@@ -35,8 +35,14 @@ const REJECT_REASON_TEXT = {
 
 // Builds a readable message from a trigger error, listing each rejected
 // package with its reason when the server returns them.
+export const REBOOT_PERMISSION_REQUIRED_MESSAGE =
+	"Rebooting after patching needs the Reboot Hosts permission. Set Reboot after patching to Never, or ask an administrator for the permission.";
+
 export const patchErrorMessage = (err, fallback = "Request failed") => {
 	const data = err?.response?.data;
+	if (data?.code === "reboot_permission_required") {
+		return REBOOT_PERMISSION_REQUIRED_MESSAGE;
+	}
 	const base = data?.error || err?.message || fallback;
 	const rejected = Array.isArray(data?.rejected) ? data.rejected : [];
 	if (rejected.length === 0) return base;
@@ -51,6 +57,16 @@ export const FEATURE_UPGRADE_WARNING =
 
 export const RESTART_NOT_AUTOMATIC =
 	"The host may need a restart afterwards. PatchMon does not restart it.";
+
+export const restartNote = (rebootPolicy) => {
+	if (rebootPolicy === "always")
+		return "PatchMon restarts the host after patching.";
+	if (rebootPolicy === "if_required") {
+		return "PatchMon restarts the host after patching if a restart is needed.";
+	}
+	if (rebootPolicy === "never") return RESTART_NOT_AUTOMATIC;
+	return "The host may need a restart afterwards.";
+};
 
 export const RESTART_REQUIRED_BANNER =
 	"A restart is required to finish installing updates.";

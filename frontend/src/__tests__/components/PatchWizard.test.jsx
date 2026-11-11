@@ -20,7 +20,15 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { toastWarning } = vi.hoisted(() => ({ toastWarning: vi.fn() }));
+const { toastWarning, authState } = vi.hoisted(() => ({
+	toastWarning: vi.fn(),
+	authState: { canReboot: true },
+}));
+
+vi.mock("../../contexts/AuthContext", async (importOriginal) => ({
+	...(await importOriginal()),
+	useAuthOptional: () => ({ canRebootHosts: () => authState.canReboot }),
+}));
 
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({
@@ -39,6 +47,7 @@ vi.mock("../../utils/api", () => ({
 vi.mock("../../utils/patchingApi", () => ({
 	patchingAPI: {
 		trigger: vi.fn(),
+		triggerBulk: vi.fn(),
 		approveRun: vi.fn(),
 		getPreviewRun: vi.fn(),
 	},
@@ -117,7 +126,35 @@ const confirmButton = () =>
 		name: /Queue & patch|Approve & patch|Retry \d+ failed (host|run)/,
 	});
 
-const triggeredHosts = () => patchingAPI.trigger.mock.calls.map((c) => c[0]);
+const triggeredHosts = () =>
+	[
+		...patchingAPI.trigger.mock.calls.map((c, i) => [
+			patchingAPI.trigger.mock.invocationCallOrder[i],
+			[c[0]],
+		]),
+		...patchingAPI.triggerBulk.mock.calls.map((c, i) => [
+			patchingAPI.triggerBulk.mock.invocationCallOrder[i],
+			c[0],
+		]),
+	]
+		.sort((a, b) => a[0] - b[0])
+		.flatMap(([, ids]) => ids);
+
+const bulkFollowsTrigger = () =>
+	patchingAPI.triggerBulk.mockImplementation(async (hostIds, ...rest) => {
+		const perHost = patchingAPI.trigger.getMockImplementation();
+		const created = [];
+		const skipped = [];
+		for (const hostId of hostIds) {
+			try {
+				const res = await perHost(hostId, ...rest);
+				created.push({ host_id: hostId, patch_run_id: res.patch_run_id });
+			} catch (err) {
+				skipped.push({ host_id: hostId, reason: err.message });
+			}
+		}
+		return { batch_id: "b1", created, skipped };
+	});
 
 const approvedRunIds = () => patchingAPI.approveRun.mock.calls.map((c) => c[0]);
 
@@ -125,6 +162,7 @@ describe("PatchWizard partial-failure handling", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		patchingAPI.getPreviewRun.mockResolvedValue({});
+		bulkFollowsTrigger();
 	});
 
 	it("portals the overlay above the sidebar and removes it on unmount", () => {
@@ -1299,5 +1337,182 @@ describe("PatchWizard validation lifecycle", () => {
 				).toBeInTheDocument(),
 			);
 		});
+	});
+});
+
+describe("PatchWizard bulk trigger and reboot policy", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		patchingAPI.getPreviewRun.mockResolvedValue({});
+		patchingAPI.trigger.mockImplementation(async (hostId) => ({
+			patch_run_id: `run-${hostId}`,
+		}));
+		bulkFollowsTrigger();
+	});
+
+	const goToConfirm = async () => {
+		for (let i = 0; i < 4; i++) {
+			if (screen.queryByRole("button", { name: /Queue & patch/ })) return;
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+		}
+	};
+
+	it("sends several hosts in one bulk request", async () => {
+		const { onSuccess } = renderWizard();
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+		expect(patchingAPI.trigger).not.toHaveBeenCalled();
+		expect(patchingAPI.triggerBulk).toHaveBeenCalledTimes(1);
+		const [hostIds, patchType, packages, opts] =
+			patchingAPI.triggerBulk.mock.calls[0];
+		expect(hostIds).toEqual(["h1", "h2", "h3"]);
+		expect(patchType).toBe("patch_all");
+		expect(packages).toBeNull();
+		expect(opts).toMatchObject({
+			reboot_policy: "never",
+			max_concurrent: 5,
+			stagger_seconds: 0,
+		});
+	});
+
+	it("carries the reboot policy, concurrency and stagger from the Timing step", async () => {
+		renderWizard(HOSTS, { initialStep: 0 });
+		fireEvent.change(screen.getByLabelText("Reboot after patching"), {
+			target: { value: "always" },
+		});
+		fireEvent.change(screen.getByLabelText("Hosts patching at once"), {
+			target: { value: "10" },
+		});
+		fireEvent.change(screen.getByLabelText("Seconds between host starts"), {
+			target: { value: "30" },
+		});
+		await goToConfirm();
+		await clickAndSettle(confirmButton());
+		await waitFor(() =>
+			expect(patchingAPI.triggerBulk).toHaveBeenCalledTimes(1),
+		);
+		expect(patchingAPI.triggerBulk.mock.calls[0][3]).toMatchObject({
+			reboot_policy: "always",
+			max_concurrent: 10,
+			stagger_seconds: 30,
+		});
+	});
+
+	it("hides the concurrency fields and sends the reboot policy for one host", async () => {
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		expect(screen.queryByLabelText("Hosts patching at once")).toBeNull();
+		fireEvent.change(screen.getByLabelText("Reboot after patching"), {
+			target: { value: "if_required" },
+		});
+		await goToConfirm();
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(1));
+		expect(patchingAPI.triggerBulk).not.toHaveBeenCalled();
+		expect(patchingAPI.trigger.mock.calls[0][4]).toMatchObject({
+			reboot_policy: "if_required",
+		});
+	});
+
+	it("shows a skipped host's reason and retries only that host", async () => {
+		patchingAPI.triggerBulk.mockResolvedValueOnce({
+			batch_id: "b1",
+			created: [
+				{ host_id: "h1", patch_run_id: "run-h1" },
+				{ host_id: "h3", patch_run_id: "run-h3" },
+			],
+			skipped: [{ host_id: "h2", reason: "Host already has an active run" }],
+		});
+		const { onSuccess } = renderWizard();
+		await clickAndSettle(confirmButton());
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: /Retry 1 failed host/ }),
+			).toBeInTheDocument(),
+		);
+		expect(
+			screen.getAllByText(/Host already has an active run/).length,
+		).toBeGreaterThan(0);
+		await clickAndSettle(confirmButton());
+		expect(triggeredHosts()).toEqual(["h1", "h2", "h3", "h2"]);
+		expect(onSuccess).toHaveBeenCalledTimes(1);
+	});
+
+	it("marks every host failed when the bulk request itself fails", async () => {
+		patchingAPI.triggerBulk.mockRejectedValueOnce(new Error("network down"));
+		const { onSuccess } = renderWizard(HOSTS.slice(0, 2));
+		await clickAndSettle(confirmButton());
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: /Retry 2 failed hosts/ }),
+			).toBeInTheDocument(),
+		);
+		expect(onSuccess).not.toHaveBeenCalled();
+	});
+
+	describe("without the Reboot Hosts permission", () => {
+		beforeEach(() => {
+			authState.canReboot = false;
+		});
+		afterEach(() => {
+			authState.canReboot = true;
+		});
+
+		it("locks Reboot after patching to Never and sends no reboot", async () => {
+			renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+			const select = screen.getByLabelText("Reboot after patching");
+			expect(select).toBeDisabled();
+			expect(select).toHaveValue("never");
+			expect(
+				screen.getByText(/needs the Reboot Hosts permission/),
+			).toBeInTheDocument();
+			await goToConfirm();
+			await clickAndSettle(confirmButton());
+			await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(1));
+			expect(patchingAPI.trigger.mock.calls[0][4].reboot_policy).toBe("never");
+		});
+	});
+
+	it("explains a reboot permission refusal from the server", async () => {
+		patchingAPI.trigger.mockRejectedValue({
+			response: {
+				status: 403,
+				data: { code: "reboot_permission_required", error: "forbidden" },
+			},
+		});
+		renderWizard(HOSTS.slice(0, 1));
+		await clickAndSettle(confirmButton());
+		expect(
+			(await screen.findAllByText(/needs the Reboot Hosts permission/)).length,
+		).toBeGreaterThan(0);
+	});
+
+	it("shares one batch across bulk requests so the concurrency cap is global", async () => {
+		const mixed = [
+			{ id: "w1", friendly_name: "win", hostname: "win", os_type: "windows" },
+			...HOSTS.slice(0, 2),
+		];
+		const { onSuccess } = renderWizard(mixed);
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+		expect(patchingAPI.trigger).not.toHaveBeenCalled();
+		expect(patchingAPI.triggerBulk).toHaveBeenCalledTimes(2);
+		const [first, second] = patchingAPI.triggerBulk.mock.calls;
+		expect(first[3].batch_id).toBeUndefined();
+		expect(second[3].batch_id).toBe("b1");
+		expect([...first[0], ...second[0]].sort()).toEqual(["h1", "h2", "w1"]);
+	});
+
+	it("shows the batch's own settings when they differ from the inputs", async () => {
+		patchingAPI.triggerBulk.mockResolvedValueOnce({
+			batch_id: "b1",
+			batch: { max_concurrent: 2, stagger_seconds: 10 },
+			created: [{ host_id: "h1", patch_run_id: "run-h1" }],
+			skipped: [{ host_id: "h2", reason: "busy" }],
+		});
+		renderWizard(HOSTS.slice(0, 2));
+		await clickAndSettle(confirmButton());
+		expect(
+			await screen.findByText(/This batch runs 2 at once with 10s/),
+		).toBeInTheDocument();
 	});
 });

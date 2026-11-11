@@ -13,6 +13,7 @@ import {
 	Package,
 	PackageSearch,
 	PencilRuler,
+	RotateCcw,
 	Send,
 	Server,
 	Settings,
@@ -112,6 +113,13 @@ export const PERMISSION_GROUPS = [
 				label: "Manage Patching",
 				description: "Trigger patches, approve runs, manage patch policies",
 				icon: Wrench,
+			},
+			{
+				key: "can_reboot_hosts",
+				label: "Reboot Hosts",
+				description:
+					"Reboot hosts on demand and choose to reboot after patching",
+				icon: RotateCcw,
 			},
 			{
 				key: "can_manage_compliance",

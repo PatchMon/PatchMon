@@ -27,6 +27,7 @@ import {
 	Package,
 	Play,
 	RefreshCw,
+	RotateCcw,
 	Send,
 	Server,
 	Shield,
@@ -67,6 +68,8 @@ import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
 import RdpViewer from "../components/RdpViewer";
+import RebootHistory from "../components/reboot/RebootHistory";
+import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import SshTerminal from "../components/SshTerminal";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import EmphasisFrame from "../components/ui/EmphasisFrame";
@@ -106,6 +109,7 @@ import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
+import { rebootBlockReason } from "../utils/rebootApi";
 import { getRemoteAccessTabs } from "../utils/remoteAccessTabs";
 import { ssgContentBehind } from "../utils/ssgVersion";
 import AgentActivityTab from "./hostdetail/AgentActivityTab";
@@ -187,8 +191,10 @@ const HostDetail = () => {
 	const location = useLocation();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts, canUseRemoteAccess, hasModule } = useAuth();
+	const { canManageHosts, canRebootHosts, canUseRemoteAccess, hasModule } =
+		useAuth();
 	const [showCredentialsModal, setShowCredentialsModal] = useState(false);
+	const [showRebootModal, setShowRebootModal] = useState(false);
 
 	// Get plaintext API key from navigation state (only available immediately after host creation)
 	const plaintextApiKey = location.state?.apiKey;
@@ -2018,6 +2024,35 @@ const HostDetail = () => {
 		/>
 	);
 
+	const canReboot = canRebootHosts();
+	const rebootBlocked = rebootBlockReason(host);
+	const rebootAction = canReboot ? (
+		rebootBlocked ? (
+			<Tooltip content={rebootBlocked} side="bottom">
+				<span
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: a disabled button cannot take focus, so the wrapper carries the explanation
+					tabIndex={0}
+					className="inline-flex"
+				>
+					<button
+						type="button"
+						disabled
+						aria-label="Reboot host (unavailable)"
+						className="btn-outline p-0 h-[38px] w-[38px] min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 pointer-events-none disabled:opacity-50 disabled:cursor-not-allowed"
+					>
+						<RotateCcw className="h-4 w-4" />
+					</button>
+				</span>
+			</Tooltip>
+		) : (
+			<HeaderIconButton
+				icon={RotateCcw}
+				label="Reboot host"
+				onClick={() => setShowRebootModal(true)}
+			/>
+		)
+	) : null;
+
 	const liveUptime = formatLiveUptime(host.boot_time, tickNow);
 	const displayUptime = liveUptime || host.system_uptime || null;
 
@@ -2081,6 +2116,7 @@ const HostDetail = () => {
 							disabled={fetchReportMutation.isPending || !wsStatus?.connected}
 							spinning={fetchReportMutation.isPending}
 						/>
+						{rebootAction}
 						{isDesktop && credentialsAction}
 						<HeaderIconButton
 							icon={RefreshCw}
@@ -2110,6 +2146,14 @@ const HostDetail = () => {
 					wsStatus={wsStatus}
 					hostDownThresholdSeconds={hostDownThresholdSeconds}
 					updateIntervalMinutes={updateIntervalMinutes}
+					onRebootClick={
+						canReboot && !rebootBlocked
+							? () => setShowRebootModal(true)
+							: undefined
+					}
+					rebootBlockedNote={
+						canReboot && rebootBlocked ? rebootBlocked : undefined
+					}
 				/>
 				{host.awaiting_post_patch_report_run_id && (
 					<Link
@@ -4795,6 +4839,20 @@ const HostDetail = () => {
 							</div>
 						)}
 
+						{activeTab === "patching" && (
+							<div className="mt-6 flex flex-col gap-4">
+								{rebootBlocked && (
+									<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700">
+										<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 flex-shrink-0" />
+										<p className="text-sm text-warning-800 dark:text-warning-200">
+											{rebootBlocked}
+										</p>
+									</div>
+								)}
+								<RebootHistory hostId={hostId} canReboot={canReboot} />
+							</div>
+						)}
+
 						{/* Compliance - same card styling as Agent queue tab */}
 						{activeTab === "compliance" && (
 							<div className="space-y-6">
@@ -5537,6 +5595,19 @@ const HostDetail = () => {
 					onSuccess={handlePatchWizardSuccess}
 				/>
 			)}
+
+			<RebootHostsModal
+				isOpen={showRebootModal}
+				onClose={() => setShowRebootModal(false)}
+				hosts={[
+					{
+						id: hostId,
+						friendly_name: host?.friendly_name,
+						hostname: host?.hostname,
+						agent_permissions: host?.agent_permissions,
+					},
+				]}
+			/>
 
 			{/* Apply Pending Config Modal */}
 			{showApplyConfigModal && integrationsData?.pending_config_exists && (

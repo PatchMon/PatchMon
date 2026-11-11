@@ -124,6 +124,43 @@ export async function pollDryRunUntilDone(runId, { signal, onStatus } = {}) {
 	}
 }
 
+const rebootPolicyBody = (rebootPolicy) =>
+	rebootPolicy && rebootPolicy !== "never"
+		? { reboot_policy: rebootPolicy }
+		: {};
+
+export function buildTriggerBody(
+	patch_type,
+	package_name = null,
+	package_names = null,
+	opts = {},
+) {
+	return {
+		patch_type,
+		...(package_name ? { package_name } : {}),
+		...(Array.isArray(package_names) && package_names.length > 0
+			? { package_names }
+			: {}),
+		...(opts.dry_run ? { dry_run: true } : {}),
+		...(opts.pending_approval ? { pending_approval: true } : {}),
+		...(opts.schedule_override
+			? { schedule_override: opts.schedule_override }
+			: {}),
+		...(opts.windows_scope
+			? {
+					windows_scope: {
+						updates: !!opts.windows_scope.updates,
+						apps: !!opts.windows_scope.apps,
+					},
+				}
+			: {}),
+		...(opts.macos_scope
+			? { macos_scope: normaliseMacOSScope(opts.macos_scope) }
+			: {}),
+		...rebootPolicyBody(opts.reboot_policy),
+	};
+}
+
 export const patchingAPI = {
 	getDashboard: () => api.get("/patching/dashboard").then((res) => res.data),
 	getRuns: (params = {}) =>
@@ -140,35 +177,33 @@ export const patchingAPI = {
 		api
 			.post("/patching/trigger", {
 				host_id,
-				patch_type,
-				...(package_name ? { package_name } : {}),
-				...(Array.isArray(package_names) && package_names.length > 0
-					? { package_names }
-					: {}),
-				...(opts.dry_run ? { dry_run: true } : {}),
-				...(opts.pending_approval ? { pending_approval: true } : {}),
-				...(opts.schedule_override
-					? { schedule_override: opts.schedule_override }
-					: {}),
-				...(opts.windows_scope
-					? {
-							windows_scope: {
-								updates: !!opts.windows_scope.updates,
-								apps: !!opts.windows_scope.apps,
-							},
-						}
-					: {}),
-				...(opts.macos_scope
-					? { macos_scope: normaliseMacOSScope(opts.macos_scope) }
-					: {}),
+				...buildTriggerBody(patch_type, package_name, package_names, opts),
 			})
 			.then((res) => res.data),
+	triggerBulk: (host_ids, patch_type, package_names = null, opts = {}) =>
+		api
+			.post("/patching/trigger/bulk", {
+				host_ids,
+				...buildTriggerBody(patch_type, null, package_names, opts),
+				...(opts.max_concurrent ? { max_concurrent: opts.max_concurrent } : {}),
+				...(opts.stagger_seconds
+					? { stagger_seconds: opts.stagger_seconds }
+					: {}),
+				...(opts.batch_id ? { batch_id: opts.batch_id } : {}),
+			})
+			.then((res) => ({
+				batch_id: res.data?.batch_id,
+				batch: res.data?.batch || null,
+				created: res.data?.created || [],
+				skipped: res.data?.skipped || [],
+			})),
 	approveRun: (id, opts = {}) =>
 		api
 			.post(`/patching/runs/${id}/approve`, {
 				...(opts.schedule_override
 					? { schedule_override: opts.schedule_override }
 					: {}),
+				...(opts.reboot_policy ? { reboot_policy: opts.reboot_policy } : {}),
 			})
 			.then((res) => res.data),
 	retryValidation: (id) =>
