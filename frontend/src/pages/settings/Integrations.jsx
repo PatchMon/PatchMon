@@ -929,7 +929,7 @@ const Integrations = () => {
 																	? undefined
 																	: macos_profile_token_id === token.id
 															}
-															className="inline-flex items-center gap-2 px-3 py-1 text-xs md:text-sm rounded bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
+															className="inline-flex items-center gap-2 px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 														>
 															macOS profile
 															{macGate.locked && <NoLicenceBadge />}
