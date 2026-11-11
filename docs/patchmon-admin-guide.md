@@ -995,7 +995,7 @@ On a Mac the scan covers macOS itself, applications in `/Applications`, and Home
 - There is no check for running programs outside a package manager, and no web server certificate check.
 - Findings cover the macOS application firewall (or pf), open ports, administrators and local accounts. Password states come from Directory Services and never from password hashes.
 
-The agent collects its inventory once a day and when you click **Scan now**. Viewing the page needs **View hosts**; starting a scan needs **Manage hosts**. Opening a CVE's full record uses one CVE lookup from the licence's monthly allowance, once per CVE.
+The agent collects its inventory once a day and when you click **Scan now**. Hosts whose agent is too old to collect an inventory are skipped with the message "Please update agent first"; update the agent and the host can be scanned once it reconnects. A skipped host does not use any of the licence's host or daily scan allowance. Viewing the page needs **View hosts**; starting a scan needs **Manage hosts**. Opening a CVE's full record uses one CVE lookup from the licence's monthly allowance, once per CVE.
 
 ### Terminal
 

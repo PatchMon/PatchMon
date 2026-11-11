@@ -368,6 +368,18 @@ describe("scan messages", () => {
 			level: "warning",
 			text: "No scans started: daily scan limit reached.",
 		});
+		expect(
+			scanResultMessage(
+				{
+					queued: [],
+					skipped: [{ host_id: "a", reason: "agent_update_required" }],
+				},
+				{ host_ids: ["a"] },
+			),
+		).toEqual({
+			level: "warning",
+			text: "No scans started: Please update agent first.",
+		});
 	});
 
 	it("explains the daily scan limit", () => {

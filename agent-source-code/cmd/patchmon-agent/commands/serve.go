@@ -1877,6 +1877,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
+	if vulnSupported() {
+		header.Set("X-Agent-Capabilities", "vuln-inventory")
+	}
 
 	skipSSLVerify := cfgManager.GetConfig().SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
 	if skipSSLVerify {

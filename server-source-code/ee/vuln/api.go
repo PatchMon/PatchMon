@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
@@ -702,6 +703,20 @@ func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
 	handler.JSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": page, "page_size": size})
 }
 
+// AgentCapability is the capability an agent announces on its WebSocket connection when it can collect the inventory.
+const AgentCapability = "vuln-inventory"
+
+// agentSkipReason is why a connected agent cannot be asked for an inventory, or "".
+func agentSkipReason(info agentregistry.ConnectionInfo, scope string) string {
+	switch {
+	case !info.Connected || info.Scope != scope:
+		return "offline"
+	case !info.HasCapability(AgentCapability):
+		return "agent_update_required"
+	}
+	return ""
+}
+
 func unsupportedOS(osType string) bool {
 	o := strings.ToLower(osType)
 	for _, k := range []string{"windows", "freebsd"} {
@@ -757,8 +772,12 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		if a.d.Registry == nil || !a.d.Registry.IsConnected(s.ApiID) || a.d.Registry.Get(s.ApiID).Scope != hostctx.TenantHostKey(ctx) {
+		if a.d.Registry == nil || !a.d.Registry.IsConnected(s.ApiID) {
 			skip(s, "offline")
+			continue
+		}
+		if reason := agentSkipReason(a.d.Registry.Get(s.ApiID), hostctx.TenantHostKey(ctx)); reason != "" {
+			skip(s, reason)
 			continue
 		}
 		_ = q.SetVulnManualRequest(ctx, s.HostID)

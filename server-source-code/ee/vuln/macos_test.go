@@ -3,6 +3,7 @@ package vuln
 import (
 	"testing"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
 
@@ -134,6 +135,25 @@ func TestUnsupportedOS(t *testing.T) {
 	for os, want := range map[string]bool{"macOS": false, "Ubuntu": false, "Windows Server 2022": true, "FreeBSD": true} {
 		if unsupportedOS(os) != want {
 			t.Errorf("%s: got %v", os, !want)
+		}
+	}
+}
+
+func TestAgentSkipReason(t *testing.T) {
+	cases := []struct {
+		name string
+		info agentregistry.ConnectionInfo
+		want string
+	}{
+		{"capable", agentregistry.ConnectionInfo{Connected: true, Scope: "ctx", Capabilities: []string{AgentCapability}}, ""},
+		{"no capabilities announced", agentregistry.ConnectionInfo{Connected: true, Scope: "ctx"}, "agent_update_required"},
+		{"other capabilities only", agentregistry.ConnectionInfo{Connected: true, Scope: "ctx", Capabilities: []string{"something-else"}}, "agent_update_required"},
+		{"other context", agentregistry.ConnectionInfo{Connected: true, Scope: "other", Capabilities: []string{AgentCapability}}, "offline"},
+		{"disconnected", agentregistry.ConnectionInfo{Scope: "ctx", Capabilities: []string{AgentCapability}}, "offline"},
+	}
+	for _, c := range cases {
+		if got := agentSkipReason(c.info, "ctx"); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
 	}
 }
