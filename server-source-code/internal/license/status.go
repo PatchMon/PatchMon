@@ -240,12 +240,14 @@ type EntitlementsView struct {
 	Modules   map[string]ModuleState `json:"modules"`
 	Catalogue []ModuleInfo           `json:"catalogue"`
 	Banner    map[string]string      `json:"banner"`
+	Edition   string                 `json:"edition"`
+	UI        map[string]string      `json:"ui"`
 }
 
 // View builds the entitlements body; the banner is only computed for licence managers.
 func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 	e := s.Entitlements(ctx)
-	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue()}
+	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e)}
 	if withBanner {
 		out.Banner = s.banner(ctx, e)
 	}
@@ -332,4 +334,18 @@ func poolRows(e Entitlements, reported map[string]store.PoolUsage) []StatusPool 
 		rows = append(rows, p)
 	}
 	return rows
+}
+
+func edition(e Entitlements) string {
+	switch e.Licence.State {
+	case StateActive, StateGrace, StateReadOnly:
+	default:
+		return "ce"
+	}
+	for _, m := range Catalogue() {
+		if m.EE && e.Module(m.Key) != ModuleAbsent {
+			return "pro"
+		}
+	}
+	return "ce"
 }

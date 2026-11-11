@@ -27,6 +27,12 @@ func Register(lic *license.Service) {
 			return tx.MarkExpectedPlatform(ctx, hostID, "darwin")
 		},
 	})
+	license.RegisterUIFlag("mac_agents", func(e license.Entitlements) string {
+		if e.Module(Module) == license.ModuleActive {
+			return "licensed"
+		}
+		return "unlicensed"
+	})
 	handler.SetMacOS(handler.MacOSHooks{
 		Refusal: func(ctx context.Context) map[string]any {
 			if lic == nil {

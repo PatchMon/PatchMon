@@ -289,3 +289,37 @@ func TestLicenceServerURLDefaultsToTheProductionService(t *testing.T) {
 		t.Fatalf("override %q", c.ServerURL)
 	}
 }
+
+func TestEditionAndUIFlags(t *testing.T) {
+	registerEE(t)
+	RegisterUIFlag("probe", func(e Entitlements) string {
+		if e.Module("macos") == ModuleActive {
+			return "on"
+		}
+		return "off"
+	})
+	cases := []struct {
+		name    string
+		v       Verified
+		edition string
+		probe   string
+	}{
+		{"unlicensed", Verified{State: StateUnlicensed}, "ce", "off"},
+		{"core-only licence", Verified{State: StateActive, Modules: []string{"core"}, Payload: payload(nil, 30)}, "ce", "off"},
+		{"active PRO module", Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: payload(nil, 30)}, "pro", "on"},
+		{"grace", Verified{State: StateGrace, Modules: []string{"core", "macos"}, Payload: payload(nil, 30)}, "pro", "on"},
+		{"read-only PRO module", Verified{State: StateReadOnly, Modules: []string{"macos"}, Payload: payload(nil, 30)}, "pro", "off"},
+		{"invalid", Verified{State: StateInvalid}, "ce", "off"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := merge(nil, c.v)
+			if got := edition(e); got != c.edition {
+				t.Fatalf("edition %s, want %s", got, c.edition)
+			}
+			if got := uiFlags(e)["probe"]; got != c.probe {
+				t.Fatalf("ui flag %s, want %s", got, c.probe)
+			}
+		})
+	}
+}

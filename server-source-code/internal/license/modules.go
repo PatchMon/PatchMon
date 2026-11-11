@@ -37,6 +37,7 @@ type registry struct {
 	mu      sync.RWMutex
 	modules []ModuleInfo
 	limits  []LimitInfo
+	uiFlags map[string]func(Entitlements) string
 }
 
 var reg = &registry{}
@@ -72,6 +73,26 @@ func RegisterLimit(l LimitInfo) {
 		return
 	}
 	reg.limits = append(reg.limits, l)
+}
+
+// RegisterUIFlag adds a server-computed value the frontend reads from entitlements.ui; only ee.Register calls it.
+func RegisterUIFlag(name string, fn func(Entitlements) string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.uiFlags == nil {
+		reg.uiFlags = map[string]func(Entitlements) string{}
+	}
+	reg.uiFlags[name] = fn
+}
+
+func uiFlags(e Entitlements) map[string]string {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	out := make(map[string]string, len(reg.uiFlags))
+	for name, fn := range reg.uiFlags {
+		out[name] = fn(e)
+	}
+	return out
 }
 
 // Catalogue returns every module this build knows, core first.
@@ -111,4 +132,5 @@ func resetRegistryForTest() {
 	defer reg.mu.Unlock()
 	reg.modules = nil
 	reg.limits = nil
+	reg.uiFlags = nil
 }
