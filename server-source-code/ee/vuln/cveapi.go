@@ -1,0 +1,165 @@
+package vuln
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+const (
+	defaultCVEAPIURL = "https://api.cve.ms"
+	maxMatchItems    = 500
+	maxVulnsPerItem  = 200
+)
+
+var errNoCredentials = errors.New("no cveapi credentials: set CVEAPI_API_KEY or activate an online licence with the pmvas module")
+
+type cveapiClient struct {
+	base   string
+	apiKey string
+	http   *http.Client
+}
+
+func newCVEAPIClient() *cveapiClient {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("CVEAPI_URL")), "/")
+	if base == "" {
+		base = defaultCVEAPIURL
+	}
+	return &cveapiClient{
+		base:   base,
+		apiKey: strings.TrimSpace(os.Getenv("CVEAPI_API_KEY")),
+		http:   &http.Client{Timeout: 60 * time.Second},
+	}
+}
+
+type credential struct {
+	header  string
+	licence bool
+}
+
+func (c *cveapiClient) credential(licenceDoc string) (credential, error) {
+	if licenceDoc != "" {
+		return credential{header: "PMLIC " + licenceDoc, licence: true}, nil
+	}
+	if c.apiKey != "" {
+		return credential{header: "Bearer " + c.apiKey}, nil
+	}
+	return credential{}, errNoCredentials
+}
+
+type matchItem struct {
+	Ref    string `json:"ref,omitempty"`
+	PURL   string `json:"purl,omitempty"`
+	CPE    string `json:"cpe,omitempty"`
+	Vendor string `json:"vendor,omitempty"`
+}
+
+type matchVia struct {
+	Package string `json:"package"`
+	Binary  string `json:"binary,omitempty"`
+}
+
+type matchHit struct {
+	VulnID        string          `json:"vuln_id"`
+	MatchedRange  string          `json:"matched_range"`
+	VersionCheck  string          `json:"version_check"`
+	MatchedVia    matchVia        `json:"matched_via"`
+	FixedVersions []string        `json:"fixed_versions"`
+	Summary       json.RawMessage `json:"summary,omitempty"`
+}
+
+type matchResult struct {
+	Ref             string     `json:"ref"`
+	Status          string     `json:"status"`
+	Message         string     `json:"message,omitempty"`
+	Vulnerabilities []matchHit `json:"vulnerabilities"`
+	Total           int        `json:"total_vulnerabilities"`
+	Truncated       bool       `json:"truncated"`
+}
+
+type matchResponse struct {
+	Results []matchResult `json:"results"`
+}
+
+type apiError struct {
+	Status int
+	Body   string
+}
+
+func (e *apiError) Error() string {
+	return fmt.Sprintf("cveapi returned %d: %s", e.Status, e.Body)
+}
+
+func (c *cveapiClient) fields(cred credential) []string {
+	f := []string{"published", "cvss", "flags", "enrichment.epss", "enrichment.kev"}
+	if !cred.licence {
+		f = append(f, "summary")
+	}
+	return f
+}
+
+func (c *cveapiClient) match(ctx context.Context, cred credential, path string, items []matchItem) ([]matchResult, error) {
+	body := map[string]any{
+		"items":   items,
+		"options": map[string]any{"max_vulns_per_item": maxVulnsPerItem, "fields": c.fields(cred)},
+	}
+	var out matchResponse
+	if err := c.do(ctx, cred, http.MethodPost, path, body, &out); err != nil {
+		return nil, err
+	}
+	return out.Results, nil
+}
+
+func (c *cveapiClient) vuln(ctx context.Context, cred credential, id string) (json.RawMessage, error) {
+	var out json.RawMessage
+	if err := c.do(ctx, cred, http.MethodGet, "/v1/vuln/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *cveapiClient) do(ctx context.Context, cred credential, method, path string, in, out any) error {
+	var rdr io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		rdr = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rdr)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", cred.header)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "PatchMon-Server")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		msg := string(raw)
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return &apiError{Status: resp.StatusCode, Body: msg}
+	}
+	return json.Unmarshal(raw, out)
+}

@@ -1,0 +1,625 @@
+package vuln
+
+import (
+	"fmt"
+	"math"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type itemRole int
+
+const (
+	rolePackage itemRole = iota
+	roleKernelRunning
+	roleKernelNewest
+	roleKernelCandidate
+	roleUnmanaged
+	roleWebsite
+)
+
+type plannedItem struct {
+	key           string
+	kind          string
+	role          itemRole
+	pkg           string
+	sourcePkg     string
+	installed     string
+	family        string
+	exposed       bool
+	candidate     string
+	changelogCVEs map[string]bool
+}
+
+type cachedHit struct {
+	ID    string   `json:"id"`
+	Fixed []string `json:"fixed,omitempty"`
+	Range string   `json:"range,omitempty"`
+}
+
+type vulnRow struct {
+	CVE       string
+	Package   string
+	SourcePkg string
+	Installed string
+	Fixed     string
+	Candidate string
+	Source    string
+	Status    string
+	Exposed   bool
+}
+
+type finding struct {
+	Kind     string
+	Ref      string
+	Severity string
+	Title    string
+	Detail   string
+	Data     map[string]any
+}
+
+type cveInfo struct {
+	Severity string
+	EPSS     float64
+	KEV      bool
+}
+
+const (
+	statusFixable        = "fixable"
+	statusRebootRequired = "reboot_required"
+	statusNoFix          = "no_fix"
+)
+
+var kernelABIPackage = regexp.MustCompile(`^linux-(image|image-unsigned|modules|modules-extra|headers|tools|cloud-tools|buildinfo)-\d`)
+
+var debKernelUserland = map[string]bool{"linux-libc-dev": true, "linux-tools-common": true, "linux-cloud-tools-common": true, "linux-doc": true}
+
+var rpmKernelPackages = map[string]bool{"kernel": true, "kernel-core": true, "kernel-default": true}
+
+var webServerPackages = map[string]string{
+	"nginx": "nginx", "nginx-core": "nginx", "nginx-full": "nginx", "nginx-light": "nginx", "nginx-extras": "nginx",
+	"apache2": "apache", "apache2-bin": "apache", "httpd": "apache", "httpd-core": "apache",
+}
+
+func purlFamily(purl string) string {
+	switch {
+	case strings.HasPrefix(purl, "pkg:rpm/"):
+		return "rpm"
+	case strings.HasPrefix(purl, "pkg:golang/"):
+		return "golang"
+	default:
+		return "deb"
+	}
+}
+
+func parsePURL(purl string) (name, version string) {
+	s := strings.TrimPrefix(purl, "pkg:")
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	at := strings.LastIndexByte(s, '@')
+	if at >= 0 {
+		version, _ = url.PathUnescape(s[at+1:])
+		s = s[:at]
+	}
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		typ, rest := s[:i], s[i+1:]
+		if typ != "golang" {
+			if j := strings.LastIndexByte(rest, '/'); j >= 0 {
+				rest = rest[j+1:]
+			}
+		}
+		name, _ = url.PathUnescape(rest)
+	}
+	return name, version
+}
+
+func newestKernel(k Kernel) string {
+	newest := ""
+	for _, v := range k.Installed {
+		if newest == "" || dpkgCompare(v, newest) > 0 {
+			newest = v
+		}
+	}
+	return newest
+}
+
+func firewallOff(fw Firewall) bool {
+	return !fw.Active || fw.Backend == "" || fw.Backend == "none"
+}
+
+func reachable(fw Firewall, l Listener) bool {
+	if !l.Public {
+		return false
+	}
+	if firewallOff(fw) || (fw.DefaultInbound != "deny" && fw.DefaultInbound != "reject" && fw.DefaultInbound != "drop") {
+		return true
+	}
+	port := strconv.Itoa(l.Port)
+	for _, r := range fw.Rules {
+		if r.Action != "allow" && r.Action != "accept" {
+			continue
+		}
+		p := strings.TrimSpace(r.Port)
+		if p == port || strings.HasPrefix(p, port+"/") || slices.Contains(strings.Split(p, ","), port) {
+			return true
+		}
+	}
+	return false
+}
+
+// planItems turns an inventory into the distinct match items to look up, with the context each hit is classified in.
+func planItems(inv *Inventory) []plannedItem {
+	candidates := map[string]string{}
+	changelog := map[string]map[string]bool{}
+	kernelCandidate := ""
+	for _, p := range inv.PendingFixCVEs {
+		candidates[p.Package] = p.CandidateVersion
+		if debKernelMeta(p.Package) {
+			if v := metaKernelVersion(p.CandidateVersion); kernelCandidate == "" || dpkgCompare(v, kernelCandidate) > 0 {
+				kernelCandidate = v
+			}
+		}
+		if len(p.CVEs) > 0 {
+			set := map[string]bool{}
+			for _, c := range p.CVEs {
+				set[strings.ToUpper(c)] = true
+			}
+			changelog[p.Package] = set
+		}
+	}
+	exposedPkg := map[string]bool{}
+	exposedPID := map[int]bool{}
+	for _, l := range inv.Listening {
+		if reachable(inv.Firewall, l) {
+			if l.Package != "" {
+				exposedPkg[l.Package] = true
+			} else if l.PID > 0 {
+				exposedPID[l.PID] = true
+			}
+		}
+	}
+	running := inv.Kernel.Running
+	newest := newestKernel(inv.Kernel)
+	if newest == running {
+		newest = ""
+	}
+
+	var out []plannedItem
+	seen := map[string]bool{}
+	add := func(it plannedItem) {
+		if it.key == "" || seen[it.key] {
+			return
+		}
+		seen[it.key] = true
+		out = append(out, it)
+	}
+	installedServers := map[string]bool{}
+	var runningKernel *Package
+	for _, p := range inv.Packages {
+		if srv, ok := webServerPackages[p.Name]; ok {
+			installedServers[srv] = true
+		}
+		if p.PURL == "" {
+			continue
+		}
+		role := rolePackage
+		fam := purlFamily(p.PURL)
+		switch {
+		case fam == "deb" && (debKernelUserland[p.Name] || strings.HasPrefix(p.Name, "linux-source-")):
+			continue
+		case kernelABIPackage.MatchString(p.Name):
+			switch p.Name {
+			case "linux-image-" + running, "linux-image-unsigned-" + running:
+				role = roleKernelRunning
+			case "linux-image-" + newest, "linux-image-unsigned-" + newest:
+				if newest == "" {
+					continue
+				}
+				role = roleKernelNewest
+			default:
+				continue
+			}
+		case fam == "rpm" && strings.HasPrefix(p.Name, "kernel-modules"):
+			continue
+		case fam == "rpm" && rpmKernelPackages[p.Name]:
+			switch {
+			case running != "" && strings.HasPrefix(running, p.Version):
+				role = roleKernelRunning
+			case newest != "" && strings.HasPrefix(newest, p.Version):
+				role = roleKernelNewest
+			default:
+				continue
+			}
+		}
+		src := p.Source
+		if src == "" {
+			src = p.Name
+		}
+		cand := candidates[p.Name]
+		if role == roleKernelRunning && fam == "deb" && cand == "" {
+			cand = kernelCandidate
+			pc := p
+			runningKernel = &pc
+		}
+		key, installed := p.PURL, p.Version
+		if fam == "deb" && role == rolePackage && p.SourceVersion != "" && p.SourceVersion != p.Version {
+			if k := withPURLVersion(p.PURL, p.SourceVersion); k != "" {
+				key, installed = k, p.SourceVersion
+			}
+		}
+		add(plannedItem{
+			key: key, kind: "purl", role: role, pkg: p.Name, sourcePkg: src, installed: installed,
+			family: fam, exposed: exposedPkg[p.Name], candidate: cand, changelogCVEs: changelog[p.Name],
+		})
+	}
+	if runningKernel != nil && kernelCandidate != "" && dpkgCompare(kernelCandidate, runningKernel.Version) > 0 {
+		if purl, name := candidateKernelPURL(*runningKernel, kernelCandidate); purl != "" {
+			add(plannedItem{key: purl, kind: "purl", role: roleKernelCandidate, pkg: name, sourcePkg: runningKernel.Source, installed: kernelCandidate, family: "deb"})
+		}
+	}
+	for _, u := range inv.Unmanaged {
+		exposed := exposedPID[u.PID]
+		for _, purl := range u.PURLs {
+			name, ver := parsePURL(purl)
+			add(plannedItem{key: purl, kind: "purl", role: roleUnmanaged, pkg: name, sourcePkg: u.Path, installed: ver, family: purlFamily(purl), exposed: exposed})
+		}
+		if u.CPE != "" {
+			add(plannedItem{key: u.CPE, kind: "cpe", role: roleUnmanaged, pkg: u.Process, sourcePkg: u.Path, installed: u.Version, family: "generic", exposed: exposed})
+		}
+	}
+	for _, w := range inv.Websites {
+		if w.ServerVersion == "" || installedServers[w.Server] {
+			continue
+		}
+		var cpe string
+		switch w.Server {
+		case "nginx":
+			cpe = "cpe:2.3:a:f5:nginx:" + w.ServerVersion + ":*:*:*:*:*:*:*"
+		case "apache":
+			cpe = "cpe:2.3:a:apache:http_server:" + w.ServerVersion + ":*:*:*:*:*:*:*"
+		}
+		if cpe != "" {
+			add(plannedItem{key: cpe, kind: "cpe", role: roleWebsite, pkg: w.Server, sourcePkg: w.Server, installed: w.ServerVersion, family: "generic", exposed: true})
+		}
+	}
+	return out
+}
+
+// withPURLVersion swaps the version of a purl; binary versions that differ from their source
+// (transitional packages) are compared against source-version advisories.
+func withPURLVersion(purl, version string) string {
+	at := strings.LastIndexByte(purl, '@')
+	if at < 0 {
+		return ""
+	}
+	q := ""
+	if j := strings.IndexByte(purl[at:], '?'); j >= 0 {
+		q = purl[at+j:]
+	}
+	return purl[:at+1] + url.PathEscape(version) + q
+}
+
+func kernelABI(version string) string {
+	if i := strings.LastIndexByte(version, '.'); i > 0 {
+		return version[:i]
+	}
+	return version
+}
+
+// candidateKernelPURL derives the purl of the kernel image the pending meta package would install.
+func candidateKernelPURL(running Package, candidate string) (string, string) {
+	runABI, candABI := kernelABI(running.Version), kernelABI(candidate)
+	if runABI == candABI || !strings.Contains(running.Name, runABI) {
+		return "", ""
+	}
+	name := strings.Replace(running.Name, runABI, candABI, 1)
+	i := strings.Index(running.PURL, "/"+running.Name+"@")
+	if i < 0 {
+		return "", ""
+	}
+	q := ""
+	if j := strings.IndexByte(running.PURL, '?'); j >= 0 {
+		q = running.PURL[j:]
+	}
+	return running.PURL[:i+1] + name + "@" + url.PathEscape(candidate) + q, name
+}
+
+func debKernelMeta(name string) bool {
+	if kernelABIPackage.MatchString(name) {
+		return false
+	}
+	return strings.HasPrefix(name, "linux-image-") || name == "linux-generic" || name == "linux-virtual" ||
+		strings.HasPrefix(name, "linux-generic-") || strings.HasPrefix(name, "linux-virtual-")
+}
+
+// metaKernelVersion turns an Ubuntu meta package version (6.8.0.149.149) into the kernel package form (6.8.0-149.149).
+func metaKernelVersion(v string) string {
+	if strings.Contains(v, "-") {
+		return v
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 5 {
+		return v
+	}
+	return strings.Join(parts[:3], ".") + "-" + strings.Join(parts[3:], ".")
+}
+
+func pickFixed(family, installed string, fixed []string) string {
+	best := ""
+	for _, f := range fixed {
+		f = strings.TrimSpace(f)
+		if f == "" || (installed != "" && compareVersions(family, f, installed) <= 0) {
+			continue
+		}
+		if best == "" || compareVersions(family, f, best) < 0 {
+			best = f
+		}
+	}
+	return best
+}
+
+func compareFamily(family string) string {
+	if family == "rpm" {
+		return "rpm"
+	}
+	return "deb"
+}
+
+// classify turns cached hits into host vulnerability rows; newestKernelCVEs lists the CVEs still present in the newest installed kernel.
+func classify(items []plannedItem, hits map[string][]cachedHit, newestKernelCVEs map[string]bool, haveNewest bool) []vulnRow {
+	var rows []vulnRow
+	seen := map[string]bool{}
+	for _, it := range items {
+		if it.role == roleKernelNewest || it.role == roleKernelCandidate {
+			continue
+		}
+		source := "package"
+		switch it.role {
+		case roleKernelRunning:
+			source = "kernel"
+		case roleUnmanaged:
+			source = "unmanaged"
+		case roleWebsite:
+			source = "website"
+		}
+		matched := map[string]bool{}
+		for _, h := range hits[it.key] {
+			k := h.ID + "\x00" + it.pkg
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			matched[h.ID] = true
+			fam := compareFamily(it.family)
+			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
+			status := statusNoFix
+			switch {
+			case it.role == roleKernelRunning && haveNewest && !newestKernelCVEs[h.ID]:
+				status = statusRebootRequired
+			case it.changelogCVEs[h.ID]:
+				status = statusFixable
+			case fixed == "":
+			case it.candidate != "" && compareVersions(fam, it.candidate, fixed) >= 0:
+				status = statusFixable
+			case it.role == roleUnmanaged || it.role == roleWebsite:
+				status = statusFixable
+			}
+			rows = append(rows, vulnRow{CVE: h.ID, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: fixed, Candidate: it.candidate, Source: source, Status: status, Exposed: it.exposed})
+		}
+		for cve := range it.changelogCVEs {
+			k := cve + "\x00" + it.pkg
+			if matched[cve] || seen[k] {
+				continue
+			}
+			seen[k] = true
+			rows = append(rows, vulnRow{CVE: cve, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: it.candidate, Candidate: it.candidate, Source: source, Status: statusFixable, Exposed: it.exposed})
+		}
+	}
+	slices.SortFunc(rows, func(a, b vulnRow) int {
+		if c := strings.Compare(a.CVE, b.CVE); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Package, b.Package)
+	})
+	return rows
+}
+
+func trimV(in []string) []string {
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = strings.TrimPrefix(s, "v")
+	}
+	return out
+}
+
+var severityWeight = map[string]float64{"critical": 10, "high": 5, "medium": 2, "low": 0.5, "unknown": 1}
+
+var severityRank = map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0}
+
+// hostRisk is the host risk score 0..100.
+func hostRisk(rows []vulnRow, info map[string]cveInfo, fwOff bool) float64 {
+	perCVE := map[string]float64{}
+	for _, r := range rows {
+		ci, ok := info[r.CVE]
+		if !ok {
+			ci = cveInfo{Severity: "unknown"}
+		}
+		w := severityWeight[ci.Severity]
+		if w == 0 {
+			w = severityWeight["unknown"]
+		}
+		if ci.KEV {
+			w *= 3
+		}
+		w *= 1 + 2*ci.EPSS
+		if r.Exposed {
+			w *= 2
+		}
+		if w > perCVE[r.CVE] {
+			perCVE[r.CVE] = w
+		}
+	}
+	raw := 0.0
+	for _, w := range perCVE {
+		raw += w
+	}
+	if fwOff {
+		raw *= 1.5
+	}
+	return math.Round(1000*(1-math.Exp(-raw/150))) / 10
+}
+
+func fleetRisk(scores []float64) float64 {
+	if len(scores) == 0 {
+		return 0
+	}
+	maxS, sum := 0.0, 0.0
+	for _, s := range scores {
+		sum += s
+		maxS = math.Max(maxS, s)
+	}
+	return math.Round(10*(0.6*maxS+0.4*sum/float64(len(scores)))) / 10
+}
+
+func loginShell(shell string) bool {
+	return shell != "" && !strings.HasSuffix(shell, "/nologin") && !strings.HasSuffix(shell, "/false") && !strings.HasSuffix(shell, "/sync") && !strings.HasSuffix(shell, "/halt") && !strings.HasSuffix(shell, "/shutdown")
+}
+
+// buildFindings derives the non-CVE findings of one host.
+func buildFindings(inv *Inventory, rows []vulnRow, now time.Time) []finding {
+	var out []finding
+	fw := inv.Firewall
+	switch {
+	case firewallOff(fw):
+		out = append(out, finding{Kind: "firewall", Ref: "inactive", Severity: "high", Title: "Host firewall is not active",
+			Detail: "No active firewall was found (ufw, firewalld, nftables or iptables). Every listening service is reachable from the network.",
+			Data:   map[string]any{"backend": fw.Backend}})
+	case fw.DefaultInbound == "allow" || fw.DefaultInbound == "accept":
+		out = append(out, finding{Kind: "firewall", Ref: "default_allow", Severity: "medium", Title: "Firewall allows inbound traffic by default",
+			Detail: fmt.Sprintf("%s is active but its default inbound policy is allow.", fw.Backend), Data: map[string]any{"backend": fw.Backend}})
+	}
+
+	for _, u := range inv.Users {
+		shell := loginShell(u.Shell)
+		data := map[string]any{"user": u.Name, "uid": u.UID, "shell": u.Shell, "sudo": u.Sudo, "password": u.Password, "last_login": u.LastLogin}
+		switch {
+		case u.UID == 0 && u.Name != "root":
+			out = append(out, finding{Kind: "user", Ref: u.Name + ":uid0", Severity: "critical", Title: fmt.Sprintf("User %s has uid 0", u.Name),
+				Detail: "A second account with uid 0 has full root rights and is a common backdoor.", Data: data})
+		case u.Password == "empty" && shell:
+			out = append(out, finding{Kind: "user", Ref: u.Name + ":empty_password", Severity: "critical", Title: fmt.Sprintf("User %s has an empty password", u.Name),
+				Detail: "The account has a login shell and no password, so anyone with console or su access can log in as it.", Data: data})
+		case u.Sudo && u.Password == "set" && u.LastLogin == nil && u.Name != "root":
+			out = append(out, finding{Kind: "user", Ref: u.Name + ":unused_admin", Severity: "medium", Title: fmt.Sprintf("Administrator %s has never logged in", u.Name),
+				Detail: "An unused account with sudo rights and a password is an easy target. Lock it if nobody needs it.", Data: data})
+		case shell && u.Password == "set" && u.UID >= 1000 && u.LastLogin == nil:
+			out = append(out, finding{Kind: "user", Ref: u.Name + ":never_logged_in", Severity: "low", Title: fmt.Sprintf("User %s has never logged in", u.Name),
+				Detail: "The account can log in with a password but has never been used.", Data: data})
+		case shell && u.Password == "set" && u.LastLogin != nil:
+			if t, err := time.Parse(time.RFC3339, *u.LastLogin); err == nil && now.Sub(t) > 90*24*time.Hour {
+				out = append(out, finding{Kind: "user", Ref: u.Name + ":stale", Severity: "low", Title: fmt.Sprintf("User %s has not logged in for %d days", u.Name, int(now.Sub(t).Hours()/24)),
+					Detail: "Stale accounts with passwords should be locked or removed.", Data: data})
+			}
+		}
+	}
+
+	managedProc := map[string]bool{}
+	for _, l := range inv.Listening {
+		if l.Package != "" {
+			managedProc[l.Process] = true
+		}
+	}
+	seenPort := map[string]bool{}
+	for _, l := range inv.Listening {
+		if !reachable(fw, l) || l.Proto != "tcp" {
+			continue
+		}
+		ref := fmt.Sprintf("%s/%d", l.Proto, l.Port)
+		if seenPort[ref] {
+			continue
+		}
+		seenPort[ref] = true
+		sev := "low"
+		if l.Package == "" {
+			sev = "medium"
+		} else if l.Port == 22 || l.Port == 80 || l.Port == 443 {
+			continue
+		}
+		proc := l.Process
+		if proc == "" {
+			proc = "unknown process"
+		}
+		out = append(out, finding{Kind: "port", Ref: ref, Severity: sev, Title: fmt.Sprintf("Port %d (%s) is open to the network", l.Port, proc),
+			Detail: "The service listens on a public address and no firewall rule blocks it.",
+			Data:   map[string]any{"port": l.Port, "proto": l.Proto, "process": l.Process, "package": l.Package, "address": l.Address}})
+	}
+
+	for _, w := range inv.Websites {
+		if w.TLS == nil || w.TLS.NotAfter == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, w.TLS.NotAfter)
+		if err != nil {
+			continue
+		}
+		name := w.TLS.CertPath
+		if len(w.ServerNames) > 0 {
+			name = w.ServerNames[0]
+		}
+		days := int(math.Floor(t.Sub(now).Hours() / 24))
+		var sev, title string
+		switch {
+		case days < 0:
+			sev, title = "critical", fmt.Sprintf("TLS certificate for %s expired %d days ago", name, -days)
+		case days <= 14:
+			sev, title = "high", fmt.Sprintf("TLS certificate for %s expires in %d days", name, days)
+		case days <= 30:
+			sev, title = "medium", fmt.Sprintf("TLS certificate for %s expires in %d days", name, days)
+		default:
+			continue
+		}
+		out = append(out, finding{Kind: "website", Ref: w.TLS.CertPath, Severity: sev, Title: title,
+			Detail: "Renew the certificate and reload the web server.",
+			Data:   map[string]any{"server": w.Server, "server_names": w.ServerNames, "not_after": w.TLS.NotAfter, "issuer": w.TLS.Issuer, "cert_path": w.TLS.CertPath, "days_left": days}})
+	}
+
+	unmanagedCVEs := map[string]int{}
+	unmanagedExposed := map[string]bool{}
+	for _, r := range rows {
+		if r.Source == "unmanaged" {
+			unmanagedCVEs[r.SourcePkg]++
+			if r.Exposed {
+				unmanagedExposed[r.SourcePkg] = true
+			}
+		}
+	}
+	seenPath := map[string]bool{}
+	for _, u := range inv.Unmanaged {
+		if seenPath[u.Path] || u.Kind == "container" {
+			continue
+		}
+		seenPath[u.Path] = true
+		sev := "low"
+		n := unmanagedCVEs[u.Path]
+		if n > 0 || unmanagedExposed[u.Path] {
+			sev = "medium"
+		}
+		detail := "No package owns this running binary, so package updates never patch it."
+		if n > 0 {
+			detail = fmt.Sprintf("No package owns this running binary and it is built with components that have %d known CVEs. Rebuild or update it.", n)
+		}
+		out = append(out, finding{Kind: "unmanaged", Ref: u.Path, Severity: sev, Title: fmt.Sprintf("Unmanaged binary %s is running", u.Path), Detail: detail,
+			Data: map[string]any{"path": u.Path, "process": u.Process, "user": u.User, "kind": u.Kind, "version": u.Version, "cves": n, "sha256": u.SHA256}})
+	}
+
+	if newest := newestKernel(inv.Kernel); inv.Kernel.Running != "" && newest != "" && newest != inv.Kernel.Running {
+		out = append(out, finding{Kind: "kernel", Ref: "reboot", Severity: "medium", Title: fmt.Sprintf("Kernel %s is installed but %s is still running", newest, inv.Kernel.Running),
+			Detail: "Reboot the host to load the newer kernel and its security fixes.", Data: map[string]any{"running": inv.Kernel.Running, "newest": newest}})
+	}
+	return out
+}

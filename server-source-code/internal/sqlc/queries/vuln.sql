@@ -1,0 +1,256 @@
+-- name: UpsertVulnInventory :exec
+INSERT INTO vuln_inventories (host_id, collected_at, received_at, agent_version, inventory)
+VALUES (@host_id, @collected_at, NOW(), @agent_version, @inventory)
+ON CONFLICT (host_id) DO UPDATE SET
+    collected_at = EXCLUDED.collected_at,
+    received_at = NOW(),
+    agent_version = EXCLUDED.agent_version,
+    inventory = EXCLUDED.inventory;
+
+-- name: GetVulnInventory :one
+SELECT host_id, collected_at, received_at, agent_version, inventory
+FROM vuln_inventories WHERE host_id = @host_id;
+
+-- name: InsertVulnScan :exec
+INSERT INTO vuln_scans (id, host_id, trigger, status, started_at)
+VALUES (@id, @host_id, @trigger, @status, NOW());
+
+-- name: FinishVulnScan :exec
+UPDATE vuln_scans SET
+    status = @status,
+    finished_at = NOW(),
+    items_total = @items_total,
+    items_sent = @items_sent,
+    cache_hits = @cache_hits,
+    cves_found = @cves_found,
+    error = sqlc.narg(error)
+WHERE id = @id;
+
+-- name: FailStaleVulnScans :exec
+UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = 'Matching did not finish'
+WHERE status = 'matching' AND started_at < @before;
+
+-- name: ListVulnScans :many
+SELECT s.id, s.host_id, h.friendly_name AS hostname, s.trigger, s.status, s.started_at, s.finished_at,
+       s.items_total, s.items_sent, s.cache_hits, s.cves_found, s.error
+FROM vuln_scans s
+JOIN hosts h ON h.id = s.host_id
+WHERE (sqlc.narg(host_id)::text IS NULL OR s.host_id = sqlc.narg(host_id)::text)
+ORDER BY s.started_at DESC, s.id
+LIMIT @lim OFFSET @off;
+
+-- name: CountVulnScans :one
+SELECT COUNT(*) FROM vuln_scans
+WHERE (sqlc.narg(host_id)::text IS NULL OR host_id = sqlc.narg(host_id)::text);
+
+-- name: IncrementVulnScanRequest :one
+INSERT INTO vuln_scan_requests (host_id, day, count)
+VALUES (@host_id, CURRENT_DATE, 1)
+ON CONFLICT (host_id, day) DO UPDATE SET count = vuln_scan_requests.count + 1
+RETURNING count;
+
+-- name: PruneVulnScanRequests :exec
+DELETE FROM vuln_scan_requests WHERE day < CURRENT_DATE - 7;
+
+-- name: GetVulnMatchCache :many
+SELECT item_key, status, hits, total FROM vuln_match_cache
+WHERE item_key = ANY(@keys::text[]) AND fetched_at > @fresh_after;
+
+-- name: UpsertVulnMatchCache :exec
+INSERT INTO vuln_match_cache (item_key, kind, status, hits, total, fetched_at)
+SELECT unnest(@keys::text[]), unnest(@kinds::text[]), unnest(@statuses::text[]), unnest(@hits::jsonb[]), unnest(@totals::int[]), NOW()
+ON CONFLICT (item_key) DO UPDATE SET
+    kind = EXCLUDED.kind,
+    status = EXCLUDED.status,
+    hits = EXCLUDED.hits,
+    total = EXCLUDED.total,
+    fetched_at = NOW();
+
+-- name: PruneVulnMatchCache :exec
+DELETE FROM vuln_match_cache WHERE fetched_at < @before;
+
+-- name: ListFreshVulnCveIDs :many
+SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND fetched_at > @fresh_after;
+
+-- name: UpsertVulnCve :exec
+INSERT INTO vuln_cves (id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware,
+                       has_exploit, remote, published, summary, doc, fetched_at)
+VALUES (@id, @severity, sqlc.narg(cvss), sqlc.narg(cvss_vector), sqlc.narg(epss), sqlc.narg(epss_percentile),
+        @kev, @kev_ransomware, @has_exploit, @remote, sqlc.narg(published), sqlc.narg(summary), @doc, NOW())
+ON CONFLICT (id) DO UPDATE SET
+    severity = EXCLUDED.severity,
+    cvss = EXCLUDED.cvss,
+    cvss_vector = EXCLUDED.cvss_vector,
+    epss = EXCLUDED.epss,
+    epss_percentile = EXCLUDED.epss_percentile,
+    kev = EXCLUDED.kev,
+    kev_ransomware = EXCLUDED.kev_ransomware,
+    has_exploit = EXCLUDED.has_exploit,
+    remote = EXCLUDED.remote,
+    published = EXCLUDED.published,
+    summary = COALESCE(EXCLUDED.summary, vuln_cves.summary),
+    doc = EXCLUDED.doc,
+    fetched_at = NOW();
+
+-- name: GetVulnCve :one
+SELECT id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware, has_exploit, remote,
+       published, summary, doc, full_doc, full_fetched_at, fetched_at
+FROM vuln_cves WHERE id = @id;
+
+-- name: SetVulnCveFullDoc :exec
+UPDATE vuln_cves SET full_doc = @full_doc, full_fetched_at = NOW() WHERE id = @id;
+
+-- name: PruneOrphanVulnCves :exec
+DELETE FROM vuln_cves c
+WHERE c.fetched_at < @before
+  AND NOT EXISTS (SELECT 1 FROM host_vulnerabilities hv WHERE hv.cve_id = c.id);
+
+-- name: UpsertHostVulnerabilities :exec
+INSERT INTO host_vulnerabilities (host_id, cve_id, package_name, source_package, installed_version,
+                                  fixed_version, candidate_version, source, status, exposed, first_seen, last_seen)
+SELECT @host_id::text, v.cve_id, v.package_name, v.source_package, v.installed_version,
+       NULLIF(v.fixed_version, ''), NULLIF(v.candidate_version, ''), v.source, v.status, v.exposed, @seen_at, @seen_at
+FROM (SELECT unnest(@cve_ids::text[]) AS cve_id, unnest(@package_names::text[]) AS package_name,
+             unnest(@source_packages::text[]) AS source_package, unnest(@installed_versions::text[]) AS installed_version,
+             unnest(@fixed_versions::text[]) AS fixed_version, unnest(@candidate_versions::text[]) AS candidate_version,
+             unnest(@sources::text[]) AS source, unnest(@statuses::text[]) AS status, unnest(@exposed::bool[]) AS exposed) v
+ON CONFLICT (host_id, cve_id, package_name) DO UPDATE SET
+    source_package = EXCLUDED.source_package,
+    installed_version = EXCLUDED.installed_version,
+    fixed_version = EXCLUDED.fixed_version,
+    candidate_version = EXCLUDED.candidate_version,
+    source = EXCLUDED.source,
+    status = EXCLUDED.status,
+    exposed = EXCLUDED.exposed,
+    last_seen = EXCLUDED.last_seen;
+
+-- name: DeleteStaleHostVulnerabilities :exec
+DELETE FROM host_vulnerabilities WHERE host_id = @host_id AND last_seen < @seen_at;
+
+-- name: ListHostVulnerabilities :many
+SELECT hv.cve_id, hv.package_name, hv.source_package, hv.installed_version, hv.fixed_version, hv.candidate_version,
+       hv.source, hv.status, hv.exposed, hv.first_seen,
+       COALESCE(c.severity, 'unknown')::text AS severity, c.cvss, c.epss, COALESCE(c.kev, FALSE)::bool AS kev, c.summary
+FROM host_vulnerabilities hv
+LEFT JOIN vuln_cves c ON c.id = hv.cve_id
+WHERE hv.host_id = @host_id
+ORDER BY COALESCE(c.cvss, 0) DESC, hv.cve_id, hv.package_name;
+
+-- name: ListAllHostVulnerabilities :many
+SELECT hv.host_id, h.friendly_name AS hostname, hv.cve_id, hv.package_name, hv.source_package, hv.installed_version,
+       hv.fixed_version, hv.candidate_version, hv.source, hv.status, hv.exposed,
+       COALESCE(c.severity, 'unknown')::text AS severity, c.cvss, c.epss, c.epss_percentile,
+       COALESCE(c.kev, FALSE)::bool AS kev, COALESCE(c.has_exploit, FALSE)::bool AS has_exploit,
+       c.published, c.summary
+FROM host_vulnerabilities hv
+JOIN hosts h ON h.id = hv.host_id
+LEFT JOIN vuln_cves c ON c.id = hv.cve_id;
+
+-- name: ListCveAffected :many
+SELECT hv.host_id, h.friendly_name AS hostname, hv.package_name, hv.source_package, hv.installed_version,
+       hv.fixed_version, hv.candidate_version, hv.status, hv.exposed, hv.source
+FROM host_vulnerabilities hv
+JOIN hosts h ON h.id = hv.host_id
+WHERE hv.cve_id = @cve_id
+ORDER BY h.friendly_name, hv.package_name;
+
+-- name: UpsertHostFinding :exec
+INSERT INTO host_security_findings (host_id, kind, ref, severity, title, detail, data, first_seen, last_seen)
+VALUES (@host_id, @kind, @ref, @severity, @title, @detail, @data, @seen_at, @seen_at)
+ON CONFLICT (host_id, kind, ref) DO UPDATE SET
+    severity = EXCLUDED.severity,
+    title = EXCLUDED.title,
+    detail = EXCLUDED.detail,
+    data = EXCLUDED.data,
+    last_seen = EXCLUDED.last_seen;
+
+-- name: DeleteStaleHostFindings :exec
+DELETE FROM host_security_findings WHERE host_id = @host_id AND last_seen < @seen_at;
+
+-- name: ListFindings :many
+SELECT f.host_id, h.friendly_name AS hostname, f.kind, f.ref, f.severity, f.title, f.detail, f.data,
+       f.first_seen, f.last_seen
+FROM host_security_findings f
+JOIN hosts h ON h.id = f.host_id
+WHERE (sqlc.narg(kind)::text IS NULL OR f.kind = sqlc.narg(kind)::text)
+  AND (sqlc.narg(host_id)::text IS NULL OR f.host_id = sqlc.narg(host_id)::text)
+ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+         h.friendly_name, f.kind, f.ref;
+
+-- name: UpsertVulnHostState :exec
+INSERT INTO vuln_host_state (host_id, risk, cves, critical, high, medium, low, kev, fixable, no_fix, reboot,
+                             exposed, firewall_backend, firewall_active, reboot_required, findings,
+                             kernel_running, kernel_candidate, kernel_cves_running, kernel_cves_candidate, last_scan_at)
+VALUES (@host_id, @risk, @cves, @critical, @high, @medium, @low, @kev, @fixable, @no_fix, @reboot,
+        @exposed, @firewall_backend, @firewall_active, @reboot_required, @findings,
+        @kernel_running, @kernel_candidate, @kernel_cves_running, @kernel_cves_candidate, NOW())
+ON CONFLICT (host_id) DO UPDATE SET
+    risk = EXCLUDED.risk,
+    cves = EXCLUDED.cves,
+    critical = EXCLUDED.critical,
+    high = EXCLUDED.high,
+    medium = EXCLUDED.medium,
+    low = EXCLUDED.low,
+    kev = EXCLUDED.kev,
+    fixable = EXCLUDED.fixable,
+    no_fix = EXCLUDED.no_fix,
+    reboot = EXCLUDED.reboot,
+    exposed = EXCLUDED.exposed,
+    firewall_backend = EXCLUDED.firewall_backend,
+    firewall_active = EXCLUDED.firewall_active,
+    reboot_required = EXCLUDED.reboot_required,
+    findings = EXCLUDED.findings,
+    kernel_running = EXCLUDED.kernel_running,
+    kernel_candidate = EXCLUDED.kernel_candidate,
+    kernel_cves_running = EXCLUDED.kernel_cves_running,
+    kernel_cves_candidate = EXCLUDED.kernel_cves_candidate,
+    last_scan_at = NOW();
+
+-- name: ListVulnHostStates :many
+SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.api_id, h.status AS host_status,
+       (s.host_id IS NOT NULL)::bool AS scanned,
+       COALESCE(s.risk, 0)::real AS risk, COALESCE(s.cves, 0)::int AS cves, COALESCE(s.critical, 0)::int AS critical,
+       COALESCE(s.high, 0)::int AS high, COALESCE(s.medium, 0)::int AS medium, COALESCE(s.low, 0)::int AS low,
+       COALESCE(s.kev, 0)::int AS kev, COALESCE(s.fixable, 0)::int AS fixable, COALESCE(s.no_fix, 0)::int AS no_fix,
+       COALESCE(s.reboot, 0)::int AS reboot, COALESCE(s.exposed, FALSE)::bool AS exposed,
+       COALESCE(s.firewall_backend, '')::text AS firewall_backend, COALESCE(s.firewall_active, FALSE)::bool AS firewall_active,
+       COALESCE(s.reboot_required, FALSE)::bool AS reboot_required, COALESCE(s.findings, 0)::int AS findings,
+       COALESCE(s.kernel_running, '')::text AS kernel_running, COALESCE(s.kernel_candidate, '')::text AS kernel_candidate,
+       COALESCE(s.kernel_cves_running, 0)::int AS kernel_cves_running, COALESCE(s.kernel_cves_candidate, 0)::int AS kernel_cves_candidate,
+       s.last_scan_at
+FROM hosts h
+LEFT JOIN vuln_host_state s ON s.host_id = h.id
+ORDER BY COALESCE(s.risk, -1) DESC, h.friendly_name;
+
+-- name: CountVulnScannedHosts :one
+SELECT COUNT(*) FROM vuln_host_state;
+
+-- name: IsVulnHostScanned :one
+SELECT EXISTS (SELECT 1 FROM vuln_host_state WHERE host_id = @host_id)::bool;
+
+-- name: UpsertVulnRiskHistory :exec
+INSERT INTO vuln_risk_history (day, host_id, risk, critical, high)
+VALUES (CURRENT_DATE, @host_id, @risk, @critical, @high)
+ON CONFLICT (day, host_id) DO UPDATE SET risk = EXCLUDED.risk, critical = EXCLUDED.critical, high = EXCLUDED.high;
+
+-- name: ListVulnRiskTrend :many
+SELECT day, AVG(risk)::real AS avg_risk, MAX(risk)::real AS max_risk,
+       SUM(critical)::int AS critical, SUM(high)::int AS high
+FROM vuln_risk_history
+WHERE day >= @since
+GROUP BY day
+ORDER BY day;
+
+-- name: PruneVulnRiskHistory :exec
+DELETE FROM vuln_risk_history WHERE day < CURRENT_DATE - 365;
+
+-- name: ListVulnCveInfo :many
+SELECT id, severity, epss, kev FROM vuln_cves WHERE id = ANY(@ids::text[]);
+
+-- name: GetVulnScanRequestCount :one
+SELECT COALESCE((SELECT count FROM vuln_scan_requests WHERE host_id = @host_id AND day = CURRENT_DATE), 0)::int;
+
+-- name: TouchVulnCveStubs :exec
+INSERT INTO vuln_cves (id, doc, fetched_at)
+SELECT unnest(@ids::text[]), '{}'::jsonb, NOW()
+ON CONFLICT (id) DO UPDATE SET fetched_at = NOW();
