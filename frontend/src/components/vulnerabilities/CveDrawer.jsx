@@ -340,12 +340,14 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 														. It is reused for every host, so it costs nothing
 														to open again.
 													</>
-												) : (
+												) : canManage ? (
 													"Loads the complete record once and stores it. This uses one lookup from your monthly allowance."
+												) : (
+													"Not loaded yet. Someone with the Manage hosts permission can load it."
 												)}
 											</p>
 										</div>
-										{!hasFull && (
+										{!hasFull && canManage && (
 											<button
 												type="button"
 												onClick={() => setWantFull(true)}

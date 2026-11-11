@@ -19,6 +19,7 @@ export const THREAT_COLUMNS = [
 		short: SEVERITY_META[s].label.slice(0, 4),
 		hex: SEVERITY_META[s].hex,
 	})),
+	{ key: "unknown", label: "Unknown", short: "Unk", hex: "#64748B" },
 	{ key: "kev", label: "Known exploited", short: "KEV", hex: KEV_HEX },
 ];
 
@@ -72,13 +73,20 @@ const HeatCell = ({ count, max, hex, label, onClick, darkText }) => {
 const ThreatMap = ({ rows, onCell, onHost, onViewAll }) => {
 	const [showAll, setShowAll] = useState(false);
 	const sorted = useMemo(() => sortThreatRows(rows), [rows]);
+	const columns = useMemo(
+		() =>
+			THREAT_COLUMNS.filter(
+				(c) => c.key !== "unknown" || sorted.some((r) => Number(r.unknown) > 0),
+			),
+		[sorted],
+	);
 	const max = useMemo(() => {
 		const m = {};
-		for (const c of THREAT_COLUMNS) {
+		for (const c of columns) {
 			m[c.key] = Math.max(0, ...sorted.map((r) => Number(r[c.key]) || 0));
 		}
 		return m;
-	}, [sorted]);
+	}, [sorted, columns]);
 	const visible = showAll ? sorted : sorted.slice(0, DEFAULT_ROWS);
 
 	return (
@@ -103,7 +111,7 @@ const ThreatMap = ({ rows, onCell, onHost, onViewAll }) => {
 					>
 						<colgroup>
 							<col className="w-[34%] sm:w-[30%]" />
-							{THREAT_COLUMNS.map((c) => (
+							{columns.map((c) => (
 								<col key={c.key} />
 							))}
 							<col />
@@ -113,7 +121,7 @@ const ThreatMap = ({ rows, onCell, onHost, onViewAll }) => {
 								<th className="px-1 pb-1 text-left text-xs font-medium text-secondary-500 dark:text-white">
 									Host
 								</th>
-								{THREAT_COLUMNS.map((c) => (
+								{columns.map((c) => (
 									<th
 										key={c.key}
 										className="px-0.5 pb-1 text-left text-xs font-medium text-secondary-500 dark:text-white"
@@ -148,7 +156,7 @@ const ThreatMap = ({ rows, onCell, onHost, onViewAll }) => {
 												{name}
 											</button>
 										</th>
-										{THREAT_COLUMNS.map((c) => (
+										{columns.map((c) => (
 											<HeatCell
 												key={c.key}
 												count={r[c.key]}

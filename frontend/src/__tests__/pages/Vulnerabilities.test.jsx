@@ -284,6 +284,27 @@ describe("Vulnerabilities page", () => {
 		).not.toBeInTheDocument();
 	});
 
+	it("hides the metered full advisory from users who cannot manage hosts", async () => {
+		auth.manage = false;
+		renderPage("/vulnerabilities?tab=cves&cve=CVE-2026-0001");
+		const dialog = await screen.findByRole("dialog");
+		await within(dialog).findByText(/manage hosts permission can load it/i);
+		expect(
+			within(dialog).queryByRole("button", { name: /load full advisory/i }),
+		).not.toBeInTheDocument();
+	});
+
+	it("adds an Unknown column to the threat map when hosts have unrated CVEs", async () => {
+		vulnAPI.getSummary.mockResolvedValue({
+			...summaryFixture,
+			severity_by_host: [{ ...summaryFixture.severity_by_host[0], unknown: 7 }],
+		});
+		renderPage();
+		expect(
+			await screen.findByRole("button", { name: "web-01: 7 unknown CVEs" }),
+		).toBeInTheDocument();
+	});
+
 	it("asks to enrol a host when none exist", async () => {
 		vulnAPI.getSummary.mockResolvedValue({
 			...summaryFixture,
