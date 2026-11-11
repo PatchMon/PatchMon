@@ -136,13 +136,13 @@ func (st *darwinState) collectApps(ctx context.Context, inv *Inventory) error {
 }
 
 func (st *darwinState) collectBrew(ctx context.Context, inv *Inventory) error {
-	if err := homebrew.Status(); err != nil {
+	if err := brewStatus(); err != nil {
 		if errors.Is(err, homebrew.ErrNotInstalled) {
 			return nil
 		}
 		return err
 	}
-	out, err := brewOutput(ctx, "info", "--json=v2", "--installed")
+	out, err := brewRun(ctx, "info", "--json=v2", "--installed")
 	if err != nil {
 		return err
 	}
@@ -151,7 +151,7 @@ func (st *darwinState) collectBrew(ctx context.Context, inv *Inventory) error {
 		return err
 	}
 	var outdatedErr error
-	if o, err := brewOutput(ctx, "outdated", "--json=v2"); err != nil {
+	if o, err := brewRun(ctx, "outdated", "--json=v2"); err != nil {
 		outdatedErr = err
 	} else if err := brew.ApplyBrewOutdated(o); err != nil {
 		outdatedErr = err
@@ -173,6 +173,11 @@ func (st *darwinState) collectBrew(ctx context.Context, inv *Inventory) error {
 	}
 	return nil
 }
+
+var (
+	brewStatus = homebrew.Status
+	brewRun    = brewOutput
+)
 
 func brewOutput(ctx context.Context, args ...string) ([]byte, error) {
 	cmd, err := homebrew.Command(ctx, args...)
