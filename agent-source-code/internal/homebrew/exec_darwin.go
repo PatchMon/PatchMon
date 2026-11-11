@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/user"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -120,6 +121,7 @@ func (r *brewRunner) env() []string {
 }
 
 func (r *brewRunner) command(ctx context.Context, args ...string) *exec.Cmd {
+	ctx = live.track(ctx)
 	cmd := exec.CommandContext(ctx, r.path, args...)
 	cmd.Env = r.env()
 	cmd.Dir = r.home
@@ -135,6 +137,65 @@ func (r *brewRunner) command(ctx context.Context, args ...string) *exec.Cmd {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	return cmd
+}
+
+// brew runs in its own process group, so launchd no longer kills it with the
+// agent; live lets the agent's stop path kill every group still running.
+type liveCommands struct {
+	mu       sync.Mutex
+	stopping bool
+	next     int
+	cancels  map[int]context.CancelFunc
+}
+
+var live = &liveCommands{cancels: map[int]context.CancelFunc{}}
+
+func (l *liveCommands) track(parent context.Context) context.Context {
+	ctx, cancel := context.WithCancel(parent)
+	l.mu.Lock()
+	if l.stopping {
+		l.mu.Unlock()
+		cancel()
+		return ctx
+	}
+	id := l.next
+	l.next++
+	l.cancels[id] = cancel
+	l.mu.Unlock()
+	context.AfterFunc(ctx, func() {
+		l.mu.Lock()
+		delete(l.cancels, id)
+		l.mu.Unlock()
+	})
+	return ctx
+}
+
+func (l *liveCommands) stop(grace time.Duration) {
+	l.mu.Lock()
+	l.stopping = true
+	cancels := make([]context.CancelFunc, 0, len(l.cancels))
+	for _, c := range l.cancels {
+		cancels = append(cancels, c)
+	}
+	l.mu.Unlock()
+	if len(cancels) == 0 {
+		return
+	}
+	for _, c := range cancels {
+		c()
+	}
+	time.Sleep(grace)
+}
+
+// StopAll cancels every brew command still running, so each one's process
+// group is killed, and refuses new ones. The agent calls it when it is stopped.
+func StopAll() { live.stop(500 * time.Millisecond) }
+
+// Stopping reports whether StopAll has run, so a caller that replaced Cancel can kill instead of interrupt.
+func Stopping() bool {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	return live.stopping
 }
 
 // Command builds a brew invocation that runs as the Homebrew prefix owner

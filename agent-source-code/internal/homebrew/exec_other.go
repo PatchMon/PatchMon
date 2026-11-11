@@ -20,3 +20,9 @@ func Status() error { return ErrNotInstalled }
 func Run(_ time.Duration, _ ...string) ([]byte, error) {
 	return nil, ErrNotInstalled
 }
+
+// StopAll has nothing to stop off macOS.
+func StopAll() {}
+
+// Stopping is always false off macOS.
+func Stopping() bool { return false }

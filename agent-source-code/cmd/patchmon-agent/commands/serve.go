@@ -24,6 +24,7 @@ import (
 
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/homebrew"
 	"patchmon-agent/internal/integrations"
 	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/integrations/docker"
@@ -2590,9 +2591,14 @@ func runStreamingPatchStep(ctx context.Context, sink patchSink, env []string, na
 // runStreamingPatchCmd is runStreamingPatchStep for a command the caller has
 // already built with exec.CommandContext, environment and credentials set.
 func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
+	var cancelled atomic.Bool
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
+		}
+		cancelled.Store(true)
+		if inOwnProcessGroup(cmd) {
+			return signalProcessGroup(cmd, homebrew.Stopping())
 		}
 		// SIGINT on Unix. Windows rejects any signal but Kill, so there the
 		// process dies when WaitDelay elapses instead.
@@ -2610,6 +2616,9 @@ func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
 	}
 
 	waitErr := cmd.Wait()
+	if cancelled.Load() && inOwnProcessGroup(cmd) {
+		_ = signalProcessGroup(cmd, true)
+	}
 	// The command exited cleanly and only its pipes outlived it, so this is not a
 	// step failure. The tail of the output is lost though, and a caller may be
 	// parsing it, so say so where an operator will see it. The notice goes to the
