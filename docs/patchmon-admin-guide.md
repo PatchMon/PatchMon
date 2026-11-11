@@ -1955,14 +1955,16 @@ Each package ends with a line the server uses to fill in the run's affected pack
 | `requires a restart; install it from System Settings` | A macOS update that restarts the Mac |
 | `Homebrew is not usable: …` | No Homebrew at `/opt/homebrew` or `/usr/local`, or its prefix is owned by root |
 | `upgrade did not complete` | Homebrew ran but the package is still outdated |
-| `could not confirm the upgrade` | The agent could not read the inventory after upgrading |
+| `could not confirm upgrade` | The agent could not read the inventory after upgrading |
 | `App Store updates need the latest PatchMon Agent package installed` | The agent was installed without the package (script-only install) or from a package older than this feature. Install the current `PatchMonAgent.pkg` |
 | `App Store updates need a user logged in at the Mac` | Nobody is logged in at the screen |
 | `App Store updates need an administrator to be logged in` | The user logged in at the screen is a standard user. App Store updates run only for administrators |
 | `App Store updates need the agent to run as root` | The agent is not running as its LaunchDaemon |
 | `App Store updates are off because the bundled mas failed its integrity check` | The agent's `mas`, or a directory above it, is not owned by root, is a symlink, can be written by a group or by others (including through an access control list), or `mas` is not signed by PatchMon. The agent log has the detail; reinstall the package |
 | `update via the App Store (mas not installed or not signed in)` | Reported by older agents |
-| `mas update failed: …` | `mas` ran but returned an error, for example because the user is not signed in to the App Store, or because the App Store could not install the update itself (update that app in the App Store) |
+| `mas update failed: …` | `mas` ran but returned an error, for example because the user is not signed in to the App Store. This counts as a failed run |
+| `the App Store would not download this app for the signed-in Apple Account, …` | Usually the app is installed but is not in the purchases of the Apple Account signed in at the Mac, for example apps that came with the Mac or were installed from another account. Open the app's page in the App Store once with that account to get it, or update it from the account that owns it. If the account does own it, check it is fully signed in to the App Store. Not counted as a failure |
+| `macOS did not let mas install the update; the App Store installs it when automatic updates are on …` | macOS refused to let `mas` install this update, so it is left to the App Store. When the agent can read the setting, the message says whether automatic updates are on; if they are off, turn them on in App Store settings or update the app there. Not counted as a failure |
 | `no App Store ID; update via the App Store` | The agent could not read the app's App Store ID |
 | `App Store update requires macOS …` | The newer version needs a later macOS than the Mac runs |
 | `App Store version check is low confidence for this app` | Apple's answer may describe another platform's version, so the app is not treated as outdated |

@@ -209,6 +209,7 @@ const macPatchUnconfirmed = "could not confirm upgrade"
 var (
 	prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
 	appStoreUpdateCommand  = macos.AppStoreUpdateCommand
+	appStoreAutoUpdate     = macos.AppStoreAutoUpdate
 	appStoreDropRoot       = func() bool {
 		pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
 		return pol.MacOSMasDropRoot
@@ -265,13 +266,19 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 			sink.WriteString(macPatchSkipped(a.ReportName, appStoreSkipReason(err)))
 			continue
 		}
-		ran = append(ran, a)
 		sink.WriteString(formatCmd("mas", "update", a.Name))
 		sink.Flush()
-		if _, err := runStreamingPatchCmd(sink, cmd); err != nil {
-			sink.WriteString(macPatchSkipped(a.ReportName, "mas update failed: "+err.Error()))
-			failures = append(failures, "mas update "+a.ReportName+": "+err.Error())
+		out, err := runStreamingPatchCmd(sink, cmd)
+		if err == nil {
+			ran = append(ran, a)
+			continue
 		}
+		if reason, ok := masRefusalReason(out, a.Name); ok {
+			sink.WriteString(macPatchSkipped(a.ReportName, reason))
+			continue
+		}
+		sink.WriteString(macPatchSkipped(a.ReportName, "mas update failed: "+err.Error()))
+		failures = append(failures, "mas update "+a.ReportName+": "+err.Error())
 	}
 	if len(ran) == 0 {
 		return failures
@@ -295,6 +302,37 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 		}
 	}
 	return failures
+}
+
+const (
+	masInstallerRefusedLine = "Error: PatchMon's build of mas does not run the App Store installer fallback; update this app in the App Store"
+	masNotOwnedReason       = "the App Store would not download this app for the signed-in Apple Account, usually because that account does not own it; get it once in the App Store with this account, or update it from the account that owns it"
+)
+
+func masRefusalReason(output, adamID string) (string, bool) {
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "Error: No downloads initiated for ADAM ID "+adamID {
+			return masNotOwnedReason, true
+		}
+		if line == masInstallerRefusedLine {
+			return masInstallerRefusedReason(), true
+		}
+	}
+	return "", false
+}
+
+func masInstallerRefusedReason() string {
+	const base = "macOS did not let mas install the update; the App Store installs it when automatic updates are on"
+	on, known := appStoreAutoUpdate()
+	switch {
+	case !known:
+		return base
+	case on:
+		return base + " (they are on)"
+	default:
+		return base + " (they are off; turn them on in App Store settings or update it there)"
+	}
 }
 
 func appStoreSkipReason(err error) string {
