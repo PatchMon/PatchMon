@@ -2759,6 +2759,17 @@ services:
 
 To replace the licence, replace the file; the server picks it up within 15 minutes.
 
+#### CVE scanning
+
+The CVE scanning module (`pmvas`) sends each host's package and software inventory to the PatchMon CVE service to find known vulnerabilities. Results are stored in your database and reused: a package version is looked up again after 24 hours at the earliest, and CVE details after 7 days. With an online licence that includes CVE scanning the server authenticates with the licence itself and needs no extra configuration. An offline or air-gapped server needs an API key.
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `CVEAPI_URL` | `https://api.cve.ms` | No | Base URL of the CVE service. Point it at your own CVE service container on an air-gapped network. |
+| `CVEAPI_API_KEY` | _(none)_ | Only without an online licence | API key for the CVE service, used when the licence is offline or does not include CVE scanning. Without a key or an online licence, scans are collected but cannot be matched, and the scan history shows the error. |
+
+The server needs outbound HTTPS to `CVEAPI_URL`. Agents send their inventory to the PatchMon server only, never to the CVE service. The inventory contains package names and versions, running unmanaged programs, listening ports, firewall state, local account names with derived states (for example "empty password" or "never logged in") and web server virtual hosts with certificate expiry dates. It never contains password hashes, keys or file contents.
+
 ---
 
 ### Complete Minimal Configuration
