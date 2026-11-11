@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<pkg-info overwrite-permissions="true" relocatable="false" identifier="com.tinyspeck.slackmacgap" postinstall-action="none" version="4.53.287" format-version="2" generator-version="InstallCmds-860.14 (24G830)" install-location="/Applications" auth="root" preserve-xattr="true" archiver-version="InstallCmdsMAS-877.2 (25D126)">
+    <payload numberOfFiles="989" installKBytes="515622"/>
+    <bundle path="./Slack.app" id="com.tinyspeck.slackmacgap" CFBundleShortVersionString="4.53.287" CFBundleVersion="453000287"/>
+    <bundle-version>
+        <bundle id="com.tinyspeck.slackmacgap"/>
+    </bundle-version>
+    <upgrade-bundle>
+        <bundle id="com.tinyspeck.slackmacgap"/>
+    </upgrade-bundle>
+    <update-bundle/>
+    <atomic-update-bundle/>
+    <strict-identifier>
+        <bundle id="com.tinyspeck.slackmacgap"/>
+    </strict-identifier>
+    <relocate>
+        <bundle id="com.tinyspeck.slackmacgap"/>
+    </relocate>
+</pkg-info>

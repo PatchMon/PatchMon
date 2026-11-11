@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/packages"
@@ -99,12 +101,18 @@ func TestRunMacOSAppStoreSkipsWithoutBundledMas(t *testing.T) {
 
 func stubAppStore(t *testing.T, prepare func(context.Context) (macos.ConsoleUser, error), command func(context.Context, macos.ConsoleUser, string) (*exec.Cmd, error)) {
 	t.Helper()
-	oldPrepare, oldCommand, oldDrop := prepareAppStoreUpdates, appStoreUpdateCommand, appStoreDropRoot
+	oldPrepare, oldCommand, oldDrop, oldFlag, oldUnpriv, oldStart, oldKept := prepareAppStoreUpdates, appStoreUpdateCommand, appStoreDropRoot, appStoreInstallFlag, appStoreUnprivileged, startAppStoreInstall, keptAppStoreRuns
 	t.Cleanup(func() {
-		prepareAppStoreUpdates, appStoreUpdateCommand, appStoreDropRoot = oldPrepare, oldCommand, oldDrop
+		prepareAppStoreUpdates, appStoreUpdateCommand, appStoreDropRoot, appStoreInstallFlag, appStoreUnprivileged, startAppStoreInstall, keptAppStoreRuns = oldPrepare, oldCommand, oldDrop, oldFlag, oldUnpriv, oldStart, oldKept
 	})
+	keptAppStoreRuns = func() []string { return nil }
 	prepareAppStoreUpdates, appStoreUpdateCommand = prepare, command
 	appStoreDropRoot = func() bool { return false }
+	appStoreInstallFlag = func() bool { return false }
+	startAppStoreInstall = func(context.Context, macos.ConsoleUser, packages.MacOSPatchAction) (appStorePendingInstall, error) {
+		t.Fatal("the install step must not start")
+		return nil, nil
+	}
 }
 
 func TestRunMacOSAppStorePerAppRefusal(t *testing.T) {
@@ -245,6 +253,238 @@ func TestMasRefusalReasonNeedsTheExactLine(t *testing.T) {
 		got := masInstallerRefusedReason()
 		if !strings.Contains(got, c.want) || (!c.known && strings.Contains(got, "(they are")) {
 			t.Errorf("on=%v known=%v: %q", c.on, c.known, got)
+		}
+	}
+}
+
+const slackInstallerRefusal = "==> Downloading Slack for Desktop (4.53.287)\nError: PatchMon's build of mas does not run the App Store installer fallback; update this app in the App Store"
+
+type fakePendingInstall struct {
+	version   string
+	err       error
+	finished  int
+	cancelled int
+	onFinish  func()
+}
+
+func (f *fakePendingInstall) Finish(_ context.Context, progress io.Writer) (string, error) {
+	f.finished++
+	if f.onFinish != nil {
+		f.onFinish()
+	}
+	_, _ = io.WriteString(progress, "Verified the App Store package for Slack 4.53.287\n")
+	return f.version, f.err
+}
+
+func (f *fakePendingInstall) Cancel() { f.cancelled++ }
+
+func stubInstallStep(t *testing.T, masOutput string, dropRoot, flag bool, pending *fakePendingInstall, startErr error) *[]string {
+	t.Helper()
+	stubAppStore(t,
+		func(context.Context) (macos.ConsoleUser, error) {
+			return macos.ConsoleUser{Name: "alice", UID: 501, GID: 20, Home: "/Users/alice"}, nil
+		},
+		func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
+			return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s\n' "$0" >&2; exit 1`, masOutput), nil
+		})
+	appStoreDropRoot = func() bool { return dropRoot }
+	appStoreInstallFlag = func() bool { return flag }
+	appStoreUnprivileged = func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
+		return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s\n' "$0" >&2; exit 1`, masOutput), nil
+	}
+	appStoreAutoUpdate = func() (bool, bool) { return true, true }
+	t.Cleanup(func() { appStoreAutoUpdate = macos.AppStoreAutoUpdate })
+	var started []string
+	startAppStoreInstall = func(_ context.Context, _ macos.ConsoleUser, a packages.MacOSPatchAction) (appStorePendingInstall, error) {
+		started = append(started, a.Name+"@"+a.Version)
+		if startErr != nil {
+			return nil, startErr
+		}
+		return pending, nil
+	}
+	return &started
+}
+
+func runSlackAppStore(t *testing.T) (string, []string) {
+	t.Helper()
+	return runSlackAppStoreCtx(context.Background(), t)
+}
+
+func runSlackAppStoreCtx(ctx context.Context, t *testing.T) (string, []string) {
+	t.Helper()
+	var full strings.Builder
+	sink := newStreamSink(nil, "test-run", &full)
+	failures := runMacOSAppStore(ctx, sink, nil, []packages.MacOSPatchAction{{Name: "803453959", ReportName: "Slack", Version: "4.53.280"}}, false)
+	sink.Flush()
+	return full.String(), failures
+}
+
+func TestRunMacOSAppStoreInstallStep(t *testing.T) {
+	cases := map[string]struct {
+		pending      *fakePendingInstall
+		startErr     error
+		want         string
+		wantFailures int
+	}{
+		"installed": {
+			pending: &fakePendingInstall{version: "4.53.287"},
+			want:    "Verified the App Store package for Slack 4.53.287\nPATCHMON: installed Slack 4.53.287\n",
+		},
+		"verification": {
+			pending: &fakePendingInstall{err: &macos.AppStoreInstallError{Reason: "App Store package failed verification: the package is for com.other, not com.tinyspeck.slackmacgap"}},
+			want:    "PATCHMON: skipped Slack: App Store package failed verification: the package is for com.other, not com.tinyspeck.slackmacgap\n",
+		},
+		"user chose later": {
+			pending: &fakePendingInstall{err: &macos.AppStoreInstallError{Reason: "Slack was open; the user chose Later"}},
+			want:    "PATCHMON: skipped Slack: Slack was open; the user chose Later\n",
+		},
+		"restore failed": {
+			pending:      &fakePendingInstall{err: &macos.AppStoreInstallError{Reason: "the new version did not pass its checks", Failed: true}},
+			want:         "PATCHMON: skipped Slack: the new version did not pass its checks\n",
+			wantFailures: 1,
+		},
+		"unexpected error": {
+			pending:      &fakePendingInstall{err: errors.New("rename: no space left on device")},
+			want:         "PATCHMON: skipped Slack: the agent could not install the App Store package: rename: no space left on device\n",
+			wantFailures: 1,
+		},
+		"start failed": {
+			startErr: &macos.AppStoreInstallError{Reason: "the app is not installed in /Applications"},
+			want:     "PATCHMON: skipped Slack: the agent did not install the App Store package: the app is not installed in /Applications\n",
+		},
+	}
+	for label, c := range cases {
+		started := stubInstallStep(t, slackInstallerRefusal, true, true, c.pending, c.startErr)
+		out, failures := runSlackAppStore(t)
+		if !strings.Contains(out, "macos_appstore_install in /etc/patchmon/policy.yaml)\n") || !strings.HasSuffix(out, c.want) {
+			t.Errorf("%s: output %q", label, out)
+		}
+		if strings.Count(out, "PATCHMON: ") != 1 {
+			t.Errorf("%s: want exactly one result line: %q", label, out)
+		}
+		if len(failures) != c.wantFailures {
+			t.Errorf("%s: failures %v", label, failures)
+		}
+		if len(*started) != 1 || (*started)[0] != "803453959@4.53.280" {
+			t.Errorf("%s: started %v", label, *started)
+		}
+		if c.pending != nil && (c.pending.finished != 1 || c.pending.cancelled != 0) {
+			t.Errorf("%s: finished %d cancelled %d", label, c.pending.finished, c.pending.cancelled)
+		}
+	}
+}
+
+func TestRunMacOSAppStoreInstallStepOnlyForTheInstallerRefusal(t *testing.T) {
+	for label, c := range map[string]struct{ output, want string }{
+		"not owned":   {"Error: No downloads initiated for ADAM ID 803453959", "PATCHMON: skipped Slack: " + masNotOwnedReason + "\n"},
+		"other error": {"Error: some other failure", "PATCHMON: skipped Slack: mas update failed: exit status 1\n"},
+	} {
+		pending := &fakePendingInstall{version: "9"}
+		stubInstallStep(t, c.output, true, true, pending, nil)
+		out, _ := runSlackAppStore(t)
+		if !strings.HasSuffix(out, c.want) || pending.finished != 0 || pending.cancelled != 1 {
+			t.Errorf("%s: output %q finished %d cancelled %d", label, out, pending.finished, pending.cancelled)
+		}
+	}
+}
+
+func TestRunMacOSAppStoreInstallStepNeedsDropRoot(t *testing.T) {
+	for label, c := range map[string]struct {
+		dropRoot, flag bool
+		note           string
+	}{
+		"flag without drop-root": {false, true, "macos_appstore_install in /etc/patchmon/policy.yaml has no effect because macos_mas_drop_root is not true\n"},
+		"drop-root without flag": {true, false, ""},
+		"neither":                {false, false, ""},
+	} {
+		started := stubInstallStep(t, slackInstallerRefusal, c.dropRoot, c.flag, &fakePendingInstall{version: "9"}, nil)
+		out, failures := runSlackAppStore(t)
+		if len(*started) != 0 || len(failures) != 0 {
+			t.Errorf("%s: started %v failures %v", label, *started, failures)
+		}
+		if !strings.HasSuffix(out, "PATCHMON: skipped Slack: "+masInstallerRefusedReason()+"\n") {
+			t.Errorf("%s: today's skip expected, got %q", label, out)
+		}
+		if c.note != "" && !strings.Contains(out, c.note) {
+			t.Errorf("%s: missing %q in %q", label, c.note, out)
+		}
+		if c.note == "" && strings.Contains(out, "macos_appstore_install") {
+			t.Errorf("%s: unexpected policy note in %q", label, out)
+		}
+	}
+}
+
+func TestRunMacOSAppStoreInstallStepReportsAFailureAfterCancel(t *testing.T) {
+	for label, c := range map[string]struct {
+		err          error
+		wantLine     bool
+		wantFailures int
+	}{
+		"failed":  {&macos.AppStoreInstallError{Reason: "the new version did not pass its checks; the previous version is kept in /x", Failed: true}, true, 1},
+		"skipped": {&macos.AppStoreInstallError{Reason: "the run was stopped before the update was put in place"}, true, 0},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		pending := &fakePendingInstall{err: c.err, onFinish: cancel}
+		stubInstallStep(t, slackInstallerRefusal, true, true, pending, nil)
+		out, failures := runSlackAppStoreCtx(ctx, t)
+		cancel()
+		if strings.Contains(out, "PATCHMON: skipped Slack: "+c.err.Error()) != c.wantLine || len(failures) != c.wantFailures {
+			t.Errorf("%s: output %q failures %v", label, out, failures)
+		}
+	}
+}
+
+func TestRunMacOSAppStoreReportsKeptRuns(t *testing.T) {
+	stubInstallStep(t, slackInstallerRefusal, true, true, &fakePendingInstall{version: "4.53.287"}, nil)
+	keptAppStoreRuns = func() []string { return []string{"/private/var/db/patchmon/appstore/kept-1"} }
+	out, _ := runSlackAppStore(t)
+	if !strings.Contains(out, "An earlier App Store install kept an app it would not delete in /private/var/db/patchmon/appstore/kept-1; check it and remove that directory\n") {
+		t.Errorf("output %q", out)
+	}
+}
+
+func TestRunMacOSAppStoreReportsTheTimeLimit(t *testing.T) {
+	stubAppStore(t,
+		func(context.Context) (macos.ConsoleUser, error) { return macos.ConsoleUser{Name: "alice"}, nil },
+		func(ctx context.Context, _ macos.ConsoleUser, _ string) (*exec.Cmd, error) {
+			return exec.CommandContext(ctx, "/bin/sleep", "5"), nil
+		})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	var full strings.Builder
+	sink := newStreamSink(nil, "test-run", &full)
+	actions := []packages.MacOSPatchAction{{Name: "1", ReportName: "One", Version: "2"}, {Name: "2", ReportName: "Two", Version: "2"}}
+	failures := runMacOSAppStore(ctx, sink, nil, actions, false)
+	sink.Flush()
+	for _, want := range []string{"PATCHMON: skipped One: " + macPatchTimeLimit + "\n", "PATCHMON: skipped Two: " + macPatchTimeLimit + "\n"} {
+		if !strings.Contains(full.String(), want) {
+			t.Errorf("missing %q in %q", want, full.String())
+		}
+	}
+	if len(failures) != 0 || strings.Count(full.String(), "PATCHMON: ") != 2 {
+		t.Errorf("failures %v output %q", failures, full.String())
+	}
+}
+
+func TestFinishAppStoreInstallTimeLimitAndStop(t *testing.T) {
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	for label, c := range map[string]struct {
+		ctx  context.Context
+		want string
+	}{
+		"deadline": {expired, "PATCHMON: skipped Slack: " + macPatchTimeLimit + "\n"},
+		"stop":     {stopped, ""},
+	} {
+		stubInstallStep(t, slackInstallerRefusal, true, true, nil, nil)
+		var full strings.Builder
+		sink := newStreamSink(nil, "test-run", &full)
+		failures := finishAppStoreInstall(c.ctx, sink, packages.MacOSPatchAction{Name: "803453959", ReportName: "Slack"}, &fakePendingInstall{err: errors.New("raw")}, nil)
+		sink.Flush()
+		if !strings.HasSuffix(full.String(), c.want) || len(failures) != 0 || (c.want == "" && strings.Contains(full.String(), "PATCHMON:")) {
+			t.Errorf("%s: output %q failures %v", label, full.String(), failures)
 		}
 	}
 }

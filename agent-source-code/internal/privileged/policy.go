@@ -31,6 +31,8 @@ type Policy struct {
 	AllowRemoteSCAPFetch bool
 	// MacOSMasDropRoot runs the bundled mas fully as the console user (experimental, macOS only).
 	MacOSMasDropRoot bool
+	// MacOSAppStoreInstall lets the agent install App Store packages macOS refuses to let mas install. It applies only with MacOSMasDropRoot.
+	MacOSAppStoreInstall bool
 	// RevocationURL is an HTTPS URL the helper polls for root-signed key bundles; empty disables it.
 	RevocationURL string
 	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
@@ -124,7 +126,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				continue
 			}
 			p.RevocationURL = u
-		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root":
+		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "macos_appstore_install":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -142,6 +144,8 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.AllowRemoteSCAPFetch = b
 			case "macos_mas_drop_root":
 				p.MacOSMasDropRoot = b
+			case "macos_appstore_install":
+				p.MacOSAppStoreInstall = b
 			}
 		default:
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))

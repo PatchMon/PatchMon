@@ -101,6 +101,7 @@ func ListSoftwareUpdates() ([]SoftwareUpdate, error) {
 	}
 	cmd, cancel := boundedCommand(scanTimeout, SoftwareUpdatePath, args...)
 	defer cancel()
+	cmd.Env = append(cmd.Env, "HOME=/var/root")
 	out, err := cmd.CombinedOutput()
 	suCachedAt = time.Now()
 	if err != nil {

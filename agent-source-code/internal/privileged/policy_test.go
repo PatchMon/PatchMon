@@ -129,3 +129,24 @@ func TestParsePolicyMacOSMasDropRoot(t *testing.T) {
 		t.Errorf("a non-boolean must be refused: %+v", p)
 	}
 }
+
+func TestParsePolicyMacOSAppStoreInstall(t *testing.T) {
+	cases := []struct {
+		yaml              string
+		install, dropRoot bool
+	}{
+		{"mode: full\n", false, false},
+		{"macos_appstore_install: true\n", true, false},
+		{"macos_mas_drop_root: true\nmacos_appstore_install: true\n", true, true},
+		{"macos_mas_drop_root: true\nmacos_appstore_install: false\n", false, true},
+	}
+	for _, c := range cases {
+		p, w := ParsePolicy([]byte(c.yaml))
+		if p.MacOSAppStoreInstall != c.install || p.MacOSMasDropRoot != c.dropRoot || len(w) != 0 {
+			t.Errorf("%q: got %+v warnings %v", c.yaml, p, w)
+		}
+	}
+	if p, _ := ParsePolicy([]byte("macos_mas_drop_root: true\nmacos_appstore_install: 1\n")); p.MacOSAppStoreInstall || p.Mode != ModeReportOnly {
+		t.Errorf("a non-boolean must be refused: %+v", p)
+	}
+}

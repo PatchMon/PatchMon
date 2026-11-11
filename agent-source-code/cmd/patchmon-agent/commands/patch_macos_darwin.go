@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -210,11 +211,33 @@ var (
 	prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
 	appStoreUpdateCommand  = macos.AppStoreUpdateCommand
 	appStoreAutoUpdate     = macos.AppStoreAutoUpdate
+	appStoreUnprivileged   = unprivilegedAppStoreCommand
+	keptAppStoreRuns       = macos.KeptAppStoreRuns
 	appStoreDropRoot       = func() bool {
 		pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
 		return pol.MacOSMasDropRoot
 	}
+	appStoreInstallFlag = func() bool {
+		pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
+		return pol.MacOSAppStoreInstall
+	}
+	startAppStoreInstall = func(ctx context.Context, cu macos.ConsoleUser, a packages.MacOSPatchAction) (appStorePendingInstall, error) {
+		apps, err := macos.ListAppStoreApps()
+		if err != nil {
+			return nil, err
+		}
+		s, err := macos.StartAppStoreInstall(ctx, cu, a.Name, a.Version, macAgentBinary, apps)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
 )
+
+type appStorePendingInstall interface {
+	Finish(ctx context.Context, progress io.Writer) (string, error)
+	Cancel()
+}
 
 func unprivilegedAppStoreCommand(ctx context.Context, cu macos.ConsoleUser, adamID string) (*exec.Cmd, error) {
 	return macos.AppStoreUnprivilegedCommand(ctx, cu, adamID, macAgentBinary)
@@ -247,18 +270,41 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 	if ctx.Err() != nil {
 		return nil
 	}
-	if appStoreDropRoot() {
+	dropRoot := appStoreDropRoot()
+	if dropRoot {
 		sink.WriteString("App Store updates run without root (macos_mas_drop_root in /etc/patchmon/policy.yaml)\n")
-		build = unprivilegedAppStoreCommand
+		build = appStoreUnprivileged
+	}
+	installOn := false
+	switch {
+	case !appStoreInstallFlag():
+	case dropRoot:
+		installOn = true
+		sink.WriteString("The agent installs App Store packages that macOS will not let mas install (macos_appstore_install in /etc/patchmon/policy.yaml)\n")
+		for _, dir := range keptAppStoreRuns() {
+			sink.WriteString("An earlier App Store install kept an app it would not delete in " + dir + "; check it and remove that directory\n")
+		}
+	default:
+		sink.WriteString("macos_appstore_install in /etc/patchmon/policy.yaml has no effect because macos_mas_drop_root is not true\n")
 	}
 	var failures []string
 	var ran []packages.MacOSPatchAction
-	for _, a := range actions {
+	timeUp := func(rest []packages.MacOSPatchAction) {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return
+		}
+		for _, a := range rest {
+			sink.WriteString(macPatchSkipped(a.ReportName, macPatchTimeLimit))
+		}
+	}
+	for i, a := range actions {
 		if ctx.Err() != nil {
+			timeUp(actions[i:])
 			break
 		}
 		cmd, err := build(ctx, cu, a.Name)
 		if ctx.Err() != nil {
+			timeUp(actions[i:])
 			break
 		}
 		if err != nil {
@@ -266,9 +312,25 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 			sink.WriteString(macPatchSkipped(a.ReportName, appStoreSkipReason(err)))
 			continue
 		}
+		var pending appStorePendingInstall
+		var pendingErr error
+		if installOn {
+			pending, pendingErr = startAppStoreInstall(ctx, cu, a)
+		}
 		sink.WriteString(formatCmd("mas", "update", a.Name))
 		sink.Flush()
 		out, err := runStreamingPatchCmd(sink, cmd)
+		if err != nil && installOn && masInstallerRefused(out) {
+			failures = append(failures, finishAppStoreInstall(ctx, sink, a, pending, pendingErr)...)
+			continue
+		}
+		if pending != nil {
+			pending.Cancel()
+		}
+		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			timeUp(actions[i:])
+			break
+		}
 		if err == nil {
 			ran = append(ran, a)
 			continue
@@ -304,10 +366,55 @@ func runMacOSAppStore(ctx context.Context, sink *streamSink, mgr *packages.MacOS
 	return failures
 }
 
+const macPatchTimeLimit = "the patch run's time limit was reached before this app was updated"
+
 const (
 	masInstallerRefusedLine = "Error: PatchMon's build of mas does not run the App Store installer fallback; update this app in the App Store"
 	masNotOwnedReason       = "the App Store would not download this app for the signed-in Apple Account, usually because that account does not own it; get it once in the App Store with this account, or update it from the account that owns it"
 )
+
+func masInstallerRefused(output string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		if strings.TrimSpace(line) == masInstallerRefusedLine {
+			return true
+		}
+	}
+	return false
+}
+
+func finishAppStoreInstall(ctx context.Context, sink *streamSink, a packages.MacOSPatchAction, pending appStorePendingInstall, startErr error) []string {
+	if startErr != nil {
+		logger.WithField("error", logutil.Sanitize(startErr.Error())).Warn("App Store install step did not start")
+		sink.WriteString(macPatchSkipped(a.ReportName, "the agent did not install the App Store package: "+appStoreSkipReason(startErr)))
+		return nil
+	}
+	sink.WriteString("Installing the App Store package mas downloaded for " + logutil.Sanitize(a.ReportName) + "\n")
+	sink.Flush()
+	version, err := pending.Finish(ctx, sink)
+	if err == nil {
+		sink.WriteString(macPatchInstalled(a.ReportName, version))
+		return nil
+	}
+	var ie *macos.AppStoreInstallError
+	isInstallErr := errors.As(err, &ie)
+	reason := err.Error()
+	switch {
+	case isInstallErr:
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		sink.WriteString(macPatchSkipped(a.ReportName, macPatchTimeLimit))
+		return nil
+	case ctx.Err() != nil:
+		return nil
+	default:
+		reason = "the agent could not install the App Store package: " + reason
+	}
+	logger.WithField("error", logutil.Sanitize(err.Error())).Warn("App Store install step did not install the package")
+	sink.WriteString(macPatchSkipped(a.ReportName, reason))
+	if ie == nil || ie.Failed {
+		return []string{"App Store install " + a.ReportName + ": " + reason}
+	}
+	return nil
+}
 
 func masRefusalReason(output, adamID string) (string, bool) {
 	for _, line := range strings.Split(output, "\n") {

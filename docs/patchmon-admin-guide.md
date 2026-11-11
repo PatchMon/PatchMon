@@ -1883,7 +1883,7 @@ macOS hosts are patched from the same places as other hosts: Host Detail, the Pa
 | Homebrew casks | `brew upgrade --cask`, run as the prefix owner | Casks that install through a macOS installer package are report-only; pinned casks are skipped |
 | Apple updates that need no restart (for example Safari or Command Line Tools) | `softwareupdate --install <label> --agree-to-license` | Installing accepts Apple's licence terms on your behalf |
 | macOS updates that need a restart | Nothing | Report-only: install them from System Settings or your MDM |
-| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Experimental. Only when the PatchMon Agent package is installed and the logged-in user is an administrator signed in to the App Store; otherwise report-only |
+| Mac App Store apps | `mas update <app ID>`, using the `mas` included in the PatchMon Agent package, for the user logged in at the Mac's screen | Experimental. Only when the PatchMon Agent package is installed and the logged-in user is an administrator signed in to the App Store; otherwise report-only. Optionally, the agent installs downloads macOS will not let `mas` install (see *App Store apps*) |
 
 Report-only items still appear in the package list with their available version, and you can still select them. The run then skips them and says why.
 
@@ -1894,6 +1894,29 @@ When a cask has the same name as an installed formula, the cask is listed as `<t
 App Store apps carry an **App Store** badge on the Packages page and on the package's own page. An app whose name clashes with a Homebrew package or Apple update is listed as `<name> (App Store)`. Whether an app is outdated comes from Apple's App Store lookup, which a Mac's administrator can turn off; with it off, App Store apps are listed but never shown as outdated. An app whose newer version needs a later macOS is listed with a note and is not counted as outdated.
 
 When a patch includes App Store apps, the Patch wizard shows: "App Store updates are applied only when the PatchMon Agent package is installed and an administrator is logged in at the Mac and signed in to the App Store. Otherwise, update these apps through the App Store." When that is not the case, the run prints one line saying why, reports each App Store app as skipped with the same reason, and still counts the Homebrew and Apple updates it installed. The Operator Guide section *Mac App Store apps* covers the lookup and what it sends to Apple.
+
+**Installing App Store updates that macOS refuses (experimental).** On current macOS, `mas` can download an App Store update but macOS may not let it install it; the run then reports the app as skipped with "macOS did not let mas install the update; ...". A Mac's administrator can let the agent install those downloads itself by adding both lines to `/etc/patchmon/policy.yaml` on the Mac (the file must be owned by root):
+
+```yaml
+macos_mas_drop_root: true
+macos_appstore_install: true
+```
+
+`macos_mas_drop_root` runs `mas` as the logged-in user instead of as root. `macos_appstore_install` has no effect without it, and the run output says so. Both are off by default.
+
+With both on, the agent keeps a copy of the package `mas` downloads and checks, in a folder only root can use, that:
+
+- Apple signed it for the Mac App Store and Gatekeeper accepts it as coming from the Mac App Store
+- it is for the same app (bundle ID and name) as the one installed and strictly newer than the installed version, so it can never downgrade the app (it must also not be older than the version the patch run planned)
+- it runs no installer scripts and contains nothing but the app, with no setuid or special files, and there is enough free disk space to unpack it
+- the app inside carries Apple's Mac App Store code signature for that bundle ID and the package's version
+- the App Store receipt is signed by Apple's Mac App Store receipt certificate, is a production receipt, and names exactly that app's App Store ID, bundle ID and version
+
+It then removes write access for groups and others from the new app, puts it, with its App Store receipt, in place of the app in `/Applications` in one step, checks that the app now in place is the one it verified and reports the expected version, and restores the previous version if not. It never runs Apple's `installer`. Only apps installed directly in `/Applications` and owned by root, as the App Store installs them, are updated this way. A check that fails before the swap leaves the app unchanged and the run reports which check failed.
+
+If the agent ever finds an app it should not delete in its working folder `/private/var/db/patchmon/appstore` (for example a previous version it could not put back), it keeps it in a `kept-` folder there, and every later run with this setting prints "An earlier App Store install kept an app it would not delete in <folder>; check it and remove that directory" until an administrator removes the folder.
+
+If the app itself is open (helpers such as login items do not count), the logged-in user sees "An update for <App> is ready to install. <App> needs to quit first." with the buttons **Quit <App> and Update** and **Later**. **Quit <App> and Update** asks the app to quit, as if the user had chosen Quit (it may ask to save documents), waits up to 60 seconds and then installs. **Later**, no answer within 10 minutes, or an app that is still open skips the app for this run. The agent never force-quits an app. macOS may ask the user to allow the request to control the app the first time; if the user does not allow it, the app stays open and is skipped as still open after 60 seconds.
 
 The agent never runs Homebrew as root. Casks that run an installer package ask for an administrator, which the prefix owner cannot provide, so the agent leaves them alone.
 
@@ -1931,6 +1954,25 @@ Each package ends with a line the server uses to fill in the run's affected pack
 | `mas update failed: …` | `mas` ran but returned an error, for example because the user is not signed in to the App Store. This counts as a failed run |
 | `the App Store would not download this app for the signed-in Apple Account, …` | Usually the app is installed but is not in the purchases of the Apple Account signed in at the Mac, for example apps that came with the Mac or were installed from another account. Open the app's page in the App Store once with that account to get it, or update it from the account that owns it. If the account does own it, check it is fully signed in to the App Store. Not counted as a failure |
 | `macOS did not let mas install the update; the App Store installs it when automatic updates are on …` | macOS refused to let `mas` install this update, so it is left to the App Store. When the agent can read the setting, the message says whether automatic updates are on; if they are off, turn them on in App Store settings or update the app there. Not counted as a failure |
+| `the agent did not install the App Store package: …` | `macos_appstore_install` is on, but the agent could not prepare the install, for example because the app is not directly in `/Applications`, is not owned by root, or is installed more than once. Not counted as a failure |
+| `the agent did not capture the App Store package mas downloaded` | macOS removed the download before the agent kept a copy, or `mas` did not download one. Run the patch again. Not counted as a failure |
+| `the App Store package could not be handed to the agent: …` | The copy of the download did not reach the agent whole, was too large, or there was not enough free disk space. Not counted as a failure |
+| `the App Store package needs more free disk space: …` | There is not enough free space to unpack the app. Free some space and run the patch again. Not counted as a failure |
+| `the agent's App Store staging directory is not safe to use: …` | `/private/var/db/patchmon/appstore` or a directory above it is not owned by root, is a symlink, or can be written by a group or by others (including through an access control list). Not counted as a failure |
+| `App Store package failed verification: …` | The downloaded package failed one of the checks listed under *App Store apps*; the message names the check. Nothing was changed. Not counted as a failure |
+| `<App> was open; the user chose Later` | The user chose **Later** in the update prompt. Not counted as a failure |
+| `<App> was open and nobody answered the update prompt within 10 minutes` | Nobody answered the prompt. Not counted as a failure |
+| `<App> was open and the agent could not ask the user to quit it…` | The prompt could not be shown or gave no answer; the message may add the reason. Not counted as a failure |
+| `<App> was open and the request to quit it failed: …` | The agent could not run the request to quit the app as the logged-in user. Not counted as a failure |
+| `<App> was still open 60 seconds after the user chose to quit it` | The app did not quit, for example because it was waiting for the user to save a document, or because the user did not allow the request to control it. Not counted as a failure |
+| `<App> was opened again before the update could be installed` | The app was started again after it quit. Not counted as a failure |
+| `… changed after the update started; nothing was changed` or `… changed while it was being replaced; nothing was changed` | The app in `/Applications` was moved or replaced during the run. Not counted as a failure |
+| `… changed while it was being replaced; the app that was there was moved back to …` or `… is kept in …` | The app in `/Applications` was replaced at the moment of the swap and the agent could not undo the swap; the message says where the app it found there is now. Counted as a failed run |
+| `the new version did not pass its checks after it was put in place …` | The agent put back the previous version, or, when it could not, the message says which `kept-` folder holds the previous version. Counted as a failed run |
+| `the agent could not install the App Store package: …` | An unexpected error before the app was replaced; nothing in `/Applications` changed. Not counted as a failure |
+| `the run was stopped before the update was put in place` | The patch run was stopped while the agent was preparing the install; nothing in `/Applications` changed. Once the swap has started the agent finishes it and its checks, even if the run is stopped. Not counted as a failure |
+| `the patch run's time limit was reached before this app was updated` or `… before the update was put in place` | The patch run hit its time limit (for example during a long download) before this app was updated; nothing in `/Applications` changed. Run the patch again. Not counted as a failure |
+| `the App Store download collector had already stopped; …` | The part of the agent that keeps a copy of the download stops after 40 minutes; the download took longer, or it failed. Not counted as a failure |
 | `no App Store ID; update via the App Store` | The agent could not read the app's App Store ID |
 | `App Store update requires macOS …` | The newer version needs a later macOS than the Mac runs |
 | `App Store version check is low confidence for this app` | Apple's answer may describe another platform's version, so the app is not treated as outdated |
