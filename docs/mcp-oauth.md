@@ -193,6 +193,31 @@ wall-clock expiry behavior remain untested. Refer to the
 [official Codex MCP configuration documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 for CLI connection configuration; the test observations above come from local runs.
 
+#### Boundary review and natural-expiry soak
+
+Follow-up regressions verify that refresh scope comparison is set-based: changing
+scope order or whitespace does not change the requested permissions. Actual
+scope changes still require fresh consent. Token requests accept only the
+advertised public-client authentication method (`none`), with `client_id` in the
+form. Unsupported Authorization headers or missing client IDs are rejected before
+any replay-related storage changes. Tests verify that a request attributed to a
+different client cannot invalidate another connection's refresh family.
+
+The MCP race suite and full server checks are rerun for these changes. Real Codex
+and Claude Code renewal checks are repeated against the updated test binary.
+A separate Inspector soak waits for normal one-hour access-token expiry, without
+altering expiry timestamps or shortening the token lifetime, then verifies an old
+token receives 401 and the client rotates both credentials and calls a tool.
+The server was restarted with the boundary fixes during the wait, preserving the
+database and grant. The soak is still in progress; do not count it as passed until
+its completion record is inspected.
+
+Claude Desktop's remote connector remains outside this localhost acceptance
+setup. [Anthropic's network requirements](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
+state that remote connectors originate in its cloud. A local Desktop extension
+or a separately approved publicly reachable test deployment would be a distinct
+acceptance configuration; neither is claimed as tested here.
+
 Migration 69 down removes managed clients and activity, revokes/removes renewable
 grants, and removes refresh storage and last-use timestamps. Back up before
 rollback. Existing one-hour grants for environment clients remain compatible

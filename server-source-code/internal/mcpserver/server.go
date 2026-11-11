@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,6 +90,12 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	st := s.storage(r)
 	p := s.provider(st)
 	st.requestClient = r.PostForm.Get("client_id")
+	// Registered clients are public: only the advertised "none" authentication
+	// method is supported. Resolve the client before any replay side effects.
+	if st.requestClient == "" || r.Header.Get("Authorization") != "" {
+		fail(w, 400, "invalid_client")
+		return
+	}
 	grantType := r.PostForm.Get("grant_type")
 	resourceOK := validResource(r.PostForm, st.resource)
 	// RFC 8707 allows refresh to omit resource and inherit the original audience.
@@ -126,7 +133,7 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep a fixed 30-day grant lifetime, even when the library rotates tokens.
 	// Reject scope changes rather than silently ignoring a refresh scope request.
-	if grantType == "refresh_token" && r.PostForm.Get("scope") != "" && r.PostForm.Get("scope") != strings.Join(ar.GetGrantedScopes(), " ") {
+	if grantType == "refresh_token" && r.PostForm.Get("scope") != "" && !sameScopes(strings.Fields(r.PostForm.Get("scope")), ar.GetGrantedScopes()) {
 		p.WriteAccessError(r.Context(), w, ar, fosite.ErrInvalidScope)
 		return
 	}
@@ -166,4 +173,13 @@ func (s *Server) Revoke(w http.ResponseWriter, r *http.Request) {
 	p := s.provider(st)
 	err := p.NewRevocationRequest(r.Context(), r)
 	p.WriteRevocationResponse(r.Context(), w, err)
+}
+
+// Scope values are sets; ordering and repeated whitespace carry no meaning.
+func sameScopes(a, b []string) bool {
+	a = slices.Clone(a)
+	b = slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }

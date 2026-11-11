@@ -222,3 +222,38 @@ func TestOAuthClientAutomaticRefreshAndMCP(t *testing.T) {
 		t.Fatal("client renewed revoked connection")
 	}
 }
+
+func TestRefreshScopeOrderIsNotSignificant(t *testing.T) {
+	f := newFixture(t)
+	pair := f.pair()
+	out := f.refresh(pair.Refresh, func(v url.Values) { v.Set("scope", OfflineAccess+" "+PackagesRead+" "+HostsRead) })
+	if out.Code != 200 {
+		t.Fatalf("Equivalent scope set rejected: %d", out.Code)
+	}
+}
+
+func TestForeignBasicClientCannotRevokeRefreshFamily(t *testing.T) {
+	f := newFixture(t)
+	pair := f.pair()
+	out := f.refresh(pair.Refresh, nil)
+	if out.Code != 200 {
+		t.Fatal(out.Body.String())
+	}
+	var next tokenPair
+	if err := json.Unmarshal(out.Body.Bytes(), &next); err != nil {
+		t.Fatal(err)
+	}
+	f.s.config.Clients = append(f.s.config.Clients, Client{ID: "other", Name: "Other", RedirectURIs: []string{"http://127.0.0.1:8089/callback"}})
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {pair.Refresh}, "resource": {f.s.config.Issuer + Endpoint}}
+	req := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth("other", "")
+	out = httptest.NewRecorder()
+	f.s.Token(out, req)
+	if out.Code == 200 {
+		t.Fatal("foreign client accepted")
+	}
+	if out = f.refresh(next.Refresh, nil); out.Code != 200 {
+		t.Fatal("foreign basic client revoked unrelated connection")
+	}
+}
