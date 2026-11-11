@@ -201,9 +201,14 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	}
 	missing := missingKeys(items, hits)
 	st.cacheHits = st.total - len(missing)
-	if len(missing) > 0 || len(m.unknownChangelogCVEs(ctx, q, items, now)) > 0 {
+	if len(missing) > 0 {
 		if err := m.fetchLocked(ctx, d, p.Host, items, hits, truncated, now, &st); err != nil {
 			return st, err
+		}
+	}
+	if ids := m.unknownChangelogCVEs(ctx, q, items, now); len(ids) > 0 {
+		if c, err := m.api.credential(m.licenceDoc(ctx, p.Host), p.Host); err == nil {
+			st.sent += m.enrich(ctx, q, c, ids)
 		}
 	}
 	_ = q.PruneVulnMatchCache(ctx, ts(now.Add(-2*matchCacheTTL)))
@@ -284,8 +289,8 @@ func acquireFetchLock(ctx context.Context, d *database.DB, wait time.Duration) (
 	}
 }
 
-// fetchLocked serialises cveapi fetches and changelog enrichment per context and re-reads both caches under the lock,
-// so hosts scanning together send each item and each CVE id once. Each batch is stored as it arrives.
+// fetchLocked serialises cveapi match fetches per context and re-reads the cache under the lock,
+// so hosts scanning together send each item once. Each batch is stored as it arrives.
 func (m *matcher) fetchLocked(ctx context.Context, d *database.DB, host string, items []plannedItem, hits map[string][]cachedHit, truncated map[string]bool, now time.Time, st *matchStats) error {
 	lock, err := acquireFetchLock(ctx, d, fetchLockWait)
 	if err != nil {
@@ -307,28 +312,13 @@ func (m *matcher) fetchLocked(ctx context.Context, d *database.DB, host string, 
 			st.cacheHits++
 		}
 	}
-	var cred credential
-	var credErr error
-	credOnce := false
-	getCred := func() (credential, error) {
-		if !credOnce {
-			cred, credErr = m.api.credential(m.licenceDoc(ctx, host), host)
-			credOnce = true
-		}
-		return cred, credErr
-	}
 	if miss := missingKeys(items, hits); len(miss) > 0 {
-		c, err := getCred()
+		c, err := m.api.credential(m.licenceDoc(ctx, host), host)
 		if err != nil {
 			return err
 		}
 		if err := m.fetchMissing(ctx, q, miss, hits, truncated, c, st); err != nil {
 			return err
-		}
-	}
-	if ids := m.unknownChangelogCVEs(ctx, q, items, now); len(ids) > 0 {
-		if c, err := getCred(); err == nil {
-			st.sent += m.enrich(ctx, q, c, ids)
 		}
 	}
 	return nil
@@ -379,8 +369,84 @@ func (m *matcher) unknownChangelogCVEs(ctx context.Context, q *db.Queries, items
 	return out
 }
 
-// enrich looks up each CVE id through /v1/search (one id per request, cveapi has no id list filter) and stores the projection; ids it cannot find get a stub.
-func (m *matcher) enrich(ctx context.Context, q *db.Queries, cred credential, ids []string) int {
+type cveStore interface {
+	UpsertVulnCve(ctx context.Context, arg db.UpsertVulnCveParams) error
+	TouchVulnCveStubs(ctx context.Context, ids []string) error
+}
+
+// enrich runs outside the fetch lock: concurrent scans may look up the same ids, which the upserts make harmless.
+func (m *matcher) enrich(ctx context.Context, q cveStore, cred credential, ids []string) int {
+	valid := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if cveIDPattern.MatchString(id) {
+			valid = append(valid, id)
+		}
+	}
+	for start := 0; start < len(valid) && ctx.Err() == nil; start += maxSearchIDs {
+		chunk := valid[start:min(start+maxSearchIDs, len(valid))]
+		err := m.enrichBatch(ctx, q, cred, chunk)
+		if errors.Is(err, errIDsUnsupported) {
+			m.enrichEach(ctx, q, cred, valid[start:])
+			break
+		}
+		if err != nil {
+			m.log.Warn("vuln: cve batch enrichment failed", "ids", len(chunk), "error", err)
+		}
+	}
+	return len(ids)
+}
+
+// enrichBatch stores each answer as it arrives and halves a batch whose answer is over the response cap.
+func (m *matcher) enrichBatch(ctx context.Context, q cveStore, cred credential, ids []string) error {
+	docs, err := m.api.searchIDs(ctx, cred, ids)
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+		docs, err = m.api.searchIDs(ctx, cred, ids)
+	}
+	if errors.Is(err, errResponseTooLarge) {
+		if len(ids) == 1 {
+			m.log.Warn("vuln: cveapi answer for one cve is over the response cap", "cve", ids[0])
+			return nil
+		}
+		half := len(ids) / 2
+		if err := m.enrichBatch(ctx, q, cred, ids[:half]); err != nil {
+			return err
+		}
+		return m.enrichBatch(ctx, q, cred, ids[half:])
+	}
+	if err != nil {
+		return err
+	}
+	m.storeEnriched(ctx, q, ids, docs)
+	return nil
+}
+
+func (m *matcher) storeEnriched(ctx context.Context, q cveStore, ids []string, docs map[string]json.RawMessage) {
+	var missing []string
+	for _, id := range ids {
+		doc, ok := docs[id]
+		if !ok {
+			missing = append(missing, id)
+			continue
+		}
+		if err := q.UpsertVulnCve(ctx, cveParams(id, doc)); err != nil {
+			m.log.Warn("vuln: store enriched cve", "cve", id, "error", err)
+		}
+	}
+	if len(missing) > 0 {
+		if err := q.TouchVulnCveStubs(ctx, missing); err != nil {
+			m.log.Warn("vuln: store cve stubs", "error", err)
+		}
+	}
+}
+
+// enrichEach is the per-id fallback for a cveapi without the ids filter.
+func (m *matcher) enrichEach(ctx context.Context, q cveStore, cred credential, ids []string) {
 	type res struct {
 		id  string
 		doc json.RawMessage
@@ -444,7 +510,6 @@ func (m *matcher) enrich(ctx context.Context, q *db.Queries, cred credential, id
 	if n := failed.Load(); n > 0 {
 		m.log.Warn("vuln: cve enrichment requests failed", "failed", n, "requested", len(ids))
 	}
-	return len(ids)
 }
 
 func readCache(ctx context.Context, q *db.Queries, keys []string, now time.Time) (map[string][]cachedHit, map[string]bool, error) {

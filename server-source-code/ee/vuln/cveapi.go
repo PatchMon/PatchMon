@@ -19,9 +19,12 @@ const (
 	maxMatchItems    = 200
 	maxResponseBytes = 8 << 20
 	maxVulnsPerItem  = 200
+	maxSearchIDs     = 500
 )
 
 var errResponseTooLarge = errors.New("cveapi response is over the size cap")
+
+var errIDsUnsupported = errors.New("cveapi does not support the ids search filter")
 
 var errNoCredentials = errors.New("no cveapi credentials: set CVEAPI_API_KEY or activate an online licence with the pmvas module")
 
@@ -171,6 +174,51 @@ func (c *cveapiClient) searchID(ctx context.Context, cred credential, id string)
 		}
 	}
 	return nil, nil
+}
+
+// searchIDs returns the projection of each CVE id cveapi knows, keyed by id, through one /v1/search request.
+func (c *cveapiClient) searchIDs(ctx context.Context, cred credential, ids []string) (map[string]json.RawMessage, error) {
+	body := map[string]any{"ids": ids, "fields": append([]string{"id"}, c.fields(cred)...)}
+	var out struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if err := c.do(ctx, cred, http.MethodPost, "/v1/search", body, &out); err != nil {
+		if idsRejected(err) {
+			return nil, errIDsUnsupported
+		}
+		return nil, err
+	}
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	docs := make(map[string]json.RawMessage, len(out.Results))
+	for _, r := range out.Results {
+		var head struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(r, &head) == nil && want[head.ID] {
+			docs[head.ID] = r
+		}
+	}
+	return docs, nil
+}
+
+// idsRejected matches the 400 a cveapi without the ids filter gives for the unknown body field.
+func idsRejected(err error) bool {
+	var ae *apiError
+	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
+		return false
+	}
+	var body struct {
+		Error   string `json:"error"`
+		Field   string `json:"field"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal([]byte(ae.Body), &body) != nil || body.Error != "invalid_request" {
+		return false
+	}
+	return body.Field == "body" && strings.Contains(body.Message, `unknown field "ids"`)
 }
 
 func (c *cveapiClient) do(ctx context.Context, cred credential, method, path string, in, out any) error {
