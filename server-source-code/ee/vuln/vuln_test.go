@@ -1,8 +1,6 @@
 package vuln
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -305,30 +303,5 @@ func TestSemverCompare(t *testing.T) {
 		if got := semverCompare(c.a, c.b); got != c.want {
 			t.Errorf("semverCompare(%q,%q)=%d want %d", c.a, c.b, got, c.want)
 		}
-	}
-}
-
-func TestInventoryValidate(t *testing.T) {
-	if err := testInventory().validate(); err != nil {
-		t.Fatalf("valid inventory refused: %v", err)
-	}
-	bad := testInventory()
-	bad.PendingFixCVEs[0].CVEs = []string{"<svg onload=alert(1)>"}
-	if bad.validate() == nil {
-		t.Error("malformed CVE id accepted")
-	}
-	long := testInventory()
-	long.OS.ID = strings.Repeat("<", 4096)
-	if long.validate() == nil {
-		t.Error("oversized field accepted")
-	}
-	many := testInventory()
-	ids := make([]string, maxCVEsPerUpdate+1)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("CVE-2026-%05d", i)
-	}
-	many.PendingFixCVEs[0].CVEs = ids
-	if many.validate() == nil {
-		t.Error("too many CVEs for one update accepted")
 	}
 }

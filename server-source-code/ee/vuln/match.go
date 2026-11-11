@@ -125,11 +125,11 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	if err != nil {
 		return st, fmt.Errorf("load inventory: %w", err)
 	}
-	var inv Inventory
-	if err := json.Unmarshal(row.Inventory, &inv); err != nil {
+	inv, err := unmarshalInventory(row.Inventory)
+	if err != nil {
 		return st, fmt.Errorf("decode inventory: %w", err)
 	}
-	items := planItems(&inv)
+	items := planItems(inv)
 	st.total = len(items)
 	keys := make([]string, len(items))
 	for i, it := range items {
@@ -194,7 +194,7 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			ks.candidateCVEs++
 		}
 	}
-	superseded, err := m.persist(ctx, d, p.HostID, p.ScanID, &inv, rows, ks, now)
+	superseded, err := m.persist(ctx, d, p.HostID, p.ScanID, inv, rows, ks, now)
 	if err != nil {
 		return st, err
 	}

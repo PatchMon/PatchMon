@@ -130,12 +130,8 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusRequestEntityTooLarge, "Inventory is too large")
 		return
 	}
-	var inv Inventory
-	if err := json.Unmarshal(raw, &inv); err != nil || inv.Schema != 1 {
-		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload")
-		return
-	}
-	if err := inv.validate(); err != nil {
+	inv, raw, err := decodeInventory(raw)
+	if err != nil {
 		handler.Error(w, http.StatusBadRequest, "Invalid inventory payload: "+err.Error())
 		return
 	}
