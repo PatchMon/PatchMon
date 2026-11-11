@@ -451,7 +451,7 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 		fam := compareFamily(it.family)
 		matched := map[string]bool{}
 		for _, h := range hits[it.key] {
-			if it.macOS && it.kind == "cpe" && (h.NotMacOS || h.Range == "*") {
+			if it.macOS && it.kind == "cpe" && (h.NotMacOS || (h.Range == "*" && it.role == roleApplication)) {
 				continue
 			}
 			matched[h.ID] = true

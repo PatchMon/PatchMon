@@ -59,7 +59,7 @@ func TestClassifyMacOS(t *testing.T) {
 			{ID: "CVE-2009-3", Range: "*"},
 		},
 		opensslCPE: {{ID: "CVE-2026-4", Fixed: []string{"3.4.1"}, Range: "<3.4.1"}},
-		curlCPE:    {{ID: "CVE-2026-5", Fixed: []string{"8.12.0"}, Range: "<8.12.0"}, {ID: "CVE-2026-6", Range: "=8.11.0"}},
+		curlCPE:    {{ID: "CVE-2026-5", Fixed: []string{"8.12.0"}, Range: "<8.12.0"}, {ID: "CVE-2026-6", Range: "=8.11.0"}, {ID: "CVE-2026-9", Range: "*"}},
 		macCPE:     {{ID: "CVE-2026-7", Fixed: []string{"26.7"}, Range: ">=26.0, <26.7"}},
 	}
 	rows := classify(planItems(macInventory()), hits, "", nil)
@@ -67,7 +67,7 @@ func TestClassifyMacOS(t *testing.T) {
 	for _, r := range rows {
 		status[r.CVE] = r
 	}
-	want := map[string]string{"CVE-2026-1": statusFixable, "CVE-2026-4": statusFixable, "CVE-2026-5": statusNoFix, "CVE-2026-6": statusNoFix, "CVE-2026-7": statusFixable}
+	want := map[string]string{"CVE-2026-1": statusFixable, "CVE-2026-4": statusFixable, "CVE-2026-5": statusNoFix, "CVE-2026-6": statusNoFix, "CVE-2026-7": statusFixable, "CVE-2026-9": statusNoFix}
 	if len(status) != len(want) {
 		t.Fatalf("rows %+v", rows)
 	}
@@ -109,6 +109,7 @@ func TestNotMacOS(t *testing.T) {
 		{"hardware platform", matchHit{RequiresOS: true, Platforms: []string{"cpe:2.3:h:apple:macbook_pro:-:*:*:*:*:*:*:*"}}, false},
 		{"no criteria", matchHit{}, false},
 		{"non-OS target", matchHit{Criteria: []string{"cpe:2.3:a:nodejs:undici:*:*:*:*:*:node.js:*:*"}}, false},
+		{"criteria list at the cap", matchHit{Criteria: []string{"cpe:2.3:a:zoom:workplace:1:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:2:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:3:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:4:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:5:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:6:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:7:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:8:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:9:*:*:*:*:windows:*:*", "cpe:2.3:a:zoom:workplace:10:*:*:*:*:windows:*:*"}}, false},
 		{"platform list at the cap", matchHit{RequiresOS: true, Platforms: []string{"cpe:2.3:o:microsoft:windows_10:-", "cpe:2.3:o:microsoft:windows_11:-", "cpe:2.3:o:microsoft:windows_7:-", "cpe:2.3:o:microsoft:windows_8:-", "cpe:2.3:o:microsoft:windows_8.1:-", "cpe:2.3:o:microsoft:windows_server_2016:-", "cpe:2.3:o:microsoft:windows_server_2019:-", "cpe:2.3:o:microsoft:windows_server_2022:-", "cpe:2.3:o:microsoft:windows_server_2025:-", "cpe:2.3:o:microsoft:windows_xp:-"}}, false},
 	}
 	for _, c := range cases {
