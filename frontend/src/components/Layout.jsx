@@ -18,6 +18,7 @@ import {
 	Link2,
 	ListChecks,
 	ListTodo,
+	Lock,
 	LogOut,
 	Menu,
 	Network,
@@ -231,6 +232,7 @@ const Layout = ({ children }) => {
 		canManageSettings,
 		canManageLicense,
 		hasPermission,
+		hasModule,
 	} = useAuth();
 	const { settings: publicSettings, isLoading: publicSettingsLoading } =
 		useSettings();
@@ -429,6 +431,7 @@ const Layout = ({ children }) => {
 					name: "Vulnerabilities",
 					href: "/vulnerabilities",
 					icon: ShieldAlert,
+					module: "pmvas",
 					children: [
 						{
 							name: "Overview",
@@ -1258,6 +1261,12 @@ const Layout = ({ children }) => {
 																	Beta
 																</span>
 															)}
+															{subItem.module && !hasModule(subItem.module) && (
+																<Lock
+																	className="h-3 w-3 shrink-0"
+																	aria-label="Not licensed"
+																/>
+															)}
 															{subItem.showUpgradeIcon && (
 																<UpgradeNotificationIcon className="h-3 w-3" />
 															)}
@@ -1458,6 +1467,12 @@ const Layout = ({ children }) => {
 															<span className="text-[10px] bg-blue-50 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 px-1 py-px rounded font-medium leading-tight">
 																Beta
 															</span>
+														)}
+														{subItem.module && !hasModule(subItem.module) && (
+															<Lock
+																className="h-3 w-3 shrink-0"
+																aria-label="Not licensed"
+															/>
 														)}
 														{subItem.children && (
 															<ChevronDown
