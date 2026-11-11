@@ -966,6 +966,7 @@ type VulnHostState struct {
 	KernelCvesRunning   int32              `json:"kernel_cves_running"`
 	KernelCvesCandidate int32              `json:"kernel_cves_candidate"`
 	LastScanAt          pgtype.Timestamptz `json:"last_scan_at"`
+	Unconfirmed         int32              `json:"unconfirmed"`
 }
 
 type VulnInventory struct {
@@ -976,6 +977,11 @@ type VulnInventory struct {
 	Inventory    []byte             `json:"inventory"`
 }
 
+type VulnManualRequest struct {
+	HostID      string             `json:"host_id"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+}
+
 type VulnMatchCache struct {
 	ItemKey   string             `json:"item_key"`
 	Kind      string             `json:"kind"`
@@ -983,6 +989,7 @@ type VulnMatchCache struct {
 	Hits      []byte             `json:"hits"`
 	Total     int32              `json:"total"`
 	FetchedAt pgtype.Timestamptz `json:"fetched_at"`
+	Truncated bool               `json:"truncated"`
 }
 
 type VulnRiskHistory struct {
@@ -994,17 +1001,18 @@ type VulnRiskHistory struct {
 }
 
 type VulnScan struct {
-	ID         string             `json:"id"`
-	HostID     string             `json:"host_id"`
-	Trigger    string             `json:"trigger"`
-	Status     string             `json:"status"`
-	StartedAt  pgtype.Timestamptz `json:"started_at"`
-	FinishedAt pgtype.Timestamptz `json:"finished_at"`
-	ItemsTotal int32              `json:"items_total"`
-	ItemsSent  int32              `json:"items_sent"`
-	CacheHits  int32              `json:"cache_hits"`
-	CvesFound  int32              `json:"cves_found"`
-	Error      *string            `json:"error"`
+	ID              string             `json:"id"`
+	HostID          string             `json:"host_id"`
+	Trigger         string             `json:"trigger"`
+	Status          string             `json:"status"`
+	StartedAt       pgtype.Timestamptz `json:"started_at"`
+	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
+	ItemsTotal      int32              `json:"items_total"`
+	ItemsSent       int32              `json:"items_sent"`
+	CacheHits       int32              `json:"cache_hits"`
+	CvesFound       int32              `json:"cves_found"`
+	Error           *string            `json:"error"`
+	ItemsUnanswered int32              `json:"items_unanswered"`
 }
 
 type VulnScanRequest struct {

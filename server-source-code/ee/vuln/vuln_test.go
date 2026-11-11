@@ -143,9 +143,9 @@ func TestClassify(t *testing.T) {
 		"CVE-2026-1":     statusFixable,
 		"CVE-2026-2":     statusFixable,
 		"CVE-2026-3":     statusNoFix,
-		"CVE-2026-4":     statusNoFix,
+		"CVE-2026-4":     statusUnconfirmed,
 		"CVE-2026-10":    statusRebootRequired,
-		"CVE-2026-11":    statusNoFix,
+		"CVE-2026-11":    statusUnconfirmed,
 		"CVE-2022-32149": statusFixable,
 	}
 	for k, v := range want {
@@ -240,17 +240,6 @@ func TestSourceVersionPURL(t *testing.T) {
 	}
 }
 
-func TestCandidateKernelPURL(t *testing.T) {
-	running := Package{Name: "linux-image-6.8.0-142-generic", Version: "6.8.0-142.142", PURL: "pkg:deb/ubuntu/linux-image-6.8.0-142-generic@6.8.0-142.142?arch=arm64&distro=noble"}
-	purl, name := candidateKernelPURL(running, "6.8.0-149.149")
-	if name != "linux-image-6.8.0-149-generic" || purl != "pkg:deb/ubuntu/linux-image-6.8.0-149-generic@6.8.0-149.149?arch=arm64&distro=noble" {
-		t.Fatalf("got %q %q", purl, name)
-	}
-	if p, _ := candidateKernelPURL(running, "6.8.0-142.142"); p != "" {
-		t.Fatal("same ABI needs no candidate item")
-	}
-}
-
 func TestActionNewCVEsAreDistinct(t *testing.T) {
 	cand := "1.1"
 	rows := []db.ListAllHostVulnerabilitiesRow{
@@ -265,5 +254,54 @@ func TestActionNewCVEsAreDistinct(t *testing.T) {
 	}
 	if sum != 3 || newSum != 2 {
 		t.Fatalf("impact sum %d, new sum %d", sum, newSum)
+	}
+}
+
+func TestOpenEndedAndKernelChangelog(t *testing.T) {
+	inv := testInventory()
+	inv.Kernel = Kernel{Running: "6.8.0-100-generic", Installed: []string{"6.8.0-100-generic"}}
+	inv.PendingFixCVEs = []PendingFix{
+		{Package: "libssl3t64", CandidateVersion: "3.0.13-0ubuntu3.16", CVEs: []string{"CVE-2026-31"}},
+		{Package: "linux-libc-dev", CandidateVersion: "6.8.0-149.149", CVEs: []string{"CVE-2026-41", "CVE-2026-42"}},
+		{Package: "linux-image-virtual", CandidateVersion: "6.8.0-149.149"},
+	}
+	items := planItems(inv)
+	hits := map[string][]cachedHit{
+		"pkg:deb/ubuntu/libssl3t64@3.0.13-0ubuntu3.4?distro=noble":   {{ID: "CVE-2026-31", Range: "*"}, {ID: "CVE-2026-32", Range: "*"}},
+		"pkg:deb/ubuntu/linux-image-6.8.0-100-generic@6.8.0-100.100": {{ID: "CVE-2026-41", Range: "*"}, {ID: "CVE-2026-43", Range: "*"}},
+	}
+	got := map[string]vulnRow{}
+	for _, r := range classify(items, hits, "") {
+		got[r.CVE] = r
+	}
+	want := map[string]string{"CVE-2026-31": statusFixable, "CVE-2026-32": statusUnconfirmed, "CVE-2026-41": statusFixable, "CVE-2026-42": statusFixable, "CVE-2026-43": statusUnconfirmed}
+	for id, st := range want {
+		if got[id].Status != st {
+			t.Errorf("%s: got %q want %q", id, got[id].Status, st)
+		}
+	}
+	if got["CVE-2026-42"].Source != "kernel" || got["CVE-2026-42"].Candidate != "6.8.0-149.149" {
+		t.Errorf("kernel changelog CVE: %+v", got["CVE-2026-42"])
+	}
+	if r := hostRisk([]vulnRow{{CVE: "X", Status: statusUnconfirmed}}, map[string]cveInfo{"X": {Severity: "critical"}}, true); r != 0 {
+		t.Errorf("unconfirmed rows must not add risk, got %v", r)
+	}
+}
+
+func TestSemverCompare(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"v1.2.3-rc1", "v1.2.3", -1},
+		{"1.25.6", "1.25.13", -1},
+		{"v29.1.5+incompatible", "29.2.0", -1},
+		{"go1.26.10", "1.26.10", 0},
+		{"1.0.0-alpha.2", "1.0.0-alpha.10", -1},
+	}
+	for _, c := range cases {
+		if got := semverCompare(c.a, c.b); got != c.want {
+			t.Errorf("semverCompare(%q,%q)=%d want %d", c.a, c.b, got, c.want)
+		}
 	}
 }

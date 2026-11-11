@@ -137,6 +137,7 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 								{SEVERITY_META[s].label}
 							</option>
 						))}
+						<option value="unknown">Unknown</option>
 					</select>
 					<select
 						className={SELECT_CLASS}

@@ -34,6 +34,17 @@ func (q *Queries) ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotPa
 	return count, err
 }
 
+const countVulnFullLookupsThisMonth = `-- name: CountVulnFullLookupsThisMonth :one
+SELECT COUNT(*) FROM vuln_cves WHERE full_fetched_at >= date_trunc('month', NOW())
+`
+
+func (q *Queries) CountVulnFullLookupsThisMonth(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countVulnFullLookupsThisMonth)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countVulnScannedHosts = `-- name: CountVulnScannedHosts :one
 SELECT COUNT(*) FROM vuln_host_state
 `
@@ -103,18 +114,20 @@ UPDATE vuln_scans SET
     items_sent = $3,
     cache_hits = $4,
     cves_found = $5,
-    error = $6
-WHERE id = $7
+    items_unanswered = $6,
+    error = $7
+WHERE id = $8
 `
 
 type FinishVulnScanParams struct {
-	Status     string  `json:"status"`
-	ItemsTotal int32   `json:"items_total"`
-	ItemsSent  int32   `json:"items_sent"`
-	CacheHits  int32   `json:"cache_hits"`
-	CvesFound  int32   `json:"cves_found"`
-	Error      *string `json:"error"`
-	ID         string  `json:"id"`
+	Status          string  `json:"status"`
+	ItemsTotal      int32   `json:"items_total"`
+	ItemsSent       int32   `json:"items_sent"`
+	CacheHits       int32   `json:"cache_hits"`
+	CvesFound       int32   `json:"cves_found"`
+	ItemsUnanswered int32   `json:"items_unanswered"`
+	Error           *string `json:"error"`
+	ID              string  `json:"id"`
 }
 
 func (q *Queries) FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error {
@@ -124,10 +137,22 @@ func (q *Queries) FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) 
 		arg.ItemsSent,
 		arg.CacheHits,
 		arg.CvesFound,
+		arg.ItemsUnanswered,
 		arg.Error,
 		arg.ID,
 	)
 	return err
+}
+
+const getLatestVulnScanID = `-- name: GetLatestVulnScanID :one
+SELECT id FROM vuln_scans WHERE host_id = $1 ORDER BY started_at DESC, id DESC LIMIT 1
+`
+
+func (q *Queries) GetLatestVulnScanID(ctx context.Context, hostID string) (string, error) {
+	row := q.db.QueryRow(ctx, getLatestVulnScanID, hostID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getVulnCve = `-- name: GetVulnCve :one
@@ -179,7 +204,7 @@ func (q *Queries) GetVulnInventory(ctx context.Context, hostID string) (VulnInve
 }
 
 const getVulnMatchCache = `-- name: GetVulnMatchCache :many
-SELECT item_key, status, hits, total FROM vuln_match_cache
+SELECT item_key, status, hits, total, truncated FROM vuln_match_cache
 WHERE item_key = ANY($1::text[]) AND fetched_at > $2
 `
 
@@ -189,10 +214,11 @@ type GetVulnMatchCacheParams struct {
 }
 
 type GetVulnMatchCacheRow struct {
-	ItemKey string `json:"item_key"`
-	Status  string `json:"status"`
-	Hits    []byte `json:"hits"`
-	Total   int32  `json:"total"`
+	ItemKey   string `json:"item_key"`
+	Status    string `json:"status"`
+	Hits      []byte `json:"hits"`
+	Total     int32  `json:"total"`
+	Truncated bool   `json:"truncated"`
 }
 
 func (q *Queries) GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error) {
@@ -209,6 +235,7 @@ func (q *Queries) GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCachePa
 			&i.Status,
 			&i.Hits,
 			&i.Total,
+			&i.Truncated,
 		); err != nil {
 			return nil, err
 		}
@@ -602,6 +629,7 @@ SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.
        COALESCE(s.reboot, 0)::int AS reboot, COALESCE(s.exposed, FALSE)::bool AS exposed,
        COALESCE(s.firewall_backend, '')::text AS firewall_backend, COALESCE(s.firewall_active, FALSE)::bool AS firewall_active,
        COALESCE(s.reboot_required, FALSE)::bool AS reboot_required, COALESCE(s.findings, 0)::int AS findings,
+       COALESCE(s.unconfirmed, 0)::int AS unconfirmed,
        COALESCE(s.kernel_running, '')::text AS kernel_running, COALESCE(s.kernel_candidate, '')::text AS kernel_candidate,
        COALESCE(s.kernel_cves_running, 0)::int AS kernel_cves_running, COALESCE(s.kernel_cves_candidate, 0)::int AS kernel_cves_candidate,
        s.last_scan_at
@@ -633,6 +661,7 @@ type ListVulnHostStatesRow struct {
 	FirewallActive      bool               `json:"firewall_active"`
 	RebootRequired      bool               `json:"reboot_required"`
 	Findings            int32              `json:"findings"`
+	Unconfirmed         int32              `json:"unconfirmed"`
 	KernelRunning       string             `json:"kernel_running"`
 	KernelCandidate     string             `json:"kernel_candidate"`
 	KernelCvesRunning   int32              `json:"kernel_cves_running"`
@@ -672,6 +701,7 @@ func (q *Queries) ListVulnHostStates(ctx context.Context) ([]ListVulnHostStatesR
 			&i.FirewallActive,
 			&i.RebootRequired,
 			&i.Findings,
+			&i.Unconfirmed,
 			&i.KernelRunning,
 			&i.KernelCandidate,
 			&i.KernelCvesRunning,
@@ -763,7 +793,7 @@ func (q *Queries) ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]L
 
 const listVulnScans = `-- name: ListVulnScans :many
 SELECT s.id, s.host_id, h.friendly_name AS hostname, s.trigger, s.status, s.started_at, s.finished_at,
-       s.items_total, s.items_sent, s.cache_hits, s.cves_found, s.error
+       s.items_total, s.items_sent, s.cache_hits, s.cves_found, s.items_unanswered, s.error
 FROM vuln_scans s
 JOIN hosts h ON h.id = s.host_id
 WHERE ($1::text IS NULL OR s.host_id = $1::text)
@@ -778,18 +808,19 @@ type ListVulnScansParams struct {
 }
 
 type ListVulnScansRow struct {
-	ID         string             `json:"id"`
-	HostID     string             `json:"host_id"`
-	Hostname   string             `json:"hostname"`
-	Trigger    string             `json:"trigger"`
-	Status     string             `json:"status"`
-	StartedAt  pgtype.Timestamptz `json:"started_at"`
-	FinishedAt pgtype.Timestamptz `json:"finished_at"`
-	ItemsTotal int32              `json:"items_total"`
-	ItemsSent  int32              `json:"items_sent"`
-	CacheHits  int32              `json:"cache_hits"`
-	CvesFound  int32              `json:"cves_found"`
-	Error      *string            `json:"error"`
+	ID              string             `json:"id"`
+	HostID          string             `json:"host_id"`
+	Hostname        string             `json:"hostname"`
+	Trigger         string             `json:"trigger"`
+	Status          string             `json:"status"`
+	StartedAt       pgtype.Timestamptz `json:"started_at"`
+	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
+	ItemsTotal      int32              `json:"items_total"`
+	ItemsSent       int32              `json:"items_sent"`
+	CacheHits       int32              `json:"cache_hits"`
+	CvesFound       int32              `json:"cves_found"`
+	ItemsUnanswered int32              `json:"items_unanswered"`
+	Error           *string            `json:"error"`
 }
 
 func (q *Queries) ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error) {
@@ -813,6 +844,7 @@ func (q *Queries) ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([
 			&i.ItemsSent,
 			&i.CacheHits,
 			&i.CvesFound,
+			&i.ItemsUnanswered,
 			&i.Error,
 		); err != nil {
 			return nil, err
@@ -823,6 +855,24 @@ func (q *Queries) ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockVulnFetch = `-- name: LockVulnFetch :exec
+SELECT pg_advisory_xact_lock(7243150917204553)
+`
+
+func (q *Queries) LockVulnFetch(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockVulnFetch)
+	return err
+}
+
+const lockVulnHost = `-- name: LockVulnHost :exec
+SELECT pg_advisory_xact_lock(hashtext('vuln-host:' || $1::text))
+`
+
+func (q *Queries) LockVulnHost(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, lockVulnHost, hostID)
+	return err
 }
 
 const lockVulnHostSlots = `-- name: LockVulnHostSlots :exec
@@ -893,6 +943,28 @@ type SetVulnCveFullDocParams struct {
 func (q *Queries) SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error {
 	_, err := q.db.Exec(ctx, setVulnCveFullDoc, arg.FullDoc, arg.ID)
 	return err
+}
+
+const setVulnManualRequest = `-- name: SetVulnManualRequest :exec
+INSERT INTO vuln_manual_requests (host_id, requested_at) VALUES ($1, NOW())
+ON CONFLICT (host_id) DO UPDATE SET requested_at = NOW()
+`
+
+func (q *Queries) SetVulnManualRequest(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, setVulnManualRequest, hostID)
+	return err
+}
+
+const takeVulnManualRequest = `-- name: TakeVulnManualRequest :one
+WITH d AS (DELETE FROM vuln_manual_requests WHERE host_id = $1 RETURNING requested_at)
+SELECT EXISTS (SELECT 1 FROM d WHERE requested_at > NOW() - INTERVAL '2 hours')::bool
+`
+
+func (q *Queries) TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, takeVulnManualRequest, hostID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const touchVulnCveStubs = `-- name: TouchVulnCveStubs :exec
@@ -1051,11 +1123,11 @@ func (q *Queries) UpsertVulnCve(ctx context.Context, arg UpsertVulnCveParams) er
 
 const upsertVulnHostState = `-- name: UpsertVulnHostState :exec
 INSERT INTO vuln_host_state (host_id, risk, cves, critical, high, medium, low, kev, fixable, no_fix, reboot,
-                             exposed, firewall_backend, firewall_active, reboot_required, findings,
+                             exposed, firewall_backend, firewall_active, reboot_required, findings, unconfirmed,
                              kernel_running, kernel_candidate, kernel_cves_running, kernel_cves_candidate, last_scan_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-        $12, $13, $14, $15, $16,
-        $17, $18, $19, $20, NOW())
+        $12, $13, $14, $15, $16, $17,
+        $18, $19, $20, $21, NOW())
 ON CONFLICT (host_id) DO UPDATE SET
     risk = EXCLUDED.risk,
     cves = EXCLUDED.cves,
@@ -1072,6 +1144,7 @@ ON CONFLICT (host_id) DO UPDATE SET
     firewall_active = EXCLUDED.firewall_active,
     reboot_required = EXCLUDED.reboot_required,
     findings = EXCLUDED.findings,
+    unconfirmed = EXCLUDED.unconfirmed,
     kernel_running = EXCLUDED.kernel_running,
     kernel_candidate = EXCLUDED.kernel_candidate,
     kernel_cves_running = EXCLUDED.kernel_cves_running,
@@ -1096,6 +1169,7 @@ type UpsertVulnHostStateParams struct {
 	FirewallActive      bool    `json:"firewall_active"`
 	RebootRequired      bool    `json:"reboot_required"`
 	Findings            int32   `json:"findings"`
+	Unconfirmed         int32   `json:"unconfirmed"`
 	KernelRunning       string  `json:"kernel_running"`
 	KernelCandidate     string  `json:"kernel_candidate"`
 	KernelCvesRunning   int32   `json:"kernel_cves_running"`
@@ -1120,6 +1194,7 @@ func (q *Queries) UpsertVulnHostState(ctx context.Context, arg UpsertVulnHostSta
 		arg.FirewallActive,
 		arg.RebootRequired,
 		arg.Findings,
+		arg.Unconfirmed,
 		arg.KernelRunning,
 		arg.KernelCandidate,
 		arg.KernelCvesRunning,
@@ -1156,22 +1231,24 @@ func (q *Queries) UpsertVulnInventory(ctx context.Context, arg UpsertVulnInvento
 }
 
 const upsertVulnMatchCache = `-- name: UpsertVulnMatchCache :exec
-INSERT INTO vuln_match_cache (item_key, kind, status, hits, total, fetched_at)
-SELECT unnest($1::text[]), unnest($2::text[]), unnest($3::text[]), unnest($4::jsonb[]), unnest($5::int[]), NOW()
+INSERT INTO vuln_match_cache (item_key, kind, status, hits, total, truncated, fetched_at)
+SELECT unnest($1::text[]), unnest($2::text[]), unnest($3::text[]), unnest($4::jsonb[]), unnest($5::int[]), unnest($6::bool[]), NOW()
 ON CONFLICT (item_key) DO UPDATE SET
     kind = EXCLUDED.kind,
     status = EXCLUDED.status,
     hits = EXCLUDED.hits,
     total = EXCLUDED.total,
+    truncated = EXCLUDED.truncated,
     fetched_at = NOW()
 `
 
 type UpsertVulnMatchCacheParams struct {
-	Keys     []string `json:"keys"`
-	Kinds    []string `json:"kinds"`
-	Statuses []string `json:"statuses"`
-	Hits     [][]byte `json:"hits"`
-	Totals   []int32  `json:"totals"`
+	Keys      []string `json:"keys"`
+	Kinds     []string `json:"kinds"`
+	Statuses  []string `json:"statuses"`
+	Hits      [][]byte `json:"hits"`
+	Totals    []int32  `json:"totals"`
+	Truncated []bool   `json:"truncated"`
 }
 
 func (q *Queries) UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchCacheParams) error {
@@ -1181,6 +1258,7 @@ func (q *Queries) UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchC
 		arg.Statuses,
 		arg.Hits,
 		arg.Totals,
+		arg.Truncated,
 	)
 	return err
 }

@@ -23,9 +23,10 @@ const (
 var errNoCredentials = errors.New("no cveapi credentials: set CVEAPI_API_KEY or activate an online licence with the pmvas module")
 
 type cveapiClient struct {
-	base   string
-	apiKey string
-	http   *http.Client
+	base      string
+	apiKey    string
+	sharedKey bool
+	http      *http.Client
 }
 
 func newCVEAPIClient() *cveapiClient {
@@ -34,9 +35,10 @@ func newCVEAPIClient() *cveapiClient {
 		base = defaultCVEAPIURL
 	}
 	return &cveapiClient{
-		base:   base,
-		apiKey: strings.TrimSpace(os.Getenv("CVEAPI_API_KEY")),
-		http:   &http.Client{Timeout: 60 * time.Second},
+		base:      base,
+		apiKey:    strings.TrimSpace(os.Getenv("CVEAPI_API_KEY")),
+		sharedKey: strings.EqualFold(strings.TrimSpace(os.Getenv("CVEAPI_SHARED_KEY")), "true"),
+		http:      &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -45,11 +47,12 @@ type credential struct {
 	licence bool
 }
 
-func (c *cveapiClient) credential(licenceDoc string) (credential, error) {
+// credential picks the licence document, else the API key; a named context (multi-context) only gets the shared key when CVEAPI_SHARED_KEY=true.
+func (c *cveapiClient) credential(licenceDoc, host string) (credential, error) {
 	if licenceDoc != "" && strings.HasPrefix(c.base, "https://") {
 		return credential{header: "PMLIC " + licenceDoc, licence: true}, nil
 	}
-	if c.apiKey != "" {
+	if c.apiKey != "" && (host == "" || c.sharedKey) {
 		return credential{header: "Bearer " + c.apiKey}, nil
 	}
 	return credential{}, errNoCredentials

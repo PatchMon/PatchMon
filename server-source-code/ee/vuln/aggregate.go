@@ -35,7 +35,7 @@ type cveAgg struct {
 	pkgSet         map[string]bool
 }
 
-var statusRank = map[string]int{statusFixable: 3, statusRebootRequired: 2, statusNoFix: 1}
+var statusRank = map[string]int{statusFixable: 4, statusRebootRequired: 3, statusNoFix: 2, statusUnconfirmed: 1}
 
 func aggregateCVEs(rows []db.ListAllHostVulnerabilitiesRow) []*cveAgg {
 	by := map[string]*cveAgg{}
@@ -115,6 +115,8 @@ type packageAgg struct {
 	FixVersion  *string  `json:"fix_version"`
 	Fixable     int      `json:"fixable"`
 	NoFix       int      `json:"no_fix"`
+	Unconfirmed int      `json:"unconfirmed"`
+	unconf      map[string]bool
 	cves        map[string]string
 	hosts       map[string]bool
 	bins        map[string]bool
@@ -136,15 +138,19 @@ func aggregatePackages(rows []db.ListAllHostVulnerabilitiesRow) []*packageAgg {
 		k := packageKey(r)
 		p := by[k]
 		if p == nil {
-			p = &packageAgg{Name: k, Binaries: []string{}, MaxSeverity: "unknown", cves: map[string]string{}, hosts: map[string]bool{}, bins: map[string]bool{}, fixable: map[string]bool{}, noFix: map[string]bool{}, kev: map[string]bool{}}
+			p = &packageAgg{Name: k, Binaries: []string{}, MaxSeverity: "unknown", cves: map[string]string{}, hosts: map[string]bool{}, bins: map[string]bool{}, fixable: map[string]bool{}, noFix: map[string]bool{}, kev: map[string]bool{}, unconf: map[string]bool{}}
 			by[k] = p
 		}
-		p.cves[r.CveID] = r.Severity
 		p.hosts[r.HostID] = true
 		if !p.bins[r.PackageName] {
 			p.bins[r.PackageName] = true
 			p.Binaries = append(p.Binaries, r.PackageName)
 		}
+		if r.Status == statusUnconfirmed {
+			p.unconf[r.CveID] = true
+			continue
+		}
+		p.cves[r.CveID] = r.Severity
 		switch r.Status {
 		case statusFixable, statusRebootRequired:
 			p.fixable[r.CveID] = true
@@ -185,6 +191,11 @@ func aggregatePackages(rows []db.ListAllHostVulnerabilitiesRow) []*packageAgg {
 			}
 		}
 		p.Fixable = len(p.fixable)
+		for id := range p.unconf {
+			if _, ok := p.cves[id]; !ok {
+				p.Unconfirmed++
+			}
+		}
 		slices.Sort(p.Binaries)
 		out = append(out, p)
 	}
@@ -204,12 +215,15 @@ func aggregatePackages(rows []db.ListAllHostVulnerabilitiesRow) []*packageAgg {
 }
 
 type actionImpact struct {
-	CVEs       int `json:"cves"`
-	NewCVEs    int `json:"new_cves"`
-	KernelCVEs int `json:"kernel_cves"`
-	Critical   int `json:"critical"`
-	KEV        int `json:"kev"`
-	Hosts      int `json:"hosts"`
+	CVEs          int `json:"cves"`
+	NewCVEs       int `json:"new_cves"`
+	NewKEV        int `json:"new_kev"`
+	NewCritical   int `json:"new_critical"`
+	KernelCVEs    int `json:"kernel_cves"`
+	NewKernelCVEs int `json:"new_kernel_cves"`
+	Critical      int `json:"critical"`
+	KEV           int `json:"kev"`
+	Hosts         int `json:"hosts"`
 }
 
 type action struct {
@@ -225,6 +239,7 @@ type action struct {
 	CanPatch bool         `json:"can_patch"`
 	exposed  bool
 	allCVEs  []string
+	cveInfo  map[string]db.ListAllHostVulnerabilitiesRow
 }
 
 type actionGroup struct {
@@ -254,13 +269,18 @@ func (g *actionGroup) add(r db.ListAllHostVulnerabilitiesRow) {
 	} else if r.FixedVersion != nil {
 		target = *r.FixedVersion
 	}
-	if target != "" && (g.maxFixed == "" || compareVersions("deb", target, g.maxFixed) > 0) {
+	fam := "deb"
+	if r.Source == "unmanaged" {
+		fam = "golang"
+	}
+	if target != "" && (g.maxFixed == "" || compareVersions(fam, target, g.maxFixed) > 0) {
 		g.maxFixed = target
 	}
 }
 
 func (g *actionGroup) build(id, kind string) action {
 	a := action{ID: id, Kind: kind, Hosts: hostList(g.hosts), Packages: sortedKeys(g.pkgs), exposed: g.exposed}
+	a.cveInfo = g.cves
 	for id := range g.cves {
 		a.allCVEs = append(a.allCVEs, id)
 	}
@@ -372,16 +392,18 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 	noFix := map[string]*actionGroup{}
 	unmanaged := map[string]*actionGroup{}
 	reboot := newGroup()
-	kernelAction := map[string]bool{}
-	for _, s := range states {
-		if s.KernelCandidate != "" && s.KernelCvesRunning > s.KernelCvesCandidate {
-			kernelAction[s.HostID] = true
-		}
-	}
+	kernels := map[string]*actionGroup{}
 	for _, r := range rows {
 		switch {
-		case r.Source == "kernel" && r.Status == statusFixable && kernelAction[r.HostID]:
-			continue
+		case r.Source == "kernel" && r.Status == statusFixable:
+			k := ""
+			if r.CandidateVersion != nil {
+				k = *r.CandidateVersion
+			}
+			if kernels[k] == nil {
+				kernels[k] = newGroup()
+			}
+			kernels[k].add(r)
 		case r.Status == statusRebootRequired:
 			reboot.add(r)
 		case r.Source == "unmanaged" || r.Source == "website":
@@ -441,33 +463,21 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 		out = append(out, a)
 	}
 
-	type kernelGroup struct {
-		hosts      map[string]string
-		fixed, all int
-	}
-	kernels := map[string]*kernelGroup{}
-	for _, s := range states {
-		if s.KernelCandidate == "" || s.KernelCvesRunning <= s.KernelCvesCandidate {
-			continue
-		}
-		g := kernels[s.KernelCandidate]
-		if g == nil {
-			g = &kernelGroup{hosts: map[string]string{}}
-			kernels[s.KernelCandidate] = g
-		}
-		g.hosts[s.HostID] = s.Hostname
-		g.fixed = max(g.fixed, int(s.KernelCvesRunning-s.KernelCvesCandidate))
-		g.all = max(g.all, int(s.KernelCvesRunning))
-	}
 	for cand, g := range kernels {
-		prio := 2
-		if g.fixed >= 100 {
-			prio = 1
+		a := g.build("upgrade_kernel:"+cand, "upgrade_package")
+		a.CanPatch = true
+		a.Priority = cvePriority(a, g.maxSeverity())
+		if a.Impact.CVEs >= 100 {
+			a.Priority = 1
 		}
-		out = append(out, action{ID: "upgrade_kernel:" + cand, Kind: "upgrade_package", Priority: prio, CanPatch: true,
-			Title:  fmt.Sprintf("Upgrade the kernel to %s and reboot on %s", cand, plural(len(g.hosts), "host", "hosts")),
-			Why:    fmt.Sprintf("The running kernel matches %d CVEs and the available kernel %d, so upgrading and rebooting closes about %d. Kernel CVEs are counted, not itemised.", g.all, g.all-g.fixed, g.fixed),
-			Impact: actionImpact{CVEs: g.fixed, KernelCVEs: g.fixed, Hosts: len(g.hosts)}, Hosts: hostList(g.hosts), Packages: []string{}, CVEs: []string{}})
+		a.Impact.KernelCVEs = a.Impact.CVEs
+		target := ""
+		if cand != "" {
+			target = " to " + cand
+		}
+		a.Title = fmt.Sprintf("Upgrade the kernel%s and reboot on %s", target, plural(a.Impact.Hosts, "host", "hosts"))
+		a.Why = "The pending kernel update's changelog names " + impactWhy(a) + " fixed since the running kernel. Install it and reboot to load it."
+		out = append(out, a)
 	}
 
 	rebootHosts := map[string]string{}
@@ -584,9 +594,19 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 			out[i].Packages = []string{}
 		}
 		for _, id := range out[i].allCVEs {
-			if !seen[id] {
-				seen[id] = true
-				out[i].Impact.NewCVEs++
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			out[i].Impact.NewCVEs++
+			if c := out[i].cveInfo[id]; c.Kev {
+				out[i].Impact.NewKEV++
+			}
+			if out[i].cveInfo[id].Severity == "critical" {
+				out[i].Impact.NewCritical++
+			}
+			if out[i].ID != "" && strings.HasPrefix(out[i].ID, "upgrade_kernel:") {
+				out[i].Impact.NewKernelCVEs++
 			}
 		}
 	}

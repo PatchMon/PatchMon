@@ -191,17 +191,35 @@ describe("vulnerability helpers", () => {
 		expect(firstSentence(null)).toBe("");
 	});
 
-	it("keeps server ranking and sums distinct CVEs when new_cves is present", () => {
+	it("keeps server ranking and sums the de-duplicated impact fields", () => {
 		const ranked = [
-			{ id: "b", priority: 2, impact: { cves: 10, new_cves: 10 } },
+			{
+				id: "b",
+				priority: 2,
+				impact: { cves: 10, new_cves: 10, kev: 1, new_kev: 1 },
+			},
 			{
 				id: "a",
 				priority: 1,
-				impact: { cves: 1290, new_cves: 8, kernel_cves: 1282 },
+				impact: {
+					cves: 1608,
+					new_cves: 1600,
+					kernel_cves: 1598,
+					new_kernel_cves: 1598,
+					kev: 1,
+					new_kev: 0,
+					critical: 3,
+					new_critical: 2,
+				},
 			},
 			{ id: "c", priority: 1, impact: { cves: 5, new_cves: 0 } },
 		];
 		expect(sortActions(ranked).map((x) => x.id)).toEqual(["b", "a", "c"]);
-		expect(planImpact(ranked)).toMatchObject({ cves: 18, kernel: 1282 });
+		expect(planImpact(ranked)).toMatchObject({
+			cves: 1610,
+			kernel: 1598,
+			kev: 1,
+			critical: 2,
+		});
 	});
 });

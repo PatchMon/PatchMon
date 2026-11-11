@@ -17,7 +17,6 @@ const (
 	rolePackage itemRole = iota
 	roleKernelRunning
 	roleKernelNewest
-	roleKernelCandidate
 	roleUnmanaged
 	roleWebsite
 )
@@ -72,6 +71,7 @@ const (
 	statusFixable        = "fixable"
 	statusRebootRequired = "reboot_required"
 	statusNoFix          = "no_fix"
+	statusUnconfirmed    = "unconfirmed"
 )
 
 var kernelABIPackage = regexp.MustCompile(`^linux-(image|image-unsigned|modules|modules-extra|headers|tools|cloud-tools|buildinfo)-\d`)
@@ -172,6 +172,29 @@ func planItems(inv *Inventory) []plannedItem {
 			changelog[p.Package] = set
 		}
 	}
+	sourceOf := map[string]string{}
+	for _, p := range inv.Packages {
+		if p.Source != "" {
+			sourceOf[p.Name] = p.Source
+		}
+	}
+	bySource := map[string]map[string]bool{}
+	kernelFixes := map[string]bool{}
+	for name, set := range changelog {
+		src := sourceOf[name]
+		if src == "" {
+			continue
+		}
+		if bySource[src] == nil {
+			bySource[src] = map[string]bool{}
+		}
+		for c := range set {
+			bySource[src][c] = true
+			if kernelSource(src) {
+				kernelFixes[c] = true
+			}
+		}
+	}
 	exposedPkg := map[string]bool{}
 	exposedPID := map[int]bool{}
 	for _, l := range inv.Listening {
@@ -199,7 +222,6 @@ func planItems(inv *Inventory) []plannedItem {
 		out = append(out, it)
 	}
 	installedServers := map[string]bool{}
-	var runningKernel *Package
 	for _, p := range inv.Packages {
 		if srv, ok := webServerPackages[p.Name]; ok {
 			installedServers[srv] = true
@@ -243,8 +265,6 @@ func planItems(inv *Inventory) []plannedItem {
 		cand := candidates[p.Name]
 		if role == roleKernelRunning && fam == "deb" && cand == "" {
 			cand = kernelCandidate
-			pc := p
-			runningKernel = &pc
 		}
 		key, installed := p.PURL, p.Version
 		if fam == "deb" && role == rolePackage && p.SourceVersion != "" && p.SourceVersion != p.Version {
@@ -254,13 +274,8 @@ func planItems(inv *Inventory) []plannedItem {
 		}
 		add(plannedItem{
 			key: key, kind: "purl", role: role, pkg: p.Name, sourcePkg: src, installed: installed,
-			family: fam, exposed: exposedPkg[p.Name], candidate: cand, changelogCVEs: changelog[p.Name],
+			family: fam, exposed: exposedPkg[p.Name], candidate: cand, changelogCVEs: itemChangelog(role, changelog[p.Name], bySource[src], kernelFixes),
 		})
-	}
-	if runningKernel != nil && kernelCandidate != "" && dpkgCompare(kernelCandidate, runningKernel.Version) > 0 {
-		if purl, name := candidateKernelPURL(*runningKernel, kernelCandidate); purl != "" {
-			add(plannedItem{key: purl, kind: "purl", role: roleKernelCandidate, pkg: name, sourcePkg: runningKernel.Source, installed: kernelCandidate, family: "deb"})
-		}
 	}
 	for _, u := range inv.Unmanaged {
 		exposed := exposedPID[u.PID]
@@ -304,29 +319,32 @@ func withPURLVersion(purl, version string) string {
 	return purl[:at+1] + url.PathEscape(version) + q
 }
 
-func kernelABI(version string) string {
-	if i := strings.LastIndexByte(version, '.'); i > 0 {
-		return version[:i]
+func kernelSource(src string) bool {
+	switch src {
+	case "linux-base", "linux-firmware", "linux-atm", "linux-sysctl-defaults":
+		return false
 	}
-	return version
+	return src == "linux" || strings.HasPrefix(src, "linux-")
 }
 
-// candidateKernelPURL derives the purl of the kernel image the pending meta package would install.
-func candidateKernelPURL(running Package, candidate string) (string, string) {
-	runABI, candABI := kernelABI(running.Version), kernelABI(candidate)
-	if runABI == candABI || !strings.Contains(running.Name, runABI) {
-		return "", ""
+func itemChangelog(role itemRole, own, source, kernel map[string]bool) map[string]bool {
+	if role == roleKernelRunning {
+		return kernel
 	}
-	name := strings.Replace(running.Name, runABI, candABI, 1)
-	i := strings.Index(running.PURL, "/"+running.Name+"@")
-	if i < 0 {
-		return "", ""
+	if len(source) == 0 {
+		return own
 	}
-	q := ""
-	if j := strings.IndexByte(running.PURL, '?'); j >= 0 {
-		q = running.PURL[j:]
+	if len(own) == 0 {
+		return source
 	}
-	return running.PURL[:i+1] + name + "@" + url.PathEscape(candidate) + q, name
+	out := make(map[string]bool, len(own)+len(source))
+	for c := range own {
+		out[c] = true
+	}
+	for c := range source {
+		out[c] = true
+	}
+	return out
 }
 
 func debKernelMeta(name string) bool {
@@ -364,8 +382,9 @@ func pickFixed(family, installed string, fixed []string) string {
 }
 
 func compareFamily(family string) string {
-	if family == "rpm" {
-		return "rpm"
+	switch family {
+	case "rpm", "golang":
+		return family
 	}
 	return "deb"
 }
@@ -375,7 +394,7 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 	var rows []vulnRow
 	seen := map[string]bool{}
 	for _, it := range items {
-		if it.role == roleKernelNewest || it.role == roleKernelCandidate {
+		if it.role == roleKernelNewest {
 			continue
 		}
 		source := "package"
@@ -398,22 +417,24 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 			fam := compareFamily(it.family)
 			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
 			status := statusNoFix
+			distro := it.role == rolePackage || it.role == roleKernelRunning
 			switch {
 			case it.role == roleKernelRunning && newestKernel != "" && fixed != "" && compareVersions(fam, newestKernel, fixed) >= 0:
 				status = statusRebootRequired
-			case it.changelogCVEs[h.ID]:
+			case it.candidate != "" && it.changelogCVEs[h.ID]:
 				status = statusFixable
-			case fixed == "":
-			case it.candidate != "" && compareVersions(fam, it.candidate, fixed) >= 0:
+			case fixed != "" && it.candidate != "" && compareVersions(fam, it.candidate, fixed) >= 0:
 				status = statusFixable
-			case it.role == roleUnmanaged || it.role == roleWebsite:
+			case fixed != "" && (it.role == roleUnmanaged || it.role == roleWebsite):
 				status = statusFixable
+			case distro && len(h.Fixed) == 0:
+				status = statusUnconfirmed
 			}
 			rows = append(rows, vulnRow{CVE: h.ID, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: fixed, Candidate: it.candidate, Source: source, Status: status, Exposed: it.exposed})
 		}
 		for cve := range it.changelogCVEs {
 			k := cve + "\x00" + it.pkg
-			if matched[cve] || seen[k] {
+			if it.candidate == "" || matched[cve] || seen[k] {
 				continue
 			}
 			seen[k] = true
@@ -445,6 +466,9 @@ var severityRank = map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 
 func hostRisk(rows []vulnRow, info map[string]cveInfo, fwOff bool) float64 {
 	perCVE := map[string]float64{}
 	for _, r := range rows {
+		if r.Status == statusUnconfirmed {
+			continue
+		}
 		ci, ok := info[r.CVE]
 		if !ok {
 			ci = cveInfo{Severity: "unknown"}

@@ -169,6 +169,7 @@ type Querier interface {
 	CountUsersByRole(ctx context.Context, role string) (int64, error)
 	CountVolumes(ctx context.Context, arg CountVolumesParams) (int32, error)
 	CountVolumesByHostID(ctx context.Context, hostID string) (int32, error)
+	CountVulnFullLookupsThisMonth(ctx context.Context) (int64, error)
 	CountVulnScannedHosts(ctx context.Context) (int64, error)
 	CountVulnScans(ctx context.Context, hostID *string) (int64, error)
 	// Counts pending Windows Updates for a host (for dashboard/stats).
@@ -402,6 +403,7 @@ type Querier interface {
 	GetLatestComplianceScanByHost(ctx context.Context, hostID string) (GetLatestComplianceScanByHostRow, error)
 	GetLatestComplianceScanByHostAndType(ctx context.Context, arg GetLatestComplianceScanByHostAndTypeParams) (GetLatestComplianceScanByHostAndTypeRow, error)
 	GetLatestSystemStatistics(ctx context.Context) (GetLatestSystemStatisticsRow, error)
+	GetLatestVulnScanID(ctx context.Context, hostID string) (string, error)
 	GetLicenseRevision(ctx context.Context) (int64, error)
 	GetLicenseState(ctx context.Context) (LicenseState, error)
 	GetNavigationStats(ctx context.Context) (GetNavigationStatsRow, error)
@@ -608,6 +610,8 @@ type Querier interface {
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
+	LockVulnFetch(ctx context.Context) error
+	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 	// so progress chunks the agent appended between our read and write are preserved.
@@ -661,10 +665,12 @@ type Querier interface {
 	SetPendingTrial(ctx context.Context, arg SetPendingTrialParams) error
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error
 	SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error
+	SetVulnManualRequest(ctx context.Context, hostID string) error
 	SetupCompleted(ctx context.Context) (*bool, error)
 	SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPatchRunParams) (int64, error)
 	StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocumentParams) (int64, error)
 	StoreRefreshedDocument(ctx context.Context, arg StoreRefreshedDocumentParams) (int64, error)
+	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
 	TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error
 	TouchTrustedDeviceLastUsed(ctx context.Context, arg TouchTrustedDeviceLastUsedParams) error

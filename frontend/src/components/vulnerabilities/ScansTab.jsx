@@ -146,6 +146,12 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 												of {Number(s.items_total).toLocaleString("en-GB")}
 											</span>
 										) : null}
+										{Number(s.items_unanswered) > 0 ? (
+											<span className="block text-xs text-warning-700 dark:text-warning-300">
+												{Number(s.items_unanswered).toLocaleString("en-GB")}{" "}
+												unanswered
+											</span>
+										) : null}
 									</td>
 									<td className={`${TD_CLASS} tabular-nums`}>{cacheText(s)}</td>
 									<td className={`${TD_CLASS} tabular-nums`}>

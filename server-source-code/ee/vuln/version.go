@@ -6,6 +6,8 @@ func compareVersions(family, a, b string) int {
 	switch family {
 	case "rpm":
 		return rpmCompare(a, b)
+	case "golang":
+		return semverCompare(a, b)
 	default:
 		return dpkgCompare(a, b)
 	}
@@ -199,4 +201,77 @@ func rpmvercmp(a, b string) int {
 	default:
 		return 1
 	}
+}
+
+func semverCompare(a, b string) int {
+	norm := func(v string) (core []string, pre string) {
+		v = strings.TrimPrefix(strings.TrimSuffix(v, "+incompatible"), "v")
+		v = strings.TrimPrefix(v, "go")
+		if i := strings.IndexByte(v, '+'); i >= 0 {
+			v = v[:i]
+		}
+		if i := strings.IndexByte(v, '-'); i >= 0 {
+			v, pre = v[:i], v[i+1:]
+		}
+		return strings.Split(v, "."), pre
+	}
+	ca, pa := norm(a)
+	cb, pb := norm(b)
+	for i := 0; i < max(len(ca), len(cb)); i++ {
+		var x, y string
+		if i < len(ca) {
+			x = ca[i]
+		}
+		if i < len(cb) {
+			y = cb[i]
+		}
+		if c := numCompare(x, y); c != 0 {
+			return c
+		}
+	}
+	switch {
+	case pa == pb:
+		return 0
+	case pa == "":
+		return 1
+	case pb == "":
+		return -1
+	}
+	xs, ys := strings.Split(pa, "."), strings.Split(pb, ".")
+	for i := 0; i < min(len(xs), len(ys)); i++ {
+		xn, yn := allDigits(xs[i]), allDigits(ys[i])
+		var c int
+		switch {
+		case xn && yn:
+			c = numCompare(xs[i], ys[i])
+		case xn:
+			c = -1
+		case yn:
+			c = 1
+		default:
+			c = strings.Compare(xs[i], ys[i])
+		}
+		if c != 0 {
+			return c
+		}
+	}
+	switch {
+	case len(xs) < len(ys):
+		return -1
+	case len(xs) > len(ys):
+		return 1
+	}
+	return 0
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isDigit(s[i]) {
+			return false
+		}
+	}
+	return true
 }

@@ -43,6 +43,12 @@ export const FIXABILITY_SLICES = [
 		filter: "reboot_required",
 	},
 	{ key: "no_fix", label: "No fix yet", hex: "#EF4444", filter: "no_fix" },
+	{
+		key: "unconfirmed",
+		label: "Awaiting distro fix",
+		hex: "#94A3B8",
+		filter: "unconfirmed",
+	},
 	{ key: "mitigated", label: "Mitigated", hex: "#3B82F6", filter: "mitigated" },
 ];
 
@@ -77,8 +83,10 @@ export const FixabilityDoughnut = ({ fixability, onSlice }) => {
 			}
 		},
 	};
-	const fixablePct = total
-		? Math.round(((values[0] + values[1]) / total) * 100)
+	const unconfirmed = Number(fixability?.unconfirmed) || 0;
+	const confirmed = total - unconfirmed;
+	const fixablePct = confirmed
+		? Math.round(((values[0] + values[1]) / confirmed) * 100)
 		: 0;
 
 	return (
@@ -97,7 +105,9 @@ export const FixabilityDoughnut = ({ fixability, onSlice }) => {
 						<span className="font-semibold text-success-600 dark:text-success-400">
 							{fixablePct}%
 						</span>{" "}
-						can be fixed today by patching or rebooting.
+						of confirmed CVEs can be fixed today by patching or rebooting.
+						{unconfirmed > 0 &&
+							` ${unconfirmed.toLocaleString("en-GB")} more are awaiting a fix from the distribution.`}
 					</p>
 					<div className="flex flex-1 flex-col sm:flex-row lg:flex-col 2xl:flex-row items-center gap-4 min-h-0">
 						<div className="relative w-40 h-40 flex-shrink-0">

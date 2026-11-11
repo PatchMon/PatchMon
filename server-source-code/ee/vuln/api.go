@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
@@ -24,12 +26,42 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+var errLookupsExhausted = errors.New("monthly CVE lookup limit reached")
+
 const (
 	maxInventoryWire    = 16 << 20
 	maxInventoryDecoded = 16 << 20
 )
 
-var ingestSlots = make(chan struct{}, 4)
+const (
+	ingestPerContext = 2
+	ingestPerProcess = 8
+)
+
+var (
+	ingestMu     sync.Mutex
+	ingestTotal  int
+	ingestByHost = map[string]int{}
+)
+
+// acquireIngest caps concurrent inventory decodes per context and per process, so one context cannot take every slot.
+func acquireIngest(host string) (func(), bool) {
+	ingestMu.Lock()
+	defer ingestMu.Unlock()
+	if ingestTotal >= ingestPerProcess || ingestByHost[host] >= ingestPerContext {
+		return nil, false
+	}
+	ingestTotal++
+	ingestByHost[host]++
+	return func() {
+		ingestMu.Lock()
+		defer ingestMu.Unlock()
+		ingestTotal--
+		if ingestByHost[host]--; ingestByHost[host] <= 0 {
+			delete(ingestByHost, host)
+		}
+	}, true
+}
 
 type api struct {
 	d   server.ModuleDeps
@@ -71,14 +103,13 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	select {
-	case ingestSlots <- struct{}{}:
-		defer func() { <-ingestSlots }()
-	default:
+	release, ok := acquireIngest(hostctx.TenantHostKey(ctx))
+	if !ok {
 		w.Header().Set("Retry-After", "60")
 		handler.Error(w, http.StatusServiceUnavailable, "Server is busy, try again later")
 		return
 	}
+	defer release()
 	var body io.Reader = http.MaxBytesReader(w, r.Body, maxInventoryWire)
 	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
 		gz, err := gzip.NewReader(body)
@@ -115,8 +146,8 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 			handler.Error(w, http.StatusServiceUnavailable, "Could not check the CVE scanning host limit")
 			return
 		}
-		if !claimed {
-			handler.JSON(w, http.StatusPaymentRequired, map[string]any{"error": "The CVE scanning host limit of the licence is reached", "code": "limit_reached", "limit": "pmvas"})
+		if !claimed && a.overLimitBlocks(r, "pmvas", lim) {
+			handler.JSON(w, http.StatusPaymentRequired, map[string]any{"error": "Licence limit reached: CVE scanning hosts", "code": "module_limit_reached", "limit_key": "pmvas", "limit": lim})
 			return
 		}
 	}
@@ -125,8 +156,8 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to record scan")
 		return
 	}
-	if lim, ok := a.limit(r, "pmvas_scans_day"); ok && int(count) > lim {
-		handler.JSON(w, http.StatusTooManyRequests, map[string]any{"error": "The daily CVE scan limit for this host is reached", "code": "limit_reached", "limit": "pmvas_scans_day"})
+	if lim, ok := a.limit(r, "pmvas_scans_day"); ok && int(count) > lim && a.overLimitBlocks(r, "pmvas_scans_day", lim) {
+		handler.JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Licence limit reached: CVE scans per host per day", "code": "module_limit_reached", "limit_key": "pmvas_scans_day", "limit": lim})
 		return
 	}
 	collected, err := time.Parse(time.RFC3339, inv.CollectedAt)
@@ -139,7 +170,7 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	scanID := uuid.NewString()
 	trigger := "agent"
-	if r.URL.Query().Get("trigger") == "manual" {
+	if manual, err := q.TakeVulnManualRequest(ctx, host.ID); err == nil && manual {
 		trigger = "manual"
 	}
 	if err := q.InsertVulnScan(ctx, db.InsertVulnScanParams{ID: scanID, HostID: host.ID, Trigger: trigger, Status: "matching"}); err != nil {
@@ -187,6 +218,16 @@ func (a *api) claimHostSlot(r *http.Request, hostID string, lim int) (bool, erro
 	return true, tx.Commit(ctx)
 }
 
+func (a *api) overLimitBlocks(r *http.Request, key string, lim int) bool {
+	if a.d.License == nil || a.d.License.Entitlements(r.Context()).OverLimit == licfmt.OverLimitBlock {
+		return true
+	}
+	if a.d.Log != nil {
+		a.d.Log.Warn("licence limit exceeded; allowing because the licence is in warn mode", "limit_key", key, "limit", lim)
+	}
+	return false
+}
+
 func truncate(s string, n int) string {
 	if len(s) > n {
 		return s[:n]
@@ -225,9 +266,15 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cves := aggregateCVEs(rows)
-	totals := map[string]int{"cves": len(cves), "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0}
-	fix := map[string]int{"fixable": 0, "no_fix": 0, "reboot": 0, "mitigated": 0}
+	totals := map[string]int{"cves": len(cves), "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0}
+	fix := map[string]int{"fixable": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
 	for _, c := range cves {
+		if c.Status == statusUnconfirmed {
+			totals["unconfirmed"]++
+			fix["unconfirmed"]++
+			totals["cves"]--
+			continue
+		}
 		if _, ok := totals[c.Severity]; ok {
 			totals[c.Severity]++
 		}
@@ -414,6 +461,10 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("full") == "1" && c.FullDoc == nil {
 		doc, err := a.fetchFull(r, id)
+		if errors.Is(err, errLookupsExhausted) {
+			handler.JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Licence limit reached: CVE lookups per month", "code": "module_limit_reached", "limit_key": "pmvas_lookups_month"})
+			return
+		}
 		if err != nil {
 			if a.d.Log != nil {
 				a.d.Log.Warn("vuln: full cve fetch failed", "cve", id, "error", err)
@@ -454,9 +505,18 @@ func (a *api) fetchFull(r *http.Request, id string) (json.RawMessage, error) {
 	if a.d.License != nil {
 		doc = a.d.License.OnlineDocument(r.Context(), hostctx.TenantHostKey(r.Context()), Module)
 	}
-	cred, err := a.cve.credential(doc)
+	cred, err := a.cve.credential(doc, hostctx.TenantHostKey(r.Context()))
 	if err != nil {
 		return nil, err
+	}
+	if lim, ok := a.limit(r, "pmvas_lookups_month"); ok {
+		n, err := a.q(r).CountVulnFullLookupsThisMonth(r.Context())
+		if err != nil {
+			return nil, err
+		}
+		if n >= int64(lim) && a.overLimitBlocks(r, "pmvas_lookups_month", lim) {
+			return nil, errLookupsExhausted
+		}
 	}
 	return a.cve.vuln(r.Context(), cred, id)
 }
@@ -476,7 +536,7 @@ func hostRow(s db.ListVulnHostStatesRow) map[string]any {
 		"risk": round1(s.Risk), "cves": s.Cves, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low,
 		"kev": s.Kev, "fixable": s.Fixable, "no_fix": s.NoFix, "reboot_pending": s.RebootRequired || s.Reboot > 0,
 		"exposed": s.Exposed, "firewall": map[string]any{"backend": s.FirewallBackend, "active": s.FirewallActive},
-		"findings": s.Findings, "last_scan_at": tsPtr(s.LastScanAt),
+		"findings": s.Findings, "unconfirmed": s.Unconfirmed, "last_scan_at": tsPtr(s.LastScanAt),
 	}
 }
 
@@ -593,7 +653,7 @@ func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(rows))
 	for _, s := range rows {
 		out = append(out, map[string]any{"id": s.ID, "host_id": s.HostID, "hostname": s.Hostname, "trigger": s.Trigger, "status": s.Status,
-			"started_at": tsPtr(s.StartedAt), "finished_at": tsPtr(s.FinishedAt), "items_total": s.ItemsTotal, "items_sent": s.ItemsSent,
+			"started_at": tsPtr(s.StartedAt), "finished_at": tsPtr(s.FinishedAt), "items_total": s.ItemsTotal, "items_sent": s.ItemsSent, "items_unanswered": s.ItemsUnanswered,
 			"cache_hits": s.CacheHits, "cves_found": s.CvesFound, "error": s.Error})
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": page, "page_size": size})
@@ -658,6 +718,7 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 			skip(s, "offline")
 			continue
 		}
+		_ = q.SetVulnManualRequest(ctx, s.HostID)
 		if err := a.d.Registry.SendJSON(s.ApiID, map[string]any{"type": "vuln_scan"}); err != nil {
 			skip(s, "offline")
 			continue

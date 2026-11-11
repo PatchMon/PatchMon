@@ -160,7 +160,17 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 											{p.fix_version ? (
 												<span className="badge-success">{p.fix_version}</span>
 											) : (
-												<span className="badge-danger">No fix yet</span>
+												<span
+													className={
+														Number(p.no_fix) === 0 && Number(p.unconfirmed) > 0
+															? "badge-secondary"
+															: "badge-danger"
+													}
+												>
+													{Number(p.no_fix) === 0 && Number(p.unconfirmed) > 0
+														? "Awaiting distro fix"
+														: "No fix yet"}
+												</span>
 											)}
 										</td>
 										<td className={`${TD_CLASS} text-right`}>
@@ -209,7 +219,17 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 											Fix: {p.fix_version}
 										</span>
 									) : (
-										<span className="badge-danger">No fix yet</span>
+										<span
+											className={
+												Number(p.no_fix) === 0 && Number(p.unconfirmed) > 0
+													? "badge-secondary"
+													: "badge-danger"
+											}
+										>
+											{Number(p.no_fix) === 0 && Number(p.unconfirmed) > 0
+												? "Awaiting distro fix"
+												: "No fix yet"}
+										</span>
 									)}
 									{canManage && p.fix_version && (
 										<PatchButton pkg={p} onPatch={onPatch} />

@@ -130,7 +130,7 @@ const ActionsTab = ({
 								{impact.cves.toLocaleString("en-GB")} CVEs
 							</strong>
 							{impact.kernel > 0
-								? ` plus about ${impact.kernel.toLocaleString("en-GB")} kernel CVEs`
+								? ` (${impact.kernel.toLocaleString("en-GB")} through the kernel upgrade)`
 								: ""}
 							{impact.kev > 0 && (
 								<>

@@ -76,7 +76,7 @@ export const WhatToDoNext = ({
 						</strong>
 						{share > 0 ? ` (${share}% of all open CVEs)` : ""}
 						{impact.kernel > 0
-							? `, plus about ${impact.kernel.toLocaleString("en-GB")} kernel CVEs`
+							? `, ${impact.kernel.toLocaleString("en-GB")} of them through the kernel upgrade`
 							: ""}
 						{impact.kev > 0 && (
 							<>

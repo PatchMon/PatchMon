@@ -45,6 +45,7 @@ export const STATUS_META = {
 	fixable: { label: "Fix available", badge: "badge-success" },
 	reboot_required: { label: "Reboot to apply", badge: "badge-warning" },
 	no_fix: { label: "No fix yet", badge: "badge-danger" },
+	unconfirmed: { label: "Awaiting distro fix", badge: "badge-secondary" },
 	mitigated: { label: "Mitigated", badge: "badge-primary" },
 	resolved: { label: "Resolved", badge: "badge-secondary" },
 };
@@ -206,22 +207,17 @@ export const sortActions = (actions) =>
 
 export const planImpact = (actions) => {
 	const hostIds = new Set();
-	let cves = 0;
-	let kernel = 0;
-	let kev = 0;
-	let critical = 0;
+	const sum = { cves: 0, kernel: 0, kev: 0, critical: 0 };
+	const pick = (i, key) => Number(i[`new_${key}`] ?? i[key]) || 0;
 	for (const a of actions || []) {
 		const i = a.impact || {};
-		cves +=
-			i.new_cves !== undefined
-				? i.new_cves || 0
-				: (i.cves || 0) - (i.kernel_cves || 0);
-		kernel += i.kernel_cves || 0;
-		kev += a.impact?.kev || 0;
-		critical += a.impact?.critical || 0;
+		sum.cves += pick(i, "cves");
+		sum.kev += pick(i, "kev");
+		sum.critical += pick(i, "critical");
+		sum.kernel += Number(i.new_kernel_cves) || 0;
 		for (const h of actionHosts(a)) hostIds.add(h.id);
 	}
-	return { cves, kernel, kev, critical, hosts: hostIds.size };
+	return { ...sum, hosts: hostIds.size };
 };
 
 export const countByKind = (actions) => {
@@ -304,6 +300,10 @@ export const scanStatusBadge = (status) => {
 		case "queued":
 		case "pending":
 			return { label: "Queued", badge: "badge-secondary" };
+		case "partial":
+			return { label: "Partial", badge: "badge-warning" };
+		case "superseded":
+			return { label: "Superseded", badge: "badge-secondary" };
 		case "failed":
 		case "error":
 			return { label: "Failed", badge: "badge-danger" };
