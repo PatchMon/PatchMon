@@ -36,7 +36,11 @@ UPDATE license_state SET
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
-    clock_high_water_at = NULL,
+    clock_high_water_at = CASE
+        WHEN clock_high_water_at IS NOT NULL AND sqlc.arg(doc_issued_at)::timestamp >= clock_high_water_at - interval '48 hours'
+            THEN LEAST(clock_high_water_at, GREATEST(sqlc.arg(doc_issued_at)::timestamp, CURRENT_TIMESTAMP::timestamp))
+        ELSE clock_high_water_at
+    END,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = sqlc.narg(updated_by_user_id)
 WHERE id = 1
@@ -92,7 +96,6 @@ UPDATE license_state SET
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
-    clock_high_water_at = NULL,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = sqlc.narg(updated_by_user_id)
 WHERE id = 1;

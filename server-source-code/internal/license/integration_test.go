@@ -2,6 +2,7 @@ package license
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -285,5 +286,56 @@ func TestClockMarkAdvancesAtMostTwoHoursPerSample(t *testing.T) {
 	s, err := st.State(ctx)
 	if err != nil || s.ClockHighWaterAt == nil || s.ClockHighWaterAt.After(now.Add(2*time.Hour)) {
 		t.Fatalf("clock mark %v (%v), want at most now+2h", s.ClockHighWaterAt, err)
+	}
+}
+
+func TestRollingTheClockBackCannotReviveAnExpiredFile(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	registerEE(t)
+	kr, priv := testKey(t)
+	st := store.NewLicenseStore(d)
+	ctx := hostctx.WithDB(context.Background(), d)
+	id, err := st.InstallIdentity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := time.Now().UTC().Truncate(time.Second).Add(-90 * 24 * time.Hour)
+	p := payload([]string{"core", "macos"}, 30)
+	p.InstallID, p.Issued, p.NotBefore = id.InstallID, issued, issued
+	p.Expires, p.TermEnd = issued.Add(30*24*time.Hour), issued.Add(30*24*time.Hour)
+	tok := sign(t, priv, p)
+
+	svc := NewService(st, kr, nil, Config{}, nil)
+	svc.now = func() time.Time { return issued.Add(24 * time.Hour) }
+	if err := svc.Upload(ctx, "", tok); err != nil {
+		t.Fatal(err)
+	}
+	real := time.Now().UTC()
+	for at := issued.Add(24 * time.Hour); at.Before(real); at = at.Add(2 * time.Hour) {
+		if err := st.AdvanceClockHighWater(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.now = func() time.Time { return real }
+	svc.EvictHost("")
+	if s := svc.Has(ctx, "macos"); s != ModuleReadOnly {
+		t.Fatalf("expired licence state %s, want read_only", s)
+	}
+
+	svc.now = func() time.Time { return issued.Add(10 * 24 * time.Hour) }
+	svc.EvictHost("")
+	err = svc.Upload(ctx, "", tok)
+	var fe *FlowError
+	if !errors.As(err, &fe) || fe.Code != ReasonClockRollback {
+		t.Fatalf("re-upload with the clock set back: %v, want %s", err, ReasonClockRollback)
+	}
+	if s := svc.Has(ctx, "macos"); s == ModuleActive {
+		t.Fatal("rolled-back clock revived the expired licence")
+	}
+	if err := svc.Release(ctx, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Upload(ctx, "", tok); err == nil {
+		t.Fatal("upload after release revived the expired licence")
 	}
 }

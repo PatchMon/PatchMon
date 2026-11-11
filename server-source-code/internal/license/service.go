@@ -189,10 +189,16 @@ func (s *Service) verifyNew(ctx context.Context, token string) (Verified, error)
 	if st.HighWaterAt != nil {
 		in.highWater = *st.HighWaterAt
 	}
+	if st.ClockHighWaterAt != nil {
+		in.clockHighWater = *st.ClockHighWaterAt
+	}
 	return evaluate(in), nil
 }
 
 func uploadRefusal(v Verified) *FlowError {
+	if v.Reason == ReasonClockRollback {
+		return flowErr(http.StatusUnprocessableEntity, ReasonClockRollback, "The server clock is behind the last licence check. Correct the clock, then try again.")
+	}
 	code := v.Reason
 	if v.State == StateReadOnly || code == "" {
 		code = string(licfmt.CodeExpired)

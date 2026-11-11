@@ -43,7 +43,6 @@ UPDATE license_state SET
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
-    clock_high_water_at = NULL,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = $1
 WHERE id = 1
@@ -392,7 +391,11 @@ UPDATE license_state SET
     trial_request_id = NULL,
     trial_request_expires_at = NULL,
     trial_email = NULL,
-    clock_high_water_at = NULL,
+    clock_high_water_at = CASE
+        WHEN clock_high_water_at IS NOT NULL AND $3::timestamp >= clock_high_water_at - interval '48 hours'
+            THEN LEAST(clock_high_water_at, GREATEST($3::timestamp, CURRENT_TIMESTAMP::timestamp))
+        ELSE clock_high_water_at
+    END,
     updated_at = CURRENT_TIMESTAMP,
     updated_by_user_id = $12
 WHERE id = 1
