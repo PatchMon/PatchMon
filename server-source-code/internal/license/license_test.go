@@ -245,3 +245,47 @@ func TestPoolRowsShowIncludedUsedAndOverage(t *testing.T) {
 		t.Fatalf("pool shown without its module: %+v", rows)
 	}
 }
+
+func TestProductionKeyringParsesAndTrustsTheOnlineKey(t *testing.T) {
+	kr, err := CompiledKeyring()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, ok := kr["on-2026a"]
+	if !ok || k.Class != licfmt.ClassOnline || len(k.PublicKey) != ed25519.PublicKeySize {
+		t.Fatalf("on-2026a not compiled as an online key: %+v", k)
+	}
+}
+
+func TestDocumentSignedByAnotherKeyUnderTheProductionKidIsRefused(t *testing.T) {
+	registerEE(t)
+	kr, err := CompiledKeyring()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := payload([]string{"core", "macos"}, 30)
+	p.Mode = licfmt.ModeOnline
+	tok, err := licfmt.Sign("on-2026a", p, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := evaluate(verifyInput{token: tok, keyring: kr, installID: testInstall, now: base.Add(time.Hour)})
+	if v.State != StateInvalid || v.Reason != string(licfmt.CodeBadSignature) {
+		t.Fatalf("state %s reason %q, want invalid bad_signature", v.State, v.Reason)
+	}
+}
+
+func TestLicenceServerURLDefaultsToTheProductionService(t *testing.T) {
+	t.Setenv("PATCHMON_LICENSE_SERVER_URL", "")
+	if c := ConfigFromEnv(false, false, "2.2.0"); c.ServerURL != "https://license.verify.patchmon.cloud" || !c.OnlineAvailable() {
+		t.Fatalf("default config %+v", c)
+	}
+	t.Setenv("PATCHMON_LICENSE_SERVER_URL", "https://licence.example.invalid/")
+	if c := ConfigFromEnv(false, false, "2.2.0"); c.ServerURL != "https://licence.example.invalid" {
+		t.Fatalf("override %q", c.ServerURL)
+	}
+}

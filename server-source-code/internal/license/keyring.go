@@ -1,12 +1,24 @@
 package license
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"sort"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 )
 
-var productionKeys = []licfmt.Key{}
+var productionKeys = []licfmt.Key{
+	{Kid: "on-2026a", Class: licfmt.ClassOnline, PublicKey: mustKey("6GCqAN4SdSuZ2DqRicrgtVGcF+7Ty9qBD/wjjMDpSys=")},
+}
+
+func mustKey(b64 string) ed25519.PublicKey {
+	k, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(k) != ed25519.PublicKeySize {
+		panic("invalid compiled licence key")
+	}
+	return k
+}
 
 var extraKeys func() []licfmt.Key
 

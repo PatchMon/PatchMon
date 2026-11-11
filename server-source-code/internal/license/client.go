@@ -32,7 +32,7 @@ type Config struct {
 // ConfigFromEnv reads PATCHMON_LICENSE_* variables.
 func ConfigFromEnv(adminMode, multiContext bool, version string) Config {
 	c := Config{
-		ServerURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("PATCHMON_LICENSE_SERVER_URL")), "/"),
+		ServerURL:      serverURLFromEnv(),
 		Online:         !strings.EqualFold(strings.TrimSpace(os.Getenv("PATCHMON_LICENSE_ONLINE")), "off"),
 		File:           strings.TrimSpace(os.Getenv("PATCHMON_LICENSE_FILE")),
 		UpgradeURL:     strings.TrimSpace(os.Getenv("PATCHMON_LICENSE_UPGRADE_URL")),
@@ -45,6 +45,16 @@ func ConfigFromEnv(adminMode, multiContext bool, version string) Config {
 		c.File = ""
 	}
 	return c
+}
+
+// DefaultServerURL is the PatchMon licence service used when PATCHMON_LICENSE_SERVER_URL is unset.
+const DefaultServerURL = "https://license.verify.patchmon.cloud"
+
+func serverURLFromEnv() string {
+	if v := strings.TrimRight(strings.TrimSpace(os.Getenv("PATCHMON_LICENSE_SERVER_URL")), "/"); v != "" {
+		return v
+	}
+	return DefaultServerURL
 }
 
 // OnlineAvailable reports whether online licence calls are allowed and configured.
