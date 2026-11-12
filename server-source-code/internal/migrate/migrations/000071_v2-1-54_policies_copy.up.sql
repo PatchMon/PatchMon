@@ -1,14 +1,28 @@
--- Settings documents must stay valid for policy.ParseForWrite; TestPoliciesCopyWritesValidSettings checks them.
+-- Settings documents must stay valid for policy.ParseForWrite; assertValidSettings checks them.
 -- timezone is left out: legacy manual runs use the organisation timezone, never the policy's own column.
+-- Legacy values ComputeRunAt treated as "now" become immediate; delays over a year are capped at 525600.
+CREATE FUNCTION pg_temp.policies_copy_hhmm(t TEXT) RETURNS BOOLEAN LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN t ~ '^\s*[0-9]{1,9}:[0-9]{1,9}(:[0-9]{1,9})?\s*$' THEN
+        split_part(btrim(t), ':', 1)::INTEGER BETWEEN 0 AND 23
+        AND split_part(btrim(t), ':', 2)::INTEGER BETWEEN 0 AND 59
+        AND COALESCE(NULLIF(split_part(btrim(t), ':', 3), '')::INTEGER, 0) BETWEEN 0 AND 59
+    ELSE false END
+$$;
+
+CREATE FUNCTION pg_temp.policies_copy_when(kind TEXT, delay INTEGER, fixed TEXT) RETURNS JSONB LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+        WHEN kind = 'delayed' AND delay > 0 THEN jsonb_build_object('patch_delay_type', 'delayed', 'delay_minutes', LEAST(delay, 525600))
+        WHEN kind = 'fixed_time' AND pg_temp.policies_copy_hhmm(fixed) THEN jsonb_build_object('patch_delay_type', 'fixed_time', 'fixed_time_utc', btrim(fixed))
+        ELSE jsonb_build_object('patch_delay_type', 'immediate')
+    END
+$$;
+
 INSERT INTO policies (id, name, description, priority, is_default, settings, created_at, updated_at)
 SELECT pp.id, pp.name, pp.description,
        (10 * row_number() OVER (ORDER BY pp.created_at, pp.id))::INTEGER,
        false,
-       jsonb_build_object('version', 1, 'schedule', jsonb_strip_nulls(jsonb_build_object(
-           'trigger', 'manual',
-           'patch_delay_type', CASE WHEN pp.patch_delay_type IN ('immediate', 'delayed', 'fixed_time') THEN pp.patch_delay_type ELSE 'immediate' END,
-           'delay_minutes', CASE WHEN pp.delay_minutes BETWEEN 0 AND 525600 THEN pp.delay_minutes END,
-           'fixed_time_utc', NULLIF(pp.fixed_time_utc, '')))),
+       jsonb_build_object('version', 1, 'schedule',
+           jsonb_build_object('trigger', 'manual') || pg_temp.policies_copy_when(pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc)),
        pp.created_at, pp.updated_at
 FROM patch_policies pp
 ON CONFLICT (id) DO NOTHING;
@@ -102,30 +116,18 @@ timed AS (
     LEFT JOIN policies dp ON dp.is_default
 )
 SELECT t.host_id, t.choices, t.new_policy_id,
-       CASE WHEN t.l_type = 'delayed' AND t.l_delay > 0 THEN 'delayed'
-            WHEN t.l_type = 'fixed_time' AND COALESCE(t.l_fixed, '') <> '' THEN 'fixed_time'
-            ELSE 'immediate' END AS legacy_type,
-       CASE WHEN t.l_type = 'delayed' AND t.l_delay > 0 THEN t.l_delay END AS legacy_delay,
-       CASE WHEN t.l_type = 'fixed_time' AND COALESCE(t.l_fixed, '') <> '' THEN t.l_fixed END AS legacy_fixed,
-       CASE WHEN t.n_type = 'delayed' AND t.n_delay > 0 THEN 'delayed:' || t.n_delay
-            WHEN t.n_type = 'fixed_time' AND COALESCE(t.n_fixed, '') <> '' THEN 'fixed_time:' || t.n_fixed
-            ELSE 'immediate' END AS new_key
+       pg_temp.policies_copy_when(t.l_type, t.l_delay, t.l_fixed) AS legacy_timing,
+       pg_temp.policies_copy_when(t.n_type, t.n_delay, t.n_fixed) AS new_timing
 FROM timed t;
 
 UPDATE host_policy_overrides o
-SET settings = jsonb_set(o.settings, '{schedule}',
-        COALESCE(o.settings -> 'schedule', '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
-            'patch_delay_type', t.legacy_type,
-            'delay_minutes', LEAST(t.legacy_delay, 525600),
-            'fixed_time_utc', t.legacy_fixed))),
+SET settings = jsonb_set(o.settings, '{schedule}', COALESCE(o.settings -> 'schedule', '{}'::jsonb) || t.legacy_timing),
     updated_at = CURRENT_TIMESTAMP
 FROM policies_copy_timing t
 WHERE o.host_id = t.host_id
   AND o.legacy_copy
   AND o.settings -> 'schedule' -> 'patch_delay_type' IS NULL
-  AND t.new_key <> CASE t.legacy_type WHEN 'delayed' THEN 'delayed:' || t.legacy_delay
-                                      WHEN 'fixed_time' THEN 'fixed_time:' || t.legacy_fixed
-                                      ELSE 'immediate' END;
+  AND t.new_timing <> t.legacy_timing;
 
 INSERT INTO policy_upgrade_notes (host_id, policy_id, policy_name, legacy_timing_kept, kind)
 SELECT t.host_id, t.new_policy_id, COALESCE(p.name, 'Default'),
@@ -155,3 +157,5 @@ BEGIN
 END $$;
 
 DROP TABLE pg_temp.policies_copy_timing;
+DROP FUNCTION pg_temp.policies_copy_when(TEXT, INTEGER, TEXT);
+DROP FUNCTION pg_temp.policies_copy_hhmm(TEXT);

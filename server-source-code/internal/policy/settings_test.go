@@ -57,6 +57,7 @@ func TestParseForWriteRejects(t *testing.T) {
 		{"number as string", `{"version":1,"schedule":{"delay_minutes":"30"}}`, ""},
 		{"section not an object", `{"version":1,"reboot":"never"}`, ""},
 		{"not an object", `[]`, ""},
+		{"null document", `null`, ""},
 		{"trailing data", `{"version":1} {}`, ""},
 		{"future version", `{"version":2}`, "version"},
 		{"bad trigger", `{"version":1,"schedule":{"trigger":"hourly"}}`, "schedule.trigger"},

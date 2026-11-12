@@ -886,7 +886,7 @@ type Querier interface {
 	UpsertVulnInventory(ctx context.Context, arg UpsertVulnInventoryParams) error
 	UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchCacheParams) error
 	UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskHistoryParams) error
-	// A value that is not a JSON boolean fails the cast and the whole call, so the gate fails closed.
+	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
 	VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error)
 }
 

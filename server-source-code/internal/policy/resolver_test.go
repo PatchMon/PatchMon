@@ -372,3 +372,18 @@ func TestResolverReadsAFutureVersionDocument(t *testing.T) {
 		t.Errorf("a section the newer document leaves out inherits the default: %s %+v", e.Reboot.RebootPolicy, e.Sources["reboot.reboot_policy"])
 	}
 }
+
+func TestSettingsRejectANonBooleanVulnScanningValue(t *testing.T) {
+	f := newFixture(t)
+	f.host("h1", "")
+	for _, sql := range []string{
+		`INSERT INTO policies (id, name, settings) VALUES ('p-bad', 'Bad', '{"version":1,"integrations":{"vuln_scanning_enabled":"yes"}}')`,
+		`INSERT INTO policies (id, name, settings) VALUES ('p-null', 'Null', '{"version":1,"integrations":{"vuln_scanning_enabled":null}}')`,
+		`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h1', '{"version":1,"integrations":{"vuln_scanning_enabled":1}}')`,
+		`INSERT INTO policies (id, name, settings) VALUES ('p-arr', 'Array', '[]')`,
+	} {
+		if _, err := f.d.Exec(f.ctx, sql); err == nil {
+			t.Errorf("accepted: %s", sql)
+		}
+	}
+}

@@ -1210,6 +1210,8 @@ CREATE TABLE IF NOT EXISTS policies (
     priority INTEGER NOT NULL DEFAULT 100,
     is_default BOOLEAN NOT NULL DEFAULT false,
     settings JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(settings) = 'object'),
+    CONSTRAINT policies_vuln_scanning_boolean CHECK (jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') IS NULL
+        OR jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') = 'boolean'),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -1231,6 +1233,8 @@ CREATE INDEX IF NOT EXISTS policy_assignments_policy ON policy_assignments (poli
 CREATE TABLE IF NOT EXISTS host_policy_overrides (
     host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
     settings JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(settings) = 'object'),
+    CONSTRAINT host_policy_overrides_vuln_scanning_boolean CHECK (jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') IS NULL
+        OR jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') = 'boolean'),
     legacy_copy BOOLEAN NOT NULL DEFAULT false,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

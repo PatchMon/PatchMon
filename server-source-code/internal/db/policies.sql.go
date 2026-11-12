@@ -172,13 +172,13 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]P
 const vulnScanningEnabledForHosts = `-- name: VulnScanningEnabledForHosts :many
 WITH ids AS (SELECT DISTINCT unnest($1::TEXT[]) AS host_id),
 default_vuln AS (
-    SELECT (settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN AS enabled
+    SELECT CASE jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END AS enabled
     FROM policies WHERE is_default
 )
 SELECT h.id AS host_id,
        (NOT COALESCE(h.agent_permissions -> 'allow_vuln_inventory' = 'false'::JSONB, false)
-        AND COALESCE((o.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN,
-                     (w.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN,
+        AND COALESCE(CASE jsonb_typeof(o.settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (o.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END,
+                     CASE jsonb_typeof(w.settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (w.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END,
                      (SELECT enabled FROM default_vuln),
                      false))::BOOLEAN AS enabled
 FROM ids
@@ -202,7 +202,7 @@ type VulnScanningEnabledForHostsRow struct {
 	Enabled bool   `json:"enabled"`
 }
 
-// A value that is not a JSON boolean fails the cast and the whole call, so the gate fails closed.
+// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
 func (q *Queries) VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error) {
 	rows, err := q.db.Query(ctx, vulnScanningEnabledForHosts, hostIds)
 	if err != nil {

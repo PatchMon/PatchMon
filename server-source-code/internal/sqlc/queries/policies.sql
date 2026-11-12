@@ -25,17 +25,17 @@ SELECT * FROM host_policy_overrides WHERE host_id = @host_id;
 -- name: GetHostAgentPermissions :one
 SELECT agent_permissions FROM hosts WHERE id = @id;
 
--- A value that is not a JSON boolean fails the cast and the whole call, so the gate fails closed.
+-- A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
 -- name: VulnScanningEnabledForHosts :many
 WITH ids AS (SELECT DISTINCT unnest(@host_ids::TEXT[]) AS host_id),
 default_vuln AS (
-    SELECT (settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN AS enabled
+    SELECT CASE jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END AS enabled
     FROM policies WHERE is_default
 )
 SELECT h.id AS host_id,
        (NOT COALESCE(h.agent_permissions -> 'allow_vuln_inventory' = 'false'::JSONB, false)
-        AND COALESCE((o.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN,
-                     (w.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN,
+        AND COALESCE(CASE jsonb_typeof(o.settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (o.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END,
+                     CASE jsonb_typeof(w.settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (w.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END,
                      (SELECT enabled FROM default_vuln),
                      false))::BOOLEAN AS enabled
 FROM ids

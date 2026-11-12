@@ -24,6 +24,8 @@ const (
 
 // Settings is the JSON document stored in policies.settings and host_policy_overrides.settings.
 // A nil field means the key is absent, which inherits the next layer's value.
+// Every write stores the output of ParseForWrite then Marshal, never the client's raw bytes.
+// A later version may add fields but never changes the type of an existing one.
 type Settings struct {
 	Version      int              `json:"version"`
 	Schedule     *ScheduleDoc     `json:"schedule,omitempty"`
@@ -108,6 +110,9 @@ func Parse(raw []byte) (Settings, error) {
 // ParseForWrite decodes a document from a client: unknown keys and other versions are refused,
 // then Validate runs. Every write of a settings document goes through it.
 func ParseForWrite(raw []byte) (Settings, error) {
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return Settings{}, &ValidationError{Fields: []FieldError{{Field: "", Message: "settings must be a JSON object"}}}
+	}
 	var s Settings
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

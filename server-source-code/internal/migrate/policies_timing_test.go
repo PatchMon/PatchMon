@@ -28,13 +28,17 @@ func seedLegacyPolicies(t *testing.T, conn *pgx.Conn) {
 		args []any
 	}{
 		{`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
-		  SELECT 'h' || n, 'host-' || n, 'linux', '1', NOW(), 'h' || n, 'h' || n FROM generate_series(1, 8) n`, nil},
+		  SELECT 'h' || n, 'host-' || n, 'linux', '1', NOW(), 'h' || n, 'h' || n FROM generate_series(1, 12) n`, nil},
 		{`INSERT INTO host_groups (id, name, updated_at) VALUES ('G1', 'g-one', NOW()), ('G2', 'g-two', NOW()), ('G3', 'g-three', NOW())`, nil},
 		{`INSERT INTO patch_policies (id, name, patch_delay_type, delay_minutes, fixed_time_utc, created_at, updated_at) VALUES
 		  ('nightly', 'Nightly', 'fixed_time', NULL, '02:00', $1, $1),
 		  ('delayed', 'Delayed', 'delayed', 30, NULL, $2, $2),
 		  ('early', 'Early', 'fixed_time', NULL, '05:00', $3, $3),
-		  ('late', 'Late', 'delayed', 90, NULL, $4, $4)`, []any{at(1), at(2), at(3), at(4)}},
+		  ('late', 'Late', 'delayed', 90, NULL, $4, $4),
+		  ('badfixed', 'Bad fixed', 'fixed_time', NULL, '7pm', $4, $4),
+		  ('emptyfixed', 'Empty fixed', 'fixed_time', NULL, '', $4, $4),
+		  ('huge', 'Huge delay', 'delayed', 600000, NULL, $4, $4),
+		  ('seconds', 'Seconds', 'fixed_time', NULL, ' 04:05:06 ', $4, $4)`, []any{at(1), at(2), at(3), at(4)}},
 		{`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES
 		  ('m1', 'h1', 'G1'), ('m2', 'h2', 'G1'), ('m3a', 'h3', 'G1'), ('m3b', 'h3', 'G2'),
 		  ('m4', 'h4', 'G1'), ('m5', 'h5', 'G3'), ('m8a', 'h8', 'G1'), ('m8b', 'h8', 'G2')`, nil},
@@ -43,7 +47,11 @@ func seedLegacyPolicies(t *testing.T, conn *pgx.Conn) {
 		  ('a2', 'delayed', 'host_group', 'G2', $1, NOW()),
 		  ('a3', 'late', 'host_group', 'G3', $1, NOW()),
 		  ('a5', 'delayed', 'host', 'h4', $1, NOW()),
-		  ('a6', 'late', 'host', 'h7', $1, NOW())`, []any{at(5)}},
+		  ('a6', 'late', 'host', 'h7', $1, NOW()),
+		  ('a7', 'badfixed', 'host', 'h9', $1, NOW()),
+		  ('a8', 'emptyfixed', 'host', 'h10', $1, NOW()),
+		  ('a9', 'huge', 'host', 'h11', $1, NOW()),
+		  ('a10', 'seconds', 'host', 'h12', $1, NOW())`, []any{at(5)}},
 		{`INSERT INTO patch_policy_exclusions (id, patch_policy_id, host_id, updated_at) VALUES
 		  ('e1', 'nightly', 'h1', NOW()), ('e3', 'nightly', 'h3', NOW()), ('e4', 'delayed', 'h4', NOW())`, nil},
 	}
@@ -70,13 +78,16 @@ func TestPoliciesCopyKeepsLegacyTiming(t *testing.T) {
 	resolver := policy.NewResolver(store.NewPoliciesStore(d))
 
 	want := map[string]string{
-		"h1": "immediate",
-		"h2": "fixed_time 02:00",
-		"h3": "delayed 30",
-		"h4": "delayed 30",
-		"h5": "delayed 90",
-		"h6": "immediate",
-		"h7": "delayed 90",
+		"h1":  "immediate",
+		"h2":  "fixed_time 02:00",
+		"h3":  "delayed 30",
+		"h4":  "delayed 30",
+		"h5":  "delayed 90",
+		"h6":  "immediate",
+		"h7":  "delayed 90",
+		"h9":  "invalid fixed time runs now",
+		"h10": "empty fixed time runs now",
+		"h12": "fixed time with seconds",
 	}
 	for host, label := range want {
 		old, err := legacy.ResolveEffectivePolicy(ctx, host)
@@ -100,6 +111,23 @@ func TestPoliciesCopyKeepsLegacyTiming(t *testing.T) {
 			t.Errorf("h4's exclusion is ignored by legacy (direct assignment), so it must not be pinned")
 		}
 	}
+
+	huge, err := resolver.ForHost(ctx, "h11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if huge.Schedule.PatchDelayType != "delayed" || huge.Schedule.DelayMinutes == nil || *huge.Schedule.DelayMinutes != 525600 {
+		t.Errorf("a legacy delay over a year must be capped at 525600: %+v", huge.Schedule)
+	}
+
+	var pin []byte
+	if err := conn.QueryRow(ctx, `SELECT settings -> 'schedule' FROM host_policy_overrides WHERE host_id = 'h1'`).Scan(&pin); err != nil {
+		t.Fatal(err)
+	}
+	if string(pin) != `{"patch_delay_type": "immediate"}` {
+		t.Errorf("h1's pin = %s, want only an immediate patch_delay_type", pin)
+	}
+	assertValidSettings(t, conn)
 }
 
 func TestPoliciesCopyReportsAmbiguousHosts(t *testing.T) {
