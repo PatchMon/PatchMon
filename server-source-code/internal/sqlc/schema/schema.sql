@@ -1209,6 +1209,7 @@ CREATE TABLE IF NOT EXISTS policies (
     description TEXT,
     priority INTEGER NOT NULL DEFAULT 100,
     is_default BOOLEAN NOT NULL DEFAULT false,
+    settings JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(settings) = 'object'),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -1227,78 +1228,10 @@ CREATE TABLE IF NOT EXISTS policy_assignments (
 
 CREATE INDEX IF NOT EXISTS policy_assignments_policy ON policy_assignments (policy_id);
 
-CREATE TABLE IF NOT EXISTS policy_schedule (
-    policy_id TEXT PRIMARY KEY REFERENCES policies(id) ON DELETE CASCADE,
-    trigger TEXT NOT NULL DEFAULT 'manual' CHECK (trigger IN ('manual', 'on_available', 'on_available_delay', 'recurring')),
-    delay_minutes INTEGER CHECK (delay_minutes >= 0),
-    recurrence TEXT CHECK (recurrence IN ('daily', 'weekly', 'monthly')),
-    weekdays INTEGER[],
-    monthday INTEGER CHECK (monthday BETWEEN 1 AND 31),
-    window_start TEXT,
-    window_minutes INTEGER CHECK (window_minutes > 0),
-    timezone TEXT,
-    scope TEXT NOT NULL DEFAULT 'all' CHECK (scope IN ('security', 'all')),
-    approval TEXT NOT NULL DEFAULT 'auto' CHECK (approval IN ('auto', 'approve_first')),
-    patch_delay_type TEXT NOT NULL DEFAULT 'immediate' CHECK (patch_delay_type IN ('immediate', 'delayed', 'fixed_time')),
-    fixed_time_utc TEXT,
-    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS policy_reboot (
-    policy_id TEXT PRIMARY KEY REFERENCES policies(id) ON DELETE CASCADE,
-    reboot_policy TEXT NOT NULL DEFAULT 'never' CHECK (reboot_policy IN ('never', 'if_required', 'always')),
-    wait_minutes INTEGER NOT NULL DEFAULT 0 CHECK (wait_minutes >= 0),
-    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS policy_run_options (
-    policy_id TEXT PRIMARY KEY REFERENCES policies(id) ON DELETE CASCADE,
-    autoremove BOOLEAN NOT NULL DEFAULT false,
-    purge BOOLEAN NOT NULL DEFAULT false,
-    clean_cache BOOLEAN NOT NULL DEFAULT false,
-    confold BOOLEAN NOT NULL DEFAULT false,
-    apt_lock_wait_seconds INTEGER CHECK (apt_lock_wait_seconds BETWEEN 0 AND 3600),
-    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS policy_integrations (
-    policy_id TEXT PRIMARY KEY REFERENCES policies(id) ON DELETE CASCADE,
-    docker_enabled BOOLEAN,
-    compliance_mode TEXT CHECK (compliance_mode IN ('off', 'on_demand', 'scheduled')),
-    openscap_enabled BOOLEAN,
-    docker_bench_enabled BOOLEAN,
-    vuln_scanning_enabled BOOLEAN,
-    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
 CREATE TABLE IF NOT EXISTS host_policy_overrides (
     host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
-    trigger TEXT CHECK (trigger IN ('manual', 'on_available', 'on_available_delay', 'recurring')),
-    delay_minutes INTEGER CHECK (delay_minutes >= 0),
-    recurrence TEXT CHECK (recurrence IN ('daily', 'weekly', 'monthly')),
-    weekdays INTEGER[],
-    monthday INTEGER CHECK (monthday BETWEEN 1 AND 31),
-    window_start TEXT,
-    window_minutes INTEGER CHECK (window_minutes > 0),
-    timezone TEXT,
-    scope TEXT CHECK (scope IN ('security', 'all')),
-    approval TEXT CHECK (approval IN ('auto', 'approve_first')),
-    patch_delay_type TEXT CHECK (patch_delay_type IN ('immediate', 'delayed', 'fixed_time')),
-    fixed_time_utc TEXT,
-    reboot_policy TEXT CHECK (reboot_policy IN ('never', 'if_required', 'always')),
-    reboot_wait_minutes INTEGER CHECK (reboot_wait_minutes >= 0),
-    autoremove BOOLEAN,
-    purge BOOLEAN,
-    clean_cache BOOLEAN,
-    confold BOOLEAN,
-    apt_lock_wait_seconds INTEGER CHECK (apt_lock_wait_seconds BETWEEN 0 AND 3600),
-    docker_enabled BOOLEAN,
-    compliance_mode TEXT CHECK (compliance_mode IN ('off', 'on_demand', 'scheduled')),
-    openscap_enabled BOOLEAN,
-    docker_bench_enabled BOOLEAN,
-    vuln_scanning_enabled BOOLEAN,
+    settings JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(settings) = 'object'),
     legacy_copy BOOLEAN NOT NULL DEFAULT false,
-    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

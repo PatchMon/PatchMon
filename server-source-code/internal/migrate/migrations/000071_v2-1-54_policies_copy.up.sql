@@ -1,19 +1,17 @@
-INSERT INTO policies (id, name, description, priority, is_default, created_at, updated_at)
+-- Settings documents must stay valid for policy.ParseForWrite; TestPoliciesCopyWritesValidSettings checks them.
+-- timezone is left out: legacy manual runs use the organisation timezone, never the policy's own column.
+INSERT INTO policies (id, name, description, priority, is_default, settings, created_at, updated_at)
 SELECT pp.id, pp.name, pp.description,
        (10 * row_number() OVER (ORDER BY pp.created_at, pp.id))::INTEGER,
-       false, pp.created_at, pp.updated_at
+       false,
+       jsonb_build_object('version', 1, 'schedule', jsonb_strip_nulls(jsonb_build_object(
+           'trigger', 'manual',
+           'patch_delay_type', CASE WHEN pp.patch_delay_type IN ('immediate', 'delayed', 'fixed_time') THEN pp.patch_delay_type ELSE 'immediate' END,
+           'delay_minutes', CASE WHEN pp.delay_minutes BETWEEN 0 AND 525600 THEN pp.delay_minutes END,
+           'fixed_time_utc', NULLIF(pp.fixed_time_utc, '')))),
+       pp.created_at, pp.updated_at
 FROM patch_policies pp
 ON CONFLICT (id) DO NOTHING;
-
--- timezone stays NULL: legacy manual runs use the organisation timezone, never the policy's own column.
-INSERT INTO policy_schedule (policy_id, trigger, delay_minutes, patch_delay_type, fixed_time_utc)
-SELECT pp.id, 'manual',
-       CASE WHEN pp.delay_minutes >= 0 THEN pp.delay_minutes END,
-       CASE WHEN pp.patch_delay_type IN ('immediate', 'delayed', 'fixed_time') THEN pp.patch_delay_type ELSE 'immediate' END,
-       pp.fixed_time_utc
-FROM patch_policies pp
-JOIN policies p ON p.id = pp.id
-ON CONFLICT (policy_id) DO NOTHING;
 
 INSERT INTO policy_assignments (policy_id, target_type, target_id, created_at)
 SELECT ppa.patch_policy_id,
@@ -24,23 +22,25 @@ JOIN policies p ON p.id = ppa.patch_policy_id
 WHERE ppa.target_type IN ('host', 'host_group')
 ON CONFLICT (target_type, target_id, policy_id) DO NOTHING;
 
-INSERT INTO policies (id, name, description, priority, is_default)
-SELECT 'policy-default', 'Default', 'Applies to every host that no other policy covers.', 1000000, true
+INSERT INTO policies (id, name, description, priority, is_default, settings)
+SELECT 'policy-default', 'Default', 'Applies to every host that no other policy covers.', 1000000, true,
+       '{"version": 1,
+         "schedule": {"trigger": "manual", "scope": "all", "approval": "auto", "patch_delay_type": "immediate"},
+         "reboot": {"reboot_policy": "never", "wait_minutes": 0},
+         "run_options": {"autoremove": false, "purge": false, "clean_cache": false, "confold": false},
+         "integrations": {"vuln_scanning_enabled": false}}'::jsonb
 WHERE NOT EXISTS (SELECT 1 FROM policies WHERE is_default);
 
-INSERT INTO policy_schedule (policy_id) SELECT id FROM policies ON CONFLICT (policy_id) DO NOTHING;
-INSERT INTO policy_reboot (policy_id) SELECT id FROM policies ON CONFLICT (policy_id) DO NOTHING;
-INSERT INTO policy_run_options (policy_id) SELECT id FROM policies ON CONFLICT (policy_id) DO NOTHING;
-INSERT INTO policy_integrations (policy_id, vuln_scanning_enabled)
-SELECT id, CASE WHEN is_default THEN false END FROM policies
-ON CONFLICT (policy_id) DO NOTHING;
-
-INSERT INTO host_policy_overrides (host_id, docker_enabled, compliance_mode, openscap_enabled, docker_bench_enabled, legacy_copy)
-SELECT h.id, h.docker_enabled,
-       CASE WHEN NOT h.compliance_enabled THEN 'off'
-            WHEN h.compliance_on_demand_only THEN 'on_demand'
-            ELSE 'scheduled' END,
-       h.compliance_openscap_enabled, h.compliance_docker_bench_enabled, true
+INSERT INTO host_policy_overrides (host_id, settings, legacy_copy)
+SELECT h.id,
+       jsonb_build_object('version', 1, 'integrations', jsonb_build_object(
+           'docker_enabled', h.docker_enabled,
+           'compliance_mode', CASE WHEN NOT h.compliance_enabled THEN 'off'
+                                   WHEN h.compliance_on_demand_only THEN 'on_demand'
+                                   ELSE 'scheduled' END,
+           'openscap_enabled', h.compliance_openscap_enabled,
+           'docker_bench_enabled', h.compliance_docker_bench_enabled)),
+       true
 FROM hosts h
 ON CONFLICT (host_id) DO NOTHING;
 
@@ -89,32 +89,47 @@ resolved AS (
             ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
             LIMIT 1) AS new_policy_id
     FROM legacy l
+),
+timed AS (
+    SELECT r.*,
+           pp.patch_delay_type AS l_type, pp.delay_minutes AS l_delay, pp.fixed_time_utc AS l_fixed,
+           COALESCE(np.settings -> 'schedule' ->> 'patch_delay_type', dp.settings -> 'schedule' ->> 'patch_delay_type') AS n_type,
+           COALESCE(np.settings -> 'schedule' ->> 'delay_minutes', dp.settings -> 'schedule' ->> 'delay_minutes')::INTEGER AS n_delay,
+           COALESCE(np.settings -> 'schedule' ->> 'fixed_time_utc', dp.settings -> 'schedule' ->> 'fixed_time_utc') AS n_fixed
+    FROM resolved r
+    LEFT JOIN patch_policies pp ON pp.id = r.legacy_policy_id
+    LEFT JOIN policies np ON np.id = r.new_policy_id
+    LEFT JOIN policies dp ON dp.is_default
 )
-SELECT r.host_id, r.choices, r.new_policy_id,
-       CASE WHEN pp.patch_delay_type = 'delayed' AND pp.delay_minutes > 0 THEN 'delayed'
-            WHEN pp.patch_delay_type = 'fixed_time' AND COALESCE(pp.fixed_time_utc, '') <> '' THEN 'fixed_time'
+SELECT t.host_id, t.choices, t.new_policy_id,
+       CASE WHEN t.l_type = 'delayed' AND t.l_delay > 0 THEN 'delayed'
+            WHEN t.l_type = 'fixed_time' AND COALESCE(t.l_fixed, '') <> '' THEN 'fixed_time'
             ELSE 'immediate' END AS legacy_type,
-       CASE WHEN pp.patch_delay_type = 'delayed' AND pp.delay_minutes > 0 THEN pp.delay_minutes END AS legacy_delay,
-       CASE WHEN pp.patch_delay_type = 'fixed_time' AND COALESCE(pp.fixed_time_utc, '') <> '' THEN pp.fixed_time_utc END AS legacy_fixed,
-       CASE WHEN s.patch_delay_type = 'delayed' AND s.delay_minutes > 0 THEN 'delayed:' || s.delay_minutes
-            WHEN s.patch_delay_type = 'fixed_time' AND COALESCE(s.fixed_time_utc, '') <> '' THEN 'fixed_time:' || s.fixed_time_utc
+       CASE WHEN t.l_type = 'delayed' AND t.l_delay > 0 THEN t.l_delay END AS legacy_delay,
+       CASE WHEN t.l_type = 'fixed_time' AND COALESCE(t.l_fixed, '') <> '' THEN t.l_fixed END AS legacy_fixed,
+       CASE WHEN t.n_type = 'delayed' AND t.n_delay > 0 THEN 'delayed:' || t.n_delay
+            WHEN t.n_type = 'fixed_time' AND COALESCE(t.n_fixed, '') <> '' THEN 'fixed_time:' || t.n_fixed
             ELSE 'immediate' END AS new_key
-FROM resolved r
-LEFT JOIN patch_policies pp ON pp.id = r.legacy_policy_id
-LEFT JOIN policy_schedule s ON s.policy_id = r.new_policy_id;
+FROM timed t;
 
 UPDATE host_policy_overrides o
-SET patch_delay_type = t.legacy_type, delay_minutes = t.legacy_delay, fixed_time_utc = t.legacy_fixed, updated_at = CURRENT_TIMESTAMP
+SET settings = jsonb_set(o.settings, '{schedule}',
+        COALESCE(o.settings -> 'schedule', '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
+            'patch_delay_type', t.legacy_type,
+            'delay_minutes', LEAST(t.legacy_delay, 525600),
+            'fixed_time_utc', t.legacy_fixed))),
+    updated_at = CURRENT_TIMESTAMP
 FROM policies_copy_timing t
 WHERE o.host_id = t.host_id
   AND o.legacy_copy
-  AND o.patch_delay_type IS NULL
+  AND o.settings -> 'schedule' -> 'patch_delay_type' IS NULL
   AND t.new_key <> CASE t.legacy_type WHEN 'delayed' THEN 'delayed:' || t.legacy_delay
                                       WHEN 'fixed_time' THEN 'fixed_time:' || t.legacy_fixed
                                       ELSE 'immediate' END;
 
 INSERT INTO policy_upgrade_notes (host_id, policy_id, policy_name, legacy_timing_kept, kind)
-SELECT t.host_id, t.new_policy_id, COALESCE(p.name, 'Default'), o.patch_delay_type IS NOT NULL, 'multi_group'
+SELECT t.host_id, t.new_policy_id, COALESCE(p.name, 'Default'),
+       (o.settings -> 'schedule' -> 'patch_delay_type') IS NOT NULL, 'multi_group'
 FROM policies_copy_timing t
 LEFT JOIN policies p ON p.id = t.new_policy_id
 LEFT JOIN host_policy_overrides o ON o.host_id = t.host_id
@@ -125,7 +140,8 @@ DO $$
 DECLARE r RECORD;
 BEGIN
     FOR r IN
-        SELECT h.id, h.friendly_name, COALESCE(p.name, 'the default policy') AS policy_name, o.patch_delay_type IS NOT NULL AS pinned
+        SELECT h.id, h.friendly_name, COALESCE(p.name, 'the default policy') AS policy_name,
+               (o.settings -> 'schedule' -> 'patch_delay_type') IS NOT NULL AS pinned
         FROM policies_copy_timing t
         JOIN hosts h ON h.id = t.host_id
         LEFT JOIN policies p ON p.id = t.new_policy_id

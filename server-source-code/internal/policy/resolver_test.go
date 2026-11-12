@@ -64,11 +64,19 @@ func (f *fixture) policy(p pol) {
 	if p.created.IsZero() {
 		p.created = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	}
-	f.exec(`INSERT INTO policies (id, name, priority, created_at) VALUES ($1, $1 || '-name', $2, $3)`, p.id, p.priority, p.created)
-	f.exec(`INSERT INTO policy_schedule (policy_id, trigger) VALUES ($1, $2)`, p.id, p.trigger)
-	f.exec(`INSERT INTO policy_reboot (policy_id, reboot_policy) VALUES ($1, $2)`, p.id, p.reboot)
-	f.exec(`INSERT INTO policy_run_options (policy_id) VALUES ($1)`, p.id)
-	f.exec(`INSERT INTO policy_integrations (policy_id, docker_enabled, vuln_scanning_enabled) VALUES ($1, $2, $3)`, p.id, p.docker, p.vuln)
+	s := policy.Settings{
+		Schedule:     &policy.ScheduleDoc{Trigger: &p.trigger},
+		Reboot:       &policy.RebootDoc{RebootPolicy: &p.reboot},
+		Integrations: &policy.IntegrationsDoc{DockerEnabled: p.docker, VulnScanningEnabled: p.vuln},
+	}
+	raw, err := s.Marshal()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := policy.ParseForWrite(raw); err != nil {
+		f.t.Fatalf("fixture %s: %v", p.id, err)
+	}
+	f.exec(`INSERT INTO policies (id, name, priority, created_at, settings) VALUES ($1, $1 || '-name', $2, $3, $4)`, p.id, p.priority, p.created, raw)
 }
 
 func (f *fixture) assign(policyID, targetType, targetID string) {
@@ -123,7 +131,7 @@ func TestPrecedenceHostOverGroupOverDefault(t *testing.T) {
 	f.group("g1", "h1", "h2")
 	f.policy(pol{id: "pg", trigger: "recurring", reboot: "if_required", priority: 10, docker: ptr(true)})
 	f.assign("pg", "group", "g1")
-	f.exec(`INSERT INTO host_policy_overrides (host_id, trigger) VALUES ('h1', 'on_available')`)
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h1', '{"version":1,"schedule":{"trigger":"on_available"}}')`)
 
 	e := f.resolve("h2")
 	if e.Schedule.Trigger != "recurring" || e.Reboot.RebootPolicy != "if_required" || boolStr(e.Integrations.DockerEnabled) != "true" {
@@ -209,8 +217,8 @@ func TestHostLockOverridesPolicyAndOverride(t *testing.T) {
 	f.group("g1", "h1")
 	f.policy(pol{id: "pg", trigger: "manual", reboot: "always", priority: 10, docker: ptr(true), vuln: ptr(true)})
 	f.assign("pg", "group", "g1")
-	f.exec(`INSERT INTO host_policy_overrides (host_id, docker_enabled, vuln_scanning_enabled, compliance_mode, openscap_enabled, autoremove)
-	        VALUES ('h1', true, true, 'scheduled', true, true)`)
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h1',
+	        '{"version":1,"integrations":{"docker_enabled":true,"vuln_scanning_enabled":true,"compliance_mode":"scheduled","openscap_enabled":true},"run_options":{"autoremove":true}}')`)
 
 	e := f.resolve("h1")
 	lock := policy.Source{Kind: policy.SourceHostLock}
@@ -268,7 +276,9 @@ func TestVulnScanGateMatchesResolver(t *testing.T) {
 	f.policy(pol{id: "p-direct", trigger: "manual", reboot: "never", priority: 99, vuln: ptr(true)})
 	f.assign("p-on", "group", "g-on")
 	f.assign("p-direct", "host", "h-direct-on")
-	f.exec(`INSERT INTO host_policy_overrides (host_id, vuln_scanning_enabled) VALUES ('h-override-on', true), ('h-override-off', false)`)
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES
+	        ('h-override-on', '{"version":1,"integrations":{"vuln_scanning_enabled":true}}'),
+	        ('h-override-off', '{"version":1,"integrations":{"vuln_scanning_enabled":false}}')`)
 
 	want := map[string]bool{
 		"h-default": false, "h-override-on": true, "h-override-off": false, "h-group-on": true,
@@ -311,7 +321,7 @@ func TestVulnScanGateMatchesResolver(t *testing.T) {
 func TestVulnScanGateFailsClosedOnDBError(t *testing.T) {
 	f := newFixture(t)
 	f.host("h1", "")
-	f.exec(`INSERT INTO host_policy_overrides (host_id, vuln_scanning_enabled) VALUES ('h1', true)`)
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h1', '{"version":1,"integrations":{"vuln_scanning_enabled":true}}')`)
 	ctx, cancel := context.WithCancel(f.ctx)
 	cancel()
 	on, err := f.r.VulnScanningEnabled(ctx, "h1")
@@ -344,5 +354,21 @@ func TestVulnScanGateNeverReturnsTrueWithAnError(t *testing.T) {
 	}
 	if e, err := r.ForHost(context.Background(), "h1"); err == nil || e != nil {
 		t.Errorf("ForHost = %v, %v", e, err)
+	}
+}
+
+func TestResolverReadsAFutureVersionDocument(t *testing.T) {
+	f := newFixture(t)
+	f.host("h1", "")
+	f.group("g1", "h1")
+	f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('p-next', 'Next', 10,
+	        '{"version":2,"schedule":{"trigger":"recurring","jitter_minutes":5},"agent":{"update_interval":60}}')`)
+	f.assign("p-next", "group", "g1")
+	e := f.resolve("h1")
+	if e.Schedule.Trigger != "recurring" || e.Sources["schedule.trigger"].PolicyID != "p-next" {
+		t.Errorf("trigger = %s from %+v", e.Schedule.Trigger, e.Sources["schedule.trigger"])
+	}
+	if e.Reboot.RebootPolicy != "never" || e.Sources["reboot.reboot_policy"].Kind != policy.SourceDefault {
+		t.Errorf("a section the newer document leaves out inherits the default: %s %+v", e.Reboot.RebootPolicy, e.Sources["reboot.reboot_policy"])
 	}
 }

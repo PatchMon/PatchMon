@@ -1,0 +1,239 @@
+package policy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+// SettingsVersion is the settings document version this server writes.
+const SettingsVersion = 1
+
+// Limits enforced by Validate.
+const (
+	MaxDelayMinutes       = 525600
+	MaxWindowMinutes      = 1440
+	MaxRebootWaitMinutes  = 1440
+	MaxAptLockWaitSeconds = 3600
+)
+
+// Settings is the JSON document stored in policies.settings and host_policy_overrides.settings.
+// A nil field means the key is absent, which inherits the next layer's value.
+type Settings struct {
+	Version      int              `json:"version"`
+	Schedule     *ScheduleDoc     `json:"schedule,omitempty"`
+	Reboot       *RebootDoc       `json:"reboot,omitempty"`
+	RunOptions   *RunOptionsDoc   `json:"run_options,omitempty"`
+	Integrations *IntegrationsDoc `json:"integrations,omitempty"`
+}
+
+// ScheduleDoc is the schedule section of a settings document.
+type ScheduleDoc struct {
+	Trigger        *string  `json:"trigger,omitempty"`
+	DelayMinutes   *int32   `json:"delay_minutes,omitempty"`
+	Recurrence     *string  `json:"recurrence,omitempty"`
+	Weekdays       *[]int32 `json:"weekdays,omitempty"`
+	Monthday       *int32   `json:"monthday,omitempty"`
+	WindowStart    *string  `json:"window_start,omitempty"`
+	WindowMinutes  *int32   `json:"window_minutes,omitempty"`
+	Timezone       *string  `json:"timezone,omitempty"`
+	Scope          *string  `json:"scope,omitempty"`
+	Approval       *string  `json:"approval,omitempty"`
+	PatchDelayType *string  `json:"patch_delay_type,omitempty"`
+	FixedTimeUTC   *string  `json:"fixed_time_utc,omitempty"`
+}
+
+// RebootDoc is the reboot section of a settings document.
+type RebootDoc struct {
+	RebootPolicy *string `json:"reboot_policy,omitempty"`
+	WaitMinutes  *int32  `json:"wait_minutes,omitempty"`
+}
+
+// RunOptionsDoc is the run options section of a settings document.
+type RunOptionsDoc struct {
+	Autoremove         *bool  `json:"autoremove,omitempty"`
+	Purge              *bool  `json:"purge,omitempty"`
+	CleanCache         *bool  `json:"clean_cache,omitempty"`
+	Confold            *bool  `json:"confold,omitempty"`
+	AptLockWaitSeconds *int32 `json:"apt_lock_wait_seconds,omitempty"`
+}
+
+// IntegrationsDoc is the integrations section of a settings document.
+type IntegrationsDoc struct {
+	DockerEnabled       *bool   `json:"docker_enabled,omitempty"`
+	ComplianceMode      *string `json:"compliance_mode,omitempty"`
+	OpenSCAPEnabled     *bool   `json:"openscap_enabled,omitempty"`
+	DockerBenchEnabled  *bool   `json:"docker_bench_enabled,omitempty"`
+	VulnScanningEnabled *bool   `json:"vuln_scanning_enabled,omitempty"`
+}
+
+// FieldError is one invalid field, keyed by its path in the document (e.g. "schedule.trigger").
+type FieldError struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// ValidationError lists every invalid field of a settings document.
+type ValidationError struct {
+	Fields []FieldError
+}
+
+func (e *ValidationError) Error() string {
+	if len(e.Fields) == 0 {
+		return "invalid policy settings"
+	}
+	return fmt.Sprintf("invalid policy settings: %s: %s", e.Fields[0].Field, e.Fields[0].Message)
+}
+
+// Parse reads a stored document. Unknown keys and newer versions are tolerated so an older
+// server can still read what a newer one wrote; an empty document is an empty version 1.
+func Parse(raw []byte) (Settings, error) {
+	var s Settings
+	if len(bytes.TrimSpace(raw)) == 0 {
+		s.Version = SettingsVersion
+		return s, nil
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return Settings{}, fmt.Errorf("policy settings: %w", err)
+	}
+	s.upgrade()
+	return s, nil
+}
+
+// ParseForWrite decodes a document from a client: unknown keys and other versions are refused,
+// then Validate runs. Every write of a settings document goes through it.
+func ParseForWrite(raw []byte) (Settings, error) {
+	var s Settings
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&s); err != nil {
+		return Settings{}, &ValidationError{Fields: []FieldError{{Field: "", Message: err.Error()}}}
+	}
+	if dec.More() {
+		return Settings{}, &ValidationError{Fields: []FieldError{{Field: "", Message: "trailing data after the settings object"}}}
+	}
+	if s.Version == 0 {
+		s.Version = SettingsVersion
+	}
+	if s.Version != SettingsVersion {
+		return Settings{}, &ValidationError{Fields: []FieldError{{Field: "version", Message: fmt.Sprintf("must be %d", SettingsVersion)}}}
+	}
+	if errs := s.Validate(); len(errs) > 0 {
+		return Settings{}, &ValidationError{Fields: errs}
+	}
+	return s, nil
+}
+
+// Marshal encodes the document at the current version.
+func (s Settings) Marshal() ([]byte, error) {
+	s.Version = SettingsVersion
+	return json.Marshal(s)
+}
+
+func (s *Settings) upgrade() {
+	if s.Version == 0 {
+		s.Version = 1
+	}
+}
+
+// Validate returns every field that is out of range or not one of its allowed values.
+func (s Settings) Validate() []FieldError {
+	var errs []FieldError
+	bad := func(field, msg string) { errs = append(errs, FieldError{Field: field, Message: msg}) }
+	oneOf := func(field string, v *string, allowed ...string) {
+		if v != nil && !slices.Contains(allowed, *v) {
+			bad(field, fmt.Sprintf("must be one of %v", allowed))
+		}
+	}
+	between := func(field string, v *int32, lo, hi int32) {
+		if v != nil && (*v < lo || *v > hi) {
+			bad(field, fmt.Sprintf("must be between %d and %d", lo, hi))
+		}
+	}
+	hhmm := func(field string, v *string) {
+		if v == nil {
+			return
+		}
+		if _, _, _, err := store.ParseHHMM(*v); err != nil {
+			bad(field, "must be a time of day as HH:MM")
+		}
+	}
+
+	if sc := s.Schedule; sc != nil {
+		oneOf("schedule.trigger", sc.Trigger, "manual", "on_available", "on_available_delay", "recurring")
+		between("schedule.delay_minutes", sc.DelayMinutes, 0, MaxDelayMinutes)
+		oneOf("schedule.recurrence", sc.Recurrence, "daily", "weekly", "monthly")
+		if sc.Weekdays != nil {
+			seen := map[int32]bool{}
+			for _, d := range *sc.Weekdays {
+				if d < 0 || d > 6 || seen[d] {
+					bad("schedule.weekdays", "must be distinct days from 0 (Sunday) to 6 (Saturday)")
+					break
+				}
+				seen[d] = true
+			}
+		}
+		between("schedule.monthday", sc.Monthday, 1, 31)
+		hhmm("schedule.window_start", sc.WindowStart)
+		between("schedule.window_minutes", sc.WindowMinutes, 1, MaxWindowMinutes)
+		if sc.Timezone != nil {
+			if _, err := time.LoadLocation(*sc.Timezone); err != nil || *sc.Timezone == "" || *sc.Timezone == "Local" {
+				bad("schedule.timezone", "must be an IANA time zone name")
+			}
+		}
+		oneOf("schedule.scope", sc.Scope, "security", "all")
+		oneOf("schedule.approval", sc.Approval, "auto", "approve_first")
+		oneOf("schedule.patch_delay_type", sc.PatchDelayType, "immediate", "delayed", "fixed_time")
+		hhmm("schedule.fixed_time_utc", sc.FixedTimeUTC)
+	}
+	if r := s.Reboot; r != nil {
+		oneOf("reboot.reboot_policy", r.RebootPolicy, "never", "if_required", "always")
+		between("reboot.wait_minutes", r.WaitMinutes, 0, MaxRebootWaitMinutes)
+	}
+	if o := s.RunOptions; o != nil {
+		between("run_options.apt_lock_wait_seconds", o.AptLockWaitSeconds, 0, MaxAptLockWaitSeconds)
+	}
+	if i := s.Integrations; i != nil {
+		oneOf("integrations.compliance_mode", i.ComplianceMode, "off", "on_demand", "scheduled")
+	}
+	return errs
+}
+
+// IsValidationError reports whether err came from ParseForWrite rejecting the document.
+func IsValidationError(err error) bool {
+	var v *ValidationError
+	return errors.As(err, &v)
+}
+
+func (s *Settings) schedule() *ScheduleDoc {
+	if s == nil || s.Schedule == nil {
+		return &ScheduleDoc{}
+	}
+	return s.Schedule
+}
+
+func (s *Settings) reboot() *RebootDoc {
+	if s == nil || s.Reboot == nil {
+		return &RebootDoc{}
+	}
+	return s.Reboot
+}
+
+func (s *Settings) runOptions() *RunOptionsDoc {
+	if s == nil || s.RunOptions == nil {
+		return &RunOptionsDoc{}
+	}
+	return s.RunOptions
+}
+
+func (s *Settings) integrations() *IntegrationsDoc {
+	if s == nil || s.Integrations == nil {
+		return &IntegrationsDoc{}
+	}
+	return s.Integrations
+}

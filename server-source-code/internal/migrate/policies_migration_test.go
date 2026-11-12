@@ -12,6 +12,7 @@ import (
 
 	pmmigrate "github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/jackc/pgx/v5"
 )
@@ -142,8 +143,9 @@ func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
 	}
 	read := func(id string) sched {
 		var s sched
-		err := conn.QueryRow(ctx, `SELECT p.name, p.priority, p.created_at, s.trigger, s.patch_delay_type, s.delay_minutes, s.fixed_time_utc, s.timezone
-		    FROM policies p JOIN policy_schedule s ON s.policy_id = p.id WHERE p.id = $1`, id).
+		err := conn.QueryRow(ctx, `SELECT name, priority, created_at, settings -> 'schedule' ->> 'trigger', settings -> 'schedule' ->> 'patch_delay_type',
+		        (settings -> 'schedule' ->> 'delay_minutes')::INTEGER, settings -> 'schedule' ->> 'fixed_time_utc', settings -> 'schedule' ->> 'timezone'
+		    FROM policies WHERE id = $1`, id).
 			Scan(&s.name, &s.priority, &s.createdAt, &s.trigger, &s.delayType, &s.delay, &s.fixed, &s.tz)
 		if err != nil {
 			t.Fatalf("policy %s: %v", id, err)
@@ -175,19 +177,13 @@ func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
 
 	var defaults int
 	var defaultVuln *bool
-	if err := conn.QueryRow(ctx, `SELECT count(*), bool_or(i.vuln_scanning_enabled) FROM policies p
-	    JOIN policy_integrations i ON i.policy_id = p.id WHERE p.is_default`).Scan(&defaults, &defaultVuln); err != nil {
+	if err := conn.QueryRow(ctx, `SELECT count(*), bool_or((settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN) FROM policies WHERE is_default`).Scan(&defaults, &defaultVuln); err != nil {
 		t.Fatal(err)
 	}
 	if defaults != 1 || defaultVuln == nil || *defaultVuln {
 		t.Errorf("default policies = %d, vuln = %v", defaults, defaultVuln)
 	}
-	for _, table := range []string{"policy_schedule", "policy_reboot", "policy_run_options", "policy_integrations"} {
-		var missing int
-		if err := conn.QueryRow(ctx, `SELECT count(*) FROM policies p WHERE NOT EXISTS (SELECT 1 FROM `+table+` x WHERE x.policy_id = p.id)`).Scan(&missing); err != nil || missing != 0 {
-			t.Errorf("%s missing for %d policies (%v)", table, missing, err)
-		}
-	}
+	assertValidSettings(t, conn)
 
 	type override struct {
 		trigger, mode     *string
@@ -196,7 +192,9 @@ func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
 	}
 	ov := func(id string) override {
 		var o override
-		if err := conn.QueryRow(ctx, `SELECT trigger, compliance_mode, docker_enabled, openscap_enabled, docker_bench_enabled, vuln_scanning_enabled
+		if err := conn.QueryRow(ctx, `SELECT settings -> 'schedule' ->> 'trigger', settings -> 'integrations' ->> 'compliance_mode',
+		        (settings -> 'integrations' -> 'docker_enabled')::BOOLEAN, (settings -> 'integrations' -> 'openscap_enabled')::BOOLEAN,
+		        (settings -> 'integrations' -> 'docker_bench_enabled')::BOOLEAN, (settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN
 		    FROM host_policy_overrides WHERE host_id = $1`, id).Scan(&o.trigger, &o.mode, &o.docker, &o.osc, &o.bnch, &o.vuln); err != nil {
 			t.Fatalf("override %s: %v", id, err)
 		}
@@ -282,7 +280,7 @@ func TestPoliciesCopyIsIdempotent(t *testing.T) {
 	}
 	count := func() (n int) {
 		if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM policies) + (SELECT count(*) FROM policy_assignments)
-		    + (SELECT count(*) FROM host_policy_overrides) + (SELECT count(*) FROM policy_schedule)`).Scan(&n); err != nil {
+		    + (SELECT count(*) FROM host_policy_overrides)`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -317,5 +315,32 @@ func TestEEUpAloneBeforeCorePoliciesIsClean(t *testing.T) {
 	}
 	if v, dirty, err := m.Version(); err != nil || dirty || v != lastEEBeforePolicies+1 {
 		t.Fatalf("ee version %d dirty %v err %v", v, dirty, err)
+	}
+}
+
+func assertValidSettings(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	rows, err := conn.Query(context.Background(), `SELECT 'policy ' || id, settings FROM policies UNION ALL SELECT 'override ' || host_id, settings FROM host_policy_overrides`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var name string
+		var raw []byte
+		if err := rows.Scan(&name, &raw); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if _, err := policy.ParseForWrite(raw); err != nil {
+			t.Errorf("%s has settings the API would refuse: %v (%s)", name, err, raw)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("no settings documents to check")
 	}
 }

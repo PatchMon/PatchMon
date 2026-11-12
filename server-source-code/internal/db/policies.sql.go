@@ -98,7 +98,7 @@ func (q *Queries) GetHostAgentPermissions(ctx context.Context, id string) ([]byt
 }
 
 const getHostPolicyOverride = `-- name: GetHostPolicyOverride :one
-SELECT host_id, trigger, delay_minutes, recurrence, weekdays, monthday, window_start, window_minutes, timezone, scope, approval, patch_delay_type, fixed_time_utc, reboot_policy, reboot_wait_minutes, autoremove, purge, clean_cache, confold, apt_lock_wait_seconds, docker_enabled, compliance_mode, openscap_enabled, docker_bench_enabled, vuln_scanning_enabled, legacy_copy, created_at, updated_at FROM host_policy_overrides WHERE host_id = $1
+SELECT host_id, settings, legacy_copy, updated_at FROM host_policy_overrides WHERE host_id = $1
 `
 
 func (q *Queries) GetHostPolicyOverride(ctx context.Context, hostID string) (HostPolicyOverride, error) {
@@ -106,80 +106,22 @@ func (q *Queries) GetHostPolicyOverride(ctx context.Context, hostID string) (Hos
 	var i HostPolicyOverride
 	err := row.Scan(
 		&i.HostID,
-		&i.Trigger,
-		&i.DelayMinutes,
-		&i.Recurrence,
-		&i.Weekdays,
-		&i.Monthday,
-		&i.WindowStart,
-		&i.WindowMinutes,
-		&i.Timezone,
-		&i.Scope,
-		&i.Approval,
-		&i.PatchDelayType,
-		&i.FixedTimeUtc,
-		&i.RebootPolicy,
-		&i.RebootWaitMinutes,
-		&i.Autoremove,
-		&i.Purge,
-		&i.CleanCache,
-		&i.Confold,
-		&i.AptLockWaitSeconds,
-		&i.DockerEnabled,
-		&i.ComplianceMode,
-		&i.OpenscapEnabled,
-		&i.DockerBenchEnabled,
-		&i.VulnScanningEnabled,
+		&i.Settings,
 		&i.LegacyCopy,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getPolicySettings = `-- name: GetPolicySettings :one
-SELECT p.id, p.name, p.is_default,
-       s.trigger, s.delay_minutes, s.recurrence, s.weekdays, s.monthday, s.window_start, s.window_minutes,
-       s.timezone, s.scope, s.approval, s.patch_delay_type, s.fixed_time_utc,
-       r.reboot_policy, r.wait_minutes AS reboot_wait_minutes,
-       o.autoremove, o.purge, o.clean_cache, o.confold, o.apt_lock_wait_seconds,
-       i.docker_enabled, i.compliance_mode, i.openscap_enabled, i.docker_bench_enabled, i.vuln_scanning_enabled
-FROM policies p
-LEFT JOIN policy_schedule s ON s.policy_id = p.id
-LEFT JOIN policy_reboot r ON r.policy_id = p.id
-LEFT JOIN policy_run_options o ON o.policy_id = p.id
-LEFT JOIN policy_integrations i ON i.policy_id = p.id
-WHERE p.id = $1
+SELECT id, name, is_default, settings FROM policies WHERE id = $1
 `
 
 type GetPolicySettingsRow struct {
-	ID                  string  `json:"id"`
-	Name                string  `json:"name"`
-	IsDefault           bool    `json:"is_default"`
-	Trigger             *string `json:"trigger"`
-	DelayMinutes        *int32  `json:"delay_minutes"`
-	Recurrence          *string `json:"recurrence"`
-	Weekdays            []int32 `json:"weekdays"`
-	Monthday            *int32  `json:"monthday"`
-	WindowStart         *string `json:"window_start"`
-	WindowMinutes       *int32  `json:"window_minutes"`
-	Timezone            *string `json:"timezone"`
-	Scope               *string `json:"scope"`
-	Approval            *string `json:"approval"`
-	PatchDelayType      *string `json:"patch_delay_type"`
-	FixedTimeUtc        *string `json:"fixed_time_utc"`
-	RebootPolicy        *string `json:"reboot_policy"`
-	RebootWaitMinutes   *int32  `json:"reboot_wait_minutes"`
-	Autoremove          *bool   `json:"autoremove"`
-	Purge               *bool   `json:"purge"`
-	CleanCache          *bool   `json:"clean_cache"`
-	Confold             *bool   `json:"confold"`
-	AptLockWaitSeconds  *int32  `json:"apt_lock_wait_seconds"`
-	DockerEnabled       *bool   `json:"docker_enabled"`
-	ComplianceMode      *string `json:"compliance_mode"`
-	OpenscapEnabled     *bool   `json:"openscap_enabled"`
-	DockerBenchEnabled  *bool   `json:"docker_bench_enabled"`
-	VulnScanningEnabled *bool   `json:"vuln_scanning_enabled"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	IsDefault bool   `json:"is_default"`
+	Settings  []byte `json:"settings"`
 }
 
 func (q *Queries) GetPolicySettings(ctx context.Context, id string) (GetPolicySettingsRow, error) {
@@ -189,30 +131,7 @@ func (q *Queries) GetPolicySettings(ctx context.Context, id string) (GetPolicySe
 		&i.ID,
 		&i.Name,
 		&i.IsDefault,
-		&i.Trigger,
-		&i.DelayMinutes,
-		&i.Recurrence,
-		&i.Weekdays,
-		&i.Monthday,
-		&i.WindowStart,
-		&i.WindowMinutes,
-		&i.Timezone,
-		&i.Scope,
-		&i.Approval,
-		&i.PatchDelayType,
-		&i.FixedTimeUtc,
-		&i.RebootPolicy,
-		&i.RebootWaitMinutes,
-		&i.Autoremove,
-		&i.Purge,
-		&i.CleanCache,
-		&i.Confold,
-		&i.AptLockWaitSeconds,
-		&i.DockerEnabled,
-		&i.ComplianceMode,
-		&i.OpenscapEnabled,
-		&i.DockerBenchEnabled,
-		&i.VulnScanningEnabled,
+		&i.Settings,
 	)
 	return i, err
 }
@@ -253,18 +172,20 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]P
 const vulnScanningEnabledForHosts = `-- name: VulnScanningEnabledForHosts :many
 WITH ids AS (SELECT DISTINCT unnest($1::TEXT[]) AS host_id),
 default_vuln AS (
-    SELECT i.vuln_scanning_enabled
-    FROM policies p JOIN policy_integrations i ON i.policy_id = p.id
-    WHERE p.is_default
+    SELECT (settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN AS enabled
+    FROM policies WHERE is_default
 )
 SELECT h.id AS host_id,
        (NOT COALESCE(h.agent_permissions -> 'allow_vuln_inventory' = 'false'::JSONB, false)
-        AND COALESCE(o.vuln_scanning_enabled, wi.vuln_scanning_enabled, (SELECT vuln_scanning_enabled FROM default_vuln), false))::BOOLEAN AS enabled
+        AND COALESCE((o.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN,
+                     (w.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN,
+                     (SELECT enabled FROM default_vuln),
+                     false))::BOOLEAN AS enabled
 FROM ids
 JOIN hosts h ON h.id = ids.host_id
 LEFT JOIN host_policy_overrides o ON o.host_id = h.id
 LEFT JOIN LATERAL (
-    SELECT pa.policy_id
+    SELECT p.settings
     FROM policy_assignments pa
     JOIN policies p ON p.id = pa.policy_id
     WHERE NOT p.is_default
@@ -274,7 +195,6 @@ LEFT JOIN LATERAL (
     ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
     LIMIT 1
 ) w ON true
-LEFT JOIN policy_integrations wi ON wi.policy_id = w.policy_id
 `
 
 type VulnScanningEnabledForHostsRow struct {
@@ -282,6 +202,7 @@ type VulnScanningEnabledForHostsRow struct {
 	Enabled bool   `json:"enabled"`
 }
 
+// A value that is not a JSON boolean fails the cast and the whole call, so the gate fails closed.
 func (q *Queries) VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error) {
 	rows, err := q.db.Query(ctx, vulnScanningEnabledForHosts, hostIds)
 	if err != nil {

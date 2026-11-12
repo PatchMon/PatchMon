@@ -429,34 +429,10 @@ type HostPendingConfig struct {
 }
 
 type HostPolicyOverride struct {
-	HostID              string           `json:"host_id"`
-	Trigger             *string          `json:"trigger"`
-	DelayMinutes        *int32           `json:"delay_minutes"`
-	Recurrence          *string          `json:"recurrence"`
-	Weekdays            []int32          `json:"weekdays"`
-	Monthday            *int32           `json:"monthday"`
-	WindowStart         *string          `json:"window_start"`
-	WindowMinutes       *int32           `json:"window_minutes"`
-	Timezone            *string          `json:"timezone"`
-	Scope               *string          `json:"scope"`
-	Approval            *string          `json:"approval"`
-	PatchDelayType      *string          `json:"patch_delay_type"`
-	FixedTimeUtc        *string          `json:"fixed_time_utc"`
-	RebootPolicy        *string          `json:"reboot_policy"`
-	RebootWaitMinutes   *int32           `json:"reboot_wait_minutes"`
-	Autoremove          *bool            `json:"autoremove"`
-	Purge               *bool            `json:"purge"`
-	CleanCache          *bool            `json:"clean_cache"`
-	Confold             *bool            `json:"confold"`
-	AptLockWaitSeconds  *int32           `json:"apt_lock_wait_seconds"`
-	DockerEnabled       *bool            `json:"docker_enabled"`
-	ComplianceMode      *string          `json:"compliance_mode"`
-	OpenscapEnabled     *bool            `json:"openscap_enabled"`
-	DockerBenchEnabled  *bool            `json:"docker_bench_enabled"`
-	VulnScanningEnabled *bool            `json:"vuln_scanning_enabled"`
-	LegacyCopy          bool             `json:"legacy_copy"`
-	CreatedAt           pgtype.Timestamp `json:"created_at"`
-	UpdatedAt           pgtype.Timestamp `json:"updated_at"`
+	HostID     string           `json:"host_id"`
+	Settings   []byte           `json:"settings"`
+	LegacyCopy bool             `json:"legacy_copy"`
+	UpdatedAt  pgtype.Timestamp `json:"updated_at"`
 }
 
 type HostReboot struct {
@@ -746,6 +722,7 @@ type Policy struct {
 	Description *string          `json:"description"`
 	Priority    int32            `json:"priority"`
 	IsDefault   bool             `json:"is_default"`
+	Settings    []byte           `json:"settings"`
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
 	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
 }
@@ -763,50 +740,6 @@ type PolicyFire struct {
 	FireAt    pgtype.Timestamp `json:"fire_at"`
 	RolloutID *string          `json:"rollout_id"`
 	CreatedAt pgtype.Timestamp `json:"created_at"`
-}
-
-type PolicyIntegration struct {
-	PolicyID            string           `json:"policy_id"`
-	DockerEnabled       *bool            `json:"docker_enabled"`
-	ComplianceMode      *string          `json:"compliance_mode"`
-	OpenscapEnabled     *bool            `json:"openscap_enabled"`
-	DockerBenchEnabled  *bool            `json:"docker_bench_enabled"`
-	VulnScanningEnabled *bool            `json:"vuln_scanning_enabled"`
-	UpdatedAt           pgtype.Timestamp `json:"updated_at"`
-}
-
-type PolicyReboot struct {
-	PolicyID     string           `json:"policy_id"`
-	RebootPolicy string           `json:"reboot_policy"`
-	WaitMinutes  int32            `json:"wait_minutes"`
-	UpdatedAt    pgtype.Timestamp `json:"updated_at"`
-}
-
-type PolicyRunOption struct {
-	PolicyID           string           `json:"policy_id"`
-	Autoremove         bool             `json:"autoremove"`
-	Purge              bool             `json:"purge"`
-	CleanCache         bool             `json:"clean_cache"`
-	Confold            bool             `json:"confold"`
-	AptLockWaitSeconds *int32           `json:"apt_lock_wait_seconds"`
-	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
-}
-
-type PolicySchedule struct {
-	PolicyID       string           `json:"policy_id"`
-	Trigger        string           `json:"trigger"`
-	DelayMinutes   *int32           `json:"delay_minutes"`
-	Recurrence     *string          `json:"recurrence"`
-	Weekdays       []int32          `json:"weekdays"`
-	Monthday       *int32           `json:"monthday"`
-	WindowStart    *string          `json:"window_start"`
-	WindowMinutes  *int32           `json:"window_minutes"`
-	Timezone       *string          `json:"timezone"`
-	Scope          string           `json:"scope"`
-	Approval       string           `json:"approval"`
-	PatchDelayType string           `json:"patch_delay_type"`
-	FixedTimeUtc   *string          `json:"fixed_time_utc"`
-	UpdatedAt      pgtype.Timestamp `json:"updated_at"`
 }
 
 type PolicyUpgradeNote struct {

@@ -12,9 +12,9 @@ import (
 func TestReportedPermissionsLockPolicyIntegrations(t *testing.T) {
 	f := newPostPatchFixture(t)
 	hostID := insertBulkTestHost(t, f.d, "apt")
-	if _, err := f.d.Exec(f.ctx, `INSERT INTO host_policy_overrides (host_id, docker_enabled, compliance_mode, vuln_scanning_enabled)
-	    VALUES ($1, true, 'scheduled', true)
-	    ON CONFLICT (host_id) DO UPDATE SET docker_enabled = true, compliance_mode = 'scheduled', vuln_scanning_enabled = true`, hostID); err != nil {
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO host_policy_overrides (host_id, settings)
+	    VALUES ($1, '{"version":1,"integrations":{"docker_enabled":true,"compliance_mode":"scheduled","vuln_scanning_enabled":true}}')
+	    ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings`, hostID); err != nil {
 		t.Fatal(err)
 	}
 	r := policy.NewResolver(store.NewPoliciesStore(f.d))
