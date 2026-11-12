@@ -32,6 +32,9 @@ func TestUploadsAreRefusedWhileTheAgentStops(t *testing.T) {
 	if err := c.SendVulnInventory(context.Background(), &vulninv.Inventory{}); !errors.Is(err, procgroup.ErrStopping) {
 		t.Fatalf("vuln upload: %v, want ErrStopping", err)
 	}
+	if _, err := c.SendUpdate(context.Background(), &models.ReportPayload{}); !errors.Is(err, procgroup.ErrStopping) {
+		t.Fatalf("report upload: %v, want ErrStopping", err)
+	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("server received %d uploads while the agent was stopping", n)
 	}

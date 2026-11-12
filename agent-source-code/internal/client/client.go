@@ -119,6 +119,9 @@ func (c *Client) Ping(ctx context.Context, req *models.PingRequest) (*models.Pin
 
 // SendUpdate sends package update information to the server
 func (c *Client) SendUpdate(ctx context.Context, payload *models.ReportPayload) (*models.UpdateResponse, error) {
+	if agentStopping() {
+		return nil, procgroup.ErrStopping
+	}
 	url := fmt.Sprintf("%s/api/%s/hosts/update", c.config.PatchmonServer, c.config.APIVersion)
 
 	c.logger.WithFields(logrus.Fields{

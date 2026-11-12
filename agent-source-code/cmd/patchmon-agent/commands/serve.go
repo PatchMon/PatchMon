@@ -392,7 +392,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	go func() {
 		logger.Info("Sending initial report on startup (background)...")
 		if err := sendReport(false); err != nil {
-			logger.WithError(err).Warn("initial report failed")
+			warnUnlessStopping(err, "initial report failed")
 		} else {
 			logger.Info("Initial report sent successfully")
 		}
@@ -456,7 +456,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			if offsetPassed {
 				tickCount++
 				if err := runCheckIn(ctx, shouldForceFullReport(tickCount)); err != nil {
-					logger.WithError(err).Warn("periodic check-in failed")
+					warnUnlessStopping(err, "periodic check-in failed")
 				}
 			}
 		case m := <-messages:
@@ -518,7 +518,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				applyAptDisableRetries(m.aptDisableRetries)
 			case "report_now":
 				if err := sendReport(false); err != nil {
-					logger.WithError(err).Warn("report_now failed")
+					warnUnlessStopping(err, "report_now failed")
 				}
 			case "update_agent":
 				if _, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
@@ -2831,7 +2831,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 		select {
 		case err := <-reportDone:
 			if err != nil {
-				logger.WithError(err).Warn("Post-patch report failed")
+				warnUnlessStopping(err, "Post-patch report failed")
 			} else {
 				logger.Info("Post-patch report sent successfully")
 			}
@@ -3200,7 +3200,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 		select {
 		case err := <-reportDone:
 			if err != nil {
-				logger.WithError(err).Warn("Post-patch report failed")
+				warnUnlessStopping(err, "Post-patch report failed")
 			} else {
 				logger.Info("Post-patch report sent successfully")
 			}
@@ -3370,6 +3370,9 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	defer timeoutCancel()
 
 	integrationData, err := complianceInteg.CollectWithOptions(scanCtx, options)
+	if errors.Is(err, procgroup.ErrStopping) {
+		return err
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			sendComplianceProgress("cancelled", profileName, "Scan cancelled", 0, "")
@@ -3441,6 +3444,9 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	defer sendCancel()
 
 	response, err := httpClient.SendComplianceData(sendCtx, payload)
+	if errors.Is(err, procgroup.ErrStopping) {
+		return err
+	}
 	if err != nil {
 		sendComplianceProgress("failed", profileName, "Failed to send results", 0, err.Error())
 		return fmt.Errorf("failed to send compliance data: %w", err)

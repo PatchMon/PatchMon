@@ -14,9 +14,8 @@ type collector struct {
 	fn      func(ctx context.Context, inv *Inventory) error
 }
 
-// Collect runs every collector for this OS. Each collector's error lands in
-// CollectorErrors; it fails only with procgroup.ErrStopping, when the agent is
-// stopping and the inventory would be partial.
+// Collect runs every collector for this OS. Collector errors land in CollectorErrors;
+// it fails only with procgroup.ErrStopping, when the inventory would be partial.
 func Collect(ctx context.Context, opts Options) (*Inventory, error) {
 	return collect(ctx, opts, platformCollectors())
 }

@@ -107,7 +107,7 @@ func runVulnScan(reason string, scheduled bool) {
 		return
 	}
 	if err != nil {
-		logger.WithError(err).Warn("vuln scan: collection failed")
+		warnUnlessStopping(err, "vuln scan: collection failed")
 		return
 	}
 	err = client.New(cfgManager, logger).SendVulnInventory(ctx, inv)
@@ -117,7 +117,7 @@ func runVulnScan(reason string, scheduled bool) {
 		pauseVuln()
 		logger.WithField("status", ve.Status).Info("vuln scan: server does not accept vulnerability inventories; scheduled scans paused for a week")
 	case err != nil:
-		logger.WithError(err).Warn("vuln scan: upload failed")
+		warnUnlessStopping(err, "vuln scan: upload failed")
 	default:
 		resumeVuln()
 		logger.WithField("reason", reason).WithField("packages", len(inv.Packages)).

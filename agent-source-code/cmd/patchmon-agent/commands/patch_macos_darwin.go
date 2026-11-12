@@ -100,7 +100,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 		select {
 		case err := <-reportDone:
 			if err != nil {
-				logger.WithError(err).Warn("Post-patch report failed")
+				warnUnlessStopping(err, "Post-patch report failed")
 			}
 		case <-time.After(2 * time.Minute):
 			logger.Warn("Post-patch report timed out after 2 minutes; will retry on next scheduled report")
