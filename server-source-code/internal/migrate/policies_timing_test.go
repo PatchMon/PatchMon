@@ -156,7 +156,7 @@ func TestPoliciesCopyReportsAmbiguousHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = listener.Close(ctx) }()
-	body, err := os.ReadFile("migrations/000071_v2-1-54_policies_copy.up.sql")
+	body, err := os.ReadFile("migrations/000071_v2-1-55_policies_copy.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
