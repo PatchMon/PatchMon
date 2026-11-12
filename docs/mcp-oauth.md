@@ -174,6 +174,55 @@ This verifies the assembled Linux execution path, not Windows/macOS execution,
 real security-update dependencies, service restarts or reboot handling. No existing
 lab hosts or the production PatchMon deployment participated.
 
+### Live scheduling, restart and failure acceptance (2026-11-12)
+
+A fresh isolated Debian agent, backend, Redis and PostgreSQL database exercised
+three operational cases through real OAuth/MCP calls and the normal worker.
+Only locally built fixture packages were available to apt.
+
+- A two-minute policy delayed installation. The selected package remained at
+  `1.0` while queued. A backend restart preserved the grant, preview and scheduled
+  job; retry returned the original run. Execution started after `scheduled_at`
+  and independently verified package version `2.0`.
+- A fixture paused in its pre-install script while the backend was abruptly
+  restarted with SIGKILL. After the backend recovered, retry returned the original
+  run; releasing the fixture completed installation. A fixture-side attempt log
+  recorded exactly one execution, and MCP returned `completed`.
+- A separate fixture deliberately exited `42` from its pre-install script. The
+  actual apt job failed, MCP returned `failed`, the installed version remained
+  `1.0`, and retry returned the same failed run without another installation attempt.
+
+The Linux execution path returned an empty `items` array for both successful and
+failed jobs: it currently records overall status and normal patch-run output,
+not structured per-package outcomes. MCP deliberately omits shell output, so use
+PatchMon's existing run details for failure diagnostics. Windows per-item coverage
+is documented separately below. Do not infer individual Linux package outcomes
+from an empty array.
+
+#### Known limitation: completion reporting during an outage
+
+A further live test disconnected the disposable backend from its agent, database
+and Redis network for 60 seconds while the fixture finished installing. The
+package reached `2.0` exactly once, but the agent exhausted its HTTP completion
+report retries. After reconnection, MCP correctly reflected the stored job as
+`running`, with no completion timestamp. Replaying the preview returned the same
+run and did not install again. A successful fresh inventory report removed the
+installed update from pending inventory but did **not** reconcile the run status.
+
+This is an existing agent completion-reporting limitation, reproduced through MCP;
+round three does not provide durable delivery/reconciliation of terminal agent
+results. The Linux agent returns after an unsuccessful final status send, before
+its normal post-patch report. A short backend restart that recovers before the
+final send passed; that does not establish recovery from a longer outage or an
+agent restart. An operator must inspect the host and run output when status stays
+uncertain. Do not create a new preview as a retry workaround. Durable completion
+reporting is follow-up work before claiming unattended recovery.
+
+Windows 11/Server 2022 operational acceptance was not performed in this pass.
+The Server 2022 node was offline; the Windows 11 node lacked comfortable capacity
+for an additional isolated guest. Existing Windows guests were not altered.
+The disposable Linux environment was removed after evidence capture.
+
 ### Goose/Ollama write approval acceptance (2026-11-12)
 
 Goose CLI `1.57.0` used an isolated profile, `GOOSE_MODE=approve`, local Ollama
