@@ -53,11 +53,20 @@ func SetLocalPolicyCheck(check func(*privileged.Request) error) {
 	localCheck.Store(&localCheckHolder{check: check})
 }
 
-func checkLocal(op string) error {
+func checkLocal(req *privileged.Request) error {
 	if h := localCheck.Load(); h != nil {
-		return h.check(&privileged.Request{Op: op})
+		return h.check(req)
 	}
 	return nil
+}
+
+func scanRequest(options *models.ComplianceScanOptions) *privileged.Request {
+	req := &privileged.Request{Op: privileged.OpOscapScan}
+	if options != nil {
+		req.Remediate = options.EnableRemediation
+		req.FetchRemote = options.FetchRemoteResources
+	}
+	return req
 }
 
 func privilegedOps() PrivilegedOps {

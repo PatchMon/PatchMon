@@ -81,6 +81,9 @@ func (s *OscapDockerScanner) ScanImage(ctx context.Context, imageName string) (*
 	if imageName == "" {
 		return nil, fmt.Errorf("image name is required")
 	}
+	if err := checkLocal(scanRequest(nil)); err != nil {
+		return nil, err
+	}
 
 	startTime := time.Now()
 
@@ -92,7 +95,7 @@ func (s *OscapDockerScanner) ScanImage(ctx context.Context, imageName string) (*
 	// 2. Determine OS variant/version
 	// 3. Download applicable CVE stream (OVAL data)
 	// 4. Run vulnerability scan
-	cmd := exec.CommandContext(ctx, oscapDockerBinary, "image-cve", imageName)
+	cmd := exec.CommandContext(ctx, oscapDockerBinary, "image-cve", "--", imageName)
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
@@ -132,13 +135,16 @@ func (s *OscapDockerScanner) ScanContainer(ctx context.Context, containerName st
 	if containerName == "" {
 		return nil, fmt.Errorf("container name is required")
 	}
+	if err := checkLocal(scanRequest(nil)); err != nil {
+		return nil, err
+	}
 
 	startTime := time.Now()
 
 	s.logger.WithField("container", containerName).Info("Scanning Docker container for CVEs...")
 
 	// Run oscap-docker container-cve
-	cmd := exec.CommandContext(ctx, oscapDockerBinary, "container-cve", containerName)
+	cmd := exec.CommandContext(ctx, oscapDockerBinary, "container-cve", "--", containerName)
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
@@ -171,6 +177,10 @@ func (s *OscapDockerScanner) ScanContainer(ctx context.Context, containerName st
 func (s *OscapDockerScanner) ScanAllImages(ctx context.Context) ([]*models.ComplianceScan, error) {
 	if !s.available {
 		return nil, fmt.Errorf("oscap-docker is not available")
+	}
+
+	if err := checkLocal(scanRequest(nil)); err != nil {
+		return nil, err
 	}
 
 	// Get list of all images
@@ -344,7 +354,7 @@ func (s *OscapDockerScanner) EnsureInstalled() error {
 	defer cancel()
 
 	if privilegedOps() == nil {
-		if err := checkLocal(privileged.OpComplianceInstall); err != nil {
+		if err := checkLocal(&privileged.Request{Op: privileged.OpComplianceInstall}); err != nil {
 			return err
 		}
 	}

@@ -75,7 +75,7 @@ func (s *DockerBenchScanner) RunScan(ctx context.Context) (*models.ComplianceSca
 	if ops := privilegedOps(); ops != nil {
 		return ops.DockerBench(ctx, false)
 	}
-	if err := checkLocal(privileged.OpDockerBench); err != nil {
+	if err := checkLocal(&privileged.Request{Op: privileged.OpDockerBench}); err != nil {
 		return nil, err
 	}
 
@@ -460,7 +460,7 @@ func (s *DockerBenchScanner) EnsureInstalled() error {
 		_, err := ops.DockerBench(ctx, true)
 		return err
 	}
-	if err := checkLocal(privileged.OpDockerBench); err != nil {
+	if err := checkLocal(&privileged.Request{Op: privileged.OpDockerBench}); err != nil {
 		return err
 	}
 

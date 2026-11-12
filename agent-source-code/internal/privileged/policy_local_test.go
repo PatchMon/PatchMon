@@ -93,3 +93,30 @@ func TestDockerRevokeOnlyWhenThePolicyRefusesTheSocket(t *testing.T) {
 		t.Fatal("a revoke request with fields it does not take must be refused")
 	}
 }
+
+func TestCheckLocalEnforcesRemediationAndRemoteFetch(t *testing.T) {
+	parse := func(s string) Policy {
+		p, _ := ParsePolicy([]byte(s))
+		return p
+	}
+	remediate := &Request{Op: OpOscapScan, Remediate: true}
+	fetch := &Request{Op: OpOscapScan, FetchRemote: true}
+	if err := DefaultPolicy().CheckLocal(remediate); err != nil {
+		t.Errorf("no file must keep remediation working: %v", err)
+	}
+	if err := DefaultPolicy().CheckLocal(fetch); err != nil {
+		t.Errorf("no file must keep remote fetch working: %v", err)
+	}
+	if err := parse("allow_remediation: false\n").CheckLocal(remediate); err == nil {
+		t.Error("allow_remediation: false must refuse a remediating scan")
+	}
+	if err := parse("mode: full\n").CheckLocal(fetch); err == nil {
+		t.Error("remote fetch needs allow_remote_scap_fetch: true once a file exists")
+	}
+	if err := parse("allow_remote_scap_fetch: true\n").CheckLocal(fetch); err != nil {
+		t.Errorf("allowed remote fetch refused: %v", err)
+	}
+	if err := parse("mode: report-only\nallow_compliance: true\nallow_remediation: true\n").CheckLocal(remediate); err == nil {
+		t.Error("report-only must refuse remediation")
+	}
+}

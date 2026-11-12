@@ -312,7 +312,7 @@ func (s *OpenSCAPScanner) EnsureInstalled() error {
 		scannerErr = ops.Install(ctx, "openscap")
 		cancel()
 	} else {
-		if err := checkLocal(privileged.OpComplianceInstall); err != nil {
+		if err := checkLocal(&privileged.Request{Op: privileged.OpComplianceInstall}); err != nil {
 			return err
 		}
 		scannerErr = s.InstallPackages()
@@ -720,7 +720,7 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 		s.logger.WithField("version", serverVersion).Info("SSG content upgraded from server")
 		return nil
 	}
-	if err := checkLocal(privileged.OpSSGUpdate); err != nil {
+	if err := checkLocal(&privileged.Request{Op: privileged.OpSSGUpdate}); err != nil {
 		return err
 	}
 
@@ -1310,7 +1310,7 @@ func (s *OpenSCAPScanner) RunScanWithOptions(ctx context.Context, options *model
 	if ops := privilegedOps(); ops != nil {
 		return ops.OpenSCAPScan(ctx, options)
 	}
-	if err := checkLocal(privileged.OpOscapScan); err != nil {
+	if err := checkLocal(scanRequest(options)); err != nil {
 		return nil, err
 	}
 

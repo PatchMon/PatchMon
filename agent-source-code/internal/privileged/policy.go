@@ -98,13 +98,20 @@ func reportOnlyPolicy() Policy {
 
 // LoadPolicy reads path: missing gives the defaults, untrusted or unparseable gives report-only.
 func LoadPolicy(path string) (Policy, []string) {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		return reportOnlyPolicy(), []string{fmt.Sprintf("%s is a symlink; treating as report-only", path)}
-	}
-	f, err := os.Open(path)
+	before, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return DefaultPolicy(), nil
 	}
+	if err != nil {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("cannot stat %s (%v); treating as report-only", path, err)}
+	}
+	if before.Mode()&fs.ModeSymlink != 0 {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("%s is a symlink; treating as report-only", path)}
+	}
+	if !before.Mode().IsRegular() {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("%s is not a regular file; treating as report-only", path)}
+	}
+	f, err := openPolicyFile(path)
 	if err != nil {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("cannot open %s (%v); treating as report-only", path, err)}
 	}
@@ -113,8 +120,14 @@ func LoadPolicy(path string) (Policy, []string) {
 	if err != nil {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("cannot stat %s (%v); treating as report-only", path, err)}
 	}
+	if !os.SameFile(before, info) {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("%s was replaced while it was being read; treating as report-only", path)}
+	}
 	if why := untrustedPolicyFile(info); why != "" {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("%s %s; treating as report-only", path, why)}
+	}
+	if extraHardLinks(info) {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("%s has more than one hard link; treating as report-only", path)}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 64<<10+1))
 	if err != nil {

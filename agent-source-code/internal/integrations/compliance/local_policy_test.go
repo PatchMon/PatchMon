@@ -42,3 +42,35 @@ func TestLocalPolicyCheckStopsInProcessWork(t *testing.T) {
 		t.Errorf("ops never checked: %v (seen %v)", want, seen)
 	}
 }
+
+func TestLocalPolicyCheckSeesTheWholeScanRequest(t *testing.T) {
+	var seen []privileged.Request
+	refusal := errors.New("refused by policy.yaml")
+	SetLocalPolicyCheck(func(req *privileged.Request) error {
+		seen = append(seen, *req)
+		return refusal
+	})
+	t.Cleanup(func() { SetLocalPolicyCheck(nil) })
+
+	oscap := &OpenSCAPScanner{logger: logrus.New(), available: true}
+	if _, err := oscap.RunScanWithOptions(context.Background(), &models.ComplianceScanOptions{EnableRemediation: true, FetchRemoteResources: true}); !errors.Is(err, refusal) {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(seen) != 1 || seen[0].Op != privileged.OpOscapScan || !seen[0].Remediate || !seen[0].FetchRemote {
+		t.Fatalf("the check did not get the remediation and remote fetch flags: %+v", seen)
+	}
+
+	docker := &OscapDockerScanner{logger: logrus.New(), available: true}
+	if _, err := docker.ScanImage(context.Background(), "alpine:3"); !errors.Is(err, refusal) {
+		t.Errorf("image scan: %v", err)
+	}
+	if _, err := docker.ScanContainer(context.Background(), "web"); !errors.Is(err, refusal) {
+		t.Errorf("container scan: %v", err)
+	}
+	if _, err := docker.ScanAllImages(context.Background()); !errors.Is(err, refusal) {
+		t.Errorf("all-images scan: %v", err)
+	}
+	if len(seen) != 4 {
+		t.Fatalf("oscap-docker scans were not all checked: %+v", seen)
+	}
+}
