@@ -1,8 +1,7 @@
 -- Settings documents must stay valid for policy.ParseForWrite; assertValidSettings checks them.
 -- timezone is left out: legacy manual runs use the organisation timezone, never the policy's own column.
--- Legacy values ComputeRunAt treated as "now" become immediate; delays over a year are capped at 525600.
 CREATE FUNCTION pg_temp.policies_copy_hhmm(t TEXT) RETURNS BOOLEAN LANGUAGE sql IMMUTABLE AS $$
-    SELECT CASE WHEN t ~ '^\s*[0-9]{1,9}:[0-9]{1,9}(:[0-9]{1,9})?\s*$' THEN
+    SELECT CASE WHEN t ~ '^\s*\+?[0-9]{1,9}:\+?[0-9]{1,9}(:\+?[0-9]{1,9})?\s*$' THEN
         split_part(btrim(t), ':', 1)::INTEGER BETWEEN 0 AND 23
         AND split_part(btrim(t), ':', 2)::INTEGER BETWEEN 0 AND 59
         AND COALESCE(NULLIF(split_part(btrim(t), ':', 3), '')::INTEGER, 0) BETWEEN 0 AND 59
@@ -12,7 +11,7 @@ $$;
 CREATE FUNCTION pg_temp.policies_copy_when(kind TEXT, delay INTEGER, fixed TEXT) RETURNS JSONB LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
         WHEN kind = 'delayed' AND delay > 0 THEN jsonb_build_object('patch_delay_type', 'delayed', 'delay_minutes', LEAST(delay, 525600))
-        WHEN kind = 'fixed_time' AND pg_temp.policies_copy_hhmm(fixed) THEN jsonb_build_object('patch_delay_type', 'fixed_time', 'fixed_time_utc', btrim(fixed))
+        WHEN kind = 'fixed_time' AND pg_temp.policies_copy_hhmm(fixed) THEN jsonb_build_object('patch_delay_type', 'fixed_time', 'fixed_time_utc', replace(btrim(fixed), '+', ''))
         ELSE jsonb_build_object('patch_delay_type', 'immediate')
     END
 $$;

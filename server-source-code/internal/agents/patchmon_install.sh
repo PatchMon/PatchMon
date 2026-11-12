@@ -252,16 +252,18 @@ apply_policy_env() {
             line = $0
             for (i = 1; i <= n; i++) {
                 k = keys[i]
-                if (want[k] == "" || index(line, k) == 0 || line ~ /^[[:space:]]*#/) continue
-                if (line ~ ("^[[:space:]]*" k "[[:space:]]*:") && !seen[k]) {
-                    match(line, /^[[:space:]]*/)
+                if (want[k] == "" || index(line, k) == 0 || line ~ /^[ \t]*#/) continue
+                if (line ~ ("^[ \t]*" k "[ \t]*:") && !seen[k]) {
+                    match(line, /^[ \t]*/)
                     line = substr(line, 1, RLENGTH) k ": " want[k]
                     seen[k] = 1
                     continue
                 }
-                print "policy.yaml line " NR " sets " k " in a form the installer cannot change safely: " $0 > "/dev/stderr"
-                bad = 1
-                exit 3
+                if (line ~ ("^[ \t]*" k "([^A-Za-z0-9_]|$)") || line ~ ("^[ \t]*[\"\047]" k "[\"\047]") || line ~ /^[ \t]*\{/) {
+                    print "policy.yaml line " NR " sets " k " in a form the installer cannot change safely: " $0 > "/dev/stderr"
+                    bad = 1
+                    exit 3
+                }
             }
             print line
         }

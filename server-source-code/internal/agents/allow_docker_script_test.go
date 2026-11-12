@@ -80,15 +80,17 @@ func TestApplyPolicyEnvHandlesSpacingAndRefusesUnsafeLines(t *testing.T) {
 				}
 			}
 
-			write("mode: full\nallow_docker_socket :   false   # set by hand\n# allow_reboot: false was tried\nallow_reboot:true\n")
-			runShell(t, sh, "PATCHMON_ALLOW_DOCKER=1\nPATCHMON_ALLOW_REBOOT=0\n"+src+"apply_policy_env")
-			want := "mode: full\nallow_docker_socket: true\n# allow_reboot: false was tried\nallow_reboot: false\n"
+			write("mode: full # allow_docker_socket is set below\n\tallow_docker_socket\t:   false   # set by hand\n# allow_reboot: false was tried\nallow_reboot:true\nallow_hooks_note: 1\n")
+			runShell(t, sh, "PATCHMON_ALLOW_DOCKER=1\nPATCHMON_ALLOW_REBOOT=0\nPATCHMON_ALLOW_HOOKS=0\n"+src+"apply_policy_env")
+			want := "mode: full # allow_docker_socket is set below\n\tallow_docker_socket: true\n# allow_reboot: false was tried\nallow_reboot: false\nallow_hooks_note: 1\nallow_hooks: false\n"
 			if b, _ := os.ReadFile(policy); string(b) != want {
 				t.Errorf("spaced keys became %q, want %q", b, want)
 			}
 
 			for name, body := range map[string]string{
 				"quoted key":    "mode: full\n\"allow_docker_socket\": false\n",
+				"single quoted": "mode: full\n'allow_docker_socket': false\n",
+				"no colon":      "allow_docker_socket = false\n",
 				"flow mapping":  "{mode: full, allow_docker_socket: false}\n",
 				"duplicate key": "allow_docker_socket: false\nallow_docker_socket: false\n",
 			} {
@@ -106,5 +108,11 @@ func TestApplyPolicyEnvHandlesSpacingAndRefusesUnsafeLines(t *testing.T) {
 				noPrivateDirsLeft(t, dir)
 			}
 		})
+	}
+}
+
+func TestApplyPolicyEnvAvoidsPOSIXCharacterClasses(t *testing.T) {
+	if fn := extractShellFunc(t, PatchmonInstallScript, "apply_policy_env"); strings.Contains(fn, "[[:") {
+		t.Fatal("mawk 1.3.3 (Ubuntu 18.04, Debian 10) has no POSIX character classes; use [ \\t]")
 	}
 }

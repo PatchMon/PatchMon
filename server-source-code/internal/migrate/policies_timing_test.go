@@ -28,7 +28,7 @@ func seedLegacyPolicies(t *testing.T, conn *pgx.Conn) {
 		args []any
 	}{
 		{`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
-		  SELECT 'h' || n, 'host-' || n, 'linux', '1', NOW(), 'h' || n, 'h' || n FROM generate_series(1, 12) n`, nil},
+		  SELECT 'h' || n, 'host-' || n, 'linux', '1', NOW(), 'h' || n, 'h' || n FROM generate_series(1, 13) n`, nil},
 		{`INSERT INTO host_groups (id, name, updated_at) VALUES ('G1', 'g-one', NOW()), ('G2', 'g-two', NOW()), ('G3', 'g-three', NOW())`, nil},
 		{`INSERT INTO patch_policies (id, name, patch_delay_type, delay_minutes, fixed_time_utc, created_at, updated_at) VALUES
 		  ('nightly', 'Nightly', 'fixed_time', NULL, '02:00', $1, $1),
@@ -38,7 +38,8 @@ func seedLegacyPolicies(t *testing.T, conn *pgx.Conn) {
 		  ('badfixed', 'Bad fixed', 'fixed_time', NULL, '7pm', $4, $4),
 		  ('emptyfixed', 'Empty fixed', 'fixed_time', NULL, '', $4, $4),
 		  ('huge', 'Huge delay', 'delayed', 600000, NULL, $4, $4),
-		  ('seconds', 'Seconds', 'fixed_time', NULL, ' 04:05:06 ', $4, $4)`, []any{at(1), at(2), at(3), at(4)}},
+		  ('seconds', 'Seconds', 'fixed_time', NULL, ' 04:05:06 ', $4, $4),
+		  ('plus', 'Plus', 'fixed_time', NULL, '+05:+07', $4, $4)`, []any{at(1), at(2), at(3), at(4)}},
 		{`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES
 		  ('m1', 'h1', 'G1'), ('m2', 'h2', 'G1'), ('m3a', 'h3', 'G1'), ('m3b', 'h3', 'G2'),
 		  ('m4', 'h4', 'G1'), ('m5', 'h5', 'G3'), ('m8a', 'h8', 'G1'), ('m8b', 'h8', 'G2')`, nil},
@@ -51,7 +52,8 @@ func seedLegacyPolicies(t *testing.T, conn *pgx.Conn) {
 		  ('a7', 'badfixed', 'host', 'h9', $1, NOW()),
 		  ('a8', 'emptyfixed', 'host', 'h10', $1, NOW()),
 		  ('a9', 'huge', 'host', 'h11', $1, NOW()),
-		  ('a10', 'seconds', 'host', 'h12', $1, NOW())`, []any{at(5)}},
+		  ('a10', 'seconds', 'host', 'h12', $1, NOW()),
+		  ('a11', 'plus', 'host', 'h13', $1, NOW())`, []any{at(5)}},
 		{`INSERT INTO patch_policy_exclusions (id, patch_policy_id, host_id, updated_at) VALUES
 		  ('e1', 'nightly', 'h1', NOW()), ('e3', 'nightly', 'h3', NOW()), ('e4', 'delayed', 'h4', NOW())`, nil},
 	}
@@ -88,6 +90,7 @@ func TestPoliciesCopyKeepsLegacyTiming(t *testing.T) {
 		"h9":  "invalid fixed time runs now",
 		"h10": "empty fixed time runs now",
 		"h12": "fixed time with seconds",
+		"h13": "fixed time with plus signs",
 	}
 	for host, label := range want {
 		old, err := legacy.ResolveEffectivePolicy(ctx, host)
