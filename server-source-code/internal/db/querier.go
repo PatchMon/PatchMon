@@ -279,6 +279,8 @@ type Querier interface {
 	GetAlertStatsBySeverity(ctx context.Context) ([]GetAlertStatsBySeverityRow, error)
 	GetAlertsForCleanup(ctx context.Context, arg GetAlertsForCleanupParams) ([]GetAlertsForCleanupRow, error)
 	GetAlertsToAutoResolve(ctx context.Context, arg GetAlertsToAutoResolveParams) ([]GetAlertsToAutoResolveRow, error)
+	// Keep the ORDER BY in step with VulnScanningEnabledForHosts.
+	GetAssignedPolicyForHost(ctx context.Context, hostID string) (GetAssignedPolicyForHostRow, error)
 	GetAutoEnrollmentTokenByID(ctx context.Context, id string) (GetAutoEnrollmentTokenByIDRow, error)
 	GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey string) (AutoEnrollmentToken, error)
 	GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (AutoEnrollmentToken, error)
@@ -302,6 +304,7 @@ type Querier interface {
 	GetContainersByStatus(ctx context.Context) ([]GetContainersByStatusRow, error)
 	GetDashboardLayout(ctx context.Context, userID string) (DashboardLayout, error)
 	GetDashboardStats(ctx context.Context, arg GetDashboardStatsParams) (GetDashboardStatsRow, error)
+	GetDefaultPolicy(ctx context.Context) (GetDefaultPolicyRow, error)
 	// patch_policy_assignments
 	GetDirectPatchPolicyAssignment(ctx context.Context, targetID string) (PatchPolicy, error)
 	// Hosts (include hosts with containers, volumes, or networks)
@@ -329,6 +332,7 @@ type Querier interface {
 	// Exact, not approximate: the two forms differ only on NULL handling, and
 	// host_id and package_id are both NOT NULL.
 	GetHomepageStats(ctx context.Context, since pgtype.Timestamp) (GetHomepageStatsRow, error)
+	GetHostAgentPermissions(ctx context.Context, id string) ([]byte, error)
 	GetHostByApiID(ctx context.Context, apiID string) (Host, error)
 	GetHostByID(ctx context.Context, id string) (Host, error)
 	GetHostByMachineIDAndName(ctx context.Context, arg GetHostByMachineIDAndNameParams) (Host, error)
@@ -379,6 +383,7 @@ type Querier interface {
 	// per-id aggregate round-trips are no longer needed.
 	GetHostPackagesWithHostsByPackageID(ctx context.Context, packageID string) ([]GetHostPackagesWithHostsByPackageIDRow, error)
 	GetHostPackagesWithPackages(ctx context.Context, hostID string) ([]GetHostPackagesWithPackagesRow, error)
+	GetHostPolicyOverride(ctx context.Context, hostID string) (HostPolicyOverride, error)
 	GetHostReboot(ctx context.Context, id string) (HostReboot, error)
 	GetHostRefsForPackageIDs(ctx context.Context, arg GetHostRefsForPackageIDsParams) ([]GetHostRefsForPackageIDsRow, error)
 	GetHostRepositoriesByHostID(ctx context.Context, hostID string) ([]GetHostRepositoriesByHostIDRow, error)
@@ -447,6 +452,7 @@ type Querier interface {
 	GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error)
 	GetPendingConfig(ctx context.Context, hostID string) (HostPendingConfig, error)
 	GetPendingUpdateCountsPerHost(ctx context.Context) ([]GetPendingUpdateCountsPerHostRow, error)
+	GetPolicySettings(ctx context.Context, id string) (GetPolicySettingsRow, error)
 	GetRecentComplianceScans(ctx context.Context) ([]GetRecentComplianceScansRow, error)
 	GetRecentHosts(ctx context.Context, limit int32) ([]Host, error)
 	GetRecentUsers(ctx context.Context, limit int32) ([]GetRecentUsersRow, error)
@@ -877,6 +883,7 @@ type Querier interface {
 	UpsertVulnInventory(ctx context.Context, arg UpsertVulnInventoryParams) error
 	UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchCacheParams) error
 	UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskHistoryParams) error
+	VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

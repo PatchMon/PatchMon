@@ -1,0 +1,14 @@
+DROP TABLE IF EXISTS policy_fires;
+DROP TABLE IF EXISTS rollout_events;
+DROP TABLE IF EXISTS rollout_ring_hosts;
+DROP TABLE IF EXISTS rollouts;
+DROP TABLE IF EXISTS rollout_rings;
+DROP TABLE IF EXISTS coordination_rule_targets;
+DROP TABLE IF EXISTS coordination_rules;
+DROP TABLE IF EXISTS host_policy_overrides;
+DROP TABLE IF EXISTS policy_integrations;
+DROP TABLE IF EXISTS policy_run_options;
+DROP TABLE IF EXISTS policy_reboot;
+DROP TABLE IF EXISTS policy_schedule;
+DROP TABLE IF EXISTS policy_assignments;
+DROP TABLE IF EXISTS policies;

@@ -1,0 +1,301 @@
+package migrate_test
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+
+	pmmigrate "github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/golang-migrate/migrate/v4"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	lastCoreBeforePolicies = 69
+	lastEEBeforePolicies   = 7
+)
+
+func scratchDatabase(t *testing.T) (string, *pgx.Conn) {
+	t.Helper()
+	base := os.Getenv(pgtest.EnvURL)
+	if base == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("%s must be set when CI is set", pgtest.EnvURL)
+		}
+		t.Skipf("%s not set", pgtest.EnvURL)
+	}
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	name := "patchmon_test_policies_" + hex.EncodeToString(b[:])
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
+		_ = admin.Close(context.Background())
+	})
+	u, _ := url.Parse(base)
+	u.Path = "/" + name
+	dbURL := u.String()
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return dbURL, conn
+}
+
+func migrateTo(t *testing.T, open func(string) (*migrate.Migrate, error), dbURL string, version uint) {
+	t.Helper()
+	m, err := open(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.Close() }()
+	if err := m.Migrate(version); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		t.Fatalf("migrate to %d: %v", version, err)
+	}
+}
+
+func steps(t *testing.T, open func(string) (*migrate.Migrate, error), dbURL string, n int) {
+	t.Helper()
+	m, err := open(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.Close() }()
+	if err := m.Steps(n); err != nil {
+		t.Fatalf("steps %d: %v", n, err)
+	}
+}
+
+func upAll(t *testing.T, dbURL string) {
+	t.Helper()
+	for _, open := range []func(string) (*migrate.Migrate, error){pmmigrate.Open, pmmigrate.OpenEE} {
+		m, err := open(dbURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+			_, _ = m.Close()
+			t.Fatalf("up: %v", err)
+		}
+		_, _ = m.Close()
+	}
+}
+
+func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
+	dbURL, conn := scratchDatabase(t)
+	ctx := context.Background()
+	migrateTo(t, pmmigrate.Open, dbURL, lastCoreBeforePolicies)
+	migrateTo(t, pmmigrate.OpenEE, dbURL, lastEEBeforePolicies)
+
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	host := func(id string, docker, compliance, onDemand, openscap, bench bool) {
+		exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key,
+		        docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled)
+		      VALUES ($1, $1, 'linux', '1', NOW(), $1, $1, $2, $3, $4, $5, $6)`, id, docker, compliance, onDemand, openscap, bench)
+	}
+	host("h-plain", false, false, true, true, false)
+	host("h-docker", true, true, true, true, false)
+	host("h-sched", false, true, false, false, true)
+	host("h-cve", false, false, true, true, false)
+	exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('g1', 'web', NOW())`)
+
+	older := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	newer := older.Add(time.Hour)
+	exec(`INSERT INTO patch_policies (id, name, description, patch_delay_type, delay_minutes, fixed_time_utc, timezone, created_at, updated_at)
+	      VALUES ('pp-a', 'Nightly', 'night', 'fixed_time', NULL, '02:30', 'Europe/London', $1, $1),
+	             ('pp-b', 'Delayed', NULL, 'delayed', 45, NULL, NULL, $2, $2),
+	             ('pp-c', 'Odd', NULL, 'weird', -5, NULL, NULL, $2, $2)`, older, newer)
+	exec(`INSERT INTO patch_policy_assignments (id, patch_policy_id, target_type, target_id, updated_at)
+	      VALUES ('a1', 'pp-a', 'host_group', 'g1', NOW()), ('a2', 'pp-b', 'host', 'h-plain', NOW())`)
+	exec(`INSERT INTO patch_policy_exclusions (id, patch_policy_id, host_id, updated_at) VALUES ('e1', 'pp-a', 'h-docker', NOW())`)
+	exec(`INSERT INTO vuln_inventories (host_id, collected_at, inventory) VALUES ('h-cve', NOW(), '{}'::jsonb)`)
+
+	upAll(t, dbURL)
+
+	type sched struct {
+		name, trigger, delayType string
+		delay                    *int32
+		fixed, tz                *string
+		priority                 int32
+		createdAt                time.Time
+	}
+	read := func(id string) sched {
+		var s sched
+		err := conn.QueryRow(ctx, `SELECT p.name, p.priority, p.created_at, s.trigger, s.patch_delay_type, s.delay_minutes, s.fixed_time_utc, s.timezone
+		    FROM policies p JOIN policy_schedule s ON s.policy_id = p.id WHERE p.id = $1`, id).
+			Scan(&s.name, &s.priority, &s.createdAt, &s.trigger, &s.delayType, &s.delay, &s.fixed, &s.tz)
+		if err != nil {
+			t.Fatalf("policy %s: %v", id, err)
+		}
+		return s
+	}
+	a, b, c := read("pp-a"), read("pp-b"), read("pp-c")
+	if a.name != "Nightly" || a.trigger != "manual" || a.delayType != "fixed_time" || a.fixed == nil || *a.fixed != "02:30" || a.tz != nil {
+		t.Errorf("pp-a copied as %+v", a)
+	}
+	if !a.createdAt.Equal(older) {
+		t.Errorf("pp-a created_at = %v, want %v", a.createdAt, older)
+	}
+	if b.delayType != "delayed" || b.delay == nil || *b.delay != 45 {
+		t.Errorf("pp-b copied as %+v", b)
+	}
+	if c.delayType != "immediate" || c.delay != nil {
+		t.Errorf("pp-c copied as %+v", c)
+	}
+	if a.priority >= b.priority {
+		t.Errorf("priority order: a=%d b=%d", a.priority, b.priority)
+	}
+
+	var assigned int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM policy_assignments
+	    WHERE (policy_id, target_type, target_id) IN (('pp-a', 'group', 'g1'), ('pp-b', 'host', 'h-plain'))`).Scan(&assigned); err != nil || assigned != 2 {
+		t.Errorf("assignments copied = %d, %v", assigned, err)
+	}
+
+	var defaults int
+	var defaultVuln *bool
+	if err := conn.QueryRow(ctx, `SELECT count(*), bool_or(i.vuln_scanning_enabled) FROM policies p
+	    JOIN policy_integrations i ON i.policy_id = p.id WHERE p.is_default`).Scan(&defaults, &defaultVuln); err != nil {
+		t.Fatal(err)
+	}
+	if defaults != 1 || defaultVuln == nil || *defaultVuln {
+		t.Errorf("default policies = %d, vuln = %v", defaults, defaultVuln)
+	}
+	for _, table := range []string{"policy_schedule", "policy_reboot", "policy_run_options", "policy_integrations"} {
+		var missing int
+		if err := conn.QueryRow(ctx, `SELECT count(*) FROM policies p WHERE NOT EXISTS (SELECT 1 FROM `+table+` x WHERE x.policy_id = p.id)`).Scan(&missing); err != nil || missing != 0 {
+			t.Errorf("%s missing for %d policies (%v)", table, missing, err)
+		}
+	}
+
+	type override struct {
+		trigger, mode     *string
+		docker, osc, bnch *bool
+		vuln              *bool
+	}
+	ov := func(id string) override {
+		var o override
+		if err := conn.QueryRow(ctx, `SELECT trigger, compliance_mode, docker_enabled, openscap_enabled, docker_bench_enabled, vuln_scanning_enabled
+		    FROM host_policy_overrides WHERE host_id = $1`, id).Scan(&o.trigger, &o.mode, &o.docker, &o.osc, &o.bnch, &o.vuln); err != nil {
+			t.Fatalf("override %s: %v", id, err)
+		}
+		return o
+	}
+	str := func(p *string) string {
+		if p == nil {
+			return "<nil>"
+		}
+		return *p
+	}
+	bl := func(p *bool) string {
+		if p == nil {
+			return "<nil>"
+		}
+		if *p {
+			return "true"
+		}
+		return "false"
+	}
+	cases := []struct {
+		host, trigger, mode, docker, osc, bench, vuln string
+	}{
+		{"h-plain", "<nil>", "off", "false", "true", "false", "<nil>"},
+		{"h-docker", "manual", "on_demand", "true", "true", "false", "<nil>"},
+		{"h-sched", "<nil>", "scheduled", "false", "false", "true", "<nil>"},
+		{"h-cve", "<nil>", "off", "false", "true", "false", "true"},
+	}
+	for _, tc := range cases {
+		o := ov(tc.host)
+		got := []string{str(o.trigger), str(o.mode), bl(o.docker), bl(o.osc), bl(o.bnch), bl(o.vuln)}
+		want := []string{tc.trigger, tc.mode, tc.docker, tc.osc, tc.bench, tc.vuln}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Errorf("%s override = %v, want %v", tc.host, got, want)
+				break
+			}
+		}
+	}
+
+	var before int
+	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM policies) + (SELECT count(*) FROM policy_assignments) + (SELECT count(*) FROM host_policy_overrides)`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	steps(t, pmmigrate.OpenEE, dbURL, -1)
+	steps(t, pmmigrate.Open, dbURL, -2)
+	var exists *string
+	if err := conn.QueryRow(ctx, `SELECT to_regclass('policies')::text`).Scan(&exists); err != nil || exists != nil {
+		t.Fatalf("policies still exists after down: %v %v", exists, err)
+	}
+	upAll(t, dbURL)
+	var after int
+	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM policies) + (SELECT count(*) FROM policy_assignments) + (SELECT count(*) FROM host_policy_overrides)`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Errorf("rows after down and up = %d, want %d", after, before)
+	}
+	if got := ov("h-cve"); got.vuln == nil || !*got.vuln {
+		t.Errorf("h-cve vuln after re-up = %v", got.vuln)
+	}
+}
+
+func TestPoliciesCopyIsIdempotent(t *testing.T) {
+	dbURL, conn := scratchDatabase(t)
+	ctx := context.Background()
+	migrateTo(t, pmmigrate.Open, dbURL, lastCoreBeforePolicies)
+	if _, err := conn.Exec(ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ('h1', 'h1', 'linux', '1', NOW(), 'h1', 'h1');
+	    INSERT INTO host_groups (id, name, updated_at) VALUES ('g1', 'web', NOW());
+	    INSERT INTO patch_policies (id, name, patch_delay_type, updated_at) VALUES ('pp', 'P', 'immediate', NOW());
+	    INSERT INTO patch_policy_assignments (id, patch_policy_id, target_type, target_id, updated_at) VALUES ('a', 'pp', 'host_group', 'g1', NOW());
+	    INSERT INTO patch_policy_exclusions (id, patch_policy_id, host_id, updated_at) VALUES ('e', 'pp', 'h1', NOW());`); err != nil {
+		t.Fatal(err)
+	}
+	upAll(t, dbURL)
+	body, err := os.ReadFile("migrations/000071_v2-1-54_policies_copy.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func() (n int) {
+		if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM policies) + (SELECT count(*) FROM policy_assignments)
+		    + (SELECT count(*) FROM host_policy_overrides) + (SELECT count(*) FROM policy_schedule)`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	first := count()
+	if _, err := conn.Exec(ctx, string(body)); err != nil {
+		t.Fatalf("re-run copy: %v", err)
+	}
+	if again := count(); again != first {
+		t.Errorf("re-running the copy changed row counts from %d to %d", first, again)
+	}
+}
+
+func TestOneDefaultPolicy(t *testing.T) {
+	d := pgtest.Open(t)
+	_, err := d.Exec(context.Background(), `INSERT INTO policies (id, name, is_default) VALUES ('second-default', 'Second', true)`)
+	if err == nil {
+		t.Fatal("a second default policy was accepted")
+	}
+}
