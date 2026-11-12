@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -37,16 +38,27 @@ type InstallHandler struct {
 	postPatch  postPatchReportResolver
 }
 
+const maxReportCollection = time.Hour
+
 func reportAge(receivedAt time.Time, payload *store.ReportPayload) time.Duration {
-	d := time.Duration(payload.ExecutionTime * float64(time.Second))
-	if d <= 0 && payload.AgentExecutionMs != nil {
-		d = time.Duration(*payload.AgentExecutionMs) * time.Millisecond
+	return time.Since(receivedAt) + reportCollectionTime(payload)
+}
+
+func reportCollectionTime(payload *store.ReportPayload) time.Duration {
+	secs := payload.ExecutionTime
+	switch {
+	case math.IsNaN(secs) || secs < 0 || secs > maxReportCollection.Seconds():
+		return maxReportCollection
+	case secs > 0:
+		return time.Duration(secs * float64(time.Second))
+	case payload.AgentExecutionMs == nil:
+		return 0
 	}
-	if d < 0 {
-		d = 0
+	ms := *payload.AgentExecutionMs
+	if ms < 0 || int64(ms) > maxReportCollection.Milliseconds() {
+		return maxReportCollection
 	}
-	d = min(d, time.Hour)
-	return time.Since(receivedAt) + d
+	return time.Duration(ms) * time.Millisecond
 }
 
 type postPatchReportResolver interface {

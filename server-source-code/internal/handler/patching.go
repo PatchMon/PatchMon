@@ -493,10 +493,6 @@ func (h *PatchingHandler) KeepAwaitingPostPatchReport(ctx context.Context, host 
 }
 
 func (h *PatchingHandler) keepAwaitingPostPatchReport(ctx context.Context, hostID, runID string) {
-	run, err := h.patchRuns.GetByID(ctx, runID)
-	if err != nil || run == nil || run.RebootRequired != nil || run.Status != "completed" || run.RebootPolicy != store.RebootPolicyIfRequired {
-		return
-	}
 	if _, err := h.hosts.RestoreAwaitingPostPatchReport(ctx, hostID, runID); err != nil {
 		h.log.Error("patching: failed to keep awaiting post-patch report", "host_id", hostID, "patch_run_id", runID, "error", err)
 	}

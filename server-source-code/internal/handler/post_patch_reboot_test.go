@@ -253,6 +253,9 @@ func TestPartialReportLeavesTheVerdictToAFullReport(t *testing.T) {
 	runID := f.runningRun(hostID, store.RebootPolicyIfRequired)
 	f.complete(hostID, runID, `{"stage":"completed","output":"done"}`)
 
+	if _, err := f.d.Exec(f.ctx, `UPDATE hosts SET needs_reboot = true WHERE id = $1`, hostID); err != nil {
+		t.Fatal(err)
+	}
 	f.reportWith(hostID, true, 0, `,"sections":["packages"]`)
 	if v := f.verdict(runID); v != nil {
 		t.Fatalf("a partial report must not decide the verdict, got %v", *v)
@@ -264,12 +267,31 @@ func TestPartialReportLeavesTheVerdictToAFullReport(t *testing.T) {
 		t.Fatalf("reboot rows %d after a partial report", n)
 	}
 
-	f.report(hostID, true)
-	if v := f.verdict(runID); v == nil || !*v {
+	f.report(hostID, false)
+	if v := f.verdict(runID); v == nil || *v {
 		t.Fatalf("the full report must decide, got %v", v)
 	}
-	if n := f.rebootRows(hostID); n != 1 {
-		t.Fatalf("reboot rows %d, want 1", n)
+	if n := f.rebootRows(hostID); n != 0 {
+		t.Fatalf("reboot rows %d, want 0", n)
+	}
+}
+
+func TestKeepAwaitingSkipsARunAlreadyResolved(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hostID := newAgentHost(t, f.d)
+	runID := f.runningRun(hostID, store.RebootPolicyIfRequired)
+	f.complete(hostID, runID, `{"stage":"completed","output":"done"}`)
+	f.report(hostID, false)
+	if v := f.verdict(runID); v == nil || *v {
+		t.Fatalf("verdict %v, want false", v)
+	}
+	if host := mustHost(t, f.d, hostID); host.AwaitingPostPatchReportRunID != nil {
+		t.Fatalf("the full report must clear the marker, got %v", *host.AwaitingPostPatchReportRunID)
+	}
+
+	f.h.keepAwaitingPostPatchReport(f.ctx, hostID, runID)
+	if host := mustHost(t, f.d, hostID); host.AwaitingPostPatchReportRunID != nil {
+		t.Fatalf("a resolved run's marker must not come back, got %v", *host.AwaitingPostPatchReportRunID)
 	}
 }
 

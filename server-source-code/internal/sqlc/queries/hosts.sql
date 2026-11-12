@@ -230,7 +230,10 @@ UPDATE hosts SET awaiting_post_patch_report_run_id = $1, updated_at = NOW() WHER
 
 -- name: RestoreHostAwaitingPostPatchReport :execrows
 UPDATE hosts SET awaiting_post_patch_report_run_id = sqlc.arg('run_id'), updated_at = NOW()
-WHERE id = sqlc.arg('id') AND awaiting_post_patch_report_run_id IS NULL;
+WHERE hosts.id = sqlc.arg('host_id') AND hosts.awaiting_post_patch_report_run_id IS NULL
+  AND EXISTS (SELECT 1 FROM patch_runs pr
+      WHERE pr.id = sqlc.arg('run_id') AND pr.host_id = hosts.id AND pr.status = 'completed' AND NOT pr.dry_run
+        AND pr.reboot_policy = 'if_required' AND pr.reboot_required IS NULL);
 
 -- name: SetHostLicenseRefused :exec
 UPDATE hosts SET license_refused_platform = $2 WHERE id = $1;

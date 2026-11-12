@@ -913,16 +913,19 @@ func (q *Queries) ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyPa
 
 const restoreHostAwaitingPostPatchReport = `-- name: RestoreHostAwaitingPostPatchReport :execrows
 UPDATE hosts SET awaiting_post_patch_report_run_id = $1, updated_at = NOW()
-WHERE id = $2 AND awaiting_post_patch_report_run_id IS NULL
+WHERE hosts.id = $2 AND hosts.awaiting_post_patch_report_run_id IS NULL
+  AND EXISTS (SELECT 1 FROM patch_runs pr
+      WHERE pr.id = $1 AND pr.host_id = hosts.id AND pr.status = 'completed' AND NOT pr.dry_run
+        AND pr.reboot_policy = 'if_required' AND pr.reboot_required IS NULL)
 `
 
 type RestoreHostAwaitingPostPatchReportParams struct {
-	RunID *string `json:"run_id"`
-	ID    string  `json:"id"`
+	RunID  *string `json:"run_id"`
+	HostID string  `json:"host_id"`
 }
 
 func (q *Queries) RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error) {
-	result, err := q.db.Exec(ctx, restoreHostAwaitingPostPatchReport, arg.RunID, arg.ID)
+	result, err := q.db.Exec(ctx, restoreHostAwaitingPostPatchReport, arg.RunID, arg.HostID)
 	if err != nil {
 		return 0, err
 	}
