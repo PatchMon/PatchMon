@@ -74,7 +74,7 @@ func (q *Queries) GetHostAgentPermissions(ctx context.Context, id string) ([]byt
 }
 
 const getHostPolicyOverride = `-- name: GetHostPolicyOverride :one
-SELECT host_id, trigger, delay_minutes, recurrence, weekdays, monthday, window_start, window_minutes, timezone, scope, approval, patch_delay_type, fixed_time_utc, reboot_policy, reboot_wait_minutes, autoremove, purge, clean_cache, confold, apt_lock_wait_seconds, docker_enabled, compliance_mode, openscap_enabled, docker_bench_enabled, vuln_scanning_enabled, created_at, updated_at FROM host_policy_overrides WHERE host_id = $1
+SELECT host_id, trigger, delay_minutes, recurrence, weekdays, monthday, window_start, window_minutes, timezone, scope, approval, patch_delay_type, fixed_time_utc, reboot_policy, reboot_wait_minutes, autoremove, purge, clean_cache, confold, apt_lock_wait_seconds, docker_enabled, compliance_mode, openscap_enabled, docker_bench_enabled, vuln_scanning_enabled, legacy_copy, created_at, updated_at FROM host_policy_overrides WHERE host_id = $1
 `
 
 func (q *Queries) GetHostPolicyOverride(ctx context.Context, hostID string) (HostPolicyOverride, error) {
@@ -106,6 +106,7 @@ func (q *Queries) GetHostPolicyOverride(ctx context.Context, hostID string) (Hos
 		&i.OpenscapEnabled,
 		&i.DockerBenchEnabled,
 		&i.VulnScanningEnabled,
+		&i.LegacyCopy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

@@ -221,7 +221,7 @@ func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
 		host, trigger, mode, docker, osc, bench, vuln string
 	}{
 		{"h-plain", "<nil>", "off", "false", "true", "false", "<nil>"},
-		{"h-docker", "manual", "on_demand", "true", "true", "false", "<nil>"},
+		{"h-docker", "<nil>", "on_demand", "true", "true", "false", "<nil>"},
 		{"h-sched", "<nil>", "scheduled", "false", "false", "true", "<nil>"},
 		{"h-cve", "<nil>", "off", "false", "true", "false", "true"},
 	}
@@ -241,6 +241,7 @@ func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
 	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM policies) + (SELECT count(*) FROM policy_assignments) + (SELECT count(*) FROM host_policy_overrides)`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
+	exec(`UPDATE hosts SET docker_enabled = true, compliance_enabled = true, compliance_on_demand_only = false WHERE id = 'h-plain'`)
 	steps(t, pmmigrate.OpenEE, dbURL, -1)
 	steps(t, pmmigrate.Open, dbURL, -2)
 	var exists *string
@@ -254,6 +255,9 @@ func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
 	}
 	if after != before {
 		t.Errorf("rows after down and up = %d, want %d", after, before)
+	}
+	if got := ov("h-plain"); bl(got.docker) != "true" || str(got.mode) != "scheduled" {
+		t.Errorf("h-plain override after down and up = docker %s mode %s, want the host's current true/scheduled", bl(got.docker), str(got.mode))
 	}
 	if got := ov("h-cve"); got.vuln == nil || !*got.vuln {
 		t.Errorf("h-cve vuln after re-up = %v", got.vuln)
@@ -297,5 +301,21 @@ func TestOneDefaultPolicy(t *testing.T) {
 	_, err := d.Exec(context.Background(), `INSERT INTO policies (id, name, is_default) VALUES ('second-default', 'Second', true)`)
 	if err == nil {
 		t.Fatal("a second default policy was accepted")
+	}
+}
+
+func TestEEUpAloneBeforeCorePoliciesIsClean(t *testing.T) {
+	dbURL, _ := scratchDatabase(t)
+	migrateTo(t, pmmigrate.Open, dbURL, lastCoreBeforePolicies)
+	m, err := pmmigrate.OpenEE(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.Close() }()
+	if err := m.Up(); err != nil {
+		t.Fatalf("ee up with core at %d: %v", lastCoreBeforePolicies, err)
+	}
+	if v, dirty, err := m.Version(); err != nil || dirty || v != lastEEBeforePolicies+1 {
+		t.Fatalf("ee version %d dirty %v err %v", v, dirty, err)
 	}
 }

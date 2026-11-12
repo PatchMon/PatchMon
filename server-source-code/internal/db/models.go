@@ -454,6 +454,7 @@ type HostPolicyOverride struct {
 	OpenscapEnabled     *bool            `json:"openscap_enabled"`
 	DockerBenchEnabled  *bool            `json:"docker_bench_enabled"`
 	VulnScanningEnabled *bool            `json:"vuln_scanning_enabled"`
+	LegacyCopy          bool             `json:"legacy_copy"`
 	CreatedAt           pgtype.Timestamp `json:"created_at"`
 	UpdatedAt           pgtype.Timestamp `json:"updated_at"`
 }
