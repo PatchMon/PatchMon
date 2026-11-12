@@ -148,7 +148,7 @@ func (s *Server) Clients(w http.ResponseWriter, r *http.Request) {
 	_ = clientsPage.Execute(w, map[string]any{"Clients": list})
 }
 
-var activityPage = template.Must(template.New("activity").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MCP activity</title><main><h1>MCP activity</h1><p>Latest 200 tool authorization decisions; retained for 30 days. Allowed means the permission check passed, not that inventory retrieval succeeded. Arguments and results are not recorded.</p><table><thead><tr><th>Time (UTC)</th><th>User ID</th><th>Client</th><th>Tool</th><th>Allowed</th></tr></thead><tbody>{{range .}}<tr><td>{{.At}}</td><td>{{.User}}</td><td>{{.Client}}</td><td>{{.Tool}}</td><td>{{.Allowed}}</td></tr>{{else}}<tr><td>No activity.</td></tr>{{end}}</tbody></table><a href="/oauth/clients">Manage clients</a> · <a href="/">PatchMon</a></main></html>`))
+var activityPage = template.Must(template.New("activity").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MCP activity</title><main><h1>MCP activity</h1><p>Latest 200 tool authorization decisions; retained for 30 days. Allowed means the permission check passed, not that inventory retrieval succeeded. Tool arguments and results are not recorded in this authorization log. Selected-update previews and submission outcomes are recorded separately below.</p><table><thead><tr><th>Time (UTC)</th><th>User ID</th><th>Client</th><th>Tool</th><th>Allowed</th></tr></thead><tbody>{{range .Events}}<tr><td>{{.At}}</td><td>{{.User}}</td><td>{{.Client}}</td><td>{{.Tool}}</td><td>{{.Allowed}}</td></tr>{{else}}<tr><td>No activity.</td></tr>{{end}}</tbody></table><h2>Selected-update requests</h2><p>Latest 200 previews and submissions. Submission state describes dispatch; run status describes agent execution. A submitting request may have an uncertain outcome and must not be resubmitted as a fresh preview.</p><table><thead><tr><th>Time (UTC)</th><th>User ID</th><th>Client</th><th>Host ID</th><th>Packages</th><th>Submission</th><th>Run status</th><th>Run ID</th></tr></thead><tbody>{{range .Patches}}<tr><td>{{.At}}</td><td>{{.User}}</td><td>{{.Client}}</td><td>{{.Host}}</td><td>{{.Packages}}</td><td>{{.State}}</td><td>{{.RunStatus}}</td><td>{{.RunID}}</td></tr>{{else}}<tr><td>No selected-update requests.</td></tr>{{end}}</tbody></table><a href="/oauth/clients">Manage clients</a> · <a href="/">PatchMon</a></main></html>`))
 
 func (s *Server) Activity(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
@@ -180,5 +180,28 @@ func (s *Server) Activity(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "server_error")
 		return
 	}
-	_ = activityPage.Execute(w, list)
+	patches, err := s.db.DB(r.Context()).Raw(r.Context(), `SELECT p.created_at,p.user_id,p.client_id,p.host_id,p.package_names::text,p.state,COALESCE(r.status,'not created'),p.run_id FROM mcp_patch_requests p LEFT JOIN patch_runs r ON r.id=p.run_id ORDER BY p.created_at DESC LIMIT 200`)
+	if err != nil {
+		fail(w, 500, "server_error")
+		return
+	}
+	defer patches.Close()
+	type patchEvent struct {
+		At                                                    time.Time
+		User, Client, Host, Packages, State, RunStatus, RunID string
+	}
+	patchList := []patchEvent{}
+	for patches.Next() {
+		var e patchEvent
+		if err := patches.Scan(&e.At, &e.User, &e.Client, &e.Host, &e.Packages, &e.State, &e.RunStatus, &e.RunID); err != nil {
+			fail(w, 500, "server_error")
+			return
+		}
+		patchList = append(patchList, e)
+	}
+	if patches.Err() != nil {
+		fail(w, 500, "server_error")
+		return
+	}
+	_ = activityPage.Execute(w, map[string]any{"Events": list, "Patches": patchList})
 }

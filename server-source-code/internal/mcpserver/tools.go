@@ -175,6 +175,7 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.addInventoryTools(server, check, annotations)
+	s.addPatchTools(server, check, userID, ar.GetClient().GetID(), ar.GetID())
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}).ServeHTTP(w, r)
 }

@@ -20,9 +20,10 @@ const Endpoint = "/mcp"
 
 // Server adds MCP and delegated authorization to the existing PatchMon process.
 type Server struct {
-	config Config
-	db     database.DBProvider
-	log    *slog.Logger
+	patching PatchExecutor
+	config   Config
+	db       database.DBProvider
+	log      *slog.Logger
 }
 
 func New(c Config, db database.DBProvider, log *slog.Logger) (*Server, error) {

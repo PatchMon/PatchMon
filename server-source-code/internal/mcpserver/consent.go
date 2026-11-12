@@ -151,6 +151,10 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 				labels = append(labels, "Stay connected for up to 30 days without signing in again")
 			case HostsRead:
 				labels = append(labels, "Read host details and reporting status")
+			case PatchingRead:
+				labels = append(labels, "Preview selected updates and read patch job status")
+			case PatchingWrite:
+				labels = append(labels, "Install selected updates on hosts using your patching permissions (changes hosts)")
 			case RepositoriesRead:
 				labels = append(labels, "Read repository names and configuration status")
 			case PackagesRead:

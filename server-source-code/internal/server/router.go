@@ -320,6 +320,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			if err != nil {
 				log.Error("MCP initialization failed", "error", err)
 			} else {
+				ms.SetPatchExecutor(patchingHandler)
 				browserAuth := middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log)
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.Timeout(30 * time.Second))

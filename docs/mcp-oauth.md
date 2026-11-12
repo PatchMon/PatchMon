@@ -1,11 +1,13 @@
 # MCP and delegated access
 
 PatchMon can expose reported inventory to MCP clients through an optional `/mcp`
-endpoint in the existing server. The initial implementation is read-only. It does
-not initiate scans, install packages, reboot hosts or change agent configuration.
+endpoint in the existing server. Inventory tools remain read-only. This third-phase
+branch also adds selected-update submission with separate, explicit write consent.
+It does not expose reboot, scan, patch-all or agent-configuration tools.
 
 The initial implementation is under review in PR #17 (`feature/mcp-oauth`).
-This branch, `feature/mcp-management`, adds a second phase on top of it.
+PR #18 (`feature/mcp-management`) adds connection management and renewal.
+This branch, `feature/mcp-patching`, builds on that branch for controlled update jobs.
 It is disabled by default and is not a published release.
 
 ## Architecture and review guide
@@ -15,7 +17,7 @@ PatchMon Go server. No separate MCP service or AI model runs in PatchMon. An
 external client connects to `/mcp`, opens the PatchMon consent flow in a browser,
 and receives a scoped token after authorization-code exchange with PKCE.
 PatchMon checks the token, granted scopes and current user permissions before
-reading inventory from the resolved tenant database.
+reading inventory or submitting selected updates in the resolved tenant.
 
 ```text
 AI client -> PatchMon /mcp -> scope + current role checks -> tenant inventory
@@ -35,7 +37,10 @@ Suggested review order:
 4. Migrations `000068_v2-2-0_mcp_oauth` and `000069_v2-2-0_mcp_management`,
    `management.go`, router/config integration, and the Profile
    connection card. Go paths above are relative to `server-source-code/`.
-5. Tests in `internal/mcpserver/*_test.go` and the verification sections below.
+5. `internal/mcpserver/patching.go`, `internal/handler/selected_patching.go`, the shared
+   trigger in `internal/handler/patching.go`, and migration 70: preview binding,
+   single-use submission claims, current permission checks and existing job dispatch.
+6. Tests in `internal/mcpserver/*_test.go` and the verification sections below.
 
 Migration 68 creates the OAuth storage even when the endpoint is disabled.
 Single-instance startup uses the existing migration runner; multi-context tenant
@@ -47,6 +52,103 @@ the OAuth migration deletes its grants, codes and consent state; back up first.
 The migration follows upstream migrations through 67. Earlier development builds
 used 63; recreate disposable demo databases from those builds before testing this
 branch. Do not relabel an existing database migration version to skip migrations.
+
+
+## Third phase: selected update operations
+
+The three additional tools are `preview_selected_updates`,
+`submit_selected_updates` and `get_patch_run`. The assembled server exposes ten
+MCP tools. Existing inventory-only grants cannot submit updates; clients must
+request additional scopes through fresh browser consent (refresh cannot expand scopes).
+
+| Scope | Current PatchMon permission | Use |
+| --- | --- | --- |
+| `patching:read` | `can_view_hosts` | Preview and job status |
+| `patching:write` | `can_view_hosts`, `can_view_packages`, `can_manage_patching` | Submit selected updates |
+
+Preview additionally requires `hosts:read` and `packages:read`. Submission requires
+all four scopes above, including the two inventory scopes. Job status requires
+`hosts:read` and `patching:read`. Consent explicitly labels installation as changing
+hosts. Existing example client configurations remain read-only unless changed.
+
+### Workflow and execution boundaries
+
+1. Use reported inventory to select a host UUID and 1–100 unique package names.
+2. Call `preview_selected_updates` with `host_id` and `package_names`. This records
+   a ten-minute preview but creates no patch run and contacts no agent. It returns
+   the host, last report, package manager, agent version, recorded versions, known
+   reboot flag, resolved Windows identities and effective scheduling policy.
+3. Present that concrete preview for user authorization in the client. Call
+   `submit_selected_updates` with the returned `preview_id` only after authorization.
+   The server enforces OAuth consent and role permissions; it does **not** attest
+   that the client displayed a per-operation confirmation. There is no separate
+   browser approval ceremony for each run.
+4. Poll `get_patch_run` with the returned `run_id`. `submitted` means dispatch
+   succeeded; it does not mean installation finished. Status is read from normal
+   PatchMon patch runs and includes bounded per-item outcomes, without shell output.
+
+Submission reuses the UI's selected-package path, including platform/agent and
+licence gates, policy scheduling, per-host active-run exclusion and the existing
+queue/worker. There is no schedule override, arbitrary command, patch-all or
+reboot input. Pacman selected updates remain unsupported. Windows WUA revisions
+and WinGet IDs are resolved through the existing validator. macOS remains subject
+to the existing licence and agent behavior; no live macOS acceptance is claimed.
+
+Recorded versions are **not version pins or a package-manager dry run**. Dependency
+resolution, newer available versions and service restarts remain package-manager
+behavior. A selected-package operation may therefore affect dependencies. A reboot
+requirement can emerge during execution; this tool does not request a reboot.
+
+### Replay, drift and audit
+
+Each preview is bound to its tenant database, user, client and OAuth grant. Before
+job creation the shared execution path rechecks the host report, platform/agent,
+selected package state, resolved targets and policy against the snapshot. A changed
+snapshot is refused; obtain a fresh preview and review it. Policy lookup failures
+and malformed schedules fail closed for these MCP operations. This is a submission
+time check, not a lock on inventory or repositories until the agent executes.
+
+An atomic database claim changes `preview` to `submitting` before dispatch. Retrying
+the **same preview ID** returns the recorded state and run ID, even after completion;
+it never queues that intent again. An expired, unclaimed preview cannot submit.
+A fresh consent grant cannot reuse previews belonging to the old grant.
+
+There is deliberately no automatic re-dispatch after a crash, timeout or lost
+response. A request left `submitting` may have an uncertain outcome: inspect its
+stable run ID and the ordinary queue/run UI with an operator. Do not create a new
+preview merely to retry an uncertain operation. This favors avoiding duplicate
+host changes over automatic recovery; it is not an exactly-once delivery claim.
+
+`/oauth/activity` shows selected-update requests alongside authorization decisions:
+user/client, host, package selection, submission state, run ID and current run status.
+The tenant-local `mcp_patch_requests` table retains snapshots and dispatch outcomes
+independently of grant revocation. These records currently have no automatic purge;
+operators must include them in retention policy. They contain intended package
+selections and reported versions, not access tokens, agent credentials or shell
+output. Agent execution remains recorded by the normal patch-run/item tables.
+
+Migration 70 adds only this request table and its indexes. Its down migration
+removes previews and their audit records; it **does not cancel jobs already queued**.
+Disable MCP and inspect active patch runs before rolling it back. Migrations 68/69
+must precede it; verify numbering against upstream before merge.
+
+### Third-phase verification
+
+The tests use an isolated PostgreSQL database, actual OAuth consent/code exchange,
+MCP JSON-RPC calls, the real patch handler/stores and an Asynq queue backed by
+miniredis. No host agent runs in this fixture and no lab host is modified.
+
+Covered: six concurrent submissions producing one attributed job; replay after
+completion; expired previews; version/policy drift; current permission and licence
+revocation; read-only consent; cross-grant ownership; queue refusal; active-host
+conflicts; uncertain claims; invalid/duplicate/unknown selections; Pacman refusal;
+Windows WUA and WinGet identity preservation; policy-delayed queueing; status/output
+filtering; manager audit rendering; and migration down/up without deleting patch jobs.
+
+The full server `make check` passed. After the final snapshot fields and tests were
+added, `make fmt-check vet lint` and the complete MCP race suite also passed. End-to-end package installation on a live
+agent and AI-client confirmation UX remain acceptance work for this phase; the
+first/second-phase client matrix below does not cover these new write tools.
 
 ## Second-phase management and renewal
 
@@ -488,7 +590,7 @@ loopback callback path (CLI default `/oauth/callback`) in `MCP_CLIENTS`.
 
 Before proposing a release, review the OAuth library and its dependency footprint,
 the final administration UI and tenant-specific environment configuration, and integration of consent/connection pages into the main UI.
-Passkeys and agent privilege separation are independent work. Future write tools
+Passkeys and agent privilege separation are independent work. Additional write tools
 must retain PatchMon's patching approvals and host-side policy enforcement.
 
 Full browser consent was verified through Inspector: test-account
