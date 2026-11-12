@@ -94,3 +94,55 @@ func TestValidateSystemReboot(t *testing.T) {
 		t.Fatal("system.reboot changes the host")
 	}
 }
+
+func TestEffectiveIntegrationPermissions(t *testing.T) {
+	parse := func(s string) Policy {
+		p, w := ParsePolicy([]byte(s))
+		if len(w) != 0 {
+			t.Fatalf("%q: %v", s, w)
+		}
+		return p
+	}
+	cases := []struct {
+		name                         string
+		policy                       Policy
+		compliance, docker, vulnScan bool
+	}{
+		{"missing file", DefaultPolicy(), true, false, true},
+		{"full defaults", parse("mode: full\n"), true, false, true},
+		{"full, docker allowed", parse("mode: full\nallow_docker_socket: true\n"), true, true, true},
+		{"full, all refused", parse("mode: full\nallow_compliance: false\nallow_docker_socket: false\nallow_vuln_inventory: false\n"), false, false, false},
+		{"security-only without the keys", parse("mode: security-only\n"), false, false, false},
+		{"security-only with the keys", parse("mode: security-only\nallow_compliance: true\nallow_docker_socket: true\nallow_vuln_inventory: true\n"), true, true, true},
+		{"security-only, keys false", parse("mode: security-only\nallow_compliance: false\nallow_docker_socket: false\nallow_vuln_inventory: false\n"), false, false, false},
+		{"report-only with the keys", parse("mode: report-only\nallow_compliance: true\nallow_docker_socket: true\nallow_vuln_inventory: true\n"), false, false, true},
+		{"report-only without the keys", parse("mode: report-only\n"), false, false, false},
+		{"forced report-only", ReportOnlyPolicy(), false, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.policy.Effective(true)
+			if e.AllowCompliance != tc.compliance || e.AllowDockerSocket != tc.docker || e.AllowVulnInventory != tc.vulnScan {
+				t.Fatalf("compliance/docker/vuln = %v/%v/%v, want %v/%v/%v",
+					e.AllowCompliance, e.AllowDockerSocket, e.AllowVulnInventory, tc.compliance, tc.docker, tc.vulnScan)
+			}
+			if got := tc.policy.Check(&Request{Op: OpComplianceInstall}) == nil; got != e.AllowCompliance {
+				t.Fatalf("AllowCompliance %v disagrees with Check %v", e.AllowCompliance, got)
+			}
+			if got := tc.policy.CheckVulnInventory() == nil; got != e.AllowVulnInventory {
+				t.Fatalf("AllowVulnInventory %v disagrees with CheckVulnInventory %v", e.AllowVulnInventory, got)
+			}
+		})
+	}
+}
+
+func TestEffectiveIntegrationPermissionsWithoutHelper(t *testing.T) {
+	p, _ := ParsePolicy([]byte("mode: security-only\nallow_compliance: false\nallow_docker_socket: false\nallow_vuln_inventory: false\n"))
+	e := p.Effective(false)
+	if !e.AllowCompliance || !e.AllowDockerSocket {
+		t.Fatalf("a root agent does compliance and Docker itself, so the helper's refusal does not apply: %+v", e)
+	}
+	if e.AllowVulnInventory {
+		t.Fatalf("the agent enforces allow_vuln_inventory in process too: %+v", e)
+	}
+}

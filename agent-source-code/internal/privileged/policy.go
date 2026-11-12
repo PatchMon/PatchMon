@@ -268,10 +268,15 @@ type Permissions struct {
 	AllowHooks          bool   `json:"allow_hooks"`
 	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
 	Forced              bool   `json:"forced"`
+	AllowCompliance     bool   `json:"allow_compliance"`
+	AllowDockerSocket   bool   `json:"allow_docker_socket"`
+	AllowVulnInventory  bool   `json:"allow_vuln_inventory"`
 }
 
 // Effective reports what the policy actually permits, after mode and explicit-key rules.
 func (p Policy) Effective(privsep bool) Permissions {
+	// Only the helper enforces these two; an agent running as root does them itself.
+	helperAllows := func(op string) bool { return !privsep || p.Check(&Request{Op: op}) == nil }
 	cleanup := p.Mode == ModeFull && p.AllowPackageCleanup ||
 		p.Mode == ModeSecurityOnly && p.PackageCleanupSet && p.AllowPackageCleanup
 	return Permissions{
@@ -282,6 +287,9 @@ func (p Policy) Effective(privsep bool) Permissions {
 		AllowHooks:          p.Mode != ModeReportOnly && p.AllowHooks,
 		HooksRemoteManaged:  p.HooksRemoteManaged,
 		Forced:              p.Forced,
+		AllowCompliance:     helperAllows(OpComplianceInstall),
+		AllowDockerSocket:   helperAllows(OpDockerGrant),
+		AllowVulnInventory:  p.CheckVulnInventory() == nil,
 	}
 }
 

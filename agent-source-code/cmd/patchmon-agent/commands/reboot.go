@@ -69,6 +69,9 @@ func hostPermissions() *models.HostPermissions {
 		AllowHooks:          p.AllowHooks,
 		HooksRemoteManaged:  p.HooksRemoteManaged,
 		Forced:              p.Forced,
+		AllowCompliance:     p.AllowCompliance,
+		AllowDockerSocket:   p.AllowDockerSocket,
+		AllowVulnInventory:  p.AllowVulnInventory,
 	}
 }
 
