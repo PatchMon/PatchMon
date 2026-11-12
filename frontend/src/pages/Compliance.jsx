@@ -995,10 +995,10 @@ const Compliance = () => {
 			{showBulkScanModal && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-secondary-800 rounded-lg border border-secondary-700 w-full max-w-2xl max-h-[80vh] overflow-hidden">
+						<div className="bg-white dark:bg-secondary-800 rounded-lg border border-secondary-200 dark:border-secondary-700 w-full max-w-2xl max-h-[80vh] overflow-hidden">
 							{/* Modal Header */}
-							<div className="flex items-center justify-between p-4 border-b border-secondary-700">
-								<h2 className="text-lg font-semibold text-white">
+							<div className="flex items-center justify-between p-4 border-b border-secondary-200 dark:border-secondary-700">
+								<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
 									Bulk Compliance Scan
 								</h2>
 								<button
@@ -1006,7 +1006,7 @@ const Compliance = () => {
 										setShowBulkScanModal(false);
 										setBulkScanResult(null);
 									}}
-									className="text-white hover:text-white"
+									className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-white"
 								>
 									<X className="h-5 w-5" />
 								</button>
@@ -1016,12 +1016,12 @@ const Compliance = () => {
 							<div className="p-4 space-y-4 max-h-[60vh] overflow-y-auto">
 								{/* Scan Options */}
 								<div className="space-y-3">
-									<h3 className="text-sm font-medium text-white">
+									<h3 className="text-sm font-medium text-secondary-900 dark:text-white">
 										Scan Options
 									</h3>
 									<div className="flex flex-wrap gap-4">
 										<div className="flex-1 min-w-[200px]">
-											<label className="block text-xs text-white mb-1">
+											<label className="block text-xs text-secondary-700 dark:text-white mb-1">
 												Profile Type
 											</label>
 											<select
@@ -1032,7 +1032,7 @@ const Compliance = () => {
 														profileType: e.target.value,
 													}))
 												}
-												className="w-full px-3 py-2 bg-secondary-700 border border-secondary-600 rounded-lg text-white text-sm"
+												className="w-full px-3 py-2 bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-lg text-secondary-900 dark:text-white text-sm"
 											>
 												<option value="all">All Profiles</option>
 												<option value="openscap">OpenSCAP Only</option>
@@ -1053,7 +1053,7 @@ const Compliance = () => {
 											/>
 											<label
 												htmlFor="enableRemediation"
-												className="text-sm text-white"
+												className="text-sm text-secondary-900 dark:text-white"
 											>
 												Enable Remediation
 											</label>
@@ -1062,7 +1062,7 @@ const Compliance = () => {
 											allHosts.some(
 												(h) => selectedHosts.includes(h.id) && isMacOSHost(h),
 											) && (
-												<p className="w-full text-xs text-secondary-300">
+												<p className="w-full text-xs text-secondary-600 dark:text-secondary-300">
 													{MSCP_REPORT_ONLY_NOTE}
 												</p>
 											)}
@@ -1072,12 +1072,12 @@ const Compliance = () => {
 								{/* Host Selection */}
 								<div className="space-y-3">
 									<div className="flex items-center justify-between">
-										<h3 className="text-sm font-medium text-white">
+										<h3 className="text-sm font-medium text-secondary-900 dark:text-white">
 											Select Hosts ({selectedHosts.length} of {allHosts.length})
 										</h3>
 										<button
 											onClick={handleSelectAll}
-											className="text-xs text-primary-400 hover:text-primary-300"
+											className="text-xs text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
 										>
 											{selectedHosts.length === allHosts.length
 												? "Deselect All"
@@ -1117,21 +1117,21 @@ const Compliance = () => {
 													key={host.id}
 													className={`flex items-center gap-3 p-2 rounded-lg cursor-pointer transition-colors ${
 														selectedHosts.includes(host.id)
-															? "bg-primary-900/30 border border-primary-700"
-															: "bg-secondary-700/50 border border-secondary-600 hover:border-secondary-500"
+															? "bg-primary-50 dark:bg-primary-900/30 border border-primary-300 dark:border-primary-700"
+															: "bg-secondary-50 dark:bg-secondary-700/50 border border-secondary-200 dark:border-secondary-600 hover:border-secondary-300 dark:hover:border-secondary-500"
 													}`}
 												>
 													<input
 														type="checkbox"
 														checked={selectedHosts.includes(host.id)}
 														onChange={() => handleToggleHost(host.id)}
-														className="w-4 h-4 rounded bg-secondary-700 border-secondary-600"
+														className="w-4 h-4 rounded bg-white dark:bg-secondary-700 border-secondary-300 dark:border-secondary-600"
 													/>
 													<div className="flex-1 min-w-0">
-														<p className="text-sm font-medium text-white truncate">
+														<p className="text-sm font-medium text-secondary-900 dark:text-white truncate">
 															{host.friendly_name || host.hostname}
 														</p>
-														<p className="text-xs text-white truncate">
+														<p className="text-xs text-secondary-500 dark:text-white truncate">
 															{host.hostname}
 														</p>
 													</div>
@@ -1149,15 +1149,15 @@ const Compliance = () => {
 								{/* Results */}
 								{bulkScanResult && (
 									<div
-										className={`p-3 rounded-lg ${bulkScanResult.summary?.failed > 0 ? "bg-yellow-900/30 border border-yellow-700" : "bg-green-900/30 border border-green-700"}`}
+										className={`p-3 rounded-lg ${bulkScanResult.summary?.failed > 0 ? "bg-warning-50 dark:bg-warning-900/30 border border-warning-300 dark:border-warning-700" : "bg-success-50 dark:bg-success-900/30 border border-success-300 dark:border-success-700"}`}
 									>
 										<p
-											className={`text-sm font-medium ${bulkScanResult.summary?.failed > 0 ? "text-yellow-300" : "text-green-300"}`}
+											className={`text-sm font-medium ${bulkScanResult.summary?.failed > 0 ? "text-warning-800 dark:text-warning-300" : "text-success-800 dark:text-success-300"}`}
 										>
 											{bulkScanResult.message}
 										</p>
 										{bulkScanResult.failed?.length > 0 && (
-											<div className="mt-2 text-xs text-yellow-400">
+											<div className="mt-2 text-xs text-warning-700 dark:text-warning-400">
 												<p>Failed hosts:</p>
 												<ul className="list-disc list-inside">
 													{bulkScanResult.failed.map((f) => (
@@ -1173,13 +1173,13 @@ const Compliance = () => {
 							</div>
 
 							{/* Modal Footer */}
-							<div className="flex items-center justify-end gap-3 p-4 border-t border-secondary-700">
+							<div className="flex items-center justify-end gap-3 p-4 border-t border-secondary-200 dark:border-secondary-700">
 								<button
 									onClick={() => {
 										setShowBulkScanModal(false);
 										setBulkScanResult(null);
 									}}
-									className="px-4 py-2 text-white hover:text-white transition-colors"
+									className="px-4 py-2 text-secondary-700 hover:text-secondary-900 dark:text-white dark:hover:text-white transition-colors"
 								>
 									Cancel
 								</button>
