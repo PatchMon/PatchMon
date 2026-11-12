@@ -7,6 +7,13 @@ import { adminHostsAPI, settingsAPI } from "../../utils/api";
 
 const auth = vi.hoisted(() => ({ canManageLicense: () => false }));
 vi.mock("../../contexts/AuthContext", () => ({ useAuth: () => auth }));
+vi.mock("../../hooks/useMacLicenceGate", () => ({
+	useMacLicenceGate: () => ({
+		locked: false,
+		destination: null,
+		redirect: vi.fn(),
+	}),
+}));
 
 vi.mock("../../utils/api", () => ({
 	adminHostsAPI: {

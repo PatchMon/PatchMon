@@ -194,3 +194,11 @@ ON CONFLICT (limit_key) DO UPDATE SET
 
 -- name: ListPoolUsage :many
 SELECT limit_key, included, used, reset_at, reported_at FROM license_pool_usage;
+
+-- name: RecordHostSeat :exec
+UPDATE hosts SET
+    last_update = CURRENT_TIMESTAMP,
+    status = CASE WHEN status = 'pending' THEN 'active' ELSE status END,
+    machine_id = COALESCE(sqlc.narg(machine_id), machine_id),
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = sqlc.arg(id);

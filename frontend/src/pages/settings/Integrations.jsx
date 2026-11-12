@@ -17,12 +17,15 @@ import {
 import { useEffect, useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
+import MacLicenceNotice from "../../components/licence/MacLicenceNotice";
+import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
 import { MacOSProfileDownload } from "../../components/macos/lazy";
 import AlphaBadge from "../../components/ui/AlphaBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useMacLicenceGate } from "../../hooks/useMacLicenceGate";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
 
 // Checkmk CSV export: format per https://docs.checkmk.com/latest/en/hosts_setup.html#import
@@ -162,6 +165,7 @@ const INTEGRATION_TABS = [
 const Integrations = () => {
 	const confirm = useConfirm();
 	const toast = useToast();
+	const macGate = useMacLicenceGate();
 	// Generate unique IDs for form elements
 	const token_name_id = useId();
 	const token_key_id = useId();
@@ -909,19 +913,26 @@ const Integrations = () => {
 														</button>
 														<button
 															type="button"
-															onClick={() =>
+															onClick={() => {
+																if (macGate.locked) {
+																	macGate.redirect();
+																	return;
+																}
 																setMacosProfileTokenId(
 																	macos_profile_token_id === token.id
 																		? null
 																		: token.id,
-																)
-															}
+																);
+															}}
 															aria-expanded={
-																macos_profile_token_id === token.id
+																macGate.locked
+																	? undefined
+																	: macos_profile_token_id === token.id
 															}
-															className="px-3 py-1 text-xs md:text-sm rounded bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
+															className="inline-flex items-center gap-2 px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 														>
 															macOS profile
+															{macGate.locked && <NoLicenceBadge />}
 														</button>
 														<button
 															type="button"
@@ -934,22 +945,23 @@ const Integrations = () => {
 														</button>
 													</div>
 												</div>
-												{macos_profile_token_id === token.id && (
-													<div className="mt-4 pt-4 border-t border-secondary-200 dark:border-secondary-600">
-														<div className="flex items-center gap-2 mb-2">
-															<h5 className="text-sm font-medium text-secondary-900 dark:text-white">
-																macOS configuration profile
-															</h5>
-															<AlphaBadge />
+												{!macGate.locked &&
+													macos_profile_token_id === token.id && (
+														<div className="mt-4 pt-4 border-t border-secondary-200 dark:border-secondary-600">
+															<div className="flex items-center gap-2 mb-2">
+																<h5 className="text-sm font-medium text-secondary-900 dark:text-white">
+																	macOS configuration profile
+																</h5>
+																<AlphaBadge />
+															</div>
+															<MacOSProfileDownload
+																tokenId={token.id}
+																tokenName={token.token_name}
+																restrictions={token}
+																onEditToken={() => open_edit_modal(token)}
+															/>
 														</div>
-														<MacOSProfileDownload
-															tokenId={token.id}
-															tokenName={token.token_name}
-															restrictions={token}
-															onEditToken={() => open_edit_modal(token)}
-														/>
-													</div>
-												)}
+													)}
 											</div>
 										))}
 								</div>
@@ -2241,14 +2253,21 @@ const Integrations = () => {
 													<span className="block text-sm font-medium text-secondary-700 dark:text-white">
 														macOS configuration profile
 													</span>
-													<AlphaBadge />
+													{macGate.locked ? <NoLicenceBadge /> : <AlphaBadge />}
 												</div>
-												<MacOSProfileDownload
-													tokenId={new_token.id}
-													tokenName={new_token.token_name}
-													secret={new_token.token_secret}
-													restrictions={new_token}
-												/>
+												{macGate.locked ? (
+													<MacLicenceNotice
+														destination={macGate.destination}
+														onOpen={macGate.redirect}
+													/>
+												) : (
+													<MacOSProfileDownload
+														tokenId={new_token.id}
+														tokenName={new_token.token_name}
+														secret={new_token.token_secret}
+														restrictions={new_token}
+													/>
+												)}
 											</div>
 										</div>
 									)}

@@ -1042,6 +1042,17 @@ func (q *Queries) TouchVulnScan(ctx context.Context, id string) error {
 	return err
 }
 
+const tryLockVulnEnrich = `-- name: TryLockVulnEnrich :one
+SELECT pg_try_advisory_xact_lock(7243150917204555)::bool
+`
+
+func (q *Queries) TryLockVulnEnrich(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockVulnEnrich)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const tryLockVulnFetch = `-- name: TryLockVulnFetch :one
 SELECT pg_try_advisory_xact_lock(7243150917204553)::bool
 `

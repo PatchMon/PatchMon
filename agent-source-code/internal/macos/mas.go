@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -212,7 +213,7 @@ func checkMasUser(cu ConsoleUser, adamID string) error {
 	if !consoleUserNameRe.MatchString(cu.Name) || cu.Name == "root" || cu.UID == 0 || cu.GID == 0 {
 		return ErrAppStoreNoUser
 	}
-	if !homeRe.MatchString(cu.Home) || filepath.Clean(cu.Home) != cu.Home {
+	if !homeRe.MatchString(cu.Home) || path.Clean(cu.Home) != cu.Home {
 		return ErrAppStoreNoUser
 	}
 	return nil
@@ -258,6 +259,7 @@ func codesignVerifyMas(ctx context.Context, path string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, CodesignPath, "--verify", "--strict", "-R="+MasRequirement, path)
 	cmd.Env = []string{"PATH=" + masExecPath}
+	cmd.Dir = "/"
 	cmd.WaitDelay = killDelay
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("code signature check failed: %w: %s", err, strings.TrimSpace(string(out)))
@@ -283,6 +285,7 @@ func lsACLs(ctx context.Context, paths []string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/ls", append([]string{"-lde", "--"}, paths...)...)
 	cmd.Env = []string{"PATH=" + masExecPath, "LC_ALL=C"}
+	cmd.Dir = "/"
 	cmd.WaitDelay = killDelay
 	out, err := cmd.Output()
 	if err != nil {

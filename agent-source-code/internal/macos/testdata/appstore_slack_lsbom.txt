@@ -1,0 +1,13 @@
+.	40700	
+./Slack.app	40755	
+./Slack.app/Contents	40755	
+./Slack.app/Contents/Frameworks	40755	
+./Slack.app/Contents/Frameworks/Electron Framework.framework	40755	
+./Slack.app/Contents/Frameworks/Electron Framework.framework/Electron Framework	120755	35
+./Slack.app/Contents/Frameworks/Electron Framework.framework/Libraries	120755	26
+./Slack.app/Contents/Frameworks/Electron Framework.framework/Resources	120755	26
+./Slack.app/Contents/Frameworks/Electron Framework.framework/Versions	40755	
+./Slack.app/Contents/Frameworks/Electron Framework.framework/Versions/A	40755	
+./Slack.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework	100755	431353776
+./Slack.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries	40755	
+./Slack.app/Contents/Frameworks/Slack Helper (GPU).app/Contents/Info.plist	100644	2337

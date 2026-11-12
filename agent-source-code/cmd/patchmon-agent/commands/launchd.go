@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"patchmon-agent/internal/privileged"
+
 	"github.com/spf13/cobra"
 )
 
@@ -38,6 +40,11 @@ var serviceInstallCmd = &cobra.Command{
 		}
 		if err := launchdInstall(); err != nil {
 			return err
+		}
+		if wrote, err := writeDefaultMacPolicy(); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: did not write the default %s: %v\n", privileged.PolicyPath, err)
+		} else if wrote {
+			fmt.Printf("Wrote the default %s (App Store updates on)\n", privileged.PolicyPath)
 		}
 		fmt.Println("PatchMon service installed and started")
 		return nil

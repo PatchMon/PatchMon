@@ -116,9 +116,8 @@ export const sourceLabel = (source, mode) => {
 
 export const poolUsageText = (pool) => {
 	if (pool.used == null) return "No usage reported yet";
-	const of = pool.included != null ? ` of ${pool.included}` : "";
 	const reset = pool.reset_at
 		? `, resets ${formatLicenceDate(pool.reset_at)}`
 		: "";
-	return `${pool.used}${of} used${reset}`;
+	return `${pool.used} used${reset}`;
 };

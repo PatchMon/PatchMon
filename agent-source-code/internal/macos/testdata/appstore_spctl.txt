@@ -1,0 +1,3 @@
+rcj8753069015167341064.pkg: accepted
+source=Mac App Store
+origin=Apple Mac OS Installer Package Signing

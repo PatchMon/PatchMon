@@ -209,7 +209,12 @@ func decodeInventory(raw []byte) (*Inventory, []byte, error) {
 	if len(notes) == 0 {
 		return inv, raw, nil
 	}
-	inv.CollectorErrors = append(inv.CollectorErrors, CollectorError{Collector: "server", Error: "the server trimmed the inventory: " + strings.Join(notes, "; ")})
+	note := CollectorError{Collector: "server", Error: "the server trimmed the inventory: " + strings.Join(notes, "; ")}
+	if n := len(inv.CollectorErrors); n >= inventoryArrays["collector_errors"] {
+		inv.CollectorErrors[n-1] = note
+	} else {
+		inv.CollectorErrors = append(inv.CollectorErrors, note)
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

@@ -292,6 +292,9 @@ SELECT pg_advisory_xact_lock(hashtext('vuln-host:' || @host_id::text));
 -- name: TryLockVulnFetch :one
 SELECT pg_try_advisory_xact_lock(7243150917204553)::bool;
 
+-- name: TryLockVulnEnrich :one
+SELECT pg_try_advisory_xact_lock(7243150917204555)::bool;
+
 -- name: SetVulnManualRequest :exec
 INSERT INTO vuln_manual_requests (host_id, requested_at) VALUES (@host_id, NOW())
 ON CONFLICT (host_id) DO UPDATE SET requested_at = NOW();

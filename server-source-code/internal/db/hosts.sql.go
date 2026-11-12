@@ -430,7 +430,8 @@ SELECT
     packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash,
     reported_host_id, identity_fingerprint, identity_prev_fingerprint,
     identity_fingerprint_changed_at, identity_conflict_at,
-    status, created_at, last_update, machine_id, os_type, package_manager, expected_platform
+    status, created_at, last_update, machine_id, os_type, package_manager, expected_platform,
+    license_refused_platform
 FROM hosts
 WHERE api_id = $1
 `
@@ -460,6 +461,7 @@ type GetHostCheckinRow struct {
 	OsType                       string           `json:"os_type"`
 	PackageManager               *string          `json:"package_manager"`
 	ExpectedPlatform             *string          `json:"expected_platform"`
+	LicenseRefusedPlatform       *string          `json:"license_refused_platform"`
 }
 
 // Single-row read used on the per-ping hot path. Returns the host's identity
@@ -493,6 +495,7 @@ func (q *Queries) GetHostCheckin(ctx context.Context, apiID string) (GetHostChec
 		&i.OsType,
 		&i.PackageManager,
 		&i.ExpectedPlatform,
+		&i.LicenseRefusedPlatform,
 	)
 	return i, err
 }

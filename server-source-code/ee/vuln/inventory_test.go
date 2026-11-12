@@ -197,3 +197,45 @@ func TestInventoryDecodeMemoryParallel(t *testing.T) {
 		t.Errorf("at-cap payload allocated %.1f MiB", float64(total)/mib)
 	}
 }
+
+func TestDecodeInventoryKeepsCollectorErrorsWithinCap(t *testing.T) {
+	inv := testInventory()
+	inv.Schema = 1
+	inv.PendingFixCVEs[0].CVEs = append(inv.PendingFixCVEs[0].CVEs, "not-a-cve")
+	inv.CollectorErrors = make([]CollectorError, inventoryArrays["collector_errors"])
+	for i := range inv.CollectorErrors {
+		inv.CollectorErrors[i] = CollectorError{Collector: "agent", Error: "x"}
+	}
+	raw, _ := json.Marshal(inv)
+	got, stored, err := decodeInventory(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(got.CollectorErrors); n != inventoryArrays["collector_errors"] || got.CollectorErrors[n-1].Collector != "server" {
+		t.Fatalf("collector errors = %d, last %+v", n, got.CollectorErrors[n-1])
+	}
+	if _, err := unmarshalInventory(stored); err != nil {
+		t.Fatalf("stored inventory no longer decodes: %v", err)
+	}
+}
+
+func TestStoredInventoryWithCaseVariantKeysIsBounded(t *testing.T) {
+	raw := []byte(`{"schema":1,"PENDING_FIX_CVES":[],"pending_fix_cves":[{"package":"openssl","candidate_version":"1","cves":["<svg onload=alert(1)>","CVE-2024-1234"]}]}`)
+	inv, err := unmarshalInventory(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.PendingFixCVEs) != 1 || len(inv.PendingFixCVEs[0].CVEs) != 2 {
+		t.Fatalf("fixture did not decode the junk entry: %+v", inv.PendingFixCVEs)
+	}
+	if _, err := inv.bound(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range inv.PendingFixCVEs {
+		for _, c := range p.CVEs {
+			if !strings.HasPrefix(c, "CVE-") {
+				t.Fatalf("malformed CVE id survived bound: %q", c)
+			}
+		}
+	}
+}

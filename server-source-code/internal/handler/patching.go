@@ -930,6 +930,9 @@ func (h *PatchingHandler) RetryValidation(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	if refusePatchByLicence(w, r, host) {
+		return
+	}
 	if e := selectedPatchRefusal(host, run.PatchType); e != nil {
 		writeRunRequestError(w, e)
 		return
@@ -1926,18 +1929,49 @@ func selectedPatchRefusal(host *models.Host, patchType string) *runRequestError 
 	return nil
 }
 
+type patchLicenceBlock int
+
+const (
+	patchLicenceAllowed patchLicenceBlock = iota
+	patchLicenceHostRefused
+	patchLicenceMacOS
+)
+
+func patchLicenceCheck(ctx context.Context, host *models.Host) patchLicenceBlock {
+	switch {
+	case host == nil:
+		return patchLicenceAllowed
+	case host.LicenseRefusedPlatform != nil:
+		return patchLicenceHostRefused
+	case isMacOSHost(host) && !macOSAgentsEnabled(ctx):
+		return patchLicenceMacOS
+	}
+	return patchLicenceAllowed
+}
+
 func refusePatchByLicence(w http.ResponseWriter, r *http.Request, host *models.Host) bool {
-	if host.LicenseRefusedPlatform != nil {
+	switch patchLicenceCheck(r.Context(), host) {
+	case patchLicenceHostRefused:
 		JSON(w, http.StatusPaymentRequired, map[string]string{
-			"error":    "This host's last report was refused by the licence, so it cannot be patched",
+			"error":    "The licence refused this host's last check-in, so it cannot be patched",
 			"code":     "host_license_refused",
 			"platform": *host.LicenseRefusedPlatform,
 		})
 		return true
-	}
-	if isMacOSHost(host) && !macOSAgentsEnabled(r.Context()) {
+	case patchLicenceMacOS:
 		writeMacOSAgentsDisabled(r.Context(), w)
 		return true
 	}
 	return false
+}
+
+// PatchLicenceRefusal explains why the licence stops a patch run on host now, or returns "".
+func PatchLicenceRefusal(ctx context.Context, host *models.Host) string {
+	switch patchLicenceCheck(ctx, host) {
+	case patchLicenceHostRefused:
+		return "Refused by the licence: the licence refused this host's last check-in"
+	case patchLicenceMacOS:
+		return "Refused by the licence: macOS agents need a licence with the macOS module"
+	}
+	return ""
 }

@@ -14,6 +14,13 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useThemeOptional: () => ({ isGlass: false }),
 }));
 
+vi.mock("../../hooks/useMacLicenceGate", () => ({
+	useMacLicenceGate: () => ({
+		locked: false,
+		destination: null,
+		redirect: vi.fn(),
+	}),
+}));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({ canViewHosts: () => true, canViewPackages: () => true }),
 }));
