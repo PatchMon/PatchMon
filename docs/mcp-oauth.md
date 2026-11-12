@@ -207,6 +207,51 @@ The disposable server, agent container, Redis, network and test database were
 removed after verification. The existing first-phase demo and production deployment
 were retained. Sanitized result summaries are retained with the local test evidence.
 
+### Windows Server 2025 selected-update acceptance (2026-11-12)
+
+A disposable VM was cloned from a clean pre-enrollment snapshot on Proxmox.
+The clone booted with networking disconnected, was renamed before connecting,
+and had DNS registration and automatic Windows updates disabled for test isolation.
+Existing Windows VMs and production PatchMon were not reconfigured. A separate
+backend, Redis and database served the source-built Windows agent stamped `2.1.8`.
+WinGet used the existing Microsoft App Installer `1.26.510.0` package under SYSTEM.
+
+The fixture installed 7-Zip `24.09` from an installer whose SHA-256 matched the
+Microsoft WinGet manifest. The actual agent reported `26.06` available. Through the
+real MCP endpoint and OAuth grants:
+
+- Preview resolved exactly one WinGet target, `7zip.7zip`.
+- A read-only grant was refused when it attempted submission.
+- The write-enabled grant queued the existing selected-package execution path.
+- The agent upgraded the package; the job completed with one `installed` item,
+  exit code `0` and `reboot_required=false`.
+- Independent guest inspection read `26.06` from the installed `7z.exe` version.
+  At that immediate check, unselected Edge remained at `143.0.3650.139`.
+- Repeating the same preview returned the same run ID with `replayed=true`.
+
+A separate preview selected only Defender intelligence update KB2267602,
+version `1.463.271.0`, using its actual WUA GUID and revision `200`. Submission
+completed with one `installed` WUA item, result code `2`, HRESULT `0x00000000`,
+and no reboot required. Independent `Get-MpComputerStatus` inspection confirmed
+signatures changed from `1.437.1.0` to `1.463.271.0`. Repeating that preview also
+returned the original run with `replayed=true`.
+
+The guest remained on Windows build `26100.32230`; the newer cumulative update
+was not selected. Edge later changed to `157.0.4341.46` outside either selected
+job. Application background updaters were not disabled, so the early Edge check
+is not evidence that all unselected software remained unchanged throughout the
+session. Both PatchMon jobs contained only their respective selected target.
+The post-install agent report succeeded; both selected updates disappeared from
+pending inventory while the unselected cumulative updates remained pending.
+
+This is live Server 2025 evidence, not a Windows 11 or Server 2022 acceptance run.
+The AI-client approval test above was on Linux; this Windows run used an HTTP MCP
+client. macOS remains untested.
+
+After capturing results, the disposable VM and its disks, test backend/Redis,
+test database, temporary network and binary download server were removed.
+Existing lab guests and the separate MCP demonstration environment were retained.
+
 ## Second-phase management and renewal
 
 Migration 69 adds refresh-token storage, last-use timestamps, tenant-local client
