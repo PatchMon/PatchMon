@@ -707,7 +707,7 @@ const Profile = () => {
 																Reduce motion
 															</p>
 															<p className="text-xs text-secondary-500 dark:text-white">
-																Turn off animations and the moving backdrop
+																Turn off animations
 															</p>
 														</div>
 													</div>

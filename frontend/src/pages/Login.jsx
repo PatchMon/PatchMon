@@ -745,7 +745,7 @@ const Login = () => {
 												autoFocus
 												value={formData.username}
 												onChange={handleInputChange}
-												className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+												className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 												placeholder={
 													isSignupMode
 														? "Enter your username"
@@ -779,7 +779,7 @@ const Login = () => {
 															required
 															value={formData.firstName}
 															onChange={handleInputChange}
-															className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+															className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 															placeholder="Enter your first name"
 														/>
 													</div>
@@ -802,7 +802,7 @@ const Login = () => {
 															required
 															value={formData.lastName}
 															onChange={handleInputChange}
-															className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+															className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 															placeholder="Enter your last name"
 														/>
 													</div>
@@ -823,7 +823,7 @@ const Login = () => {
 														required
 														value={formData.email}
 														onChange={handleInputChange}
-														className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+														className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 														placeholder="Enter your email"
 													/>
 													<div className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-20 flex items-center">
@@ -849,7 +849,7 @@ const Login = () => {
 												required
 												value={formData.password}
 												onChange={handleInputChange}
-												className="appearance-none rounded-md relative block w-full pl-10 pr-10 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+												className="appearance-none rounded-md relative block w-full pl-10 pr-10 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 												placeholder="Enter your password"
 											/>
 											<div className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-20 flex items-center">
@@ -1020,7 +1020,7 @@ const Login = () => {
 										required
 										value={tfaData.token}
 										onChange={handleTfaInputChange}
-										className="appearance-none rounded-md relative block w-full px-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm text-center text-lg font-mono tracking-widest uppercase"
+										className="appearance-none rounded-md relative block w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm text-center text-lg font-mono tracking-widest uppercase"
 										placeholder="Enter code"
 										maxLength="6"
 										pattern="[A-Z0-9]{6}"
