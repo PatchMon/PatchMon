@@ -83,9 +83,8 @@ func ensureDockerAccess() {
 	noteDockerAccess(checkDockerAccess(ctx))
 }
 
-// checkDockerAccess makes the patchmon user's Docker socket access match policy.yaml: it asks the
-// helper to grant the group when the policy allows it and to revoke it when the policy refuses. It
-// reports the outcome only while the Docker integration is on, and "none" otherwise.
+// checkDockerAccess makes the patchmon user's docker group membership match policy.yaml and returns
+// the status to report while the Docker integration is on ("none" otherwise).
 func checkDockerAccess(ctx context.Context) (string, string) {
 	if !useHelper() {
 		return dockerAccessNone, ""

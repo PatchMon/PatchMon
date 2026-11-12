@@ -18,12 +18,18 @@ const (
 	dockerAccessNone        = "none"
 )
 
+// dockerAccessResend re-sends an unchanged status before the server's stored copy expires.
+const dockerAccessResend = 24 * time.Hour
+
 type dockerAccessReport struct {
 	mu      sync.Mutex
 	status  string
 	message string
 	pending bool
+	sentAt  time.Time
 }
+
+var dockerAccessNow = time.Now
 
 var dockerAccessState dockerAccessReport
 
@@ -31,7 +37,8 @@ var sendDockerAccess = func(ctx context.Context, s *models.IntegrationSetupStatu
 	return client.New(cfgManager, logger).SendIntegrationSetupStatus(ctx, s)
 }
 
-// noteDockerAccess records the latest Docker access check; an unchanged result is not sent again.
+// noteDockerAccess records the latest Docker access check. An unchanged result is not sent again,
+// and "none" is sent only to clear a blocked or unavailable status this agent reported.
 func noteDockerAccess(status, message string) {
 	if status == "" {
 		return
@@ -42,15 +49,32 @@ func noteDockerAccess(status, message string) {
 	if status == dockerAccessState.status && message == dockerAccessState.message {
 		return
 	}
+	if status == dockerAccessNone {
+		switch dockerAccessState.status {
+		case "", dockerAccessNone, dockerAccessReady:
+			return
+		}
+	}
 	dockerAccessState.status, dockerAccessState.message, dockerAccessState.pending = status, message, true
 	if status != dockerAccessReady && status != dockerAccessNone {
 		logger.WithField("status", status).Warn("Docker integration cannot reach the Docker socket: " + message)
 	}
 }
 
+// forceDockerAccessReport sends the current status again on the next flush.
+func forceDockerAccessReport() {
+	dockerAccessState.mu.Lock()
+	defer dockerAccessState.mu.Unlock()
+	if dockerAccessState.status != "" {
+		dockerAccessState.pending = true
+	}
+}
+
 func flushDockerAccess(ctx context.Context) {
 	dockerAccessState.mu.Lock()
-	if !dockerAccessState.pending {
+	stale := dockerAccessState.status != "" && dockerAccessState.status != dockerAccessNone &&
+		dockerAccessNow().Sub(dockerAccessState.sentAt) >= dockerAccessResend
+	if !dockerAccessState.pending && !stale {
 		dockerAccessState.mu.Unlock()
 		return
 	}
@@ -68,6 +92,7 @@ func flushDockerAccess(ctx context.Context) {
 	dockerAccessState.mu.Lock()
 	if dockerAccessState.status == s.Status && dockerAccessState.message == s.Message {
 		dockerAccessState.pending = false
+		dockerAccessState.sentAt = dockerAccessNow()
 	}
 	dockerAccessState.mu.Unlock()
 }

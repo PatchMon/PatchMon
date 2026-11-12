@@ -1340,21 +1340,12 @@ func reportIntegrationStatus(ctx context.Context) {
 		}
 	}
 
-	// Report docker integration status if enabled
 	if cfgManager.IsIntegrationEnabled("docker") {
-		dockerInteg := docker.New(logger)
-		if dockerInteg.IsAvailable() {
-			if err := httpClient.SendIntegrationSetupStatus(ctx, &models.IntegrationSetupStatus{
-				Integration: "docker",
-				Enabled:     true,
-				Status:      "ready",
-				Message:     "Docker monitoring ready",
-			}); err != nil {
-				logger.WithError(err).Warn("Failed to report docker status on startup")
-			} else {
-				logger.Info("Docker integration status reported")
-			}
+		if !useHelper() && docker.New(logger).IsAvailable() {
+			noteDockerAccess(dockerAccessReady, "Docker monitoring ready")
 		}
+		forceDockerAccessReport()
+		flushDockerAccess(ctx)
 	}
 }
 

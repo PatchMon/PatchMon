@@ -30,8 +30,9 @@ func withDockerAccessHarness(t *testing.T) *[]models.IntegrationSetupStatus {
 		sent = append(sent, *s)
 		return nil
 	}
+	prevNow := dockerAccessNow
 	t.Cleanup(func() {
-		cfgManager, logger, sendDockerAccess = prevCfg, prevLogger, prevSend
+		cfgManager, logger, sendDockerAccess, dockerAccessNow = prevCfg, prevLogger, prevSend, prevNow
 		dockerAccessState = dockerAccessReport{}
 	})
 	return &sent
@@ -72,8 +73,16 @@ func TestDockerAccessIsReportedOncePerChange(t *testing.T) {
 
 	noteDockerAccess(dockerAccessNone, "")
 	flushDockerAccess(ctx)
-	if len(*sent) != 3 || (*sent)[2].Status != dockerAccessNone {
-		t.Fatalf("turning the integration off must clear the status: %+v", *sent)
+	if len(*sent) != 2 {
+		t.Fatalf("\"none\" after ready must not delete the stored ready status: %+v", *sent)
+	}
+
+	noteDockerAccess(dockerAccessBlocked, "refused")
+	flushDockerAccess(ctx)
+	noteDockerAccess(dockerAccessNone, "")
+	flushDockerAccess(ctx)
+	if len(*sent) != 4 || (*sent)[3].Status != dockerAccessNone {
+		t.Fatalf("turning the integration off must clear a blocked status: %+v", *sent)
 	}
 }
 
@@ -128,4 +137,42 @@ func TestWatchDockerAccessRechecksOnlyWhenTheFingerprintChanges(t *testing.T) {
 	}
 	close(done)
 	<-finished
+}
+
+func TestNoneIsNeverSentFirst(t *testing.T) {
+	sent := withDockerAccessHarness(t)
+	noteDockerAccess(dockerAccessNone, "")
+	flushDockerAccess(context.Background())
+	if len(*sent) != 0 {
+		t.Fatalf("an agent that never reported must not clear the status: %+v", *sent)
+	}
+}
+
+func TestDockerAccessIsResentBeforeTheServerCopyExpires(t *testing.T) {
+	sent := withDockerAccessHarness(t)
+	now := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
+	dockerAccessNow = func() time.Time { return now }
+	noteDockerAccess(dockerAccessBlocked, "refused")
+	flushDockerAccess(context.Background())
+	now = now.Add(23 * time.Hour)
+	flushDockerAccess(context.Background())
+	if len(*sent) != 1 {
+		t.Fatalf("re-sent too early: %d", len(*sent))
+	}
+	now = now.Add(time.Hour)
+	flushDockerAccess(context.Background())
+	if len(*sent) != 2 || (*sent)[1].Status != dockerAccessBlocked {
+		t.Fatalf("not re-sent after 24h: %+v", *sent)
+	}
+}
+
+func TestForcedReportResendsTheCurrentStatus(t *testing.T) {
+	sent := withDockerAccessHarness(t)
+	noteDockerAccess(dockerAccessBlocked, "refused")
+	flushDockerAccess(context.Background())
+	forceDockerAccessReport()
+	flushDockerAccess(context.Background())
+	if len(*sent) != 2 || (*sent)[1].Status != dockerAccessBlocked {
+		t.Fatalf("refresh did not re-send the access state: %+v", *sent)
+	}
 }

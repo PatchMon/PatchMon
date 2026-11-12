@@ -34,9 +34,8 @@ var rebootsPending = func() bool {
 	return pending
 }
 
-// restartWhenIdle restarts the agent now, or defers the restart while a patch run, reboot or agent
-// update is in progress; it reports whether it deferred. A deferred restart runs when the last patch
-// run ends or when retryDeferredRestart next finds the agent idle.
+// restartWhenIdle restarts the agent now, or defers it while a patch run, reboot or agent update is in
+// progress and reports true.
 func restartWhenIdle() (deferred bool) {
 	patchUpdateMu.Lock()
 	if activePatchRuns > 0 || agentUpdating || agentUpdateDeferred || rebootsPending() {
