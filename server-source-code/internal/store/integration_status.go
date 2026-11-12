@@ -58,6 +58,15 @@ func (s *IntegrationStatusStore) Set(ctx context.Context, apiID, integrationName
 	return rdb.Set(ctx, key, b, 0).Err()
 }
 
+// Delete removes a host's stored status for one integration.
+func (s *IntegrationStatusStore) Delete(ctx context.Context, apiID, integrationName string) error {
+	rdb := s.rdb.RDB(ctx)
+	if rdb == nil {
+		return nil
+	}
+	return rdb.Del(ctx, hostctx.TenantKey(ctx, integrationStatusKeyPrefix+apiID+":"+integrationName)).Err()
+}
+
 const (
 	complianceInstallJobPrefix    = "compliance_install_job:"
 	complianceInstallCancelPrefix = "compliance_install_cancel:"

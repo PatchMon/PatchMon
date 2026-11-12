@@ -6,6 +6,6 @@ func convertedOnStart() (bool, error) { return false, nil }
 
 func ensureDockerAccess() {}
 
-func startDockerAccessWatch() {}
+func startDockerAccessWatch(<-chan struct{}) {}
 
 func refuseRootOnConvertedHost(bool) error { return nil }

@@ -54,17 +54,15 @@ type Options struct {
 	Version      string
 	GOOS         string
 	RunAsRootEnv bool
-	// DockerIntegration seeds allow_docker_socket when policy.yaml is written.
-	DockerIntegration bool
-	Logger            *logrus.Logger
-	MachineID         func() string
-	Run               func(name string, args ...string) error
-	Output            func(name string, args ...string) (string, error)
-	LookPath          func(string) (string, error)
-	Chown             func(f *os.File, uid, gid int) error
-	Restart           func(Init) error
-	LoadPolicy        func(path string) (privileged.Policy, []string)
-	WaitReady         func(Init) error
+	Logger       *logrus.Logger
+	MachineID    func() string
+	Run          func(name string, args ...string) error
+	Output       func(name string, args ...string) (string, error)
+	LookPath     func(string) (string, error)
+	Chown        func(f *os.File, uid, gid int) error
+	Restart      func(Init) error
+	LoadPolicy   func(path string) (privileged.Policy, []string)
+	WaitReady    func(Init) error
 }
 
 // Result reports what Run did.
@@ -234,7 +232,7 @@ func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot, !runAsRoot && o.DockerIntegration), 0o644, 0, 0)
+	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot, false), 0o644, 0, 0)
 }
 
 type account struct {
@@ -758,6 +756,34 @@ func GrantDocker(o Options) (bool, error) {
 		return true, o.Run("addgroup", privileged.User, "docker")
 	}
 	return false, errors.New("neither usermod nor addgroup is available")
+}
+
+// RevokeDocker removes patchmon from the docker group when it is a member.
+func RevokeDocker(o Options) (bool, error) {
+	o.defaults()
+	g, ok := o.lookup("docker", true)
+	if !ok {
+		return false, nil
+	}
+	member := false
+	for _, m := range g.members {
+		if strings.TrimSpace(m) == privileged.User {
+			member = true
+		}
+	}
+	if !member {
+		return false, nil
+	}
+	if _, err := o.LookPath("gpasswd"); err == nil {
+		return true, o.Run("gpasswd", "-d", privileged.User, "docker")
+	}
+	if _, err := o.LookPath("delgroup"); err == nil {
+		return true, o.Run("delgroup", privileged.User, "docker")
+	}
+	if _, err := o.LookPath("deluser"); err == nil {
+		return true, o.Run("deluser", privileged.User, "docker")
+	}
+	return false, errors.New("none of gpasswd, delgroup or deluser is available")
 }
 
 // Marked reports whether a root-owned conversion marker exists.

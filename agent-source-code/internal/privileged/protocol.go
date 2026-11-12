@@ -26,6 +26,7 @@ const (
 	OpSSGUpdate         = "compliance.ssg_update"
 	OpDockerBench       = "compliance.docker_bench"
 	OpDockerGrant       = "docker.grant_socket"
+	OpDockerRevoke      = "docker.revoke_socket"
 	OpMachineID         = "system.machine_id"
 	OpTrustUpdate       = "trust.update"
 	OpVulnCollect       = "vuln.collect"
@@ -174,7 +175,7 @@ func ValidSSGVersion(v string) bool {
 func (r *Request) Validate() error {
 	allowed := map[string]bool{}
 	switch r.Op {
-	case OpVersion, OpAgentRestart, OpDockerGrant, OpMachineID, OpVulnCollect:
+	case OpVersion, OpAgentRestart, OpDockerGrant, OpDockerRevoke, OpMachineID, OpVulnCollect:
 	case OpPkgRefresh:
 		allowed["manager"] = true
 		switch r.Manager {

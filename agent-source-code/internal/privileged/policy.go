@@ -223,6 +223,11 @@ func (p Policy) Check(req *Request) error {
 		return nil
 	case OpVulnCollect:
 		return p.CheckVulnInventory()
+	case OpDockerRevoke:
+		if p.Check(&Request{Op: OpDockerGrant}) == nil {
+			return fmt.Errorf("host policy allows the Docker socket in %s, so %s was refused", PolicyPath, req.Op)
+		}
+		return nil
 	}
 	if p.Mode == ModeReportOnly && req.Mutating() {
 		return refused(req.Op, p)

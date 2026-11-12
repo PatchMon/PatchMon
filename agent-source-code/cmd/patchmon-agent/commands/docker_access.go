@@ -15,6 +15,7 @@ const (
 	dockerAccessReady       = "ready"
 	dockerAccessBlocked     = "blocked_by_policy"
 	dockerAccessUnavailable = "unavailable"
+	dockerAccessNone        = "none"
 )
 
 type dockerAccessReport struct {
@@ -42,7 +43,7 @@ func noteDockerAccess(status, message string) {
 		return
 	}
 	dockerAccessState.status, dockerAccessState.message, dockerAccessState.pending = status, message, true
-	if status != dockerAccessReady {
+	if status != dockerAccessReady && status != dockerAccessNone {
 		logger.WithField("status", status).Warn("Docker integration cannot reach the Docker socket: " + message)
 	}
 }
@@ -85,6 +86,7 @@ func watchDockerAccess(every time.Duration, fingerprint func() string, check fun
 		case <-done:
 			return
 		case <-t.C:
+			retryDeferredRestart()
 			if fp := fingerprint(); fp != last {
 				last = fp
 				check()

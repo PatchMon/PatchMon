@@ -60,3 +60,36 @@ func TestLoadPolicyRecordsWhetherTheFileExists(t *testing.T) {
 		t.Fatalf("an existing file that refuses or is untrusted must refuse compliance work")
 	}
 }
+
+func TestDockerRevokeOnlyWhenThePolicyRefusesTheSocket(t *testing.T) {
+	parse := func(s string) Policy {
+		p, _ := ParsePolicy([]byte(s))
+		return p
+	}
+	cases := []struct {
+		name   string
+		policy Policy
+		revoke bool
+	}{
+		{"full, allowed", parse("allow_docker_socket: true\n"), false},
+		{"full, refused", parse("allow_docker_socket: false\n"), true},
+		{"no key", parse("mode: full\n"), true},
+		{"security-only without the key", parse("mode: security-only\n"), true},
+		{"security-only with the key", parse("mode: security-only\nallow_docker_socket: true\n"), false},
+		{"report-only", parse("mode: report-only\nallow_docker_socket: true\n"), true},
+		{"untrusted file", ReportOnlyPolicy(), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.policy.Check(&Request{Op: OpDockerRevoke}); (err == nil) != tc.revoke {
+				t.Fatalf("Check(revoke) = %v, want allowed %v", err, tc.revoke)
+			}
+		})
+	}
+	if err := (&Request{Op: OpDockerRevoke}).Validate(); err != nil {
+		t.Fatalf("a bare revoke request must be valid: %v", err)
+	}
+	if err := (&Request{Op: OpDockerRevoke, Manager: "apt"}).Validate(); err == nil {
+		t.Fatal("a revoke request with fields it does not take must be refused")
+	}
+}

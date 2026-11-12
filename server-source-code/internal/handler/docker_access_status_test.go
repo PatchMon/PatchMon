@@ -88,6 +88,13 @@ func TestDockerAccessStatusIsStoredAndExposed(t *testing.T) {
 		t.Errorf("after the fix: %v", got)
 	}
 
+	if rec := post(map[string]interface{}{"integration": "docker", "enabled": false, "status": "none"}); rec.Code != http.StatusOK {
+		t.Fatalf("clearing report: %d", rec.Code)
+	}
+	if got := get(); got != nil {
+		t.Errorf("a cleared status must read as no status, got %v", got)
+	}
+
 	if rec := post(map[string]interface{}{"integration": "docker", "enabled": true, "status": "on_fire"}); rec.Code != http.StatusBadRequest {
 		t.Errorf("unknown status accepted: %d", rec.Code)
 	}

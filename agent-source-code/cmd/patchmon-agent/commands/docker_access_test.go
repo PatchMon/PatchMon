@@ -69,6 +69,12 @@ func TestDockerAccessIsReportedOncePerChange(t *testing.T) {
 	if len(*sent) != 2 {
 		t.Fatalf("an empty result must report nothing: %+v", *sent)
 	}
+
+	noteDockerAccess(dockerAccessNone, "")
+	flushDockerAccess(ctx)
+	if len(*sent) != 3 || (*sent)[2].Status != dockerAccessNone {
+		t.Fatalf("turning the integration off must clear the status: %+v", *sent)
+	}
 }
 
 func TestDockerAccessRetriesAFailedSend(t *testing.T) {

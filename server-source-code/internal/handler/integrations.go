@@ -428,6 +428,7 @@ const (
 	DockerAccessReady           = "ready"
 	DockerAccessBlockedByPolicy = "blocked_by_policy"
 	DockerAccessUnavailable     = "unavailable"
+	DockerAccessNone            = "none"
 )
 
 const maxIntegrationStatusMessage = 1024
@@ -474,6 +475,15 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	if payload.Integration == "docker" {
 		switch payload.Status {
 		case DockerAccessReady, DockerAccessBlockedByPolicy, DockerAccessUnavailable:
+		case DockerAccessNone:
+			if h.integrationStatus != nil {
+				if err := h.integrationStatus.Delete(r.Context(), apiID, payload.Integration); err != nil {
+					JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Could not clear the integration status"})
+					return
+				}
+			}
+			JSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": "Integration status cleared"})
+			return
 		default:
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown Docker access status"})
 			return
