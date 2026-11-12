@@ -209,8 +209,10 @@ A separate Inspector soak waits for normal one-hour access-token expiry, without
 altering expiry timestamps or shortening the token lifetime, then verifies an old
 token receives 401 and the client rotates both credentials and calls a tool.
 The server was restarted with the boundary fixes during the wait, preserving the
-database and grant. The soak is still in progress; do not count it as passed until
-its completion record is inspected.
+database and grant. The soak passed on 2026-11-11 at 23:25 UTC (18:25 Eastern), after starting at
+22:24:40 UTC. The original access token returned HTTP 401 after natural expiry;
+Inspector automatically rotated the access and refresh tokens and successfully
+called the summary tool. No expiry timestamps were altered for this grant.
 
 Claude Desktop's remote connector remains outside this localhost acceptance
 setup. [Anthropic's network requirements](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
