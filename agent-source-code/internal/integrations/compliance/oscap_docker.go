@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -341,6 +342,12 @@ func (s *OscapDockerScanner) EnsureInstalled() error {
 	// Detect package manager and install
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+
+	if privilegedOps() == nil {
+		if err := checkLocal(privileged.OpComplianceInstall); err != nil {
+			return err
+		}
+	}
 
 	// Try different package managers with appropriate packages
 	if _, err := exec.LookPath("apt-get"); err == nil {

@@ -38,6 +38,28 @@ func SetPrivilegedOps(ops PrivilegedOps) {
 	privOps.Store(&opsHolder{ops: ops})
 }
 
+type localCheckHolder struct {
+	check func(*privileged.Request) error
+}
+
+var localCheck atomic.Pointer[localCheckHolder]
+
+// SetLocalPolicyCheck vets the root-only scanner work this process does itself. Nil turns the check off.
+func SetLocalPolicyCheck(check func(*privileged.Request) error) {
+	if check == nil {
+		localCheck.Store(nil)
+		return
+	}
+	localCheck.Store(&localCheckHolder{check: check})
+}
+
+func checkLocal(op string) error {
+	if h := localCheck.Load(); h != nil {
+		return h.check(&privileged.Request{Op: op})
+	}
+	return nil
+}
+
 func privilegedOps() PrivilegedOps {
 	if h := privOps.Load(); h != nil {
 		return h.ops

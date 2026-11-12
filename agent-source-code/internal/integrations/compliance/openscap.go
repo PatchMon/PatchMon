@@ -17,6 +17,7 @@ import (
 
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/packages"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -311,6 +312,9 @@ func (s *OpenSCAPScanner) EnsureInstalled() error {
 		scannerErr = ops.Install(ctx, "openscap")
 		cancel()
 	} else {
+		if err := checkLocal(privileged.OpComplianceInstall); err != nil {
+			return err
+		}
 		scannerErr = s.InstallPackages()
 		if errors.Is(scannerErr, errUnsupportedPlatform) {
 			return s.unsupportedPlatformError()
@@ -715,6 +719,9 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 		s.checkContentCompatibility()
 		s.logger.WithField("version", serverVersion).Info("SSG content upgraded from server")
 		return nil
+	}
+	if err := checkLocal(privileged.OpSSGUpdate); err != nil {
+		return err
 	}
 
 	targetDir := scapContentDir
@@ -1302,6 +1309,9 @@ func (s *OpenSCAPScanner) RunScanWithOptions(ctx context.Context, options *model
 	}
 	if ops := privilegedOps(); ops != nil {
 		return ops.OpenSCAPScan(ctx, options)
+	}
+	if err := checkLocal(privileged.OpOscapScan); err != nil {
+		return nil, err
 	}
 
 	startTime := time.Now()

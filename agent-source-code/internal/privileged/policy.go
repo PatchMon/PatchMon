@@ -47,6 +47,8 @@ type Policy struct {
 	RevocationURL string
 	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
 	Forced bool
+	// FromFile is set when a policy.yaml exists on the host, whether or not it could be trusted.
+	FromFile bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
 	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet bool
 }
@@ -91,7 +93,7 @@ func ReportOnlyPolicy() Policy {
 }
 
 func reportOnlyPolicy() Policy {
-	return Policy{Mode: ModeReportOnly, Forced: true}
+	return Policy{Mode: ModeReportOnly, Forced: true, FromFile: true}
 }
 
 // LoadPolicy reads path: missing gives the defaults, untrusted or unparseable gives report-only.
@@ -191,6 +193,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))
 		}
 	}
+	p.FromFile = true
 	return p, warnings
 }
 
@@ -203,6 +206,14 @@ func (p Policy) CheckVulnInventory() error {
 		return fmt.Errorf("host policy sets allow_vuln_inventory: false in %s, so the vulnerability inventory was not collected", PolicyPath)
 	}
 	return nil
+}
+
+// CheckLocal is Check for an agent doing compliance work itself: requests are refused only when policy.yaml exists.
+func (p Policy) CheckLocal(req *Request) error {
+	if !p.FromFile {
+		return nil
+	}
+	return p.Check(req)
 }
 
 // Check returns why the policy refuses req, or nil.
@@ -275,8 +286,9 @@ type Permissions struct {
 
 // Effective reports what the policy actually permits, after mode and explicit-key rules.
 func (p Policy) Effective(privsep bool) Permissions {
-	// Only the helper enforces these two; an agent running as root does them itself.
-	helperAllows := func(op string) bool { return !privsep || p.Check(&Request{Op: op}) == nil }
+	// Without the helper, compliance is enforced only when policy.yaml exists; the Docker socket key only governs the helper's grant.
+	complianceAllowed := !privsep && !p.FromFile || p.Check(&Request{Op: OpComplianceInstall}) == nil
+	dockerAllowed := !privsep || p.Check(&Request{Op: OpDockerGrant}) == nil
 	cleanup := p.Mode == ModeFull && p.AllowPackageCleanup ||
 		p.Mode == ModeSecurityOnly && p.PackageCleanupSet && p.AllowPackageCleanup
 	return Permissions{
@@ -287,8 +299,8 @@ func (p Policy) Effective(privsep bool) Permissions {
 		AllowHooks:          p.Mode != ModeReportOnly && p.AllowHooks,
 		HooksRemoteManaged:  p.HooksRemoteManaged,
 		Forced:              p.Forced,
-		AllowCompliance:     helperAllows(OpComplianceInstall),
-		AllowDockerSocket:   helperAllows(OpDockerGrant),
+		AllowCompliance:     complianceAllowed,
+		AllowDockerSocket:   dockerAllowed,
 		AllowVulnInventory:  p.CheckVulnInventory() == nil,
 	}
 }

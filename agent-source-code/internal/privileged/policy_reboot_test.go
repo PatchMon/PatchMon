@@ -138,11 +138,10 @@ func TestEffectiveIntegrationPermissions(t *testing.T) {
 
 func TestEffectiveIntegrationPermissionsWithoutHelper(t *testing.T) {
 	p, _ := ParsePolicy([]byte("mode: security-only\nallow_compliance: false\nallow_docker_socket: false\nallow_vuln_inventory: false\n"))
-	e := p.Effective(false)
-	if !e.AllowCompliance || !e.AllowDockerSocket {
-		t.Fatalf("a root agent does compliance and Docker itself, so the helper's refusal does not apply: %+v", e)
+	if e := p.Effective(false); e.AllowCompliance || e.AllowVulnInventory || !e.AllowDockerSocket {
+		t.Fatalf("without the helper a refusing policy.yaml refuses compliance and vuln, and the Docker key does not apply: %+v", e)
 	}
-	if e.AllowVulnInventory {
-		t.Fatalf("the agent enforces allow_vuln_inventory in process too: %+v", e)
+	if e := DefaultPolicy().Effective(false); !e.AllowCompliance || !e.AllowDockerSocket {
+		t.Fatalf("with no policy.yaml an agent without the helper keeps compliance and Docker: %+v", e)
 	}
 }

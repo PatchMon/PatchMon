@@ -49,6 +49,8 @@ A monitoring agent that sends package information to PatchMon.`,
 		if useHelper() {
 			compliance.SetPrivilegedOps(helperComplianceOps{})
 			system.SetMachineIDSource(helperMachineID)
+		} else {
+			compliance.SetLocalPolicyCheck(localPolicyCheck)
 		}
 	},
 }

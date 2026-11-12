@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -73,6 +74,9 @@ func (s *DockerBenchScanner) RunScan(ctx context.Context) (*models.ComplianceSca
 	}
 	if ops := privilegedOps(); ops != nil {
 		return ops.DockerBench(ctx, false)
+	}
+	if err := checkLocal(privileged.OpDockerBench); err != nil {
+		return nil, err
 	}
 
 	startTime := time.Now()
@@ -454,6 +458,9 @@ func (s *DockerBenchScanner) EnsureInstalled() error {
 
 	if ops := privilegedOps(); ops != nil {
 		_, err := ops.DockerBench(ctx, true)
+		return err
+	}
+	if err := checkLocal(privileged.OpDockerBench); err != nil {
 		return err
 	}
 
