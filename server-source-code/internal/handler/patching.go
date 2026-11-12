@@ -292,6 +292,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	rebootRequired := run.RebootRequired != nil && *run.RebootRequired
+	verdictPending := false
 	if ended && !run.DryRun && run.RebootRequired == nil {
 		required := body.RebootRequired
 		if store.IsWindowsOSType(host.OSType) && (required == nil || !*required) {
@@ -302,17 +303,25 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 				required = &need
 			}
 		}
-		if required == nil {
+		switch {
+		case required != nil:
+		case verdictFromPostPatchReport(body.Stage, run.RebootPolicy, host.OSType):
+			verdictPending = true
+		default:
 			required = new(bool)
 		}
-		h.recordRunRebootRequired(r.Context(), host, run, *required)
-		rebootRequired = *required
+		if required != nil {
+			h.recordRunRebootRequired(r.Context(), host, run.ID, *required)
+			rebootRequired = *required
+		}
 	}
 	if ended && body.Stage == "completed" && !run.DryRun {
 		if err := h.hosts.SetAwaitingPostPatchReport(r.Context(), run.HostID, &patchRunID); err != nil {
 			h.log.Error("patching: failed to set awaiting post-patch report", "host_id", run.HostID, "patch_run_id", patchRunID, "error", err)
 		}
-		h.reboots.AfterPatchRun(r.Context(), r.Header.Get("X-Forwarded-Host"), host, run.ID, run.RebootPolicy, rebootRequired)
+		if !verdictPending {
+			h.reboots.AfterPatchRun(r.Context(), r.Header.Get("X-Forwarded-Host"), host, run.ID, run.RebootPolicy, rebootRequired)
+		}
 	}
 	// Emit patch_run_started when the agent begins execution.
 	if h.notify != nil && body.Stage == "running" {
@@ -447,13 +456,54 @@ func notifiesRunEnd(stage string, ended bool) bool {
 
 const patchRestartReason = "Restart required to finish a patch run"
 
-func (h *PatchingHandler) recordRunRebootRequired(ctx context.Context, host *models.Host, run *db.GetPatchRunByIDRow, required bool) {
-	if err := h.patchRuns.SetRebootRequired(ctx, run.ID, required); err != nil {
-		h.log.Error("patching: failed to record reboot_required", "patch_run_id", run.ID, "error", err)
-	}
-	if !required {
+// verdictFromPostPatchReport reports whether a completed run without a restart verdict waits for the host's next inventory report.
+func verdictFromPostPatchReport(stage, policy, osType string) bool {
+	return stage == "completed" && policy == store.RebootPolicyIfRequired && !store.IsWindowsOSType(osType)
+}
+
+// ResolvePostPatchReport records the restart verdict of a run that ended without one, from the host's first report after it.
+func (h *PatchingHandler) ResolvePostPatchReport(ctx context.Context, contextHost string, host *models.Host, needsReboot bool, reportAge time.Duration) {
+	if host == nil || host.AwaitingPostPatchReportRunID == nil {
 		return
 	}
+	runID := *host.AwaitingPostPatchReportRunID
+	resolved, err := h.patchRuns.ResolvePendingReboot(ctx, runID, host.ID, needsReboot, reportAge)
+	if err != nil {
+		h.log.Error("patching: failed to record reboot_required from post-patch report", "patch_run_id", runID, "error", err)
+		return
+	}
+	if !resolved {
+		h.keepAwaitingPostPatchReport(ctx, host.ID, runID)
+		return
+	}
+	h.log.Info("patching: restart verdict taken from post-patch report", "patch_run_id", runID, "host_id", host.ID, "reboot_required", needsReboot)
+	if !needsReboot {
+		return
+	}
+	h.notifyRunRebootRequired(ctx, host, runID)
+	h.reboots.AfterPatchRun(ctx, contextHost, host, runID, store.RebootPolicyIfRequired, true)
+}
+
+func (h *PatchingHandler) keepAwaitingPostPatchReport(ctx context.Context, hostID, runID string) {
+	run, err := h.patchRuns.GetByID(ctx, runID)
+	if err != nil || run == nil || run.RebootRequired != nil || run.Status != "completed" || run.RebootPolicy != store.RebootPolicyIfRequired {
+		return
+	}
+	if err := h.hosts.SetAwaitingPostPatchReport(ctx, hostID, &runID); err != nil {
+		h.log.Error("patching: failed to keep awaiting post-patch report", "host_id", hostID, "patch_run_id", runID, "error", err)
+	}
+}
+
+func (h *PatchingHandler) recordRunRebootRequired(ctx context.Context, host *models.Host, runID string, required bool) {
+	if err := h.patchRuns.SetRebootRequired(ctx, runID, required); err != nil {
+		h.log.Error("patching: failed to record reboot_required", "patch_run_id", runID, "error", err)
+	}
+	if required {
+		h.notifyRunRebootRequired(ctx, host, runID)
+	}
+}
+
+func (h *PatchingHandler) notifyRunRebootRequired(ctx context.Context, host *models.Host, runID string) {
 	if err := h.hosts.SetPatchRebootPending(ctx, host.ID, patchRestartReason); err != nil {
 		h.log.Error("patching: failed to set host reboot status", "host_id", host.ID, "error", err)
 	}
@@ -478,7 +528,7 @@ func (h *PatchingHandler) recordRunRebootRequired(ctx context.Context, host *mod
 		Metadata: map[string]interface{}{
 			"host_id":      host.ID,
 			"host_name":    hostName,
-			"patch_run_id": run.ID,
+			"patch_run_id": runID,
 		},
 	})
 }

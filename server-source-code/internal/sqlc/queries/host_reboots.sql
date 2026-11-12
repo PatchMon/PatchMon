@@ -43,17 +43,31 @@ SET status = 'cancelled', completed_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'queued';
 
 -- name: CompleteHostRebootsAfterBoot :many
--- 60s absorbs boot time jitter. A failure or cancel reported after rebooting, then a boot soon after, means the restart happened.
+-- One boot completes one row: the latest sent or rebooting reboot, else a failure reported mid-restart whose window covers it.
+-- Never cancelled rows: the agent reports cancelled only once the helper confirms the restart was stopped.
+WITH target AS (
+    SELECT r.id FROM host_reboots r
+    WHERE r.host_id = sqlc.arg('host_id')
+      AND r.boot_time_before IS NOT NULL
+      AND sqlc.arg('boot_time')::timestamptz - r.boot_time_before > INTERVAL '60 seconds'
+      AND (r.status IN ('sent', 'rebooting')
+           OR (r.status = 'failed' AND r.rebooting_at IS NOT NULL
+               AND sqlc.arg('boot_time')::timestamptz > r.rebooting_at - INTERVAL '2 minutes'
+               AND sqlc.arg('boot_time')::timestamptz < r.rebooting_at + make_interval(secs => r.delay_seconds) + INTERVAL '5 minutes'
+               AND NOT EXISTS (SELECT 1 FROM host_reboots o
+                   WHERE o.host_id = r.host_id AND o.id <> r.id
+                     AND (o.status IN ('sent', 'rebooting')
+                          OR (o.status = 'completed' AND o.boot_time_after IS NOT NULL
+                              AND ABS(EXTRACT(EPOCH FROM (o.boot_time_after - sqlc.arg('boot_time')::timestamptz))) < 60)))))
+    ORDER BY (r.status IN ('sent', 'rebooting')) DESC, COALESCE(r.rebooting_at, r.sent_at, r.created_at) DESC
+    LIMIT 1
+    FOR UPDATE
+)
 UPDATE host_reboots
 SET status = 'completed', boot_time_after = sqlc.arg('boot_time')::timestamptz, error_message = NULL, completed_at = NOW(), updated_at = NOW()
-WHERE host_id = sqlc.arg('host_id')
-  AND (status IN ('sent', 'rebooting')
-       OR (status IN ('failed', 'cancelled') AND rebooting_at IS NOT NULL
-           AND sqlc.arg('boot_time')::timestamptz > rebooting_at - INTERVAL '2 minutes'
-           AND sqlc.arg('boot_time')::timestamptz < completed_at + make_interval(secs => delay_seconds) + INTERVAL '5 minutes'))
-  AND boot_time_before IS NOT NULL
-  AND sqlc.arg('boot_time')::timestamptz - boot_time_before > INTERVAL '60 seconds'
-RETURNING id, source, patch_run_id;
+FROM target
+WHERE host_reboots.id = target.id
+RETURNING host_reboots.id, host_reboots.source, host_reboots.patch_run_id;
 
 -- name: MarkHostRebootsTimedOut :many
 UPDATE host_reboots

@@ -115,7 +115,8 @@ type Querier interface {
 	ClearLicenseState(ctx context.Context, updatedByUserID *string) error
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLink(ctx context.Context, id string) error
-	// 60s absorbs boot time jitter. A failure or cancel reported after rebooting, then a boot soon after, means the restart happened.
+	// One boot completes one row: the latest sent or rebooting reboot, else a failure reported mid-restart whose window covers it.
+	// Never cancelled rows: the agent reports cancelled only once the helper confirms the restart was stopped.
 	CompleteHostRebootsAfterBoot(ctx context.Context, arg CompleteHostRebootsAfterBootParams) ([]CompleteHostRebootsAfterBootRow, error)
 	ConsumeTfaBackupCode(ctx context.Context, arg ConsumeTfaBackupCodeParams) (int64, error)
 	CountActiveAdmins(ctx context.Context) (int64, error)
@@ -265,6 +266,7 @@ type Querier interface {
 	EnsureLicenseStateRow(ctx context.Context) error
 	ExistsByUsernameOrEmail(ctx context.Context, arg ExistsByUsernameOrEmailParams) (bool, error)
 	ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatchPolicyExclusionParams) (bool, error)
+	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
 	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
 	FindSessionByUserAndDevice(ctx context.Context, arg FindSessionByUserAndDeviceParams) (UserSession, error)
 	FindSessionByUserAndDeviceID(ctx context.Context, arg FindSessionByUserAndDeviceIDParams) (UserSession, error)
@@ -675,6 +677,7 @@ type Querier interface {
 	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)
 	ResetUserTfa(ctx context.Context, id string) (bool, error)
 	ResolveDockerImageIDs(ctx context.Context, arg ResolveDockerImageIDsParams) ([]ResolveDockerImageIDsRow, error)
+	ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error)
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
 	RevokeAllSessionsForUser(ctx context.Context, userID string) error
 	RevokeAllSessionsForUserExcept(ctx context.Context, arg RevokeAllSessionsForUserExceptParams) error

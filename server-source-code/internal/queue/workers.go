@@ -662,6 +662,21 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 	for _, r := range undispatched {
 		h.logTimedOut(contextHost, "never_dispatched", r.ID, r.HostID, r.HostName, stallMin)
 	}
+	expired, err := d.Queries.ExpirePatchRunPendingReboots(ctx)
+	if err != nil {
+		attrs := []any{"error", err}
+		if contextHost != "" {
+			attrs = append(attrs, "context", contextHost)
+		}
+		h.log.Warn("patch run cleanup: failed to expire pending reboot verdicts", attrs...)
+	}
+	for _, r := range expired {
+		attrs := []any{"patch_run_id", r.ID, "host_id", r.HostID}
+		if contextHost != "" {
+			attrs = append(attrs, "context", contextHost)
+		}
+		h.log.Warn("patch run cleanup: no post-patch report within 10 minutes, recorded reboot_required=false", attrs...)
+	}
 	return h.cleanupReboots(ctx, d, contextHost)
 }
 

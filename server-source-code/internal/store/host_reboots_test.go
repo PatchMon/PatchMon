@@ -317,30 +317,121 @@ func TestRebootRescueNeedsABootAfterTheAck(t *testing.T) {
 	s := NewHostRebootsStore(d)
 	hostID := insertRebootTestHost(t, d)
 	boot := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
-	r, err := s.Create(ctx, NewHostReboot{HostID: hostID, Source: RebootSourceManual, BootTimeBefore: &boot})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.MarkSent(ctx, r.ID, &boot); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.MarkRebooting(ctx, r.ID, hostID, &boot); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.End(ctx, r.ID, hostID, RebootStatusCancelled, ""); err != nil {
+	r := startedReboot(t, s, hostID, RebootSourceManual, 0, boot)
+	if _, err := s.End(ctx, r.ID, hostID, RebootStatusFailed, "connection reset"); err != nil {
 		t.Fatal(err)
 	}
 	if done, _ := s.CompleteAfterBoot(ctx, hostID, time.Now().Add(-time.Hour).UTC()); len(done) != 0 {
 		t.Fatal("a boot from before the agent accepted the reboot must not complete it")
 	}
 	if done, _ := s.CompleteAfterBoot(ctx, hostID, time.Now().Add(7*24*time.Hour).UTC()); len(done) != 0 {
-		t.Fatal("an unrelated boot a week later must leave the cancelled reboot alone")
+		t.Fatal("an unrelated boot a week later must leave the failed reboot alone")
 	}
-	if got, _ := s.Get(ctx, r.ID); got.Status != RebootStatusCancelled {
-		t.Fatalf("status %s, want cancelled", got.Status)
+	if got, _ := s.Get(ctx, r.ID); got.Status != RebootStatusFailed {
+		t.Fatalf("status %s, want failed", got.Status)
 	}
 	if done, _ := s.CompleteAfterBoot(ctx, hostID, time.Now().UTC()); len(done) != 1 {
-		t.Fatal("a cancel that arrived too late, followed by a new boot, must complete the reboot")
+		t.Fatal("a failure reported mid-restart, followed by a new boot, must complete the reboot")
+	}
+}
+
+func startedReboot(t *testing.T, s *HostRebootsStore, hostID, source string, delay int, boot time.Time) *db.HostReboot {
+	t.Helper()
+	ctx := context.Background()
+	r, err := s.Create(ctx, NewHostReboot{HostID: hostID, Source: source, DelaySeconds: delay, BootTimeBefore: &boot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.MarkSent(ctx, r.ID, &boot); err != nil || !ok {
+		t.Fatalf("MarkSent = %v %v", ok, err)
+	}
+	if ok, err := s.MarkRebooting(ctx, r.ID, hostID, &boot); err != nil || !ok {
+		t.Fatalf("MarkRebooting = %v %v", ok, err)
+	}
+	return r
+}
+
+func TestBootLeavesCancelledRebootsCancelled(t *testing.T) {
+	d := pgtest.Open(t)
+	ctx := context.Background()
+	s := NewHostRebootsStore(d)
+	hostID := insertRebootTestHost(t, d)
+	boot := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
+
+	var cancelled []string
+	for range 2 {
+		r := startedReboot(t, s, hostID, RebootSourceManual, 300, boot)
+		if ok, err := s.End(ctx, r.ID, hostID, RebootStatusCancelled, ""); err != nil || !ok {
+			t.Fatalf("cancel = %v %v", ok, err)
+		}
+		cancelled = append(cancelled, r.ID)
+	}
+	post := startedReboot(t, s, hostID, RebootSourcePatchRun, 60, boot)
+
+	newBoot := time.Now().UTC().Truncate(time.Second)
+	done, err := s.CompleteAfterBoot(ctx, hostID, newBoot)
+	if err != nil || len(done) != 1 || done[0].ID != post.ID {
+		t.Fatalf("the boot must complete only the post-patch reboot: %+v %v", done, err)
+	}
+	for _, id := range cancelled {
+		if got, _ := s.Get(ctx, id); got.Status != RebootStatusCancelled {
+			t.Fatalf("cancelled reboot %s became %s", id, got.Status)
+		}
+	}
+	if done, _ := s.CompleteAfterBoot(ctx, hostID, newBoot); len(done) != 0 {
+		t.Fatalf("the same boot seen again must complete nothing: %+v", done)
+	}
+}
+
+func TestBootRescuesAFailedRebootOnlyInsideItsWindow(t *testing.T) {
+	d := pgtest.Open(t)
+	ctx := context.Background()
+	s := NewHostRebootsStore(d)
+	boot := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
+
+	late := insertRebootTestHost(t, d)
+	r := startedReboot(t, s, late, RebootSourceManual, 60, boot)
+	if _, err := s.End(ctx, r.ID, late, RebootStatusFailed, "connection reset"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE host_reboots SET rebooting_at = NOW() - INTERVAL '10 minutes' WHERE id = $1`, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if done, _ := s.CompleteAfterBoot(ctx, late, time.Now().UTC()); len(done) != 0 {
+		t.Fatalf("a boot after rebooting_at + delay + 2 min must leave the failure alone: %+v", done)
+	}
+	if got, _ := s.Get(ctx, r.ID); got.Status != RebootStatusFailed {
+		t.Fatalf("status %s, want failed", got.Status)
+	}
+
+	inside := insertRebootTestHost(t, d)
+	widened := startedReboot(t, s, inside, RebootSourceManual, 60, boot)
+	if _, err := s.End(ctx, widened.ID, inside, RebootStatusFailed, "connection reset"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE host_reboots SET rebooting_at = NOW() - INTERVAL '5 minutes' WHERE id = $1`, widened.ID); err != nil {
+		t.Fatal(err)
+	}
+	if done, _ := s.CompleteAfterBoot(ctx, inside, time.Now().UTC()); len(done) != 1 || done[0].ID != widened.ID {
+		t.Fatalf("a boot within rebooting_at + delay + 5 min must complete the failure: %+v", done)
+	}
+
+	busy := insertRebootTestHost(t, d)
+	failed := startedReboot(t, s, busy, RebootSourceManual, 60, boot)
+	if _, err := s.End(ctx, failed.ID, busy, RebootStatusFailed, "connection reset"); err != nil {
+		t.Fatal(err)
+	}
+	active := startedReboot(t, s, busy, RebootSourcePatchRun, 60, boot)
+	newBoot := time.Now().UTC().Truncate(time.Second)
+	done, err := s.CompleteAfterBoot(ctx, busy, newBoot)
+	if err != nil || len(done) != 1 || done[0].ID != active.ID {
+		t.Fatalf("the active reboot owns the boot: %+v %v", done, err)
+	}
+	if done, _ := s.CompleteAfterBoot(ctx, busy, newBoot); len(done) != 0 {
+		t.Fatalf("a failure must not be rescued by a boot another reboot already claimed: %+v", done)
+	}
+	if got, _ := s.Get(ctx, failed.ID); got.Status != RebootStatusFailed {
+		t.Fatalf("status %s, want failed", got.Status)
 	}
 }
 
@@ -412,5 +503,26 @@ func TestReserveBatchSlotsGivesDistinctOffsets(t *testing.T) {
 	}
 	if open, err := runs.BatchHasOpenWork(ctx, batchID); err != nil || !open {
 		t.Fatalf("a batch with no runs yet is open: %v %v", open, err)
+	}
+}
+
+func TestPendingRebootVerdictUsesTheDatabaseClock(t *testing.T) {
+	d := pgtest.Open(t)
+	ctx := context.Background()
+	runs := NewPatchRunsStore(d)
+	hostID := insertRebootTestHost(t, d)
+	runID := uuid.NewString()
+	if _, err := runs.CreateRun(ctx, runID, hostID, runID, "patch_all", nil, nil, nil, false, nil, nil, nil, nil,
+		&CreateRunOpts{InitialStatus: "completed", RebootPolicy: RebootPolicyIfRequired}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE patch_runs SET completed_at = NOW() - INTERVAL '5 seconds', reboot_required = NULL WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := runs.ResolvePendingReboot(ctx, runID, hostID, true, 10*time.Second); err != nil || ok {
+		t.Fatalf("a report 10 s old predates a run completed 5 s ago: %v %v", ok, err)
+	}
+	if ok, err := runs.ResolvePendingReboot(ctx, runID, hostID, true, time.Second); err != nil || !ok {
+		t.Fatalf("a report 1 s old follows a run completed 5 s ago: %v %v", ok, err)
 	}
 }

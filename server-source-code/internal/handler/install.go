@@ -34,6 +34,28 @@ type InstallHandler struct {
 	log        *slog.Logger
 	lic        *license.Service
 	reboots    *HostRebootsHandler
+	postPatch  postPatchReportResolver
+}
+
+func reportAge(receivedAt time.Time, payload *store.ReportPayload) time.Duration {
+	d := time.Duration(payload.ExecutionTime * float64(time.Second))
+	if d <= 0 && payload.AgentExecutionMs != nil {
+		d = time.Duration(*payload.AgentExecutionMs) * time.Millisecond
+	}
+	if d < 0 || d > time.Hour {
+		d = 0
+	}
+	return time.Since(receivedAt) + d
+}
+
+type postPatchReportResolver interface {
+	ResolvePostPatchReport(ctx context.Context, contextHost string, host *models.Host, needsReboot bool, reportAge time.Duration)
+}
+
+// WithPostPatch lets a host's first report after a patch run supply that run's missing restart verdict.
+func (h *InstallHandler) WithPostPatch(p postPatchReportResolver) *InstallHandler {
+	h.postPatch = p
+	return h
 }
 
 // WithReboots completes pending reboots when a check-in reports a new boot time.
@@ -1022,9 +1044,18 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	if perms := payload.HostPermissions.Normalised(); perms != nil {
 		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
 			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)
+		} else {
+			host.AgentPermissions = perms
 		}
 	}
 	h.reboots.ObserveBoot(r.Context(), host, payload.BootTime)
+	if h.postPatch != nil && host.AwaitingPostPatchReportRunID != nil {
+		needsReboot := payload.NeedsReboot
+		if len(payload.Sections) > 0 {
+			needsReboot = host.NeedsReboot != nil && *host.NeedsReboot
+		}
+		h.postPatch.ResolvePostPatchReport(r.Context(), r.Header.Get("X-Forwarded-Host"), host, needsReboot, reportAge(updateStart, &payload))
+	}
 
 	fullReportHostnameHash := ""
 	if reportType == "full" && payload.Hostname != "" {

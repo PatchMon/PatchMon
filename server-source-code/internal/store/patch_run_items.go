@@ -338,6 +338,15 @@ func (s *PatchRunsStore) SetRebootRequired(ctx context.Context, runID string, re
 	return d.Queries.SetPatchRunRebootRequired(ctx, db.SetPatchRunRebootRequiredParams{ID: runID, RebootRequired: &required})
 }
 
+// ResolvePendingReboot records the restart verdict of a completed if_required run that is still waiting for one.
+// A report whose collection began before the run completed is ignored.
+func (s *PatchRunsStore) ResolvePendingReboot(ctx context.Context, runID, hostID string, required bool, reportAge time.Duration) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.ResolvePatchRunPendingReboot(ctx, db.ResolvePatchRunPendingRebootParams{
+		ID: runID, HostID: hostID, RebootRequired: &required, ReportAgeSeconds: reportAge.Seconds(),
+	})
+	return n > 0, err
+}
+
 func windowsPackagesAffected(stage string, items []db.PatchRunItem) []string {
 	var out []string
 	for _, it := range items {

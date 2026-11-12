@@ -294,6 +294,38 @@ func (q *Queries) ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatc
 	return exists, err
 }
 
+const expirePatchRunPendingReboots = `-- name: ExpirePatchRunPendingReboots :many
+UPDATE patch_runs SET reboot_required = false, updated_at = NOW()
+WHERE status = 'completed' AND NOT dry_run AND reboot_policy = 'if_required' AND reboot_required IS NULL
+  AND completed_at <= NOW() - INTERVAL '10 minutes'
+RETURNING id, host_id
+`
+
+type ExpirePatchRunPendingRebootsRow struct {
+	ID     string `json:"id"`
+	HostID string `json:"host_id"`
+}
+
+func (q *Queries) ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error) {
+	rows, err := q.db.Query(ctx, expirePatchRunPendingReboots)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExpirePatchRunPendingRebootsRow
+	for rows.Next() {
+		var i ExpirePatchRunPendingRebootsRow
+		if err := rows.Scan(&i.ID, &i.HostID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getDirectPatchPolicyAssignment = `-- name: GetDirectPatchPolicyAssignment :one
 SELECT pp.id, pp.name, pp.description, pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc, pp.timezone, pp.created_at, pp.updated_at FROM patch_policy_assignments ppa
 JOIN patch_policies pp ON ppa.patch_policy_id = pp.id
@@ -2134,6 +2166,8 @@ SELECT NOT EXISTS (SELECT 1 FROM patch_runs a WHERE a.batch_id = $1)
         AND o.status IN ('scheduled', 'queued', 'pending_validation', 'running', 'pending_approval', 'validated', 'approved'))
     OR EXISTS (SELECT 1 FROM host_reboots r JOIN patch_runs pr ON pr.id = r.patch_run_id
         WHERE pr.batch_id = $1 AND r.status IN ('queued', 'sent', 'rebooting'))
+    OR EXISTS (SELECT 1 FROM patch_runs v WHERE v.batch_id = $1 AND v.status = 'completed'
+        AND NOT v.dry_run AND v.reboot_policy = 'if_required' AND v.reboot_required IS NULL)
 `
 
 func (q *Queries) PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error) {
@@ -2178,6 +2212,34 @@ func (q *Queries) ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBa
 	var first_slot int32
 	err := row.Scan(&first_slot)
 	return first_slot, err
+}
+
+const resolvePatchRunPendingReboot = `-- name: ResolvePatchRunPendingReboot :execrows
+UPDATE patch_runs SET reboot_required = $1, updated_at = NOW()
+WHERE id = $2 AND host_id = $3 AND status = 'completed' AND NOT dry_run
+  AND reboot_policy = 'if_required' AND reboot_required IS NULL
+  AND completed_at > NOW() - INTERVAL '10 minutes'
+  AND completed_at <= NOW() - make_interval(secs => $4::float8)
+`
+
+type ResolvePatchRunPendingRebootParams struct {
+	RebootRequired   *bool   `json:"reboot_required"`
+	ID               string  `json:"id"`
+	HostID           string  `json:"host_id"`
+	ReportAgeSeconds float64 `json:"report_age_seconds"`
+}
+
+func (q *Queries) ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resolvePatchRunPendingReboot,
+		arg.RebootRequired,
+		arg.ID,
+		arg.HostID,
+		arg.ReportAgeSeconds,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setPatchRunPolicySnapshot = `-- name: SetPatchRunPolicySnapshot :exec

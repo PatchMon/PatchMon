@@ -71,6 +71,10 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	sink.WriteString(patchRunTrailer(wasStopped, stepErr, dryRun))
 	sink.Flush()
 
+	var verdict *bool
+	if !wasStopped && stepErr == nil && !dryRun {
+		verdict = postPatchRebootVerdict()
+	}
 	finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer finalCancel()
 	switch {
@@ -83,11 +87,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 			logger.WithError(err).Warn("Failed to send patch failed output to server")
 		}
 	default:
-		stage := "completed"
-		if dryRun {
-			stage = "dry_run_completed"
-		}
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, stage, fullOutput.String(), ""); err != nil {
+		if err := sendPatchSucceeded(finalCtx, httpClient, patchRunID, dryRun, fullOutput.String(), verdict); err != nil {
 			logger.WithError(err).Warn("Failed to send patch output to server")
 			return err
 		}

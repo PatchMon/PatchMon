@@ -2824,6 +2824,11 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 	sink.WriteString(trailer)
 	sink.Flush()
 
+	var verdict *bool
+	if !wasStopped && stepErr == nil && !dryRun {
+		verdict = postPatchRebootVerdict()
+	}
+
 	// Use a background context for the final status send so a cancelled
 	// ctx (from stop) still allows the cancellation record to reach the server.
 	finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -2840,11 +2845,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 		}
 		return stepErr
 	default:
-		stage := "completed"
-		if dryRun {
-			stage = "dry_run_completed"
-		}
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, stage, fullOutput.String(), ""); err != nil {
+		if err := sendPatchSucceeded(finalCtx, httpClient, patchRunID, dryRun, fullOutput.String(), verdict); err != nil {
 			logger.WithError(err).Warn("Failed to send patch output to server")
 			return err
 		}

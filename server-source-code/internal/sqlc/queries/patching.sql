@@ -25,6 +25,19 @@ UPDATE patch_runs SET scheduled_at = $2, updated_at = NOW() WHERE id = $1;
 -- name: SetPatchRunRebootRequired :exec
 UPDATE patch_runs SET reboot_required = $2, updated_at = NOW() WHERE id = $1;
 
+-- name: ResolvePatchRunPendingReboot :execrows
+UPDATE patch_runs SET reboot_required = sqlc.arg('reboot_required'), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND host_id = sqlc.arg('host_id') AND status = 'completed' AND NOT dry_run
+  AND reboot_policy = 'if_required' AND reboot_required IS NULL
+  AND completed_at > NOW() - INTERVAL '10 minutes'
+  AND completed_at <= NOW() - make_interval(secs => sqlc.arg('report_age_seconds')::float8);
+
+-- name: ExpirePatchRunPendingReboots :many
+UPDATE patch_runs SET reboot_required = false, updated_at = NOW()
+WHERE status = 'completed' AND NOT dry_run AND reboot_policy = 'if_required' AND reboot_required IS NULL
+  AND completed_at <= NOW() - INTERVAL '10 minutes'
+RETURNING id, host_id;
+
 -- name: UpdatePatchRunPackagesAffected :exec
 UPDATE patch_runs SET packages_affected = $2, updated_at = NOW() WHERE id = $1;
 
@@ -425,7 +438,9 @@ SELECT NOT EXISTS (SELECT 1 FROM patch_runs a WHERE a.batch_id = sqlc.arg('batch
     OR EXISTS (SELECT 1 FROM patch_runs o WHERE o.batch_id = sqlc.arg('batch_id')
         AND o.status IN ('scheduled', 'queued', 'pending_validation', 'running', 'pending_approval', 'validated', 'approved'))
     OR EXISTS (SELECT 1 FROM host_reboots r JOIN patch_runs pr ON pr.id = r.patch_run_id
-        WHERE pr.batch_id = sqlc.arg('batch_id') AND r.status IN ('queued', 'sent', 'rebooting'));
+        WHERE pr.batch_id = sqlc.arg('batch_id') AND r.status IN ('queued', 'sent', 'rebooting'))
+    OR EXISTS (SELECT 1 FROM patch_runs v WHERE v.batch_id = sqlc.arg('batch_id') AND v.status = 'completed'
+        AND NOT v.dry_run AND v.reboot_policy = 'if_required' AND v.reboot_required IS NULL);
 
 -- name: LockPatchBatch :one
 SELECT max_concurrent FROM patch_batches WHERE id = $1 FOR UPDATE;
