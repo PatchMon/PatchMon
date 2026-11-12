@@ -67,6 +67,8 @@ func detectHost() (Host, error) {
 
 var groups = procgroup.Default
 
+func agentStopping() bool { return groups.Stopping() }
+
 func zshExecutor(ctx context.Context, script string, env []string) (string, int, error) {
 	ctx, release := groups.Track(ctx)
 	defer release()

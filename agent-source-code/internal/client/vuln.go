@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/internal/vulninv"
 )
 
@@ -22,6 +23,9 @@ func (e *VulnInventoryError) Error() string {
 
 // SendVulnInventory posts the gzip-compressed inventory to /hosts/vuln-inventory.
 func (c *Client) SendVulnInventory(ctx context.Context, inv *vulninv.Inventory) error {
+	if agentStopping() {
+		return procgroup.ErrStopping
+	}
 	url := fmt.Sprintf("%s/api/%s/hosts/vuln-inventory", c.config.PatchmonServer, c.config.APIVersion)
 	raw, err := json.Marshal(inv)
 	if err != nil {

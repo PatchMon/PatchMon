@@ -4,6 +4,7 @@ package procgroup
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -20,6 +21,9 @@ type Tracker struct {
 func NewTracker() *Tracker {
 	return &Tracker{cancels: map[int]context.CancelFunc{}}
 }
+
+// ErrStopping is returned by work abandoned because the agent is stopping.
+var ErrStopping = errors.New("the agent is stopping")
 
 // Default is the tracker the agent's stop hook stops.
 var Default = NewTracker()

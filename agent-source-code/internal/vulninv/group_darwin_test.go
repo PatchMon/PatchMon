@@ -66,3 +66,40 @@ func TestStopKillsRunningGroupsAndRefusesNew(t *testing.T) {
 		t.Fatalf("%d entries left, want 0", groups.Len())
 	}
 }
+
+func TestCollectAbandonsTheInventoryWhenStoppedMidRun(t *testing.T) {
+	prev := groups
+	groups = procgroup.NewTracker()
+	t.Cleanup(func() { groups = prev })
+
+	later := false
+	inv, err := collect(context.Background(), Options{}, []collector{
+		{name: "first", timeout: time.Second, fn: func(context.Context, *Inventory) error {
+			groups.Stop(0)
+			return nil
+		}},
+		{name: "second", timeout: time.Second, fn: func(context.Context, *Inventory) error {
+			later = true
+			return nil
+		}},
+	})
+	if !errors.Is(err, procgroup.ErrStopping) || inv != nil {
+		t.Fatalf("got %v, %v; want no inventory and ErrStopping", inv, err)
+	}
+	if later {
+		t.Fatal("a collector ran after the agent began stopping")
+	}
+}
+
+func TestCollectRunsEveryCollectorWhenNotStopping(t *testing.T) {
+	prev := groups
+	groups = procgroup.NewTracker()
+	t.Cleanup(func() { groups = prev })
+
+	inv, err := collect(context.Background(), Options{}, []collector{
+		{name: "fails", timeout: time.Second, fn: func(context.Context, *Inventory) error { return errors.New("x") }},
+	})
+	if err != nil || inv == nil || len(inv.CollectorErrors) != 1 {
+		t.Fatalf("got %+v, %v", inv, err)
+	}
+}

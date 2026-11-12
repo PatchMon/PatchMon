@@ -169,7 +169,7 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 	case privileged.OpMachineID:
 		return map[string]string{"machine_id": system.New(logger).HostMachineID()}, nil
 	case privileged.OpVulnCollect:
-		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version}), nil
+		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version})
 	case privileged.OpDockerGrant:
 		changed, err := harden.GrantDocker(harden.Options{Logger: logger})
 		return map[string]bool{"changed": changed}, err

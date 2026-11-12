@@ -5,6 +5,7 @@ package mscp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +15,9 @@ import (
 	"time"
 
 	"patchmon-agent/internal/procgroup"
+	"patchmon-agent/pkg/models"
+
+	"github.com/sirupsen/logrus"
 )
 
 func TestStopKillsRunningCheckAndRefusesNew(t *testing.T) {
@@ -64,5 +68,54 @@ func TestStopKillsRunningCheckAndRefusesNew(t *testing.T) {
 	}
 	if groups.Len() != 0 {
 		t.Fatalf("%d entries left, want 0", groups.Len())
+	}
+}
+
+func TestRunProducesNoScanWhenStoppedMidRun(t *testing.T) {
+	prev := groups
+	groups = procgroup.NewTracker()
+	t.Cleanup(func() { groups = prev })
+
+	b := &Bundle{OSMajor: 26, Baselines: []Baseline{{ID: "cis_lvl1"}}}
+	for i := range 20 {
+		id := fmt.Sprintf("slow_%d", i)
+		b.Baselines[0].Rules = append(b.Baselines[0].Rules, id)
+		b.Rules = append(b.Rules, Rule{ID: id, Check: "sleep 60", ResultType: ResultString, Expected: "x"})
+	}
+	s := newScanner(logrus.New(), b, Host{OSMajor: 26}, zshExecutor)
+	s.ruleTimeout = time.Minute
+	s.summaryPath = filepath.Join(t.TempDir(), "summary.json")
+
+	type result struct {
+		scan *models.ComplianceScan
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		scan, err := s.Run(context.Background(), "cis_lvl1")
+		done <- result{scan, err}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for groups.Len() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no rule started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	groups.Stop(500 * time.Millisecond)
+
+	select {
+	case r := <-done:
+		if !errors.Is(r.err, procgroup.ErrStopping) {
+			t.Fatalf("Run returned %v, want ErrStopping", r.err)
+		}
+		if r.scan != nil {
+			t.Fatal("Run returned a scan after the agent began stopping")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run kept going after Stop")
+	}
+	if _, err := os.Stat(s.summaryPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("summary written for an abandoned scan: %v", err)
 	}
 }

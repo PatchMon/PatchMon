@@ -69,7 +69,7 @@ func collectVulnInventory(ctx context.Context) (*vulninv.Inventory, error) {
 				return nil, fmt.Errorf("%w: %w", errVulnPolicyRefused, pol.CheckVulnInventory())
 			}
 		}
-		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version}), nil
+		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version})
 	}
 	res, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpVulnCollect}, nil, nil)
 	if err != nil {
