@@ -43,7 +43,6 @@ SET status = 'cancelled', completed_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'queued';
 
 -- name: CompleteHostRebootsAfterBoot :many
--- One boot completes one row: the latest sent or rebooting reboot, else a failure reported mid-restart whose window covers it.
 -- Never cancelled rows: the agent reports cancelled only once the helper confirms the restart was stopped.
 WITH target AS (
     SELECT r.id FROM host_reboots r

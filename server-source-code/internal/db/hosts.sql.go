@@ -911,6 +911,24 @@ func (q *Queries) ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyPa
 	return result.RowsAffected(), nil
 }
 
+const restoreHostAwaitingPostPatchReport = `-- name: RestoreHostAwaitingPostPatchReport :execrows
+UPDATE hosts SET awaiting_post_patch_report_run_id = $1, updated_at = NOW()
+WHERE id = $2 AND awaiting_post_patch_report_run_id IS NULL
+`
+
+type RestoreHostAwaitingPostPatchReportParams struct {
+	RunID *string `json:"run_id"`
+	ID    string  `json:"id"`
+}
+
+func (q *Queries) RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error) {
+	result, err := q.db.Exec(ctx, restoreHostAwaitingPostPatchReport, arg.RunID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setHostAgentPermissions = `-- name: SetHostAgentPermissions :exec
 UPDATE hosts SET agent_permissions = $2, agent_permissions_updated_at = NOW() WHERE id = $1
 `

@@ -62,7 +62,6 @@ type CompleteHostRebootsAfterBootRow struct {
 	PatchRunID *string `json:"patch_run_id"`
 }
 
-// One boot completes one row: the latest sent or rebooting reboot, else a failure reported mid-restart whose window covers it.
 // Never cancelled rows: the agent reports cancelled only once the helper confirms the restart was stopped.
 func (q *Queries) CompleteHostRebootsAfterBoot(ctx context.Context, arg CompleteHostRebootsAfterBootParams) ([]CompleteHostRebootsAfterBootRow, error) {
 	rows, err := q.db.Query(ctx, completeHostRebootsAfterBoot, arg.BootTime, arg.HostID)

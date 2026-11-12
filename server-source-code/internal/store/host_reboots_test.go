@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -524,5 +525,45 @@ func TestPendingRebootVerdictUsesTheDatabaseClock(t *testing.T) {
 	}
 	if ok, err := runs.ResolvePendingReboot(ctx, runID, hostID, true, time.Second); err != nil || !ok {
 		t.Fatalf("a report 1 s old follows a run completed 5 s ago: %v %v", ok, err)
+	}
+}
+
+func TestConcurrentBootObservationsCompleteOneRow(t *testing.T) {
+	d := pgtest.Open(t)
+	ctx := context.Background()
+	s := NewHostRebootsStore(d)
+	boot := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
+	for range 20 {
+		hostID := insertRebootTestHost(t, d)
+		for range 2 {
+			r := startedReboot(t, s, hostID, RebootSourceManual, 60, boot)
+			if _, err := s.End(ctx, r.ID, hostID, RebootStatusFailed, "connection reset"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		newBoot := time.Now().UTC().Truncate(time.Second)
+		var wg sync.WaitGroup
+		counts := make([]int, 2)
+		errs := make([]error, 2)
+		start := make(chan struct{})
+		for i := range 2 {
+			wg.Go(func() {
+				<-start
+				done, err := s.CompleteAfterBoot(ctx, hostID, newBoot)
+				counts[i], errs[i] = len(done), err
+			})
+		}
+		close(start)
+		wg.Wait()
+		if errs[0] != nil || errs[1] != nil {
+			t.Fatalf("CompleteAfterBoot: %v %v", errs[0], errs[1])
+		}
+		var completed int
+		if err := d.RawQueryRow(ctx, `SELECT COUNT(*) FROM host_reboots WHERE host_id = $1 AND status = 'completed'`, hostID).Scan(&completed); err != nil {
+			t.Fatal(err)
+		}
+		if completed != 1 || counts[0]+counts[1] != 1 {
+			t.Fatalf("one boot completed %d rows (returned %v)", completed, counts)
+		}
 	}
 }

@@ -42,14 +42,16 @@ func reportAge(receivedAt time.Time, payload *store.ReportPayload) time.Duration
 	if d <= 0 && payload.AgentExecutionMs != nil {
 		d = time.Duration(*payload.AgentExecutionMs) * time.Millisecond
 	}
-	if d < 0 || d > time.Hour {
+	if d < 0 {
 		d = 0
 	}
+	d = min(d, time.Hour)
 	return time.Since(receivedAt) + d
 }
 
 type postPatchReportResolver interface {
 	ResolvePostPatchReport(ctx context.Context, contextHost string, host *models.Host, needsReboot bool, reportAge time.Duration)
+	KeepAwaitingPostPatchReport(ctx context.Context, host *models.Host)
 }
 
 // WithPostPatch lets a host's first report after a patch run supply that run's missing restart verdict.
@@ -1050,11 +1052,11 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	h.reboots.ObserveBoot(r.Context(), host, payload.BootTime)
 	if h.postPatch != nil && host.AwaitingPostPatchReportRunID != nil {
-		needsReboot := payload.NeedsReboot
 		if len(payload.Sections) > 0 {
-			needsReboot = host.NeedsReboot != nil && *host.NeedsReboot
+			h.postPatch.KeepAwaitingPostPatchReport(r.Context(), host)
+		} else {
+			h.postPatch.ResolvePostPatchReport(r.Context(), r.Header.Get("X-Forwarded-Host"), host, payload.NeedsReboot, reportAge(updateStart, &payload))
 		}
-		h.postPatch.ResolvePostPatchReport(r.Context(), r.Header.Get("X-Forwarded-Host"), host, needsReboot, reportAge(updateStart, &payload))
 	}
 
 	fullReportHostnameHash := ""

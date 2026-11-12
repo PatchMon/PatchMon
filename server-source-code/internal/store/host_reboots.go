@@ -148,8 +148,24 @@ func (s *HostRebootsStore) Cancel(ctx context.Context, id string) (bool, error) 
 
 // CompleteAfterBoot completes the host's sent or rebooting reboots once its boot time has moved on.
 func (s *HostRebootsStore) CompleteAfterBoot(ctx context.Context, hostID string, bootTime time.Time) ([]db.CompleteHostRebootsAfterBootRow, error) {
-	return s.db.DB(ctx).Queries.CompleteHostRebootsAfterBoot(ctx, db.CompleteHostRebootsAfterBootParams{
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+	q := d.Queries.WithTx(tx)
+	if err := q.LockHostForDisruption(ctx, hostID); err != nil {
+		return nil, err
+	}
+	rows, err := q.CompleteHostRebootsAfterBoot(ctx, db.CompleteHostRebootsAfterBootParams{
 		HostID:   hostID,
 		BootTime: pgtime.FromPtrTz(&bootTime),
 	})
+	if err != nil {
+		return nil, err
+	}
+	return rows, tx.Commit(ctx)
 }

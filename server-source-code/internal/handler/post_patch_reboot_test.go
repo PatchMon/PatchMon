@@ -246,3 +246,58 @@ func TestFirstReportAfterAgentUpgradeUsesItsPermissions(t *testing.T) {
 		t.Fatalf("the permissions in this report must allow the reboot, got %s %v", rows[0].Status, rows[0].ErrorMessage)
 	}
 }
+
+func TestPartialReportLeavesTheVerdictToAFullReport(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hostID := newAgentHost(t, f.d)
+	runID := f.runningRun(hostID, store.RebootPolicyIfRequired)
+	f.complete(hostID, runID, `{"stage":"completed","output":"done"}`)
+
+	f.reportWith(hostID, true, 0, `,"sections":["packages"]`)
+	if v := f.verdict(runID); v != nil {
+		t.Fatalf("a partial report must not decide the verdict, got %v", *v)
+	}
+	if host := mustHost(t, f.d, hostID); host.AwaitingPostPatchReportRunID == nil || *host.AwaitingPostPatchReportRunID != runID {
+		t.Fatalf("the run must still await a full report, got %v", host.AwaitingPostPatchReportRunID)
+	}
+	if n := f.rebootRows(hostID); n != 0 {
+		t.Fatalf("reboot rows %d after a partial report", n)
+	}
+
+	f.report(hostID, true)
+	if v := f.verdict(runID); v == nil || !*v {
+		t.Fatalf("the full report must decide, got %v", v)
+	}
+	if n := f.rebootRows(hostID); n != 1 {
+		t.Fatalf("reboot rows %d, want 1", n)
+	}
+}
+
+func TestKeepAwaitingNeverReplacesAnotherRunsMarker(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hostID := newAgentHost(t, f.d)
+	runA := f.runningRun(hostID, store.RebootPolicyIfRequired)
+	f.complete(hostID, runA, `{"stage":"completed","output":"done"}`)
+	runB := uuid.NewString()
+	if _, err := f.runs.CreateRun(f.ctx, runB, hostID, runB, "patch_all", nil, nil, nil, false, nil, nil, nil, nil,
+		&store.CreateRunOpts{InitialStatus: "completed", RebootPolicy: store.RebootPolicyIfRequired}); err != nil {
+		t.Fatal(err)
+	}
+	hosts := store.NewHostsStore(f.d)
+	if err := hosts.SetAwaitingPostPatchReport(f.ctx, hostID, &runB); err != nil {
+		t.Fatal(err)
+	}
+
+	f.h.keepAwaitingPostPatchReport(f.ctx, hostID, runA)
+	if host := mustHost(t, f.d, hostID); host.AwaitingPostPatchReportRunID == nil || *host.AwaitingPostPatchReportRunID != runB {
+		t.Fatalf("run B's marker was replaced: %v", host.AwaitingPostPatchReportRunID)
+	}
+
+	if err := hosts.SetAwaitingPostPatchReport(f.ctx, hostID, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.h.keepAwaitingPostPatchReport(f.ctx, hostID, runA)
+	if host := mustHost(t, f.d, hostID); host.AwaitingPostPatchReportRunID == nil || *host.AwaitingPostPatchReportRunID != runA {
+		t.Fatalf("a cleared marker must be restored for run A, got %v", host.AwaitingPostPatchReportRunID)
+	}
+}

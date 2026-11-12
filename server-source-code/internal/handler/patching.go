@@ -484,12 +484,20 @@ func (h *PatchingHandler) ResolvePostPatchReport(ctx context.Context, contextHos
 	h.reboots.AfterPatchRun(ctx, contextHost, host, runID, store.RebootPolicyIfRequired, true)
 }
 
+// KeepAwaitingPostPatchReport leaves the host awaiting a full post-patch report after a report that cannot supply the verdict.
+func (h *PatchingHandler) KeepAwaitingPostPatchReport(ctx context.Context, host *models.Host) {
+	if host == nil || host.AwaitingPostPatchReportRunID == nil {
+		return
+	}
+	h.keepAwaitingPostPatchReport(ctx, host.ID, *host.AwaitingPostPatchReportRunID)
+}
+
 func (h *PatchingHandler) keepAwaitingPostPatchReport(ctx context.Context, hostID, runID string) {
 	run, err := h.patchRuns.GetByID(ctx, runID)
 	if err != nil || run == nil || run.RebootRequired != nil || run.Status != "completed" || run.RebootPolicy != store.RebootPolicyIfRequired {
 		return
 	}
-	if err := h.hosts.SetAwaitingPostPatchReport(ctx, hostID, &runID); err != nil {
+	if _, err := h.hosts.RestoreAwaitingPostPatchReport(ctx, hostID, runID); err != nil {
 		h.log.Error("patching: failed to keep awaiting post-patch report", "host_id", hostID, "patch_run_id", runID, "error", err)
 	}
 }

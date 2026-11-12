@@ -461,6 +461,12 @@ func (s *HostsStore) SetAwaitingPostPatchReport(ctx context.Context, hostID stri
 	})
 }
 
+// RestoreAwaitingPostPatchReport marks the host as awaiting runID's post-patch report unless it already awaits one.
+func (s *HostsStore) RestoreAwaitingPostPatchReport(ctx context.Context, hostID, runID string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.RestoreHostAwaitingPostPatchReport(ctx, db.RestoreHostAwaitingPostPatchReportParams{ID: hostID, RunID: &runID})
+	return n > 0, err
+}
+
 // UpdateApiCredentials updates api_id and api_key for a host.
 func (s *HostsStore) UpdateApiCredentials(ctx context.Context, id, apiID, apiKeyHash string) error {
 	d := s.db.DB(ctx)
