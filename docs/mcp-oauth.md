@@ -146,9 +146,66 @@ Windows WUA and WinGet identity preservation; policy-delayed queueing; status/ou
 filtering; manager audit rendering; and migration down/up without deleting patch jobs.
 
 The full server `make check` passed. After the final snapshot fields and tests were
-added, `make fmt-check vet lint` and the complete MCP race suite also passed. End-to-end package installation on a live
-agent and AI-client confirmation UX remain acceptance work for this phase; the
-first/second-phase client matrix below does not cover these new write tools.
+added, `make fmt-check vet lint` and the complete MCP race suite also passed. End-to-end Linux installation is now verified below. AI-client confirmation
+acceptance is recorded separately; the first/second-phase client matrix below
+does not cover these new write tools.
+
+### Live selected-package installation (2026-11-12)
+
+A separate local server built from this branch, separate Redis and a disposable
+PostgreSQL database ran the normal worker. A Debian 13 container ran the actual
+agent from this source checkout, stamped `2.1.8`; this was not a released-agent
+binary test. The agent connected over its normal WebSocket and reported real apt
+inventory. Its isolated network had no Internet route; its only apt source was a
+local repository containing inert fixture packages with no dependencies or scripts.
+
+Both `mcp-selected-fixture` and `mcp-unselected-fixture` started at `1.0`, with `2.0`
+available. After an HTTP client completed session-authenticated OAuth consent and PKCE
+exchange, MCP previewed
+and submitted only `mcp-selected-fixture`. The existing queue delivered the job to
+the agent, apt installed it, and the agent reported completion.
+
+Verified independently with `dpkg-query`: selected package `2.0`, unselected package
+`1.0`. `get_patch_run` returned `completed`; subsequent reported inventory contained
+only the unselected update. Retrying the same preview returned the original run ID
+with `replayed=true`; the database still contained exactly one patch run.
+
+This verifies the assembled Linux execution path, not Windows/macOS execution,
+real security-update dependencies, service restarts or reboot handling. No existing
+lab hosts or the production PatchMon deployment participated.
+
+### Goose/Ollama write approval acceptance (2026-11-12)
+
+Goose CLI `1.57.0` used an isolated profile, `GOOSE_MODE=approve`, local Ollama
+`qwen2.5-coder:14b` and its tool shim. The profile registered a separate OAuth client
+and obtained the explicit patching scopes through fresh consent. Normal user client
+settings were not changed. Goose's documented [permission modes](https://goose-docs.ai/docs/guides/managing-tools/goose-permissions/)
+are client-side controls; this acceptance applies to the tested approval mode.
+
+- A headless `goose run` refused the approval-required preview tool without
+  invoking it, explaining that approval mode requires an interactive session.
+- In an interactive session, Goose called the real preview tool, displayed its
+  host/package/policy result, summarized the `1.0` to `2.0` update and asked whether
+  to submit it. It did not install anything during the preview-only request.
+- On a subsequent submission request, Goose displayed Allow / Always Allow /
+  Deny / Cancel. Selecting **Deny** left the request in `preview`, the package at
+  `1.0` and the total patch-run count at one (the earlier HTTP-client test). The
+  model acknowledged the denial and stopped without retrying.
+- After an explicit new instruction authorizing the disposable installation, Goose
+  presented the permission prompt again. Selecting **Allow** submitted that same
+  preview. The second job was attributed to `goose-patching`, the real agent
+  installed the package to `2.0`, and `get_patch_run` confirmed `completed`.
+
+The final tool-permission prompt displays `preview_id`, not host/package fields;
+those details are in the preceding preview and review request. An opaque UUID alone
+is insufficient context for an operator to review a new operation. Do not treat
+this client prompt as server-enforced human confirmation, or assume autonomous
+mode offers the same behavior. Other AI clients and their approval modes remain
+untested for these write tools.
+
+The disposable server, agent container, Redis, network and test database were
+removed after verification. The existing first-phase demo and production deployment
+were retained. Sanitized result summaries are retained with the local test evidence.
 
 ## Second-phase management and renewal
 
