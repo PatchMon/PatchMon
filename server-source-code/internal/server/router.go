@@ -23,6 +23,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/rdpproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/sshproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -343,7 +344,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.ComplianceBodyLimitBytes })).Post("/compliance/scans", complianceHandler.ReceiveScans)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
-		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), Log: log}
+		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), Log: log, VulnScanGate: policy.NewResolver(store.NewPoliciesStore(dbProvider))}
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {
 				m.Agent(r, modDeps)

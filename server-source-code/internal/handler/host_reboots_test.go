@@ -63,6 +63,20 @@ func TestHostPermissionsNormalised(t *testing.T) {
 			t.Errorf("stored permissions lack %q: %s", k, b)
 		}
 	}
+	for _, k := range []string{"allow_compliance", "allow_docker_socket", "allow_vuln_inventory"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("an agent that did not report %q must not store it: %s", k, b)
+		}
+	}
+	no := false
+	b = (&models.HostPermissions{Mode: "full", AllowDockerSocket: &no}).Normalised()
+	got = nil
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := got["allow_docker_socket"]; !ok || v != false {
+		t.Errorf("reported allow_docker_socket: false was not stored: %s", b)
+	}
 }
 
 func TestTriggerBodyValidate(t *testing.T) {

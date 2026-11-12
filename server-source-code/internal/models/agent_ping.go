@@ -76,6 +76,10 @@ type HostPermissions struct {
 	AllowHooks          bool   `json:"allow_hooks"`
 	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
 	Forced              bool   `json:"forced"`
+	// Agents that predate these keys omit them; omitted means the host has not said.
+	AllowCompliance    *bool `json:"allow_compliance,omitempty"`
+	AllowDockerSocket  *bool `json:"allow_docker_socket,omitempty"`
+	AllowVulnInventory *bool `json:"allow_vuln_inventory,omitempty"`
 }
 
 // Normalised returns the permissions as stored JSON, or nil when p is nil or its mode is unknown.

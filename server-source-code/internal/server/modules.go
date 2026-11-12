@@ -7,6 +7,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy/vulngate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
@@ -22,6 +23,8 @@ type ModuleDeps struct {
 	Queue       *asynq.Client
 	AgentLimit  func(http.Handler) http.Handler
 	Log         *slog.Logger
+	// VulnScanGate is always non-nil once the server is assembled.
+	VulnScanGate vulngate.VulnScanGate
 }
 
 // ModuleRoutes mounts a module's routes: Agent under /api/v1 without user auth, User inside the session-authenticated group.

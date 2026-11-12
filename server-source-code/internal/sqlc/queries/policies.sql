@@ -44,7 +44,7 @@ default_vuln AS (
     WHERE p.is_default
 )
 SELECT h.id AS host_id,
-       (COALESCE(h.agent_permissions ->> 'allow_vuln_inventory', '') <> 'false'
+       (NOT COALESCE(h.agent_permissions -> 'allow_vuln_inventory' = 'false'::JSONB, false)
         AND COALESCE(o.vuln_scanning_enabled, wi.vuln_scanning_enabled, (SELECT vuln_scanning_enabled FROM default_vuln), false))::BOOLEAN AS enabled
 FROM ids
 JOIN hosts h ON h.id = ids.host_id

@@ -1,0 +1,85 @@
+package store
+
+import (
+	"context"
+	"errors"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/jackc/pgx/v5"
+)
+
+// PoliciesStore reads policies, their assignments and host overrides.
+type PoliciesStore struct {
+	db database.DBProvider
+}
+
+// NewPoliciesStore creates a policies store.
+func NewPoliciesStore(db database.DBProvider) *PoliciesStore {
+	return &PoliciesStore{db: db}
+}
+
+// DefaultPolicy returns the default policy, or nil when there is none.
+func (s *PoliciesStore) DefaultPolicy(ctx context.Context) (*db.GetDefaultPolicyRow, error) {
+	row, err := s.db.DB(ctx).Queries.GetDefaultPolicy(ctx)
+	return nilIfNoRows(&row, err)
+}
+
+// AssignedPolicyForHost returns the winning non-default policy assigned to the host or one of its groups, or nil.
+func (s *PoliciesStore) AssignedPolicyForHost(ctx context.Context, hostID string) (*db.GetAssignedPolicyForHostRow, error) {
+	row, err := s.db.DB(ctx).Queries.GetAssignedPolicyForHost(ctx, hostID)
+	return nilIfNoRows(&row, err)
+}
+
+// PolicySettings returns a policy with all of its sections, or nil when it does not exist.
+func (s *PoliciesStore) PolicySettings(ctx context.Context, policyID string) (*db.GetPolicySettingsRow, error) {
+	row, err := s.db.DB(ctx).Queries.GetPolicySettings(ctx, policyID)
+	return nilIfNoRows(&row, err)
+}
+
+// HostOverride returns the host's policy override, or nil when it has none.
+func (s *PoliciesStore) HostOverride(ctx context.Context, hostID string) (*db.HostPolicyOverride, error) {
+	row, err := s.db.DB(ctx).Queries.GetHostPolicyOverride(ctx, hostID)
+	return nilIfNoRows(&row, err)
+}
+
+// HostAgentPermissions returns the host's reported policy.yaml permissions and whether the host exists.
+func (s *PoliciesStore) HostAgentPermissions(ctx context.Context, hostID string) ([]byte, bool, error) {
+	perms, err := s.db.DB(ctx).Queries.GetHostAgentPermissions(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return perms, true, nil
+}
+
+// VulnScanningEnabledFor resolves CVE scanning for many hosts in one query; unknown hosts map to false.
+func (s *PoliciesStore) VulnScanningEnabledFor(ctx context.Context, hostIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(hostIDs))
+	for _, id := range hostIDs {
+		out[id] = false
+	}
+	if len(hostIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.DB(ctx).Queries.VulnScanningEnabledForHosts(ctx, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.HostID] = r.Enabled
+	}
+	return out, nil
+}
+
+func nilIfNoRows[T any](row *T, err error) (*T, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
+}
