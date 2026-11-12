@@ -75,6 +75,7 @@ import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
+import HostVulnerabilitiesTab from "../components/vulnerabilities/HostVulnerabilitiesTab";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
@@ -1980,6 +1981,10 @@ const HostDetail = () => {
 			id: "compliance",
 			label: "Compliance",
 		},
+		{
+			id: "vulnerabilities",
+			label: moduleLabel("Vulnerabilities", "pmvas"),
+		},
 		remoteAccessTabs.terminal && {
 			id: "terminal",
 			label: "Terminal",
@@ -3796,6 +3801,16 @@ const HostDetail = () => {
 									</p>
 								</div>
 							)}
+
+						{activeTab === "vulnerabilities" &&
+							(hasModule("pmvas") ? (
+								<HostVulnerabilitiesTab
+									hostId={hostId}
+									hostName={host?.friendly_name || host?.hostname}
+								/>
+							) : (
+								<UpgradeRequiredContent module="pmvas" variant="inline" />
+							))}
 
 						{/* Agent Activity (merged Package Reports + Agent Queue) */}
 						{activeTab === "activity" && <AgentActivityTab hostId={hostId} />}

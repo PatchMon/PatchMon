@@ -428,6 +428,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	if effectiveStopCh == nil {
 		effectiveStopCh = make(chan struct{}) // never closed
 	}
+	startVulnScheduler(effectiveStopCh, apiID)
 
 	for {
 		select {
@@ -530,6 +531,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			case "docker_inventory_refresh":
 				logger.Info("Refreshing Docker inventory on server request...")
 				go refreshDockerInventory(ctx)
+			case "vuln_scan":
+				logger.Info("Running vulnerability inventory scan on server request...")
+				go runVulnScan("server request", false)
 			case "docker_image_check":
 				logger.Info("Running Docker image update check on server request...")
 				go triggerDockerImageCheck(ctx)
@@ -2034,6 +2038,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		case "docker_inventory_refresh":
 			logger.Info("docker_inventory_refresh received")
 			dispatchWSMessage(out, wsMsg{kind: "docker_inventory_refresh"})
+		case "vuln_scan":
+			logger.Info("vuln_scan received")
+			dispatchWSMessage(out, wsMsg{kind: "vuln_scan"})
 		case "docker_image_check":
 			logger.Info("docker_image_check received")
 			dispatchWSMessage(out, wsMsg{kind: "docker_image_check"})

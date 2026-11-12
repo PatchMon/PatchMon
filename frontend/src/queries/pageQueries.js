@@ -1,4 +1,5 @@
 import { dashboardAPI, licenseAPI } from "../utils/api";
+import { vulnAPI, vulnKeys } from "../utils/vulnApi";
 
 export const licenseEntitlementsQuery = {
 	queryKey: ["license", "entitlements"],
@@ -78,3 +79,15 @@ export const hostFacetQuery = (column, params, search) => ({
 			.then((res) => res.data),
 	staleTime: 30 * 1000,
 });
+
+export const vulnSummaryQuery = {
+	queryKey: vulnKeys.summary,
+	queryFn: vulnAPI.getSummary,
+	staleTime: 30 * 1000,
+};
+
+export const vulnActionsQuery = {
+	queryKey: vulnKeys.actions,
+	queryFn: vulnAPI.getActions,
+	staleTime: 30 * 1000,
+};

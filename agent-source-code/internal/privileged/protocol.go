@@ -28,6 +28,7 @@ const (
 	OpDockerGrant       = "docker.grant_socket"
 	OpMachineID         = "system.machine_id"
 	OpTrustUpdate       = "trust.update"
+	OpVulnCollect       = "vuln.collect"
 )
 
 // Patch kinds for pkg.patch.
@@ -168,7 +169,7 @@ func ValidSSGVersion(v string) bool {
 func (r *Request) Validate() error {
 	allowed := map[string]bool{}
 	switch r.Op {
-	case OpVersion, OpAgentRestart, OpDockerGrant, OpMachineID:
+	case OpVersion, OpAgentRestart, OpDockerGrant, OpMachineID, OpVulnCollect:
 	case OpPkgRefresh:
 		allowed["manager"] = true
 		switch r.Manager {
@@ -281,7 +282,7 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 // Mutating reports whether the op can change the host.
 func (r *Request) Mutating() bool {
 	switch r.Op {
-	case OpVersion, OpMachineID, OpTrustUpdate:
+	case OpVersion, OpMachineID, OpTrustUpdate, OpVulnCollect:
 		return false
 	case OpPkgPatch:
 		return !r.DryRun
