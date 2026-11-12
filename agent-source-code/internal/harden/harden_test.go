@@ -593,3 +593,29 @@ func TestUnreadableSystemdVersionWritesTheStrictUnitAndWarns(t *testing.T) {
 		t.Fatal("no warning about the unreadable systemd version")
 	}
 }
+
+func TestHardenGrantsDockerFromThePolicyItFinds(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, privileged.PolicyPath, "mode: full\nallow_docker_socket: true\n", 0o644)
+	opts := h.options()
+	opts.DockerIntegration = false
+	if _, err := Run(opts); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.read(t, "/etc/group"), "docker:x:998:patchmon") {
+		t.Fatal("policy.yaml allows the Docker socket, but patchmon was not added to the docker group")
+	}
+}
+
+func TestHardenDoesNotGrantDockerAgainstThePolicy(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, privileged.PolicyPath, "mode: full\nallow_docker_socket: false\n", 0o644)
+	opts := h.options()
+	opts.DockerIntegration = true
+	if _, err := Run(opts); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(h.read(t, "/etc/group"), "docker:x:998:patchmon") {
+		t.Fatal("the Docker integration being on must not override allow_docker_socket: false")
+	}
+}

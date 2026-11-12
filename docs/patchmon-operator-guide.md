@@ -4566,9 +4566,9 @@ If the file is missing, these defaults apply, and a file written by an older ins
 
 To set these keys at install time, pass `PATCHMON_ALLOW_REBOOT`, `PATCHMON_ALLOW_PACKAGE_CLEANUP`, `PATCHMON_ALLOW_HOOKS`, `PATCHMON_HOOKS_REMOTE_MANAGED` or `PATCHMON_ALLOW_DOCKER` as `0` or `1` to the install script, for example `curl -s <install URL> | sudo PATCHMON_ALLOW_REBOOT=0 sh`. The script writes the value into `policy.yaml`, creating it when needed, and leaves keys you did not pass alone. Any other value stops the install. The script reads them on Linux, FreeBSD and macOS.
 
-`PATCHMON_ALLOW_DOCKER=1` writes `allow_docker_socket: true` and turns the Docker integration on in the new `config.yml`, so on a host where the agent runs as `patchmon` the installer adds it to the `docker` group. The Docker integration setting in PatchMon still decides whether the integration runs: turn it on for the host in PatchMon too, or the agent switches it off when it first connects.
+`PATCHMON_ALLOW_DOCKER=1` writes `allow_docker_socket: true`, which permits Docker on the host: where the agent runs as `patchmon`, it adds itself to the `docker` group when it starts. It does not turn the Docker integration on. Do that for the host in PatchMon; the agent starts collecting Docker data without a restart.
 
-To enable Docker on a host that is already installed, set `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` as root and turn the Docker integration on for the host in PatchMon. Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group.
+To enable Docker on a host that is already installed, set `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` as root. Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. Then turn the Docker integration on for the host in PatchMon.
 
 A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
 

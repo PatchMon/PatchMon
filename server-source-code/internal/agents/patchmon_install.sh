@@ -1164,7 +1164,7 @@ skip_ssl_verify: ${SKIP_SSL_VERIFY:-false}
 package_cache_refresh_mode: "always"
 package_cache_refresh_max_age: 60
 integrations:
-  docker: $(policy_env_bool "${PATCHMON_ALLOW_DOCKER:-0}")
+  docker: false
   compliance:
     enabled: false
     openscap_enabled: true

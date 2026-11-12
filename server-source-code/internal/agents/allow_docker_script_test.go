@@ -55,15 +55,12 @@ func TestInstallScriptRefusesABadAllowDocker(t *testing.T) {
 	}
 }
 
-func TestInstallScriptConfigFollowsAllowDocker(t *testing.T) {
-	line := scriptBlock(t, PatchmonInstallScript, "  docker: $(", "\n")
-	fn := extractShellFunc(t, PatchmonInstallScript, "policy_env_bool")
-	for _, sh := range shells(t) {
-		for env, want := range map[string]string{"": "docker: false", "PATCHMON_ALLOW_DOCKER=0\n": "docker: false", "PATCHMON_ALLOW_DOCKER=1\n": "docker: true"} {
-			out := runShell(t, sh, env+fn+"cat <<EOF\n"+line+"\nEOF\n")
-			if strings.TrimSpace(out) != want {
-				t.Errorf("%s with %q: config line = %q, want %q", sh, env, out, want)
-			}
-		}
+func TestInstallScriptConfigIgnoresAllowDocker(t *testing.T) {
+	block := scriptBlock(t, PatchmonInstallScript, "install_file /etc/patchmon/config.yml 600", "\nEOF\n")
+	if strings.Contains(block, "PATCHMON_ALLOW_DOCKER") {
+		t.Fatal("config.yml must not follow PATCHMON_ALLOW_DOCKER: the server owns the Docker integration setting")
+	}
+	if !strings.Contains(block, "\n  docker: false\n") {
+		t.Fatalf("config.yml must start with the Docker integration off:\n%s", block)
 	}
 }

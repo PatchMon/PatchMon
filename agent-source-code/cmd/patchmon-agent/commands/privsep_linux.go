@@ -83,11 +83,18 @@ func ensureDockerAccess() {
 	noteDockerAccess(checkDockerAccess(ctx))
 }
 
-// checkDockerAccess asks the helper to grant the Docker socket when the patchmon user is refused, and
-// says why when it cannot. An empty status means there is nothing to report.
+// checkDockerAccess asks the helper to grant the Docker socket whenever policy.yaml allows it, and
+// says why access is missing when the Docker integration is on. An empty status means nothing to report.
 func checkDockerAccess(ctx context.Context) (string, string) {
-	if !useHelper() || !cfgManager.IsIntegrationEnabled("docker") {
+	if !useHelper() {
 		return "", ""
+	}
+	enabled := cfgManager.IsIntegrationEnabled("docker")
+	report := func(status, message string) (string, string) {
+		if !enabled {
+			return "", ""
+		}
+		return status, message
 	}
 	if _, err := os.Stat(dockerSocket); err != nil {
 		return "", ""
@@ -95,19 +102,19 @@ func checkDockerAccess(ctx context.Context) (string, string) {
 	conn, err := net.DialTimeout("unix", dockerSocket, 2*time.Second)
 	if err == nil {
 		_ = conn.Close()
-		return dockerAccessReady, ""
+		return report(dockerAccessReady, "")
 	}
 	if !errors.Is(err, syscall.EACCES) {
-		return dockerAccessUnavailable, "the Docker socket did not answer: " + err.Error()
+		return report(dockerAccessUnavailable, "the Docker socket did not answer: "+err.Error())
+	}
+	pol, _ := loadHostPolicy()
+	if refusal := pol.Check(&privileged.Request{Op: privileged.OpDockerGrant}); refusal != nil {
+		return report(dockerAccessBlocked, refusal.Error()+". Set allow_docker_socket: true in "+privileged.PolicyPath+
+			" (or re-run the installer with PATCHMON_ALLOW_DOCKER=1)")
 	}
 	res, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpDockerGrant}, nil, nil)
 	if err != nil {
-		pol, _ := loadHostPolicy()
-		if refusal := pol.Check(&privileged.Request{Op: privileged.OpDockerGrant}); refusal != nil {
-			return dockerAccessBlocked, refusal.Error() + ". Set allow_docker_socket: true in " + privileged.PolicyPath +
-				" (or re-run the installer with PATCHMON_ALLOW_DOCKER=1)"
-		}
-		return dockerAccessUnavailable, "the privileged helper did not grant Docker access: " + err.Error()
+		return report(dockerAccessUnavailable, "the privileged helper did not grant Docker access: "+err.Error())
 	}
 	var out struct {
 		Changed bool `json:"changed"`
@@ -117,7 +124,7 @@ func checkDockerAccess(ctx context.Context) (string, string) {
 		restartViaHelper(ctx)
 		return "", ""
 	}
-	return dockerAccessUnavailable, "patchmon is in the docker group but cannot open the Docker socket; restart the agent"
+	return report(dockerAccessUnavailable, "patchmon is in the docker group but cannot open the Docker socket; restart the agent")
 }
 
 func dockerAccessFingerprint() string {

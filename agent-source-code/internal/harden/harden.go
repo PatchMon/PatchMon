@@ -165,8 +165,6 @@ func Run(o Options) (Result, error) {
 		}
 		return res, nil
 	}
-	_, statErr := os.Lstat(o.path(privileged.PolicyPath))
-	policyExisted := statErr == nil
 	pol, warnings := o.LoadPolicy(o.path(privileged.PolicyPath))
 	for _, w := range warnings {
 		log.Warn("harden: " + logutil.Sanitize(w))
@@ -179,11 +177,6 @@ func Run(o Options) (Result, error) {
 		res.Skipped = "run_as_root is true in " + privileged.PolicyPath
 		return res, nil
 	}
-	allowDocker := pol.AllowDockerSocket
-	if !policyExisted {
-		allowDocker = o.DockerIntegration
-	}
-
 	log.Info("harden: creating the patchmon system user")
 	uid, gid, err := o.ensureUser()
 	if err != nil {
@@ -195,6 +188,7 @@ func Run(o Options) (Result, error) {
 	if err := o.writePolicyIfMissing(false); err != nil {
 		return res, err
 	}
+	written, _ := o.LoadPolicy(o.path(privileged.PolicyPath))
 	log.Info("harden: applying file ownership and modes")
 	if err := o.applyLayout(uid, gid); err != nil {
 		return res, fmt.Errorf("applying file ownership: %w", err)
@@ -203,7 +197,7 @@ func Run(o Options) (Result, error) {
 	if err := o.installHelper(ini); err != nil {
 		return res, fmt.Errorf("installing the privileged helper: %w", err)
 	}
-	if allowDocker {
+	if written.AllowDockerSocket {
 		if _, err := GrantDocker(o); err != nil {
 			return res, fmt.Errorf("adding patchmon to the docker group: %w", err)
 		}
