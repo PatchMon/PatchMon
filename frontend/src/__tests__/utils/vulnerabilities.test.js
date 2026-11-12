@@ -141,6 +141,12 @@ describe("vulnerability helpers", () => {
 		expect(normaliseHostRow({ exposed: false }).exposed).toBe(false);
 		expect(normaliseHostRow({ exposed_ports: 2 }).exposed).toBe(true);
 		expect(skipReasonText("daily_limit")).toBe("daily scan limit reached");
+		expect(skipReasonText("agent_update_required")).toBe(
+			"Please update agent first",
+		);
+		expect(skipReasonText("unsupported_os")).toBe(
+			"only Linux and macOS hosts are scanned",
+		);
 		expect(skipReasonText("something_new")).toBe("something_new");
 	});
 

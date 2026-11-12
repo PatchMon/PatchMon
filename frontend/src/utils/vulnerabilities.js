@@ -58,6 +58,7 @@ export const statusMeta = (status) =>
 
 export const ACTION_KINDS = [
 	"upgrade_package",
+	"update_application",
 	"reboot",
 	"mitigate_no_fix",
 	"close_port",
@@ -69,6 +70,7 @@ export const ACTION_KINDS = [
 
 export const ACTION_KIND_LABELS = {
 	upgrade_package: "Upgrade packages",
+	update_application: "Update applications",
 	reboot: "Reboot",
 	mitigate_no_fix: "Mitigate (no fix)",
 	close_port: "Close ports",

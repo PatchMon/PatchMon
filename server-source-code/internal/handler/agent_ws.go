@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -135,7 +137,7 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	// Label the connection with the context that owns it, so registry lookups
 	// can be scoped without a database round-trip. Empty in single-context mode.
-	h.registry.Register(apiID, secure, hostctx.TenantHostKey(connCtx))
+	h.registry.Register(apiID, secure, hostctx.TenantHostKey(connCtx), agentCapabilitiesHeader(r.Header.Get("X-Agent-Capabilities"))...)
 	h.registry.SetConnection(apiID, conn)
 	if h.onConnect != nil {
 		h.onConnect(connCtx, apiID)
@@ -246,4 +248,18 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slog.Info("agent ws disconnected", "api_id", apiID)
+}
+
+var agentCapabilityRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// agentCapabilitiesHeader parses the comma-separated capabilities an agent announces when it connects.
+func agentCapabilitiesHeader(v string) []string {
+	var out []string
+	for _, c := range strings.Split(v, ",") {
+		c = strings.TrimSpace(c)
+		if agentCapabilityRe.MatchString(c) && !slices.Contains(out, c) && len(out) < 32 {
+			out = append(out, c)
+		}
+	}
+	return out
 }

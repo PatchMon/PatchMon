@@ -402,6 +402,7 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 	upgrade := map[string]*actionGroup{}
 	noFix := map[string]*actionGroup{}
 	unmanaged := map[string]*actionGroup{}
+	apps := map[string]*actionGroup{}
 	reboot := newGroup()
 	kernels := map[string]*actionGroup{}
 	for _, r := range rows {
@@ -417,6 +418,11 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 			kernels[k].add(r)
 		case r.Status == statusRebootRequired:
 			reboot.add(r)
+		case r.Source == "application" && r.Status == statusFixable:
+			if apps[r.PackageName] == nil {
+				apps[r.PackageName] = newGroup()
+			}
+			apps[r.PackageName].add(r)
 		case r.Source == "unmanaged" || r.Source == "website":
 			k := r.SourcePackage
 			if unmanaged[k] == nil {
@@ -468,6 +474,17 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 			a.Title = fmt.Sprintf("Mitigate %s in %s (fix not offered by the host's repositories)", plural(a.Impact.CVEs, "CVE", "CVEs"), name)
 			a.Why = impactWhy(a) + ". A fixed version exists upstream, but the configured repositories do not offer it: refresh the package lists, enable the security or ESM repository, or limit network exposure until it arrives."
 		}
+		out = append(out, a)
+	}
+	for name, g := range apps {
+		a := g.build("update_application:"+name, "update_application")
+		a.Priority = cvePriority(a, g.maxSeverity())
+		target := ""
+		if g.maxFixed != "" {
+			target = " to " + g.maxFixed
+		}
+		a.Title = fmt.Sprintf("Update %s%s on %s", name, target, plural(a.Impact.Hosts, "host", "hosts"))
+		a.Why = "Fixes " + impactWhy(a) + ". Update it with its own updater, the App Store, Homebrew or Software Update."
 		out = append(out, a)
 	}
 	for path, g := range unmanaged {

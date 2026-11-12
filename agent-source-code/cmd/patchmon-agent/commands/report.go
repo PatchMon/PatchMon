@@ -19,6 +19,7 @@ import (
 	"patchmon-agent/internal/network"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/internal/repositories"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/pkg/models"
@@ -140,6 +141,9 @@ func collectReportData() (*collectedReport, error) {
 	runTask("repos", func() { repoList, repoErr = repoMgr.GetRepositories() })
 
 	wg.Wait()
+	if procgroup.Stopping() {
+		return nil, procgroup.ErrStopping
+	}
 
 	for _, name := range []string{"os", "hostname", "packages"} {
 		if p, ok := taskPanics[name]; ok {
@@ -597,7 +601,7 @@ func sendComplianceData(httpClient *client.Client, integrationData *models.Integ
 
 	response, err := httpClient.SendComplianceData(ctx, payload)
 	if err != nil {
-		logger.WithError(err).Warn("Failed to send compliance data (will retry on next report)")
+		warnUnlessStopping(err, "Failed to send compliance data (will retry on next report)")
 		return
 	}
 
@@ -1011,7 +1015,7 @@ func runScheduledComplianceScan() {
 		if errors.Is(err, context.Canceled) {
 			logger.Info("Scheduled compliance scan was cancelled")
 		} else {
-			logger.WithError(err).Warn("Scheduled compliance scan failed")
+			warnUnlessStopping(err, "Scheduled compliance scan failed")
 		}
 		return
 	}
@@ -1035,4 +1039,13 @@ func runScheduledComplianceScan() {
 	sendComplianceData(httpClient, integrationData, hostname, machineID, "scheduled")
 
 	logger.WithField("elapsed_ms", time.Since(startTime).Milliseconds()).Info("Scheduled compliance scan completed")
+}
+
+// warnUnlessStopping logs err at Warn, or at Info when the work was abandoned because the agent is stopping.
+func warnUnlessStopping(err error, msg string) {
+	if errors.Is(err, procgroup.ErrStopping) {
+		logger.WithError(err).Info(msg)
+		return
+	}
+	logger.WithError(err).Warn(msg)
 }

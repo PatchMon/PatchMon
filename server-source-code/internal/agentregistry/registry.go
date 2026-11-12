@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,7 @@ type ConnectionInfo struct {
 	Connected       bool       `json:"connected"`
 	Secure          bool       `json:"secure"`
 	Scope           string     `json:"-"`
+	Capabilities    []string   `json:"-"`
 	LastConnectedAt *time.Time `json:"last_connected_at,omitempty"`
 	DisconnectedAt  *time.Time `json:"disconnected_at,omitempty"`
 }
@@ -80,13 +82,15 @@ func New() *Registry {
 // Register adds or updates an agent as connected. scope is the deployment
 // context the agent belongs to (empty in single-context deployments); pass
 // hostctx.TenantHostKey(ctx) from the request that carried the upgrade.
-func (r *Registry) Register(apiID string, secure bool, scope string) {
+// caps are the capabilities the agent announced on this connection.
+func (r *Registry) Register(apiID string, secure bool, scope string, caps ...string) {
 	now := time.Now().UTC()
 	r.mu.Lock()
 	r.meta[apiID] = ConnectionInfo{
 		Connected:       true,
 		Secure:          secure,
 		Scope:           scope,
+		Capabilities:    caps,
 		LastConnectedAt: &now,
 		DisconnectedAt:  nil,
 	}
@@ -94,8 +98,13 @@ func (r *Registry) Register(apiID string, secure bool, scope string) {
 	r.mu.Unlock()
 	// Publish presence asynchronously (best-effort)
 	if r.rdb != nil {
-		go func() { _ = r.setPresence(apiID, secure, scope) }()
+		go func() { _ = r.setPresence(apiID, secure, scope, caps) }()
 	}
+}
+
+// HasCapability reports whether the agent announced cap on its current connection.
+func (c ConnectionInfo) HasCapability(cap string) bool {
+	return c.Connected && slices.Contains(c.Capabilities, cap)
 }
 
 // SetConnection stores the agent WebSocket alongside a fresh per-agent write
@@ -126,9 +135,10 @@ func (r *Registry) SetConnection(apiID string, conn *websocket.Conn) {
 	// events, so a hardcoded value wins for roughly half the fleet.
 	scope := prev.Scope
 	secure := prev.Secure
+	caps := prev.Capabilities
 	r.mu.Unlock()
 	if r.rdb != nil {
-		go func() { _ = r.setPresence(apiID, secure, scope) }()
+		go func() { _ = r.setPresence(apiID, secure, scope, caps) }()
 	}
 }
 
@@ -429,6 +439,7 @@ func (r *Registry) snapshotPresence() error {
 				Connected:       !ours,
 				Secure:          secure,
 				Scope:           vals["scope"],
+				Capabilities:    splitCaps(vals["caps"]),
 				LastConnectedAt: lastConnected,
 			}
 			if ours {
@@ -462,6 +473,7 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 			Pod    string `json:"pod"`
 			Secure bool   `json:"secure"`
 			Scope  string `json:"scope"`
+			Caps   string `json:"caps"`
 			TS     string `json:"ts"`
 		}
 		if err := json.Unmarshal(payload, &ev); err != nil {
@@ -495,6 +507,7 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 				Connected:       true,
 				Secure:          ev.Secure,
 				Scope:           ev.Scope,
+				Capabilities:    splitCaps(ev.Caps),
 				LastConnectedAt: &now,
 				DisconnectedAt:  nil,
 			}
@@ -541,7 +554,7 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 	}
 }
 
-func (r *Registry) publishEvent(apiID, typ string, secure bool, scope string) error {
+func (r *Registry) publishEvent(apiID, typ string, secure bool, scope string, caps []string) error {
 	if r.rdb == nil {
 		return fmt.Errorf("redis not configured")
 	}
@@ -551,24 +564,25 @@ func (r *Registry) publishEvent(apiID, typ string, secure bool, scope string) er
 		"pod":    r.podID,
 		"secure": secure,
 		"scope":  scope,
+		"caps":   strings.Join(caps, ","),
 		"ts":     time.Now().UTC().Format(time.RFC3339),
 	}
 	b, _ := json.Marshal(ev)
 	return r.rdb.Publish(r.distCtx, "agent:events", b).Err()
 }
 
-func (r *Registry) setPresence(apiID string, secure bool, scope string) error {
+func (r *Registry) setPresence(apiID string, secure bool, scope string, caps []string) error {
 	if r.rdb == nil {
 		return fmt.Errorf("redis not configured")
 	}
 	key := fmt.Sprintf("agent:meta:%s", apiID)
-	vals := map[string]interface{}{`pod`: r.podID, `secure`: secure, `scope`: scope, `last_seen`: time.Now().UTC().Format(time.RFC3339)}
+	vals := map[string]interface{}{`pod`: r.podID, `secure`: secure, `scope`: scope, `caps`: strings.Join(caps, ","), `last_seen`: time.Now().UTC().Format(time.RFC3339)}
 	if err := r.rdb.HSet(r.distCtx, key, vals).Err(); err != nil {
 		return err
 	}
 	// keep a TTL so crashed pods eventually expire
 	_ = r.rdb.Expire(r.distCtx, key, 5*time.Minute).Err()
-	_ = r.publishEvent(apiID, "connect", secure, scope)
+	_ = r.publishEvent(apiID, "connect", secure, scope, caps)
 	return nil
 }
 
@@ -583,7 +597,7 @@ func (r *Registry) removePresence(apiID string) error {
 	// Scope is deliberately empty on disconnect: the receiving side only flips
 	// Connected on an entry it already holds, and a disconnected entry is never
 	// counted, so the label would go unread. Connect events carry the real one.
-	_ = r.publishEvent(apiID, "disconnect", false, "")
+	_ = r.publishEvent(apiID, "disconnect", false, "", nil)
 	return nil
 }
 
@@ -667,4 +681,11 @@ func (r *Registry) GetBulk(apiIDs []string) map[string]ConnectionInfo {
 		}
 	}
 	return result
+}
+
+func splitCaps(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }

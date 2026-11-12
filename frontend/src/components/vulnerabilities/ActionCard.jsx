@@ -1,4 +1,5 @@
 import {
+	AppWindow,
 	ChevronDown,
 	FileSearch,
 	FileWarning,
@@ -22,6 +23,7 @@ import {
 
 export const ACTION_ICONS = {
 	upgrade_package: Package,
+	update_application: AppWindow,
 	reboot: RotateCcw,
 	mitigate_no_fix: ShieldAlert,
 	close_port: Network,

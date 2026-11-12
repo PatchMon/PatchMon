@@ -19,6 +19,7 @@ const (
 	roleKernelNewest
 	roleUnmanaged
 	roleWebsite
+	roleApplication
 )
 
 type plannedItem struct {
@@ -29,6 +30,7 @@ type plannedItem struct {
 	sourcePkg     string
 	installed     string
 	family        string
+	macOS         bool
 	exposed       bool
 	candidate     string
 	changelogCVEs map[string]bool
@@ -45,6 +47,8 @@ type cachedHit struct {
 	ID    string   `json:"id"`
 	Fixed []string `json:"fixed,omitempty"`
 	Range string   `json:"range,omitempty"`
+	// NotMacOS marks a CPE hit whose criteria or required platform name only other operating systems.
+	NotMacOS bool `json:"not_macos,omitempty"`
 }
 
 type vulnRow struct {
@@ -244,11 +248,20 @@ func planItems(inv *Inventory) []plannedItem {
 		}
 	}
 	installedServers := map[string]bool{}
+	macOS := inv.OS.Family == "darwin"
 	for _, p := range inv.Packages {
 		if srv, ok := webServerPackages[p.Name]; ok {
 			installedServers[srv] = true
 		}
 		if p.PURL == "" {
+			if p.CPE != "" {
+				role := roleApplication
+				if p.Source == "homebrew" {
+					role = rolePackage
+				}
+				add(plannedItem{key: p.CPE, kind: "cpe", role: role, pkg: p.Name, sourcePkg: p.Name, installed: p.Version, family: "generic",
+					macOS: macOS, exposed: exposedPkg[p.Name], candidate: candidates[p.Name]})
+			}
 			continue
 		}
 		role := rolePackage
@@ -428,6 +441,8 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 			source = "unmanaged"
 		case roleWebsite:
 			source = "website"
+		case roleApplication:
+			source = "application"
 		}
 		owners := it.owners
 		if len(owners) == 0 {
@@ -436,10 +451,13 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 		fam := compareFamily(it.family)
 		matched := map[string]bool{}
 		for _, h := range hits[it.key] {
+			if it.macOS && it.kind == "cpe" && (h.NotMacOS || (h.Range == "*" && it.role == roleApplication)) {
+				continue
+			}
 			matched[h.ID] = true
 			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
 			status := statusNoFix
-			distro := it.role == rolePackage || it.role == roleKernelRunning
+			distro := it.kind == "purl" && (it.role == rolePackage || it.role == roleKernelRunning)
 			switch {
 			case it.role == roleKernelRunning && newestKernel != "" && fixed != "" && compareVersions(fam, newestKernel, fixed) >= 0:
 				status = statusRebootRequired
@@ -447,7 +465,7 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 				status = statusFixable
 			case fixed != "" && it.candidate != "" && compareVersions(fam, it.candidate, fixed) >= 0:
 				status = statusFixable
-			case fixed != "" && (it.role == roleUnmanaged || it.role == roleWebsite):
+			case fixed != "" && (it.role == roleUnmanaged || it.role == roleWebsite || it.role == roleApplication):
 				status = statusFixable
 			case distro && fixed == "":
 				status = statusUnconfirmed
@@ -556,7 +574,7 @@ func buildFindings(inv *Inventory, rows []vulnRow, now time.Time) []finding {
 	switch {
 	case firewallOff(fw):
 		out = append(out, finding{Kind: "firewall", Ref: "inactive", Severity: "high", Title: "Host firewall is not active",
-			Detail: "No active firewall was found (ufw, firewalld, nftables or iptables). Every listening service is reachable from the network.",
+			Detail: "No active firewall was found (ufw, firewalld, nftables, iptables, the macOS application firewall or pf). Every listening service is reachable from the network.",
 			Data:   map[string]any{"backend": fw.Backend}})
 	case fw.DefaultInbound == "allow" || fw.DefaultInbound == "accept":
 		out = append(out, finding{Kind: "firewall", Ref: "default_allow", Severity: "medium", Title: "Firewall allows inbound traffic by default",

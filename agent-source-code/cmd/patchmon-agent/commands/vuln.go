@@ -64,12 +64,12 @@ func init() {
 
 func collectVulnInventory(ctx context.Context) (*vulninv.Inventory, error) {
 	if !useHelper() {
-		if runtime.GOOS == "linux" {
+		if vulnSupported() {
 			if pol, _ := privileged.LoadPolicy(privileged.PolicyPath); pol.CheckVulnInventory() != nil {
 				return nil, fmt.Errorf("%w: %w", errVulnPolicyRefused, pol.CheckVulnInventory())
 			}
 		}
-		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version}), nil
+		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version})
 	}
 	res, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpVulnCollect}, nil, nil)
 	if err != nil {
@@ -107,7 +107,7 @@ func runVulnScan(reason string, scheduled bool) {
 		return
 	}
 	if err != nil {
-		logger.WithError(err).Warn("vuln scan: collection failed")
+		warnUnlessStopping(err, "vuln scan: collection failed")
 		return
 	}
 	err = client.New(cfgManager, logger).SendVulnInventory(ctx, inv)
@@ -117,7 +117,7 @@ func runVulnScan(reason string, scheduled bool) {
 		pauseVuln()
 		logger.WithField("status", ve.Status).Info("vuln scan: server does not accept vulnerability inventories; scheduled scans paused for a week")
 	case err != nil:
-		logger.WithError(err).Warn("vuln scan: upload failed")
+		warnUnlessStopping(err, "vuln scan: upload failed")
 	default:
 		resumeVuln()
 		logger.WithField("reason", reason).WithField("packages", len(inv.Packages)).
@@ -163,9 +163,47 @@ func vulnFirstDelay(apiID string) time.Duration {
 	return 10*time.Minute + time.Duration(h.Sum32()%1200)*time.Second
 }
 
-// startVulnScheduler runs a scan once a day on Linux, starting 10 to 30 minutes after start.
+func vulnSupported() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "darwin"
+}
+
+// vulnCapable is whether this agent will collect an inventory if asked: a supported OS and a host policy that allows it.
+func vulnCapable() bool {
+	if !vulnSupported() {
+		return false
+	}
+	pol, _ := privileged.LoadPolicy(privileged.PolicyPath)
+	return pol.CheckVulnInventory() == nil
+}
+
+// watchVulnCapability closes the connection when two reads in a row disagree with what was announced on it, so the reconnect announces the new state; one read alone may catch policy.yaml mid-save.
+func watchVulnCapability(announced bool, every time.Duration, capable func() bool, closeConn func(), done <-chan struct{}) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	disagreed := false
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			if capable() == announced {
+				disagreed = false
+				continue
+			}
+			if !disagreed {
+				disagreed = true
+				continue
+			}
+			logger.WithField("vuln_inventory", !announced).Info("Host policy for the vulnerability inventory changed; reconnecting to tell the server")
+			closeConn()
+			return
+		}
+	}
+}
+
+// startVulnScheduler runs a scan once a day on Linux and macOS, starting 10 to 30 minutes after start.
 func startVulnScheduler(stopCh <-chan struct{}, apiID string) {
-	if runtime.GOOS != "linux" {
+	if !vulnSupported() {
 		return
 	}
 	go func() {
