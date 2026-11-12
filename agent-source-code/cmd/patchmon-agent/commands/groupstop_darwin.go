@@ -7,16 +7,16 @@ import (
 	"os/signal"
 	"syscall"
 
-	"patchmon-agent/internal/homebrew"
+	"patchmon-agent/internal/procgroup"
 )
 
-// installBrewStopHook kills running brew process groups when launchd stops the agent, then dies of the same signal.
-func installBrewStopHook() {
+// installGroupStopHook kills every tracked process group when launchd stops the agent, then dies of the same signal.
+func installGroupStopHook() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
 		sig := <-ch
-		homebrew.StopAll()
+		procgroup.StopAll()
 		signal.Reset(sig)
 		_ = syscall.Kill(os.Getpid(), sig.(syscall.Signal))
 	}()

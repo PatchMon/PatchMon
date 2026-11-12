@@ -24,7 +24,6 @@ import (
 
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
-	"patchmon-agent/internal/homebrew"
 	"patchmon-agent/internal/integrations"
 	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/integrations/docker"
@@ -32,6 +31,7 @@ import (
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/internal/winsec"
@@ -2598,7 +2598,7 @@ func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
 		}
 		cancelled.Store(true)
 		if inOwnProcessGroup(cmd) {
-			return signalProcessGroup(cmd, homebrew.Stopping())
+			return signalProcessGroup(cmd, procgroup.Stopping())
 		}
 		// SIGINT on Unix. Windows rejects any signal but Kill, so there the
 		// process dies when WaitDelay elapses instead.

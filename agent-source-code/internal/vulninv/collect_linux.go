@@ -814,7 +814,8 @@ func runCombined(ctx context.Context, name string, args ...string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	cmd := groupCommand(ctx, path, args...)
+	cmd, release := groupCommand(ctx, path, args...)
+	defer release()
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	return string(out), err

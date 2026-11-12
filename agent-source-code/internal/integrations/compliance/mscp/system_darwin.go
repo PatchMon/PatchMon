@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/macos"
+	"patchmon-agent/internal/procgroup"
 
 	"github.com/sirupsen/logrus"
 )
@@ -64,7 +65,11 @@ func detectHost() (Host, error) {
 	return h, nil
 }
 
+var groups = procgroup.Default
+
 func zshExecutor(ctx context.Context, script string, env []string) (string, int, error) {
+	ctx, release := groups.Track(ctx)
+	defer release()
 	cmd := exec.CommandContext(ctx, "/bin/zsh", "--no-rcs", "-c", script)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

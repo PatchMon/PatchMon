@@ -19,7 +19,8 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cmd := groupCommand(ctx, path, args...)
+	cmd, release := groupCommand(ctx, path, args...)
+	defer release()
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "DEBIAN_FRONTEND=noninteractive", "PAGER=cat")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -35,8 +36,9 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-// groupCommand runs the child in its own process group and kills the whole group on timeout, so helpers it spawns do not outlive it.
-func groupCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+// groupCommand runs the child in its own process group and kills the whole group on timeout or agent stop, so helpers it spawns do not outlive it. The caller runs release once the command has been waited on.
+func groupCommand(ctx context.Context, path string, args ...string) (*exec.Cmd, func()) {
+	ctx, release := trackGroup(ctx)
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -46,7 +48,7 @@ func groupCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 5 * time.Second
-	return cmd
+	return cmd, release
 }
 
 func loginShell(s string) bool {

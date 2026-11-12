@@ -2,4 +2,4 @@
 
 package commands
 
-func installBrewStopHook() {}
+func installGroupStopHook() {}

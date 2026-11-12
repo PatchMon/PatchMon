@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"patchmon-agent/internal/procgroup"
 )
 
 func shRunner(t *testing.T) *brewRunner {
@@ -74,22 +76,20 @@ func TestCommandKillsTheWholeGroupOnTimeout(t *testing.T) {
 }
 
 func TestStopAllKillsRunningGroups(t *testing.T) {
-	t.Cleanup(func() {
-		live.mu.Lock()
-		live.stopping = false
-		live.mu.Unlock()
-	})
+	prev := live
+	live = procgroup.NewTracker()
+	t.Cleanup(func() { live = prev })
 	wait, child := startChild(context.Background(), t)
 	done := make(chan error, 1)
 	go func() { done <- wait() }()
-	StopAll()
+	live.Stop(500 * time.Millisecond)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("StopAll did not end the running command")
 	}
 	assertGone(t, child)
-	if !Stopping() {
+	if !live.Stopping() {
 		t.Fatal("Stopping is false after StopAll")
 	}
 	cmd, release := shRunner(t).command(context.Background(), "-c", "sleep 60")
@@ -100,17 +100,17 @@ func TestStopAllKillsRunningGroups(t *testing.T) {
 }
 
 func TestReleaseFreesTheEntryWithoutAContextEnd(t *testing.T) {
-	before := live.count()
+	before := live.Len()
 	cmd, release := shRunner(t).command(context.Background(), "-c", "exit 0")
-	if live.count() != before+1 {
-		t.Fatalf("command not tracked: %d entries, want %d", live.count(), before+1)
+	if live.Len() != before+1 {
+		t.Fatalf("command not tracked: %d entries, want %d", live.Len(), before+1)
 	}
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
 	release()
 	release()
-	if got := live.count(); got != before {
+	if got := live.Len(); got != before {
 		t.Fatalf("%d entries after release, want %d", got, before)
 	}
 }

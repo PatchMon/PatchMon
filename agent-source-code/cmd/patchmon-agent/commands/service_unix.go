@@ -14,7 +14,7 @@ func runAsService() error {
 		return err
 	}
 	ensureDockerAccess()
-	installBrewStopHook()
+	installGroupStopHook()
 	// On Unix, we don't need Windows Service wrapper
 	// Just run the service loop with no stop channel (runs forever)
 	return runServiceLoop(nil)
