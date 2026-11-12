@@ -1,0 +1,94 @@
+package commands
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"patchmon-agent/internal/client"
+	"patchmon-agent/internal/logutil"
+	"patchmon-agent/pkg/models"
+)
+
+// Docker access statuses reported as the docker integration status.
+const (
+	dockerAccessReady       = "ready"
+	dockerAccessBlocked     = "blocked_by_policy"
+	dockerAccessUnavailable = "unavailable"
+)
+
+type dockerAccessReport struct {
+	mu      sync.Mutex
+	status  string
+	message string
+	pending bool
+}
+
+var dockerAccessState dockerAccessReport
+
+var sendDockerAccess = func(ctx context.Context, s *models.IntegrationSetupStatus) error {
+	return client.New(cfgManager, logger).SendIntegrationSetupStatus(ctx, s)
+}
+
+// noteDockerAccess records the latest Docker access check; an unchanged result is not sent again.
+func noteDockerAccess(status, message string) {
+	if status == "" {
+		return
+	}
+	message = logutil.Sanitize(message)
+	dockerAccessState.mu.Lock()
+	defer dockerAccessState.mu.Unlock()
+	if status == dockerAccessState.status && message == dockerAccessState.message {
+		return
+	}
+	dockerAccessState.status, dockerAccessState.message, dockerAccessState.pending = status, message, true
+	if status != dockerAccessReady {
+		logger.WithField("status", status).Warn("Docker integration cannot reach the Docker socket: " + message)
+	}
+}
+
+func flushDockerAccess(ctx context.Context) {
+	dockerAccessState.mu.Lock()
+	if !dockerAccessState.pending {
+		dockerAccessState.mu.Unlock()
+		return
+	}
+	s := &models.IntegrationSetupStatus{
+		Integration: "docker",
+		Enabled:     cfgManager.IsIntegrationEnabled("docker"),
+		Status:      dockerAccessState.status,
+		Message:     dockerAccessState.message,
+	}
+	dockerAccessState.mu.Unlock()
+	if err := sendDockerAccess(ctx, s); err != nil {
+		logger.WithError(err).Debug("Could not report Docker access status; will retry")
+		return
+	}
+	dockerAccessState.mu.Lock()
+	if dockerAccessState.status == s.Status && dockerAccessState.message == s.Message {
+		dockerAccessState.pending = false
+	}
+	dockerAccessState.mu.Unlock()
+}
+
+// watchDockerAccess re-runs check whenever fingerprint changes (policy.yaml edited, integration toggled)
+// and reports the result, so a fix on the host takes effect without a restart.
+func watchDockerAccess(every time.Duration, fingerprint func() string, check func(), done <-chan struct{}) {
+	last := fingerprint()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		flushDockerAccess(ctx)
+		cancel()
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			if fp := fingerprint(); fp != last {
+				last = fp
+				check()
+			}
+		}
+	}
+}

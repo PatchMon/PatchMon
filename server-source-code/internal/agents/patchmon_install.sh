@@ -229,7 +229,8 @@ apply_policy_env() {
     _pe_cleanup=$(policy_env_bool "${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}")
     _pe_hooks=$(policy_env_bool "${PATCHMON_ALLOW_HOOKS:-}")
     _pe_remote=$(policy_env_bool "${PATCHMON_HOOKS_REMOTE_MANAGED:-}")
-    if [ -z "$_pe_reboot$_pe_cleanup$_pe_hooks$_pe_remote" ]; then
+    _pe_docker=$(policy_env_bool "${PATCHMON_ALLOW_DOCKER:-}")
+    if [ -z "$_pe_reboot$_pe_cleanup$_pe_hooks$_pe_remote$_pe_docker" ]; then
         return 0
     fi
     _policy=/etc/patchmon/policy.yaml
@@ -241,18 +242,20 @@ apply_policy_env() {
     _ptmp="$_pdir/policy.yaml"
     {
         if [ -e "$_policy" ]; then cat "$_policy"; fi
-    } | awk -v r="$_pe_reboot" -v c="$_pe_cleanup" -v h="$_pe_hooks" -v m="$_pe_remote" '
+    } | awk -v r="$_pe_reboot" -v c="$_pe_cleanup" -v h="$_pe_hooks" -v m="$_pe_remote" -v d="$_pe_docker" '
         function put(k, v) { if (v == "") return 0; print k ": " v; seen[k] = 1; return 1 }
         /^allow_reboot:/ { if (put("allow_reboot", r)) next }
         /^allow_package_cleanup:/ { if (put("allow_package_cleanup", c)) next }
         /^allow_hooks:/ { if (put("allow_hooks", h)) next }
         /^hooks_remote_managed:/ { if (put("hooks_remote_managed", m)) next }
+        /^allow_docker_socket:/ { if (put("allow_docker_socket", d)) next }
         { print }
         END {
             if (r != "" && !seen["allow_reboot"]) print "allow_reboot: " r
             if (c != "" && !seen["allow_package_cleanup"]) print "allow_package_cleanup: " c
             if (h != "" && !seen["allow_hooks"]) print "allow_hooks: " h
             if (m != "" && !seen["hooks_remote_managed"]) print "hooks_remote_managed: " m
+            if (d != "" && !seen["allow_docker_socket"]) print "allow_docker_socket: " d
         }' > "$_ptmp" || { rm -f -- "$_ptmp"; rmdir -- "$_pdir" 2>/dev/null; error "Could not write $_policy"; }
     chown 0:0 "$_ptmp"
     chmod 644 "$_ptmp"
@@ -266,7 +269,8 @@ apply_policy_env() {
 }
 
 for _pv in "PATCHMON_ALLOW_REBOOT=${PATCHMON_ALLOW_REBOOT:-}" "PATCHMON_ALLOW_PACKAGE_CLEANUP=${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}" \
-    "PATCHMON_ALLOW_HOOKS=${PATCHMON_ALLOW_HOOKS:-}" "PATCHMON_HOOKS_REMOTE_MANAGED=${PATCHMON_HOOKS_REMOTE_MANAGED:-}"; do
+    "PATCHMON_ALLOW_HOOKS=${PATCHMON_ALLOW_HOOKS:-}" "PATCHMON_HOOKS_REMOTE_MANAGED=${PATCHMON_HOOKS_REMOTE_MANAGED:-}" \
+    "PATCHMON_ALLOW_DOCKER=${PATCHMON_ALLOW_DOCKER:-}"; do
     case "${_pv#*=}" in
         ""|0|1) ;;
         *) error "${_pv%%=*} must be 0 or 1" ;;
@@ -1160,7 +1164,7 @@ skip_ssl_verify: ${SKIP_SSL_VERIFY:-false}
 package_cache_refresh_mode: "always"
 package_cache_refresh_max_age: 60
 integrations:
-  docker: false
+  docker: $(policy_env_bool "${PATCHMON_ALLOW_DOCKER:-0}")
   compliance:
     enabled: false
     openscap_enabled: true

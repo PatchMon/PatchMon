@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -422,6 +423,15 @@ func isContainerRunning(status string) bool {
 	return status == "running" || status == "restarting"
 }
 
+// Docker access statuses an agent reports as the docker integration status.
+const (
+	DockerAccessReady           = "ready"
+	DockerAccessBlockedByPolicy = "blocked_by_policy"
+	DockerAccessUnavailable     = "unavailable"
+)
+
+const maxIntegrationStatusMessage = 1024
+
 // integrationStatusReq matches agent IntegrationSetupStatus payload.
 type integrationStatusReq struct {
 	Integration   string                   `json:"integration"`
@@ -461,6 +471,18 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 		return
 	}
 
+	if payload.Integration == "docker" {
+		switch payload.Status {
+		case DockerAccessReady, DockerAccessBlockedByPolicy, DockerAccessUnavailable:
+		default:
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown Docker access status"})
+			return
+		}
+		if len(payload.Message) > maxIntegrationStatusMessage {
+			payload.Message = strings.ToValidUTF8(payload.Message[:maxIntegrationStatusMessage], "")
+		}
+	}
+
 	statusData := map[string]interface{}{
 		"integration":  payload.Integration,
 		"enabled":      payload.Enabled,
@@ -472,6 +494,9 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	}
 	if statusData["components"] == nil {
 		statusData["components"] = map[string]interface{}{}
+	}
+	if payload.Integration == "docker" {
+		statusData["blocked_by_policy"] = payload.Status == DockerAccessBlockedByPolicy
 	}
 
 	// Availability reports omit install_events (nil here); keep the stored ones
