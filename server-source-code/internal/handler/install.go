@@ -488,12 +488,20 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	if h.lic != nil {
 		if err := h.lic.AdmitHostChange(r.Context(), &checkin.Seat, &checkin.Seat); err != nil {
 			if ref, ok := license.AsRefusal(err); ok {
+				if serr := h.hosts.SetLicenseRefused(r.Context(), checkin.ID, reportedPlatform(&checkin.Seat)); serr != nil {
+					slog.Warn("ping: could not mark host refused by licence", "host_id", checkin.ID, "error", serr)
+				}
 				license.WriteRefusal(w, ref)
 				return
 			}
 			slog.Error("ping: licence check failed", "host_id", checkin.ID, "error", err)
 			JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Licence check failed"})
 			return
+		}
+		if rp := checkin.Seat.LicenseRefusedPlatform; rp != nil && *rp == reportedPlatform(&checkin.Seat) {
+			if err := h.hosts.SetLicenseRefused(r.Context(), checkin.ID, ""); err != nil {
+				slog.Warn("ping: could not clear licence refusal", "host_id", checkin.ID, "error", err)
+			}
 		}
 	}
 	if hasBody {

@@ -545,14 +545,15 @@ func (s *HostsStore) GetCheckin(ctx context.Context, apiID string) (*HostCheckin
 			ConflictAt:      pgTimePtr(row.IdentityConflictAt),
 		},
 		Seat: models.Host{
-			ID:               row.ID,
-			Status:           row.Status,
-			CreatedAt:        row.CreatedAt.Time,
-			LastUpdate:       row.LastUpdate.Time,
-			MachineID:        row.MachineID,
-			OSType:           row.OsType,
-			PackageManager:   row.PackageManager,
-			ExpectedPlatform: row.ExpectedPlatform,
+			ID:                     row.ID,
+			Status:                 row.Status,
+			CreatedAt:              row.CreatedAt.Time,
+			LastUpdate:             row.LastUpdate.Time,
+			MachineID:              row.MachineID,
+			OSType:                 row.OsType,
+			PackageManager:         row.PackageManager,
+			ExpectedPlatform:       row.ExpectedPlatform,
+			LicenseRefusedPlatform: row.LicenseRefusedPlatform,
 		},
 	}, nil
 }

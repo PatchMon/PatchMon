@@ -562,6 +562,8 @@ func TestLicenceRefusalMarkRoundTrips(t *testing.T) {
 
 func TestRecordPoolUsageFromHeaders(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
+	registerEE(t)
+	RegisterLimit(LimitInfo{Key: "eepool", Label: "Pooled lookups", Module: "macos", Pooled: true})
 	st := store.NewLicenseStore(d)
 	svc := NewService(st, nil, nil, Config{}, nil)
 	ctx := hostctx.WithDB(context.Background(), d)
@@ -586,5 +588,91 @@ func TestRecordPoolUsageFromHeaders(t *testing.T) {
 	h.Set("X-Lookups-Used", "-1")
 	if err := svc.RecordPoolUsage(ctx, "eepool", h); err == nil {
 		t.Fatal("negative usage accepted")
+	}
+	h.Set("X-Lookups-Used", "5")
+	for _, key := range []string{"macos", "anything"} {
+		if err := svc.RecordPoolUsage(ctx, key, h); err == nil {
+			t.Fatalf("usage stored for %q, which is not a pooled limit", key)
+		}
+	}
+}
+
+func parallelAdmit(t *testing.T, svc *Service, ctx context.Context, hosts []*models.Host, afters []*models.Host) (admitted, refused int64) {
+	t.Helper()
+	var wg sync.WaitGroup
+	for i := range hosts {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			err := svc.AdmitHostChange(ctx, hosts[i], afters[i])
+			if err == nil {
+				atomic.AddInt64(&admitted, 1)
+				return
+			}
+			if _, ok := AsRefusal(err); ok {
+				atomic.AddInt64(&refused, 1)
+				return
+			}
+			t.Errorf("unexpected error: %v", err)
+		}(i)
+	}
+	wg.Wait()
+	return admitted, refused
+}
+
+func TestParallelStaleHostsNeverExceedTheCap(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, _ := cappedService(t, d, 3, licfmt.OverLimitBlock)
+	ctx := hostctx.WithDB(context.Background(), d)
+	var hosts []*models.Host
+	for i := 0; i < 9; i++ {
+		hosts = append(hosts, loadHost(t, d, insertHost(t, d, "active", fmt.Sprintf("stale-%d", i), time.Now().UTC().Add(-40*24*time.Hour))))
+	}
+	admitted, refused := parallelAdmit(t, svc, ctx, hosts, hosts)
+	u, err := store.NewLicenseStore(d).Usage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admitted != 3 || refused != 6 || u.ActiveHosts30d != 3 {
+		t.Fatalf("admitted %d refused %d seats %d, want 3 6 3", admitted, refused, u.ActiveHosts30d)
+	}
+}
+
+func TestParallelReportsClaimingOneDeletedMachineTakeOneSeat(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, _ := cappedService(t, d, 1, licfmt.OverLimitBlock)
+	ctx := hostctx.WithDB(context.Background(), d)
+	exec(t, d, `INSERT INTO license_seat_ledger (machine_key, last_seen_at) VALUES ('deletedmachine', $1)`, time.Now().UTC())
+	var befores, afters []*models.Host
+	for i := 0; i < 5; i++ {
+		h := loadHost(t, d, insertHost(t, d, "active", fmt.Sprintf("other-%d", i), time.Now().UTC().Add(-40*24*time.Hour)))
+		a := *h
+		mid := "deleted-machine"
+		a.MachineID = &mid
+		befores, afters = append(befores, h), append(afters, &a)
+	}
+	admitted, refused := parallelAdmit(t, svc, ctx, befores, afters)
+	if admitted != 1 || refused != 4 {
+		t.Fatalf("admitted %d refused %d, want 1 4", admitted, refused)
+	}
+}
+
+func TestReportedMachineIDWithNULIsSanitisedNotFatal(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc, _ := cappedService(t, d, 10, licfmt.OverLimitBlock)
+	ctx := hostctx.WithDB(context.Background(), d)
+	h := loadHost(t, d, insertHost(t, d, "active", "nul-host", time.Now().UTC().Add(-40*24*time.Hour)))
+	after := *h
+	mid := "abc\x00def-123"
+	after.MachineID = &mid
+	if err := svc.AdmitHostChange(ctx, h, &after); err != nil {
+		t.Fatalf("admission with a NUL in the machine ID: %v", err)
+	}
+	got := loadHost(t, d, h.ID)
+	if got.MachineID == nil || *got.MachineID != "abcdef-123" {
+		t.Fatalf("stored machine id %v", got.MachineID)
+	}
+	if err := store.NewLicenseStore(d).TouchSeat(ctx, &mid, h.ID); err != nil {
+		t.Fatalf("ledger write with a NUL: %v", err)
 	}
 }

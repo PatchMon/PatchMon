@@ -315,7 +315,7 @@ describe("SettingsLicence states", () => {
 		});
 		expect(await screen.findByText("Included usage")).toBeInTheDocument();
 		expect(screen.getByText("No usage reported yet")).toBeInTheDocument();
-		expect(screen.getByText(/42 of 30 used, resets/)).toBeInTheDocument();
+		expect(screen.getByText(/42 used, resets/)).toBeInTheDocument();
 		expect(screen.getByText("Over by 12")).toBeInTheDocument();
 	});
 

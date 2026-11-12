@@ -823,8 +823,11 @@ func (s *Service) RefreshIfDue(ctx context.Context) {
 	}
 }
 
-// RecordPoolUsage stores the pool state another service reported in X-Lookups-Included, X-Lookups-Used and X-Lookups-Reset.
+// RecordPoolUsage stores the pool state the upstream cveapi response reported in X-Lookups-Included, X-Lookups-Used and X-Lookups-Reset, for a registered pooled limit only.
 func (s *Service) RecordPoolUsage(ctx context.Context, key string, h http.Header) error {
+	if !isPooledLimit(key) {
+		return fmt.Errorf("%q is not a registered pooled limit", key)
+	}
 	usedRaw := strings.TrimSpace(h.Get("X-Lookups-Used"))
 	if usedRaw == "" {
 		return nil
@@ -842,4 +845,13 @@ func (s *Service) RecordPoolUsage(ctx context.Context, key string, h http.Header
 		u.ResetAt = &t
 	}
 	return s.store.RecordPoolUsage(ctx, u)
+}
+
+func isPooledLimit(key string) bool {
+	for _, l := range registeredLimits() {
+		if l.Key == key && l.Pooled {
+			return true
+		}
+	}
+	return false
 }

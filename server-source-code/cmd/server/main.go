@@ -16,6 +16,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/logger"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
@@ -213,6 +214,13 @@ func main() {
 		GetAgentReportsRetentionDays: getAgentReportsRetentionDays,
 		LicenseSweep:                 licSvc.Sweep,
 		LicenseRefresh:               licSvc.RefreshIfDue,
+		PatchGuard: func(ctx context.Context, hostID string) string {
+			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
+			if err != nil || h == nil {
+				return ""
+			}
+			return handler.PatchLicenceRefusal(ctx, h)
+		},
 	})
 	go func() {
 		if err := queueSrv.Run(queueMux); err != nil {

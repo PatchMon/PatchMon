@@ -130,7 +130,7 @@ func describeApp(path string) AppStoreApp {
 		}
 	}
 	if app.Version == "" || app.BundleID == "" {
-		if info, err := ReadPlist(filepath.Join(path, "Contents", "Info.plist")); err == nil {
+		if info, err := readAppInfo(path); err == nil {
 			if m, ok := info.(map[string]any); ok {
 				if app.Version == "" {
 					app.Version, _ = m["CFBundleShortVersionString"].(string)
@@ -145,6 +145,18 @@ func describeApp(path string) AppStoreApp {
 		app.AdamID = ""
 	}
 	return app
+}
+
+func readAppInfo(path string) (any, error) {
+	data, err := readAppInfoPlist(path)
+	if err != nil {
+		return nil, err
+	}
+	xmlData, err := convertPlistToXML(data)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlistXML(xmlData)
 }
 
 // AppStoreAutoUpdate reads the system App Store automatic update setting.

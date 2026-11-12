@@ -314,6 +314,25 @@ func (q *Queries) PruneSeatLedger(ctx context.Context) error {
 	return err
 }
 
+const recordHostSeat = `-- name: RecordHostSeat :exec
+UPDATE hosts SET
+    last_update = CURRENT_TIMESTAMP,
+    status = CASE WHEN status = 'pending' THEN 'active' ELSE status END,
+    machine_id = COALESCE($1, machine_id),
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = $2
+`
+
+type RecordHostSeatParams struct {
+	MachineID *string `json:"machine_id"`
+	ID        string  `json:"id"`
+}
+
+func (q *Queries) RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error {
+	_, err := q.db.Exec(ctx, recordHostSeat, arg.MachineID, arg.ID)
+	return err
+}
+
 const recordRefreshFailure = `-- name: RecordRefreshFailure :execrows
 UPDATE license_state SET
     revision = revision + 1,
