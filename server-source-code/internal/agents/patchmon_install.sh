@@ -243,20 +243,32 @@ apply_policy_env() {
     {
         if [ -e "$_policy" ]; then cat "$_policy"; fi
     } | awk -v r="$_pe_reboot" -v c="$_pe_cleanup" -v h="$_pe_hooks" -v m="$_pe_remote" -v d="$_pe_docker" '
-        function put(k, v) { if (v == "") return 0; print k ": " v; seen[k] = 1; return 1 }
-        /^allow_reboot:/ { if (put("allow_reboot", r)) next }
-        /^allow_package_cleanup:/ { if (put("allow_package_cleanup", c)) next }
-        /^allow_hooks:/ { if (put("allow_hooks", h)) next }
-        /^hooks_remote_managed:/ { if (put("hooks_remote_managed", m)) next }
-        /^allow_docker_socket:/ { if (put("allow_docker_socket", d)) next }
-        { print }
+        BEGIN {
+            n = split("allow_reboot allow_package_cleanup allow_hooks hooks_remote_managed allow_docker_socket", keys, " ")
+            want["allow_reboot"] = r; want["allow_package_cleanup"] = c; want["allow_hooks"] = h
+            want["hooks_remote_managed"] = m; want["allow_docker_socket"] = d
+        }
+        {
+            line = $0
+            for (i = 1; i <= n; i++) {
+                k = keys[i]
+                if (want[k] == "" || index(line, k) == 0 || line ~ /^[[:space:]]*#/) continue
+                if (line ~ ("^[[:space:]]*" k "[[:space:]]*:") && !seen[k]) {
+                    match(line, /^[[:space:]]*/)
+                    line = substr(line, 1, RLENGTH) k ": " want[k]
+                    seen[k] = 1
+                    continue
+                }
+                print "policy.yaml line " NR " sets " k " in a form the installer cannot change safely: " $0 > "/dev/stderr"
+                bad = 1
+                exit 3
+            }
+            print line
+        }
         END {
-            if (r != "" && !seen["allow_reboot"]) print "allow_reboot: " r
-            if (c != "" && !seen["allow_package_cleanup"]) print "allow_package_cleanup: " c
-            if (h != "" && !seen["allow_hooks"]) print "allow_hooks: " h
-            if (m != "" && !seen["hooks_remote_managed"]) print "hooks_remote_managed: " m
-            if (d != "" && !seen["allow_docker_socket"]) print "allow_docker_socket: " d
-        }' > "$_ptmp" || { rm -f -- "$_ptmp"; rmdir -- "$_pdir" 2>/dev/null; error "Could not write $_policy"; }
+            if (bad) exit 3
+            for (i = 1; i <= n; i++) if (want[keys[i]] != "" && !seen[keys[i]]) print keys[i] ": " want[keys[i]]
+        }' > "$_ptmp" || { rm -f -- "$_ptmp"; rmdir -- "$_pdir" 2>/dev/null; error "Could not update $_policy. Fix the line named above by hand, then run the installer again."; }
     chown 0:0 "$_ptmp"
     chmod 644 "$_ptmp"
     if ! mv -f -- "$_ptmp" /etc/patchmon/; then

@@ -431,7 +431,12 @@ const (
 	DockerAccessNone            = "none"
 )
 
-const maxIntegrationStatusMessage = 1024
+const (
+	maxIntegrationStatusMessage  = 1024
+	maxIntegrationComponents     = 32
+	maxIntegrationComponentBytes = 256
+	maxIntegrationScannerInfo    = 16 << 10
+)
 
 // integrationStatusReq matches agent IntegrationSetupStatus payload.
 type integrationStatusReq struct {
@@ -472,6 +477,30 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 		return
 	}
 
+	if payload.Integration != "compliance" && payload.Integration != "docker" {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown integration"})
+		return
+	}
+	if len(payload.Components) > maxIntegrationComponents {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Too many components"})
+		return
+	}
+	for k, v := range payload.Components {
+		if b, err := json.Marshal(v); len(k) > maxIntegrationComponentBytes || err != nil || len(b) > maxIntegrationComponentBytes {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Component entry too large"})
+			return
+		}
+	}
+	if payload.ScannerInfo != nil {
+		if b, err := json.Marshal(payload.ScannerInfo); err != nil || len(b) > maxIntegrationScannerInfo {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "scanner_info too large"})
+			return
+		}
+	}
+	if len(payload.Message) > maxIntegrationStatusMessage {
+		payload.Message = strings.ToValidUTF8(payload.Message[:maxIntegrationStatusMessage], "")
+	}
+
 	if payload.Integration == "docker" {
 		switch payload.Status {
 		case DockerAccessReady, DockerAccessBlockedByPolicy, DockerAccessUnavailable:
@@ -487,9 +516,6 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 		default:
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown Docker access status"})
 			return
-		}
-		if len(payload.Message) > maxIntegrationStatusMessage {
-			payload.Message = strings.ToValidUTF8(payload.Message[:maxIntegrationStatusMessage], "")
 		}
 	}
 

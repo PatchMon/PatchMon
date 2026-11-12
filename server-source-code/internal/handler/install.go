@@ -36,6 +36,7 @@ type InstallHandler struct {
 	lic        *license.Service
 	reboots    *HostRebootsHandler
 	postPatch  postPatchReportResolver
+	audit      *store.AuditLogsStore
 }
 
 const maxReportCollection = time.Hour
@@ -73,6 +74,12 @@ func (h *InstallHandler) WithPostPatch(p postPatchReportResolver) *InstallHandle
 }
 
 // WithReboots completes pending reboots when a check-in reports a new boot time.
+// WithAudit records hosts withdrawing policy.yaml permissions in the audit log.
+func (h *InstallHandler) WithAudit(a *store.AuditLogsStore) *InstallHandler {
+	h.audit = a
+	return h
+}
+
 func (h *InstallHandler) WithReboots(r *HostRebootsHandler) *InstallHandler {
 	h.reboots = r
 	return h
@@ -549,6 +556,7 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	}
 	if hasBody {
 		mp := buildMetricsParams(&req)
+		h.noteWithdrawnPermissions(r, checkin.ID, checkin.FriendlyName, checkin.AgentPermissions, mp.AgentPermissions)
 		if err := h.hosts.UpdateMetrics(r.Context(), checkin.ID, mp); err != nil {
 			slog.Error("failed to update host metrics", "host_id", checkin.ID, "error", err)
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Ping failed"})
@@ -1056,6 +1064,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if perms := payload.HostPermissions.Normalised(); perms != nil {
+		h.noteWithdrawnPermissions(r, host.ID, host.FriendlyName, host.AgentPermissions, perms)
 		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
 			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)
 		} else {

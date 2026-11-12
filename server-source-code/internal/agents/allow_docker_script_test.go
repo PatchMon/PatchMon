@@ -64,3 +64,47 @@ func TestInstallScriptConfigIgnoresAllowDocker(t *testing.T) {
 		t.Fatalf("config.yml must start with the Docker integration off:\n%s", block)
 	}
 }
+
+func TestApplyPolicyEnvHandlesSpacingAndRefusesUnsafeLines(t *testing.T) {
+	fn := extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") +
+		extractShellFunc(t, PatchmonInstallScript, "policy_env_bool") + extractShellFunc(t, PatchmonInstallScript, "apply_policy_env")
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			src := logStubs + "chown() { :; }\n" + strings.ReplaceAll(fn, "/etc/patchmon", dir)
+			policy := filepath.Join(dir, "policy.yaml")
+			write := func(s string) {
+				t.Helper()
+				if err := os.WriteFile(policy, []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			write("mode: full\nallow_docker_socket :   false   # set by hand\n# allow_reboot: false was tried\nallow_reboot:true\n")
+			runShell(t, sh, "PATCHMON_ALLOW_DOCKER=1\nPATCHMON_ALLOW_REBOOT=0\n"+src+"apply_policy_env")
+			want := "mode: full\nallow_docker_socket: true\n# allow_reboot: false was tried\nallow_reboot: false\n"
+			if b, _ := os.ReadFile(policy); string(b) != want {
+				t.Errorf("spaced keys became %q, want %q", b, want)
+			}
+
+			for name, body := range map[string]string{
+				"quoted key":    "mode: full\n\"allow_docker_socket\": false\n",
+				"flow mapping":  "{mode: full, allow_docker_socket: false}\n",
+				"duplicate key": "allow_docker_socket: false\nallow_docker_socket: false\n",
+			} {
+				write(body)
+				out, err := exec.Command(sh, "-c", "PATCHMON_ALLOW_DOCKER=1\n"+src+"apply_policy_env; echo after").CombinedOutput()
+				if err == nil || strings.Contains(string(out), "after") || strings.Contains(string(out), "Applied") {
+					t.Errorf("%s: not refused: %v %s", name, err, out)
+				}
+				if !strings.Contains(string(out), "cannot change safely") {
+					t.Errorf("%s: no explanation: %s", name, out)
+				}
+				if b, _ := os.ReadFile(policy); string(b) != body {
+					t.Errorf("%s: policy changed to %q", name, b)
+				}
+				noPrivateDirsLeft(t, dir)
+			}
+		})
+	}
+}

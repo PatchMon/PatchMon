@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -86,6 +87,23 @@ func TestDockerAccessStatusIsStoredAndExposed(t *testing.T) {
 	}
 	if got := get(); got["status"] != "ready" || got["blocked_by_policy"] != false {
 		t.Errorf("after the fix: %v", got)
+	}
+	if ttl := mr.TTL("integration_status:" + apiID + ":docker"); ttl <= 0 || ttl > store.IntegrationStatusTTL {
+		t.Errorf("stored status TTL = %v, want up to %v", ttl, store.IntegrationStatusTTL)
+	}
+	components := map[string]interface{}{}
+	for i := 0; i < 33; i++ {
+		components[fmt.Sprintf("c%d", i)] = "ready"
+	}
+	for name, body := range map[string]map[string]interface{}{
+		"unknown integration": {"integration": "ssh", "status": "ready"},
+		"too many components": {"integration": "compliance", "status": "ready", "components": components},
+		"huge component":      {"integration": "compliance", "status": "ready", "components": map[string]interface{}{"openscap": strings.Repeat("x", 300)}},
+		"huge scanner_info":   {"integration": "compliance", "status": "ready", "scanner_info": map[string]interface{}{"blob": strings.Repeat("x", 17<<10)}},
+	} {
+		if rec := post(body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: accepted with %d", name, rec.Code)
+		}
 	}
 
 	if rec := post(map[string]interface{}{"integration": "docker", "enabled": false, "status": "none"}); rec.Code != http.StatusOK {

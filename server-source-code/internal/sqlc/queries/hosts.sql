@@ -142,7 +142,7 @@ SELECT
     reported_host_id, identity_fingerprint, identity_prev_fingerprint,
     identity_fingerprint_changed_at, identity_conflict_at,
     status, created_at, last_update, machine_id, os_type, package_manager, expected_platform,
-    license_refused_platform
+    license_refused_platform, agent_permissions
 FROM hosts
 WHERE api_id = $1;
 
