@@ -91,6 +91,7 @@ func main() {
 	slog := log.With("version", cfg.Version, "port", cfg.Port)
 
 	slog.Info("database connected")
+	database.LogPolicyUpgradeNotes(ctx, db, slog)
 
 	warnOidcSuperadminLockoutRisk(ctx, cfg, settingsStore, store.NewUsersStore(db), slog)
 	warnDBPoolUndersized(ctx, cfg, store.NewHostsStore(db), slog)

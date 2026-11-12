@@ -61,3 +61,13 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) w ON true
 LEFT JOIN policy_integrations wi ON wi.policy_id = w.policy_id;
+
+-- name: ListUnacknowledgedPolicyUpgradeNotes :many
+SELECT * FROM policy_upgrade_notes WHERE acknowledged_at IS NULL ORDER BY created_at, host_id;
+
+-- name: CountUnacknowledgedPolicyUpgradeNotes :one
+SELECT count(*) FROM policy_upgrade_notes WHERE acknowledged_at IS NULL;
+
+-- name: AcknowledgePolicyUpgradeNotes :execrows
+UPDATE policy_upgrade_notes SET acknowledged_at = CURRENT_TIMESTAMP
+WHERE acknowledged_at IS NULL AND id = ANY(@ids::TEXT[]);

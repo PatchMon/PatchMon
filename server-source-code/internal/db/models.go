@@ -809,6 +809,17 @@ type PolicySchedule struct {
 	UpdatedAt      pgtype.Timestamp `json:"updated_at"`
 }
 
+type PolicyUpgradeNote struct {
+	ID               string           `json:"id"`
+	HostID           string           `json:"host_id"`
+	PolicyID         *string          `json:"policy_id"`
+	PolicyName       string           `json:"policy_name"`
+	LegacyTimingKept bool             `json:"legacy_timing_kept"`
+	Kind             string           `json:"kind"`
+	CreatedAt        pgtype.Timestamp `json:"created_at"`
+	AcknowledgedAt   pgtype.Timestamp `json:"acknowledged_at"`
+}
+
 type ReleaseNotesAcceptance struct {
 	ID         string           `json:"id"`
 	UserID     string           `json:"user_id"`

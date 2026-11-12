@@ -1,7 +1,9 @@
 package migrate_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -148,5 +150,41 @@ func TestPoliciesCopyReportsAmbiguousHosts(t *testing.T) {
 	}
 	if h8 != 1 {
 		t.Errorf("want one notice for h8, got %d: %v", h8, notices)
+	}
+
+	d, err := database.NewFromURL(ctx, dbURL, 2, 1, &config.Config{DBConnectTimeout: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	st := store.NewPoliciesStore(d)
+	open, err := st.UnacknowledgedUpgradeNotes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 {
+		t.Fatalf("want one upgrade note after running the copy twice, got %+v", open)
+	}
+	n := open[0]
+	if n.HostID != "h8" || n.Kind != "multi_group" || n.PolicyName != "Nightly" || n.PolicyID == nil || *n.PolicyID != "nightly" || n.LegacyTimingKept {
+		t.Errorf("note = %+v", n)
+	}
+
+	var logs bytes.Buffer
+	database.LogPolicyUpgradeNotes(ctx, d, slog.New(slog.NewTextHandler(&logs, nil)))
+	if !strings.Contains(logs.String(), "count=1") {
+		t.Errorf("startup log = %q, want a count of 1", logs.String())
+	}
+
+	if changed, err := st.AcknowledgeUpgradeNotes(ctx, []string{n.ID}); err != nil || changed != 1 {
+		t.Fatalf("acknowledge = %d, %v", changed, err)
+	}
+	if open, err := st.UnacknowledgedUpgradeNotes(ctx); err != nil || len(open) != 0 {
+		t.Errorf("after acknowledging: %+v, %v", open, err)
+	}
+	logs.Reset()
+	database.LogPolicyUpgradeNotes(ctx, d, slog.New(slog.NewTextHandler(&logs, nil)))
+	if logs.Len() != 0 {
+		t.Errorf("nothing left to review, but logged %q", logs.String())
 	}
 }

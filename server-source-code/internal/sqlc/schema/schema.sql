@@ -1389,3 +1389,17 @@ CREATE TABLE IF NOT EXISTS policy_fires (
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (policy_id, fire_at)
 );
+
+CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::TEXT,
+    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
+    policy_name TEXT NOT NULL,
+    legacy_timing_kept BOOLEAN NOT NULL DEFAULT false,
+    kind TEXT NOT NULL CHECK (kind IN ('multi_group')),
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    acknowledged_at TIMESTAMP(3),
+    UNIQUE (host_id, kind)
+);
+
+CREATE INDEX IF NOT EXISTS policy_upgrade_notes_open ON policy_upgrade_notes (created_at) WHERE acknowledged_at IS NULL;

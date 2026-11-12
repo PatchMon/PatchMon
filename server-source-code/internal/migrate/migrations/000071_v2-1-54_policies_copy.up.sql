@@ -113,6 +113,14 @@ WHERE o.host_id = t.host_id
                                       WHEN 'fixed_time' THEN 'fixed_time:' || t.legacy_fixed
                                       ELSE 'immediate' END;
 
+INSERT INTO policy_upgrade_notes (host_id, policy_id, policy_name, legacy_timing_kept, kind)
+SELECT t.host_id, t.new_policy_id, COALESCE(p.name, 'Default'), o.patch_delay_type IS NOT NULL, 'multi_group'
+FROM policies_copy_timing t
+LEFT JOIN policies p ON p.id = t.new_policy_id
+LEFT JOIN host_policy_overrides o ON o.host_id = t.host_id
+WHERE t.choices > 1
+ON CONFLICT (host_id, kind) DO NOTHING;
+
 DO $$
 DECLARE r RECORD;
 BEGIN

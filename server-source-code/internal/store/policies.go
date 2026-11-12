@@ -83,3 +83,16 @@ func nilIfNoRows[T any](row *T, err error) (*T, error) {
 	}
 	return row, nil
 }
+
+// UnacknowledgedUpgradeNotes lists the hosts whose policy changed on upgrade and that nobody has acknowledged yet.
+func (s *PoliciesStore) UnacknowledgedUpgradeNotes(ctx context.Context) ([]db.PolicyUpgradeNote, error) {
+	return s.db.DB(ctx).Queries.ListUnacknowledgedPolicyUpgradeNotes(ctx)
+}
+
+// AcknowledgeUpgradeNotes marks the given notes as seen and returns how many changed.
+func (s *PoliciesStore) AcknowledgeUpgradeNotes(ctx context.Context, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return s.db.DB(ctx).Queries.AcknowledgePolicyUpgradeNotes(ctx, ids)
+}

@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS policy_upgrade_notes;
 DROP TABLE IF EXISTS policy_fires;
 DROP TABLE IF EXISTS rollout_events;
 DROP TABLE IF EXISTS rollout_ring_hosts;

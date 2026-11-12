@@ -9,6 +9,30 @@ import (
 	"context"
 )
 
+const acknowledgePolicyUpgradeNotes = `-- name: AcknowledgePolicyUpgradeNotes :execrows
+UPDATE policy_upgrade_notes SET acknowledged_at = CURRENT_TIMESTAMP
+WHERE acknowledged_at IS NULL AND id = ANY($1::TEXT[])
+`
+
+func (q *Queries) AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []string) (int64, error) {
+	result, err := q.db.Exec(ctx, acknowledgePolicyUpgradeNotes, ids)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const countUnacknowledgedPolicyUpgradeNotes = `-- name: CountUnacknowledgedPolicyUpgradeNotes :one
+SELECT count(*) FROM policy_upgrade_notes WHERE acknowledged_at IS NULL
+`
+
+func (q *Queries) CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnacknowledgedPolicyUpgradeNotes)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getAssignedPolicyForHost = `-- name: GetAssignedPolicyForHost :one
 SELECT p.id, p.name, pa.target_type,
        COALESCE(g.id, '')::TEXT AS group_id,
@@ -191,6 +215,39 @@ func (q *Queries) GetPolicySettings(ctx context.Context, id string) (GetPolicySe
 		&i.VulnScanningEnabled,
 	)
 	return i, err
+}
+
+const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
+SELECT id, host_id, policy_id, policy_name, legacy_timing_kept, kind, created_at, acknowledged_at FROM policy_upgrade_notes WHERE acknowledged_at IS NULL ORDER BY created_at, host_id
+`
+
+func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]PolicyUpgradeNote, error) {
+	rows, err := q.db.Query(ctx, listUnacknowledgedPolicyUpgradeNotes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PolicyUpgradeNote
+	for rows.Next() {
+		var i PolicyUpgradeNote
+		if err := rows.Scan(
+			&i.ID,
+			&i.HostID,
+			&i.PolicyID,
+			&i.PolicyName,
+			&i.LegacyTimingKept,
+			&i.Kind,
+			&i.CreatedAt,
+			&i.AcknowledgedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const vulnScanningEnabledForHosts = `-- name: VulnScanningEnabledForHosts :many
