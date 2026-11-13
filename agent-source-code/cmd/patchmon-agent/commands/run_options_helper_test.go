@@ -38,4 +38,10 @@ func TestAnOldHelperGetsThePatchWithoutRunOptions(t *testing.T) {
 	if _, err := runPatchRequest(context.Background(), &privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll}, writerSink{w: &out}); err != nil || len(h.seen) != 1 {
 		t.Errorf("a request without options is sent once: %v %d", err, len(h.seen))
 	}
+	h.seen = nil
+	out.Reset()
+	pinned := &privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "3.0.13-1"}}
+	if _, err := runPatchRequest(context.Background(), pinned, writerSink{w: &out}); err == nil || len(h.seen) != 1 || !strings.Contains(out.String(), "cannot install pinned versions") {
+		t.Errorf("an old helper must not get a pinned run without its versions: %v, %d requests, %q", err, len(h.seen), out.String())
+	}
 }

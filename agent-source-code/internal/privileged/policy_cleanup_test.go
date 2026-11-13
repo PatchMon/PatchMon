@@ -93,15 +93,24 @@ func TestPurgeNeedsAllowPackagePurgeWritten(t *testing.T) {
 }
 
 func TestPinnedVersionsOnlyForNamedPackagesOnPinningManagers(t *testing.T) {
-	ok := Request{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "3.0.13-0ubuntu3.4"}}
-	if err := ok.Validate(); err != nil {
-		t.Errorf("apt pinned: %v", err)
+	for _, ok := range []Request{
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "3.0.13-0ubuntu3.4"}},
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "1:2.3-4-5"}},
+		{Op: OpPkgPatch, Manager: "dnf", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "1:3.0.7-27.el9"}},
+	} {
+		if err := ok.Validate(); err != nil {
+			t.Errorf("pinned %s %v: %v", ok.Manager, ok.Versions, err)
+		}
 	}
 	for _, bad := range []Request{
 		{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, Versions: map[string]string{"openssl": "1"}},
 		{Op: OpPkgPatch, Manager: "zypper", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "1"}},
 		{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"curl": "1"}},
 		{Op: OpPkgPatch, Manager: "dnf", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "1;rm -rf"}},
+		{Op: OpPkgPatch, Manager: "dnf", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "3.0.13"}},
+		{Op: OpPkgPatch, Manager: "dnf", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "3.0-13-1"}},
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "-o"}},
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "a1"}},
 		{Op: OpPkgRefresh, Manager: "apt", Versions: map[string]string{"openssl": "1"}},
 	} {
 		if err := bad.Validate(); err == nil {

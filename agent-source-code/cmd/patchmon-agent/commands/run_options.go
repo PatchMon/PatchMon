@@ -48,19 +48,21 @@ func hasRunOptions(req *privileged.Request) bool {
 	return req.WantsCleanup() || req.AptLockWaitSeconds > 0 || len(req.Versions) > 0
 }
 
-// pinnedVersions keeps the run_patch package_versions entries for packages in the run with a valid version.
-func pinnedVersions(names []string, versions map[string]string) map[string]string {
-	out := map[string]string{}
-	for _, n := range names {
-		if v, ok := versions[n]; ok && privileged.PackageVersionPattern.MatchString(v) {
-			out[n] = v
+// pinRefusal is why a run sent with package_versions cannot install exactly those versions here, or empty.
+// Such a run is refused rather than run unpinned.
+func pinRefusal(req *privileged.Request, versions map[string]string) string {
+	if req.Kind != privileged.KindNamed || !privileged.PinsVersions(req.Manager) {
+		return "This rollout run must install the exact versions an earlier ring verified, which PatchMon does only for selected packages on apt, dnf and yum; this host uses " + orUnknown(req.Manager) + "."
+	}
+	for _, n := range req.Packages {
+		if v, ok := versions[n]; !ok || !privileged.ValidPinnedVersion(req.Manager, v) {
+			return "This rollout run must install the exact versions an earlier ring verified, and the version sent for " + n + " is missing or not valid."
 		}
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return ""
 }
+
+const helperCannotPin = "the privileged helper on this host is older than the agent and cannot install pinned versions, so this rollout run is refused rather than run without them. Restart the PatchMon service to update the helper, then resume the rollout."
 
 // pinned lists the request's packages with their pinned version joined by sep (apt name=version, dnf name-version).
 func pinned(req *privileged.Request, sep string) []string {
@@ -376,10 +378,13 @@ func runPatchRequest(ctx context.Context, req *privileged.Request, sink patchSin
 	if err == nil || !hasRunOptions(req) || !errors.As(err, &remote) || remote.Code != privileged.ExitBadRequest || !strings.Contains(remote.Msg, "unknown field") {
 		return res, err
 	}
+	if len(req.Versions) > 0 {
+		sink.WriteString(runOptionsNote(helperCannotPin))
+		return res, errors.New("the privileged helper cannot install pinned versions")
+	}
 	sink.WriteString(runOptionsNote("the privileged helper on this host is older than the agent and does not accept run options, so the patch runs without them. Restart the PatchMon service to update the helper."))
 	req.DropCleanup()
 	req.AptLockWaitSeconds = 0
-	req.Versions = nil
 	return patchRunner().Run(ctx, req, sink, sink)
 }
 

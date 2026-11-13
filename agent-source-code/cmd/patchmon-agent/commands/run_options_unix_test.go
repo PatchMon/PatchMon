@@ -269,7 +269,23 @@ func TestPinnedVersionsReachTheCommand(t *testing.T) {
 			t.Errorf("%s argv:\n%s\nwant suffix %s", c.manager, got, c.want)
 		}
 	}
-	if got := pinnedVersions([]string{"a", "b"}, map[string]string{"a": "1.0", "b": "bad version", "c": "2"}); len(got) != 1 || got["a"] != "1.0" {
-		t.Errorf("pinnedVersions = %v", got)
+	for _, c := range []struct {
+		manager  string
+		kind     string
+		versions map[string]string
+		refused  bool
+	}{
+		{"apt", privileged.KindNamed, map[string]string{"a": "1.0-1", "b": "2"}, false},
+		{"apt", privileged.KindNamed, map[string]string{"a": "1.0"}, true},
+		{"apt", privileged.KindNamed, map[string]string{"a": "1.0", "b": "bad version"}, true},
+		{"dnf", privileged.KindNamed, map[string]string{"a": "1.0-1.el9", "b": "1:2-3"}, false},
+		{"dnf", privileged.KindNamed, map[string]string{"a": "1.0", "b": "1:2-3"}, true},
+		{"zypper", privileged.KindNamed, map[string]string{"a": "1", "b": "2"}, true},
+		{"apt", privileged.KindAll, map[string]string{"a": "1", "b": "2"}, true},
+	} {
+		req := &privileged.Request{Manager: c.manager, Kind: c.kind, Packages: []string{"a", "b"}}
+		if got := pinRefusal(req, c.versions); (got != "") != c.refused {
+			t.Errorf("%s %v: %q", c.manager, c.versions, got)
+		}
 	}
 }

@@ -2138,7 +2138,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				dryRun:          payload.DryRun,
 				macosScope:      payload.MacOSScope.Scope(),
 				runOptions:      payload.RunOptions,
-				packageVersions: pinnedVersions(packageNames, payload.PackageVersions),
+				packageVersions: payload.PackageVersions,
 			})
 		case "compliance_scan":
 			// Validate profile ID to prevent command injection
@@ -2801,8 +2801,15 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	pkgManager := packageMgr.DetectPackageManager()
 	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
 	opts.apply(req)
-	if req.Kind == privileged.KindNamed && privileged.PinsVersions(pkgManager) {
-		req.Versions = versions
+	if len(versions) > 0 {
+		if why := pinRefusal(req, versions); why != "" {
+			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", why)
+			return errors.New(why)
+		}
+		req.Versions = make(map[string]string, len(req.Packages))
+		for _, n := range req.Packages {
+			req.Versions[n] = versions[n]
+		}
 	}
 	if _, failMsg, err := preparePatch(req); err != nil {
 		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", failMsg)

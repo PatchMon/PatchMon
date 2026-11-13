@@ -96,8 +96,19 @@ type Request struct {
 	Versions map[string]string `json:"versions,omitempty"`
 }
 
-// PackageVersionPattern is what a pinned package version may contain.
-var PackageVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+~:_-]{0,127}$`)
+var packageVersionPattern = regexp.MustCompile(`^(?:[0-9]+:)?[0-9][A-Za-z0-9.+~_-]{0,127}$`)
+
+// ValidPinnedVersion reports whether v may be pinned on manager: it starts with a digit or an epoch,
+// and on dnf and yum it is version-release.
+func ValidPinnedVersion(manager, v string) bool {
+	if !packageVersionPattern.MatchString(v) {
+		return false
+	}
+	if manager == "dnf" || manager == "yum" {
+		return strings.Count(v, "-") == 1
+	}
+	return true
+}
 
 // PinsVersions reports whether manager installs an exact version for a selected package.
 func PinsVersions(manager string) bool {
@@ -246,7 +257,7 @@ func (r *Request) Validate() error {
 				return badRequest("pkg.patch: versions need named packages on apt, dnf or yum")
 			}
 			for name, v := range r.Versions {
-				if !slices.Contains(r.Packages, name) || !PackageVersionPattern.MatchString(v) {
+				if !slices.Contains(r.Packages, name) || !ValidPinnedVersion(r.Manager, v) {
 					return badRequest("pkg.patch: invalid pinned version")
 				}
 			}
