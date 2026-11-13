@@ -242,8 +242,8 @@ filesystem durability. The recovery test restarts the agent process/container,
 not the host during package-manager execution. Existing server terminal guards
 handle repeated result delivery; this is not an exactly-once delivery guarantee.
 
-Windows 11 operational acceptance remains pending. Server 2022 acceptance was
-completed after its Proxmox node returned online, as recorded below. Existing
+Windows 11 and Server 2022 acceptance are recorded below. Server 2022 testing
+completed after its Proxmox node returned online. Existing
 Windows guests were not altered. The disposable Linux environment was removed
 after evidence capture.
 
@@ -318,7 +318,7 @@ The post-install agent report succeeded; both selected updates disappeared from
 pending inventory while the unselected cumulative updates remained pending.
 
 This section records Server 2025 evidence; Server 2022 has a separate test below.
-Windows 11 remains untested in this round.
+Windows 11 has a separate test below.
 The AI-client approval test above was on Linux; this Windows run used an HTTP MCP
 client. macOS remains untested.
 
@@ -351,6 +351,46 @@ this clean baseline; this test does not claim Server 2022 WinGet coverage.
 The disposable clone/disks and test backend resources were removed after evidence
 capture. This verifies native updating with the changed Windows agent; the induced
 outage/agent-restart recovery test was performed on Linux, not Windows.
+
+### Windows 11 selected-update acceptance (2026-11-12)
+
+A disposable full clone of a pre-review Windows 11 Pro snapshot ran on Proxmox02
+with 4 GiB RAM and OS build `26200.9457`. Its inherited domain membership was
+removed locally with networking disconnected, without deleting the source computer
+account. The clone was renamed, DNS registration disabled, and the previous agent
+configuration isolated before connecting with DHCP and a fresh test enrollment.
+The original guest remained running and unchanged. A separate backend, Redis and
+database served the Windows agent built from `f6b5cf8a`, including terminal-result
+persistence, stamped `2.1.8`.
+
+Through the real HTTP MCP endpoint and separate OAuth grants:
+
+- WinGet preview selected only `7zip.7zip`; installation upgraded the official
+  fixture from `24.09` to `26.06`. The job completed with one installed item,
+  exit code `0`, and no reboot required. Independent executable inspection
+  confirmed `26.06`.
+- Native Windows Update preview selected only Defender platform KB4052623,
+  version `4.18.26100.4`, Current Channel (Preview), using its reported WUA GUID
+  and revision `200`. The job completed with one installed item, result code `2`,
+  HRESULT `0x00000000`, and no reboot required. `Get-MpComputerStatus` independently
+  confirmed the platform advanced from `4.18.26080.4` to `4.18.26100.4`, and
+  Windows Update history recorded success.
+- Read-only grants were refused submission for both previews. Repeating each
+  authorized submission returned its original run with `replayed=true`.
+- The post-patch inventory removed both selected updates while unselected
+  cumulative updates remained pending. The OS build remained `26200.9457`;
+  immediate independent checks showed Edge at `154.0.4258.37`.
+
+Defender definitions updated in the background before the native test, despite
+Windows automatic-update policy being disabled. That signature change is not
+attributed to MCP; the native test verifies the separately selected platform update.
+This uses an HTTP MCP client, not Windows AI-client approval testing. Induced
+outage/restart recovery was tested on Linux, not Windows. macOS remains untested.
+
+Sanitized previews, job results, retries, authorization denial, inventory and guest
+version/history evidence were retained locally. The disposable VM/disks, transfer
+backup, backend, Redis, database, network and download server were removed after
+verification; existing lab guests and the separate MCP demo were retained.
 
 ## Second-phase management and renewal
 
