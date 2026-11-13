@@ -208,7 +208,7 @@ type PoliciesHandler struct {
 // WithPermissions lets the handler require can_reboot_hosts and can_manage_hosts for the settings they govern.
 func (h *PoliciesHandler) WithPermissions(p *store.PermissionsStore) *PoliciesHandler {
 	h.permissions = p
-	h.guard = NewPolicyGuard(p)
+	h.guard = NewPolicyGuard(p).WithAudit(h.audit)
 	return h
 }
 

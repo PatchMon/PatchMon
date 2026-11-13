@@ -77,26 +77,32 @@ func FromScheduleLayers(row db.ListPolicyScheduleLayersRow, def *Settings, defSr
 // AutomationFor returns the effective automation of the hosts (every host when hostIDs is nil), read
 // through q so a caller inside a transaction sees its own uncommitted changes.
 func AutomationFor(ctx context.Context, q *db.Queries, hostIDs []string) (map[string]Automation, error) {
+	a, _, err := AutomationAndApprovalFor(ctx, q, hostIDs)
+	return a, err
+}
+
+// AutomationAndApprovalFor is AutomationFor plus each host's effective approval.approver_must_differ.
+func AutomationAndApprovalFor(ctx context.Context, q *db.Queries, hostIDs []string) (map[string]Automation, map[string]bool, error) {
 	if hostIDs != nil && len(hostIDs) == 0 {
-		return map[string]Automation{}, nil
+		return map[string]Automation{}, map[string]bool{}, nil
 	}
 	rows, err := q.ListPolicyScheduleLayers(ctx, hostIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	def, defSrc, err := DefaultLayer(ctx, q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ringed, err := q.ListPolicyIDsWithRings(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	inRing := map[string]map[string]bool{}
 	if len(ringed) > 0 {
 		members, err := q.ListRingTargetHosts(ctx, ringed)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, p := range ringed {
 			inRing[p] = map[string]bool{}
@@ -106,42 +112,63 @@ func AutomationFor(ctx context.Context, q *db.Queries, hostIDs []string) (map[st
 		}
 	}
 	out := make(map[string]Automation, len(rows))
+	approval := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		e, policyID, _, err := FromScheduleLayers(row, def, defSrc)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		a := Automation{Schedule: e.Schedule, Reboot: e.Reboot}
 		if hosts, ok := inRing[policyID]; ok && !hosts[row.HostID] {
 			a.Schedule.Trigger = "manual"
 		}
 		out[row.HostID] = a
+		approval[row.HostID] = e.Approval.ApproverMustDiffer
 	}
-	return out, nil
+	return out, approval, nil
 }
 
 // GroupMemberAutomation is the automation a new host gets when it joins only groupID, as an enrolment
 // token's default group does.
 func GroupMemberAutomation(ctx context.Context, q *db.Queries, groupID string) (Automation, error) {
+	a, _, err := groupMember(ctx, q, groupID)
+	return a, err
+}
+
+// GroupMemberLoosensApproval reports whether a new host that joins only groupID loses the default policy's
+// approval.approver_must_differ.
+func GroupMemberLoosensApproval(ctx context.Context, q *db.Queries, groupID string) (bool, error) {
+	_, withGroup, err := groupMember(ctx, q, groupID)
+	if err != nil || withGroup {
+		return false, err
+	}
+	def, _, err := DefaultLayer(ctx, q)
+	if err != nil {
+		return false, err
+	}
+	return Combine(HostLayers{Default: def}).Approval.ApproverMustDiffer, nil
+}
+
+func groupMember(ctx context.Context, q *db.Queries, groupID string) (Automation, bool, error) {
 	def, defSrc, err := DefaultLayer(ctx, q)
 	if err != nil {
-		return Automation{}, err
+		return Automation{}, false, err
 	}
 	l := HostLayers{Default: def, DefaultSrc: defSrc}
 	row, err := q.GetGroupWinningPolicySettings(ctx, groupID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
-		return Automation{}, err
+		return Automation{}, false, err
 	default:
 		s, err := Parse(row.Settings)
 		if err != nil {
-			return Automation{}, fmt.Errorf("policy %s: %w", row.ID, err)
+			return Automation{}, false, fmt.Errorf("policy %s: %w", row.ID, err)
 		}
 		l.Assigned, l.AssignedSrc = &s, Source{Kind: SourceGroup, PolicyID: row.ID, PolicyName: row.Name}
 	}
 	e := Combine(l)
-	return Automation{Schedule: e.Schedule, Reboot: e.Reboot}, nil
+	return Automation{Schedule: e.Schedule, Reboot: e.Reboot}, e.Approval.ApproverMustDiffer, nil
 }
 
 // Document is the run_options sent to the agent with a run, or nil when every option is at its default.

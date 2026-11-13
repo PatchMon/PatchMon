@@ -55,6 +55,13 @@ type AutoEnrollmentHandler struct {
 	cfg        *config.Config
 	guard      *PolicyGuard
 	loopNotes  *CoordinationLoopNotifier
+	approvals  func(ctx context.Context, groupID string) (bool, error)
+}
+
+// WithApprovalCheck refuses enrolment into a default group that would drop the second approver requirement.
+func (h *AutoEnrollmentHandler) WithApprovalCheck(f func(ctx context.Context, groupID string) (bool, error)) *AutoEnrollmentHandler {
+	h.approvals = f
+	return h
 }
 
 // WithCoordinationLoops records when enrolment into a default group puts a host in a loop of after rules.
@@ -751,6 +758,24 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 	}
 	if usable {
 		host.EnrolmentMachineID = &machineID
+	}
+	if defaultGroupID != nil && *defaultGroupID != "" {
+		loosens, err := false, error(nil)
+		if h.approvals != nil {
+			loosens, err = h.approvals(ctx, *defaultGroupID)
+		}
+		if err != nil {
+			if h.log != nil {
+				h.log.Error("auto-enrollment: could not check the default group's approval rules", "error", err)
+			}
+			Error(w, http.StatusInternalServerError, "Failed to enroll host")
+			return nil, "", false
+		}
+		if loosens {
+			JSON(w, http.StatusForbidden, map[string]any{"code": approvalRulesPermissionCode,
+				"error": "This token's default group would remove the second approver requirement that applies to new hosts; someone with the can_manage_approval_rules permission must change the group's policy or the token"})
+			return nil, "", false
+		}
 	}
 	if err := h.hosts.Create(ctx, host); err != nil {
 		if ref, ok := license.AsRefusal(err); ok {

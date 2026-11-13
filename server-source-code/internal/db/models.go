@@ -839,6 +839,7 @@ type RolePermission struct {
 	CanManageLicense        bool             `json:"can_manage_license"`
 	CanRebootHosts          bool             `json:"can_reboot_hosts"`
 	CanManagePolicies       bool             `json:"can_manage_policies"`
+	CanManageApprovalRules  bool             `json:"can_manage_approval_rules"`
 	CreatedAt               pgtype.Timestamp `json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
 }
