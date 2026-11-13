@@ -792,13 +792,19 @@ func TestPolicyWritesCheckWhatTheyLeaveHostsWith(t *testing.T) {
 	want("override that stops reboots", as("g_noreboot", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"reboot":{"reboot_policy":"never"}}}`, "hostId", "h1"), 200, "")
 	want("clearing that override", as("g_noreboot", f.h.DeleteOverride, http.MethodDelete, "", "hostId", "h1"), 403, "reboot_permission_required")
 
-	hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), nil, nil, nil, nil, nil, f.d, nil).WithPolicyGuard(NewPolicyGuard(perms))
+	hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), store.NewSettingsStore(f.d), nil, nil, nil, nil, f.d, nil).WithPolicyGuard(NewPolicyGuard(perms))
 	want("joining a rebooting group", as("g_noreboot", hh.UpdateGroups, http.MethodPut, `{"groupIds":["g1"]}`, "hostId", "h2"), 403, "reboot_permission_required")
 	want("bulk join", as("g_noreboot", hh.BulkUpdateGroups, http.MethodPut, `{"hostIds":["h2","h3"],"groupIds":["g1"]}`), 403, "reboot_permission_required")
 	if n := f.count(`SELECT count(*) FROM host_group_memberships WHERE host_id IN ('h2', 'h3') AND host_group_id = 'g1'`); n != 0 {
 		t.Errorf("refused group changes were kept: %d", n)
 	}
 	want("join with permission", as("superadmin", hh.UpdateGroups, http.MethodPut, `{"groupIds":["g1"]}`, "hostId", "h2"), 200, "")
+	want("create into a rebooting group", as("g_noreboot", hh.Create, http.MethodPost, `{"friendly_name":"new-1","hostGroupIds":["g1"]}`), 403, "reboot_permission_required")
+	want("create into a scheduled group", as("g_nopatch", hh.Create, http.MethodPost, `{"friendly_name":"new-2","hostGroupIds":["g1"]}`), 403, "patching_permission_required")
+	if n := f.count(`SELECT count(*) FROM hosts WHERE friendly_name IN ('new-1', 'new-2')`); n != 0 {
+		t.Errorf("a host whose groups were refused was kept: %d", n)
+	}
+	want("create with permission", as("superadmin", hh.Create, http.MethodPost, `{"friendly_name":"new-3","hostGroupIds":["g1"]}`), 201, "")
 
 	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"if_required"}}}`, "policyId", "policy-default")
 	gh := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithPolicyGuard(NewPolicyGuard(perms))

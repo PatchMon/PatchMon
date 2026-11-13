@@ -241,7 +241,15 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(req.HostGroupIds) > 0 {
-		_ = h.hosts.SetHostGroups(r.Context(), host.ID, req.HostGroupIds)
+		err := h.hosts.SetHostGroupsChecked(r.Context(), []string{host.ID}, req.HostGroupIds, h.policyGuard.For(r, hostsOf(host.ID)))
+		var pe *policyPermissionError
+		if errors.As(err, &pe) {
+			if derr := h.hosts.Delete(context.WithoutCancel(r.Context()), host.ID); derr != nil {
+				slog.Error("hosts: could not remove a host whose groups were refused", "host_id", host.ID, "error", derr)
+			}
+			writePolicyPermissionError(w, err)
+			return
+		}
 	}
 
 	groups, _ := h.hosts.GetHostGroups(r.Context(), host.ID)

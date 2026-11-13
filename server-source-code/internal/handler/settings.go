@@ -477,7 +477,7 @@ func (h *SettingsHandler) GetEnvironmentConfig(w http.ResponseWriter, r *http.Re
 	if h.cfg.AdminMode {
 		filtered := make([]envVarMeta, 0, 1)
 		for _, v := range variables {
-			if v.Key == "TIMEZONE" {
+			if adminModeConfigKeys[v.Key] {
 				filtered = append(filtered, v)
 			}
 		}
@@ -653,7 +653,7 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		Error(w, http.StatusBadRequest, "Key required")
 		return
 	}
-	if h.cfg != nil && h.cfg.AdminMode && key != "TIMEZONE" {
+	if h.cfg != nil && h.cfg.AdminMode && !adminModeConfigKeys[key] {
 		Error(w, http.StatusForbidden, "Setting not available")
 		return
 	}
@@ -721,6 +721,10 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 	}
 	JSON(w, http.StatusOK, map[string]string{"message": msg})
 }
+
+// adminModeConfigKeys are the settings a context admin may see and change under ADMIN_MODE. REBOOTS_ENABLED
+// is here because it can only block reboots in the admin's own context.
+var adminModeConfigKeys = map[string]bool{"TIMEZONE": true, "REBOOTS_ENABLED": true}
 
 // startupOnlyConfigKeys are wired into middleware or the logger when the process
 // boots, so a saved value sits unused until a restart. Everything else resolves

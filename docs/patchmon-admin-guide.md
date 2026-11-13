@@ -2638,10 +2638,12 @@ Host Policies (PatchMon PRO) are replacing the patch policies above. A host poli
 
 **Permissions.** Reading needs `can_view_hosts`; every change needs `can_manage_policies`. Two settings also need the permission that guards them elsewhere: setting a policy's or override's **reboot after patching** to anything but `never` (or changing it to another such value) needs `can_reboot_hosts`, and any change to the `integrations` section needs `can_manage_hosts`. Setting an automatic trigger (anything but `manual`) in a policy or override needs `can_manage_patching`. Without them the change is refused with status 403 and a `code` of `reboot_permission_required`, `patching_permission_required` or `integrations_permission_required`.
 
-Every change that can alter what applies to a host is also checked against the hosts it affects, as they would be after the change: editing, deleting or reordering policies, adding or removing assignments, setting or clearing an override, changing a host's groups and deleting a group. The change is refused, and nothing is saved, when it would:
+Every change that can alter what applies to a host is also checked against the hosts it affects, as they would be after the change: editing, deleting or reordering policies, adding or removing assignments, setting or clearing an override, creating a host with groups, changing a host's groups and deleting a group. The change is refused, and nothing is saved, when it would:
 
 - move a host from manual to automatic runs, and you do not have `can_manage_patching` (`patching_permission_required`);
 - leave a host with automatic runs that reboot it, with a schedule or reboot setting it did not have before, and you do not have `can_reboot_hosts` (`reboot_permission_required`). Renaming such a policy, or a change that stops the reboots, is allowed.
+
+A host that enrols with an auto-enrolment token joins the token's default group without this check: no user is involved, and the administrator who set up the token chose that group.
 
 **API.** All routes are under `/api/v1` and use a signed-in session.
 
@@ -2675,7 +2677,7 @@ Each host gets at most one run per window. A host that is busy when the window o
 
 Every window that starts runs, and every check that starts on-available runs, is written to the audit log as `policy_fired` with the policy, the number of hosts and the batch.
 
-**Turning reboots off.** `REBOOTS_ENABLED=false`, in the server environment or in **Settings > Environment**, stops PatchMon sending any reboot: manual and bulk reboots are refused (`reboots_disabled`), reboots after a patch run are recorded as refused with the reason, a reboot already queued is failed instead of sent, and scheduled runs are created with reboot after patching set to never. It can only block: `false` in either place wins over `true` in the other.
+**Turning reboots off.** `REBOOTS_ENABLED=false`, in the server environment or in **Settings > Environment**, stops PatchMon sending any reboot: manual and bulk reboots are refused (`reboots_disabled`), reboots after a patch run are recorded as refused with the reason, a reboot already queued is failed instead of sent, and scheduled runs are created with reboot after patching set to never. It can only block: `false` in either place wins over `true` in the other. On managed installs where **Settings > Environment** shows only a few settings, `REBOOTS_ENABLED` is one of them, so an administrator can still turn reboots off for their own organisation.
 
 When a change turns CVE scanning on for a host, including adding the host to a group, taking it out of one or deleting a group, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan. A host that was asked to scan in the last hour, by a change like this or by **Scan now**, is not asked again. Each batch is written to the audit log (`policy_vuln_scans_started`). A newly added host needs nothing extra: its agent runs its first scan 10 to 30 minutes after it starts.
 
