@@ -23,6 +23,11 @@ const OUTCOMES = [
 		label: "Nothing pending",
 		badge: "badge-secondary",
 	},
+	{
+		key: APPLY_DELIVERY.DEFERRED,
+		label: "Applying in the background",
+		badge: "badge-warning",
+	},
 	{ key: APPLY_DELIVERY.FAILED, label: "Failed", badge: "badge-danger" },
 ];
 
@@ -31,6 +36,7 @@ const countKey = {
 	[APPLY_DELIVERY.QUEUED]: "queued_for_next_check_in",
 	[APPLY_DELIVERY.NOTHING]: "nothing_pending",
 	[APPLY_DELIVERY.FAILED]: "failed",
+	[APPLY_DELIVERY.DEFERRED]: "deferred",
 };
 
 const BulkApplyModal = ({

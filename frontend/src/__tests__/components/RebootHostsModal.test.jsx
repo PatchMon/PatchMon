@@ -239,6 +239,71 @@ describe("RebootHostsModal, several hosts", () => {
 		});
 	});
 
+	it("includes offline hosts when a scheduled time is chosen", async () => {
+		rebootAPI.bulkReboot.mockResolvedValue({
+			created: [
+				{ host_id: "h1", reboot_id: "r1" },
+				{ host_id: "h2", reboot_id: "r2" },
+			],
+			skipped: [],
+		});
+		renderModal([
+			{ id: "h1", friendly_name: "alpha", ...online },
+			{
+				id: "h2",
+				friendly_name: "bravo",
+				reboot_available: false,
+				reboot_schedulable: true,
+				reboot_unavailable_reason: "offline",
+			},
+			{
+				id: "h3",
+				friendly_name: "charlie",
+				reboot_available: false,
+				reboot_schedulable: false,
+				reboot_unavailable_reason: "policy_forbids",
+			},
+		]);
+		expect(screen.getByText("2 hosts will be skipped:")).toBeInTheDocument();
+		fireEvent.change(screen.getByLabelText("When"), {
+			target: { value: "scheduled" },
+		});
+		expect(screen.getByText("1 host will be skipped:")).toBeInTheDocument();
+		const button = screen.getByRole("button", { name: "Schedule 2 hosts" });
+		expect(button).toBeDisabled();
+		fireEvent.change(screen.getByLabelText("Scheduled time"), {
+			target: {
+				value: toLocalInputValue(new Date(Date.now() + 3 * 60 * 60 * 1000)),
+			},
+		});
+		await click(button);
+		const [ids, body] = rebootAPI.bulkReboot.mock.calls[0];
+		expect(ids).toEqual(["h1", "h2"]);
+		expect(body.scheduled_at).toMatch(/Z$/);
+		expect(body.delay_seconds).toBe(0);
+	});
+
+	it("offers a scheduled time when every host is offline", () => {
+		renderModal([
+			{
+				id: "h1",
+				reboot_available: false,
+				reboot_schedulable: true,
+				reboot_unavailable_reason: "offline",
+			},
+			{
+				id: "h2",
+				reboot_available: false,
+				reboot_schedulable: true,
+				reboot_unavailable_reason: "offline",
+			},
+		]);
+		expect(
+			screen.getByText(/choosing At a scheduled time/),
+		).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Reboot" })).toBeDisabled();
+	});
+
 	it("lists skipped hosts the server refused", async () => {
 		rebootAPI.bulkReboot.mockResolvedValue({
 			created: [{ host_id: "h1", reboot_id: "r1" }],

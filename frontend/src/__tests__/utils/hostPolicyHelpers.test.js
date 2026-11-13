@@ -164,6 +164,9 @@ describe("pending config", () => {
 			"Sent to 2 hosts, queued for 1 offline host until they check in, 3 hosts had nothing pending, 1 host failed.",
 		);
 		expect(bulkApplySummary({ failed: 2 }).type).toBe("error");
+		expect(bulkApplySummary({ sent: 1, deferred: 3 }).message).toBe(
+			"Sent to 1 host, 3 hosts are applying in the background.",
+		);
 		expect(bulkApplySummary({ nothing_pending: 2 }).type).toBe("info");
 	});
 });

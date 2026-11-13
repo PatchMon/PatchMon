@@ -134,6 +134,23 @@ describe("rebootRefusal", () => {
 		expect(state.fix).toMatch(/allow_reboot: true/);
 	});
 
+	it("prefers the server's message and fix", () => {
+		const state = rebootRefusal(
+			err(422, {
+				code: "reboots_disabled",
+				error: "Reboots are turned off.",
+				reboot_unavailable_reason: "reboots_disabled",
+				reboot_unavailable_fix:
+					"Contact the administrator who runs your PatchMon server.",
+			}),
+		);
+		expect(state).toMatchObject({
+			reason: "reboots_disabled",
+			message: "Reboots are turned off.",
+			fix: "Contact the administrator who runs your PatchMon server.",
+		});
+	});
+
 	it("maps the other refusals and ignores conflicts", () => {
 		expect(rebootRefusal(err(422, { code: "reboots_disabled" })).reason).toBe(
 			"reboots_disabled",
@@ -208,6 +225,20 @@ describe("rebootAPI", () => {
 			reason: "kernel",
 		});
 		expect(res).toEqual({ created: [{ host_id: "h1" }], skipped: [] });
+	});
+
+	it("sends a scheduled time for a bulk reboot instead of a delay", async () => {
+		api.post.mockResolvedValue({ data: {} });
+		await rebootAPI.bulkReboot(["h1"], {
+			delay_seconds: 60,
+			stagger_seconds: 30,
+			scheduled_at: "2030-01-01T00:00:00.000Z",
+		});
+		expect(api.post).toHaveBeenCalledWith("/hosts/bulk/reboot", {
+			host_ids: ["h1"],
+			scheduled_at: "2030-01-01T00:00:00.000Z",
+			stagger_seconds: 30,
+		});
 	});
 
 	it("posts a delay, or a scheduled time instead of a delay", async () => {

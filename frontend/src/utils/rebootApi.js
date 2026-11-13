@@ -145,28 +145,23 @@ export const rebootHostRecord = (h) => ({
 export const rebootRefusal = (err, host) => {
 	const status = err?.response?.status;
 	const data = err?.response?.data || {};
-	switch (data.code) {
-		case "reboot_not_permitted":
-			return unavailable(
-				data.reboot_unavailable_reason || REBOOT_REASONS.POLICY_FORBIDS,
-				host,
-				{ message: data.error },
-			);
-		case "reboots_disabled":
-			return unavailable(REBOOT_REASONS.DISABLED, host, {
-				message: data.error,
-			});
-		case "agent_update_required":
-			return unavailable(REBOOT_REASONS.AGENT_UPDATE, host, {
-				message: data.error,
-			});
-		case "reboot_permission_required":
-			return unavailable(REBOOT_REASONS.NO_PERMISSION, host);
-		default:
-			return status === 403
-				? unavailable(REBOOT_REASONS.NO_PERMISSION, host)
-				: null;
+	const server = { message: data.error, fix: data.reboot_unavailable_fix };
+	const fallback = {
+		reboot_not_permitted: REBOOT_REASONS.POLICY_FORBIDS,
+		reboots_disabled: REBOOT_REASONS.DISABLED,
+		agent_update_required: REBOOT_REASONS.AGENT_UPDATE,
+	}[data.code];
+	if (fallback) {
+		return unavailable(
+			data.reboot_unavailable_reason || fallback,
+			host,
+			server,
+		);
 	}
+	if (data.code === "reboot_permission_required" || status === 403) {
+		return unavailable(REBOOT_REASONS.NO_PERMISSION, host);
+	}
+	return null;
 };
 
 export const ACTIVE_REBOOT_STATUSES = ["queued", "sent", "rebooting"];
@@ -254,12 +249,14 @@ export const rebootAPI = {
 			.then((res) => res.data),
 	bulkReboot: (
 		hostIds,
-		{ delay_seconds = 0, stagger_seconds = 0, reason } = {},
+		{ delay_seconds = 0, stagger_seconds = 0, reason, scheduled_at } = {},
 	) =>
 		api
 			.post("/hosts/bulk/reboot", {
 				host_ids: hostIds,
-				delay_seconds: clampSeconds(delay_seconds),
+				...(scheduled_at
+					? { scheduled_at }
+					: { delay_seconds: clampSeconds(delay_seconds) }),
 				stagger_seconds: clampSeconds(stagger_seconds),
 				...cleanReason(reason),
 			})

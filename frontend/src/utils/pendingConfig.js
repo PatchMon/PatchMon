@@ -5,6 +5,7 @@ export const APPLY_DELIVERY = {
 	QUEUED: "queued_for_next_check_in",
 	NOTHING: "nothing_pending",
 	FAILED: "failed",
+	DEFERRED: "deferred",
 };
 
 export const MAX_BULK_APPLY_HOSTS = 1000;
@@ -51,6 +52,7 @@ export const bulkApplySummary = (res = {}) => {
 	const queued = res.queued_for_next_check_in || 0;
 	const nothing = res.nothing_pending || 0;
 	const failed = res.failed || 0;
+	const deferred = res.deferred || 0;
 	const parts = [];
 	if (sent) parts.push(`sent to ${plural(sent, "host", "hosts")}`);
 	if (queued) {
@@ -61,14 +63,19 @@ export const bulkApplySummary = (res = {}) => {
 	if (nothing) {
 		parts.push(`${plural(nothing, "host", "hosts")} had nothing pending`);
 	}
+	if (deferred) {
+		parts.push(
+			`${plural(deferred, "host is", "hosts are")} applying in the background`,
+		);
+	}
 	if (failed) parts.push(`${plural(failed, "host", "hosts")} failed`);
 	const text = parts.length
 		? `${parts[0].charAt(0).toUpperCase()}${parts[0].slice(1)}${parts.length > 1 ? `, ${parts.slice(1).join(", ")}` : ""}.`
 		: "Nothing to apply.";
 	let type = "success";
-	if (failed > 0) type = sent + queued > 0 ? "warning" : "error";
-	else if (sent + queued === 0) type = "info";
-	return { type, message: text, sent, queued, nothing, failed };
+	if (failed > 0) type = sent + queued + deferred > 0 ? "warning" : "error";
+	else if (sent + queued + deferred === 0) type = "info";
+	return { type, message: text, sent, queued, nothing, failed, deferred };
 };
 
 export const pendingConfigAPI = {

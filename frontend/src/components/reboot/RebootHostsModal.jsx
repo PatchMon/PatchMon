@@ -108,6 +108,7 @@ const RebootHostsModal = ({
 	const [when, setWhen] = useState(null);
 	const [delaySeconds, setDelaySeconds] = useState(60);
 	const [bulkDelay, setBulkDelay] = useState(0);
+	const [bulkScheduled, setBulkScheduled] = useState(false);
 	const [scheduledLocal, setScheduledLocal] = useState("");
 	const [staggerSeconds, setStaggerSeconds] = useState(0);
 	const [reason, setReason] = useState("");
@@ -125,8 +126,11 @@ const RebootHostsModal = ({
 		host: h,
 		state: rebootAvailability(h, { canReboot }),
 	}));
-	const bulkTargets = assessed.filter((a) => a.state.available);
-	const bulkBlocked = assessed.filter((a) => !a.state.available);
+	const eligible = (a) =>
+		bulkScheduled ? a.state.schedulable : a.state.available;
+	const bulkTargets = assessed.filter(eligible);
+	const bulkBlocked = assessed.filter((a) => !eligible(a));
+	const anySchedulable = assessed.some((a) => a.state.schedulable);
 	const blockedByReason = bulkBlocked.reduce((acc, a) => {
 		const key = a.state.reason || "unknown";
 		acc[key] = (acc[key] || 0) + 1;
@@ -148,6 +152,7 @@ const RebootHostsModal = ({
 		setWhen(null);
 		setDelaySeconds(60);
 		setBulkDelay(0);
+		setBulkScheduled(false);
 		setScheduledLocal("");
 		setStaggerSeconds(0);
 		setReason("");
@@ -187,9 +192,12 @@ const RebootHostsModal = ({
 				? rebootAPI.bulkReboot(
 						bulkTargets.map((a) => a.host.id),
 						{
-							delay_seconds: bulkDelay,
+							delay_seconds: bulkScheduled ? 0 : bulkDelay,
 							stagger_seconds: staggerSeconds,
 							reason,
+							...(bulkScheduled
+								? { scheduled_at: new Date(scheduledLocal).toISOString() }
+								: {}),
 						},
 					)
 				: rebootAPI.rebootHost(single.id, singleRequest()).then((data) => ({
@@ -202,7 +210,7 @@ const RebootHostsModal = ({
 			if (created > 0) {
 				toast.success(
 					isBulk
-						? `Reboot requested for ${pluralHosts(created)}`
+						? `Reboot ${bulkScheduled ? "scheduled" : "requested"} for ${pluralHosts(created)}`
 						: effectiveWhen === "scheduled"
 							? `Reboot scheduled for ${hostLabel(single)}`
 							: `Reboot requested for ${hostLabel(single)}`,
@@ -245,12 +253,21 @@ const RebootHostsModal = ({
 		: `Reboot ${hostLabel(single)}`;
 	const singleBlocked =
 		!isBulk && !singleState.available && !singleState.schedulable;
-	const scheduleProblem =
-		effectiveWhen === "scheduled" ? scheduledAtError(scheduledLocal) : null;
-	const noAction = isBulk ? bulkTargets.length === 0 : singleBlocked;
-	const canSubmit = !noAction && !scheduleProblem;
+	const scheduledMode = isBulk ? bulkScheduled : effectiveWhen === "scheduled";
+	const scheduleProblem = scheduledMode
+		? scheduledAtError(scheduledLocal)
+		: null;
+	const noAction = isBulk
+		? bulkTargets.length === 0 && !anySchedulable
+		: singleBlocked;
+	const canSubmit =
+		!noAction && !scheduleProblem && (!isBulk || bulkTargets.length > 0);
 	const confirmLabel = isBulk
-		? `Reboot ${pluralHosts(bulkTargets.length)}`
+		? bulkScheduled
+			? `Schedule ${pluralHosts(bulkTargets.length)}`
+			: bulkTargets.length > 0
+				? `Reboot ${pluralHosts(bulkTargets.length)}`
+				: "Reboot"
 		: effectiveWhen === "scheduled"
 			? "Schedule reboot"
 			: effectiveWhen === "delay"
@@ -262,6 +279,31 @@ const RebootHostsModal = ({
 	);
 	const maxLocal = toLocalInputValue(
 		new Date(now.getTime() + MAX_REBOOT_SCHEDULE_DAYS * DAY_MS),
+	);
+
+	const scheduleField = (className) => (
+		<div className={className}>
+			<label htmlFor={scheduleId} className="sr-only">
+				Scheduled time
+			</label>
+			<input
+				id={scheduleId}
+				type="datetime-local"
+				value={scheduledLocal}
+				min={minLocal}
+				max={maxLocal}
+				onChange={(e) => setScheduledLocal(e.target.value)}
+				className={inputClass}
+			/>
+			<p className="text-xs text-secondary-500 dark:text-secondary-400">
+				Your local time. Up to {MAX_REBOOT_SCHEDULE_DAYS} days ahead.
+			</p>
+			{scheduledLocal && scheduleProblem && (
+				<p className="text-xs text-danger-600 dark:text-danger-400">
+					{scheduleProblem}
+				</p>
+			)}
+		</div>
 	);
 
 	const reasonField = (
@@ -361,30 +403,7 @@ const RebootHostsModal = ({
 						onChange={setWhen}
 						label="At a scheduled time"
 					/>
-					{effectiveWhen === "scheduled" && (
-						<div className="pl-6 space-y-1">
-							<label htmlFor={scheduleId} className="sr-only">
-								Scheduled time
-							</label>
-							<input
-								id={scheduleId}
-								type="datetime-local"
-								value={scheduledLocal}
-								min={minLocal}
-								max={maxLocal}
-								onChange={(e) => setScheduledLocal(e.target.value)}
-								className={inputClass}
-							/>
-							<p className="text-xs text-secondary-500 dark:text-secondary-400">
-								Your local time. Up to {MAX_REBOOT_SCHEDULE_DAYS} days ahead.
-							</p>
-							{scheduledLocal && scheduleProblem && (
-								<p className="text-xs text-danger-600 dark:text-danger-400">
-									{scheduleProblem}
-								</p>
-							)}
-						</div>
-					)}
+					{effectiveWhen === "scheduled" && scheduleField("pl-6 space-y-1")}
 				</fieldset>
 				{reasonField}
 			</>
@@ -416,11 +435,14 @@ const RebootHostsModal = ({
 						))}
 					</ul>
 					<p className="mt-1">
-						Open a single host's reboot dialog to see how to fix it.
+						{!bulkScheduled && bulkBlocked.some((a) => a.state.schedulable)
+							? "Offline hosts can be included by choosing At a scheduled time. "
+							: ""}
+						Open a single host's reboot dialog to see how to fix the rest.
 					</p>
 				</div>
 			)}
-			{bulkTargets.length > 0 && (
+			{!noAction && (
 				<>
 					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 						<div>
@@ -429,15 +451,23 @@ const RebootHostsModal = ({
 							</label>
 							<select
 								id={delayId}
-								value={bulkDelay}
-								onChange={(e) => setBulkDelay(clampSeconds(e.target.value))}
+								value={bulkScheduled ? "scheduled" : String(bulkDelay)}
+								onChange={(e) => {
+									if (e.target.value === "scheduled") {
+										setBulkScheduled(true);
+										return;
+									}
+									setBulkScheduled(false);
+									setBulkDelay(clampSeconds(e.target.value));
+								}}
 								className={inputClass}
 							>
 								{REBOOT_DELAY_OPTIONS.map((o) => (
-									<option key={o.value} value={o.value}>
+									<option key={o.value} value={String(o.value)}>
 										{o.label}
 									</option>
 								))}
+								<option value="scheduled">At a scheduled time</option>
 							</select>
 						</div>
 						<div>
@@ -457,6 +487,7 @@ const RebootHostsModal = ({
 							/>
 						</div>
 					</div>
+					{bulkScheduled && scheduleField("space-y-1")}
 					{reasonField}
 				</>
 			)}
