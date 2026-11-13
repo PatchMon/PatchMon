@@ -200,7 +200,7 @@ Full documentation at **[patchmon.net/docs](https://patchmon.net/docs)**.
 |-------|------|
 | Installing on Docker | [Docker install guide](https://patchmon.net/docs/patchmon-operator-guide#installing-patchmon-server-on-docker) |
 | Environment variables | [Env vars reference](https://patchmon.net/docs/patchmon-operator-guide#patchmon-environment-variables-reference) |
-| MCP and delegated OAuth access (opt-in) | [Setup, permissions and verification](docs/mcp-oauth.md) |
+| AI assistants (MCP) | [Connecting AI assistants](https://patchmon.net/docs/patchmon-api-integrations-guide#connecting-ai-assistants-mcp) |
 | Integration API | [Integration API docs](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-documentation) |
 | Proxmox LXC auto-enrolment | [Proxmox guide](https://patchmon.net/docs/patchmon-api-integrations-guide#proxmox-lxc-auto-enrollment-guide) |
 | getHomepage dashboard card | [getHomepage integration](https://patchmon.net/docs/patchmon-api-integrations-guide#gethomepage-dashboard-card) |

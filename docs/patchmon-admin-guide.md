@@ -35,6 +35,7 @@ This is the day-to-day usage guide for PatchMon administrators and operators wor
 - [Chapter 24: Users, Roles, and RBAC](#users-and-roles-rbac)
 - [Chapter 25: Two-Factor Authentication](#two-factor-authentication)
 - [Chapter 26: Metrics and Telemetry](#metrics-and-telemetry)
+- [Chapter 27: AI Assistant Access (MCP)](#ai-assistant-access-mcp)
 
 ---
 
@@ -199,6 +200,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Agent Version | `/settings/agent-version` | Check and manage bundled agent binary versions | `can_manage_settings` |
 | API integrations | `/settings/integrations` | Auto-enrolment tokens, Proxmox LXC, getHomepage, etc. | `can_manage_settings` |
 | AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist | `can_manage_settings` |
+| AI assistants (MCP) | `/settings/mcp` | Let AI assistants such as Claude connect to PatchMon; clients and activity. Shown only when the server has MCP enabled | `can_manage_settings` |
 | Server URL | `/settings/server-url` | Protocol, host, and port agents use to connect back | `can_manage_settings` |
 | Environment | `/settings/environment` | Read and edit server environment variables from the UI | `can_manage_settings` |
 | Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
@@ -343,6 +345,13 @@ The profile uses the server URL from **Settings → Server URL** and your **Igno
 **Requires:** `can_manage_settings`
 
 Configure the AI provider used by the in-browser SSH terminal's assist feature. Supported providers: OpenAI, Anthropic, Google Gemini, OpenRouter. Credentials are encrypted at rest using `AI_ENCRYPTION_KEY` (see Environment Variables Reference). The page includes a "Test connection" button so you can confirm the key works before saving.
+
+#### AI assistants (MCP)
+
+**Path:** `/settings/mcp`
+**Requires:** `can_manage_settings`
+
+Lets users connect AI assistants such as Claude and Claude Code to PatchMon, controls whether they may patch, and lists clients and activity. The page appears only when the server operator has set `MCP_ENABLED=true`. See [Chapter 27: AI Assistant Access (MCP)](#ai-assistant-access-mcp).
 
 ---
 
@@ -5830,3 +5839,122 @@ A new instance ID appears in our reports and is counted as a new instance. We ha
 #### Can I see the code for this?
 
 Yes, PatchMon is open source. You can inspect the metrics collector in the [PatchMon repository](https://github.com/PatchMon/PatchMon).
+
+
+---
+
+## Chapter 27: AI Assistant Access (MCP) {#ai-assistant-access-mcp}
+
+### Overview
+
+PatchMon can let AI assistants that speak the Model Context Protocol (MCP), such as Claude and Claude Code, work with your PatchMon data on behalf of a user. An assistant can read hosts, packages, pending updates, host groups and repositories, and, if you allow it, install selected updates on a host. No AI model runs inside PatchMon: the assistant runs elsewhere and calls PatchMon's MCP endpoint.
+
+Every connection belongs to one PatchMon user. The first time an assistant connects, the user signs in to PatchMon in a browser and approves it. From then on the assistant acts with that user's permissions, checked again on every request, so it can never do more than the user could do in the web UI.
+
+AI assistant access is included in every edition of PatchMon, with no licence needed. It is off by default: each instance turns it on in **Settings → AI assistants (MCP)**. Before that page is available, the server operator must set `MCP_ENABLED=true` and the related variables; see the Operator Guide, *Environment Variables Reference*, *AI Assistant Access (MCP)*. Connecting a particular client is covered in the API & Integrations Guide, *Connecting AI Assistants (MCP)*.
+
+### The AI Assistants Settings Page
+
+**Path:** **Settings → AI assistants (MCP)** (`/settings/mcp`), in the Integrations section of the Settings menu.
+**Requires:** `can_manage_settings`
+
+If the menu entry is missing, the server does not have MCP enabled. The page has three tabs.
+
+#### Overview
+
+The **Access** section has two switches. Both are off until you turn them on.
+
+| Switch | What it does |
+|---|---|
+| **Allow AI assistants** | Lets users connect assistants. While it is off, assistants cannot connect or use existing connections. Connections are kept, and work again when you switch it back on. |
+| **Allow patching from AI assistants** | Lets connected assistants install selected updates, but only for users whose role already has `can_manage_patching`. While it is off, assistants can only read, the install tool is not offered to them, and new approvals do not include the permission to install. |
+
+The badge beside **Access** shows **On** or **Off**.
+
+**Connect an assistant** shows the MCP URL for this server (for example `https://patchmon.example.com/mcp`) with a **Copy** button, and the matching Claude Code command. Give the URL to your users; each of them approves the assistant for their own account.
+
+#### Clients
+
+A client is an application that may ask users for access, such as Claude or Claude Code. The table lists every client with its redirect URIs, when it was added, and its **Source**:
+
+| Source | Where the client comes from | Can you change it here? |
+|---|---|---|
+| **Environment** | `MCP_CLIENTS` in the server environment | No. The operator changes it in the server configuration. |
+| **Registered** | Registered on this page with **Register client** | Enable or disable |
+| **Metadata document** | Added automatically the first time the client connected, from a client metadata document at a URL under a prefix the operator trusts (by default `https://claude.ai/oauth/`) | Enable or disable |
+
+Most clients that publish a metadata document need nothing from you. Use **Register client** for a client that needs a fixed client ID:
+
+1. Click **Register client**.
+2. Enter a **Client ID** (1 to 100 letters, digits, dots, dashes or underscores; it must not already exist), a **Name** shown to users when they approve it, and one to ten **Redirect URIs**, one per line. Each redirect URI must be `https://`, or `http://` on `localhost`, `127.0.0.1` or `[::1]`, with no query string or fragment. Take the values from the client's documentation.
+3. Click **Register client**.
+
+For `http://` redirect URIs on `localhost`, `127.0.0.1` or `[::1]`, the port may differ at sign-in, because many desktop clients pick a free port each time; the address and path must still match. A redirect URI cannot be edited later: to change one, disable the client and register a new client ID.
+
+**Disabling a client** revokes every connection to it straight away. Users cannot connect it again until you enable it, and enabling it does not bring old connections back: each user approves it again.
+
+#### Activity
+
+Three tables, each showing the latest 200 entries. Use the refresh button in the page header to reload them.
+
+- **Tool calls:** every permission check for a tool an assistant tried to use, from the last 30 days, with the user, client, tool and whether it was **allowed**. Allowed means the check passed, not that the tool succeeded. Arguments and results are not recorded.
+- **Patch requests:** update previews and submissions made by assistants, with the user, client, host, selected packages, submission state and the patch run's status. Follow the run link to the normal run details for output.
+- **Audit log:** changes to connections, clients and settings: approvals, refreshes, revocations (including a connection revoked because a token was reused), clients registered, enabled or disabled, **Client metadata became invalid**, and settings changes.
+
+PatchMon deletes tool calls older than 30 days, and finished or expired patch requests older than 30 days. Audit entries are not deleted automatically; include them in your data retention policy.
+
+### Connected Applications (Your Own Connections)
+
+**Path:** **My Profile → Connected applications** (`/settings/profile?tab=applications`)
+**Requires:** any signed-in user. The tab appears only when the server has MCP enabled.
+
+The table lists the assistants you have approved, with the permissions you granted, when you connected it, when it was last used, and when it expires. Click **Revoke** to disconnect one; it stops working straight away. To use it again, connect it from the assistant and approve it again.
+
+The expiry is the connection's own end date: one hour after approval, or up to 30 days if you allowed the assistant to stay connected. After that the assistant must ask you to approve it again.
+
+### Managing Another User's Connections
+
+**Path:** **Settings → Users**, then the **AI apps** action (link icon) on a user's row.
+**Requires:** `can_manage_users`. The action appears only when the server has MCP enabled.
+
+The dialog lists that user's connections. You can revoke one, or click **Revoke all**. Viewing and revoking follow the same rule: you can only open the connections of a user whose role has no permission that yours lacks, and only a `superadmin`, or a role with `can_manage_superusers`, can open a superadmin's connections. For any other user the dialog shows **Unable to load connections**.
+
+### What Each Permission Allows
+
+When an assistant asks for access, the approval page lists what it will be able to do. The assistant only gets permissions your role allows; anything else is listed under "Not included" and left out.
+
+| Permission on the approval page | Permission name | Needs these role permissions |
+|---|---|---|
+| Read host details and reporting status | `hosts:read` | `can_view_hosts` |
+| Read installed packages and pending updates | `packages:read` | `can_view_hosts` and `can_view_packages` |
+| Read repository names and configuration status | `repositories:read` | `can_view_hosts` and `can_view_packages` |
+| Preview selected updates and read patch job status | `patching:read` | `can_view_hosts` |
+| Install selected updates on hosts using your patching permissions (changes hosts) | `patching:write` | `can_view_hosts`, `can_view_packages` and `can_manage_patching`, and **Allow patching from AI assistants** switched on |
+| Stay connected for up to 30 days without signing in again | `offline_access` | Any user |
+
+Role permissions are checked again on every request, so removing a permission from a role takes effect for connected assistants immediately. If an assistant later needs a permission it was not given, for example to install updates after only reading, PatchMon tells it which permission is missing, and an assistant that supports this asks the user to approve again in the browser.
+
+Users who are inactive, or who still have to change their password or set up two-factor authentication, cannot approve assistants, and their existing connections stop working.
+
+For a client added from a metadata document, the approval page shows the document's URL, so you can see who published the client's identity. It also shows the address the assistant will receive the access on. If that address is on your own computer (`localhost`, `127.0.0.1` or `[::1]`), the page warns that any program on that computer could receive the access: only approve it if you started the connection yourself.
+
+### When Connections Are Revoked Automatically
+
+PatchMon revokes all of a user's AI assistant connections when:
+
+| Event | Where it happens |
+|---|---|
+| The user is deactivated | **Settings → Users**, edit the user, **Account active** off |
+| The user's role changes | **Settings → Users**, or the user's next SSO sign-in when SSO role sync changes it |
+| The user's password is changed or reset | **My Profile**, or **Reset password** in **Settings → Users** |
+| Two-factor authentication is turned on or off, or backup codes are regenerated | **My Profile → Multi-Factor Authentication** |
+| An administrator resets the user's two-factor authentication | **Settings → Users**, **Reset 2FA** |
+| The user signs out of all other sessions | **My Profile**, **Revoke All Other Sessions** |
+
+The change and the revocation are saved together: if the connections cannot be revoked, the change itself (for example the new password, or the two-factor setting) is not saved either, and the user sees an error. Deactivation and role changes also sign the user out of every session in the same step.
+
+Deleting a user deletes their connections. Each automatic revocation is recorded in the **Audit log** on the AI assistants page. Approving the assistant again creates a new connection.
+
+PatchMon also revokes a connection if the assistant presents the same refresh token twice, which is what a stolen token being reused looks like. The audit log shows **Connection revoked after token reuse**, and the user must approve the assistant again.
+
+For a client added from a metadata document, PatchMon fetches the document again when its cached copy expires. If the new copy is no longer valid (for example it was removed or now lists different rules PatchMon refuses), PatchMon revokes every connection to that client and the audit log shows **Client metadata became invalid**. A brief outage of the host serving the document does not do this; PatchMon keeps using the cached copy.
