@@ -584,6 +584,7 @@ type Querier interface {
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
 	ListHostGroups(ctx context.Context) ([]HostGroup, error)
 	ListHostGroupsWithHostCount(ctx context.Context) ([]ListHostGroupsWithHostCountRow, error)
+	// An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
 	ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error)
 	ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error)
 	ListHostOptions(ctx context.Context, arg ListHostOptionsParams) ([]ListHostOptionsRow, error)
@@ -652,6 +653,8 @@ type Querier interface {
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
 	LockHostForDisruption(ctx context.Context, hostID string) error
+	LockHostForPolicy(ctx context.Context, id string) (bool, error)
+	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
 	LockPatchBatch(ctx context.Context, id string) (int32, error)
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
 	LockVulnHost(ctx context.Context, hostID string) error

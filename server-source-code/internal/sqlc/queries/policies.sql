@@ -114,6 +114,12 @@ DELETE FROM policy_assignments WHERE id = @id AND policy_id = @policy_id;
 -- name: GetPolicyAssignment :one
 SELECT * FROM policy_assignments WHERE id = @id AND policy_id = @policy_id;
 
+-- name: LockHostForPolicy :one
+SELECT EXISTS (SELECT 1 FROM hosts WHERE id = @id FOR KEY SHARE)::BOOLEAN;
+
+-- name: LockHostGroupForPolicy :one
+SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = @id FOR KEY SHARE)::BOOLEAN;
+
 -- name: HostExists :one
 SELECT EXISTS (SELECT 1 FROM hosts WHERE id = @id)::BOOLEAN;
 
@@ -131,12 +137,17 @@ DELETE FROM host_policy_overrides WHERE host_id = @host_id;
 -- name: ListAllHostIDs :many
 SELECT id FROM hosts;
 
+-- An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
 -- name: ListHostIDsForPolicies :many
-SELECT DISTINCT h.id
-FROM policy_assignments pa
-JOIN hosts h ON (pa.target_type = 'host' AND h.id = pa.target_id)
-             OR (pa.target_type = 'group' AND h.id IN (SELECT m.host_id FROM host_group_memberships m WHERE m.host_group_id = pa.target_id))
-WHERE pa.policy_id = ANY(@policy_ids::TEXT[]);
+SELECT h.id FROM hosts h
+WHERE h.id IN (
+    SELECT pa.target_id FROM policy_assignments pa
+    WHERE pa.target_type = 'host' AND pa.policy_id = ANY(@policy_ids::TEXT[])
+    UNION ALL
+    SELECT m.host_id FROM policy_assignments pa
+    JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+    WHERE pa.target_type = 'group' AND pa.policy_id = ANY(@policy_ids::TEXT[])
+);
 
 -- name: ListHostIDsInGroup :many
 SELECT host_id FROM host_group_memberships WHERE host_group_id = @host_group_id;

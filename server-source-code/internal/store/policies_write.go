@@ -9,6 +9,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Policy errors the API maps to status codes.
@@ -192,15 +193,22 @@ func (s *PoliciesStore) ListAssignments(ctx context.Context, policyID string) ([
 	return s.db.DB(ctx).Queries.ListPolicyAssignments(ctx, policyID)
 }
 
-// AddAssignment assigns a policy to a group or host; it reports whether the assignment is new.
+// AddAssignment assigns a policy to a group or host; it reports whether the assignment is new. The
+// target row is locked FOR KEY SHARE, so a concurrent delete waits and its trigger then removes the row.
 func (s *PoliciesStore) AddAssignment(ctx context.Context, policyID, targetType, targetID string) (string, bool, error) {
-	q := s.db.DB(ctx).Queries
-	p, err := s.GetPolicy(ctx, policyID)
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
 	if err != nil {
 		return "", false, err
 	}
-	if p == nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := d.Queries.WithTx(tx)
+	p, err := q.GetPolicy(ctx, policyID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, ErrPolicyNotFound
+	}
+	if err != nil {
+		return "", false, err
 	}
 	if p.IsDefault {
 		return "", false, &DefaultPolicyError{Reason: "The default policy applies to every host that no other policy covers, so it is not assigned"}
@@ -208,9 +216,9 @@ func (s *PoliciesStore) AddAssignment(ctx context.Context, policyID, targetType,
 	var exists bool
 	switch targetType {
 	case "host":
-		exists, err = q.HostExists(ctx, targetID)
+		exists, err = q.LockHostForPolicy(ctx, targetID)
 	case "group":
-		exists, err = q.HostGroupExists(ctx, targetID)
+		exists, err = q.LockHostGroupForPolicy(ctx, targetID)
 	default:
 		return "", false, fmt.Errorf("unknown target type %q", targetType)
 	}
@@ -224,7 +232,7 @@ func (s *PoliciesStore) AddAssignment(ctx context.Context, policyID, targetType,
 	if err != nil {
 		return "", false, err
 	}
-	return row.ID, row.Created, nil
+	return row.ID, row.Created, tx.Commit(ctx)
 }
 
 // GetAssignment returns one assignment of a policy, or nil.
@@ -247,15 +255,12 @@ func (s *PoliciesStore) RemoveAssignment(ctx context.Context, policyID, id strin
 
 // SetHostOverride stores a host's override document, replacing any earlier one.
 func (s *PoliciesStore) SetHostOverride(ctx context.Context, hostID string, settings []byte) error {
-	q := s.db.DB(ctx).Queries
-	exists, err := q.HostExists(ctx, hostID)
-	if err != nil {
-		return err
-	}
-	if !exists {
+	err := s.db.DB(ctx).Queries.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: settings})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 		return ErrPolicyHostNotFound
 	}
-	return q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: settings})
+	return err
 }
 
 // DeleteHostOverride removes a host's override; it reports whether there was one.

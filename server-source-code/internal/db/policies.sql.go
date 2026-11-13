@@ -337,13 +337,18 @@ func (q *Queries) ListAllHostIDs(ctx context.Context) ([]string, error) {
 }
 
 const listHostIDsForPolicies = `-- name: ListHostIDsForPolicies :many
-SELECT DISTINCT h.id
-FROM policy_assignments pa
-JOIN hosts h ON (pa.target_type = 'host' AND h.id = pa.target_id)
-             OR (pa.target_type = 'group' AND h.id IN (SELECT m.host_id FROM host_group_memberships m WHERE m.host_group_id = pa.target_id))
-WHERE pa.policy_id = ANY($1::TEXT[])
+SELECT h.id FROM hosts h
+WHERE h.id IN (
+    SELECT pa.target_id FROM policy_assignments pa
+    WHERE pa.target_type = 'host' AND pa.policy_id = ANY($1::TEXT[])
+    UNION ALL
+    SELECT m.host_id FROM policy_assignments pa
+    JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+    WHERE pa.target_type = 'group' AND pa.policy_id = ANY($1::TEXT[])
+)
 `
 
+// An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
 func (q *Queries) ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error) {
 	rows, err := q.db.Query(ctx, listHostIDsForPolicies, policyIds)
 	if err != nil {
@@ -514,6 +519,28 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]P
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockHostForPolicy = `-- name: LockHostForPolicy :one
+SELECT EXISTS (SELECT 1 FROM hosts WHERE id = $1 FOR KEY SHARE)::BOOLEAN
+`
+
+func (q *Queries) LockHostForPolicy(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, lockHostForPolicy, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const lockHostGroupForPolicy = `-- name: LockHostGroupForPolicy :one
+SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = $1 FOR KEY SHARE)::BOOLEAN
+`
+
+func (q *Queries) LockHostGroupForPolicy(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, lockHostGroupForPolicy, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const nextPolicyPriority = `-- name: NextPolicyPriority :one
