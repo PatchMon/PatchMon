@@ -48,6 +48,8 @@ type ScheduleSettings struct {
 	Approval       string  `json:"approval"`
 	PatchDelayType string  `json:"patch_delay_type"`
 	FixedTimeUTC   *string `json:"fixed_time_utc"`
+	MaxConcurrent  int32   `json:"max_concurrent"`
+	StaggerSeconds int32   `json:"stagger_seconds"`
 }
 
 // RebootSettings is the effective reboot behaviour after a patch run.
@@ -227,6 +229,8 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	val(f, "schedule.approval", &e.Schedule.Approval, "auto", func(s *Settings) *string { return s.schedule().Approval })
 	val(f, "schedule.patch_delay_type", &e.Schedule.PatchDelayType, "immediate", func(s *Settings) *string { return s.schedule().PatchDelayType })
 	opt(f, "schedule.fixed_time_utc", &e.Schedule.FixedTimeUTC, func(s *Settings) *string { return s.schedule().FixedTimeUTC })
+	val(f, "schedule.max_concurrent", &e.Schedule.MaxConcurrent, DefaultMaxConcurrent, func(s *Settings) *int32 { return s.schedule().MaxConcurrent })
+	val(f, "schedule.stagger_seconds", &e.Schedule.StaggerSeconds, 0, func(s *Settings) *int32 { return s.schedule().StaggerSeconds })
 
 	val(f, "reboot.reboot_policy", &e.Reboot.RebootPolicy, "never", func(s *Settings) *string { return s.reboot().RebootPolicy })
 	val(f, "reboot.wait_minutes", &e.Reboot.WaitMinutes, 0, func(s *Settings) *int32 { return s.reboot().WaitMinutes })

@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -10,26 +9,34 @@ import (
 )
 
 // CreatePolicyRun creates and queues a patch_all run for a policy schedule, through the same path as a
-// manual trigger. ctx must carry the run's context; it returns policysched.ErrOpenRun when the host is busy.
+// manual trigger. ctx must carry the run's context. It returns policysched.ErrOpenRun when the host is
+// busy and a *policysched.RefusedError when the run is refused for a reason a retry will not fix.
 func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.Run) (string, error) {
 	host, err := h.hosts.GetByID(ctx, run.HostID)
 	if err != nil {
 		return "", err
 	}
 	if host == nil {
-		return "", errors.New("host not found")
+		return "", &policysched.RefusedError{Reason: "host not found"}
 	}
 	body := triggerBody{PatchType: "patch_all", RebootPolicy: run.RebootPolicy, PendingApproval: run.PendingApproval}
 	if e := body.validate(); e != nil {
-		return "", fmt.Errorf("policy run: %v", e.Body["error"])
+		return "", &policysched.RefusedError{Reason: runRequestErrorMessage(e)}
 	}
-	out, e := h.createRun(ctx, host, &body, nil, 0, runOrigin{contextHost: run.ContextHost,
-		fixed: &fixedRunTiming{delay: run.Delay, policyName: run.PolicyName, snapshot: run.Snapshot()}})
+	var batchID *string
+	if run.BatchID != "" {
+		batchID = &run.BatchID
+	}
+	out, e := h.createRun(ctx, host, &body, batchID, run.Stagger, runOrigin{contextHost: run.ContextHost,
+		fixed: &fixedRunTiming{runID: run.RunID, delay: run.Delay, policyName: run.PolicyName, snapshot: run.Snapshot()}})
 	if e != nil {
-		if e.Status == http.StatusConflict {
+		switch {
+		case e.Status == http.StatusConflict:
 			return "", policysched.ErrOpenRun
+		case e.Status >= 400 && e.Status < 500:
+			return "", &policysched.RefusedError{Reason: runRequestErrorMessage(e)}
 		}
-		return "", fmt.Errorf("policy run refused (%d): %v", e.Status, e.Body["error"])
+		return "", fmt.Errorf("policy run failed (%d): %s", e.Status, runRequestErrorMessage(e))
 	}
 	return out.PatchRunID, nil
 }

@@ -2,11 +2,14 @@ package policysched_test
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -22,11 +25,12 @@ type fixture struct {
 	mu   sync.Mutex
 	runs []policysched.Run
 	busy map[string]bool
+	fail func(r policysched.Run) error
 }
 
 func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, d: pgtest.OpenEmpty(t), busy: map[string]bool{}}
-	f.ctx = hostctx.WithDB(context.Background(), f.d)
+	f.ctx = context.Background()
 	return f
 }
 
@@ -35,6 +39,15 @@ func (f *fixture) exec(sql string, args ...any) {
 	if _, err := f.d.Exec(f.ctx, sql, args...); err != nil {
 		f.t.Fatalf("%s: %v", sql, err)
 	}
+}
+
+func (f *fixture) count(sql string, args ...any) int {
+	f.t.Helper()
+	var n int
+	if err := f.d.RawQueryRow(f.ctx, sql, args...).Scan(&n); err != nil {
+		f.t.Fatalf("%s: %v", sql, err)
+	}
+	return n
 }
 
 func (f *fixture) host(id string, perms string) {
@@ -65,24 +78,31 @@ func (f *fixture) updates(hostID string, n int, security bool) {
 	}
 }
 
-func (f *fixture) deps(now time.Time) policysched.Deps {
-	return policysched.Deps{
-		Now: func() time.Time { return now },
-		CreateRun: func(_ context.Context, r policysched.Run) (string, error) {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.busy[r.HostID] {
-				return "", policysched.ErrOpenRun
-			}
-			f.runs = append(f.runs, r)
-			id := "run-" + r.HostID + "-" + time.Now().Format("150405.000000000")
-			if _, err := f.d.Exec(context.Background(), `INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, policy_snapshot, updated_at)
-			    VALUES ($1, $2, $1, 'patch_all', 'queued', $3, NOW())`, id, r.HostID, r.Snapshot()); err != nil {
-				return "", err
-			}
-			return id, nil
-		},
+func (f *fixture) createRun(_ context.Context, r policysched.Run) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.busy[r.HostID] {
+		return "", policysched.ErrOpenRun
 	}
+	if f.fail != nil {
+		if err := f.fail(r); err != nil {
+			return "", err
+		}
+	}
+	var batch any
+	if r.BatchID != "" {
+		batch = r.BatchID
+	}
+	if _, err := f.d.Exec(context.Background(), `INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, policy_snapshot, batch_id, updated_at)
+	    VALUES ($1, $2, $1, 'patch_all', 'queued', $3, $4, NOW())`, r.RunID, r.HostID, r.Snapshot(), batch); err != nil {
+		return "", err
+	}
+	f.runs = append(f.runs, r)
+	return r.RunID, nil
+}
+
+func (f *fixture) deps(now time.Time) policysched.Deps {
+	return policysched.Deps{Now: func() time.Time { return now }, CreateRun: f.createRun}
 }
 
 func (f *fixture) sweep(now time.Time, contextHost, only string) policysched.Result {
@@ -104,36 +124,71 @@ func (f *fixture) take() []policysched.Run {
 
 const daily0200 = `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC"}}`
 
+var window = time.Date(2026, 6, 1, 2, 10, 0, 0, time.UTC)
+
 func TestRecurringFiresOncePerWindow(t *testing.T) {
 	f := newFixture(t)
 	f.host("h1", "")
 	f.host("h2", "")
 	f.policy("nightly", daily0200, "h1", "h2")
-	at := time.Date(2026, 6, 1, 2, 10, 0, 0, time.UTC)
 
-	if res := f.sweep(at.Add(-15*time.Minute), "", ""); res.Created != 0 {
+	if res := f.sweep(window.Add(-15*time.Minute), "", ""); res.Created != 0 {
 		t.Fatalf("fired before the window: %+v", res)
 	}
-	res := f.sweep(at, "", "")
+	res := f.sweep(window, "", "")
 	runs := f.take()
 	if res.Fired != 1 || len(runs) != 2 || runs[0].FireAt == nil || !runs[0].FireAt.Equal(time.Date(2026, 6, 1, 2, 0, 0, 0, time.UTC)) {
 		t.Fatalf("first sweep in the window: %+v %+v", res, runs)
 	}
-	if runs[0].PolicyID != "nightly" || runs[0].Trigger != "recurring" || runs[0].RebootPolicy != "never" || runs[0].PendingApproval {
+	if runs[0].PolicyID != "nightly" || runs[0].Trigger != "recurring" || runs[0].RebootPolicy != "never" || runs[0].PendingApproval || runs[0].BatchID == "" {
 		t.Errorf("run %+v", runs[0])
 	}
-	for _, again := range []time.Time{at, at.Add(time.Minute), at.Add(40 * time.Minute)} {
+	f.exec(`UPDATE patch_runs SET status = 'completed'`)
+	for _, again := range []time.Time{window, window.Add(time.Minute), window.Add(40 * time.Minute)} {
 		if res := f.sweep(again, "", ""); res.Created != 0 || res.Fired != 0 {
-			t.Errorf("sweep at %v fired again: %+v", again, res)
+			t.Errorf("sweep at %v fired again after the hosts finished: %+v", again, res)
 		}
 	}
-	var fires int
-	if err := f.d.RawQueryRow(f.ctx, `SELECT count(*) FROM policy_fires WHERE policy_id = 'nightly'`).Scan(&fires); err != nil || fires != 1 {
-		t.Errorf("policy_fires rows = %d %v", fires, err)
+	if n := f.count(`SELECT count(*) FROM policy_fires WHERE policy_id = 'nightly'`); n != 1 {
+		t.Errorf("policy_fires rows = %d", n)
 	}
-	f.exec(`UPDATE patch_runs SET status = 'completed'`)
-	if res := f.sweep(at.Add(24*time.Hour), "", ""); res.Created != 2 {
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = 'policy_fired' AND details::jsonb ->> 'host_count' = '2'`); n != 1 {
+		t.Errorf("policy_fired audit rows = %d", n)
+	}
+	if res := f.sweep(window.Add(24*time.Hour), "", ""); res.Created != 2 {
 		t.Errorf("next day: %+v", res)
+	}
+}
+
+func TestWindowBatchesHostsWithTheirLimitAndStagger(t *testing.T) {
+	f := newFixture(t)
+	var hosts []string
+	for _, h := range []string{"a", "b", "c"} {
+		f.host(h, "")
+		hosts = append(hosts, h)
+	}
+	f.policy("nightly", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","max_concurrent":2,"stagger_seconds":60}}`, hosts...)
+	f.busy["c"] = true
+	f.sweep(window, "", "")
+	runs := f.take()
+	if len(runs) != 2 || runs[0].Stagger != 0 || runs[1].Stagger != time.Minute || runs[0].BatchID != runs[1].BatchID {
+		t.Fatalf("runs %+v", runs)
+	}
+	var maxC, stagger int
+	if err := f.d.RawQueryRow(f.ctx, `SELECT max_concurrent, stagger_seconds FROM patch_batches WHERE id = $1`, runs[0].BatchID).Scan(&maxC, &stagger); err != nil || maxC != 2 || stagger != 60 {
+		t.Errorf("batch %d %d %v", maxC, stagger, err)
+	}
+	if n := f.count(`SELECT count(*) FROM policy_fires WHERE batch_id = $1`, runs[0].BatchID); n != 1 {
+		t.Errorf("the fire does not name its batch")
+	}
+	delete(f.busy, "c")
+	f.sweep(window.Add(5*time.Minute), "", "")
+	late := f.take()
+	if len(late) != 1 || late[0].HostID != "c" || late[0].BatchID != runs[0].BatchID || late[0].Stagger != 3*time.Minute {
+		t.Errorf("a host busy at the start is picked up later in the same window and batch: %+v", late)
+	}
+	if res := f.sweep(window.Add(61*time.Minute), "", ""); res.Created != 0 {
+		t.Errorf("after the window: %+v", res)
 	}
 }
 
@@ -141,21 +196,19 @@ func TestOneSweepAtATimePerContext(t *testing.T) {
 	f := newFixture(t)
 	f.host("h1", "")
 	f.policy("nightly", daily0200, "h1")
-	tx, err := f.d.Begin(f.ctx)
-	if err != nil {
-		t.Fatal(err)
+	f.exec(`INSERT INTO policy_scheduler_leases (name, holder, expires_at) VALUES ('sweep', 'other', NOW() + INTERVAL '1 minute')`)
+	if res := f.sweep(window, "", ""); res.Locked || res.Created != 0 {
+		t.Fatalf("a second process swept while the first held the lease: %+v", res)
 	}
-	defer func() { _ = tx.Rollback(f.ctx) }()
-	var got bool
-	if err := tx.QueryRow(f.ctx, `SELECT pg_try_advisory_xact_lock(hashtext('policy-scheduler'))`).Scan(&got); err != nil || !got {
-		t.Fatalf("could not take the lock: %v", err)
+	if res := f.sweep(window, "", "h1"); !res.Locked {
+		t.Errorf("the report hook uses its own per-host lease: %+v", res)
 	}
-	if res := f.sweep(time.Date(2026, 6, 1, 2, 5, 0, 0, time.UTC), "", ""); res.Locked || res.Created != 0 {
-		t.Fatalf("a second process swept while the first held the lock: %+v", res)
+	f.exec(`UPDATE policy_scheduler_leases SET expires_at = NOW() - INTERVAL '1 second' WHERE name = 'sweep'`)
+	if res := f.sweep(window, "", ""); !res.Locked || res.Created != 1 {
+		t.Fatalf("an expired lease must not block: %+v", res)
 	}
-	_ = tx.Rollback(f.ctx)
-	if res := f.sweep(time.Date(2026, 6, 1, 2, 5, 0, 0, time.UTC), "", ""); !res.Locked || res.Created != 1 {
-		t.Fatalf("after the lock was released: %+v", res)
+	if n := f.count(`SELECT count(*) FROM policy_scheduler_leases`); n != 0 {
+		t.Errorf("leases left behind: %d", n)
 	}
 }
 
@@ -181,51 +234,61 @@ func TestContextsAreSweptSeparately(t *testing.T) {
 	if rb.Created != 0 || len(runsB) != 0 {
 		t.Errorf("context B's 05:00 window must not fire at 02:05, or pick up A's policy: %+v %+v", rb, runsB)
 	}
-	var fires int
-	if err := b.d.RawQueryRow(b.ctx, `SELECT count(*) FROM policy_fires`).Scan(&fires); err != nil || fires != 0 {
-		t.Errorf("fires in B's database: %d %v", fires, err)
+	if n := b.count(`SELECT count(*) FROM policy_fires`); n != 0 {
+		t.Errorf("fires in B's database: %d", n)
+	}
+	if n := a.count(`SELECT count(*) FROM audit_logs WHERE event = 'policy_fired' AND details::jsonb ->> 'context' = 'a.example.com'`); n != 1 {
+		t.Errorf("audit in A's database names A: %d", n)
 	}
 }
 
-func TestOnAvailable(t *testing.T) {
+func TestOnAvailableFiresOnNewUpdatesAndBacksOff(t *testing.T) {
 	f := newFixture(t)
-	for _, h := range []string{"now", "later", "clean", "secure", "recent"} {
+	for _, h := range []string{"now", "later", "clean", "secure", "new"} {
 		f.host(h, "")
 	}
-	f.policy("instant", `{"version":1,"schedule":{"trigger":"on_available"}}`, "now", "clean", "recent")
+	f.exec(`UPDATE hosts SET status = 'pending' WHERE id = 'new'`)
+	f.policy("instant", `{"version":1,"schedule":{"trigger":"on_available"}}`, "now", "clean", "new")
 	f.policy("delayed", `{"version":1,"schedule":{"trigger":"on_available_delay","delay_minutes":30}}`, "later")
 	f.policy("security", `{"version":1,"schedule":{"trigger":"on_available","scope":"security"}}`, "secure")
 	f.updates("now", 2, false)
 	f.updates("later", 1, false)
 	f.updates("secure", 1, true)
-	f.updates("recent", 1, false)
-	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, policy_snapshot, created_at, updated_at)
-	        VALUES ('r-recent', 'recent', 'j', 'patch_all', 'completed', '{"source":"policy"}', NOW() - INTERVAL '10 minutes', NOW())`)
+	f.updates("new", 1, false)
+	t0 := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
 
-	res := f.sweep(time.Now(), "", "")
+	res := f.sweep(t0, "", "")
 	got := map[string]policysched.Run{}
 	for _, r := range f.take() {
 		got[r.HostID] = r
 	}
-	if len(got) != 2 || got["now"].Delay != 0 || got["later"].Delay != 30*time.Minute {
+	if len(got) != 2 || got["now"].Delay != 0 || got["later"].Delay != 30*time.Minute || got["now"].Fingerprint == "" {
 		t.Fatalf("runs %+v (result %+v)", got, res)
 	}
 	if res.Skipped != 1 {
 		t.Errorf("a security-only scope must be skipped until runs can be limited to security updates: %+v", res)
 	}
-	if again := f.sweep(time.Now(), "", ""); again.Created != 0 {
+	if again := f.sweep(t0.Add(time.Minute), "", ""); again.Created != 0 {
 		t.Errorf("hosts with a queued policy run were queued again: %+v", again)
 	}
-	f.exec(`UPDATE patch_runs SET status = 'completed' WHERE host_id IN ('now', 'later')`)
-	if again := f.sweep(time.Now(), "", ""); again.Created != 0 {
-		t.Errorf("hosts were queued again within the cooldown and before a new report: %+v", again)
+	f.exec(`UPDATE patch_runs SET status = 'failed'`)
+	f.exec(`UPDATE hosts SET last_update = NOW()`)
+	if again := f.sweep(t0.Add(30*time.Minute), "", ""); again.Created != 0 {
+		t.Errorf("the same pending updates were retried inside the back-off, after a ping: %+v", again)
 	}
-	f.exec(`UPDATE hosts SET last_update = NOW() + INTERVAL '1 second' WHERE id = 'now'`)
-	if again := f.sweep(time.Now().Add(2*time.Second), "", ""); again.Created != 0 {
-		t.Errorf("a new report inside the cooldown must not queue another run: %+v", again)
+	if again := f.sweep(t0.Add(policysched.RetryBase+time.Minute), "", ""); again.Created != 2 {
+		t.Errorf("after the back-off the same updates are tried once more: %+v", again)
 	}
-	if again := f.sweep(time.Now().Add(policysched.OnAvailableCooldown+time.Minute), "", ""); again.Created != 1 {
-		t.Errorf("after the cooldown, only the host that reported again is queued: %+v", again)
+	f.exec(`UPDATE patch_runs SET status = 'failed'`)
+	if again := f.sweep(t0.Add(2*policysched.RetryBase+2*time.Minute), "", ""); again.Created != 0 {
+		t.Errorf("the second retry waits twice as long: %+v", again)
+	}
+	f.exec(`UPDATE host_packages SET available_version = '3' WHERE host_id = 'now'`)
+	if again := f.sweep(t0.Add(2*policysched.RetryBase+3*time.Minute), "", ""); again.Created != 1 {
+		t.Errorf("new pending updates fire at once: %+v", again)
+	}
+	if got := policysched.RetryAfter(10); got != policysched.RetryMax {
+		t.Errorf("RetryAfter(10) = %v", got)
 	}
 }
 
@@ -283,5 +346,176 @@ func TestReportHookChecksOneHostAndOnlyOnAvailable(t *testing.T) {
 	f.sweep(time.Date(2026, 6, 1, 2, 5, 0, 0, time.UTC), "", "h3")
 	if runs := f.take(); len(runs) != 0 {
 		t.Errorf("the report hook must not fire recurring windows: %+v", runs)
+	}
+}
+
+func TestRefusedRunsAreNotRetriedEveryMinute(t *testing.T) {
+	f := newFixture(t)
+	f.host("w", "")
+	f.host("a", "")
+	f.policy("nightly", daily0200, "w")
+	f.policy("instant", `{"version":1,"schedule":{"trigger":"on_available"}}`, "a")
+	f.updates("a", 1, false)
+	calls := map[string]int{}
+	f.fail = func(r policysched.Run) error {
+		calls[r.HostID]++
+		return &policysched.RefusedError{Reason: "licence"}
+	}
+	for i := range 5 {
+		f.sweep(window.Add(time.Duration(i)*time.Minute), "", "")
+	}
+	if calls["w"] != 1 || calls["a"] != 1 {
+		t.Errorf("refused hosts were retried: %v", calls)
+	}
+	if n := f.count(`SELECT count(*) FROM policy_fire_hosts WHERE host_id = 'w' AND refusal = 'licence'`); n != 1 {
+		t.Errorf("the window refusal is not recorded")
+	}
+	if n := f.count(`SELECT count(*) FROM policy_host_triggers WHERE host_id = 'a' AND refusal = 'licence'`); n != 1 {
+		t.Errorf("the on-available refusal is not recorded")
+	}
+	f.sweep(window.Add(policysched.RetryBase+time.Minute), "", "")
+	if calls["a"] != 2 {
+		t.Errorf("the on-available host tries again after the back-off: %v", calls)
+	}
+}
+
+func TestFailuresAndCancellationLeaveOneRunPerHostPerFire(t *testing.T) {
+	f := newFixture(t)
+	hosts := []string{"h1", "h2", "h3", "h4"}
+	for _, h := range hosts {
+		f.host(h, "")
+	}
+	f.policy("nightly", daily0200, hosts...)
+
+	f.fail = func(r policysched.Run) error {
+		if r.HostID == "h2" {
+			return errors.New("queue is down")
+		}
+		return nil
+	}
+	res := f.sweep(window, "", "")
+	if res.Created != 3 || res.Failures != 1 {
+		t.Fatalf("enqueue failure: %+v", res)
+	}
+	f.fail = nil
+	if res := f.sweep(window.Add(time.Minute), "", ""); res.Created != 1 {
+		t.Fatalf("the failed host is retried in the window: %+v", res)
+	}
+
+	f.exec(`UPDATE patch_runs SET status = 'completed'`)
+	next := window.Add(24 * time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	f.fail = func(policysched.Run) error {
+		calls++
+		if calls == 2 {
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	}
+	if _, err := policysched.Sweep(ctx, f.d, "", "", f.deps(next)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled sweep returned %v", err)
+	}
+	f.fail = nil
+	f.sweep(next.Add(time.Minute), "", "")
+	f.sweep(next.Add(2*time.Minute), "", "")
+	for _, h := range hosts {
+		if n := f.count(`SELECT count(*) FROM patch_runs WHERE host_id = $1 AND policy_snapshot ->> 'fire_at' = '2026-06-02T02:00:00Z'`, h); n != 1 {
+			t.Errorf("%s has %d runs for the cancelled fire", h, n)
+		}
+	}
+
+	f.exec(`UPDATE patch_runs SET status = 'completed'`)
+	third := next.Add(24 * time.Hour)
+	calls = 0
+	f.fail = func(policysched.Run) error {
+		calls++
+		if calls == 2 {
+			if _, err := f.d.Exec(context.Background(), `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+			    WHERE datname = current_database() AND pid <> pg_backend_pid()`); err != nil {
+				t.Errorf("terminate: %v", err)
+			}
+		}
+		return nil
+	}
+	_, _ = policysched.Sweep(context.Background(), f.d, "", "", f.deps(third))
+	f.fail = nil
+	f.sweep(third.Add(time.Minute), "", "")
+	f.sweep(third.Add(3*time.Minute), "", "")
+	for _, h := range hosts {
+		if n := f.count(`SELECT count(*) FROM patch_runs WHERE host_id = $1 AND policy_snapshot ->> 'fire_at' = '2026-06-03T02:00:00Z'`, h); n != 1 {
+			t.Errorf("%s has %d runs after its connections were terminated", h, n)
+		}
+	}
+}
+
+func TestStaleClaimsAreRetakenAndFreshOnesAreNot(t *testing.T) {
+	f := newFixture(t)
+	f.host("dead", "")
+	f.host("fresh", "")
+	f.policy("nightly", daily0200, "dead", "fresh")
+	fire := time.Date(2026, 6, 1, 2, 0, 0, 0, time.UTC)
+	f.exec(`INSERT INTO policy_fires (policy_id, fire_at) VALUES ('nightly', $1)`, fire)
+	f.exec(`INSERT INTO policy_fire_hosts (policy_id, fire_at, host_id, patch_run_id, claimed_at) VALUES
+	        ('nightly', $1, 'dead', 'never-created', $2), ('nightly', $1, 'fresh', 'in-flight', $3)`,
+		fire, window.Add(-5*time.Minute), window.Add(-30*time.Second))
+	f.sweep(window, "", "")
+	runs := f.take()
+	if len(runs) != 1 || runs[0].HostID != "dead" {
+		t.Errorf("runs %+v", runs)
+	}
+}
+
+func TestSweepNeedsOnlyOneConnection(t *testing.T) {
+	d, err := database.NewFromURL(context.Background(), pgtest.URL(t), 1, 1, &config.Config{DBConnectTimeout: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	f := &fixture{t: t, d: d, ctx: context.Background(), busy: map[string]bool{}}
+	t.Cleanup(func() {
+		_, _ = d.Exec(context.Background(), `DELETE FROM hosts WHERE id = 'solo'`)
+		_, _ = d.Exec(context.Background(), `DELETE FROM policies WHERE id = 'solo'`)
+	})
+	f.host("solo", "")
+	f.policy("solo", daily0200, "solo")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := policysched.Sweep(ctx, d, "", "", f.deps(window))
+	if err != nil || res.Created != 1 {
+		t.Fatalf("a one-connection pool: %+v %v", res, err)
+	}
+}
+
+func TestSweepCostAtFiveThousandHosts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow")
+	}
+	f := newFixture(t)
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
+	        SELECT 'h' || i, 'h' || i, 'linux', '1', NOW(), 'h' || i, 'h' || i FROM generate_series(1, 5000) i`)
+	f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'g', NOW())`)
+	f.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) SELECT 'm' || i, 'h' || i, 'g' FROM generate_series(1, 5000) i`)
+	f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('p', 'p', 10, '{"version":1,"schedule":{"trigger":"on_available"}}')`)
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('p', 'group', 'g')`)
+	f.exec(`INSERT INTO packages (id, name, updated_at) SELECT 'p' || i, 'p' || i, NOW() FROM generate_series(1, 20) i`)
+	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update)
+	        SELECT 'hp' || h || '-' || p, 'h' || h, 'p' || p, '1', '2', p <= 3 FROM generate_series(1, 5000) h, generate_series(1, 20) p`)
+	start := time.Now()
+	first := f.sweep(window, "", "")
+	firstTook := time.Since(start)
+	start = time.Now()
+	idle := f.sweep(window.Add(time.Minute), "", "")
+	idleTook := time.Since(start)
+	t.Logf("5000 hosts: first sweep created %d in %v; idle sweep %v", first.Created, firstTook, idleTook)
+	if first.Created != 5000 || idle.Created != 0 {
+		t.Errorf("first %+v idle %+v", first, idle)
+	}
+	if idleTook > 5*time.Second {
+		t.Errorf("an idle sweep of 5000 hosts took %v", idleTook)
+	}
+	if !strings.Contains(f.take()[0].BatchID, "-") {
+		t.Error("on-available runs share the policy's batch")
 	}
 }

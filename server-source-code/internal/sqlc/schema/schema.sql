@@ -1325,7 +1325,35 @@ CREATE TABLE IF NOT EXISTS policy_fires (
     fire_at TIMESTAMP(3) NOT NULL,
     rollout_id TEXT REFERENCES rollouts(id) ON DELETE SET NULL,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    batch_id TEXT REFERENCES patch_batches(id) ON DELETE SET NULL,
     PRIMARY KEY (policy_id, fire_at)
+);
+
+CREATE TABLE IF NOT EXISTS policy_fire_hosts (
+    policy_id TEXT NOT NULL,
+    fire_at TIMESTAMP(3) NOT NULL,
+    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    patch_run_id TEXT,
+    refusal TEXT,
+    claimed_at TIMESTAMP(3) NOT NULL,
+    PRIMARY KEY (policy_id, fire_at, host_id),
+    FOREIGN KEY (policy_id, fire_at) REFERENCES policy_fires(policy_id, fire_at) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS policy_host_triggers (
+    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+    policy_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    attempted_at TIMESTAMP(3) NOT NULL,
+    patch_run_id TEXT,
+    refusal TEXT
+);
+
+CREATE TABLE IF NOT EXISTS policy_scheduler_leases (
+    name TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    expires_at TIMESTAMP(3) NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS policy_upgrade_notes (

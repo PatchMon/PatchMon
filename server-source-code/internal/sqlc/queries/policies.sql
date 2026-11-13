@@ -154,12 +154,17 @@ SELECT host_id FROM host_group_memberships WHERE host_group_id = @host_group_id;
 
 -- Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 -- name: ListPolicyScheduleLayers :many
-SELECT h.id AS host_id, h.agent_permissions,
+SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status,
        COALESCE(o.settings, '{}'::jsonb) AS override_settings,
        COALESCE(w.id, '')::TEXT AS policy_id, COALESCE(w.name, '')::TEXT AS policy_name,
-       COALESCE(w.settings, '{}'::jsonb) AS policy_settings, COALESCE(w.target_type, '')::TEXT AS target_type
+       COALESCE(w.settings, '{}'::jsonb) AS policy_settings, COALESCE(w.target_type, '')::TEXT AS target_type,
+       (EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = h.id
+                AND pr.status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval'))
+        OR EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = h.id AND hr.status IN ('queued', 'sent', 'rebooting')))::BOOLEAN AS busy,
+       t.fingerprint AS trigger_fingerprint, t.attempts AS trigger_attempts, t.attempted_at AS trigger_attempted_at
 FROM hosts h
 LEFT JOIN host_policy_overrides o ON o.host_id = h.id
+LEFT JOIN policy_host_triggers t ON t.host_id = h.id
 LEFT JOIN LATERAL (
     SELECT p.id, p.name, p.settings, pa.target_type
     FROM policy_assignments pa
@@ -171,7 +176,7 @@ LEFT JOIN LATERAL (
     ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
     LIMIT 1
 ) w ON true
-WHERE sqlc.narg(only_host)::TEXT IS NULL OR h.id = sqlc.narg(only_host)::TEXT
+WHERE sqlc.narg(host_ids)::TEXT[] IS NULL OR h.id = ANY(sqlc.narg(host_ids)::TEXT[])
 ORDER BY h.id;
 
 -- name: GetDefaultPolicySettings :one
@@ -180,26 +185,75 @@ SELECT id, name, settings FROM policies WHERE is_default;
 -- name: ListPolicyIDsWithRings :many
 SELECT DISTINCT policy_id FROM rollout_rings;
 
+-- name: ClaimPolicySchedulerLease :one
+INSERT INTO policy_scheduler_leases (name, holder, expires_at)
+VALUES (@name, @holder, CURRENT_TIMESTAMP + make_interval(secs => @ttl_seconds::FLOAT8))
+ON CONFLICT (name) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+WHERE policy_scheduler_leases.expires_at < CURRENT_TIMESTAMP
+RETURNING holder;
+
+-- name: ReleasePolicySchedulerLease :exec
+DELETE FROM policy_scheduler_leases WHERE name = @name AND holder = @holder;
+
+-- name: ListHostUpdateFingerprints :many
+SELECT host_id,
+       COUNT(*)::INTEGER AS updates,
+       COUNT(*) FILTER (WHERE is_security_update)::INTEGER AS security_updates,
+       md5(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id))::TEXT AS fingerprint
+FROM host_packages
+WHERE needs_update AND host_id = ANY(@host_ids::TEXT[])
+GROUP BY host_id;
+
+-- name: EnsurePolicyPatchBatch :exec
+INSERT INTO patch_batches (id, max_concurrent, stagger_seconds) VALUES (@id, @max_concurrent, @stagger_seconds)
+ON CONFLICT (id) DO UPDATE SET max_concurrent = EXCLUDED.max_concurrent, stagger_seconds = EXCLUDED.stagger_seconds;
+
 -- name: InsertPolicyFire :execrows
-INSERT INTO policy_fires (policy_id, fire_at) VALUES (@policy_id, @fire_at) ON CONFLICT DO NOTHING;
+INSERT INTO policy_fires (policy_id, fire_at, batch_id) VALUES (@policy_id, @fire_at, @batch_id) ON CONFLICT DO NOTHING;
 
--- name: TryPolicySchedulerLock :one
-SELECT pg_try_advisory_xact_lock(hashtext('policy-scheduler'));
+-- A claim older than stale_before whose run was never created was left by a sweep that died.
+-- name: ListPolicyFireCoveredHosts :many
+SELECT c.host_id FROM policy_fire_hosts c
+WHERE c.policy_id = @policy_id AND c.fire_at = @fire_at
+  AND (c.refusal IS NOT NULL OR c.claimed_at >= @stale_before
+       OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id));
 
--- name: GetHostUpdateCounts :one
-SELECT COUNT(*) FILTER (WHERE needs_update)::INTEGER AS updates,
-       COUNT(*) FILTER (WHERE needs_update AND is_security_update)::INTEGER AS security_updates
-FROM host_packages WHERE host_id = @host_id;
+-- name: ClaimPolicyFireHost :execrows
+INSERT INTO policy_fire_hosts AS c (policy_id, fire_at, host_id, patch_run_id, claimed_at)
+VALUES (@policy_id, @fire_at, @host_id, @patch_run_id, @now)
+ON CONFLICT (policy_id, fire_at, host_id) DO UPDATE
+SET patch_run_id = EXCLUDED.patch_run_id, claimed_at = EXCLUDED.claimed_at, refusal = NULL
+WHERE c.refusal IS NULL AND c.claimed_at < @stale_before
+  AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id);
 
--- name: HostHasOpenPatchWork :one
-SELECT (EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = @host_id::TEXT
-                AND pr.status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval'))
-        OR EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = @host_id::TEXT AND hr.status IN ('queued', 'sent', 'rebooting')))::BOOLEAN;
+-- name: ReleasePolicyFireHost :exec
+DELETE FROM policy_fire_hosts
+WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND patch_run_id = @patch_run_id;
 
--- name: HostHasRecentPolicyRun :one
-SELECT EXISTS (
-    SELECT 1 FROM patch_runs r JOIN hosts h ON h.id = r.host_id
-    WHERE r.host_id = @host_id
-      AND r.policy_snapshot ->> 'source' = 'policy'
-      AND (r.created_at > h.last_update OR r.created_at > @since)
-)::BOOLEAN;
+-- name: RefusePolicyFireHost :exec
+UPDATE policy_fire_hosts SET refusal = @refusal, patch_run_id = NULL
+WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND patch_run_id = @patch_run_id;
+
+-- Compare and swap: the claim only succeeds if the row is still what the sweep read.
+-- name: ClaimPolicyHostTrigger :execrows
+INSERT INTO policy_host_triggers AS t (host_id, policy_id, fingerprint, attempts, attempted_at, patch_run_id)
+VALUES (@host_id, @policy_id, @fingerprint, 1, @now, @patch_run_id)
+ON CONFLICT (host_id) DO UPDATE
+SET policy_id = EXCLUDED.policy_id,
+    attempts = CASE WHEN t.fingerprint = EXCLUDED.fingerprint THEN t.attempts + 1 ELSE 1 END,
+    fingerprint = EXCLUDED.fingerprint, attempted_at = EXCLUDED.attempted_at,
+    patch_run_id = EXCLUDED.patch_run_id, refusal = NULL
+WHERE t.fingerprint IS NOT DISTINCT FROM sqlc.narg(seen_fingerprint)::TEXT
+  AND t.attempted_at IS NOT DISTINCT FROM sqlc.narg(seen_attempted_at)::TIMESTAMP;
+
+-- name: RestorePolicyHostTrigger :exec
+UPDATE policy_host_triggers
+SET fingerprint = @fingerprint, attempts = @attempts, attempted_at = @attempted_at, patch_run_id = NULL, refusal = NULL
+WHERE host_id = @host_id AND patch_run_id = @claimed_run_id;
+
+-- name: DeletePolicyHostTrigger :exec
+DELETE FROM policy_host_triggers WHERE host_id = @host_id AND patch_run_id = @claimed_run_id;
+
+-- name: RefusePolicyHostTrigger :exec
+UPDATE policy_host_triggers SET refusal = @refusal, patch_run_id = NULL
+WHERE host_id = @host_id AND patch_run_id = @patch_run_id;

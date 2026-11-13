@@ -20,6 +20,9 @@ const (
 	MaxWindowMinutes      = 1440
 	MaxRebootWaitMinutes  = 1440
 	MaxAptLockWaitSeconds = 3600
+	DefaultMaxConcurrent  = 5
+	MaxMaxConcurrent      = 50
+	MaxStaggerSeconds     = 3600
 )
 
 // Settings is the JSON document stored in policies.settings and host_policy_overrides.settings.
@@ -48,6 +51,8 @@ type ScheduleDoc struct {
 	Approval       *string  `json:"approval,omitempty"`
 	PatchDelayType *string  `json:"patch_delay_type,omitempty"`
 	FixedTimeUTC   *string  `json:"fixed_time_utc,omitempty"`
+	MaxConcurrent  *int32   `json:"max_concurrent,omitempty"`
+	StaggerSeconds *int32   `json:"stagger_seconds,omitempty"`
 }
 
 // RebootDoc is the reboot section of a settings document.
@@ -195,6 +200,8 @@ func (s Settings) Validate() []FieldError {
 		oneOf("schedule.approval", sc.Approval, "auto", "approve_first")
 		oneOf("schedule.patch_delay_type", sc.PatchDelayType, "immediate", "delayed", "fixed_time")
 		hhmm("schedule.fixed_time_utc", sc.FixedTimeUTC)
+		between("schedule.max_concurrent", sc.MaxConcurrent, 1, MaxMaxConcurrent)
+		between("schedule.stagger_seconds", sc.StaggerSeconds, 0, MaxStaggerSeconds)
 	}
 	if r := s.Reboot; r != nil {
 		oneOf("reboot.reboot_policy", r.RebootPolicy, "never", "if_required", "always")

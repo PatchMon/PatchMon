@@ -114,3 +114,27 @@ func TestOpenWindowWeeklyAndMonthly(t *testing.T) {
 		t.Error("a manual schedule has no window")
 	}
 }
+
+func TestAmbiguousAutumnTimeFiresOnceAtTheLaterOccurrence(t *testing.T) {
+	cases := []struct {
+		zone string
+		day  time.Time
+		want time.Time
+	}{
+		{"Europe/London", time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC)},
+		{"America/New_York", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		loc := zone(t, c.zone)
+		s := sched("daily", "01:30", 30, nil, 0)
+		var fired []time.Time
+		for now := c.day; now.Before(c.day.Add(12 * time.Hour)); now = now.Add(time.Minute) {
+			if at, ok := policy.OpenWindow(s, now, loc); ok && (len(fired) == 0 || !fired[len(fired)-1].Equal(at)) {
+				fired = append(fired, at)
+			}
+		}
+		if len(fired) != 1 || !fired[0].Equal(c.want) {
+			t.Errorf("%s: windows %v, want only %v", c.zone, fired, c.want)
+		}
+	}
+}

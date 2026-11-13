@@ -85,6 +85,7 @@ func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *
 		QueueMetricsSend:                 1,
 		QueueLicense:                     1,
 		QueuePolicyScheduler:             1,
+		QueuePolicyHostCheck:             1,
 	}
 	for _, t := range moduleTasks {
 		if t.Queue != "" {
@@ -136,7 +137,14 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	registry, db, log := opts.Registry, opts.DB, opts.Log
 	wrap := func(typ string, h asynq.Handler) asynq.Handler { return loggingHandler(typ, h, log) }
 	mux.Handle(TypeReportNow, wrap(TypeReportNow, NewReportNowHandler(registry, db, opts.PoolCache, log)))
-	mux.Handle(TypePolicyScheduler, wrap(TypePolicyScheduler, NewPolicySchedulerHandler(db, opts.PoolCache, opts.PolicySweep, log)))
+	var schedQueue TaskEnqueuer
+	if opts.QueueClient != nil {
+		schedQueue = opts.QueueClient
+	}
+	policyScheduler := NewPolicySchedulerHandler(db, opts.PoolCache, schedQueue, opts.PolicySweep, log)
+	for _, typ := range []string{TypePolicyScheduler, TypePolicySchedulerContext, TypePolicyHostCheck} {
+		mux.Handle(typ, wrap(typ, policyScheduler))
+	}
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeUpdateAgent, wrap(TypeUpdateAgent, NewUpdateAgentHandler(registry, db, opts.PoolCache, log)))

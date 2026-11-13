@@ -371,6 +371,11 @@ func TestPolicyPermissionMigration(t *testing.T) {
 		t.Errorf("orphaned assignments left: %d %v", orphans, err)
 	}
 	steps(t, pmmigrate.Open, dbURL, -1)
+	var leases *string
+	if err := conn.QueryRow(ctx, `SELECT to_regclass('policy_scheduler_leases')::text`).Scan(&leases); err != nil || leases != nil {
+		t.Errorf("down of 000073 left the scheduler tables: %v %v", leases, err)
+	}
+	steps(t, pmmigrate.Open, dbURL, -1)
 	var col *string
 	if err := conn.QueryRow(ctx, `SELECT column_name::text FROM information_schema.columns WHERE table_name = 'role_permissions' AND column_name = 'can_manage_policies'`).Scan(&col); err == nil {
 		t.Errorf("down left can_manage_policies")

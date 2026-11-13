@@ -52,8 +52,27 @@ func TestCreatePolicyRunUsesTheTriggerPath(t *testing.T) {
 	}
 	check(approve, "pending_approval", "never", false)
 
-	if _, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: "missing", PolicyID: "p1", RebootPolicy: "never"}); err == nil {
-		t.Error("a run for an unknown host must fail")
+	var refused *policysched.RefusedError
+	if _, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: "missing", PolicyID: "p1", RebootPolicy: "never"}); !errors.As(err, &refused) {
+		t.Errorf("a run for an unknown host is refused: %v", err)
+	}
+
+	batched := insertBulkTestHost(t, f.d, "apt")
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO patch_batches (id, max_concurrent, stagger_seconds) VALUES ('b-policy', 2, 60)`); err != nil {
+		t.Fatal(err)
+	}
+	id, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{RunID: "0b6c3a4e-1d7f-4e55-9a51-2f7f0e4c9d10", HostID: batched, PolicyID: "p1", PolicyName: "Nightly",
+		Trigger: "recurring", FireAt: &fire, RebootPolicy: "never", BatchID: "b-policy", Stagger: 2 * time.Minute})
+	if err != nil || id != "0b6c3a4e-1d7f-4e55-9a51-2f7f0e4c9d10" {
+		t.Fatalf("batched run: %s %v", id, err)
+	}
+	var batch string
+	var sched *time.Time
+	if err := f.d.RawQueryRow(f.ctx, `SELECT batch_id, scheduled_at FROM patch_runs WHERE id = $1`, id).Scan(&batch, &sched); err != nil {
+		t.Fatal(err)
+	}
+	if batch != "b-policy" || sched == nil || time.Until(*sched) < 90*time.Second {
+		t.Errorf("batch %q scheduled %v: the stagger must delay dispatch", batch, sched)
 	}
 }
 
@@ -70,7 +89,7 @@ func TestReportQueuesThePolicyCheck(t *testing.T) {
 	f.install.WithPolicyScheduler(q)
 	hostID := insertBulkTestHost(t, f.d, "apt")
 	f.reportWith(hostID, false, 0, "")
-	if len(q.tasks) != 1 || q.tasks[0].Type() != queue.TypePolicyScheduler {
+	if len(q.tasks) != 1 || q.tasks[0].Type() != queue.TypePolicyHostCheck {
 		t.Fatalf("tasks %v", q.tasks)
 	}
 	var p queue.PolicySchedulerPayload

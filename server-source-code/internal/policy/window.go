@@ -39,12 +39,24 @@ func OpenWindow(s ScheduleSettings, now time.Time, loc *time.Location) (time.Tim
 		if !runsOn(s, day) {
 			continue
 		}
-		at := time.Date(day.Year(), day.Month(), day.Day(), hh, mm, ss, 0, loc)
+		at := laterOccurrence(time.Date(day.Year(), day.Month(), day.Day(), hh, mm, ss, 0, loc))
 		if !now.Before(at) && now.Before(at.Add(length)) {
 			return at.UTC(), true
 		}
 	}
 	return time.Time{}, false
+}
+
+// laterOccurrence picks the second of a wall time that happens twice when clocks go back; time.Date
+// does not say which one it returns, and it differs between zones.
+func laterOccurrence(at time.Time) time.Time {
+	for _, d := range []time.Duration{2 * time.Hour, time.Hour, 30 * time.Minute} {
+		c := at.Add(d).In(at.Location())
+		if c.Year() == at.Year() && c.YearDay() == at.YearDay() && c.Hour() == at.Hour() && c.Minute() == at.Minute() && c.Second() == at.Second() {
+			return c
+		}
+	}
+	return at
 }
 
 func runsOn(s ScheduleSettings, day time.Time) bool {

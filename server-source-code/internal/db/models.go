@@ -740,6 +740,32 @@ type PolicyFire struct {
 	FireAt    pgtype.Timestamp `json:"fire_at"`
 	RolloutID *string          `json:"rollout_id"`
 	CreatedAt pgtype.Timestamp `json:"created_at"`
+	BatchID   *string          `json:"batch_id"`
+}
+
+type PolicyFireHost struct {
+	PolicyID   string           `json:"policy_id"`
+	FireAt     pgtype.Timestamp `json:"fire_at"`
+	HostID     string           `json:"host_id"`
+	PatchRunID *string          `json:"patch_run_id"`
+	Refusal    *string          `json:"refusal"`
+	ClaimedAt  pgtype.Timestamp `json:"claimed_at"`
+}
+
+type PolicyHostTrigger struct {
+	HostID      string           `json:"host_id"`
+	PolicyID    string           `json:"policy_id"`
+	Fingerprint string           `json:"fingerprint"`
+	Attempts    int32            `json:"attempts"`
+	AttemptedAt pgtype.Timestamp `json:"attempted_at"`
+	PatchRunID  *string          `json:"patch_run_id"`
+	Refusal     *string          `json:"refusal"`
+}
+
+type PolicySchedulerLease struct {
+	Name      string           `json:"name"`
+	Holder    string           `json:"holder"`
+	ExpiresAt pgtype.Timestamp `json:"expires_at"`
 }
 
 type PolicyUpgradeNote struct {

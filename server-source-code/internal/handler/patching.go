@@ -1435,6 +1435,7 @@ type runOrigin struct {
 }
 
 type fixedRunTiming struct {
+	runID      string
 	delay      time.Duration
 	policyName string
 	snapshot   []byte
@@ -1545,6 +1546,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 
 	patchRunID := uuid.New().String()
+	if origin.fixed != nil && origin.fixed.runID != "" {
+		patchRunID = origin.fixed.runID
+	}
 	jobID := patchRunJobIDPrefix + patchRunID
 	var scheduledAt *time.Time
 	if delay > 0 {
