@@ -194,7 +194,8 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 	})
 }
 
-// SkipRolloutHost takes a host out of the rollout's current ring, so the ring no longer waits for it.
+// SkipRolloutHost takes a host out of the rollout's current ring, so the ring no longer waits for it. A halted
+// rollout with no failed host left in the ring runs again, its ring's wait starting afresh.
 func (s *PoliciesStore) SkipRolloutHost(ctx context.Context, id, hostID string, fromRing int32, userID *string, check RolloutCheck) error {
 	return s.rolloutAction(ctx, id, fromRing, check, func(q *db.Queries, r *db.Rollout) error {
 		if r.Status != "running" && r.Status != "halted" {
@@ -208,7 +209,20 @@ func (s *PoliciesStore) SkipRolloutHost(ctx context.Context, id, hostID string, 
 		if n == 0 {
 			return ErrRolloutHost
 		}
-		return rolloutEvent(ctx, q, id, "host_skipped", &hostID, userID, map[string]any{"ring": r.CurrentRing, "by": "administrator"})
+		detailMap := map[string]any{"ring": r.CurrentRing, "by": "administrator"}
+		if r.Status == "halted" {
+			failed, err := q.CountFailedRolloutRingHosts(ctx, db.CountFailedRolloutRingHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing})
+			if err != nil {
+				return err
+			}
+			if failed == 0 {
+				if _, err := q.ResumeRollout(ctx, db.ResumeRolloutParams{ID: id, RequestedBy: userID}); err != nil {
+					return err
+				}
+				detailMap["halt_cleared"] = true
+			}
+		}
+		return rolloutEvent(ctx, q, id, "host_skipped", &hostID, userID, detailMap)
 	})
 }
 
@@ -251,7 +265,13 @@ func (s *PoliciesStore) OverrideRollout(ctx context.Context, id string, fromRing
 		} else if _, err := q.AdvanceRollout(ctx, db.AdvanceRolloutParams{ID: id, Ring: r.CurrentRing, FromStatuses: from, PackageSet: set, RequestedBy: userID}); err != nil {
 			return err
 		}
-		return rolloutEvent(ctx, q, id, "override", nil, userID, map[string]any{"from_ring": r.CurrentRing, "hosts_skipped": skipped})
+		if err := rolloutEvent(ctx, q, id, "override", nil, userID, map[string]any{"from_ring": r.CurrentRing, "hosts_skipped": skipped}); err != nil {
+			return err
+		}
+		if r.CurrentRing >= last {
+			return nil
+		}
+		return rolloutEvent(ctx, q, id, "ring_started", nil, userID, map[string]any{"ring": r.CurrentRing + 1, "by": "override"})
 	})
 }
 

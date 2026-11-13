@@ -118,6 +118,26 @@ func (q *Queries) CompleteRollout(ctx context.Context, arg CompleteRolloutParams
 	return result.RowsAffected(), nil
 }
 
+const countFailedRolloutRingHosts = `-- name: CountFailedRolloutRingHosts :one
+SELECT count(*)::INTEGER FROM rollout_ring_hosts rh
+WHERE rh.rollout_id = $1 AND rh.ring_ordinal = $2
+  AND (rh.status = 'failed'
+       OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped'))))
+`
+
+type CountFailedRolloutRingHostsParams struct {
+	RolloutID   string `json:"rollout_id"`
+	RingOrdinal int32  `json:"ring_ordinal"`
+}
+
+// Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
+func (q *Queries) CountFailedRolloutRingHosts(ctx context.Context, arg CountFailedRolloutRingHostsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countFailedRolloutRingHosts, arg.RolloutID, arg.RingOrdinal)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countRolloutEvents = `-- name: CountRolloutEvents :one
 SELECT count(*)::INTEGER FROM rollout_events WHERE rollout_id = $1
 `

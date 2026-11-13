@@ -106,6 +106,45 @@ func (h *PatchingHandler) approverMustDiffer(ctx context.Context, hostID string)
 	return eff.Approval.ApproverMustDiffer, nil
 }
 
+// fourEyesPolicy is the policy that sets approval.approver_must_differ for hostID now, or nil.
+func (h *PatchingHandler) fourEyesPolicy(ctx context.Context, hostID string) (*string, *string) {
+	if h.policies == nil {
+		return nil, nil
+	}
+	eff, err := h.policies.ForHost(ctx, hostID)
+	if err != nil {
+		return nil, nil
+	}
+	src := eff.Sources["approval.approver_must_differ"]
+	if src.PolicyID == "" {
+		return nil, nil
+	}
+	return &src.PolicyID, &src.PolicyName
+}
+
+// withFourEyesPolicy records which policy asked for four-eyes, and uses it as the policy when the run has none.
+func (h *PatchingHandler) withFourEyesPolicy(ctx context.Context, hostID, outcome string, meta map[string]any) {
+	if outcome == fourEyesNotRequired {
+		return
+	}
+	id, name := h.fourEyesPolicy(ctx, hostID)
+	if id == nil {
+		return
+	}
+	meta["four_eyes_policy_id"], meta["four_eyes_policy_name"] = *id, *name
+	switch p := meta["policy_id"].(type) {
+	case string:
+		if p != "" {
+			return
+		}
+	case *string:
+		if p != nil {
+			return
+		}
+	}
+	meta["policy_id"] = *id
+}
+
 // runPolicyID is the host policy that queued the run, else its legacy patch policy, or nil.
 func runPolicyID(run *db.GetPatchRunByIDRow) *string {
 	var snap struct {
@@ -899,9 +938,11 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		if approver != "" {
 			by = &approver
 		}
-		h.auditApproval(r, by, false, map[string]any{"validation_run_id": validationID, "host_id": valRun.HostID, "patch_type": valRun.PatchType,
+		meta := map[string]any{"validation_run_id": validationID, "host_id": valRun.HostID, "patch_type": valRun.PatchType,
 			"four_eyes": fourEyes, "requested_by": approver, "requested_by_username": valRun.RequestedByUsernameSnapshot,
-			"policy_id": runPolicyID(valRun), "error": "the approver requested this run"})
+			"policy_id": runPolicyID(valRun), "error": "the approver requested this run"}
+		h.withFourEyesPolicy(r.Context(), valRun.HostID, fourEyes, meta)
+		h.auditApproval(r, by, false, meta)
 		JSON(w, http.StatusForbidden, map[string]string{
 			"error": "This host's policy needs a second person to approve: you requested this run, so someone else must approve it",
 			"code":  "approver_is_requester",
@@ -1102,6 +1143,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if policyNamePtr != nil {
 		auditMeta["policy_name"] = *policyNamePtr
 	}
+	h.withFourEyesPolicy(r.Context(), valRun.HostID, fourEyes, auditMeta)
 	approveOpts.ApprovalRequired = valRun.ApprovalRequiredByPolicy
 	approveOpts.Requester = runRequester(valRun)
 	if h.audit != nil {

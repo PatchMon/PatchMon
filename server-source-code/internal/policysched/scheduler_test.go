@@ -276,6 +276,11 @@ func TestOnAvailableFiresOnNewUpdatesAndBacksOff(t *testing.T) {
 		got["now"].DispatchWait != policysched.DefaultDispatchWait {
 		t.Fatalf("runs %+v (result %+v)", got, res)
 	}
+	for trigger, want := range map[string]int{"on_available": 1, "on_available_delay": 1} {
+		if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = 'policy_fired' AND details::jsonb ->> 'trigger' = $1`, trigger); n != want {
+			t.Errorf("policy_fired with trigger %s: %d", trigger, n)
+		}
+	}
 	if again := f.sweep(t0.Add(time.Minute), "", ""); again.Created != 0 {
 		t.Errorf("hosts with a queued policy run were queued again: %+v", again)
 	}

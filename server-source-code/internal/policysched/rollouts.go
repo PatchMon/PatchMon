@@ -258,7 +258,11 @@ func (s *sweep) startRollout(ctx context.Context, rp *ringPolicy, updates map[st
 		counts[fmt.Sprint(r)] = c
 	}
 	s.event(ctx, id, "started", nil, map[string]any{"trigger": trigger, "trigger_ref": ref, "hosts_per_ring": counts, "hosts_not_in_a_ring": len(rp.hosts) - len(placed)})
-	s.audit(ctx, map[string]any{"policy_id": rp.id, "trigger": trigger, "rollout_id": id, "host_count": len(placed), "fire_at": ref})
+	auditTrigger := trigger
+	if trigger == "on_available" && rp.sched.Trigger != "" {
+		auditTrigger = rp.sched.Trigger
+	}
+	s.audit(ctx, map[string]any{"policy_id": rp.id, "trigger": auditTrigger, "rollout_id": id, "host_count": len(placed), "fire_at": ref})
 	return nil
 }
 

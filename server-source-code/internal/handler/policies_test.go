@@ -958,8 +958,8 @@ func TestRolloutActionsNeedWhatTheNextRingDoes(t *testing.T) {
 	if rec := as("superadmin", f.h.SkipRolloutHost, `{"from_ring":1,"host_id":"h1"}`); rec.Code != http.StatusOK {
 		t.Fatalf("skip: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := as("superadmin", f.h.ResumeRollout, `{"from_ring":1}`); rec.Code != http.StatusOK {
-		t.Fatalf("resume: %d %s", rec.Code, rec.Body.String())
+	if n := f.count(`SELECT count(*) FROM rollouts WHERE id = 'ro' AND status = 'running' AND halted_reason IS NULL`); n != 1 {
+		t.Fatal("skipping the only failed host lifts the halt")
 	}
 	codes := make(chan int, 8)
 	var wg sync.WaitGroup

@@ -210,8 +210,11 @@ func TestAFailedHostHaltsAndAnAdminCanResumeSkipOrOverride(t *testing.T) {
 	if err := ps.SkipRolloutHost(f.ctx, id, "a", 1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := ps.ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
-		t.Fatal(err)
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutRunning || reason != "" {
+		t.Fatalf("skipping the only failed host lifts the halt: %s %q", status, reason)
+	}
+	if n := f.count(`SELECT count(*) FROM rollout_events WHERE rollout_id = $1 AND event = 'host_skipped' AND (detail::jsonb ->> 'halt_cleared')::boolean`, id); n != 1 {
+		t.Errorf("the skip records that it lifted the halt: %d", n)
 	}
 	sweep(window.Add(4 * time.Minute))
 	if _, status, ring, _ := f.rollout("nightly"); status != policysched.RolloutRunning || ring != 2 {
@@ -583,6 +586,9 @@ func TestOnAvailableRingsUseTheDelayAndDispatchWait(t *testing.T) {
 	f.ring("avail", 1, 0, `[{"type":"host","id":"a"}]`)
 	f.ring("avail", 2, 0, `[{"type":"host","id":"b"}]`)
 	f.sweep(window, "", "")
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = 'policy_fired' AND details::jsonb ->> 'trigger' = 'on_available_delay'`); n != 1 {
+		t.Errorf("the rollout's policy_fired names the delayed trigger: %d", n)
+	}
 	runs := f.take()
 	if len(runs) != 1 || runs[0].Delay != 30*time.Minute || runs[0].Deadline != nil || runs[0].DispatchWait != policysched.DefaultDispatchWait {
 		t.Fatalf("ring 1 %+v", runs)
@@ -943,5 +949,57 @@ func TestRunsAfterAResumeOrOverrideNameWhoAskedForThem(t *testing.T) {
 	if runs := f.take(); len(runs) != 1 || runs[0].HostID != "c" || runs[0].RequestedBy == nil || *runs[0].RequestedBy != bob {
 		_, st, ring, why := f.rollout("nightly")
 		t.Fatalf("the ring bob's override started names bob: %+v (%s %d %s)", runs, st, ring, why)
+	}
+}
+
+func TestSkippingOneOfTwoFailedHostsKeepsTheHalt(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "b", "c"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.policy("nightly", ringedNightly, "a", "b", "c")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"},{"type":"host","id":"b"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"c"}]`)
+	f.sweep(window, "", "")
+	f.finishRuns("failed", "a", "b")
+	f.sweep(window.Add(time.Minute), "", "")
+	id, status, _, _ := f.rollout("nightly")
+	if status != policysched.RolloutHalted {
+		t.Fatalf("halt: %s", status)
+	}
+	ps := store.NewPoliciesStore(f.d)
+	if err := ps.SkipRolloutHost(f.ctx, id, "a", 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutHalted {
+		t.Fatalf("b still failed, so the rollout stays halted: %s", status)
+	}
+	if err := ps.SkipRolloutHost(f.ctx, id, "b", 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutRunning {
+		t.Fatalf("with no failed host left it runs: %s", status)
+	}
+}
+
+func TestOverrideRecordsTheNextRingStarting(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "b"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.policy("nightly", ringedNightly, "a", "b")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	f.finishRuns("failed", "a")
+	f.sweep(window.Add(time.Minute), "", "")
+	id, _, _, _ := f.rollout("nightly")
+	if err := store.NewPoliciesStore(f.d).OverrideRollout(f.ctx, id, 1, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(`SELECT count(*) FROM rollout_events WHERE rollout_id = $1 AND event = 'ring_started' AND (detail::jsonb ->> 'ring')::int = 2 AND detail::jsonb ->> 'by' = 'override'`, id); n != 1 {
+		t.Errorf("override records ring 2 starting: %d", n)
 	}
 }

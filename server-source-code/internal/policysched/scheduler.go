@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -580,10 +582,11 @@ func (s *sweep) onAvailable(ctx context.Context, cands []target, updates map[str
 		}
 	}
 	type perPolicy struct {
-		batch   string
-		room    int
-		made    int
-		skipped bool
+		batch    string
+		room     int
+		made     int
+		skipped  bool
+		triggers map[string]bool
 	}
 	policies := map[string]*perPolicy{}
 	for _, t := range cands {
@@ -596,7 +599,7 @@ func (s *sweep) onAvailable(ctx context.Context, cands []target, updates map[str
 		}
 		pp := policies[t.run.PolicyID]
 		if pp == nil {
-			pp = &perPolicy{batch: batchID("available", t.run.PolicyID, time.Time{})}
+			pp = &perPolicy{batch: batchID("available", t.run.PolicyID, time.Time{}), triggers: map[string]bool{}}
 			policies[t.run.PolicyID] = pp
 			if pp.room, err = s.budget(ctx, pp.batch, t.eff.Schedule); err != nil {
 				s.log.Warn("policy scheduler: could not prepare the policy's batch", "policy_id", t.run.PolicyID, "error", err)
@@ -628,11 +631,12 @@ func (s *sweep) onAvailable(ctx context.Context, cands []target, updates map[str
 			}
 		}) == created {
 			pp.made++
+			pp.triggers[run.Trigger] = true
 		}
 	}
 	for id, pp := range policies {
 		if pp.made > 0 {
-			s.audit(ctx, map[string]any{"policy_id": id, "trigger": "on_available", "host_count": pp.made, "batch_id": pp.batch})
+			s.audit(ctx, map[string]any{"policy_id": id, "trigger": availableTrigger(pp.triggers), "host_count": pp.made, "batch_id": pp.batch})
 		}
 	}
 	return nil
@@ -693,4 +697,19 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// availableTrigger names the on-available triggers a batch's runs came from, joined when hosts differ.
+func availableTrigger(triggers map[string]bool) string {
+	names := make([]string, 0, len(triggers))
+	for name := range triggers {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "on_available"
+	}
+	slices.Sort(names)
+	return strings.Join(names, ",")
 }
