@@ -61,13 +61,16 @@ SELECT host_id, apply_requested_at, apply_snapshot FROM host_pending_config WHER
 
 -- Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 -- name: LockHostForDelivery :one
-SELECT agent_permissions, integrations_reapply_at FROM hosts WHERE id = @id FOR UPDATE;
+SELECT agent_permissions, integrations_reapply_at, NOW()::TIMESTAMPTZ AS locked_at FROM hosts WHERE id = @id FOR UPDATE;
 
 -- A delivery whose send failed is queued again as the snapshot that was sent, without touching newer pending values.
+-- An Apply requested after the delivery started keeps its own snapshot, which already has the delivered values.
 -- name: RequeuePendingConfig :exec
 INSERT INTO host_pending_config (host_id, apply_requested_at, apply_snapshot, created_at, updated_at)
 VALUES (@host_id, COALESCE(sqlc.narg(apply_requested_at)::TIMESTAMPTZ, NOW()), @apply_snapshot, NOW(), NOW())
-ON CONFLICT (host_id) DO UPDATE SET apply_requested_at = EXCLUDED.apply_requested_at, apply_snapshot = EXCLUDED.apply_snapshot, updated_at = NOW();
+ON CONFLICT (host_id) DO UPDATE SET apply_requested_at = EXCLUDED.apply_requested_at, apply_snapshot = EXCLUDED.apply_snapshot, updated_at = NOW()
+WHERE host_pending_config.apply_snapshot IS NULL OR host_pending_config.apply_requested_at IS NULL
+   OR host_pending_config.apply_requested_at <= @delivery_started_at::TIMESTAMPTZ;
 
 -- The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 -- name: RequestPendingApply :execrows
@@ -81,14 +84,15 @@ FROM hosts h WHERE h.id = pc.host_id AND pc.host_id = @host_id
   AND (pc.docker_enabled IS NOT NULL OR pc.compliance_enabled IS NOT NULL OR pc.compliance_on_demand_only IS NOT NULL
        OR pc.compliance_openscap_enabled IS NOT NULL OR pc.compliance_docker_bench_enabled IS NOT NULL);
 
--- After a snapshot is delivered: the request ends, and pending values the host now has are cleared.
+-- After a snapshot is delivered: the request ends, and pending values the host now has, or that a host lock
+-- held off, are cleared.
 -- name: SettleDeliveredSnapshot :exec
 UPDATE host_pending_config SET apply_requested_at = NULL, apply_snapshot = NULL, updated_at = NOW(),
-    docker_enabled = NULLIF(docker_enabled, @docker_enabled::BOOLEAN),
-    compliance_enabled = NULLIF(compliance_enabled, @compliance_enabled::BOOLEAN),
+    docker_enabled = CASE WHEN @docker_locked::BOOLEAN THEN NULL ELSE NULLIF(docker_enabled, @docker_enabled::BOOLEAN) END,
+    compliance_enabled = CASE WHEN @compliance_locked::BOOLEAN THEN NULL ELSE NULLIF(compliance_enabled, @compliance_enabled::BOOLEAN) END,
     compliance_on_demand_only = NULLIF(compliance_on_demand_only, @compliance_on_demand_only::BOOLEAN),
-    compliance_openscap_enabled = NULLIF(compliance_openscap_enabled, @compliance_openscap_enabled::BOOLEAN),
-    compliance_docker_bench_enabled = NULLIF(compliance_docker_bench_enabled, @compliance_docker_bench_enabled::BOOLEAN)
+    compliance_openscap_enabled = CASE WHEN @compliance_locked::BOOLEAN THEN NULL ELSE NULLIF(compliance_openscap_enabled, @compliance_openscap_enabled::BOOLEAN) END,
+    compliance_docker_bench_enabled = CASE WHEN @compliance_locked::BOOLEAN THEN NULL ELSE NULLIF(compliance_docker_bench_enabled, @compliance_docker_bench_enabled::BOOLEAN) END
 WHERE host_id = @host_id;
 
 -- name: DeleteEmptyPendingConfig :exec

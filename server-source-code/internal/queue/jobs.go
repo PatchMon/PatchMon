@@ -1097,8 +1097,28 @@ func (h *RunPatchHandler) holdForCoordination(ctx context.Context, p RunPatchPay
 		deadline = &t
 	}
 	if !now.Before(coordinationDeadline(hold, time.Unix(p.CoordSince, 0), deadline)) {
+		reason := coordinationFailure(hold)
+		failed, err := h.patchRuns.FailRunIfOpen(ctx, p.PatchRunID, reason)
+		if err != nil || !failed {
+			return err
+		}
 		h.log.Info("run_patch: coordination wait ran out, marked failed", "patch_run_id", p.PatchRunID, "rule_id", hold.RuleID)
-		return h.patchRuns.FailRun(ctx, p.PatchRunID, coordinationFailure(hold))
+		d := hostctx.DBFromContext(ctx)
+		if d == nil {
+			d = h.defaultDB
+		}
+		name := run.HostID
+		if run.HostFriendlyName != nil && *run.HostFriendlyName != "" {
+			name = *run.HostFriendlyName
+		} else if run.HostHostname != nil && *run.HostHostname != "" {
+			name = *run.HostHostname
+		}
+		policyName := ""
+		if run.PolicyName != nil {
+			policyName = *run.PolicyName
+		}
+		EmitPatchRunFailed(ctx, h.emit, d, p.Host, run.ID, run.HostID, name, policyName, "failed", reason)
+		return nil
 	}
 	currentTaskID, _ := asynq.GetTaskID(ctx)
 	wait := batchHoldDelay(p.CoordHolds)

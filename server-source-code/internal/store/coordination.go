@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -12,6 +13,98 @@ import (
 
 // ErrCoordinationRuleNotFound is returned for an unknown coordination rule.
 var ErrCoordinationRuleNotFound = errors.New("coordination rule not found")
+
+// CoordinationCycleError is returned when an after rule would make hosts wait on each other in a loop.
+type CoordinationCycleError struct {
+	// Cycle alternates rule names and host IDs, starting and ending at the rule being written.
+	Cycle []string
+}
+
+func (e *CoordinationCycleError) Error() string {
+	return "coordination rules would wait on each other: " + strings.Join(e.Cycle, " -> ")
+}
+
+// maxCycleCheckRows bounds the expanded after-rule graph the write-time cycle check reads.
+const maxCycleCheckRows = 200000
+
+// checkAfterCycle refuses an enabled after rule whose expanded graph (member waits on rule, rule waits on its
+// predecessors that are not also its members) leads back to it.
+func checkAfterCycle(ctx context.Context, q *db.Queries, ruleID string) error {
+	rows, err := q.ListAfterRuleHosts(ctx)
+	if err != nil {
+		return err
+	}
+	if len(rows) > maxCycleCheckRows {
+		return nil
+	}
+	names := map[string]string{}
+	members := map[string]map[string]bool{}
+	preds := map[string][]string{}
+	memberOf := map[string][]string{}
+	for _, r := range rows {
+		names[r.RuleID] = r.Name
+		if r.Role == "member" {
+			if members[r.RuleID] == nil {
+				members[r.RuleID] = map[string]bool{}
+			}
+			members[r.RuleID][r.HostID] = true
+			memberOf[r.HostID] = append(memberOf[r.HostID], r.RuleID)
+		}
+	}
+	for _, r := range rows {
+		if r.Role == "predecessor" && !members[r.RuleID][r.HostID] {
+			preds[r.RuleID] = append(preds[r.RuleID], r.HostID)
+		}
+	}
+	if _, ok := names[ruleID]; !ok {
+		return nil
+	}
+	type node struct {
+		rule bool
+		id   string
+	}
+	start := node{rule: true, id: ruleID}
+	parent := map[node]node{start: start}
+	queue := []node{start}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		var next []node
+		if n.rule {
+			for _, h := range preds[n.id] {
+				next = append(next, node{id: h})
+			}
+		} else {
+			for _, r := range memberOf[n.id] {
+				next = append(next, node{rule: true, id: r})
+			}
+		}
+		for _, m := range next {
+			if m == start {
+				var path []string
+				for c := n; ; c = parent[c] {
+					if c.rule {
+						path = append(path, names[c.id])
+					} else {
+						path = append(path, c.id)
+					}
+					if c == start {
+						break
+					}
+				}
+				for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+					path[i], path[j] = path[j], path[i]
+				}
+				return &CoordinationCycleError{Cycle: append(path, names[ruleID])}
+			}
+			if _, seen := parent[m]; !seen {
+				parent[m] = n
+				queue = append(queue, m)
+			}
+		}
+	}
+	return nil
+}
 
 // CoordinationStore keeps the coordination rules that limit how many hosts are disrupted at once.
 type CoordinationStore struct {
@@ -107,7 +200,11 @@ func (s *CoordinationStore) write(ctx context.Context, fn func(q *db.Queries) er
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := fn(d.Queries.WithTx(tx)); err != nil {
+	q := d.Queries.WithTx(tx)
+	if err := q.LockCoordinationRuleWrites(ctx); err != nil {
+		return err
+	}
+	if err := fn(q); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -150,6 +247,9 @@ func (s *CoordinationStore) Create(ctx context.Context, in CoordinationRuleInput
 		if err := writeTargets(ctx, q, id, in.Targets); err != nil {
 			return err
 		}
+		if err := checkAfterCycle(ctx, q, id); err != nil {
+			return err
+		}
 		var err error
 		out, err = getRule(ctx, q, id)
 		return err
@@ -170,6 +270,9 @@ func (s *CoordinationStore) Update(ctx context.Context, id string, in Coordinati
 			return err
 		}
 		if err := writeTargets(ctx, q, id, in.Targets); err != nil {
+			return err
+		}
+		if err := checkAfterCycle(ctx, q, id); err != nil {
 			return err
 		}
 		after, err = getRule(ctx, q, id)

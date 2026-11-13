@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net"
 	"net/http"
@@ -1435,9 +1436,10 @@ const (
 
 // Audit events for applying pending config.
 const (
-	auditEventPendingConfigApplied     = "pending_config_applied"
-	auditEventPendingConfigDelivered   = "pending_config_delivered"
-	auditEventPendingConfigBulkApplied = "pending_config_bulk_applied"
+	auditEventPendingConfigApplied        = "pending_config_applied"
+	auditEventPendingConfigDelivered      = "pending_config_delivered"
+	auditEventPendingConfigBulkApplied    = "pending_config_bulk_applied"
+	auditEventPendingConfigApplyRequested = "pending_config_apply_requested"
 )
 
 func applyConfigMessage(a store.AppliedIntegrations) map[string]interface{} {
@@ -1494,13 +1496,20 @@ func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, on
 	return applySent, d, installQueued, nil
 }
 
-// deliveryLocks orders the deliveries of one host within this process, so a newer delivery's send never
-// overtakes an older one's; keyed by context and host.
-var deliveryLocks sync.Map
+// deliveryLocks orders the deliveries of one host within this process only, so a newer delivery's send never
+// overtakes an older one's there. Hosts share stripes, so never hold two at once.
+var deliveryLocks [256]sync.Mutex
+
+func deliveryStripe(contextHost, hostID string) int {
+	f := fnv.New32a()
+	_, _ = f.Write([]byte(contextHost))
+	_, _ = f.Write([]byte{0})
+	_, _ = f.Write([]byte(hostID))
+	return int(f.Sum32() % uint32(len(deliveryLocks)))
+}
 
 func lockDelivery(contextHost, hostID string) func() {
-	m, _ := deliveryLocks.LoadOrStore(contextHost+"\x00"+hostID, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
+	mu := &deliveryLocks[deliveryStripe(contextHost, hostID)]
 	mu.Lock()
 	return mu.Unlock
 }
@@ -1747,9 +1756,11 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 		return
 	}
 	enqueued, queuedHosts := 0, 0
-	for _, t := range tasks {
+	dropped := []int{}
+	for i, t := range tasks {
 		if _, err := h.applyQueue.EnqueueContext(context.WithoutCancel(r.Context()), t); err != nil {
 			slog.Error("policy apply-pending: enqueue failed", "policy_id", p.ID, "error", err)
+			dropped = append(dropped, i+1)
 			continue
 		}
 		var part queue.PendingApplyPayload
@@ -1758,6 +1769,8 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 		queuedHosts += len(part.HostIDs)
 	}
 	resp := map[string]any{"job_id": jobID, "policy_id": p.ID, "hosts": len(ids), "tasks": len(tasks), "tasks_enqueued": enqueued, "hosts_enqueued": queuedHosts}
+	h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplyRequested, actor, "", enqueued == len(tasks),
+		map[string]any{"job_id": jobID, "policy_id": p.ID, "hosts": len(ids), "tasks": len(tasks), "tasks_enqueued": enqueued, "dropped_chunks": dropped}))
 	switch {
 	case len(tasks) > 0 && enqueued == 0:
 		Error(w, http.StatusServiceUnavailable, "Failed to queue the apply")

@@ -41,6 +41,8 @@ type RebootHostPayload struct {
 	Wait int `json:"wait,omitempty"`
 	// CoordSince (Unix seconds) is when coordination rules first held the reboot.
 	CoordSince int64 `json:"coord_since,omitempty"`
+	// CoordHolds counts coordination holds, for their back-off.
+	CoordHolds int `json:"coord_holds,omitempty"`
 }
 
 // RebootHostTaskID is the asynq task ID for a reboot's dispatch attempt.
@@ -212,7 +214,7 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 		}
 	}
 	if held != "" {
-		return h.holdBack(p, held)
+		return h.holdBack(p, held, hold != nil)
 	}
 	if !sent {
 		return nil
@@ -255,21 +257,26 @@ func (h *RebootHostHandler) retryOrFail(ctx context.Context, d *database.DB, p R
 	return nil
 }
 
-func (h *RebootHostHandler) holdBack(p RebootHostPayload, reason string) error {
+func (h *RebootHostHandler) holdBack(p RebootHostPayload, reason string, coordination bool) error {
 	if h.queue == nil {
 		return nil
 	}
 	next := p
 	next.Wait++
+	wait := DisruptionWait
+	if coordination {
+		wait = batchHoldDelay(p.CoordHolds)
+		next.CoordHolds++
+	}
 	task, err := NewRebootHostTask(next)
 	if err != nil {
 		return err
 	}
-	_, err = h.queue.Enqueue(task, asynq.ProcessIn(DisruptionWait))
+	_, err = h.queue.Enqueue(task, asynq.ProcessIn(wait))
 	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
 		return err
 	}
-	h.log.Info("reboot_host: held back, retrying in 30s", "reboot_id", p.RebootID, "reason", reason)
+	h.log.Info("reboot_host: held back", "reboot_id", p.RebootID, "retry_in", wait, "reason", reason)
 	return nil
 }
 

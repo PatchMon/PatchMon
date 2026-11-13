@@ -149,7 +149,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	for _, typ := range []string{TypePolicyScheduler, TypePolicySchedulerContext, TypePolicyHostCheck} {
 		mux.Handle(typ, wrap(typ, policyScheduler))
 	}
-	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.RDB, opts.PendingApply, log)))
+	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.PendingApply, log)))
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeUpdateAgent, wrap(TypeUpdateAgent, NewUpdateAgentHandler(registry, db, opts.PoolCache, log)))

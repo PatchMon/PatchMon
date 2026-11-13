@@ -205,19 +205,20 @@ func (q *Queries) ListPendingConfigHostIDs(ctx context.Context) ([]string, error
 }
 
 const lockHostForDelivery = `-- name: LockHostForDelivery :one
-SELECT agent_permissions, integrations_reapply_at FROM hosts WHERE id = $1 FOR UPDATE
+SELECT agent_permissions, integrations_reapply_at, NOW()::TIMESTAMPTZ AS locked_at FROM hosts WHERE id = $1 FOR UPDATE
 `
 
 type LockHostForDeliveryRow struct {
 	AgentPermissions      []byte             `json:"agent_permissions"`
 	IntegrationsReapplyAt pgtype.Timestamptz `json:"integrations_reapply_at"`
+	LockedAt              pgtype.Timestamptz `json:"locked_at"`
 }
 
 // Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 func (q *Queries) LockHostForDelivery(ctx context.Context, id string) (LockHostForDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, lockHostForDelivery, id)
 	var i LockHostForDeliveryRow
-	err := row.Scan(&i.AgentPermissions, &i.IntegrationsReapplyAt)
+	err := row.Scan(&i.AgentPermissions, &i.IntegrationsReapplyAt, &i.LockedAt)
 	return i, err
 }
 
@@ -281,32 +282,43 @@ const requeuePendingConfig = `-- name: RequeuePendingConfig :exec
 INSERT INTO host_pending_config (host_id, apply_requested_at, apply_snapshot, created_at, updated_at)
 VALUES ($1, COALESCE($2::TIMESTAMPTZ, NOW()), $3, NOW(), NOW())
 ON CONFLICT (host_id) DO UPDATE SET apply_requested_at = EXCLUDED.apply_requested_at, apply_snapshot = EXCLUDED.apply_snapshot, updated_at = NOW()
+WHERE host_pending_config.apply_snapshot IS NULL OR host_pending_config.apply_requested_at IS NULL
+   OR host_pending_config.apply_requested_at <= $4::TIMESTAMPTZ
 `
 
 type RequeuePendingConfigParams struct {
-	HostID           string             `json:"host_id"`
-	ApplyRequestedAt pgtype.Timestamptz `json:"apply_requested_at"`
-	ApplySnapshot    []byte             `json:"apply_snapshot"`
+	HostID            string             `json:"host_id"`
+	ApplyRequestedAt  pgtype.Timestamptz `json:"apply_requested_at"`
+	ApplySnapshot     []byte             `json:"apply_snapshot"`
+	DeliveryStartedAt pgtype.Timestamptz `json:"delivery_started_at"`
 }
 
 // A delivery whose send failed is queued again as the snapshot that was sent, without touching newer pending values.
+// An Apply requested after the delivery started keeps its own snapshot, which already has the delivered values.
 func (q *Queries) RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error {
-	_, err := q.db.Exec(ctx, requeuePendingConfig, arg.HostID, arg.ApplyRequestedAt, arg.ApplySnapshot)
+	_, err := q.db.Exec(ctx, requeuePendingConfig,
+		arg.HostID,
+		arg.ApplyRequestedAt,
+		arg.ApplySnapshot,
+		arg.DeliveryStartedAt,
+	)
 	return err
 }
 
 const settleDeliveredSnapshot = `-- name: SettleDeliveredSnapshot :exec
 UPDATE host_pending_config SET apply_requested_at = NULL, apply_snapshot = NULL, updated_at = NOW(),
-    docker_enabled = NULLIF(docker_enabled, $1::BOOLEAN),
-    compliance_enabled = NULLIF(compliance_enabled, $2::BOOLEAN),
-    compliance_on_demand_only = NULLIF(compliance_on_demand_only, $3::BOOLEAN),
-    compliance_openscap_enabled = NULLIF(compliance_openscap_enabled, $4::BOOLEAN),
-    compliance_docker_bench_enabled = NULLIF(compliance_docker_bench_enabled, $5::BOOLEAN)
-WHERE host_id = $6
+    docker_enabled = CASE WHEN $1::BOOLEAN THEN NULL ELSE NULLIF(docker_enabled, $2::BOOLEAN) END,
+    compliance_enabled = CASE WHEN $3::BOOLEAN THEN NULL ELSE NULLIF(compliance_enabled, $4::BOOLEAN) END,
+    compliance_on_demand_only = NULLIF(compliance_on_demand_only, $5::BOOLEAN),
+    compliance_openscap_enabled = CASE WHEN $3::BOOLEAN THEN NULL ELSE NULLIF(compliance_openscap_enabled, $6::BOOLEAN) END,
+    compliance_docker_bench_enabled = CASE WHEN $3::BOOLEAN THEN NULL ELSE NULLIF(compliance_docker_bench_enabled, $7::BOOLEAN) END
+WHERE host_id = $8
 `
 
 type SettleDeliveredSnapshotParams struct {
+	DockerLocked                 bool   `json:"docker_locked"`
 	DockerEnabled                bool   `json:"docker_enabled"`
+	ComplianceLocked             bool   `json:"compliance_locked"`
 	ComplianceEnabled            bool   `json:"compliance_enabled"`
 	ComplianceOnDemandOnly       bool   `json:"compliance_on_demand_only"`
 	ComplianceOpenscapEnabled    bool   `json:"compliance_openscap_enabled"`
@@ -314,10 +326,13 @@ type SettleDeliveredSnapshotParams struct {
 	HostID                       string `json:"host_id"`
 }
 
-// After a snapshot is delivered: the request ends, and pending values the host now has are cleared.
+// After a snapshot is delivered: the request ends, and pending values the host now has, or that a host lock
+// held off, are cleared.
 func (q *Queries) SettleDeliveredSnapshot(ctx context.Context, arg SettleDeliveredSnapshotParams) error {
 	_, err := q.db.Exec(ctx, settleDeliveredSnapshot,
+		arg.DockerLocked,
 		arg.DockerEnabled,
+		arg.ComplianceLocked,
 		arg.ComplianceEnabled,
 		arg.ComplianceOnDemandOnly,
 		arg.ComplianceOpenscapEnabled,

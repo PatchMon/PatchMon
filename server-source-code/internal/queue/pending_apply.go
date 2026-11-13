@@ -57,17 +57,23 @@ type PendingApplyHandler struct {
 	defaultDB *database.DB
 	poolCache *hostctx.PoolCache
 	rdb       *redis.Client
+	redisFor  func(ctx context.Context, host string) (*redis.Client, error)
 	apply     PendingApplyFunc
 	log       *slog.Logger
 	resolve   func(ctx context.Context, host string, defaultDB *database.DB, poolCache *hostctx.PoolCache) (context.Context, *database.DB, error)
 }
 
-// NewPendingApplyHandler creates the handler; a nil apply drops every task.
-func NewPendingApplyHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, rdb *redis.Client, apply PendingApplyFunc, log *slog.Logger) *PendingApplyHandler {
+// NewPendingApplyHandler creates the handler; a nil apply drops every task. Each task's Redis comes from
+// redisCache for its context, falling back to rdb.
+func NewPendingApplyHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, rdb *redis.Client, redisCache *hostctx.RedisCache, apply PendingApplyFunc, log *slog.Logger) *PendingApplyHandler {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &PendingApplyHandler{defaultDB: defaultDB, poolCache: poolCache, rdb: rdb, apply: apply, log: log, resolve: resolveDBForHost}
+	h := &PendingApplyHandler{defaultDB: defaultDB, poolCache: poolCache, rdb: rdb, apply: apply, log: log, resolve: resolveDBForHost}
+	if redisCache != nil {
+		h.redisFor = redisCache.GetOrCreate
+	}
+	return h
 }
 
 // ProcessTask implements asynq.Handler.
@@ -84,8 +90,14 @@ func (h *PendingApplyHandler) ProcessTask(ctx context.Context, t *asynq.Task) er
 		return err
 	}
 	ctx = hostctx.WithDB(ctx, d)
-	if h.rdb != nil {
-		ctx = hostctx.WithRedis(ctx, h.rdb)
+	rdb := h.rdb
+	if h.redisFor != nil && p.Host != "" {
+		if c, err := h.redisFor(ctx, p.Host); err == nil && c != nil {
+			rdb = c
+		}
+	}
+	if rdb != nil {
+		ctx = hostctx.WithRedis(ctx, rdb)
 	}
 	return h.apply(ctx, p)
 }

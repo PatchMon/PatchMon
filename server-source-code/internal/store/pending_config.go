@@ -132,12 +132,18 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 		OpenscapEnabled: st.ComplianceOpenscapEnabled, DockerBenchEnabled: st.ComplianceDockerBenchEnabled}}
 	a := out.Before
 	snapshot := false
+	requested := hasPending && lock.ApplyRequestedAt.Valid
+	if requested && len(lock.ApplySnapshot) > 0 && json.Unmarshal(lock.ApplySnapshot, &a) != nil {
+		a = out.Before
+		lock.ApplySnapshot = nil
+	}
+	mergePending := hasPending && (!onlyRequested || (requested && len(lock.ApplySnapshot) == 0))
 	switch {
-	case hasPending && onlyRequested && lock.ApplyRequestedAt.Valid && len(lock.ApplySnapshot) > 0 && json.Unmarshal(lock.ApplySnapshot, &a) == nil:
+	case onlyRequested && requested && len(lock.ApplySnapshot) > 0:
 		snapshot = true
 		t := lock.ApplyRequestedAt.Time
 		out.RequestedAt = &t
-	case hasPending && !onlyRequested:
+	case mergePending:
 		pick := func(dst *bool, v *bool) {
 			if v != nil {
 				*dst = *v
@@ -168,13 +174,14 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 	switch {
 	case snapshot:
 		if err := q.SettleDeliveredSnapshot(ctx, db.SettleDeliveredSnapshotParams{HostID: hostID, DockerEnabled: a.DockerEnabled, ComplianceEnabled: a.ComplianceEnabled,
-			ComplianceOnDemandOnly: a.ComplianceOnDemandOnly, ComplianceOpenscapEnabled: a.OpenscapEnabled, ComplianceDockerBenchEnabled: a.DockerBenchEnabled}); err != nil {
+			ComplianceOnDemandOnly: a.ComplianceOnDemandOnly, ComplianceOpenscapEnabled: a.OpenscapEnabled, ComplianceDockerBenchEnabled: a.DockerBenchEnabled,
+			DockerLocked: dockerOff, ComplianceLocked: complianceOff}); err != nil {
 			return nil, err
 		}
 		if err := q.DeleteEmptyPendingConfig(ctx, hostID); err != nil {
 			return nil, err
 		}
-	case hasPending && !onlyRequested:
+	case mergePending:
 		if err := q.DeletePendingConfig(ctx, hostID); err != nil {
 			return nil, err
 		}
@@ -186,13 +193,14 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 		return nil, err
 	}
 	if err := send(out); err != nil {
-		requested := pgtype.Timestamptz{}
+		requestedAt := pgtype.Timestamptz{}
 		if out.RequestedAt != nil {
-			requested = pgtype.Timestamptz{Time: *out.RequestedAt, Valid: true}
+			requestedAt = pgtype.Timestamptz{Time: *out.RequestedAt, Valid: true}
 		}
 		snap, _ := json.Marshal(a)
 		bg := context.WithoutCancel(ctx)
-		if rerr := d.Queries.RequeuePendingConfig(bg, db.RequeuePendingConfigParams{HostID: hostID, ApplyRequestedAt: requested, ApplySnapshot: snap}); rerr != nil {
+		if rerr := d.Queries.RequeuePendingConfig(bg, db.RequeuePendingConfigParams{HostID: hostID, ApplyRequestedAt: requestedAt, ApplySnapshot: snap,
+			DeliveryStartedAt: host.LockedAt}); rerr != nil {
 			if merr := d.Queries.MarkIntegrationsReapply(bg, hostID); merr != nil {
 				return nil, errors.Join(err, rerr, merr)
 			}

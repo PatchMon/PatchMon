@@ -711,11 +711,16 @@ func EmitRolloutHalted(ctx context.Context, emit *notifications.Emitter, d *data
 
 // EmitPatchRunWindowClosed sends patch_run_failed for a run timed out because its maintenance window closed.
 func EmitPatchRunWindowClosed(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, runID, hostID, hostName, policyName string) {
+	EmitPatchRunFailed(ctx, emit, d, contextHost, runID, hostID, hostName, policyName, "timed_out", store.WindowClosedMessage)
+}
+
+// EmitPatchRunFailed sends patch_run_failed for a run the server ended before it reached the agent.
+func EmitPatchRunFailed(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, runID, hostID, hostName, policyName, stage, reason string) {
 	if emit == nil || d == nil {
 		return
 	}
-	msg := fmt.Sprintf("Patch run failed on host %s.\nError: %s", hostName, store.WindowClosedMessage)
-	meta := map[string]interface{}{"host_id": hostID, "host_name": hostName, "stage": "timed_out", "error_message": store.WindowClosedMessage}
+	msg := fmt.Sprintf("Patch run failed on host %s.\nError: %s", hostName, reason)
+	meta := map[string]interface{}{"host_id": hostID, "host_name": hostName, "stage": stage, "error_message": reason}
 	if policyName != "" {
 		msg += "\nPolicy: " + policyName
 		meta["policy_name"] = policyName

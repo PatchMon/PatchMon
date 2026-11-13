@@ -995,9 +995,18 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if delayMs > 0 {
 		enqueueOpts = append(enqueueOpts, asynq.ProcessIn(time.Duration(delayMs)*time.Millisecond))
 	}
+	auditMeta := map[string]any{"validation_run_id": validationID, "patch_run_id": newRunID, "host_id": valRun.HostID, "patch_type": valRun.PatchType}
+	if policyID != nil {
+		auditMeta["policy_id"] = *policyID
+	}
+	if policyNamePtr != nil {
+		auditMeta["policy_name"] = *policyNamePtr
+	}
 	if _, err := h.queueClient.Enqueue(task, enqueueOpts...); err != nil {
 		h.log.Error("patching: enqueue approve error", "error", err)
 		h.cancelOrphanedRun(r.Context(), newRunID)
+		auditMeta["error"] = "the approved run could not be queued and was cancelled"
+		h.auditApproval(r, approvedBy, false, auditMeta)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to queue approved patch"})
 		return
 	}
@@ -1031,28 +1040,27 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if h.audit != nil {
-		actor := ""
-		if approvedBy != nil {
-			actor = *approvedBy
-		}
-		meta := map[string]any{"validation_run_id": validationID, "patch_run_id": newRunID, "host_id": valRun.HostID, "patch_type": valRun.PatchType}
-		if policyID != nil {
-			meta["policy_id"] = *policyID
-		}
-		if policyNamePtr != nil {
-			meta["policy_name"] = *policyNamePtr
-		}
-		if err := h.audit.Record(r.Context(), newAuditEntry(r, auditEventPatchRunApproved, actor, "", true, meta)); err != nil {
-			h.log.Warn("patching: approval audit write failed", "validation_run_id", validationID, "error", err)
-		}
-	}
+	h.auditApproval(r, approvedBy, true, auditMeta)
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message":           msg,
 		"patch_run_id":      newRunID,
 		"validation_run_id": validationID,
 		"run_at":            runAt.UTC().Format(time.RFC3339),
 	})
+}
+
+// auditApproval records an approval; it runs after the run was committed, so a cancelled request still records it.
+func (h *PatchingHandler) auditApproval(r *http.Request, approvedBy *string, success bool, meta map[string]any) {
+	if h.audit == nil {
+		return
+	}
+	actor := ""
+	if approvedBy != nil {
+		actor = *approvedBy
+	}
+	if err := h.audit.Record(context.WithoutCancel(r.Context()), newAuditEntry(r, auditEventPatchRunApproved, actor, "", success, meta)); err != nil {
+		h.log.Warn("patching: approval audit write failed", "validation_run_id", meta["validation_run_id"], "error", err)
+	}
 }
 
 // policyRunTiming returns the delay a host policy recorded on its run, how long after it is due an

@@ -23,9 +23,9 @@ WHERE m.host_id <> $1 AND (
     (NOT $2::BOOLEAN AND EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = m.host_id AND pr.status = 'running' AND NOT pr.dry_run))
     OR EXISTS (SELECT 1 FROM host_reboots r WHERE r.host_id = m.host_id AND r.status IN ('sent', 'rebooting'))
     OR EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = m.host_id AND pr.status = 'completed' AND NOT pr.dry_run
-               AND (pr.reboot_policy = 'always' OR (pr.reboot_policy = 'if_required' AND pr.reboot_required IS NOT FALSE))
                AND pr.completed_at > NOW() - INTERVAL '10 minutes'
-               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id)))
+               AND (pr.reboot_policy = 'always' OR (pr.reboot_policy = 'if_required' AND pr.reboot_required IS NOT FALSE))
+               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id AND r.status <> 'queued')))
 `
 
 type CountCoordinationDisruptionsParams struct {
@@ -35,7 +35,7 @@ type CountCoordinationDisruptionsParams struct {
 }
 
 // Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, and
-// runs that just finished and are about to reboot.
+// runs that just finished and are about to reboot, including while their reboot is still queued.
 func (q *Queries) CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error) {
 	row := q.db.QueryRow(ctx, countCoordinationDisruptions, arg.HostID, arg.RebootsOnly, arg.RuleID)
 	var column_1 int32
@@ -44,35 +44,58 @@ func (q *Queries) CountCoordinationDisruptions(ctx context.Context, arg CountCoo
 }
 
 const countPendingPredecessors = `-- name: CountPendingPredecessors :one
-WITH preds AS (
+WITH members AS (
+    SELECT t.target_id AS host_id FROM coordination_rule_targets t WHERE t.rule_id = $4 AND t.role = 'member' AND t.target_type = 'host'
+    UNION
+    SELECT m.host_id FROM coordination_rule_targets t JOIN host_group_memberships m ON m.host_group_id = t.target_id
+    WHERE t.rule_id = $4 AND t.role = 'member' AND t.target_type = 'group'
+), raw_preds AS (
     SELECT t.target_id AS host_id FROM coordination_rule_targets t WHERE t.rule_id = $4 AND t.role = 'predecessor' AND t.target_type = 'host'
     UNION
     SELECT m.host_id FROM coordination_rule_targets t JOIN host_group_memberships m ON m.host_group_id = t.target_id
     WHERE t.rule_id = $4 AND t.role = 'predecessor' AND t.target_type = 'group'
+), preds AS (
+    SELECT p.host_id, EXISTS (
+        SELECT 1 FROM coordination_rules r2
+        JOIN coordination_rule_targets tm ON tm.rule_id = r2.id AND tm.role = 'member'
+        JOIN coordination_rule_targets tp ON tp.rule_id = r2.id AND tp.role = 'predecessor'
+        WHERE r2.enabled AND r2.kind = 'after'
+          AND ((tm.target_type = 'host' AND tm.target_id = p.host_id)
+               OR (tm.target_type = 'group' AND tm.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = p.host_id)))
+          AND ((tp.target_type = 'host' AND tp.target_id = $3::TEXT)
+               OR (tp.target_type = 'group' AND tp.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = $3::TEXT)))
+    ) AS mutual
+    FROM raw_preds p
+    WHERE p.host_id <> $3::TEXT AND p.host_id NOT IN (SELECT host_id FROM members)
 )
 SELECT count(*)::INTEGER FROM preds pd
-WHERE pd.host_id <> $1::TEXT AND (
-    (NOT $2::BOOLEAN AND EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = pd.host_id AND NOT pr.dry_run
+WHERE (
+    (NOT $1::BOOLEAN AND EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = pd.host_id AND NOT pr.dry_run
         AND (pr.status = 'running'
-             OR (pr.status IN ('scheduled', 'queued', 'pending_approval', 'approved') AND COALESCE(pr.scheduled_at, pr.created_at) <= $3::TIMESTAMP))))
+             OR ((pr.status IN ('scheduled', 'queued')
+                  OR (pr.status = 'pending_approval' AND pr.dispatch_deadline IS NOT NULL AND pr.dispatch_deadline > NOW()))
+                 AND (COALESCE(pr.scheduled_at, pr.created_at) < $2::TIMESTAMP
+                      OR (COALESCE(pr.scheduled_at, pr.created_at) = $2::TIMESTAMP AND (NOT pd.mutual OR pd.host_id < $3::TEXT)))))))
     OR EXISTS (SELECT 1 FROM host_reboots r WHERE r.host_id = pd.host_id
-        AND (r.status IN ('sent', 'rebooting') OR (r.status = 'queued' AND COALESCE(r.scheduled_at, r.created_at) <= $3::TIMESTAMP))))
+        AND (r.status IN ('sent', 'rebooting')
+             OR (r.status = 'queued' AND (COALESCE(r.scheduled_at, r.created_at) < $2::TIMESTAMP
+                 OR (COALESCE(r.scheduled_at, r.created_at) = $2::TIMESTAMP AND (NOT pd.mutual OR pd.host_id < $3::TEXT)))))))
 `
 
 type CountPendingPredecessorsParams struct {
-	HostID      string           `json:"host_id"`
 	RebootsOnly bool             `json:"reboots_only"`
 	DueAt       pgtype.Timestamp `json:"due_at"`
+	HostID      string           `json:"host_id"`
 	RuleID      string           `json:"rule_id"`
 }
 
-// Predecessor hosts that are disrupted now, or have a patch run (unless reboots only) or reboot that became
-// due at or before due_at and has not finished.
+// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
+// see the design notes before changing it.
 func (q *Queries) CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error) {
 	row := q.db.QueryRow(ctx, countPendingPredecessors,
-		arg.HostID,
 		arg.RebootsOnly,
 		arg.DueAt,
+		arg.HostID,
 		arg.RuleID,
 	)
 	var column_1 int32
@@ -169,6 +192,51 @@ func (q *Queries) InsertCoordinationRuleTarget(ctx context.Context, arg InsertCo
 		arg.Role,
 	)
 	return err
+}
+
+const listAfterRuleHosts = `-- name: ListAfterRuleHosts :many
+SELECT t.rule_id, r.name, t.role, t.target_id AS host_id
+FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'host'
+UNION
+SELECT t.rule_id, r.name, t.role, m.host_id
+FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+JOIN host_group_memberships m ON m.host_group_id = t.target_id
+WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group'
+ORDER BY rule_id, role, host_id
+`
+
+type ListAfterRuleHostsRow struct {
+	RuleID string `json:"rule_id"`
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	HostID string `json:"host_id"`
+}
+
+// Every enabled after rule's members and predecessors, groups expanded, for the write-time cycle check.
+func (q *Queries) ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error) {
+	rows, err := q.db.Query(ctx, listAfterRuleHosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAfterRuleHostsRow
+	for rows.Next() {
+		var i ListAfterRuleHostsRow
+		if err := rows.Scan(
+			&i.RuleID,
+			&i.Name,
+			&i.Role,
+			&i.HostID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCoordinationRuleTargets = `-- name: ListCoordinationRuleTargets :many
@@ -293,6 +361,15 @@ SELECT pg_advisory_xact_lock(hashtextextended('patchmon.coord:' || $1::text, 0))
 
 func (q *Queries) LockCoordinationRule(ctx context.Context, ruleID string) error {
 	_, err := q.db.Exec(ctx, lockCoordinationRule, ruleID)
+	return err
+}
+
+const lockCoordinationRuleWrites = `-- name: LockCoordinationRuleWrites :exec
+SELECT pg_advisory_xact_lock(hashtextextended('patchmon.coord-writes', 0))
+`
+
+func (q *Queries) LockCoordinationRuleWrites(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockCoordinationRuleWrites)
 	return err
 }
 

@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -14,22 +15,43 @@ import (
 
 func TestPendingApplyTasksRunInTheirContextWithItsRedis(t *testing.T) {
 	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
+	fallback := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	ctxRedis := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = fallback.Close(); _ = ctxRedis.Close() })
 	ctxDB := &database.DB{}
 	var got context.Context
-	h := NewPendingApplyHandler(&database.DB{}, nil, rdb, func(ctx context.Context, _ PendingApplyPayload) error {
+	h := NewPendingApplyHandler(&database.DB{}, nil, fallback, nil, func(ctx context.Context, _ PendingApplyPayload) error {
 		got = ctx
 		return nil
 	}, nil)
 	h.resolve = func(ctx context.Context, host string, _ *database.DB, _ *hostctx.PoolCache) (context.Context, *database.DB, error) {
 		return hostctx.WithEntry(ctx, &hostctx.Entry{Host: host}), ctxDB, nil
 	}
-	b, _ := json.Marshal(PendingApplyPayload{Host: "b.example.com", HostIDs: []string{"h"}})
-	if err := h.ProcessTask(context.Background(), asynq.NewTask(TypePendingApply, b)); err != nil {
-		t.Fatal(err)
+	var asked []string
+	h.redisFor = func(_ context.Context, host string) (*redis.Client, error) {
+		asked = append(asked, host)
+		if host == "b.example.com" {
+			return ctxRedis, nil
+		}
+		return nil, errors.New("no such context")
 	}
-	if hostctx.DBFromContext(got) != ctxDB || hostctx.RedisFromContext(got) != rdb || hostctx.TenantKey(got, "k") != "t:b.example.com:k" {
-		t.Errorf("the task's context: db %v, redis %v, key %q", hostctx.DBFromContext(got) == ctxDB, hostctx.RedisFromContext(got) == rdb, hostctx.TenantKey(got, "k"))
+	run := func(host string) {
+		t.Helper()
+		b, _ := json.Marshal(PendingApplyPayload{Host: host, HostIDs: []string{"h"}})
+		if err := h.ProcessTask(context.Background(), asynq.NewTask(TypePendingApply, b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("b.example.com")
+	if hostctx.DBFromContext(got) != ctxDB || hostctx.RedisFromContext(got) != ctxRedis || hostctx.TenantKey(got, "k") != "t:b.example.com:k" {
+		t.Errorf("the task's context: db %v, redis is the context's %v, key %q", hostctx.DBFromContext(got) == ctxDB, hostctx.RedisFromContext(got) == ctxRedis, hostctx.TenantKey(got, "k"))
+	}
+	run("c.example.com")
+	if hostctx.RedisFromContext(got) != fallback {
+		t.Error("a context whose Redis cannot be resolved falls back to the default client")
+	}
+	run("")
+	if hostctx.RedisFromContext(got) != fallback || len(asked) != 2 {
+		t.Errorf("a task without a context uses the default client without asking: %v", asked)
 	}
 }

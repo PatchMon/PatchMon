@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -57,6 +59,8 @@ func coordinationInput(b coordinationBody) (store.CoordinationRuleInput, []polic
 		WaitMinutes: b.WaitMinutes, Enabled: b.Enabled == nil || *b.Enabled}
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > maxCoordinationName {
 		bad("name", "is required and at most 100 characters")
+	} else if !utf8.ValidString(in.Name) || strings.ContainsFunc(in.Name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
+		bad("name", "must not contain control characters")
 	}
 	switch b.Kind {
 	case "max_concurrent":
@@ -78,6 +82,7 @@ func coordinationInput(b coordinationBody) (store.CoordinationRuleInput, []polic
 	}
 	members, preds := 0, 0
 	seen := map[store.CoordinationTarget]bool{}
+	roles := map[[2]string]string{}
 	for i, t := range b.Targets {
 		f := "targets[" + strconv.Itoa(i) + "]"
 		t.ID = strings.TrimSpace(t.ID)
@@ -93,8 +98,11 @@ func coordinationInput(b coordinationBody) (store.CoordinationRuleInput, []polic
 			bad(f+".role", "must be member or predecessor")
 		case seen[t]:
 			bad(f, "is listed twice")
+		case roles[[2]string{t.Type, t.ID}] != "" && roles[[2]string{t.Type, t.ID}] != t.Role:
+			bad(f, "is listed as both a member and a predecessor")
 		}
 		seen[t] = true
+		roles[[2]string{t.Type, t.ID}] = t.Role
 		if t.Role == "member" {
 			members++
 		} else {
@@ -121,11 +129,14 @@ func coordinationJSON(r *store.CoordinationRule) map[string]any {
 }
 
 func (h *CoordinationHandler) writeError(w http.ResponseWriter, err error) {
+	var cycle *store.CoordinationCycleError
 	switch {
 	case errors.Is(err, store.ErrCoordinationRuleNotFound):
 		Error(w, http.StatusNotFound, "Coordination rule not found")
 	case errors.Is(err, store.ErrPolicyTargetNotFound):
 		Error(w, http.StatusNotFound, "Host or host group not found")
+	case errors.As(err, &cycle):
+		JSON(w, http.StatusBadRequest, map[string]any{"error": "These after rules would make hosts wait on each other in a loop", "code": "coordination_cycle", "cycle": cycle.Cycle})
 	default:
 		slog.Error("coordination: store error", "error", err)
 		Error(w, http.StatusInternalServerError, "Coordination rule change failed")
@@ -137,7 +148,7 @@ func (h *CoordinationHandler) record(r *http.Request, event string, meta map[str
 		return
 	}
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	if err := h.audit.Record(r.Context(), newAuditEntry(r, event, actor, "", true, meta)); err != nil {
+	if err := h.audit.Record(context.WithoutCancel(r.Context()), newAuditEntry(r, event, actor, "", true, meta)); err != nil {
 		slog.Warn("coordination: audit write failed", "event", event, "error", err)
 	}
 }

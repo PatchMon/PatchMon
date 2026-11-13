@@ -163,7 +163,7 @@ type Querier interface {
 	CountContainers(ctx context.Context, arg CountContainersParams) (int32, error)
 	CountContainersByImageID(ctx context.Context, imageID *string) (int32, error)
 	// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, and
-	// runs that just finished and are about to reboot.
+	// runs that just finished and are about to reboot, including while their reboot is still queued.
 	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
@@ -183,8 +183,8 @@ type Querier interface {
 	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)
 	CountPatchRuns(ctx context.Context, arg CountPatchRunsParams) (int64, error)
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
-	// Predecessor hosts that are disrupted now, or have a patch run (unless reboots only) or reboot that became
-	// due at or before due_at and has not finished.
+	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
+	// see the design notes before changing it.
 	CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error)
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
@@ -610,6 +610,8 @@ type Querier interface {
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
 	ListActiveUsers(ctx context.Context) ([]User, error)
+	// Every enabled after rule's members and predecessors, groups expanded, for the write-time cycle check.
+	ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error)
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
 	ListAlertConfig(ctx context.Context) ([]ListAlertConfigRow, error)
@@ -730,6 +732,7 @@ type Querier interface {
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
 	LockCoordinationRule(ctx context.Context, ruleID string) error
+	LockCoordinationRuleWrites(ctx context.Context) error
 	// Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 	LockHostForDelivery(ctx context.Context, id string) (LockHostForDeliveryRow, error)
 	LockHostForDisruption(ctx context.Context, hostID string) error
@@ -799,6 +802,7 @@ type Querier interface {
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
 	// A delivery whose send failed is queued again as the snapshot that was sent, without touching newer pending values.
+	// An Apply requested after the delivery started keeps its own snapshot, which already has the delivered values.
 	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
@@ -838,7 +842,8 @@ type Querier interface {
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error
 	SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error
 	SetVulnManualRequest(ctx context.Context, hostID string) error
-	// After a snapshot is delivered: the request ends, and pending values the host now has are cleared.
+	// After a snapshot is delivered: the request ends, and pending values the host now has, or that a host lock
+	// held off, are cleared.
 	SettleDeliveredSnapshot(ctx context.Context, arg SettleDeliveredSnapshotParams) error
 	SetupCompleted(ctx context.Context) (*bool, error)
 	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)

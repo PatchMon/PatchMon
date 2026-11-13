@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -456,11 +457,23 @@ func TestAPartlyQueuedPolicyApplySays207(t *testing.T) {
 	if rec.Code != http.StatusMultiStatus || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp.Tasks != 2 || resp.Enqueued != 1 || resp.Hosts != 500 {
 		t.Errorf("%d %s", rec.Code, rec.Body.String())
 	}
+	var details string
+	var success bool
+	if err := d.RawQueryRow(context.Background(), `SELECT details, success FROM audit_logs WHERE event = 'pending_config_apply_requested'`).Scan(&details, &success); err != nil {
+		t.Fatal(err)
+	}
+	if success || !strings.Contains(details, `"dropped_chunks":[2]`) || !strings.Contains(details, `"tasks_enqueued":1`) || !strings.Contains(details, `"tasks":2`) {
+		t.Errorf("the request audit: success %v, %s", success, details)
+	}
 }
 
 func TestDeliveriesOfOneHostAreOrdered(t *testing.T) {
+	otherHost := "other"
+	for i := 0; deliveryStripe("ctx", otherHost) == deliveryStripe("ctx", "h"); i++ {
+		otherHost = fmt.Sprintf("other-%d", i)
+	}
 	unlock := lockDelivery("ctx", "h")
-	other := lockDelivery("ctx", "other")
+	other := lockDelivery("ctx", otherHost)
 	other()
 	done := make(chan struct{})
 	go func() {
@@ -475,4 +488,17 @@ func TestDeliveriesOfOneHostAreOrdered(t *testing.T) {
 	}
 	unlock()
 	<-done
+}
+
+func TestDeliveryLocksAreStriped(t *testing.T) {
+	for i := range 10000 {
+		s := deliveryStripe("ctx", fmt.Sprintf("host-%d", i))
+		if s < 0 || s >= len(deliveryLocks) {
+			t.Fatalf("stripe %d out of range", s)
+		}
+		lockDelivery("ctx", fmt.Sprintf("host-%d", i))()
+	}
+	if deliveryStripe("a", "bc") == deliveryStripe("ab", "c") && deliveryStripe("a", "bd") == deliveryStripe("ab", "d") {
+		t.Error("the context and host must be separated in the stripe key")
+	}
 }

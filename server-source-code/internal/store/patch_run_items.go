@@ -94,9 +94,14 @@ func (s *PatchRunsStore) AbortPendingItems(ctx context.Context, ids []string, me
 
 // FailRun marks a run that never reached the agent as failed.
 func (s *PatchRunsStore) FailRun(ctx context.Context, id, errorMessage string) error {
-	d := s.db.DB(ctx)
-	_, err := d.Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{ID: id, ShellOutput: "", ErrorMessage: &errorMessage})
+	_, err := s.FailRunIfOpen(ctx, id, errorMessage)
 	return err
+}
+
+// FailRunIfOpen is FailRun reporting whether the run was still open and is now failed.
+func (s *PatchRunsStore) FailRunIfOpen(ctx context.Context, id, errorMessage string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{ID: id, ShellOutput: "", ErrorMessage: &errorMessage})
+	return n > 0, err
 }
 
 // Limits on agent item reports.
