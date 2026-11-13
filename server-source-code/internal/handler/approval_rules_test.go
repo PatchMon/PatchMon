@@ -102,7 +102,7 @@ func TestRemovingFourEyesNeedsTheApprovalRulesPermission(t *testing.T) {
 			f.host("h")
 			f.exec(`UPDATE policies SET settings = '` + strictSettings + `' WHERE is_default`)
 		}, func(f *approvalFixture, role string) (int, string) {
-			return f.do(role, f.ph.Update, http.MethodPut, `{"name":"Default","settings":`+laxSettings+`}`, "policyId", "policy-default")
+			return f.do(role, f.ph.Update, http.MethodPut, `{"name":"Default","description":"Applies to every host that no other policy covers.","settings":`+laxSettings+`}`, "policyId", "policy-default")
 		}},
 		{"host assignment of a lax policy", func(f *approvalFixture) {
 			f.host("h")

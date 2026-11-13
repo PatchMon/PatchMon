@@ -309,7 +309,7 @@ func TestADefaultPolicyEditAtFiveThousandHosts(t *testing.T) {
 	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
 	        SELECT 'h' || i, 'h' || i, 'linux', '1', NOW(), 'h' || i, 'h' || i FROM generate_series(1, 5000) i`)
 	start := time.Now()
-	rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"integrations":{"docker_enabled":true,"vuln_scanning_enabled":true}}}`, "policyId", "policy-default")
+	rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"Applies to every host that no other policy covers.","settings":{"version":1,"integrations":{"docker_enabled":true,"vuln_scanning_enabled":true}}}`, "policyId", "policy-default")
 	took := time.Since(start)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())

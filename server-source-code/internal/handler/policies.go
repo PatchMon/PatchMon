@@ -622,6 +622,10 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Policy not found")
 		return
 	}
+	if cur.IsDefault && (in.Name != strings.TrimSpace(cur.Name) || strDeref(in.Description) != strings.TrimSpace(strDeref(cur.Description))) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "The Default policy's name and description cannot be changed; its settings can", "code": "default_policy_fixed_fields"})
+		return
+	}
 	stored, err := policy.Parse(cur.Settings)
 	if err != nil {
 		slog.Error("policies: stored settings do not parse", "policy_id", id, "error", err)

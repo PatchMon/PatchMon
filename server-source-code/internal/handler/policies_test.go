@@ -254,8 +254,8 @@ func TestDefaultPolicyIsProtected(t *testing.T) {
 	f.host("h1")
 	for name, rec := range map[string]*httptest.ResponseRecorder{
 		"delete default":          f.do(f.h.Delete, http.MethodDelete, "/", "", "policyId", "policy-default"),
-		"un-default":              f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","is_default":false,"settings":{"version":1}}`, "policyId", "policy-default"),
-		"move default":            f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","priority":1,"settings":{"version":1}}`, "policyId", "policy-default"),
+		"un-default":              f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"Applies to every host that no other policy covers.","is_default":false,"settings":{"version":1}}`, "policyId", "policy-default"),
+		"move default":            f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"Applies to every host that no other policy covers.","priority":1,"settings":{"version":1}}`, "policyId", "policy-default"),
 		"second default (create)": f.do(f.h.Create, http.MethodPost, "/", `{"name":"D2","is_default":true}`),
 		"second default (update)": f.do(f.h.Update, http.MethodPut, "/", `{"name":"P","is_default":true,"settings":{"version":1}}`, "policyId", p.ID),
 		"assign default":          f.assign("policy-default", "host", "h1"),
@@ -265,9 +265,18 @@ func TestDefaultPolicyIsProtected(t *testing.T) {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
 		}
 	}
-	rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"Everything else","priority":1000000,"settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`, "policyId", "policy-default")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"is_default":true`) || !strings.Contains(rec.Body.String(), `"priority":1000000`) {
-		t.Errorf("editing the default's name and settings: %d %s", rec.Code, rec.Body.String())
+	for name, body := range map[string]string{
+		"rename":          `{"name":"Everything else","description":"Applies to every host that no other policy covers.","settings":{"version":1}}`,
+		"new description": `{"name":"Default","description":"Mine","settings":{"version":1}}`,
+		"no description":  `{"name":"Default","settings":{"version":1}}`,
+	} {
+		if rec := f.do(f.h.Update, http.MethodPut, "/", body, "policyId", "policy-default"); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"default_policy_fixed_fields"`) {
+			t.Errorf("%s of the default: %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"Applies to every host that no other policy covers.","priority":1000000,"settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`, "policyId", "policy-default")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"is_default":true`) || !strings.Contains(rec.Body.String(), `"vuln_scanning_enabled":false`) || !strings.Contains(rec.Body.String(), `"name":"Default"`) {
+		t.Errorf("the default's unchanged name and description with new settings save: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -503,7 +512,7 @@ func TestTurningCVEScanningOnStartsScansOnlyForFlippedHosts(t *testing.T) {
 	block := f.create(`{"name":"Block","priority":1,"settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`)
 	f.assign(block.ID, "host", "h5")
 	expect("h5 gets Block")
-	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, "policyId", "policy-default")
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"Applies to every host that no other policy covers.","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, "policyId", "policy-default")
 	expect("default on: only hosts that inherit it flip")
 	f.do(f.h.Delete, http.MethodDelete, "/", "", "policyId", block.ID)
 	expect("Block deleted", "h5")
@@ -660,7 +669,7 @@ func TestDeletingAGroupStartsScansForItsMembers(t *testing.T) {
 	f.group("g2", "h2")
 	off := f.create(`{"name":"Off","settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`)
 	f.assign(off.ID, "group", "g1")
-	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, "policyId", "policy-default")
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"Applies to every host that no other policy covers.","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, "policyId", "policy-default")
 	f.takeStarted()
 	gh := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithVulnScanFlips(f.h.flips)
 	if rec := f.do(gh.Delete, http.MethodDelete, "/", "", "id", "g1"); rec.Code != http.StatusOK {
@@ -827,7 +836,7 @@ func TestPolicyWritesCheckWhatTheyLeaveHostsWith(t *testing.T) {
 	want("moving a token into a rebooting group", as("g_noreboot", ah.Update, http.MethodPatch, `{"default_host_group_id":"g1"}`, "tokenId", tokenID), 403, "reboot_permission_required")
 	want("override with batch settings", as("superadmin", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"schedule":{"max_concurrent":3}}}`, "hostId", "h3"), 400, "settings.schedule.max_concurrent")
 
-	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"if_required"}}}`, "policyId", "policy-default")
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"Applies to every host that no other policy covers.","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"if_required"}}}`, "policyId", "policy-default")
 	gh := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithPolicyGuard(NewPolicyGuard(perms))
 	want("deleting a group drops h3 to a rebooting default", as("g_noreboot", gh.Delete, http.MethodDelete, "", "id", "g3"), 403, "reboot_permission_required")
 	if n := f.count(`SELECT count(*) FROM host_groups WHERE id = 'g3'`); n != 1 {

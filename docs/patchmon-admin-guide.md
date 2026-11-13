@@ -2689,7 +2689,7 @@ Policy changes in one organisation are applied one at a time, so two changes mad
 | `GET /policy-overrides?limit=50&offset=0` | The hosts that have an override, with when it changed and which sections it sets, plus `total` |
 | `GET /policies/upgrade-notes`, `POST /policies/upgrade-notes/acknowledge` | Hosts whose policy the upgrade changed, and marking them as seen (`{"ids": [...]}`) |
 
-`settings` is a JSON object such as `{"version": 1, "schedule": {"trigger": "manual", "patch_delay_type": "fixed_time", "fixed_time_utc": "02:00"}, "integrations": {"vuln_scanning_enabled": true}}`. A key you leave out is inherited. An unknown key or an invalid value is refused with status 400 and a `fields` list naming each problem. The Default policy cannot be deleted, assigned, reordered or made non-default; trying returns 409. Deleting a host or a host group removes its assignments automatically.
+`settings` is a JSON object such as `{"version": 1, "schedule": {"trigger": "manual", "patch_delay_type": "fixed_time", "fixed_time_utc": "02:00"}, "integrations": {"vuln_scanning_enabled": true}}`. A key you leave out is inherited. An unknown key or an invalid value is refused with status 400 and a `fields` list naming each problem. The Default policy cannot be deleted, assigned, reordered or made non-default; trying returns 409. Its name and description are fixed too: a `PUT` that changes either returns 400 with `default_policy_fixed_fields` (sending the stored values is fine), while its settings stay editable. Deleting a host or a host group removes its assignments automatically.
 
 **Schedules.** A policy's `schedule.trigger` decides when PatchMon patches its hosts on its own:
 
