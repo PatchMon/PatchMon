@@ -185,13 +185,6 @@ func TestEnrolmentIntoAGroupThatDropsFourEyesIsRefused(t *testing.T) {
 	f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('lax-g', 'lax-g', NOW()), ('plain', 'plain', NOW());
 		INSERT INTO policies (id, name, priority, settings) VALUES ('lax', 'lax', 10, '` + laxSettings + `'); INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('lax', 'group', 'lax-g')`)
 	ctx := hostctx.WithDB(context.Background(), f.d)
-	check := LoosensApprovalForNewHost(&hostctx.DBResolver{Default: f.d})
-	if loosens, err := check(ctx, "lax-g"); err != nil || !loosens {
-		t.Fatalf("a host enrolled into lax-g loses four-eyes: %v %v", loosens, err)
-	}
-	if loosens, err := check(ctx, "plain"); err != nil || loosens {
-		t.Fatalf("a group with no policy keeps the default: %v %v", loosens, err)
-	}
 	guard := NewPolicyGuard(store.NewPermissionsStore(f.d))
 	req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(ctx, middleware.UserRoleKey, "pol_admin"))
 	if err := guard.GroupRefusal(req, "lax-g"); err == nil || !strings.Contains(err.Error(), "can_manage_approval_rules") {
@@ -226,7 +219,7 @@ func TestTokenEnrolmentIntoALaxGroupIsRefused(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	hosts := store.NewHostsStore(d)
 	h := NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(d), store.NewHostGroupsStore(d), hosts, store.NewSettingsStore(d), &fakePresence{seen: map[string]bool{}}, slog.Default(), &config.Config{}).
-		WithApprovalCheck(LoosensApprovalForNewHost(d))
+		WithPolicyGuard(NewPolicyGuard(store.NewPermissionsStore(d)).WithAudit(store.NewAuditLogsStore(d)))
 	f := &enrolFixture{t: t, d: d, hosts: hosts, h: h}
 	tokID, key, secret := f.token(100, 0)
 	for _, q := range []string{
@@ -244,10 +237,48 @@ func TestTokenEnrolmentIntoALaxGroupIsRefused(t *testing.T) {
 	if code != http.StatusForbidden || out["code"] != approvalRulesPermissionCode {
 		t.Fatalf("enrolment into a group that drops four-eyes: %d %v", code, out)
 	}
+	var left, audited int
+	if err := d.RawQueryRow(context.Background(), `SELECT (SELECT count(*) FROM hosts WHERE friendly_name = 'lax-host'), (SELECT count(*) FROM audit_logs WHERE event = 'approval_rules_change_refused')`).Scan(&left, &audited); err != nil || left != 0 || audited != 1 {
+		t.Fatalf("a refused enrolment leaves no host behind and is audited: hosts %d, audits %d, %v", left, audited, err)
+	}
 	if _, err := d.Exec(context.Background(), `UPDATE policies SET settings = '`+strictSettings+`' WHERE id = 'lax'`); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := f.enrol(key, secret, map[string]interface{}{"friendly_name": "lax-host", "machine_id": "m-lax-host"}); code != http.StatusCreated {
 		t.Fatalf("once the group keeps four-eyes: %d %v", code, out)
+	}
+}
+
+func TestAnEmptyGroupLoosenedBeforeEnrolmentStillRefusesIt(t *testing.T) {
+	f := newApprovalFixture(t, true)
+	f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'g', NOW());
+		INSERT INTO policies (id, name, priority, settings) VALUES ('s', 's', 10, '` + strictSettings + `'); INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('s', 'group', 'g')`)
+	if code, body := f.do("pol_admin", f.ph.Update, http.MethodPut, `{"name":"s","settings":`+laxSettings+`}`, "policyId", "s"); code != http.StatusOK {
+		t.Fatalf("an empty group's policy may be loosened, no host loses anything: %d %s", code, body)
+	}
+	hosts := store.NewHostsStore(f.d)
+	h := NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(f.d), store.NewHostGroupsStore(f.d), hosts, store.NewSettingsStore(f.d), &fakePresence{seen: map[string]bool{}}, slog.Default(), &config.Config{})
+	e := &enrolFixture{t: t, d: f.d, hosts: hosts, h: h}
+	tokID, key, secret := e.token(100, 0)
+	f.exec(`UPDATE auto_enrollment_tokens SET default_host_group_id = 'g' WHERE id = '` + tokID + `'`)
+	if code, out := e.enrol(key, secret, map[string]interface{}{"friendly_name": "late", "machine_id": "m-late"}); code != http.StatusForbidden {
+		t.Fatalf("the check runs with the write, so enrolling into the now-lax group is refused: %d %v", code, out)
+	}
+}
+
+func TestTheRefusalListsHostsOnlyToThoseWhoMaySeeThem(t *testing.T) {
+	f := newApprovalFixture(t, false)
+	if err := store.NewPermissionsStore(f.d).UpsertRole(context.Background(), &models.RolePermission{ID: "r-blind", Role: "policies_only", CanManagePolicies: true, CanManagePatching: true, CanRebootHosts: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.host("h")
+	f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('s', 's', 10, '` + strictSettings + `'); INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('s', 'host', 'h')`)
+	code, body := f.do("policies_only", f.ph.Update, http.MethodPut, `{"name":"s","settings":`+laxSettings+`}`, "policyId", "s")
+	if code != http.StatusForbidden || !strings.Contains(body, approvalRulesPermissionCode) || strings.Contains(body, "host_ids") {
+		t.Fatalf("a role without can_view_hosts gets no host list: %d %s", code, body)
+	}
+	var details string
+	if err := f.d.RawQueryRow(context.Background(), `SELECT details FROM audit_logs WHERE event = 'approval_rules_change_refused'`).Scan(&details); err != nil || !strings.Contains(details, `"h"`) {
+		t.Fatalf("the audit row keeps the hosts: %s %v", details, err)
 	}
 }

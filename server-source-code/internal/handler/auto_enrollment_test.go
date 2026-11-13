@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 type fakeEnrollHosts struct {
@@ -32,7 +33,7 @@ func (f *fakeEnrollHosts) GetByMachineIDAndName(_ context.Context, machineID, fr
 	return f.existing, nil
 }
 
-func (f *fakeEnrollHosts) Create(_ context.Context, h *models.Host) error {
+func (f *fakeEnrollHosts) CreateWithGroups(_ context.Context, h *models.Host, _ []string, _ store.PolicyWriteCheck) error {
 	f.created = append(f.created, h)
 	return nil
 }

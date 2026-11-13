@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -38,6 +37,8 @@ const auditEventApprovalRulesRefused = "approval_rules_change_refused"
 type policyPermissionError struct {
 	code, msg string
 	hosts     []string
+	// showHosts puts hosts in the 403 body; the audit row always has them.
+	showHosts bool
 	// record audits the refusal once the write's transaction has ended.
 	record func()
 }
@@ -57,9 +58,9 @@ const approvalRulesPermissionCode = "approval_rules_permission_required"
 
 const approvalRulesPermissionMessage = "Removing the second approver requirement (approval.approver_must_differ) from hosts needs the can_manage_approval_rules permission"
 
-func approvalRulesRefusal(hosts []string) *policyPermissionError {
+func approvalRulesRefusal(hosts []string, showHosts bool) *policyPermissionError {
 	slices.Sort(hosts)
-	return &policyPermissionError{code: approvalRulesPermissionCode, msg: approvalRulesPermissionMessage, hosts: capIDs(hosts)}
+	return &policyPermissionError{code: approvalRulesPermissionCode, msg: approvalRulesPermissionMessage, hosts: capIDs(hosts), showHosts: showHosts}
 }
 
 // writePolicyPermissionError writes a 403 for a guard refusal and reports whether err was one.
@@ -72,7 +73,7 @@ func writePolicyPermissionError(w http.ResponseWriter, err error) bool {
 		pe.record()
 	}
 	body := map[string]any{"error": pe.msg, "code": pe.code}
-	if pe.hosts != nil {
+	if pe.hosts != nil && pe.showHosts {
 		body["host_ids"] = pe.hosts
 	}
 	JSON(w, http.StatusForbidden, body)
@@ -102,6 +103,7 @@ func (g *PolicyGuard) For(r *http.Request, hosts hostLister) store.PolicyWriteCh
 		canReboot:    roleHasPermission(r, g.perms, "can_reboot_hosts"),
 		canHosts:     roleHasPermission(r, g.perms, "can_manage_hosts"),
 		canApprovals: roleHasPermission(r, g.perms, "can_manage_approval_rules"),
+		canViewHosts: roleHasPermission(r, g.perms, "can_view_hosts"),
 		audit:        g.refusalAudit(r)}
 }
 
@@ -131,7 +133,7 @@ func (g *PolicyGuard) GroupRefusal(r *http.Request, groupID string) error {
 			return err
 		}
 		if loosens {
-			e := approvalRulesRefusal(nil)
+			e := approvalRulesRefusal(nil, false)
 			audit := g.refusalAudit(r)
 			e.record = func() { audit(e, map[string]any{"group_id": groupID, "reason": "enrolment token default group"}) }
 			return e
@@ -159,12 +161,23 @@ func (g *PolicyGuard) refusalAudit(r *http.Request) func(*policyPermissionError,
 	}
 }
 
-// LoosensApprovalForNewHost reports whether enrolling a host into groupID would drop the default policy's
-// second approver requirement; enrolment by token has no user who could hold can_manage_approval_rules.
-func LoosensApprovalForNewHost(dbp database.DBProvider) func(ctx context.Context, groupID string) (bool, error) {
-	return func(ctx context.Context, groupID string) (bool, error) {
-		return policy.GroupMemberLoosensApproval(ctx, dbp.DB(ctx).Queries, groupID)
+// ApprovalsOnly is the check for a write no user makes (enrolment by token): it refuses only a change that
+// turns approval.approver_must_differ off for a host, since no one could hold can_manage_approval_rules.
+func (g *PolicyGuard) ApprovalsOnly(ctx context.Context, hosts hostLister) store.PolicyWriteCheck {
+	c := &automationCheck{hosts: hosts, canPatch: true, canReboot: true, canHosts: true}
+	if g != nil && g.audit != nil {
+		audit := g.audit
+		c.audit = func(e *policyPermissionError, meta map[string]any) {
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["code"], meta["host_ids"], meta["reason"] = e.code, e.hosts, "enrolment by token"
+			if err := audit.Record(context.WithoutCancel(ctx), store.AuditEntry{Event: auditEventApprovalRulesRefused, Metadata: meta}); err != nil {
+				slog.Warn("policy guard: refusal audit write failed", "error", err)
+			}
+		}
 	}
+	return c
 }
 
 func hostsOf(ids ...string) hostLister {
@@ -185,6 +198,7 @@ type automationCheck struct {
 	canReboot      bool
 	canHosts       bool
 	canApprovals   bool
+	canViewHosts   bool
 	audit          func(*policyPermissionError, map[string]any)
 	ids            []string
 	before         map[string]policy.Automation
@@ -225,7 +239,7 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 			}
 		}
 		if len(loosened) > 0 {
-			e := approvalRulesRefusal(loosened)
+			e := approvalRulesRefusal(loosened, c.canViewHosts)
 			if c.audit != nil {
 				n := len(loosened)
 				e.record = func() { c.audit(e, map[string]any{"hosts": n}) }

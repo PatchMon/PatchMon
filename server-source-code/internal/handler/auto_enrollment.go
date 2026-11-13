@@ -36,7 +36,7 @@ type enrollHostStore interface {
 	Count(ctx context.Context) (int, error)
 	GetByID(ctx context.Context, id string) (*models.Host, error)
 	GetByMachineIDAndName(ctx context.Context, machineID, friendlyName string) (*models.Host, error)
-	Create(ctx context.Context, h *models.Host) error
+	CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check store.PolicyWriteCheck) error
 	SetHostGroups(ctx context.Context, hostID string, groupIDs []string) error
 	ReissueApiKey(ctx context.Context, id, apiKeyHash string) (bool, error)
 }
@@ -55,13 +55,6 @@ type AutoEnrollmentHandler struct {
 	cfg        *config.Config
 	guard      *PolicyGuard
 	loopNotes  *CoordinationLoopNotifier
-	approvals  func(ctx context.Context, groupID string) (bool, error)
-}
-
-// WithApprovalCheck refuses enrolment into a default group that would drop the second approver requirement.
-func (h *AutoEnrollmentHandler) WithApprovalCheck(f func(ctx context.Context, groupID string) (bool, error)) *AutoEnrollmentHandler {
-	h.approvals = f
-	return h
 }
 
 // WithCoordinationLoops records when enrolment into a default group puts a host in a loop of after rules.
@@ -759,25 +752,24 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 	if usable {
 		host.EnrolmentMachineID = &machineID
 	}
+	var groups []string
+	var check store.PolicyWriteCheck
 	if defaultGroupID != nil && *defaultGroupID != "" {
-		loosens, err := false, error(nil)
-		if h.approvals != nil {
-			loosens, err = h.approvals(ctx, *defaultGroupID)
+		if host.ID == "" {
+			host.ID = uuid.New().String()
 		}
-		if err != nil {
-			if h.log != nil {
-				h.log.Error("auto-enrollment: could not check the default group's approval rules", "error", err)
+		groups, check = []string{*defaultGroupID}, h.guard.ApprovalsOnly(ctx, hostsOf(host.ID))
+	}
+	if err := h.hosts.CreateWithGroups(ctx, host, groups, check); err != nil {
+		var pe *policyPermissionError
+		if errors.As(err, &pe) {
+			if pe.record != nil {
+				pe.record()
 			}
-			Error(w, http.StatusInternalServerError, "Failed to enroll host")
-			return nil, "", false
-		}
-		if loosens {
-			JSON(w, http.StatusForbidden, map[string]any{"code": approvalRulesPermissionCode,
+			JSON(w, http.StatusForbidden, map[string]any{"code": pe.code,
 				"error": "This token's default group would remove the second approver requirement that applies to new hosts; someone with the can_manage_approval_rules permission must change the group's policy or the token"})
 			return nil, "", false
 		}
-	}
-	if err := h.hosts.Create(ctx, host); err != nil {
 		if ref, ok := license.AsRefusal(err); ok {
 			license.WriteRefusal(w, ref)
 			return nil, "", false
@@ -793,10 +785,8 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		return nil, "", false
 	}
 
-	if defaultGroupID != nil && *defaultGroupID != "" {
-		if err := h.hosts.SetHostGroups(ctx, host.ID, []string{*defaultGroupID}); err == nil {
-			h.loopNotes.Note(ctx, "", []string{*defaultGroupID})
-		}
+	if len(groups) > 0 {
+		h.loopNotes.Note(ctx, "", groups)
 	}
 	if _, err := policy.SyncHosts(ctx, hostctx.DBFromContext(ctx), []string{host.ID}); err != nil && h.log != nil {
 		h.log.Warn("auto-enrollment: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
