@@ -227,7 +227,7 @@ SET patch_run_id = EXCLUDED.patch_run_id, claimed_at = EXCLUDED.claimed_at, refu
 WHERE c.refusal IS NULL AND c.claimed_at < LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
   AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id);
 
--- Held FOR UPDATE while the run is inserted, so a stale re-take of the claim cannot also create one.
+-- Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.
 -- name: LockPolicyFireClaim :one
 SELECT host_id FROM policy_fire_hosts
 WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND patch_run_id = @patch_run_id
@@ -238,7 +238,14 @@ SELECT host_id FROM policy_host_triggers WHERE host_id = @host_id AND patch_run_
 
 -- name: CountOpenBatchRuns :one
 SELECT count(*)::INTEGER FROM patch_runs
-WHERE batch_id = @batch_id AND status IN ('queued', 'scheduled', 'pending_validation', 'running');
+WHERE batch_id = @batch_id AND status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval');
+
+-- name: PolicyFireHasOtherRun :one
+SELECT EXISTS (
+    SELECT 1 FROM patch_runs
+    WHERE host_id = @host_id AND id <> @run_id AND validation_run_id IS NULL AND policy_snapshot ->> 'source' = 'policy'
+      AND policy_snapshot ->> 'policy_id' = @policy_id::TEXT AND policy_snapshot ->> 'fire_at' = @fire_at::TEXT
+)::BOOLEAN;
 
 -- name: ReleasePolicyFireHost :exec
 DELETE FROM policy_fire_hosts

@@ -171,6 +171,8 @@ type RunPatchPayload struct {
 	PackageName  *string  `json:"package_name,omitempty"`
 	PackageNames []string `json:"package_names,omitempty"`
 	DryRun       bool     `json:"dry_run,omitempty"`
+	// PolicyBatch marks a run in a host policy's batch; only those back off while the batch is full.
+	PolicyBatch bool `json:"policy_batch,omitempty"`
 	// BatchHolds counts how often the run has waited for a slot in its batch, for the back-off.
 	BatchHolds int `json:"batch_holds,omitempty"`
 }
@@ -1010,7 +1012,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, reason string) error {
 	currentTaskID, _ := asynq.GetTaskID(ctx)
 	wait := DisruptionWait
-	if reason == batchFullReason {
+	if reason == batchFullReason && p.PolicyBatch {
 		wait = batchHoldDelay(p.BatchHolds)
 		p.BatchHolds++
 	}

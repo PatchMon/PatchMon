@@ -26,3 +26,7 @@ CREATE TABLE IF NOT EXISTS policy_scheduler_leases (
     holder TEXT NOT NULL,
     expires_at TIMESTAMP(3) NOT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS patch_runs_one_per_policy_fire
+    ON patch_runs (host_id, (policy_snapshot ->> 'policy_id'), (policy_snapshot ->> 'fire_at'))
+    WHERE policy_snapshot ->> 'source' = 'policy' AND policy_snapshot ->> 'fire_at' IS NOT NULL AND validation_run_id IS NULL;

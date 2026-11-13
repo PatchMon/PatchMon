@@ -491,22 +491,33 @@ func (h *HostRebootsHandler) ObserveBoot(ctx context.Context, host *models.Host,
 	}
 }
 
-// RebootsEnabledFunc reads REBOOTS_ENABLED for the context whose database ctx carries. The environment
-// can only block; the context's own setting can block on top of it.
-func RebootsEnabledFunc(settings *store.SettingsStore) func(context.Context) bool {
-	return func(ctx context.Context) bool {
+// RebootsEnabledCheck reads REBOOTS_ENABLED for the context whose database ctx carries, returning the
+// settings read error so a caller can retry. The environment can only block; the context's setting adds to it.
+func RebootsEnabledCheck(settings *store.SettingsStore) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
 		if !config.EnvRebootsEnabled() {
-			return false
+			return false, nil
 		}
 		if settings == nil {
-			return true
+			return true, nil
 		}
 		s, err := settings.GetFirst(ctx)
 		if err != nil {
-			slog.Warn("reboots: could not read REBOOTS_ENABLED; treating reboots as turned off", "error", err)
-			return false
+			return false, err
 		}
-		return s == nil || s.RebootsEnabled == nil || *s.RebootsEnabled
+		return s == nil || s.RebootsEnabled == nil || *s.RebootsEnabled, nil
+	}
+}
+
+// RebootsEnabledFunc is RebootsEnabledCheck that treats a read error as reboots turned off.
+func RebootsEnabledFunc(settings *store.SettingsStore) func(context.Context) bool {
+	check := RebootsEnabledCheck(settings)
+	return func(ctx context.Context) bool {
+		ok, err := check(ctx)
+		if err != nil {
+			slog.Warn("reboots: could not read REBOOTS_ENABLED; treating reboots as turned off", "error", err)
+		}
+		return ok
 	}
 }
 

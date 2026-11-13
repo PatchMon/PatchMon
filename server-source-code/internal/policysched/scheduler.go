@@ -351,7 +351,7 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 		done[h] = true
 	}
 	stagger := time.Duration(sc.StaggerSeconds) * time.Second
-	made := 0
+	made, settled := 0, 0
 	for _, t := range hosts {
 		if made >= room || ctx.Err() != nil {
 			break
@@ -374,7 +374,7 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 			continue
 		}
 		hostID := t.row.HostID
-		if s.create(ctx, run, func(c context.Context) {
+		switch s.create(ctx, run, func(c context.Context) {
 			if err := s.q.ReleasePolicyFireHost(c, db.ReleasePolicyFireHostParams{PolicyID: k.policyID, FireAt: fireAt, HostID: hostID, PatchRunID: &run.RunID}); err != nil {
 				s.log.Warn("policy scheduler: could not release a claim; it goes stale on its own", "host_id", hostID, "error", err)
 			}
@@ -382,13 +382,22 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 			if err := s.q.RefusePolicyFireHost(c, db.RefusePolicyFireHostParams{Refusal: &reason, PolicyID: k.policyID, FireAt: fireAt, HostID: hostID, PatchRunID: &run.RunID}); err != nil {
 				s.log.Warn("policy scheduler: could not record a refusal", "host_id", hostID, "error", err)
 			}
-		}) == created {
+		}) {
+		case created:
 			made++
+		case refused, lost:
+			settled++
 		}
 	}
 	if made > 0 {
+		left := 0
+		for _, t := range hosts {
+			if !done[t.row.HostID] {
+				left++
+			}
+		}
 		s.audit(ctx, map[string]any{"policy_id": k.policyID, "trigger": "recurring", "fire_at": k.at.UTC().Format(time.RFC3339),
-			"host_count": made, "batch_id": batch, "first_for_window": n > 0})
+			"host_count": made, "batch_id": batch, "first_for_window": n > 0, "left_for_next_window": left - made - settled})
 	}
 	return nil
 }

@@ -129,7 +129,7 @@ type MuxOpts struct {
 	// PolicySweep runs the host policy scheduler for one context; nil disables it.
 	PolicySweep PolicySweepFunc
 	// RebootsEnabled reads REBOOTS_ENABLED for the context in ctx; nil allows reboots.
-	RebootsEnabled func(context.Context) bool
+	RebootsEnabled func(context.Context) (bool, error)
 }
 
 // Mux returns a ServeMux with all handlers registered.

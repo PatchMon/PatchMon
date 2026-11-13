@@ -26,10 +26,10 @@ func TestBatchHoldsBackOffAndHostHoldsDoNot(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close() })
 	h := &RunPatchHandler{queueClient: client, log: slog.Default()}
 
-	hold := func(runID, reason string, holds int) (time.Duration, int) {
+	hold := func(runID, reason string, holds int, policy bool) (time.Duration, int) {
 		t.Helper()
 		start := time.Now()
-		if err := h.waitToDisrupt(context.Background(), RunPatchPayload{PatchRunID: runID, BatchHolds: holds}, reason); err != nil {
+		if err := h.waitToDisrupt(context.Background(), RunPatchPayload{PatchRunID: runID, BatchHolds: holds, PolicyBatch: policy}, reason); err != nil {
 			t.Fatal(err)
 		}
 		info, err := inspector.GetTaskInfo(QueuePatching, RunPatchRetryTaskIDs(runID)[0])
@@ -40,10 +40,13 @@ func TestBatchHoldsBackOffAndHostHoldsDoNot(t *testing.T) {
 		_ = json.Unmarshal(info.Payload, &p)
 		return info.NextProcessAt.Sub(start), p.BatchHolds
 	}
-	if wait, holds := hold("batch", batchFullReason, 3); !near(wait, 4*time.Minute) || holds != 4 {
-		t.Errorf("batch hold: retry in %v with holds %d, want 4m and 4", wait, holds)
+	if wait, holds := hold("batch", batchFullReason, 3, true); !near(wait, 4*time.Minute) || holds != 4 {
+		t.Errorf("policy batch hold: retry in %v with holds %d, want 4m and 4", wait, holds)
 	}
-	if wait, holds := hold("host", "the host is rebooting", 3); !near(wait, DisruptionWait) || holds != 3 {
+	if wait, holds := hold("bulk", batchFullReason, 3, false); !near(wait, DisruptionWait) || holds != 3 {
+		t.Errorf("manual bulk batch hold: retry in %v with holds %d, want 30s and 3", wait, holds)
+	}
+	if wait, holds := hold("host", "the host is rebooting", 3, true); !near(wait, DisruptionWait) || holds != 3 {
 		t.Errorf("single-host hold: retry in %v with holds %d, want 30s and 3", wait, holds)
 	}
 }

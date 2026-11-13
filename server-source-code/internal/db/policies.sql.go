@@ -117,7 +117,7 @@ func (q *Queries) ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicy
 
 const countOpenBatchRuns = `-- name: CountOpenBatchRuns :one
 SELECT count(*)::INTEGER FROM patch_runs
-WHERE batch_id = $1 AND status IN ('queued', 'scheduled', 'pending_validation', 'running')
+WHERE batch_id = $1 AND status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval')
 `
 
 func (q *Queries) CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error) {
@@ -926,7 +926,7 @@ type LockPolicyFireClaimParams struct {
 	PatchRunID *string          `json:"patch_run_id"`
 }
 
-// Held FOR UPDATE while the run is inserted, so a stale re-take of the claim cannot also create one.
+// Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.
 func (q *Queries) LockPolicyFireClaim(ctx context.Context, arg LockPolicyFireClaimParams) (string, error) {
 	row := q.db.QueryRow(ctx, lockPolicyFireClaim,
 		arg.PolicyID,
@@ -962,6 +962,33 @@ SELECT (COALESCE(MAX(priority), 0) + 10)::INTEGER FROM policies WHERE NOT is_def
 func (q *Queries) NextPolicyPriority(ctx context.Context) (int32, error) {
 	row := q.db.QueryRow(ctx, nextPolicyPriority)
 	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const policyFireHasOtherRun = `-- name: PolicyFireHasOtherRun :one
+SELECT EXISTS (
+    SELECT 1 FROM patch_runs
+    WHERE host_id = $1 AND id <> $2 AND validation_run_id IS NULL AND policy_snapshot ->> 'source' = 'policy'
+      AND policy_snapshot ->> 'policy_id' = $3::TEXT AND policy_snapshot ->> 'fire_at' = $4::TEXT
+)::BOOLEAN
+`
+
+type PolicyFireHasOtherRunParams struct {
+	HostID   string `json:"host_id"`
+	RunID    string `json:"run_id"`
+	PolicyID string `json:"policy_id"`
+	FireAt   string `json:"fire_at"`
+}
+
+func (q *Queries) PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOtherRunParams) (bool, error) {
+	row := q.db.QueryRow(ctx, policyFireHasOtherRun,
+		arg.HostID,
+		arg.RunID,
+		arg.PolicyID,
+		arg.FireAt,
+	)
+	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
 }

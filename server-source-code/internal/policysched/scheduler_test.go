@@ -575,6 +575,9 @@ func TestAFireNeverQueuesMoreThanItsBatchCanUse(t *testing.T) {
 	if n := f.count(`SELECT count(*) FROM (SELECT host_id FROM patch_runs GROUP BY host_id HAVING count(*) > 1) x`); n != 0 {
 		t.Errorf("%d hosts ran twice", n)
 	}
+	if n := f.count(`SELECT (details::jsonb ->> 'left_for_next_window')::int FROM audit_logs WHERE event = 'policy_fired' ORDER BY created_at LIMIT 1`); n != 1900 {
+		t.Errorf("first policy_fired left_for_next_window = %d, want 1900", n)
+	}
 	if n := f.count(`SELECT reserved_slots FROM patch_batches`); n != 0 {
 		t.Errorf("reserved_slots grew to %d", n)
 	}
@@ -645,5 +648,102 @@ func TestOnAvailableMinimumIntervalAndPolicyChange(t *testing.T) {
 	}
 	if n := f.count(`SELECT attempts FROM policy_host_triggers WHERE host_id = 'h1' AND policy_id = 'b'`); n != 1 {
 		t.Errorf("attempts after the policy changed: %d", n)
+	}
+}
+
+func TestAStaleRetakeWhileTheFirstInsertIsUncommittedNeverDoublesARun(t *testing.T) {
+	f := newFixture(t)
+	f.host("h000", "")
+	f.policy("nightly", daily0200, "h000")
+	fire := time.Date(2026, 6, 1, 2, 0, 0, 0, time.UTC)
+	f.exec(`INSERT INTO policy_fires (policy_id, fire_at) VALUES ('nightly', $1)`, fire)
+	f.exec(`INSERT INTO policy_fire_hosts (policy_id, fire_at, host_id, patch_run_id, claimed_at)
+	        VALUES ('nightly', $1, 'h000', 'r1', LOCALTIMESTAMP - INTERVAL '3 minutes')`, fire)
+	tx, err := f.d.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(context.Background(), `SELECT host_id FROM policy_fire_hosts
+	    WHERE policy_id = 'nightly' AND fire_at = $1 AND host_id = 'h000' AND patch_run_id = 'r1' FOR UPDATE`, fire); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(context.Background(), `INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, policy_snapshot, updated_at, scheduled_at)
+	    VALUES ('r1', 'h000', 'r1', 'patch_all', 'scheduled',
+	            jsonb_build_object('fire_at', '2026-06-01T02:00:00Z', 'source', 'policy', 'policy_id', 'nightly'), NOW(), NOW() + INTERVAL '1 hour')`); err != nil {
+		t.Fatal(err)
+	}
+	deps := f.deps(window.Add(3 * time.Minute))
+	deps.CreateRun = func(_ context.Context, r policysched.Run) (string, error) {
+		return r.RunID, f.insertRun(r, "scheduled")
+	}
+	done := make(chan policysched.Result)
+	go func() {
+		res, err := policysched.Sweep(context.Background(), f.d, "", "", deps)
+		if err != nil {
+			t.Errorf("second sweep: %v", err)
+		}
+		done <- res
+	}()
+	time.Sleep(700 * time.Millisecond)
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	res := <-done
+	if n := f.count(`SELECT count(*) FROM patch_runs WHERE host_id = 'h000'`); n != 1 || res.Created != 0 {
+		t.Errorf("runs for h000: %d, second sweep %+v", n, res)
+	}
+}
+
+func TestPendingApprovalRunsCountAgainstTheBatch(t *testing.T) {
+	f := newFixture(t)
+	var ids []string
+	for i := range 40 {
+		id := "h" + string(rune('A'+i%26)) + string(rune('a'+i/26))
+		f.host(id, "")
+		ids = append(ids, id)
+	}
+	f.policy("approve", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","approval":"approve_first"}}`, ids...)
+	for i := range 5 {
+		deps := f.deps(window.Add(time.Duration(i) * time.Minute))
+		deps.CreateRun = func(_ context.Context, r policysched.Run) (string, error) {
+			return r.RunID, f.insertRun(r, "pending_approval")
+		}
+		if _, err := policysched.Sweep(context.Background(), f.d, "", "", deps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := f.count(`SELECT count(*) FROM patch_runs WHERE status = 'pending_approval'`); n != 2*policy.DefaultMaxConcurrent {
+		t.Errorf("runs awaiting approval: %d, want %d", n, 2*policy.DefaultMaxConcurrent)
+	}
+}
+
+func TestOnePolicyRunPerHostPerFireIsEnforcedByTheDatabase(t *testing.T) {
+	f := newFixture(t)
+	f.host("h1", "")
+	ins := func(id, snap string, validation any) error {
+		_, err := f.d.Exec(f.ctx, `INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, policy_snapshot, validation_run_id, updated_at)
+		    VALUES ($1, 'h1', $1, 'patch_all', 'completed', $2::jsonb, $3, NOW())`, id, snap, validation)
+		return err
+	}
+	fired := `{"source":"policy","policy_id":"p","fire_at":"2026-06-01T02:00:00Z"}`
+	for _, id := range []string{"legacy-1", "legacy-2"} {
+		if err := ins(id, `{"patch_delay_type":"immediate"}`, nil); err != nil {
+			t.Fatalf("legacy runs are not constrained: %v", err)
+		}
+	}
+	for _, id := range []string{"avail-1", "avail-2"} {
+		if err := ins(id, `{"source":"policy","policy_id":"p","trigger":"on_available"}`, nil); err != nil {
+			t.Fatalf("on-available runs are not constrained: %v", err)
+		}
+	}
+	if err := ins("fire-1", fired, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ins("fire-2", fired, nil); err == nil {
+		t.Error("a second run for the same host and fire was accepted")
+	}
+	if err := ins("fire-approved", fired, "fire-1"); err != nil {
+		t.Errorf("the run an approval creates must be allowed: %v", err)
 	}
 }

@@ -635,15 +635,27 @@ var ErrPolicyClaimLost = errors.New("policy scheduler claim no longer names this
 
 func lockPolicyClaim(ctx context.Context, q *db.Queries, c *PolicyClaim, hostID, runID string) error {
 	var err error
-	if c.FireAt != nil {
-		_, err = q.LockPolicyFireClaim(ctx, db.LockPolicyFireClaimParams{PolicyID: c.PolicyID, FireAt: pgtime.From(*c.FireAt), HostID: hostID, PatchRunID: &runID})
-	} else {
+	if c.FireAt == nil {
 		_, err = q.LockPolicyTriggerClaim(ctx, db.LockPolicyTriggerClaimParams{HostID: hostID, PatchRunID: &runID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPolicyClaimLost
+		}
+		return err
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if _, err = q.LockPolicyFireClaim(ctx, db.LockPolicyFireClaimParams{PolicyID: c.PolicyID, FireAt: pgtime.From(*c.FireAt), HostID: hostID, PatchRunID: &runID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPolicyClaimLost
+		}
+		return err
+	}
+	other, err := q.PolicyFireHasOtherRun(ctx, db.PolicyFireHasOtherRunParams{HostID: hostID, RunID: runID, PolicyID: c.PolicyID, FireAt: c.FireAt.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	if other {
 		return ErrPolicyClaimLost
 	}
-	return err
+	return nil
 }
 
 // Reboot policies a patch run can carry.
@@ -666,12 +678,20 @@ var ErrHostHasActivePatchRun = errors.New("host already has an active patch run"
 // by a concurrent request or is no longer awaiting approval.
 var ErrValidationNotApprovable = errors.New("validation run is no longer awaiting approval")
 
-const activePatchRunIndex = "patch_runs_one_active_per_host"
+const (
+	activePatchRunIndex = "patch_runs_one_active_per_host"
+	policyFireRunIndex  = "patch_runs_one_per_policy_fire"
+)
 
 func mapActiveRunConflict(err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == activePatchRunIndex {
-		return ErrHostHasActivePatchRun
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch pgErr.ConstraintName {
+		case activePatchRunIndex:
+			return ErrHostHasActivePatchRun
+		case policyFireRunIndex:
+			return ErrPolicyClaimLost
+		}
 	}
 	return err
 }

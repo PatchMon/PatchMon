@@ -675,7 +675,7 @@ type Querier interface {
 	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
 	LockPatchBatch(ctx context.Context, id string) (int32, error)
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
-	// Held FOR UPDATE while the run is inserted, so a stale re-take of the claim cannot also create one.
+	// Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.
 	LockPolicyFireClaim(ctx context.Context, arg LockPolicyFireClaimParams) (string, error)
 	LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTriggerClaimParams) (string, error)
 	LockVulnHost(ctx context.Context, hostID string) error
@@ -710,6 +710,7 @@ type Querier interface {
 	MarkValidationApproved(ctx context.Context, arg MarkValidationApprovedParams) (int64, error)
 	NextPolicyPriority(ctx context.Context) (int32, error)
 	PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error)
+	PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOtherRunParams) (bool, error)
 	PruneLicenseDocuments(ctx context.Context) error
 	PruneOrphanVulnCves(ctx context.Context, before pgtype.Timestamptz) error
 	PruneSeatLedger(ctx context.Context) error

@@ -531,7 +531,7 @@ func TestApprovingAPolicyRunKeepsItsOwnTiming(t *testing.T) {
 		store.NewHostsStore(d), store.NewSettingsStore(d), &config.Config{}, client, inspector, nil, slog.Default()).WithPermissions(store.NewPermissionsStore(d))
 	ctx := hostctx.WithDB(context.Background(), d)
 	hostID, valID := insertBulkTestHost(t, d, "apt"), uuid.NewString()
-	snap := []byte(`{"source":"policy","policy_id":"p1","name":"Nightly","trigger":"on_available_delay","patch_delay_type":"delayed","delay_minutes":30}`)
+	snap := []byte(`{"source":"policy","policy_id":"p1","name":"Nightly","trigger":"recurring","fire_at":"2026-06-01T02:00:00Z","patch_delay_type":"delayed","delay_minutes":30}`)
 	name := "Nightly"
 	if _, err := runs.CreateRun(ctx, valID, hostID, valID, "patch_all", nil, nil, nil, false, nil, nil, &name, snap,
 		&store.CreateRunOpts{InitialStatus: "pending_approval"}); err != nil {

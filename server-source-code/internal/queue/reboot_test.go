@@ -204,11 +204,22 @@ func TestRebootDispatchRefusesWhenRebootsAreTurnedOff(t *testing.T) {
 	s, host := rebootFixture(store.RebootSourcePatchRun, false)
 	agents := &fakeAgents{connected: true}
 	h := newTestRebootHandler(s, host, agents, &fakeEnqueuer{})
-	h.enabled = func(context.Context) bool { return false }
+	h.enabled = func(context.Context) (bool, error) { return false, nil }
 	if err := h.dispatch(context.Background(), nil, RebootHostPayload{RebootID: "r1"}); err != nil {
 		t.Fatal(err)
 	}
 	if s.sent || agents.sent != nil || s.endedAs != store.RebootStatusFailed || s.endedMsg != store.RebootsDisabledMessage {
 		t.Fatalf("a reboot queued before REBOOTS_ENABLED went false was sent: sent=%v ended=%q %q", s.sent, s.endedAs, s.endedMsg)
+	}
+
+	s, host = rebootFixture(store.RebootSourcePatchRun, false)
+	agents = &fakeAgents{connected: true}
+	h = newTestRebootHandler(s, host, agents, &fakeEnqueuer{})
+	h.enabled = func(context.Context) (bool, error) { return false, errors.New("settings unavailable") }
+	if err := h.dispatch(context.Background(), nil, RebootHostPayload{RebootID: "r1"}); err == nil {
+		t.Fatal("a settings read error must return an error so the task retries")
+	}
+	if s.sent || agents.sent != nil || s.endedAs != "" {
+		t.Fatalf("a settings read error must neither send nor end the reboot: sent=%v ended=%q", s.sent, s.endedAs)
 	}
 }

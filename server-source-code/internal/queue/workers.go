@@ -574,7 +574,7 @@ const undispatchedPatchRunExpiry = 24 * time.Hour
 // undispatchedBatchRunExpiry ends a batch run however busy its siblings are.
 const undispatchedBatchRunExpiry = 72 * time.Hour
 
-var undispatchedPatchRunExpiredMsg = "Marked as timed_out: the run was not dispatched to the agent within 24 hours of becoming due"
+var undispatchedPatchRunExpiredMsg = "Marked as timed_out: the run was not dispatched to the agent in time (24 hours after becoming due, or 72 hours for a run waiting in a batch)"
 
 // PatchRunCleanupHandler handles patch-run-cleanup jobs.
 type PatchRunCleanupHandler struct {

@@ -867,7 +867,8 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	var policySnap []byte
 	var runAt time.Time
 	var delayMs int64
-	if own, ok := policyRunTiming(valRun.PolicySnapshot); ok {
+	own, fromPolicy := policyRunTiming(valRun.PolicySnapshot)
+	if fromPolicy {
 		// A run a host policy queued keeps that policy's snapshot and delay, counted from approval.
 		policySnap, policyNamePtr = valRun.PolicySnapshot, valRun.PolicyName
 		runAt = time.Now().Add(own)
@@ -928,6 +929,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		PackageName:  pkgName,
 		PackageNames: pkgNames,
 		DryRun:       false,
+		PolicyBatch:  fromPolicy && valRun.BatchID != nil,
 	})
 	if err != nil {
 		h.log.Error("patching: create approve task error", "error", err)
@@ -1635,6 +1637,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		PackageName:  pkgName,
 		PackageNames: pkgNames,
 		DryRun:       body.DryRun,
+		PolicyBatch:  origin.fixed != nil && batchID != nil,
 	})
 	if err != nil {
 		h.log.Error("patching: create task error", "error", err)

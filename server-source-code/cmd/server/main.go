@@ -204,6 +204,7 @@ func main() {
 	schedPatching := handler.NewPatchingHandler(store.NewPatchRunsStore(schedDB), store.NewPatchPoliciesStore(schedDB),
 		store.NewPatchPolicyAssignmentsStore(schedDB), store.NewPatchPolicyExclusionsStore(schedDB), store.NewHostsStore(schedDB),
 		store.NewSettingsStore(schedDB), cfg, queueClient, queueInspector, notifyEmit, slog)
+	rebootsCheck := handler.RebootsEnabledCheck(store.NewSettingsStore(schedDB))
 	rebootsEnabled := handler.RebootsEnabledFunc(store.NewSettingsStore(schedDB))
 	policySweep := func(ctx context.Context, d *database.DB, contextHost, onlyHost string) error {
 		res, err := policysched.Sweep(ctx, d, contextHost, onlyHost, policysched.Deps{
@@ -231,7 +232,7 @@ func main() {
 		LicenseSweep:                 licSvc.Sweep,
 		LicenseRefresh:               licSvc.RefreshIfDue,
 		PolicySweep:                  policySweep,
-		RebootsEnabled:               rebootsEnabled,
+		RebootsEnabled:               rebootsCheck,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
 			if err != nil || h == nil {
