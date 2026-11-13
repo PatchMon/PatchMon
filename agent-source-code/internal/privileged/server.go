@@ -195,6 +195,11 @@ func (s *Server) handle(conn net.Conn) {
 
 	start := time.Now()
 	grant := Grant{SecurityOnly: policy.Mode == ModeSecurityOnly, PolicyPath: s.PolicyPath}
+	if req.Op == OpPkgPatch && req.WantsCleanup() {
+		if err := policy.CheckCleanup(); err != nil {
+			grant.CleanupRefusal = err.Error()
+		}
+	}
 	res, herr := s.Handler(ctx, req, grant, ew.stream(EventOut), ew.stream(EventErr))
 	result, merr := marshalResult(res)
 	if herr == nil && merr != nil {

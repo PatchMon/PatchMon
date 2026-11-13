@@ -253,3 +253,26 @@ func TestHelperMapsUntrustedContentToItsExitCode(t *testing.T) {
 		t.Fatalf("err = %v, want exit %d", err, ExitUntrusted)
 	}
 }
+
+func TestHelperPassesTheCleanupVerdict(t *testing.T) {
+	var got Grant
+	h := func(_ context.Context, _ *Request, g Grant, _, _ io.Writer) (any, error) {
+		got = g
+		return nil, nil
+	}
+	req := &Request{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, DryRun: true, CleanCache: true}
+	th := startHelper(t, "", 4242, h)
+	if _, err := (Client{Path: th.path}).Run(context.Background(), req, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.CleanupRefusal != "" {
+		t.Errorf("no policy.yaml allows cleanup, got %q", got.CleanupRefusal)
+	}
+	th = startHelper(t, "mode: report-only\n", 4242, h)
+	if _, err := (Client{Path: th.path}).Run(context.Background(), req, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.CleanupRefusal, "report-only") {
+		t.Errorf("report-only must refuse cleanup, got %q", got.CleanupRefusal)
+	}
+}

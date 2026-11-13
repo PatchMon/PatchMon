@@ -553,7 +553,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					case "darwin":
 						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.macosScope)
 					default:
-						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun)
+						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.runOptions)
 					}
 					switch {
 					case errors.Is(err, errPatchRunStopped):
@@ -1489,6 +1489,7 @@ type wsMsg struct {
 	dryRun             bool
 	windowsPatch       packages.WindowsPatchRequest
 	macosScope         packages.MacOSPatchScope
+	runOptions         *runOptions
 	patchParseError    string
 	sshProxyData       string // SSH input data
 	rebootID           string
@@ -1877,10 +1878,12 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
+	caps := []string{capabilityPatchRunOptions}
 	vulnAnnounced := vulnCapable()
 	if vulnAnnounced {
-		header.Set("X-Agent-Capabilities", "vuln-inventory")
+		caps = append(caps, "vuln-inventory")
 	}
+	header.Set("X-Agent-Capabilities", strings.Join(caps, ","))
 
 	skipSSLVerify := cfgManager.GetConfig().SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
 	if skipSSLVerify {
@@ -2022,6 +2025,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			Targets        []packages.WindowsPatchTarget `json:"targets"`
 			IncludeUpdates *bool                         `json:"include_updates"`
 			MacOSScope     *packages.MacOSPatchScopeJSON `json:"macos_scope"`
+			RunOptions     *runOptions                   `json:"run_options"`
 			IncludeApps    *bool                         `json:"include_apps"`
 			RebootID       string                        `json:"reboot_id"`
 			DelaySeconds   int                           `json:"delay_seconds"`
@@ -2131,6 +2135,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				packageNames: packageNames,
 				dryRun:       payload.DryRun,
 				macosScope:   payload.MacOSScope.Scope(),
+				runOptions:   payload.RunOptions,
 			})
 		case "compliance_scan":
 			// Validate profile ID to prevent command injection
@@ -2764,7 +2769,7 @@ func patchTypeRefusal(pkgManager, patchType string, dryRun bool) string {
 // runPatch runs package manager update and upgrade (patch_all) or install (patch_package).
 // Supports apt-get (Debian/Ubuntu), dnf, yum (RHEL-based), pkg (FreeBSD), pacman (Arch),
 // apk (Alpine) and zypper (openSUSE, SLES). When dryRun is true, simulates and sends dry_run_completed instead of completed.
-func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) error {
+func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, opts *runOptions) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
@@ -2779,6 +2784,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 	})
 	pkgManager := packageMgr.DetectPackageManager()
 	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
+	opts.apply(req)
 	if _, failMsg, err := preparePatch(req); err != nil {
 		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", failMsg)
 		return err
@@ -2985,6 +2991,20 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 
 	var stepErr error
 
+	if refusal := cleanupRefusal(req, grant); refusal != "" {
+		sink.WriteString(runOptionsNote("package cleanup skipped: " + refusal))
+		req.DropCleanup()
+	}
+	var lockArgs []string
+	if pkgManager == "apt" && req.AptLockWaitSeconds > 0 {
+		var note string
+		lockArgs, note = aptLockArgs(req.AptLockWaitSeconds, installedAptVersion(ctx))
+		if note != "" {
+			sink.WriteString(runOptionsNote(note))
+		}
+	}
+	apt := func(args ...string) []string { return append(append([]string{}, lockArgs...), args...) }
+
 	if pe.includeFreeBSDBase {
 		if err, abort := runStep(false, "freebsd-update fetch", "freebsd-update fetch failed: %w", pe.freeBSDUpdateBin, "fetch", "--not-running-from-cron"); abort {
 			stepErr = err
@@ -3009,7 +3029,7 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		// Update package cache
 		switch pkgManager {
 		case "apt":
-			if err, abort := runStep(false, "apt-get update", "apt-get update failed: %w", "apt-get", "update", "-qq"); abort {
+			if err, abort := runStep(false, "apt-get update", "apt-get update failed: %w", "apt-get", apt("update", "-qq")...); abort {
 				stepErr = err
 			}
 		case "pkg":
@@ -3055,7 +3075,7 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 						stepErr = err
 					}
 				} else {
-					if err, abort := runStep(false, "apt-get upgrade", "apt-get upgrade failed: %w", "apt-get", aptUpgradeArgs(false, aptDisableRetries)...); abort {
+					if err, abort := runStep(false, "apt-get upgrade", "apt-get upgrade failed: %w", "apt-get", apt(aptUpgradeArgs(false, aptDisableRetries)...)...); abort {
 						stepErr = err
 					}
 				}
@@ -3097,7 +3117,7 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 						stepErr = err
 					}
 				} else {
-					args := aptOnlyUpgradeArgs(false, aptDisableRetries, packageNames)
+					args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, packageNames)...)
 					if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
 						stepErr = err
 					}
@@ -3131,6 +3151,16 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 					}
 				}
 			}
+		}
+	}
+
+	if stepErr == nil && req.WantsCleanup() || req.AptLockWaitSeconds > 0 && pkgManager != "apt" {
+		steps, notes := cleanupPlan(pkgManager, pe.upgradeBin, req, lockArgs)
+		for _, n := range notes {
+			sink.WriteString(runOptionsNote(n))
+		}
+		if stepErr == nil {
+			runCleanup(ctx, sink, pe.env, steps)
 		}
 	}
 

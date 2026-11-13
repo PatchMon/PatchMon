@@ -21,6 +21,8 @@ type Grant struct {
 	SecurityOnly bool
 	// PolicyPath is the policy file the helper checked; empty for an in-process request.
 	PolicyPath string
+	// CleanupRefusal is why the helper's policy refuses the request's cleanup options, or empty.
+	CleanupRefusal string
 }
 
 // Handler performs one permitted request in the calling process.

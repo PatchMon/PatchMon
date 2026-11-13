@@ -85,6 +85,25 @@ type Request struct {
 	PullOnly          bool     `json:"pull_only,omitempty"`
 	KeyBundle         string   `json:"key_bundle,omitempty"`
 	DelaySeconds      int      `json:"delay_seconds,omitempty"`
+	// Autoremove, Purge and CleanCache ask pkg.patch to clean up after a successful run.
+	Autoremove bool `json:"autoremove,omitempty"`
+	Purge      bool `json:"purge,omitempty"`
+	CleanCache bool `json:"clean_cache,omitempty"`
+	// AptLockWaitSeconds makes apt wait this long for the dpkg lock.
+	AptLockWaitSeconds int `json:"apt_lock_wait_seconds,omitempty"`
+}
+
+// MaxAptLockWaitSeconds caps AptLockWaitSeconds.
+const MaxAptLockWaitSeconds = 3600
+
+// WantsCleanup reports whether req asks for any cleanup that allow_package_cleanup governs.
+func (r *Request) WantsCleanup() bool {
+	return r.Autoremove || r.Purge || r.CleanCache
+}
+
+// DropCleanup clears the cleanup options.
+func (r *Request) DropCleanup() {
+	r.Autoremove, r.Purge, r.CleanCache = false, false, false
 }
 
 // Event is one line of a helper response.
@@ -184,8 +203,11 @@ func (r *Request) Validate() error {
 			return badRequest("pkg.refresh: unsupported manager %q", r.Manager)
 		}
 	case OpPkgPatch:
-		for _, f := range []string{"manager", "kind", "packages", "dry_run", "apt_disable_retries"} {
+		for _, f := range []string{"manager", "kind", "packages", "dry_run", "apt_disable_retries", "autoremove", "purge", "clean_cache", "apt_lock_wait_seconds"} {
 			allowed[f] = true
+		}
+		if r.AptLockWaitSeconds < 0 || r.AptLockWaitSeconds > MaxAptLockWaitSeconds {
+			return badRequest("pkg.patch: apt_lock_wait_seconds must be between 0 and %d", MaxAptLockWaitSeconds)
 		}
 		switch r.Manager {
 		case "apt", "dnf", "yum", "pacman", "apk", "zypper":
@@ -266,22 +288,26 @@ func (r *Request) Validate() error {
 
 func (r *Request) rejectUnused(allowed map[string]bool) error {
 	set := map[string]bool{
-		"manager":             r.Manager != "",
-		"kind":                r.Kind != "",
-		"packages":            len(r.Packages) > 0,
-		"dry_run":             r.DryRun,
-		"apt_disable_retries": r.AptDisableRetries,
-		"signature":           r.Signature != "",
-		"scanner":             r.Scanner != "",
-		"profile":             r.Profile != "",
-		"rule":                r.Rule != "",
-		"remediate":           r.Remediate,
-		"fetch_remote":        r.FetchRemote,
-		"file":                r.File != "",
-		"version":             r.Version != "",
-		"pull_only":           r.PullOnly,
-		"key_bundle":          r.KeyBundle != "",
-		"delay_seconds":       r.DelaySeconds != 0,
+		"manager":               r.Manager != "",
+		"kind":                  r.Kind != "",
+		"packages":              len(r.Packages) > 0,
+		"dry_run":               r.DryRun,
+		"apt_disable_retries":   r.AptDisableRetries,
+		"signature":             r.Signature != "",
+		"scanner":               r.Scanner != "",
+		"profile":               r.Profile != "",
+		"rule":                  r.Rule != "",
+		"remediate":             r.Remediate,
+		"fetch_remote":          r.FetchRemote,
+		"file":                  r.File != "",
+		"version":               r.Version != "",
+		"pull_only":             r.PullOnly,
+		"key_bundle":            r.KeyBundle != "",
+		"delay_seconds":         r.DelaySeconds != 0,
+		"autoremove":            r.Autoremove,
+		"purge":                 r.Purge,
+		"clean_cache":           r.CleanCache,
+		"apt_lock_wait_seconds": r.AptLockWaitSeconds != 0,
 	}
 	for field, isSet := range set {
 		if isSet && !allowed[field] {

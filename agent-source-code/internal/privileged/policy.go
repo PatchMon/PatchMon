@@ -221,6 +221,20 @@ func (p Policy) CheckVulnInventory() error {
 	return nil
 }
 
+// CheckCleanup returns why the policy refuses removing unused packages or cleaning the package cache, or nil.
+func (p Policy) CheckCleanup() error {
+	if p.Mode == ModeReportOnly {
+		return fmt.Errorf("host policy is %s in %s, so package cleanup was refused", p.Mode, PolicyPath)
+	}
+	if p.Mode == ModeSecurityOnly && !p.PackageCleanupSet {
+		return fmt.Errorf("host policy is security-only, so package cleanup needs allow_package_cleanup: true written in %s", PolicyPath)
+	}
+	if !p.AllowPackageCleanup {
+		return fmt.Errorf("host policy sets allow_package_cleanup: false in %s, so package cleanup was refused", PolicyPath)
+	}
+	return nil
+}
+
 // CheckLocal is Check for an agent doing compliance work itself: requests are refused only when policy.yaml exists.
 func (p Policy) CheckLocal(req *Request) error {
 	if !p.FromFile {
@@ -307,8 +321,7 @@ func (p Policy) Effective(privsep bool) Permissions {
 	// Without the helper, compliance is enforced only when policy.yaml exists; the Docker socket key only governs the helper's grant.
 	complianceAllowed := !privsep && !p.FromFile || p.Check(&Request{Op: OpComplianceInstall}) == nil
 	dockerAllowed := !privsep || p.Check(&Request{Op: OpDockerGrant}) == nil
-	cleanup := p.Mode == ModeFull && p.AllowPackageCleanup ||
-		p.Mode == ModeSecurityOnly && p.PackageCleanupSet && p.AllowPackageCleanup
+	cleanup := p.CheckCleanup() == nil
 	return Permissions{
 		Mode:                p.Mode,
 		Privsep:             privsep,
