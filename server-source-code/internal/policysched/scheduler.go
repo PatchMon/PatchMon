@@ -131,6 +131,8 @@ type Deps struct {
 	RebootsEnabled func(ctx context.Context) bool
 	// HostOnline reports whether the host's agent is connected to this context; nil counts every host as online.
 	HostOnline func(apiID, contextHost string) bool
+	// HostCapability reports whether the host's agent in this context announced the capability; nil counts every agent as able.
+	HostCapability func(apiID, contextHost, capability string) bool
 	// RolloutHalted is told when a rollout halts, to send the rollout_halted notification.
 	RolloutHalted func(ctx context.Context, rolloutID, policyName, reason string)
 	Log           *slog.Logger

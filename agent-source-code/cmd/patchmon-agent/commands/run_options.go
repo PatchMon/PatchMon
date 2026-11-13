@@ -18,6 +18,8 @@ import (
 const (
 	capabilityPatchRunOptions = "patch-run-options"
 	capabilityPinnedVersions  = "patch-pinned-versions"
+	// capabilityMacOSConfirmedUpdates tells the server this macOS agent posts confirmed softwareupdate items.
+	capabilityMacOSConfirmedUpdates = "macos-confirmed-updates"
 )
 
 // minAptLockTimeout is the first apt release with DPkg::Lock::Timeout.

@@ -658,6 +658,13 @@ func contains(list []string, v string) bool {
 	return false
 }
 
+func (s *sweep) hasCapability(apiID, capability string) bool {
+	if s.deps.HostCapability != nil {
+		return s.deps.HostCapability(apiID, s.contextHost, capability)
+	}
+	return true
+}
+
 func (s *sweep) online(apiID string) bool {
 	if s.deps.HostOnline != nil {
 		return s.deps.HostOnline(apiID, s.contextHost)
@@ -720,7 +727,11 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 			s.hostEvent(ctx, r, hostID, "major_upgrade_excluded", map[string]any{"packages": plan.majorHeld[:min(len(plan.majorHeld), maxEventItems)], "count": len(plan.majorHeld)})
 		}
 		if plan.firstRingFiltered {
-			if dropped := plan.capNames(planKeys(pending)); dropped > 0 {
+			names := make(map[string]string, len(plan.names))
+			for _, n := range plan.names {
+				names[n] = n
+			}
+			if dropped := plan.capNames(names); dropped > 0 {
 				s.hostEvent(ctx, r, hostID, "packages_capped", map[string]any{"remaining": dropped})
 			}
 			run.Packages = plan.names
@@ -730,8 +741,8 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 		if !ok {
 			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_skipped", "no host on this platform passed ring 1, so it has no verified versions", platform)
 		}
-		plan = planLaterRing(pending, verified, run.Security, allowMajor, h.PackageManager, h.OsVersion)
-		held := append(append([]string{}, plan.held...), plan.majorHeld...)
+		plan = planLaterRing(pending, verified, run.Security, allowMajor, s.hasCapability(h.ApiID, CapabilityMacOSConfirmedUpdates), h.PackageManager, h.OsVersion)
+		held := plan.held
 		if len(held) > 0 {
 			s.hostEvent(ctx, r, hostID, "versions_held", map[string]any{"held": held[:min(len(held), maxEventItems)], "count": len(held)})
 		}
@@ -741,13 +752,13 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 		if len(plan.notVerified) > 0 {
 			s.hostEvent(ctx, r, hostID, "not_verified", map[string]any{"packages": plan.notVerified[:min(len(plan.notVerified), maxEventItems)], "count": len(plan.notVerified)})
 		}
-		if len(plan.names) == 0 && len(held)+len(plan.notVerified) == 0 && len(plan.unverifiable) > 0 {
+		if len(plan.names) == 0 && len(held)+len(plan.majorHeld)+len(plan.notVerified) == 0 && len(plan.unverifiable) > 0 {
 			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_unverifiable", unverifiableReason(len(plan.unverifiable)), platform)
 		}
 		if len(plan.unverifiable) > 0 {
 			s.hostEvent(ctx, r, hostID, "unverifiable", map[string]any{"packages": plan.unverifiable[:min(len(plan.unverifiable), maxEventItems)], "count": len(plan.unverifiable)})
 		}
-		unverified = len(held) + len(plan.notVerified) + len(plan.unverifiable)
+		unverified = len(held) + len(plan.majorHeld) + len(plan.notVerified) + len(plan.unverifiable)
 		if dropped := plan.capNames(planKeys(pending)); dropped > 0 {
 			s.hostEvent(ctx, r, hostID, "packages_capped", map[string]any{"remaining": dropped})
 		}
@@ -935,7 +946,9 @@ func BuildPackageSet(ctx context.Context, q *db.Queries, rows []db.ListRolloutRi
 			put(p.Name, p.CurrentVersion)
 		}
 		if h.RunID != "" {
-			updates, err := verifiedRunUpdates(ctx, q, h.RunID)
+			planned := map[string]string{}
+			_ = json.Unmarshal(h.Planned, &planned)
+			updates, err := verifiedRunUpdates(ctx, q, h.RunID, planned)
 			if err != nil {
 				return nil, nil, err
 			}

@@ -19,34 +19,16 @@ const (
 	maxRingPackages         = 100
 )
 
-// macOSConfirmedMarker starts a run output line the agent writes once InstallHistory.plist shows the
-// softwareupdate item it installed: "PATCHMON: confirmed <label> <version>".
-const macOSConfirmedMarker = "PATCHMON: confirmed "
+// CapabilityMacOSConfirmedUpdates is what a macOS agent announces when it posts the softwareupdate items it
+// confirmed in InstallHistory.plist.
+const CapabilityMacOSConfirmedUpdates = "macos-confirmed-updates"
 
 var wuaInstalledStatuses = map[string]bool{"installed": true, "installed_pending_reboot": true, "already_installed": true}
 
-// ConfirmedSoftwareUpdates reads the softwareupdate items a macOS run confirmed from its output, label to version.
-func ConfirmedSoftwareUpdates(output string) map[string]string {
-	out := map[string]string{}
-	for _, line := range strings.Split(output, "\n") {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), macOSConfirmedMarker)
-		if !ok {
-			continue
-		}
-		i := strings.LastIndex(rest, " ")
-		if i <= 0 {
-			continue
-		}
-		label, version := strings.TrimSpace(rest[:i]), strings.TrimSpace(rest[i+1:])
-		if label != "" && version != "" && version != "-" {
-			out[label] = version
-		}
-	}
-	return out
-}
-
 // verifiedRunUpdates are the Windows Updates and macOS system updates a run installed, as package set keys.
-func verifiedRunUpdates(ctx context.Context, q *db.Queries, runID string) (map[string]string, error) {
+// A softwareupdate item counts only when the run planned that label in that version, so an item for
+// anything else the run did not set out to install is ignored.
+func verifiedRunUpdates(ctx context.Context, q *db.Queries, runID string, planned map[string]string) (map[string]string, error) {
 	out := map[string]string{}
 	items, err := q.ListRunInstalledWUA(ctx, runID)
 	if err != nil {
@@ -57,12 +39,15 @@ func verifiedRunUpdates(ctx context.Context, q *db.Queries, runID string) (map[s
 			out[wuaKeyPrefix+strings.ToLower(it.Identifier)] = strconv.Itoa(int(it.Revision))
 		}
 	}
-	output, err := q.GetPatchRunShellOutput(ctx, runID)
+	confirmed, err := q.ListRunConfirmedSoftwareUpdates(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
-	for label, version := range ConfirmedSoftwareUpdates(output) {
-		out[softwareUpdateKeyPrefix+label] = version
+	for _, it := range confirmed {
+		key := softwareUpdateKeyPrefix + it.Identifier
+		if planned[it.Identifier] == it.Version || planned[key] == it.Version {
+			out[key] = it.Version
+		}
 	}
 	return out, nil
 }
@@ -118,7 +103,7 @@ func planFirstRing(pending []db.ListHostPendingPackagesRow, security, allowMajor
 // planLaterRing keeps the updates the host is offered in exactly the version ring 1 verified: a Windows
 // Update by UpdateID and revision, a macOS system update by label and version, anything else by name and
 // version. A superseded Windows Update has a new UpdateID, so it is never verified by the one it replaces.
-func planLaterRing(pending []db.ListHostPendingPackagesRow, verified map[string]string, security, allowMajor bool, pm *string, osVersion string) *ringPlan {
+func planLaterRing(pending []db.ListHostPendingPackagesRow, verified map[string]string, security, allowMajor, confirmsUpdates bool, pm *string, osVersion string) *ringPlan {
 	p := newRingPlan()
 	for _, row := range pending {
 		if security && !row.IsSecurityUpdate {
@@ -147,6 +132,8 @@ func planLaterRing(pending []db.ListHostPendingPackagesRow, verified map[string]
 			switch {
 			case !allowMajor && majorOSUpgrade(row, osVersion):
 				p.majorHeld = append(p.majorHeld, row.Name+" "+row.AvailableVersion)
+			case !confirmsUpdates:
+				p.notVerified = append(p.notVerified, row.Name+" "+row.AvailableVersion+" (the agent is too old to confirm system updates)")
 			case !ok:
 				p.notVerified = append(p.notVerified, row.Name+" "+row.AvailableVersion)
 			case v != row.AvailableVersion:
@@ -215,7 +202,7 @@ func verifyRunUpdates(ctx context.Context, q *db.Queries, runID string, planned 
 	if len(want) == 0 {
 		return nil, nil
 	}
-	got, err := verifiedRunUpdates(ctx, q, runID)
+	got, err := verifiedRunUpdates(ctx, q, runID, planned)
 	if err != nil {
 		return nil, err
 	}

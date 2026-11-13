@@ -180,17 +180,6 @@ func (q *Queries) GetActiveRolloutForPolicy(ctx context.Context, policyID *strin
 	return i, err
 }
 
-const getPatchRunShellOutput = `-- name: GetPatchRunShellOutput :one
-SELECT shell_output FROM patch_runs WHERE id = $1
-`
-
-func (q *Queries) GetPatchRunShellOutput(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRow(ctx, getPatchRunShellOutput, id)
-	var shell_output string
-	err := row.Scan(&shell_output)
-	return shell_output, err
-}
-
 const getRollout = `-- name: GetRollout :one
 SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE id = $1
 `
@@ -865,6 +854,36 @@ func (q *Queries) ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsFor
 			&i.Rings,
 			&i.RingWindowAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunConfirmedSoftwareUpdates = `-- name: ListRunConfirmedSoftwareUpdates :many
+SELECT identifier, COALESCE(version, '')::TEXT AS version FROM patch_run_items
+WHERE patch_run_id = $1 AND kind = 'softwareupdate' AND status = 'confirmed' ORDER BY identifier
+`
+
+type ListRunConfirmedSoftwareUpdatesRow struct {
+	Identifier string `json:"identifier"`
+	Version    string `json:"version"`
+}
+
+func (q *Queries) ListRunConfirmedSoftwareUpdates(ctx context.Context, patchRunID string) ([]ListRunConfirmedSoftwareUpdatesRow, error) {
+	rows, err := q.db.Query(ctx, listRunConfirmedSoftwareUpdates, patchRunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRunConfirmedSoftwareUpdatesRow
+	for rows.Next() {
+		var i ListRunConfirmedSoftwareUpdatesRow
+		if err := rows.Scan(&i.Identifier, &i.Version); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

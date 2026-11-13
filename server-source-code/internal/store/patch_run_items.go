@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -17,6 +18,11 @@ import (
 const (
 	PatchItemKindWUA    = "wua"
 	PatchItemKindWinget = "winget"
+	// PatchItemKindSoftwareUpdate is a macOS softwareupdate install the agent confirmed in InstallHistory.plist.
+	PatchItemKindSoftwareUpdate = "softwareupdate"
+	// PatchItemStatusConfirmed is the only status a softwareupdate item takes.
+	PatchItemStatusConfirmed = "confirmed"
+	maxSoftwareUpdateLabel   = 255
 )
 
 // NewPatchRunItem is a target written to patch_run_items when a run is created.
@@ -104,7 +110,7 @@ const (
 var patchItemStatuses = map[string]bool{
 	"pending": true, "would_install": true, "not_applicable": true, "installed": true,
 	"installed_with_errors": true, "installed_pending_reboot": true, "already_installed": true,
-	"failed": true, "aborted": true, "skipped": true,
+	"failed": true, "aborted": true, "skipped": true, PatchItemStatusConfirmed: true,
 }
 
 var hresultPattern = regexp.MustCompile(`^0x[0-9A-Fa-f]{1,8}$`)
@@ -125,6 +131,7 @@ type AgentItemReport struct {
 	Message        string  `json:"message"`
 	StartedAt      *string `json:"started_at"`
 	CompletedAt    *string `json:"completed_at"`
+	Version        string  `json:"version"`
 }
 
 type agentItemRow struct {
@@ -142,6 +149,7 @@ type agentItemRow struct {
 	Message        string  `json:"message"`
 	StartedAt      *string `json:"started_at"`
 	CompletedAt    *string `json:"completed_at"`
+	Version        string  `json:"version"`
 }
 
 // ItemReportError describes the first invalid item in an agent report.
@@ -172,10 +180,16 @@ func normaliseAgentItems(items []AgentItemReport) ([]agentItemRow, error) {
 			if !IsValidWingetID(id) {
 				return nil, &ItemReportError{Index: i, Reason: "invalid winget id"}
 			}
+		case PatchItemKindSoftwareUpdate:
+			version := strings.TrimSpace(it.Version)
+			if id == "" || utf8.RuneCountInString(id) > maxSoftwareUpdateLabel || strings.IndexFunc(id, unicode.IsControl) >= 0 || version == "" ||
+				utf8.RuneCountInString(version) > maxSoftwareUpdateLabel || strings.IndexFunc(version, unicode.IsControl) >= 0 || it.Status != PatchItemStatusConfirmed {
+				return nil, &ItemReportError{Index: i, Reason: "invalid softwareupdate item"}
+			}
 		default:
 			return nil, &ItemReportError{Index: i, Reason: "invalid kind"}
 		}
-		if !patchItemStatuses[it.Status] {
+		if !patchItemStatuses[it.Status] || (it.Status == PatchItemStatusConfirmed) != (it.Kind == PatchItemKindSoftwareUpdate) {
 			return nil, &ItemReportError{Index: i, Reason: "invalid status"}
 		}
 		row := agentItemRow{
@@ -190,6 +204,7 @@ func normaliseAgentItems(items []AgentItemReport) ([]agentItemRow, error) {
 			Message:        truncateRunes(sanitizeText(it.Message), maxItemMessageRunes),
 			StartedAt:      normaliseItemTime(it.StartedAt),
 			CompletedAt:    normaliseItemTime(it.CompletedAt),
+			Version:        strings.TrimSpace(it.Version),
 		}
 		if it.Revision != nil && *it.Revision > 0 {
 			row.RevisionNumber = *it.Revision
@@ -325,7 +340,7 @@ func splitItemRows(rows []agentItemRow, existing map[string]bool, allowInsert bo
 			known = append(known, r)
 			continue
 		}
-		if allowInsert && len(fresh) < room {
+		if (allowInsert || r.Kind == PatchItemKindSoftwareUpdate) && len(fresh) < room {
 			fresh = append(fresh, r)
 		}
 	}

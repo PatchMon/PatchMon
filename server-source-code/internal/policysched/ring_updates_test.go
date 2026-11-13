@@ -41,6 +41,15 @@ func (f *fixture) runOf(hostID string) string {
 	return id
 }
 
+// confirmed records the softwareupdate item a macOS agent posts once InstallHistory.plist shows it installed.
+func (f *fixture) confirmed(hostID, label, version string) {
+	f.t.Helper()
+	if _, err := store.NewPatchRunsStore(f.d).RecordAgentItems(f.ctx, f.runOf(hostID), hostID, false, []store.AgentItemReport{
+		{Kind: store.PatchItemKindSoftwareUpdate, ID: label, Title: "Command Line Tools for Xcode 26.6", Version: version, Status: store.PatchItemStatusConfirmed}}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // installed records the item results a Windows agent posts for its run.
 func (f *fixture) installed(hostID, guid string, revision int32, status string) {
 	f.t.Helper()
@@ -136,9 +145,10 @@ func TestMacOSRingsInstallTheConfirmedLabelAndVersion(t *testing.T) {
 	f.ring("nightly", 1, 0, `[{"type":"host","id":"m1"}]`)
 	f.ring("nightly", 2, 0, `[{"type":"host","id":"m2"},{"type":"host","id":"m3"}]`)
 	f.sweep(window, "", "")
+	f.confirmed("m1", clt, "26.6")
+	f.confirmed("m1", "Safari27.0TahoeAuto-27.0", "27.0")
 	f.finishRuns("completed", "m1")
-	f.exec(`UPDATE patch_runs SET shell_output = $2 WHERE host_id = $1`, "m1",
-		"$ softwareupdate --install "+clt+" --agree-to-license\nPATCHMON: installed "+clt+" 26.6\nPATCHMON: confirmed "+clt+" 26.6\n")
+	f.exec(`UPDATE patch_runs SET shell_output = $2 WHERE host_id = $1`, "m1", "PATCHMON: confirmed Gatekeeper Compatibility Data 9.9\n")
 	f.exec(`DELETE FROM host_packages WHERE host_id = 'm1'`)
 	f.sweep(window.Add(time.Minute), "", "")
 	f.take()
@@ -151,10 +161,72 @@ func TestMacOSRingsInstallTheConfirmedLabelAndVersion(t *testing.T) {
 	if f.events(id, "versions_held") != 1 {
 		t.Error("m3 is offered 26.7, ring 1 confirmed 26.6")
 	}
+	if n := f.count(`SELECT count(*) FROM rollouts WHERE id = $1 AND package_set::TEXT LIKE '%Safari%'`, id); n != 0 {
+		t.Error("a confirmed item ring 1 did not plan must not be verified")
+	}
+	f.confirmed("m2", clt, "26.6")
 	f.finishRuns("completed", "m2")
 	f.sweep(nextDay.Add(time.Minute), "", "")
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutCompleted {
+		t.Fatalf("m2 confirmed the verified label and version: %s %q", status, reason)
+	}
+}
+
+func TestAMacOSRingHostThatDidNotConfirmTheUpdateFails(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"m1", "m2"} {
+		f.host(h, "")
+		f.os(h, "macos", "macOS", "15.5")
+		f.macUpdate(h, clt, "26.6")
+	}
+	f.policy("nightly", ringedNightly, "m1", "m2")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"m1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"m2"}]`)
+	f.sweep(window, "", "")
+	f.confirmed("m1", clt, "26.6")
+	f.finishRuns("completed", "m1")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(nextDay, "", "")
+	f.finishRuns("completed", "m2")
+	f.exec(`UPDATE patch_runs SET shell_output = $2 WHERE host_id = $1`, "m2", "PATCHMON: confirmed "+clt+" 26.6\n")
+	f.sweep(nextDay.Add(time.Minute), "", "")
 	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutHalted || !strings.Contains(reason, "not confirmed in the install history") {
-		t.Fatalf("a run without the confirmed line must fail: %s %q", status, reason)
+		t.Fatalf("a confirmation line in the output alone must not count: %s %q", status, reason)
+	}
+}
+
+func TestAnOlderMacOSAgentInALaterRingLeavesSystemUpdatesUnverified(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"m1", "m2"} {
+		f.host(h, "")
+		f.os(h, "macos", "macOS", "15.5")
+		f.macUpdate(h, clt, "26.6")
+	}
+	f.policy("nightly", ringedNightly, "m1", "m2")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"m1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"m2"}]`)
+	sweep := func(at time.Time) {
+		t.Helper()
+		deps := f.deps(at)
+		deps.HostCapability = func(apiID, _, capability string) bool {
+			return apiID != "m2" || capability != policysched.CapabilityMacOSConfirmedUpdates
+		}
+		if _, err := policysched.Sweep(f.ctx, f.d, "", "", deps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep(window)
+	f.confirmed("m1", clt, "26.6")
+	f.finishRuns("completed", "m1")
+	sweep(window.Add(time.Minute))
+	f.take()
+	sweep(nextDay)
+	id, status, _, _ := f.rollout("nightly")
+	if runs := f.take(); len(runs) != 0 {
+		t.Fatalf("an agent that cannot confirm must not be planned: %+v", runs)
+	}
+	if st, _ := f.ringHost(id, "m2"); st != policysched.RingHostSucceeded || f.events(id, "not_verified") != 1 || status != policysched.RolloutCompleted {
+		t.Errorf("m2 %s, rollout %s, not_verified %d", st, status, f.events(id, "not_verified"))
 	}
 }
 
@@ -205,9 +277,21 @@ func TestUpdatesWithoutAnIdentityOrBrowseOnlyStayUnverifiable(t *testing.T) {
 	}
 }
 
-func TestConfirmedSoftwareUpdatesReadsTheAgentLines(t *testing.T) {
-	got := policysched.ConfirmedSoftwareUpdates("PATCHMON: installed " + clt + " 26.6\nPATCHMON: confirmed " + clt + " 26.6\nPATCHMON: confirmed Safari -\nnoise\n")
-	if len(got) != 1 || got[clt] != "26.6" {
-		t.Errorf("%v", got)
+func TestALaterRingMajorUpgradeIsRecordedOnce(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"m1", "m2"} {
+		f.host(h, "")
+		f.os(h, "macos", "macOS", "15.5")
+	}
+	f.macUpdate("m2", "macOS Tahoe 26.0-25A354", "26.0")
+	f.policy("nightly", ringedNightly, "m1", "m2")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"m1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"m2"}]`)
+	f.sweep(window, "", "")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(nextDay, "", "")
+	id, _, _, _ := f.rollout("nightly")
+	if f.events(id, "major_upgrade_excluded") != 1 || f.events(id, "versions_held") != 0 {
+		t.Errorf("major_upgrade_excluded %d, versions_held %d", f.events(id, "major_upgrade_excluded"), f.events(id, "versions_held"))
 	}
 }

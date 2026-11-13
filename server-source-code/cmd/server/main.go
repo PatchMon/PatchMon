@@ -212,6 +212,10 @@ func main() {
 			HostOnline: func(apiID, contextHost string) bool {
 				return registry.IsConnected(apiID) && registry.Get(apiID).Scope == contextHost
 			},
+			HostCapability: func(apiID, contextHost, capability string) bool {
+				info := registry.Get(apiID)
+				return info.Scope == contextHost && info.HasCapability(capability)
+			},
 			RolloutHalted: func(ctx context.Context, rolloutID, policyName, reason string) {
 				queue.EmitRolloutHalted(ctx, notifyEmit, d, contextHost, rolloutID, policyName, reason)
 			},

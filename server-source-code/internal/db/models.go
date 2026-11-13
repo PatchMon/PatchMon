@@ -719,6 +719,7 @@ type PatchRunItem struct {
 	CompletedAt    pgtype.Timestamp `json:"completed_at"`
 	CreatedAt      pgtype.Timestamp `json:"created_at"`
 	UpdatedAt      pgtype.Timestamp `json:"updated_at"`
+	Version        *string          `json:"version"`
 }
 
 type Policy struct {

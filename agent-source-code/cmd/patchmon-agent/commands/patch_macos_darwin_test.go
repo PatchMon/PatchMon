@@ -15,6 +15,7 @@ import (
 
 	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/packages"
+	"patchmon-agent/pkg/models"
 )
 
 func TestMacPatchMarkerLines(t *testing.T) {
@@ -594,5 +595,35 @@ func TestRunMacOSAppStoreReopensAfterEveryOutcome(t *testing.T) {
 	out, failures = runSlackAppStoreCtx(ctx, t)
 	if pending.reopened != 1 || pending.cancelled != 1 || len(failures) != 0 || !strings.HasSuffix(out, "PATCHMON: skipped Slack: "+macPatchTimeLimit+"\n") {
 		t.Errorf("time limit: pending %+v output %q failures %v", pending, out, failures)
+	}
+}
+
+func TestRunMacOSPlanConfirmsASoftwareUpdateFromInstallHistory(t *testing.T) {
+	dir := t.TempDir()
+	bin := dir + "/softwareupdate"
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	savedBin, savedEuid, savedHistory := softwareUpdateBin, geteuid, readInstallHistory
+	t.Cleanup(func() { softwareUpdateBin, geteuid, readInstallHistory = savedBin, savedEuid, savedHistory })
+	softwareUpdateBin, geteuid = bin, func() int { return 0 }
+	installedAt := time.Now()
+	readInstallHistory = func() ([]macos.InstallRecord, error) {
+		return []macos.InstallRecord{{Date: installedAt, DisplayName: "Command Line Tools for Xcode 27.0", Version: "27.0", ProcessName: "softwareupdated"}}, nil
+	}
+	plan := packages.MacOSPatchPlan{SoftwareUpdates: []packages.MacOSPatchAction{
+		{Name: "Command Line Tools for Xcode 27.0-27.0", ReportName: "Command Line Tools for Xcode 27.0-27.0", Version: "27.0", Kind: packages.MacOSCategoryUpdate, Title: "Command Line Tools for Xcode 27.0"},
+		{Name: "Safari27.0TahoeAuto-27.0", ReportName: "Safari27.0TahoeAuto-27.0", Version: "27.0", Kind: packages.MacOSCategoryUpdate, Title: "Safari"},
+	}}
+	var full strings.Builder
+	var confirmed []models.PatchRunItem
+	if err := runMacOSPlan(context.Background(), newStreamSink(nil, "run", &full), nil, plan, false, func(it models.PatchRunItem) { confirmed = append(confirmed, it) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(confirmed) != 1 || confirmed[0].Kind != "softwareupdate" || confirmed[0].ID != "Command Line Tools for Xcode 27.0-27.0" || confirmed[0].Version != "27.0" || confirmed[0].Status != "confirmed" {
+		t.Errorf("confirmed %+v", confirmed)
+	}
+	if !strings.Contains(full.String(), "PATCHMON: confirmed Command Line Tools for Xcode 27.0-27.0 27.0") || strings.Contains(full.String(), "PATCHMON: confirmed Safari") {
+		t.Errorf("output:\n%s", full.String())
 	}
 }

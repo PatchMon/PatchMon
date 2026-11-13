@@ -1880,6 +1880,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
 	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions}
+	if runtime.GOOS == "darwin" {
+		caps = append(caps, capabilityMacOSConfirmedUpdates)
+	}
 	vulnAnnounced := vulnCapable()
 	if vulnAnnounced {
 		caps = append(caps, "vuln-inventory")

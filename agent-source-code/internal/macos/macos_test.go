@@ -251,8 +251,12 @@ func TestInstalledSinceMatchesTheHistoryEntryOfTheItem(t *testing.T) {
 		{"", "Command Line Tools for Xcode 26.6-26.6", "26.6", before, true},
 		{"Command Line Tools for Xcode 26.6", "Command Line Tools for Xcode 26.6-26.6", "26.6", after, false},
 		{"Command Line Tools for Xcode 26.6", "Command Line Tools for Xcode 26.6-26.6", "26.7", before, false},
-		{"macOS 26.5.1", "macOS Tahoe 26.5.1-25F80", "26.5.1", time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC), true},
+		{"macOS Tahoe 26.5.1", "macOS Tahoe 26.5.1-25F80", "26.5.1", time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC), true},
+		{"macOS Tahoe 26.7.1", "macOS Tahoe 26.7.1-25G241", "26.7.1", time.Date(2026, 7, 18, 0, 0, 0, 0, time.UTC), false},
 		{"Safari", "Safari19.0-19.0", "19.0", before, false},
+		{"", "XProtectPlistConfigData-5351", "5351", before, true},
+		{"", "XProtectPlistConfigData2-5351", "5351", before, false},
+		{"", "MRTConfigData Extra-1.93", "1.93", before, false},
 	} {
 		if got := InstalledSince(history, c.title, c.label, c.version, c.since); got != c.want {
 			t.Errorf("InstalledSince(%q, %q, %q, %s) = %v, want %v", c.title, c.label, c.version, c.since, got, c.want)

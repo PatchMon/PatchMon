@@ -198,5 +198,6 @@ SELECT host_id FROM rollout_ring_hosts WHERE rollout_id = @rollout_id ORDER BY h
 SELECT identifier, COALESCE(revision_number, 0)::INTEGER AS revision, status FROM patch_run_items
 WHERE patch_run_id = @patch_run_id AND kind = 'wua' ORDER BY identifier;
 
--- name: GetPatchRunShellOutput :one
-SELECT shell_output FROM patch_runs WHERE id = @id;
+-- name: ListRunConfirmedSoftwareUpdates :many
+SELECT identifier, COALESCE(version, '')::TEXT AS version FROM patch_run_items
+WHERE patch_run_id = @patch_run_id AND kind = 'softwareupdate' AND status = 'confirmed' ORDER BY identifier;
