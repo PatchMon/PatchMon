@@ -39,6 +39,13 @@ type HostsHandler struct {
 	db                database.DBProvider
 	notify            *notifications.Emitter
 	queueInspector    *asynq.Inspector
+	vulnFlips         *VulnScanFlips
+}
+
+// WithVulnScanFlips starts a CVE scan on hosts whose scanning a group change turned on.
+func (h *HostsHandler) WithVulnScanFlips(f *VulnScanFlips) *HostsHandler {
+	h.vulnFlips = f
+	return h
 }
 
 // NewHostsHandler creates a new hosts handler.
@@ -294,10 +301,12 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	before := h.vulnFlips.Before(r.Context(), []string{hostID})
 	if err := h.hosts.SetHostGroups(r.Context(), hostID, groupIds); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update host groups")
 		return
 	}
+	h.vulnFlips.After(r.Context(), before)
 
 	host, _ = h.hosts.GetByID(r.Context(), hostID)
 	groups, _ := h.hosts.GetHostGroups(r.Context(), hostID)
@@ -882,10 +891,12 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	before := h.vulnFlips.Before(r.Context(), req.HostIds)
 	if err := h.hosts.SetHostGroupsBulk(r.Context(), req.HostIds, groupIds); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update host groups")
 		return
 	}
+	h.vulnFlips.After(r.Context(), before)
 
 	hostsList, _ := h.hosts.GetByIDs(r.Context(), req.HostIds)
 	groupsByHost, _ := h.hosts.GetHostGroupsForHosts(r.Context(), req.HostIds)

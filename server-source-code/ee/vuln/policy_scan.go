@@ -4,22 +4,46 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
 )
 
-// policyScanStarter sends vuln_scan to hosts whose CVE scanning a policy change turned on, with the same
-// licence, limit, OS, connection and capability checks as a manual scan; hosts that fail one are skipped.
+type scanAgents interface {
+	Get(apiID string) agentregistry.ConnectionInfo
+	SendJSON(apiID string, v any) error
+}
+
+type scanLicence interface {
+	Refuse(ctx context.Context, key string) *license.Refusal
+	Entitlements(ctx context.Context) license.Entitlements
+}
+
 func policyScanStarter(d server.ModuleDeps) handler.VulnScanStarter {
+	if d.Registry == nil || d.DB == nil {
+		return func(context.Context, []string) {}
+	}
+	var lic scanLicence
+	if d.License != nil {
+		lic = d.License
+	}
+	return startPolicyScans(d.Registry, d.DB, lic)
+}
+
+// startPolicyScans sends vuln_scan to hosts whose CVE scanning a policy change turned on, with the same
+// licence, limit, OS, connection and capability checks as a manual scan; hosts that fail one are skipped.
+func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicence) handler.VulnScanStarter {
 	return func(ctx context.Context, hostIDs []string) {
-		if d.Registry == nil || d.DB == nil || len(hostIDs) == 0 {
+		if len(hostIDs) == 0 {
 			return
 		}
-		if d.License != nil && d.License.Refuse(ctx, Module) != nil {
+		if lic != nil && lic.Refuse(ctx, Module) != nil {
 			return
 		}
-		q := d.DB.DB(ctx).Queries
+		q := dbp.DB(ctx).Queries
 		states, err := q.ListVulnHostStates(ctx)
 		if err != nil {
 			slog.Warn("vuln: could not load hosts to start policy scans", "error", err)
@@ -31,8 +55,8 @@ func policyScanStarter(d server.ModuleDeps) handler.VulnScanStarter {
 		}
 		var hostLimit, dayLimit int
 		var hasHostLimit, hasDayLimit bool
-		if d.License != nil {
-			limits := d.License.Entitlements(ctx).Limits
+		if lic != nil {
+			limits := lic.Entitlements(ctx).Limits
 			hostLimit, hasHostLimit = limits["pmvas"]
 			dayLimit, hasDayLimit = limits["pmvas_scans_day"]
 		}
@@ -50,11 +74,11 @@ func policyScanStarter(d server.ModuleDeps) handler.VulnScanStarter {
 					continue
 				}
 			}
-			if agentSkipReason(d.Registry.Get(s.ApiID), scope) != "" {
+			if agentSkipReason(agents.Get(s.ApiID), scope) != "" {
 				continue
 			}
 			_ = q.SetVulnManualRequest(ctx, s.HostID)
-			if err := d.Registry.SendJSON(s.ApiID, map[string]any{"type": "vuln_scan"}); err != nil {
+			if err := agents.SendJSON(s.ApiID, map[string]any{"type": "vuln_scan"}); err != nil {
 				continue
 			}
 			if !s.Scanned {

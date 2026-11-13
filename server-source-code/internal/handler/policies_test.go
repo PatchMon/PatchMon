@@ -487,3 +487,51 @@ func TestPolicyWritesGoToTheRequestContext(t *testing.T) {
 		t.Errorf("audit row in the request's context: %d %v", audits, err)
 	}
 }
+
+func TestGroupMembershipChangesStartScans(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	f.host("h2")
+	f.group("g1")
+	f.group("g2")
+	on := f.create(`{"name":"On","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`)
+	f.assign(on.ID, "group", "g1")
+	f.takeStarted()
+	hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), nil, nil, nil, nil, nil, f.d, nil).WithVulnScanFlips(f.h.flips)
+	expect := func(step string, want ...string) {
+		t.Helper()
+		got := f.takeStarted()
+		if len(want) == 0 {
+			if len(got) != 0 {
+				t.Errorf("%s: started %v, want nothing", step, got)
+			}
+			return
+		}
+		if len(got) != 1 || strings.Join(got[0], ",") != strings.Join(want, ",") {
+			t.Errorf("%s: started %v, want %v", step, got, want)
+		}
+	}
+	setGroups := func(host, body string) {
+		t.Helper()
+		if rec := f.do(hh.UpdateGroups, http.MethodPut, "/", body, "hostId", host); rec.Code != http.StatusOK {
+			t.Fatalf("update groups: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	bulk := func(body string) {
+		t.Helper()
+		if rec := f.do(hh.BulkUpdateGroups, http.MethodPut, "/", body); rec.Code != http.StatusOK {
+			t.Fatalf("bulk groups: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	setGroups("h1", `{"groupIds":["g1"]}`)
+	expect("h1 joins g1", "h1")
+	setGroups("h1", `{"groupIds":["g1","g2"]}`)
+	expect("h1 also joins g2")
+	setGroups("h1", `{"groupIds":[]}`)
+	expect("h1 leaves every group")
+	bulk(`{"hostIds":["h1","h2"],"groupIds":["g1"]}`)
+	expect("bulk join", "h1", "h2")
+	bulk(`{"hostIds":["h1","h2"],"groupIds":["g1"]}`)
+	expect("bulk repeat")
+}

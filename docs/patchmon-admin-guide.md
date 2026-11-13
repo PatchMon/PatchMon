@@ -2653,7 +2653,7 @@ Host Policies (PatchMon PRO) are replacing the patch policies above. A host poli
 
 `settings` is a JSON object such as `{"version": 1, "schedule": {"trigger": "manual", "patch_delay_type": "fixed_time", "fixed_time_utc": "02:00"}, "integrations": {"vuln_scanning_enabled": true}}`. A key you leave out is inherited. An unknown key or an invalid value is refused with status 400 and a `fields` list naming each problem. The Default policy cannot be deleted, assigned, reordered or made non-default; trying returns 409. Deleting a host or a host group removes its assignments automatically.
 
-When a change turns CVE scanning on for a host, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan.
+When a change turns CVE scanning on for a host, including adding the host to a group or taking it out of one, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan. A newly added host needs nothing extra: its agent runs its first scan 10 to 30 minutes after it starts.
 
 ---
 
