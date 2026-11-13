@@ -140,21 +140,32 @@ type PoliciesHandler struct {
 	audit       *store.AuditLogsStore
 	flips       *VulnScanFlips
 	permissions *store.PermissionsStore
+	guard       *PolicyGuard
 }
 
 // WithPermissions lets the handler require can_reboot_hosts and can_manage_hosts for the settings they govern.
 func (h *PoliciesHandler) WithPermissions(p *store.PermissionsStore) *PoliciesHandler {
 	h.permissions = p
+	h.guard = NewPolicyGuard(p)
 	return h
 }
 
 func (h *PoliciesHandler) hasPermission(r *http.Request, perm string) bool {
-	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if h.permissions == nil || role == "" {
-		return false
+	return roleHasPermission(r, h.permissions, perm)
+}
+
+func (h *PoliciesHandler) check(r *http.Request, hosts hostLister) store.PolicyWriteCheck {
+	if h.guard == nil {
+		return NewPolicyGuard(nil).For(r, hosts)
 	}
-	p, err := h.permissions.GetByRole(r.Context(), role)
-	return err == nil && p != nil && middleware.HasPermission(p, perm)
+	return h.guard.For(r, hosts)
+}
+
+func (h *PoliciesHandler) checkPolicy(r *http.Request, p *db.Policy) store.PolicyWriteCheck {
+	if p.IsDefault {
+		return h.check(r, nil)
+	}
+	return h.check(r, hostsOfPolicies(p.ID))
 }
 
 func integrationsJSON(s *policy.Settings) string {
@@ -186,6 +197,15 @@ func (h *PoliciesHandler) settingsRefusal(w http.ResponseWriter, r *http.Request
 			"error": "Rebooting after patching needs the can_reboot_hosts permission",
 			"code":  "reboot_permission_required",
 		})
+		return true
+	}
+	var wasTrigger *string
+	if before != nil && before.Schedule != nil {
+		wasTrigger = before.Schedule.Trigger
+	}
+	if next.Schedule != nil && next.Schedule.Trigger != nil && *next.Schedule.Trigger != "manual" &&
+		(wasTrigger == nil || *wasTrigger != *next.Schedule.Trigger) && !h.hasPermission(r, "can_manage_patching") {
+		writePolicyPermissionError(w, errAutoPatchPermission)
 		return true
 	}
 	if integrationsJSON(before) != integrationsJSON(&next) && !h.hasPermission(r, "can_manage_hosts") {
@@ -311,6 +331,9 @@ func policyInput(b policyBody) (store.PolicyInput, []policy.FieldError) {
 }
 
 func (h *PoliciesHandler) writeStoreError(w http.ResponseWriter, err error) {
+	if writePolicyPermissionError(w, err) {
+		return
+	}
 	var def *store.DefaultPolicyError
 	switch {
 	case errors.As(err, &def):
@@ -418,7 +441,7 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if h.settingsRefusal(w, r, nil, in.Settings) {
 		return
 	}
-	p, err := h.store.CreatePolicy(r.Context(), in)
+	p, err := h.store.CreatePolicy(r.Context(), in, nil)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -465,7 +488,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(cur.Settings) != vulnSetting(in.Settings) {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	p, err := h.store.UpdatePolicy(r.Context(), id, in)
+	p, err := h.store.UpdatePolicy(r.Context(), id, in, h.checkPolicy(r, cur))
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -492,7 +515,7 @@ func (h *PoliciesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if !cur.IsDefault {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	if err := h.store.DeletePolicy(r.Context(), id); err != nil {
+	if err := h.store.DeletePolicy(r.Context(), id, h.checkPolicy(r, cur)); err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
@@ -516,7 +539,7 @@ func (h *PoliciesHandler) Reorder(w http.ResponseWriter, r *http.Request) {
 			before = h.flips.Before(r.Context(), ids)
 		}
 	}
-	if err := h.store.ReorderPolicies(r.Context(), b.PolicyIDs); err != nil {
+	if err := h.store.ReorderPolicies(r.Context(), b.PolicyIDs, h.check(r, hostsOfPolicies(b.PolicyIDs...))); err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
@@ -538,6 +561,13 @@ func (h *PoliciesHandler) ListAssignments(w http.ResponseWriter, r *http.Request
 			"created_at": tsPtr(a.CreatedAt.Time, a.CreatedAt.Valid)})
 	}
 	JSON(w, http.StatusOK, map[string]any{"assignments": out})
+}
+
+func targetLister(targetType, targetID string) hostLister {
+	if targetType == "host" {
+		return hostsOf(targetID)
+	}
+	return hostsInGroup(targetID)
 }
 
 func (h *PoliciesHandler) targetHosts(ctx context.Context, targetType, targetID string) []string {
@@ -577,7 +607,7 @@ func (h *PoliciesHandler) AddAssignment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	before := h.flips.Before(r.Context(), h.targetHosts(r.Context(), b.TargetType, b.TargetID))
-	id, created, err := h.store.AddAssignment(r.Context(), policyID, b.TargetType, b.TargetID)
+	id, created, err := h.store.AddAssignment(r.Context(), policyID, b.TargetType, b.TargetID, h.check(r, targetLister(b.TargetType, b.TargetID)))
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -604,7 +634,7 @@ func (h *PoliciesHandler) RemoveAssignment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	before := h.flips.Before(r.Context(), h.targetHosts(r.Context(), a.TargetType, a.TargetID))
-	if err := h.store.RemoveAssignment(r.Context(), policyID, id); err != nil {
+	if err := h.store.RemoveAssignment(r.Context(), policyID, id, h.check(r, targetLister(a.TargetType, a.TargetID))); err != nil {
 		if errors.Is(err, store.ErrPolicyNotFound) {
 			Error(w, http.StatusNotFound, "Assignment not found")
 			return
@@ -700,7 +730,7 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(oldRaw) != vulnSetting(raw) {
 		before = h.flips.Before(r.Context(), []string{hostID})
 	}
-	if err := h.store.SetHostOverride(r.Context(), hostID, raw); err != nil {
+	if err := h.store.SetHostOverride(r.Context(), hostID, raw, h.check(r, hostsOf(hostID))); err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
@@ -717,7 +747,7 @@ func (h *PoliciesHandler) DeleteOverride(w http.ResponseWriter, r *http.Request)
 	if ov, err := h.store.HostOverride(r.Context(), hostID); err == nil && ov != nil && vulnSetting(ov.Settings) != "" {
 		before = h.flips.Before(r.Context(), []string{hostID})
 	}
-	removed, err := h.store.DeleteHostOverride(r.Context(), hostID)
+	removed, err := h.store.DeleteHostOverride(r.Context(), hostID, h.check(r, hostsOf(hostID)))
 	if err != nil {
 		h.writeStoreError(w, err)
 		return

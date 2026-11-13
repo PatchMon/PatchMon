@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sort"
 	"time"
@@ -167,7 +166,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 	if err != nil {
 		return s.res, err
 	}
-	def, defSrc, err := defaultLayer(ctx, s.q)
+	def, defSrc, err := policy.DefaultLayer(ctx, s.q)
 	if err != nil {
 		return s.res, err
 	}
@@ -188,7 +187,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 	var fireOrder []fireKey
 	var available []target
 	for _, row := range rows {
-		e, policyID, policyName, err := effectiveFor(row, def, defSrc)
+		e, policyID, policyName, err := policy.FromScheduleLayers(row, def, defSrc)
 		if err != nil {
 			s.log.Warn("policy scheduler: unreadable policy settings", "host_id", row.HostID, "error", err)
 			s.res.Failures++
@@ -477,43 +476,6 @@ func (s *sweep) audit(ctx context.Context, meta map[string]any) {
 	if err := store.NewAuditLogsStore(s.d).Record(context.WithoutCancel(ctx), store.AuditEntry{Event: auditEventPolicyFired, Success: true, Metadata: meta}); err != nil {
 		s.log.Warn("policy scheduler: audit write failed", "error", err)
 	}
-}
-
-func defaultLayer(ctx context.Context, q *db.Queries) (*policy.Settings, policy.Source, error) {
-	row, err := q.GetDefaultPolicySettings(ctx)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, policy.Source{Kind: policy.SourceDefault}, nil
-		}
-		return nil, policy.Source{}, err
-	}
-	s, err := policy.Parse(row.Settings)
-	if err != nil {
-		return nil, policy.Source{}, fmt.Errorf("default policy: %w", err)
-	}
-	return &s, policy.Source{Kind: policy.SourceDefault, PolicyID: row.ID, PolicyName: row.Name}, nil
-}
-
-func effectiveFor(row db.ListPolicyScheduleLayersRow, def *policy.Settings, defSrc policy.Source) (*policy.Effective, string, string, error) {
-	ov, err := policy.Parse(row.OverrideSettings)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("host override: %w", err)
-	}
-	l := policy.HostLayers{Perms: row.AgentPermissions, Override: &ov, Default: def, DefaultSrc: defSrc}
-	policyID, policyName := defSrc.PolicyID, defSrc.PolicyName
-	if row.PolicyID != "" {
-		s, err := policy.Parse(row.PolicySettings)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("policy %s: %w", row.PolicyID, err)
-		}
-		kind := policy.SourceGroup
-		if row.TargetType == "host" {
-			kind = policy.SourceHost
-		}
-		l.Assigned, l.AssignedSrc = &s, policy.Source{Kind: kind, PolicyID: row.PolicyID, PolicyName: row.PolicyName}
-		policyID, policyName = row.PolicyID, row.PolicyName
-	}
-	return policy.Combine(l), policyID, policyName, nil
 }
 
 func location(tz *string, org string) *time.Location {

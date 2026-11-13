@@ -738,6 +738,24 @@ func (s *HostsStore) SetHostGroups(ctx context.Context, hostID string, groupIDs 
 	return tx.Commit(ctx)
 }
 
+// SetHostGroupsChecked replaces the group memberships of every host in one transaction, with the
+// policy write check run before and after.
+func (s *HostsStore) SetHostGroupsChecked(ctx context.Context, hostIDs, groupIDs []string, check PolicyWriteCheck) error {
+	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+		for _, hid := range hostIDs {
+			if err := q.DeleteHostGroupMemberships(ctx, hid); err != nil {
+				return err
+			}
+			for _, gid := range groupIDs {
+				if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: hid, HostGroupID: gid}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // SetHostGroupsBulk updates group memberships for multiple hosts, one
 // transaction per host.
 func (s *HostsStore) SetHostGroupsBulk(ctx context.Context, hostIDs, groupIDs []string) error {

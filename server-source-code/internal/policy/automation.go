@@ -1,0 +1,100 @@
+package policy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/jackc/pgx/v5"
+)
+
+// Automation is the part of a host's effective policy that decides unattended patch runs and reboots.
+type Automation struct {
+	Schedule ScheduleSettings `json:"schedule"`
+	Reboot   RebootSettings   `json:"reboot"`
+}
+
+// Automatic reports whether runs start without anyone asking.
+func (a Automation) Automatic() bool {
+	return a.Schedule.Trigger != "" && a.Schedule.Trigger != "manual"
+}
+
+// Reboots reports whether a run may restart the host.
+func (a Automation) Reboots() bool {
+	return a.Reboot.RebootPolicy != "" && a.Reboot.RebootPolicy != store.RebootPolicyNever
+}
+
+// Same reports whether the schedule and reboot settings are identical.
+func (a Automation) Same(b Automation) bool {
+	x, errX := json.Marshal(a)
+	y, errY := json.Marshal(b)
+	return errX == nil && errY == nil && string(x) == string(y)
+}
+
+// DefaultLayer reads the default policy's settings and source; with no default policy both are empty.
+func DefaultLayer(ctx context.Context, q *db.Queries) (*Settings, Source, error) {
+	row, err := q.GetDefaultPolicySettings(ctx)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, Source{Kind: SourceDefault}, nil
+		}
+		return nil, Source{}, err
+	}
+	s, err := Parse(row.Settings)
+	if err != nil {
+		return nil, Source{}, fmt.Errorf("default policy: %w", err)
+	}
+	return &s, Source{Kind: SourceDefault, PolicyID: row.ID, PolicyName: row.Name}, nil
+}
+
+// FromScheduleLayers combines one ListPolicyScheduleLayers row with the default layer, returning the
+// effective policy and the ID and name of the policy that applies.
+func FromScheduleLayers(row db.ListPolicyScheduleLayersRow, def *Settings, defSrc Source) (*Effective, string, string, error) {
+	ov, err := Parse(row.OverrideSettings)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("host override: %w", err)
+	}
+	l := HostLayers{Perms: row.AgentPermissions, Override: &ov, Default: def, DefaultSrc: defSrc}
+	policyID, policyName := defSrc.PolicyID, defSrc.PolicyName
+	if row.PolicyID != "" {
+		s, err := Parse(row.PolicySettings)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("policy %s: %w", row.PolicyID, err)
+		}
+		kind := SourceGroup
+		if row.TargetType == "host" {
+			kind = SourceHost
+		}
+		l.Assigned, l.AssignedSrc = &s, Source{Kind: kind, PolicyID: row.PolicyID, PolicyName: row.PolicyName}
+		policyID, policyName = row.PolicyID, row.PolicyName
+	}
+	return Combine(l), policyID, policyName, nil
+}
+
+// AutomationFor returns the effective automation of the hosts (every host when hostIDs is nil), read
+// through q so a caller inside a transaction sees its own uncommitted changes.
+func AutomationFor(ctx context.Context, q *db.Queries, hostIDs []string) (map[string]Automation, error) {
+	if hostIDs != nil && len(hostIDs) == 0 {
+		return map[string]Automation{}, nil
+	}
+	rows, err := q.ListPolicyScheduleLayers(ctx, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	def, defSrc, err := DefaultLayer(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]Automation, len(rows))
+	for _, row := range rows {
+		e, _, _, err := FromScheduleLayers(row, def, defSrc)
+		if err != nil {
+			return nil, err
+		}
+		out[row.HostID] = Automation{Schedule: e.Schedule, Reboot: e.Reboot}
+	}
+	return out, nil
+}

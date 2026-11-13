@@ -14,6 +14,14 @@ type HostGroupsHandler struct {
 	hostGroups *store.HostGroupsStore
 	hosts      *store.HostsStore
 	vulnFlips  *VulnScanFlips
+	guard      *PolicyGuard
+}
+
+// WithPolicyGuard refuses deleting a group when its members would fall back to automatic, rebooting
+// patching that the caller may not set up.
+func (h *HostGroupsHandler) WithPolicyGuard(g *PolicyGuard) *HostGroupsHandler {
+	h.guard = g
+	return h
 }
 
 // WithVulnScanFlips starts a CVE scan on members whose scanning deleting their group turned on.
@@ -148,7 +156,10 @@ func (h *HostGroupsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if members, err := h.hostGroups.GetHostIDs(r.Context(), id); err == nil {
 		before = h.vulnFlips.Before(r.Context(), members)
 	}
-	if err := h.hostGroups.Delete(r.Context(), id); err != nil {
+	if err := h.hostGroups.DeleteChecked(r.Context(), id, h.guard.For(r, hostsInGroup(id))); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to delete host group")
 		return
 	}

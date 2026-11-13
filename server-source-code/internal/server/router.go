@@ -191,10 +191,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	pendingConfigStore := store.NewPendingConfigStore(dbProvider)
 	policyResolver := policy.NewResolver(store.NewPoliciesStore(dbProvider))
 	vulnFlips := handler.NewVulnScanFlips(policyResolver)
+	policyGuard := handler.NewPolicyGuard(permissionsStore)
 	if queueClient != nil && queue.HasModuleTask(queue.TypePolicyVulnScan) {
 		vulnFlips.SetQueue(queueClient)
 	}
-	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips)
+	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard)
 	packagesHandler := handler.NewPackagesHandler(store.NewPackagesStore(dbProvider))
 	repositoriesHandler := handler.NewRepositoriesHandler(store.NewRepositoriesStore(dbProvider))
 	dockerStore := store.NewDockerStore(dbProvider)
@@ -209,7 +210,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		agentActivityStore,
 		queueInspector,
 	).WithConnectedAgents(registry)
-	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore).WithVulnScanFlips(vulnFlips)
+	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard)
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
 	dockerHandler := handler.NewDockerHandler(dockerStore, registry)
 	reportStore := store.NewReportStore(dbProvider)

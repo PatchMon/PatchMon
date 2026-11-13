@@ -40,6 +40,13 @@ type HostsHandler struct {
 	notify            *notifications.Emitter
 	queueInspector    *asynq.Inspector
 	vulnFlips         *VulnScanFlips
+	policyGuard       *PolicyGuard
+}
+
+// WithPolicyGuard refuses group changes that leave a host patching or rebooting on its own without the permission.
+func (h *HostsHandler) WithPolicyGuard(g *PolicyGuard) *HostsHandler {
+	h.policyGuard = g
+	return h
 }
 
 // WithVulnScanFlips starts a CVE scan on hosts whose scanning a group change turned on.
@@ -302,7 +309,10 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 	}
 
 	before := h.vulnFlips.Before(r.Context(), []string{hostID})
-	if err := h.hosts.SetHostGroups(r.Context(), hostID, groupIds); err != nil {
+	if err := h.hosts.SetHostGroupsChecked(r.Context(), []string{hostID}, groupIds, h.policyGuard.For(r, hostsOf(hostID))); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update host groups")
 		return
 	}
@@ -892,7 +902,10 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 	}
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
-	if err := h.hosts.SetHostGroupsBulk(r.Context(), req.HostIds, groupIds); err != nil {
+	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update host groups")
 		return
 	}

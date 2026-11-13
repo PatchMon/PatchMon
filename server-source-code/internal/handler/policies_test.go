@@ -137,6 +137,15 @@ func (f *policiesFixture) takeStarted() [][]string {
 	return out
 }
 
+func (f *policiesFixture) count(sql string, args ...any) int {
+	f.t.Helper()
+	var n int
+	if err := f.d.RawQueryRow(f.ctx, sql, args...).Scan(&n); err != nil {
+		f.t.Fatalf("%s: %v", sql, err)
+	}
+	return n
+}
+
 func (f *policiesFixture) auditCount(event string) int {
 	f.t.Helper()
 	var n int
@@ -580,6 +589,7 @@ func TestPolicySettingsNeedTheFeaturePermissions(t *testing.T) {
 	for _, r := range []models.RolePermission{
 		{ID: "r-noreboot", Role: "pol_noreboot", CanViewHosts: true, CanManagePolicies: true, CanManageHosts: true},
 		{ID: "r-nohosts", Role: "pol_nohosts", CanViewHosts: true, CanManagePolicies: true, CanRebootHosts: true},
+		{ID: "r-patcher", Role: "pol_patcher", CanViewHosts: true, CanManagePolicies: true, CanRebootHosts: true, CanManagePatching: true},
 	} {
 		if err := perms.UpsertRole(f.ctx, &r); err != nil {
 			t.Fatal(err)
@@ -613,7 +623,8 @@ func TestPolicySettingsNeedTheFeaturePermissions(t *testing.T) {
 		{"rename keeps the stored reboot", "pol_noreboot", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 200, ""},
 		{"change the reboot", "pol_noreboot", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"if_required"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 403, "reboot_permission_required"},
 		{"create with integrations", "pol_nohosts", f.h.Create, http.MethodPost, `{"name":"I","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, nil, 403, "integrations_permission_required"},
-		{"schedule edit keeps integrations", "pol_nohosts", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"schedule":{"trigger":"recurring"},"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 200, ""},
+		{"automatic trigger needs patching", "pol_nohosts", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"schedule":{"trigger":"recurring"},"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 403, "patching_permission_required"},
+		{"schedule edit keeps integrations", "pol_patcher", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"schedule":{"trigger":"recurring"},"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 200, ""},
 		{"change integrations", "pol_nohosts", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, []string{"policyId", p.ID}, 403, "integrations_permission_required"},
 		{"override with integrations", "pol_nohosts", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"integrations":{"docker_enabled":false}}}`, []string{"hostId", "h1"}, 403, "integrations_permission_required"},
 		{"override with a reboot", "pol_noreboot", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, []string{"hostId", "h1"}, 403, "reboot_permission_required"},
@@ -671,7 +682,7 @@ func TestFlipsSurviveTheRequestBeingCancelled(t *testing.T) {
 	saved := f.ctx
 	f.ctx = ctx
 	before := f.h.flips.Before(ctx, []string{"h1"})
-	if _, _, err := f.h.store.AddAssignment(ctx, on.ID, "host", "h1"); err != nil {
+	if _, _, err := f.h.store.AddAssignment(ctx, on.ID, "host", "h1", nil); err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
@@ -735,3 +746,68 @@ func TestScanTasksAreChunkedAndCarryTheContext(t *testing.T) {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+func TestPolicyWritesCheckWhatTheyLeaveHostsWith(t *testing.T) {
+	f := newPoliciesFixture(t)
+	for _, h := range []string{"h1", "h2", "h3"} {
+		f.host(h)
+	}
+	f.group("g1", "h1")
+	f.group("g2")
+	f.group("g3", "h3")
+	perms := store.NewPermissionsStore(f.d)
+	for _, r := range []models.RolePermission{
+		{ID: "r-noreboot", Role: "g_noreboot", CanViewHosts: true, CanManageHosts: true, CanManagePolicies: true, CanManagePatching: true},
+		{ID: "r-nopatch", Role: "g_nopatch", CanViewHosts: true, CanManageHosts: true, CanManagePolicies: true, CanRebootHosts: true},
+	} {
+		if err := perms.UpsertRole(f.ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auto := f.create(`{"name":"Auto","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}}`)
+	manual := f.create(`{"name":"Manual","settings":{"version":1,"schedule":{"trigger":"manual"}}}`)
+	f.assign(manual.ID, "group", "g3")
+	as := func(role string, fn http.HandlerFunc, method, body string, params ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		saved := f.ctx
+		f.ctx = context.WithValue(f.ctx, middleware.UserRoleKey, role)
+		defer func() { f.ctx = saved }()
+		return f.do(fn, method, "/", body, params...)
+	}
+	want := func(name string, rec *httptest.ResponseRecorder, status int, code string) {
+		t.Helper()
+		if rec.Code != status || (code != "" && !strings.Contains(rec.Body.String(), code)) {
+			t.Errorf("%s: %d %s, want %d %s", name, rec.Code, rec.Body.String(), status, code)
+		}
+	}
+	assignBody := `{"target_type":"group","target_id":"g1"}`
+	want("assign without reboot", as("g_noreboot", f.h.AddAssignment, http.MethodPost, assignBody, "policyId", auto.ID), 403, "reboot_permission_required")
+	want("assign without patching", as("g_nopatch", f.h.AddAssignment, http.MethodPost, assignBody, "policyId", auto.ID), 403, "patching_permission_required")
+	if n := f.count(`SELECT count(*) FROM policy_assignments WHERE policy_id = $1`, auto.ID); n != 0 {
+		t.Fatalf("a refused assignment was kept: %d", n)
+	}
+	want("assign with both", as("superadmin", f.h.AddAssignment, http.MethodPost, assignBody, "policyId", auto.ID), 201, "")
+	want("rename keeps what hosts have", as("g_noreboot", f.h.Update, http.MethodPut, `{"name":"Auto 2","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}}`, "policyId", auto.ID), 200, "")
+	want("schedule change on rebooting hosts", as("g_noreboot", f.h.Update, http.MethodPut, `{"name":"Auto 2","settings":{"version":1,"schedule":{"trigger":"on_available_delay","delay_minutes":5},"reboot":{"reboot_policy":"always"}}}`, "policyId", auto.ID), 403, "reboot_permission_required")
+	want("override that stops reboots", as("g_noreboot", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"reboot":{"reboot_policy":"never"}}}`, "hostId", "h1"), 200, "")
+	want("clearing that override", as("g_noreboot", f.h.DeleteOverride, http.MethodDelete, "", "hostId", "h1"), 403, "reboot_permission_required")
+
+	hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), nil, nil, nil, nil, nil, f.d, nil).WithPolicyGuard(NewPolicyGuard(perms))
+	want("joining a rebooting group", as("g_noreboot", hh.UpdateGroups, http.MethodPut, `{"groupIds":["g1"]}`, "hostId", "h2"), 403, "reboot_permission_required")
+	want("bulk join", as("g_noreboot", hh.BulkUpdateGroups, http.MethodPut, `{"hostIds":["h2","h3"],"groupIds":["g1"]}`), 403, "reboot_permission_required")
+	if n := f.count(`SELECT count(*) FROM host_group_memberships WHERE host_id IN ('h2', 'h3') AND host_group_id = 'g1'`); n != 0 {
+		t.Errorf("refused group changes were kept: %d", n)
+	}
+	want("join with permission", as("superadmin", hh.UpdateGroups, http.MethodPut, `{"groupIds":["g1"]}`, "hostId", "h2"), 200, "")
+
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"if_required"}}}`, "policyId", "policy-default")
+	gh := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithPolicyGuard(NewPolicyGuard(perms))
+	want("deleting a group drops h3 to a rebooting default", as("g_noreboot", gh.Delete, http.MethodDelete, "", "id", "g3"), 403, "reboot_permission_required")
+	if n := f.count(`SELECT count(*) FROM host_groups WHERE id = 'g3'`); n != 1 {
+		t.Errorf("a refused group delete was kept")
+	}
+	want("deleting the manual policy", as("g_noreboot", f.h.Delete, http.MethodDelete, "", "policyId", manual.ID), 403, "reboot_permission_required")
+	f.assign(manual.ID, "group", "g1")
+	want("reorder that stops reboots", as("g_noreboot", f.h.Reorder, http.MethodPost, `{"policy_ids":["`+manual.ID+`","`+auto.ID+`"]}`), 200, "")
+	want("reorder that starts them again", as("g_noreboot", f.h.Reorder, http.MethodPost, `{"policy_ids":["`+auto.ID+`","`+manual.ID+`"]}`), 403, "reboot_permission_required")
+}
