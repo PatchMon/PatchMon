@@ -6,48 +6,79 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
 // Limits on applying pending config: a host waits in at most one queued task (applyMarkTTL), a host whose
-// send timed out is not sent to again for applyBackoff, and a context applies at most contextSendCap hosts at once.
+// send timed out is not sent to again for applyBackoff, a context applies at most sendCap hosts at once and
+// runs at most maxContextApplyTasks queued tasks at once.
 const (
-	applyMarkTTL     = 15 * time.Minute
-	applyBackoff     = 10 * time.Minute
-	maxContextSends  = 8
-	taskApplyWorkers = 2
+	applyMarkTTL         = 15 * time.Minute
+	applyBackoff         = 10 * time.Minute
+	maxContextSends      = 8
+	taskApplyWorkers     = 2
+	maxContextApplyTasks = 2
+	maxApplyTaskWaits    = 40
 )
 
-// contextSendCap leaves two of the context's pool connections free for other requests.
-func contextSendCap(ctx context.Context) int {
-	if n := hostctx.DBFromContext(ctx).MaxConns(); n > 0 {
+var (
+	// taskApplyBudget bounds how long one queued apply task starts sends; the rest wait for the agent's next check-in.
+	taskApplyBudget = 60 * time.Second
+	taskSlotWait    = time.Second
+	taskTurnWait    = 15 * time.Second
+)
+
+// WithDefaultRedis is the Redis used when the request's context carries none.
+func (h *HostsHandler) WithDefaultRedis(rdb *redis.Client) *HostsHandler {
+	h.rdb = rdb
+	return h
+}
+
+func (h *HostsHandler) applyRedis(ctx context.Context) *redis.Client {
+	if rdb := hostctx.RedisFromContext(ctx); rdb != nil {
+		return rdb
+	}
+	return h.rdb
+}
+
+// sendCap leaves two of the request's pool connections free for other requests.
+func (h *HostsHandler) sendCap(ctx context.Context) int {
+	d := hostctx.DBFromContext(ctx)
+	if d == nil && h.db != nil {
+		d = h.db.DB(ctx)
+	}
+	if n := d.MaxConns(); n > 0 {
 		return max(1, min(maxContextSends, n-2))
 	}
 	return maxContextSends
 }
 
-// taskApplyBudget bounds how long one queued apply task starts sends; the rest wait for the agent's next check-in.
-var taskApplyBudget = 60 * time.Second
-
 func applyMarkKey(ctx context.Context, hostID string) string {
-	return "pending-apply:" + hostctx.TenantHostKey(ctx) + ":" + hostID
+	return queue.PendingApplyMarkKey(hostctx.TenantHostKey(ctx), hostID)
 }
 
 func applyBackoffKey(ctx context.Context, hostID string) string {
 	return "pending-apply-timeout:" + hostctx.TenantHostKey(ctx) + ":" + hostID
 }
 
-// claimApplyMarks marks each host as waiting in a queued task and returns those not already marked, plus how
-// many were. Without Redis every host is returned.
-func claimApplyMarks(ctx context.Context, hostIDs []string) ([]string, int) {
-	rdb := hostctx.RedisFromContext(ctx)
+func applyTasksKey(ctx context.Context) string {
+	return "pending-apply-tasks:" + hostctx.TenantHostKey(ctx)
+}
+
+// claimApplyMarks marks each host as waiting in a queued task and splits them into newly marked and already
+// marked. Without Redis every host is newly marked.
+func (h *HostsHandler) claimApplyMarks(ctx context.Context, hostIDs []string) ([]string, []string) {
+	rdb := h.applyRedis(ctx)
 	if rdb == nil || len(hostIDs) == 0 {
-		return hostIDs, 0
+		return hostIDs, nil
 	}
 	pipe := rdb.Pipeline()
 	cmds := make([]*redis.BoolCmd, len(hostIDs))
@@ -58,19 +89,19 @@ func claimApplyMarks(ctx context.Context, hostIDs []string) ([]string, int) {
 		slog.Warn("pending apply: could not mark hosts as queued", "hosts", len(hostIDs), "error", err)
 	}
 	claimed := make([]string, 0, len(hostIDs))
-	already := 0
+	var already []string
 	for i, id := range hostIDs {
 		if cmds[i].Err() != nil || cmds[i].Val() {
 			claimed = append(claimed, id)
 			continue
 		}
-		already++
+		already = append(already, id)
 	}
 	return claimed, already
 }
 
-func releaseApplyMarks(ctx context.Context, hostIDs ...string) {
-	rdb := hostctx.RedisFromContext(ctx)
+func (h *HostsHandler) releaseApplyMarks(ctx context.Context, hostIDs ...string) {
+	rdb := h.applyRedis(ctx)
 	if rdb == nil || len(hostIDs) == 0 {
 		return
 	}
@@ -83,8 +114,8 @@ func releaseApplyMarks(ctx context.Context, hostIDs ...string) {
 	}
 }
 
-func sendBackedOff(ctx context.Context, hostID string) bool {
-	rdb := hostctx.RedisFromContext(ctx)
+func (h *HostsHandler) sendBackedOff(ctx context.Context, hostID string) bool {
+	rdb := h.applyRedis(ctx)
 	if rdb == nil {
 		return false
 	}
@@ -92,18 +123,52 @@ func sendBackedOff(ctx context.Context, hostID string) bool {
 	return err == nil && n > 0
 }
 
-func noteSendTimeout(ctx context.Context, hostID string, err error) {
+func (h *HostsHandler) noteSendTimeout(ctx context.Context, hostID string, err error) {
 	var ne net.Error
 	if !errors.Is(err, agentregistry.ErrSendTimeout) && !errors.Is(err, os.ErrDeadlineExceeded) && (!errors.As(err, &ne) || !ne.Timeout()) {
 		return
 	}
-	rdb := hostctx.RedisFromContext(ctx)
+	rdb := h.applyRedis(ctx)
 	if rdb == nil {
 		return
 	}
 	if err := rdb.Set(context.WithoutCancel(ctx), applyBackoffKey(ctx, hostID), "1", applyBackoff).Err(); err != nil {
 		slog.Warn("pending apply: could not record a send timeout", "host_id", hostID, "error", err)
 	}
+}
+
+// claimTaskTurn holds one of the context's queued-task turns; each turn expires on its own if its holder dies.
+var claimTaskTurn = redis.NewScript(`
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('ZADD', KEYS[1], ARGV[3], ARGV[4])
+redis.call('PEXPIRE', KEYS[1], ARGV[5])
+return 1`)
+
+// taskTurn holds a turn to run a queued apply task in this context, or reports that the context's turns are taken.
+func (h *HostsHandler) taskTurn(ctx context.Context) (func(), bool) {
+	rdb := h.applyRedis(ctx)
+	if rdb == nil {
+		return func() {}, true
+	}
+	hold := taskApplyBudget + 2*applySendTimeout + 30*time.Second
+	now := time.Now()
+	token := uuid.NewString()
+	key := applyTasksKey(ctx)
+	n, err := claimTaskTurn.Run(ctx, rdb, []string{key}, strconv.FormatInt(now.UnixMilli(), 10), maxContextApplyTasks,
+		strconv.FormatInt(now.Add(hold).UnixMilli(), 10), token, hold.Milliseconds()).Int()
+	if err != nil {
+		slog.Warn("pending apply: could not take a task turn", "error", err)
+		return func() {}, true
+	}
+	if n == 0 {
+		return nil, false
+	}
+	return func() {
+		if err := rdb.ZRem(context.WithoutCancel(ctx), key, token).Err(); err != nil {
+			slog.Warn("pending apply: could not give back a task turn", "error", err)
+		}
+	}, true
 }
 
 // contextSends caps concurrent applies per context in this process; an entry lives while it is held or awaited.
@@ -118,7 +183,7 @@ type sendSlots struct {
 }
 
 // acquireSendSlot waits for one of the context's apply slots until ctx ends or, when set, until.
-func acquireSendSlot(ctx context.Context, until time.Time) (func(), bool) {
+func (h *HostsHandler) acquireSendSlot(ctx context.Context, until time.Time) (func(), bool) {
 	if !until.IsZero() && !time.Now().Before(until) {
 		return nil, false
 	}
@@ -126,7 +191,7 @@ func acquireSendSlot(ctx context.Context, until time.Time) (func(), bool) {
 	contextSends.Lock()
 	s := contextSends.m[key]
 	if s == nil {
-		s = &sendSlots{ch: make(chan struct{}, contextSendCap(ctx))}
+		s = &sendSlots{ch: make(chan struct{}, h.sendCap(ctx))}
 		contextSends.m[key] = s
 	}
 	s.refs++

@@ -192,9 +192,9 @@ func TestQueuedApplyTaskStopsSendingAtItsBudget(t *testing.T) {
 	withShortApplyTimes(t, 300*time.Millisecond, time.Second, 700*time.Millisecond)
 	f, mr, ids := applyFixtureWithRedis(t, 80)
 	stats := stalledAgents(t, f, ids)
-	claimed, already := claimApplyMarks(f.ctx, ids)
-	if len(claimed) != len(ids) || already != 0 {
-		t.Fatalf("claim %d %d", len(claimed), already)
+	claimed, already := f.h.claimApplyMarks(f.ctx, ids)
+	if len(claimed) != len(ids) || len(already) != 0 {
+		t.Fatalf("claim %d %d", len(claimed), len(already))
 	}
 	start := time.Now()
 	if err := f.h.RunPendingApply(f.ctx, queue.PendingApplyPayload{HostIDs: ids, JobID: "j"}); err != nil {
@@ -245,20 +245,21 @@ func TestPolicyApplyDoesNotQueueAHostTwice(t *testing.T) {
 }
 
 func TestSendSlotsBoundPerContext(t *testing.T) {
+	h := &HostsHandler{}
 	a := hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: "a.example"})
 	b := hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: "b.example"})
 	var held []func()
 	for range maxContextSends {
-		release, ok := acquireSendSlot(a, time.Time{})
+		release, ok := h.acquireSendSlot(a, time.Time{})
 		if !ok {
 			t.Fatal("slot refused under the cap")
 		}
 		held = append(held, release)
 	}
-	if _, ok := acquireSendSlot(a, time.Now().Add(50*time.Millisecond)); ok {
+	if _, ok := h.acquireSendSlot(a, time.Now().Add(50*time.Millisecond)); ok {
 		t.Error("a ninth send in one context waits")
 	}
-	if release, ok := acquireSendSlot(b, time.Now().Add(50*time.Millisecond)); !ok {
+	if release, ok := h.acquireSendSlot(b, time.Now().Add(50*time.Millisecond)); !ok {
 		t.Error("another context has its own slots")
 	} else {
 		release()
@@ -376,10 +377,143 @@ func TestContextSendCapLeavesPoolConnections(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	ctx := hostctx.WithDB(context.Background(), d)
 	want := max(1, min(maxContextSends, d.MaxConns()-2))
-	if got := contextSendCap(ctx); got != want {
+	if got := (&HostsHandler{}).sendCap(ctx); got != want {
 		t.Errorf("cap %d for a pool of %d, want %d", got, d.MaxConns(), want)
 	}
-	if got := contextSendCap(context.Background()); got != maxContextSends {
+	if got := (&HostsHandler{}).sendCap(context.Background()); got != maxContextSends {
 		t.Errorf("no database: %d", got)
+	}
+	if got := (&HostsHandler{db: d}).sendCap(context.Background()); got != want {
+		t.Errorf("a request with no context database uses the server's pool: %d, want %d", got, want)
+	}
+}
+
+func TestQueuedApplyTasksTakeAtMostTwoTurnsPerContext(t *testing.T) {
+	withShortApplyTimes(t, time.Second, 1500*time.Millisecond, 6*time.Second)
+	f, mr, ids := applyFixtureWithRedis(t, 500)
+	stalledAgents(t, f, ids)
+	q := &recordingApplyQueue{}
+	f.h.WithApplyQueue(q)
+	durs := make([]time.Duration, 10)
+	var wg sync.WaitGroup
+	for i := range durs {
+		wg.Go(func() {
+			s := time.Now()
+			if err := f.h.RunPendingApply(f.ctx, queue.PendingApplyPayload{HostIDs: ids[i*50 : (i+1)*50], JobID: "j"}); err != nil {
+				t.Error(err)
+			}
+			durs[i] = time.Since(s)
+		})
+	}
+	wg.Wait()
+	long := 0
+	for _, d := range durs {
+		if d > 500*time.Millisecond {
+			long++
+		}
+		if d > taskApplyBudget+applySendTimeout+time.Second {
+			t.Errorf("a task held its worker for %v", d)
+		}
+	}
+	t.Logf("10 tasks x 50 stalled hosts in one context: %v", durs)
+	if long > maxContextApplyTasks {
+		t.Errorf("at most %d tasks of a context hold workers, %d did: %v", maxContextApplyTasks, long, durs)
+	}
+	if len(q.hosts) != 8*50 {
+		t.Errorf("chunks without a turn wait in the queue: %d hosts re-queued", len(q.hosts))
+	}
+	if n, _ := mr.ZMembers(applyTasksKey(f.ctx)); len(n) != 0 {
+		t.Errorf("turns are given back: %v", n)
+	}
+
+	var held []func()
+	for range f.h.sendCap(f.ctx) {
+		release, ok := f.h.acquireSendSlot(f.ctx, time.Time{})
+		if !ok {
+			t.Fatal("slot")
+		}
+		held = append(held, release)
+	}
+	t.Cleanup(func() {
+		for _, r := range held {
+			r()
+		}
+	})
+	s := time.Now()
+	if err := f.h.RunPendingApply(f.ctx, queue.PendingApplyPayload{HostIDs: ids[:50], JobID: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("with every slot taken: task held its worker %v", time.Since(s))
+	if el := time.Since(s); el > taskSlotWait+time.Second {
+		t.Errorf("with every slot taken the task gives up after one wait, not the budget: %v", el)
+	}
+}
+
+func TestATaskWithNoTurnAfterItsWaitsLeavesHostsForCheckIn(t *testing.T) {
+	f, mr, ids := applyFixtureWithRedis(t, 5)
+	f.h.WithApplyQueue(&recordingApplyQueue{})
+	_, _ = f.h.claimApplyMarks(f.ctx, ids)
+	for i := range maxContextApplyTasks {
+		if _, err := mr.ZAdd(applyTasksKey(f.ctx), float64(time.Now().Add(time.Hour).UnixMilli()), fmt.Sprint("held", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.h.RunPendingApply(f.ctx, queue.PendingApplyPayload{HostIDs: ids, JobID: "j", Waits: maxApplyTaskWaits}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(`SELECT count(*) FROM host_pending_config WHERE apply_requested_at IS NOT NULL`); n != len(ids) {
+		t.Errorf("hosts wait for their next check-in: %d", n)
+	}
+	for _, id := range ids {
+		if mr.Exists(applyMarkKey(f.ctx, id)) {
+			t.Errorf("marks are cleared: %s", id)
+		}
+	}
+}
+
+func TestStaleMarksDoNotSwallowAnApply(t *testing.T) {
+	f, _, ids := applyFixtureWithRedis(t, 20)
+	_, _ = f.h.claimApplyMarks(f.ctx, ids)
+	q := &recordingApplyQueue{}
+	f.h.WithApplyQueue(q)
+	withShortApplyTimes(t, time.Second, time.Nanosecond, time.Second)
+	b, _ := json.Marshal(map[string]any{"host_ids": ids})
+	rec := f.post(f.h.BulkApplyPending, string(b))
+	var res BulkApplyResult
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &res) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if res.Deferred != 0 || res.Queued != len(ids) || len(q.hosts) != 0 || len(res.HostIDs[applyQueued]) != len(ids) {
+		t.Errorf("hosts with a mark already are queued for their next check-in: %+v, enqueued %d", res, len(q.hosts))
+	}
+	if n := f.count(`SELECT count(*) FROM host_pending_config WHERE apply_requested_at IS NOT NULL`); n != len(ids) {
+		t.Errorf("an Apply is recorded for each: %d", n)
+	}
+}
+
+func TestApplyLimitsUseTheServerRedisWhenTheRequestHasNone(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	f.h.WithDefaultRedis(rdb)
+	f.ctx = context.Background()
+	on := true
+	f.host("x")
+	f.pend("x", store.PendingConfigFields{DockerEnabled: &on})
+	q := &recordingApplyQueue{}
+	f.h.WithApplyQueue(q)
+	withShortApplyTimes(t, time.Second, time.Nanosecond, time.Second)
+	for range 2 {
+		if rec := f.post(f.h.BulkApplyPending, `{"host_ids":["x"]}`); rec.Code != http.StatusOK {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if len(q.hosts) != 1 || !mr.Exists(applyMarkKey(f.ctx, "x")) {
+		t.Errorf("with no Redis in the request the server's Redis dedupes: queued %v", q.hosts)
+	}
+	if got, want := f.h.sendCap(f.ctx), max(1, min(maxContextSends, d.MaxConns()-2)); got != want {
+		t.Errorf("and the server's pool sizes the cap: %d, want %d", got, want)
 	}
 }

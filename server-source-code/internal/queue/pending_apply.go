@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -31,6 +32,22 @@ type PendingApplyPayload struct {
 	IPAddress string   `json:"ip_address,omitempty"`
 	UserAgent string   `json:"user_agent,omitempty"`
 	RequestID string   `json:"request_id,omitempty"`
+	// Waits counts how often the chunk waited for a free turn in its context.
+	Waits int `json:"waits,omitempty"`
+}
+
+// PendingApplyMarkKey marks a host as waiting in a queued pending apply task of its context.
+func PendingApplyMarkKey(contextHost, hostID string) string {
+	return "pending-apply:" + contextHost + ":" + hostID
+}
+
+// NewPendingApplyTask builds the task for one chunk.
+func NewPendingApplyTask(p PendingApplyPayload) (*asynq.Task, error) {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	return asynq.NewTask(TypePendingApply, b, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(1)), nil
 }
 
 // PendingApplyFunc applies one chunk; ctx carries the chunk's context and its database.
@@ -43,11 +60,11 @@ func NewPendingApplyTasks(p PendingApplyPayload) ([]*asynq.Task, error) {
 	for i, chunk := range chunks {
 		part := p
 		part.HostIDs, part.Chunk, part.Chunks = chunk, i+1, len(chunks)
-		b, err := json.Marshal(part)
+		t, err := NewPendingApplyTask(part)
 		if err != nil {
 			return nil, err
 		}
-		tasks = append(tasks, asynq.NewTask(TypePendingApply, b, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(1)))
+		tasks = append(tasks, t)
 	}
 	return tasks, nil
 }
@@ -87,6 +104,7 @@ func (h *PendingApplyHandler) ProcessTask(ctx context.Context, t *asynq.Task) er
 	}
 	ctx, d, err := h.resolve(ctx, p.Host, h.defaultDB, h.poolCache)
 	if err != nil {
+		h.releaseMarksIfFinal(ctx, p, err)
 		return err
 	}
 	ctx = hostctx.WithDB(ctx, d)
@@ -99,5 +117,32 @@ func (h *PendingApplyHandler) ProcessTask(ctx context.Context, t *asynq.Task) er
 	if rdb != nil {
 		ctx = hostctx.WithRedis(ctx, rdb)
 	}
-	return h.apply(ctx, p)
+	if err := h.apply(ctx, p); err != nil {
+		h.releaseMarksIfFinal(ctx, p, err)
+		return err
+	}
+	return nil
+}
+
+// releaseMarksIfFinal clears the chunk's queued marks when asynq will not run the task again.
+func (h *PendingApplyHandler) releaseMarksIfFinal(ctx context.Context, p PendingApplyPayload, err error) {
+	retried, _ := asynq.GetRetryCount(ctx)
+	maxRetry, _ := asynq.GetMaxRetry(ctx)
+	if !errors.Is(err, asynq.SkipRetry) && retried < maxRetry {
+		return
+	}
+	rdb := hostctx.RedisFromContext(ctx)
+	if rdb == nil {
+		rdb = h.rdb
+	}
+	if rdb == nil || len(p.HostIDs) == 0 {
+		return
+	}
+	keys := make([]string, len(p.HostIDs))
+	for i, id := range p.HostIDs {
+		keys[i] = PendingApplyMarkKey(p.Host, id)
+	}
+	if derr := rdb.Del(context.WithoutCancel(ctx), keys...).Err(); derr != nil {
+		h.log.Warn("pending apply: could not clear the marks of a failed task", "hosts", len(keys), "error", derr)
+	}
 }

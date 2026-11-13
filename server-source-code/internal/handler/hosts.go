@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -30,6 +31,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -52,6 +54,7 @@ type HostsHandler struct {
 	applyQueue        PendingApplyEnqueuer
 	loopNotes         *CoordinationLoopNotifier
 	rebootAvail       *RebootAvailability
+	rdb               *redis.Client
 }
 
 // WithCoordinationLoops records when a group membership change puts hosts in a loop of after rules.
@@ -1536,7 +1539,7 @@ func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, on
 	})
 	switch {
 	case err != nil:
-		noteSendTimeout(ctx, host.ID, err)
+		h.noteSendTimeout(ctx, host.ID, err)
 		return applyFailed, nil, false, err
 	case d == nil:
 		return applyNothing, nil, false, nil
@@ -1601,10 +1604,10 @@ type applyOpts struct {
 // applyPending sends the host's pending config now when its agent is connected here, and otherwise marks
 // it for delivery when the agent next connects.
 func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o applyOpts) (string, bool, error) {
-	backedOff := o.backoff && sendBackedOff(ctx, host.ID)
+	backedOff := o.backoff && h.sendBackedOff(ctx, host.ID)
 	if !backedOff && h.agentHere(ctx, host) {
 		if !o.slotHeld {
-			release, ok := acquireSendSlot(ctx, time.Time{})
+			release, ok := h.acquireSendSlot(ctx, time.Time{})
 			if !ok {
 				return applyFailed, false, ctx.Err()
 			}
@@ -1626,7 +1629,7 @@ func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o ap
 	if !backedOff && h.agentHere(ctx, host) {
 		release, ok := func() {}, true
 		if !o.slotHeld {
-			release, ok = acquireSendSlot(ctx, time.Time{})
+			release, ok = h.acquireSendSlot(ctx, time.Time{})
 		}
 		if ok {
 			outcome, _, installQueued, err := h.deliverPending(ctx, host, true)
@@ -1803,17 +1806,9 @@ func (h *HostsHandler) applyPendingFor(ctx context.Context, hostIDs []string, o 
 		if !o.fromTask {
 			return applyDeferred
 		}
-		queued, err := h.pendingConfig.RequestApply(ctx, id)
-		outcome := applyQueued
-		if err == nil && !queued {
-			outcome, _, err = h.awaitingCheckIn(ctx, id)
-		}
-		if err != nil {
-			slog.Warn("bulk apply: could not queue a host for its next check-in", "host_id", id, "error", err)
-			return applyFailed
-		}
-		return outcome
+		return h.queueForCheckIn(ctx, id)
 	}
+	var saturated atomic.Bool
 	work := make(chan string)
 	var wg sync.WaitGroup
 	workers := o.workers
@@ -1824,10 +1819,24 @@ func (h *HostsHandler) applyPendingFor(ctx context.Context, hostIDs []string, o 
 		wg.Go(func() {
 			for id := range work {
 				if o.fromTask {
-					releaseApplyMarks(ctx, id)
+					h.releaseApplyMarks(ctx, id)
 				}
-				release, ok := acquireSendSlot(ctx, deadline)
+				until := deadline
+				if o.fromTask {
+					until = time.Now().Add(taskSlotWait)
+					if !deadline.IsZero() && deadline.Before(until) {
+						until = deadline
+					}
+				}
+				var release func()
+				ok := !saturated.Load()
+				if ok {
+					release, ok = h.acquireSendSlot(ctx, until)
+				}
 				if !ok {
+					if o.fromTask {
+						saturated.Store(true)
+					}
 					record(id, leftover(id))
 					continue
 				}
@@ -1858,18 +1867,49 @@ func (h *HostsHandler) applyPendingFor(ctx context.Context, hostIDs []string, o 
 	return res, deferred
 }
 
-// moveDeferredToFailed counts hosts whose queued task could not be enqueued as failed.
-func (res *BulkApplyResult) moveDeferredToFailed(ids []string) {
-	gone := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		gone[id] = true
+// queueForCheckIn records an Apply for the host's next check-in, reporting it queued when a failed send
+// already left its config waiting there.
+func (h *HostsHandler) queueForCheckIn(ctx context.Context, id string) string {
+	queued, err := h.pendingConfig.RequestApply(ctx, id)
+	outcome := applyQueued
+	if err == nil && !queued {
+		outcome, _, err = h.awaitingCheckIn(ctx, id)
 	}
-	res.Deferred -= len(ids)
-	res.Failed += len(ids)
-	res.HostIDs[applyDeferred] = slices.DeleteFunc(res.HostIDs[applyDeferred], func(id string) bool { return gone[id] })
-	failed := append(res.HostIDs[applyFailed], ids...)
-	slices.Sort(failed)
-	res.HostIDs[applyFailed] = failed[:min(len(failed), bulkApplyListLimit)]
+	if err != nil {
+		slog.Warn("pending apply: could not queue a host for its next check-in", "host_id", id, "error", err)
+		return applyFailed
+	}
+	return outcome
+}
+
+// moveDeferred re-counts deferred hosts under the outcome each was given.
+func (res *BulkApplyResult) moveDeferred(outcomes map[string]string) {
+	res.HostIDs[applyDeferred] = slices.DeleteFunc(res.HostIDs[applyDeferred], func(id string) bool { return outcomes[id] != "" })
+	res.Deferred -= len(outcomes)
+	for id, outcome := range outcomes {
+		switch outcome {
+		case applyQueued:
+			res.Queued++
+		case applyNothing:
+			res.NothingPending++
+		default:
+			outcome = applyFailed
+			res.Failed++
+		}
+		res.HostIDs[outcome] = append(res.HostIDs[outcome], id)
+	}
+	for outcome, list := range res.HostIDs {
+		slices.Sort(list)
+		res.HostIDs[outcome] = list[:min(len(list), bulkApplyListLimit)]
+	}
+}
+
+func outcomesFor(ids []string, outcome func(string) string) map[string]string {
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		out[id] = outcome(id)
+	}
+	return out
 }
 
 func bulkAuditMeta(meta map[string]any, res BulkApplyResult) map[string]any {
@@ -1908,8 +1948,11 @@ func (h *HostsHandler) BulkApplyPending(w http.ResponseWriter, r *http.Request) 
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
 	meta := map[string]any{"scope": "hosts", "requested": len(req.HostIDs)}
 	if len(deferred) > 0 {
-		claimed, already := claimApplyMarks(r.Context(), deferred)
-		meta["already_queued"] = already
+		claimed, already := h.claimApplyMarks(r.Context(), deferred)
+		meta["already_queued"] = len(already)
+		if len(already) > 0 {
+			res.moveDeferred(outcomesFor(already, func(id string) string { return h.queueForCheckIn(r.Context(), id) }))
+		}
 		if len(claimed) > 0 {
 			entry := newAuditEntry(r, "", actor, "", true, nil)
 			jobID := uuid.NewString()
@@ -1929,8 +1972,8 @@ func (h *HostsHandler) BulkApplyPending(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 			if len(unqueued) > 0 {
-				releaseApplyMarks(r.Context(), unqueued...)
-				res.moveDeferredToFailed(unqueued)
+				h.releaseApplyMarks(r.Context(), unqueued...)
+				res.moveDeferred(outcomesFor(unqueued, func(string) string { return applyFailed }))
 			}
 		}
 	}
@@ -2005,11 +2048,15 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
 	entry := newAuditEntry(r, "", actor, "", true, nil)
 	jobID := uuid.NewString()
-	claimed, already := claimApplyMarks(r.Context(), ids)
+	claimed, alreadyIDs := h.claimApplyMarks(r.Context(), ids)
+	already := len(alreadyIDs)
+	for _, id := range alreadyIDs {
+		_ = h.queueForCheckIn(r.Context(), id)
+	}
 	tasks, err := queue.NewPendingApplyTasks(queue.PendingApplyPayload{Host: hostctx.TenantHostKey(r.Context()), JobID: jobID, PolicyID: p.ID, HostIDs: claimed,
 		ActorID: entry.ActorUserID, IPAddress: entry.IPAddress, UserAgent: entry.UserAgent, RequestID: entry.RequestID})
 	if err != nil {
-		releaseApplyMarks(r.Context(), claimed...)
+		h.releaseApplyMarks(r.Context(), claimed...)
 		Error(w, http.StatusInternalServerError, "Failed to queue the apply")
 		return
 	}
@@ -2020,7 +2067,7 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 		_ = json.Unmarshal(t.Payload(), &part)
 		if _, err := h.applyQueue.EnqueueContext(context.WithoutCancel(r.Context()), t); err != nil {
 			slog.Error("policy apply-pending: enqueue failed", "policy_id", p.ID, "error", err)
-			releaseApplyMarks(r.Context(), part.HostIDs...)
+			h.releaseApplyMarks(r.Context(), part.HostIDs...)
 			dropped = append(dropped, i+1)
 			continue
 		}
@@ -2042,12 +2089,35 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 	}
 }
 
-// RunPendingApply applies one queued chunk of a policy's bulk apply in the context ctx carries.
+// RunPendingApply applies one queued chunk in the context ctx carries; without a free turn it waits in the
+// queue, and after maxApplyTaskWaits waits it leaves every host for its next check-in.
 func (h *HostsHandler) RunPendingApply(ctx context.Context, p queue.PendingApplyPayload) error {
-	res, _ := h.applyPendingFor(ctx, p.HostIDs, bulkApplyOpts{budget: taskApplyBudget, fromTask: true, workers: taskApplyWorkers})
+	meta := map[string]any{"scope": pendingApplyScope(p), "policy_id": p.PolicyID, "job_id": p.JobID, "chunk": p.Chunk, "chunks": p.Chunks, "hosts": len(p.HostIDs)}
+	var res BulkApplyResult
+	release, ok := h.taskTurn(ctx)
+	if ok {
+		defer release()
+		res, _ = h.applyPendingFor(ctx, p.HostIDs, bulkApplyOpts{budget: taskApplyBudget, fromTask: true, workers: taskApplyWorkers})
+	} else {
+		if p.Waits < maxApplyTaskWaits && h.applyQueue != nil {
+			next := p
+			next.Waits++
+			t, err := queue.NewPendingApplyTask(next)
+			if err == nil {
+				_, err = h.applyQueue.EnqueueContext(context.WithoutCancel(ctx), t, asynq.ProcessIn(taskTurnWait))
+			}
+			if err == nil {
+				return nil
+			}
+			slog.Warn("pending apply: could not queue a waiting chunk again", "job_id", p.JobID, "error", err)
+		}
+		h.releaseApplyMarks(ctx, p.HostIDs...)
+		res = BulkApplyResult{Deferred: len(p.HostIDs), HostIDs: map[string][]string{applySent: {}, applyQueued: {}, applyNothing: {}, applyFailed: {}, applyDeferred: {}}}
+		res.moveDeferred(outcomesFor(p.HostIDs, func(id string) string { return h.queueForCheckIn(ctx, id) }))
+		meta["no_free_turn"] = true
+	}
 	h.recordAudit(ctx, store.AuditEntry{Event: auditEventPendingConfigBulkApplied, ActorUserID: p.ActorID, IPAddress: p.IPAddress, UserAgent: p.UserAgent,
-		RequestID: p.RequestID, Success: res.Failed == 0, Metadata: bulkAuditMeta(map[string]any{"scope": pendingApplyScope(p), "policy_id": p.PolicyID, "job_id": p.JobID,
-			"chunk": p.Chunk, "chunks": p.Chunks, "hosts": len(p.HostIDs)}, res)})
+		RequestID: p.RequestID, Success: res.Failed == 0, Metadata: bulkAuditMeta(meta, res)})
 	return nil
 }
 

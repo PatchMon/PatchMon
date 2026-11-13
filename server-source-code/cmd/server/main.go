@@ -227,7 +227,10 @@ func main() {
 	}
 	applyHosts := handler.NewHostsHandler(store.NewHostsStore(schedDB), store.NewHostGroupsStore(schedDB), store.NewSettingsStore(schedDB), queueClient, registry,
 		store.NewIntegrationStatusStore(&hostctx.RedisResolver{Default: rdb}), store.NewPendingConfigStore(schedDB), schedDB, notifyEmit).
-		WithQueueInspector(queueInspector).WithPolicies(store.NewPoliciesStore(schedDB)).WithAudit(store.NewAuditLogsStore(schedDB))
+		WithQueueInspector(queueInspector).WithPolicies(store.NewPoliciesStore(schedDB)).WithAudit(store.NewAuditLogsStore(schedDB)).WithDefaultRedis(rdb)
+	if queueClient != nil {
+		applyHosts.WithApplyQueue(queueClient)
+	}
 	queueMux := queue.Mux(queue.MuxOpts{
 		Registry:                     registry,
 		DB:                           db,

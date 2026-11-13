@@ -55,3 +55,29 @@ func TestPendingApplyTasksRunInTheirContextWithItsRedis(t *testing.T) {
 		t.Errorf("a task without a context uses the default client without asking: %v", asked)
 	}
 }
+
+func TestAPendingApplyTaskThatWillNotRunAgainClearsItsMarks(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	h := NewPendingApplyHandler(&database.DB{}, nil, rdb, nil, func(context.Context, PendingApplyPayload) error {
+		return asynq.SkipRetry
+	}, nil)
+	h.resolve = func(ctx context.Context, host string, _ *database.DB, _ *hostctx.PoolCache) (context.Context, *database.DB, error) {
+		return hostctx.WithEntry(ctx, &hostctx.Entry{Host: host}), &database.DB{}, nil
+	}
+	for _, id := range []string{"a", "b"} {
+		_ = mr.Set(PendingApplyMarkKey("c.example", id), "1")
+	}
+	_ = mr.Set(PendingApplyMarkKey("other.example", "a"), "1")
+	b, _ := json.Marshal(PendingApplyPayload{Host: "c.example", HostIDs: []string{"a", "b"}})
+	if err := h.ProcessTask(context.Background(), asynq.NewTask(TypePendingApply, b)); !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("err %v", err)
+	}
+	if mr.Exists(PendingApplyMarkKey("c.example", "a")) || mr.Exists(PendingApplyMarkKey("c.example", "b")) {
+		t.Error("a task that will not run again clears its chunk's marks")
+	}
+	if !mr.Exists(PendingApplyMarkKey("other.example", "a")) {
+		t.Error("another context's marks are left alone")
+	}
+}
