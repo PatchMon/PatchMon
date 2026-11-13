@@ -107,6 +107,7 @@ type Querier interface {
 	BulkUpsertPackages(ctx context.Context, payload []byte) ([]BulkUpsertPackagesRow, error)
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
+	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
 	ClaimPolicyFireHost(ctx context.Context, arg ClaimPolicyFireHostParams) (int64, error)
 	// Compare and swap: the claim only succeeds if the row is still what the sweep read.
 	ClaimPolicyHostTrigger(ctx context.Context, arg ClaimPolicyHostTriggerParams) (int64, error)
@@ -179,6 +180,7 @@ type Querier interface {
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
+	CountRolloutEvents(ctx context.Context, rolloutID string) (int32, error)
 	CountRolloutRingHosts(ctx context.Context, arg CountRolloutRingHostsParams) (int32, error)
 	CountSecureRepositories(ctx context.Context) (int32, error)
 	CountStaleRepositories(ctx context.Context) (int32, error)
@@ -542,6 +544,7 @@ type Querier interface {
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
 	HaltRollout(ctx context.Context, arg HaltRolloutParams) (int64, error)
 	HasRolloutEvent(ctx context.Context, arg HasRolloutEventParams) (bool, error)
+	HasRolloutHostEvent(ctx context.Context, arg HasRolloutHostEventParams) (bool, error)
 	HostExists(ctx context.Context, id string) (bool, error)
 	HostGroupExists(ctx context.Context, id string) (bool, error)
 	HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error)
@@ -615,6 +618,7 @@ type Querier interface {
 	// An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
 	ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error)
 	ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error)
+	ListHostInstalledVersions(ctx context.Context, hostID string) ([]ListHostInstalledVersionsRow, error)
 	ListHostOptions(ctx context.Context, arg ListHostOptionsParams) ([]ListHostOptionsRow, error)
 	ListHostPackageVersions(ctx context.Context, arg ListHostPackageVersionsParams) ([]ListHostPackageVersionsRow, error)
 	ListHostPendingPackages(ctx context.Context, hostID string) ([]ListHostPendingPackagesRow, error)
@@ -676,7 +680,9 @@ type Querier interface {
 	ListRepositories(ctx context.Context, arg ListRepositoriesParams) ([]ListRepositoriesRow, error)
 	ListRingTargetHosts(ctx context.Context, policyIds []string) ([]ListRingTargetHostsRow, error)
 	ListRoles(ctx context.Context) ([]RolePermission, error)
-	ListRolloutEvents(ctx context.Context, rolloutID string) ([]ListRolloutEventsRow, error)
+	ListRolloutEvents(ctx context.Context, arg ListRolloutEventsParams) ([]ListRolloutEventsRow, error)
+	ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]string, error)
+	// An approved validation run is followed by the run its approval created.
 	ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingHostsParams) ([]ListRolloutRingHostsRow, error)
 	ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]Rollout, error)
 	ListScheduledReports(ctx context.Context) ([]ScheduledReport, error)
@@ -711,7 +717,6 @@ type Querier interface {
 	MarkHostRebootRebooting(ctx context.Context, arg MarkHostRebootRebootingParams) (int64, error)
 	MarkHostRebootSent(ctx context.Context, arg MarkHostRebootSentParams) (int64, error)
 	MarkHostRebootsTimedOut(ctx context.Context, arg MarkHostRebootsTimedOutParams) ([]MarkHostRebootsTimedOutRow, error)
-	MarkPackageVersionsIgnored(ctx context.Context, arg MarkPackageVersionsIgnoredParams) error
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 	// so progress chunks the agent appended between our read and write are preserved.
 	// Same status guard as UpdatePatchRunCancelled.
@@ -767,7 +772,7 @@ type Querier interface {
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
 	RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error)
 	RestorePolicyHostTrigger(ctx context.Context, arg RestorePolicyHostTriggerParams) error
-	ResumeRollout(ctx context.Context, arg ResumeRolloutParams) (int64, error)
+	ResumeRollout(ctx context.Context, id string) (int64, error)
 	RevokeAllSessionsForUser(ctx context.Context, userID string) error
 	RevokeAllSessionsForUserExcept(ctx context.Context, arg RevokeAllSessionsForUserExceptParams) error
 	RevokeAllTrustedDevicesForUser(ctx context.Context, userID string) error
@@ -786,12 +791,17 @@ type Querier interface {
 	SetPendingTrial(ctx context.Context, arg SetPendingTrialParams) error
 	SetPolicyFireRollout(ctx context.Context, arg SetPolicyFireRolloutParams) error
 	SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error)
+	SetRolloutHostRun(ctx context.Context, arg SetRolloutHostRunParams) (int64, error)
 	SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostStatusParams) (int64, error)
+	// A ring started by an administrator gets its start time from the next sweep's clock.
+	SetRolloutRingStarted(ctx context.Context, arg SetRolloutRingStartedParams) (int64, error)
+	SetRolloutRingWindow(ctx context.Context, arg SetRolloutRingWindowParams) (int64, error)
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error
 	SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error
 	SetVulnManualRequest(ctx context.Context, hostID string) error
 	SetupCompleted(ctx context.Context) (*bool, error)
 	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)
+	SkipPendingRolloutHosts(ctx context.Context, arg SkipPendingRolloutHostsParams) (int64, error)
 	SkipRolloutHost(ctx context.Context, arg SkipRolloutHostParams) (int64, error)
 	SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPatchRunParams) (int64, error)
 	SoakRollout(ctx context.Context, arg SoakRolloutParams) (int64, error)

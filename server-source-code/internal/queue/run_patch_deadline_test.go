@@ -324,27 +324,27 @@ func TestPinnedVersionsGoOnlyToAgentsThatPin(t *testing.T) {
 		select {
 		case msg := <-got:
 			return runID, msg
-		case <-time.After(5 * time.Second):
-			t.Fatal("no run_patch message")
+		case <-time.After(time.Second):
 		}
 		return runID, ""
 	}
-	marker := func(runID string) string {
-		var v *string
-		if err := f.d.RawQueryRow(f.ctx, `SELECT policy_snapshot ->> 'package_versions_ignored' FROM patch_runs WHERE id = $1`, runID).Scan(&v); err != nil {
+	state := func(runID string) (string, string) {
+		var status string
+		var msg *string
+		if err := f.d.RawQueryRow(f.ctx, `SELECT status, error_message FROM patch_runs WHERE id = $1`, runID).Scan(&status, &msg); err != nil {
 			t.Fatal(err)
 		}
-		if v == nil {
-			return ""
+		if msg == nil {
+			return status, ""
 		}
-		return *v
+		return status, *msg
 	}
 	old, msg := dispatch()
-	if strings.Contains(msg, "package_versions") || marker(old) != store.RunOptionsAgentTooOld {
-		t.Errorf("an agent that cannot pin: %s marker %q", msg, marker(old))
+	if status, why := state(old); msg != "" || status != "failed" || why != PinnedVersionsAgentTooOld {
+		t.Errorf("an agent that cannot pin must not get the run unpinned: sent %q, %s %q", msg, status, why)
 	}
 	pinned, msg := dispatch(AgentCapabilityPinnedVersions)
-	if !strings.Contains(msg, `"package_versions":{"openssl":"3.0.2-0ubuntu1.15"}`) || marker(pinned) != "" {
-		t.Errorf("an agent that pins: %s marker %q", msg, marker(pinned))
+	if status, _ := state(pinned); !strings.Contains(msg, `"package_versions":{"openssl":"3.0.2-0ubuntu1.15"}`) || status == "failed" {
+		t.Errorf("an agent that pins: %s %s", msg, status)
 	}
 }

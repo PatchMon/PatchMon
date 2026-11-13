@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"log/slog"
 	"net/http"
@@ -891,16 +892,110 @@ func TestRingWritesCheckWhatTheyLeaveHostsWith(t *testing.T) {
 		t.Errorf("ring audit rows %d", n)
 	}
 	f.exec(`INSERT INTO rollouts (id, policy_id, policy_name, status, current_ring) VALUES ('ro1', $1, 'Auto', 'halted', 1)`, p.ID)
-	if rec := as("rg_nopatch", f.h.OverrideRollout, http.MethodPost, "", "rolloutId", "ro1"); rec.Code != http.StatusForbidden {
+	if rec := as("rg_nopatch", f.h.OverrideRollout, http.MethodPost, `{"from_ring":1}`, "rolloutId", "ro1"); rec.Code != http.StatusForbidden {
 		t.Errorf("override without can_manage_patching: %d", rec.Code)
 	}
-	if rec := as("superadmin", f.h.OverrideRollout, http.MethodPost, "", "rolloutId", "ro1"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"completed"`) {
+	if rec := as("superadmin", f.h.OverrideRollout, http.MethodPost, `{"from_ring":1}`, "rolloutId", "ro1"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"completed"`) {
 		t.Errorf("override: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := as("rg_nopatch", f.h.ResumeRollout, http.MethodPost, "", "rolloutId", "ro1"); rec.Code != http.StatusConflict {
+	if rec := as("superadmin", f.h.ResumeRollout, http.MethodPost, `{"from_ring":1}`, "rolloutId", "ro1"); rec.Code != http.StatusConflict {
 		t.Errorf("resume of a completed rollout: %d", rec.Code)
 	}
 	if rec := as("superadmin", f.h.GetRollout, http.MethodGet, "", "rolloutId", "missing"); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown rollout: %d", rec.Code)
+	}
+}
+
+func TestRolloutActionsNeedWhatTheNextRingDoes(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	f.host("h2")
+	perms := store.NewPermissionsStore(f.d)
+	for _, r := range []models.RolePermission{
+		{ID: "r-pol", Role: "ro_policies", CanViewHosts: true, CanManagePolicies: true},
+		{ID: "r-noreboot", Role: "ro_noreboot", CanViewHosts: true, CanManagePolicies: true, CanManagePatching: true},
+	} {
+		if err := perms.UpsertRole(f.ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := f.create(`{"name":"Auto","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}}`)
+	f.assign(p.ID, "host", "h1")
+	f.assign(p.ID, "host", "h2")
+	f.exec(`INSERT INTO rollout_rings (id, policy_id, ordinal, targets) VALUES ('rg1', $1, 1, '[{"type":"host","id":"h1"}]'), ('rg2', $1, 2, '[{"type":"host","id":"h2"}]')`, p.ID)
+	f.exec(`INSERT INTO rollouts (id, policy_id, policy_name, status, current_ring) VALUES ('ro', $1, 'Auto', 'halted', 1)`, p.ID)
+	f.exec(`INSERT INTO rollout_ring_hosts (id, rollout_id, ring_ordinal, host_id, status) VALUES ('rh1', 'ro', 1, 'h1', 'failed'), ('rh2', 'ro', 2, 'h2', 'pending')`)
+	as := func(role string, fn http.HandlerFunc, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		saved := f.ctx
+		f.ctx = context.WithValue(f.ctx, middleware.UserRoleKey, role)
+		defer func() { f.ctx = saved }()
+		return f.do(fn, http.MethodPost, "/", body, "rolloutId", "ro")
+	}
+	actions := map[string]http.HandlerFunc{"resume": f.h.ResumeRollout, "skip-host": f.h.SkipRolloutHost, "override": f.h.OverrideRollout, "cancel": f.h.CancelRollout}
+	for name, fn := range actions {
+		for role, code := range map[string]string{"ro_policies": "patching_permission_required", "ro_noreboot": "reboot_permission_required"} {
+			if rec := as(role, fn, `{"from_ring":1,"host_id":"h1"}`); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), code) {
+				t.Errorf("%s as %s: %d %s", name, role, rec.Code, rec.Body.String())
+			}
+		}
+		if rec := as("superadmin", fn, `{"host_id":"h1"}`); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s without from_ring: %d", name, rec.Code)
+		}
+		if rec := as("superadmin", fn, `{"from_ring":2,"host_id":"h1"}`); rec.Code != http.StatusConflict {
+			t.Errorf("%s for a ring the rollout is not on: %d", name, rec.Code)
+		}
+	}
+	if st := f.count(`SELECT count(*) FROM rollout_ring_hosts WHERE status = 'failed' AND id = 'rh1'`); st != 1 {
+		t.Fatal("a refused skip changed the host")
+	}
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event IN ('rollout_resumed', 'rollout_host_skipped', 'rollout_overridden', 'rollout_cancelled') AND success = false`); n != 12 {
+		t.Errorf("refused attempts audited: %d, want 12", n)
+	}
+	if rec := as("superadmin", f.h.SkipRolloutHost, `{"from_ring":1,"host_id":"h1"}`); rec.Code != http.StatusOK {
+		t.Fatalf("skip: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := as("superadmin", f.h.ResumeRollout, `{"from_ring":1}`); rec.Code != http.StatusOK {
+		t.Fatalf("resume: %d %s", rec.Code, rec.Body.String())
+	}
+	codes := make(chan int, 8)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			codes <- f.do(f.h.OverrideRollout, http.MethodPost, "/", `{"from_ring":1}`, "rolloutId", "ro").Code
+		})
+	}
+	wg.Wait()
+	close(codes)
+	got := map[int]int{}
+	for c := range codes {
+		got[c]++
+	}
+	if got[http.StatusOK] != 1 || got[http.StatusConflict] != 7 {
+		t.Errorf("concurrent overrides from ring 1: %v", got)
+	}
+	if ring := f.count(`SELECT current_ring FROM rollouts WHERE id = 'ro'`); ring != 2 {
+		t.Errorf("ring after the overrides: %d", ring)
+	}
+	if rec := as("superadmin", f.h.CancelRollout, `{"from_ring":2}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"cancelled"`) {
+		t.Fatalf("cancel: %d %s", rec.Code, rec.Body.String())
+	}
+	if st := f.count(`SELECT count(*) FROM rollout_ring_hosts WHERE id = 'rh2' AND status = 'skipped'`); st != 1 {
+		t.Error("cancel leaves the next ring's hosts pending")
+	}
+	f.exec(`INSERT INTO rollouts (id, policy_id, policy_name, status, current_ring) VALUES ('ro-next', $1, 'Auto', 'running', 1)`, p.ID)
+	for i := range 130 {
+		f.exec(`INSERT INTO rollout_events (id, rollout_id, event) VALUES ($1, 'ro', 'note')`, fmt.Sprint("ev", i))
+	}
+	rec := f.do(f.h.GetRollout, http.MethodGet, "/?limit=50&offset=60", "", "rolloutId", "ro")
+	var page struct {
+		Events []map[string]any `json:"events"`
+		Total  int              `json:"events_total"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil || len(page.Events) != 50 || page.Total < 130 {
+		t.Errorf("events page: %d events of %d, %v", len(page.Events), page.Total, err)
+	}
+	if rec := f.do(f.h.GetRollout, http.MethodGet, "/?limit=5000", "", "rolloutId", "ro"); rec.Code != http.StatusBadRequest {
+		t.Errorf("limit over 500: %d", rec.Code)
 	}
 }

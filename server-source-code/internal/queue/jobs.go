@@ -1017,9 +1017,12 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	if optionsDropped {
 		run.RunOptions, optionsSent = nil, false
 	}
-	versionsDropped := len(run.PackageVersions) > 0 && !windows && !conn.HasCapability(AgentCapabilityPinnedVersions)
-	if versionsDropped {
-		run.PackageVersions = nil
+	if len(run.PackageVersions) > 0 && !windows && !conn.HasCapability(AgentCapabilityPinnedVersions) {
+		if err := h.patchRuns.FailRun(ctx, p.PatchRunID, PinnedVersionsAgentTooOld); err != nil {
+			return err
+		}
+		h.log.Warn("run_patch: the agent cannot pin package versions, marked failed", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		return nil
 	}
 	msg, err := json.Marshal(buildRunPatchMessage(p, run, windows, pending))
 	if err != nil {
@@ -1057,11 +1060,6 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 	h.log.Info("run_patch sent", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
-	if versionsDropped {
-		if err := h.patchRuns.MarkPackageVersionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
-			h.log.Warn("run_patch: could not record that the package versions were not sent", "patch_run_id", p.PatchRunID, "error", err)
-		}
-	}
 	switch {
 	case optionsDropped:
 		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
@@ -1139,6 +1137,9 @@ const (
 	AgentCapabilityPatchRunOptions = "patch-run-options"
 	AgentCapabilityPinnedVersions  = "patch-pinned-versions"
 )
+
+// PinnedVersionsAgentTooOld is why a run that must install exact versions fails on an agent that cannot.
+const PinnedVersionsAgentTooOld = "This rollout run must install the exact versions an earlier ring verified, and this host's agent is too old to pin package versions. Update the agent, then resume the rollout."
 
 func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows bool, pending []db.PatchRunItem) map[string]interface{} {
 	payload := map[string]interface{}{

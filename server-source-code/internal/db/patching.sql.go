@@ -2154,22 +2154,6 @@ func (q *Queries) LockPatchBatch(ctx context.Context, id string) (int32, error) 
 	return max_concurrent, err
 }
 
-const markPackageVersionsIgnored = `-- name: MarkPackageVersionsIgnored :exec
-UPDATE patch_runs
-SET policy_snapshot = COALESCE(policy_snapshot, '{}'::jsonb) || jsonb_build_object('package_versions_ignored', $1::text), updated_at = NOW()
-WHERE id = $2
-`
-
-type MarkPackageVersionsIgnoredParams struct {
-	Reason string `json:"reason"`
-	ID     string `json:"id"`
-}
-
-func (q *Queries) MarkPackageVersionsIgnored(ctx context.Context, arg MarkPackageVersionsIgnoredParams) error {
-	_, err := q.db.Exec(ctx, markPackageVersionsIgnored, arg.Reason, arg.ID)
-	return err
-}
-
 const markPatchRunCancelledByUser = `-- name: MarkPatchRunCancelledByUser :execrows
 UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1

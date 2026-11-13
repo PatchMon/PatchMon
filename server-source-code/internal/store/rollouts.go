@@ -13,9 +13,10 @@ import (
 
 // Rollout errors the API maps to status codes.
 var (
-	ErrRolloutNotFound = errors.New("rollout not found")
-	ErrRolloutState    = errors.New("the rollout is not in a state that allows this")
-	ErrRolloutHost     = errors.New("the host is not in the rollout's current ring")
+	ErrRolloutNotFound  = errors.New("rollout not found")
+	ErrRolloutState     = errors.New("the rollout is not in a state that allows this")
+	ErrRolloutHost      = errors.New("the host is not in the rollout's current ring")
+	ErrRolloutRingMoved = errors.New("the rollout is no longer on that ring")
 )
 
 // RingTarget is a group or host a ring patches.
@@ -31,19 +32,28 @@ type RingInput struct {
 	WaitMinutes *int32       `json:"wait_minutes"`
 }
 
+// RolloutCheck runs inside an administrator's rollout action, after the rollout is locked, and refuses
+// the action by returning an error, which the action returns unchanged.
+type RolloutCheck func(ctx context.Context, q *db.Queries, r *db.Rollout) error
+
 // PolicyRings returns a policy's rings in order.
 func (s *PoliciesStore) PolicyRings(ctx context.Context, policyID string) ([]db.ListPolicyRingsRow, error) {
 	return s.db.DB(ctx).Queries.ListPolicyRings(ctx, policyID)
 }
 
-// ReplacePolicyRings replaces every ring of a policy, numbering them from 1 in the order given. Each
-// target must be an existing host or group.
-func (s *PoliciesStore) ReplacePolicyRings(ctx context.Context, policyID string, rings []RingInput, check PolicyWriteCheck) error {
-	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+// ReplacePolicyRings replaces every ring of a policy, numbering them from 1 in the order given, and returns
+// the rings it replaced. Each target must be an existing host or group.
+func (s *PoliciesStore) ReplacePolicyRings(ctx context.Context, policyID string, rings []RingInput, check PolicyWriteCheck) ([]db.ListPolicyRingsRow, error) {
+	var before []db.ListPolicyRingsRow
+	err := policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
 		if _, err := q.GetPolicyForUpdate(ctx, policyID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrPolicyNotFound
 			}
+			return err
+		}
+		var err error
+		if before, err = q.ListPolicyRings(ctx, policyID); err != nil {
 			return err
 		}
 		for _, r := range rings {
@@ -79,6 +89,7 @@ func (s *PoliciesStore) ReplacePolicyRings(ctx context.Context, policyID string,
 		}
 		return nil
 	})
+	return before, err
 }
 
 // RolloutsForPolicy lists a policy's most recent rollouts.
@@ -86,25 +97,35 @@ func (s *PoliciesStore) RolloutsForPolicy(ctx context.Context, policyID string, 
 	return s.db.DB(ctx).Queries.ListRolloutsForPolicy(ctx, db.ListRolloutsForPolicyParams{PolicyID: &policyID, Lim: limit})
 }
 
-// Rollout returns a rollout with its hosts and events, or ErrRolloutNotFound.
-func (s *PoliciesStore) Rollout(ctx context.Context, id string) (*db.Rollout, []db.ListRolloutRingHostsRow, []db.ListRolloutEventsRow, error) {
+// RolloutDetail is a rollout with its hosts and one page of its events.
+type RolloutDetail struct {
+	Rollout     db.Rollout
+	Hosts       []db.ListRolloutRingHostsRow
+	Events      []db.ListRolloutEventsRow
+	EventsTotal int32
+}
+
+// Rollout returns a rollout with its hosts and the events from offset, oldest first, or ErrRolloutNotFound.
+func (s *PoliciesStore) Rollout(ctx context.Context, id string, limit, offset int32) (*RolloutDetail, error) {
 	q := s.db.DB(ctx).Queries
 	r, err := q.GetRollout(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, nil, ErrRolloutNotFound
+		return nil, ErrRolloutNotFound
 	}
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	hosts, err := q.ListRolloutRingHosts(ctx, db.ListRolloutRingHostsParams{RolloutID: id})
-	if err != nil {
-		return nil, nil, nil, err
+	out := &RolloutDetail{Rollout: r}
+	if out.Hosts, err = q.ListRolloutRingHosts(ctx, db.ListRolloutRingHostsParams{RolloutID: id}); err != nil {
+		return nil, err
 	}
-	events, err := q.ListRolloutEvents(ctx, id)
-	if err != nil {
-		return nil, nil, nil, err
+	if out.Events, err = q.ListRolloutEvents(ctx, db.ListRolloutEventsParams{RolloutID: id, Lim: limit, Off: offset}); err != nil {
+		return nil, err
 	}
-	return &r, hosts, events, nil
+	if out.EventsTotal, err = q.CountRolloutEvents(ctx, id); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func rolloutEvent(ctx context.Context, q *db.Queries, rolloutID, event string, hostID, userID *string, detail map[string]any) error {
@@ -115,24 +136,35 @@ func rolloutEvent(ctx context.Context, q *db.Queries, rolloutID, event string, h
 	return q.InsertRolloutEvent(ctx, db.InsertRolloutEventParams{ID: uuid.NewString(), RolloutID: rolloutID, Event: event, HostID: hostID, UserID: userID, Detail: raw})
 }
 
-func lockedRollout(ctx context.Context, q *db.Queries, tx pgx.Tx, id string) (*db.Rollout, error) {
-	if _, err := tx.Exec(ctx, "SELECT 1 FROM rollouts WHERE id = $1 FOR UPDATE", id); err != nil {
-		return nil, err
-	}
-	r, err := q.GetRollout(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrRolloutNotFound
-	}
-	return &r, err
-}
-
-// ResumeRollout restarts a halted rollout's current ring: failed hosts get a new run and the ring's wait starts again.
-func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, userID *string) error {
+// rolloutAction locks the rollout, checks it is still on fromRing and passes check, then runs fn.
+func (s *PoliciesStore) rolloutAction(ctx context.Context, id string, fromRing int32, check RolloutCheck, fn func(q *db.Queries, r *db.Rollout) error) error {
 	return policyWrite(ctx, s.db.DB(ctx), nil, func(tx pgx.Tx, q *db.Queries) error {
-		r, err := lockedRollout(ctx, q, tx, id)
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM rollouts WHERE id = $1 FOR UPDATE", id); err != nil {
+			return err
+		}
+		r, err := q.GetRollout(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRolloutNotFound
+		}
 		if err != nil {
 			return err
 		}
+		if check != nil {
+			if err := check(ctx, q, &r); err != nil {
+				return err
+			}
+		}
+		if r.CurrentRing != fromRing {
+			return ErrRolloutRingMoved
+		}
+		return fn(q, &r)
+	})
+}
+
+// ResumeRollout restarts a halted rollout's current ring: failed hosts, and hosts whose run ended badly,
+// get a new run and the ring's wait starts again.
+func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing int32, userID *string, check RolloutCheck) error {
+	return s.rolloutAction(ctx, id, fromRing, check, func(q *db.Queries, r *db.Rollout) error {
 		if r.Status != "halted" {
 			return ErrRolloutState
 		}
@@ -140,7 +172,7 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, userID *st
 		if err != nil {
 			return err
 		}
-		if _, err := q.ResumeRollout(ctx, db.ResumeRolloutParams{ID: id, Now: pgtime.Now()}); err != nil {
+		if _, err := q.ResumeRollout(ctx, id); err != nil {
 			return err
 		}
 		return rolloutEvent(ctx, q, id, "resumed", nil, userID, map[string]any{"ring": r.CurrentRing, "hosts_retried": reset})
@@ -148,12 +180,8 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, userID *st
 }
 
 // SkipRolloutHost takes a host out of the rollout's current ring, so the ring no longer waits for it.
-func (s *PoliciesStore) SkipRolloutHost(ctx context.Context, id, hostID string, userID *string) error {
-	return policyWrite(ctx, s.db.DB(ctx), nil, func(tx pgx.Tx, q *db.Queries) error {
-		r, err := lockedRollout(ctx, q, tx, id)
-		if err != nil {
-			return err
-		}
+func (s *PoliciesStore) SkipRolloutHost(ctx context.Context, id, hostID string, fromRing int32, userID *string, check RolloutCheck) error {
+	return s.rolloutAction(ctx, id, fromRing, check, func(q *db.Queries, r *db.Rollout) error {
 		if r.Status != "running" && r.Status != "halted" {
 			return ErrRolloutState
 		}
@@ -171,12 +199,9 @@ func (s *PoliciesStore) SkipRolloutHost(ctx context.Context, id, hostID string, 
 
 // OverrideRollout starts the next ring now, skipping the current ring's remaining hosts, its gate and
 // its soak; after the last ring it completes the rollout. setFor builds ring 1's package set.
-func (s *PoliciesStore) OverrideRollout(ctx context.Context, id string, userID *string, setFor func(context.Context, *db.Queries, []db.ListRolloutRingHostsRow) ([]byte, error)) error {
-	return policyWrite(ctx, s.db.DB(ctx), nil, func(tx pgx.Tx, q *db.Queries) error {
-		r, err := lockedRollout(ctx, q, tx, id)
-		if err != nil {
-			return err
-		}
+func (s *PoliciesStore) OverrideRollout(ctx context.Context, id string, fromRing int32, userID *string, check RolloutCheck,
+	setFor func(context.Context, *db.Queries, []db.ListRolloutRingHostsRow) ([]byte, error)) error {
+	return s.rolloutAction(ctx, id, fromRing, check, func(q *db.Queries, r *db.Rollout) error {
 		from := []string{"running", "soaking", "halted"}
 		if r.Status != "running" && r.Status != "soaking" && r.Status != "halted" {
 			return ErrRolloutState
@@ -208,9 +233,29 @@ func (s *PoliciesStore) OverrideRollout(ctx context.Context, id string, userID *
 			if err := rolloutEvent(ctx, q, id, "completed", nil, userID, map[string]any{"by": "override"}); err != nil {
 				return err
 			}
-		} else if _, err := q.AdvanceRollout(ctx, db.AdvanceRolloutParams{ID: id, Ring: r.CurrentRing, Now: pgtime.Now(), FromStatuses: from, PackageSet: set}); err != nil {
+		} else if _, err := q.AdvanceRollout(ctx, db.AdvanceRolloutParams{ID: id, Ring: r.CurrentRing, FromStatuses: from, PackageSet: set}); err != nil {
 			return err
 		}
 		return rolloutEvent(ctx, q, id, "override", nil, userID, map[string]any{"from_ring": r.CurrentRing, "hosts_skipped": skipped})
+	})
+}
+
+// CancelRollout abandons a rollout: hosts not yet started are skipped, runs already queued are left to
+// finish, and the policy can start a new rollout.
+func (s *PoliciesStore) CancelRollout(ctx context.Context, id string, fromRing int32, userID *string, check RolloutCheck) error {
+	return s.rolloutAction(ctx, id, fromRing, check, func(q *db.Queries, r *db.Rollout) error {
+		n, err := q.CancelRollout(ctx, db.CancelRolloutParams{ID: id, Now: pgtime.Now()})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrRolloutState
+		}
+		detail := "the rollout was cancelled"
+		skipped, err := q.SkipPendingRolloutHosts(ctx, db.SkipPendingRolloutHostsParams{RolloutID: id, Detail: &detail})
+		if err != nil {
+			return err
+		}
+		return rolloutEvent(ctx, q, id, "cancelled", nil, userID, map[string]any{"ring": r.CurrentRing, "hosts_skipped": skipped})
 	})
 }

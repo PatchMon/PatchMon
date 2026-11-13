@@ -712,6 +712,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(managePolicies).Post("/rollouts/{rolloutId}/resume", policiesHandler.ResumeRollout)
 			r.With(managePolicies).Post("/rollouts/{rolloutId}/skip-host", policiesHandler.SkipRolloutHost)
 			r.With(managePolicies).Post("/rollouts/{rolloutId}/override", policiesHandler.OverrideRollout)
+			r.With(managePolicies).Post("/rollouts/{rolloutId}/cancel", policiesHandler.CancelRollout)
 			r.With(viewPolicies).Get("/hosts/{hostId}/policy-override", policiesHandler.GetOverride)
 			r.With(managePolicies).Put("/hosts/{hostId}/policy-override", policiesHandler.PutOverride)
 			r.With(managePolicies).Delete("/hosts/{hostId}/policy-override", policiesHandler.DeleteOverride)

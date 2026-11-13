@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,6 +32,7 @@ const (
 	auditEventRolloutResumed      = "rollout_resumed"
 	auditEventRolloutHostSkipped  = "rollout_host_skipped"
 	auditEventRolloutOverridden   = "rollout_overridden"
+	auditEventRolloutCancelled    = "rollout_cancelled"
 )
 
 func ringsJSON(rows []db.ListPolicyRingsRow) []map[string]any {
@@ -107,8 +110,8 @@ func (h *PoliciesHandler) PutRings(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Policy not found")
 		return
 	}
-	before, _ := h.store.PolicyRings(r.Context(), p.ID)
-	if err := h.store.ReplacePolicyRings(r.Context(), p.ID, b.Rings, h.checkPolicy(r, p)); err != nil {
+	before, err := h.store.ReplacePolicyRings(r.Context(), p.ID, b.Rings, h.checkPolicy(r, p))
+	if err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
@@ -125,9 +128,13 @@ func rolloutJSON(ro *db.Rollout) map[string]any {
 	m := map[string]any{"id": ro.ID, "policy_id": ro.PolicyID, "policy_name": ro.PolicyName, "trigger": ro.Trigger, "trigger_ref": ro.TriggerRef,
 		"status": ro.Status, "current_ring": ro.CurrentRing, "halted_reason": ro.HaltedReason,
 		"created_at": tsPtr(ro.CreatedAt.Time, ro.CreatedAt.Valid), "completed_at": tsPtr(ro.CompletedAt.Time, ro.CompletedAt.Valid),
-		"ring_started_at": tsPtr(ro.RingStartedAt.Time, ro.RingStartedAt.Valid), "soak_until": tsPtr(ro.SoakUntil.Time, ro.SoakUntil.Valid)}
+		"ring_started_at": tsPtr(ro.RingStartedAt.Time, ro.RingStartedAt.Valid), "soak_until": tsPtr(ro.SoakUntil.Time, ro.SoakUntil.Valid),
+		"ring_window_at": tsPtr(ro.RingWindowAt.Time, ro.RingWindowAt.Valid)}
 	if len(ro.PackageSet) > 0 {
 		m["package_set"] = json.RawMessage(ro.PackageSet)
+	}
+	if len(ro.Rings) > 0 {
+		m["rings"] = json.RawMessage(ro.Rings)
 	}
 	return m
 }
@@ -146,45 +153,92 @@ func (h *PoliciesHandler) ListRollouts(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"rollouts": out})
 }
 
-// GetRollout handles GET /rollouts/{rolloutId}: the rollout, its hosts by ring and its events.
+const (
+	defaultRolloutEvents = 100
+	maxRolloutEvents     = 500
+)
+
+func queryInt(r *http.Request, name string, def, lo, hi int) (int, bool) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return def, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < lo || n > hi {
+		return 0, false
+	}
+	return n, true
+}
+
+// GetRollout handles GET /rollouts/{rolloutId}?limit=&offset=: the rollout, its hosts by ring and a page
+// of its events, oldest first (100 by default, at most 500).
 func (h *PoliciesHandler) GetRollout(w http.ResponseWriter, r *http.Request) {
-	ro, hosts, events, err := h.store.Rollout(r.Context(), chi.URLParam(r, "rolloutId"))
-	if err != nil {
-		h.writeRolloutError(w, err)
+	limit, ok := queryInt(r, "limit", defaultRolloutEvents, 1, maxRolloutEvents)
+	offset, ok2 := queryInt(r, "offset", 0, 0, math.MaxInt32)
+	if !ok || !ok2 {
+		writeValidation(w, []policy.FieldError{{Field: "limit", Message: "limit must be 1 to 500 and offset 0 or more"}})
 		return
 	}
-	hostOut := make([]map[string]any, 0, len(hosts))
-	for _, hr := range hosts {
+	h.writeRollout(w, r, chi.URLParam(r, "rolloutId"), int32(limit), int32(offset))
+}
+
+func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, id string, limit, offset int32) {
+	d, err := h.store.Rollout(r.Context(), id, limit, offset)
+	if err != nil {
+		h.writeRolloutError(w, r, "", id, err)
+		return
+	}
+	hostOut := make([]map[string]any, 0, len(d.Hosts))
+	for _, hr := range d.Hosts {
 		m := map[string]any{"host_id": hr.HostID, "ring": hr.RingOrdinal, "status": hr.Status, "patch_run_id": hr.PatchRunID, "detail": hr.Detail,
-			"run_status": hr.RunStatus}
+			"run_status": hr.RunStatus, "platform": hr.Platform}
 		if len(hr.Planned) > 0 {
 			m["planned"] = json.RawMessage(hr.Planned)
 		}
 		hostOut = append(hostOut, m)
 	}
-	eventOut := make([]map[string]any, 0, len(events))
-	for _, e := range events {
+	eventOut := make([]map[string]any, 0, len(d.Events))
+	for _, e := range d.Events {
 		m := map[string]any{"id": e.ID, "event": e.Event, "host_id": e.HostID, "user_id": e.UserID, "created_at": tsPtr(e.CreatedAt.Time, e.CreatedAt.Valid)}
 		if len(e.Detail) > 0 {
 			m["detail"] = json.RawMessage(e.Detail)
 		}
 		eventOut = append(eventOut, m)
 	}
-	out := rolloutJSON(ro)
+	out := rolloutJSON(&d.Rollout)
 	out["hosts"], out["events"] = hostOut, eventOut
+	out["events_total"], out["events_limit"], out["events_offset"] = d.EventsTotal, limit, offset
 	JSON(w, http.StatusOK, out)
 }
 
-func (h *PoliciesHandler) writeRolloutError(w http.ResponseWriter, err error) {
+// writeRolloutError writes the error of a rollout read or action; a refused action (event set) is audited.
+func (h *PoliciesHandler) writeRolloutError(w http.ResponseWriter, r *http.Request, event, id string, err error) {
+	status := 0
 	switch {
 	case errors.Is(err, store.ErrRolloutNotFound):
 		Error(w, http.StatusNotFound, "Rollout not found")
-	case errors.Is(err, store.ErrRolloutState):
-		Error(w, http.StatusConflict, err.Error())
+	case errors.Is(err, store.ErrRolloutState), errors.Is(err, store.ErrRolloutRingMoved):
+		status = http.StatusConflict
+		Error(w, status, err.Error())
 	case errors.Is(err, store.ErrRolloutHost):
 		Error(w, http.StatusNotFound, err.Error())
+	case writePolicyPermissionError(w, err):
+		status = http.StatusForbidden
 	default:
 		h.writeStoreError(w, err)
+	}
+	if event != "" && status != 0 {
+		h.recordRefused(r, event, map[string]any{"rollout_id": id, "status": status, "reason": err.Error()})
+	}
+}
+
+func (h *PoliciesHandler) recordRefused(r *http.Request, event string, meta map[string]any) {
+	if h.audit == nil {
+		return
+	}
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	if err := h.audit.Record(r.Context(), newAuditEntry(r, event, actor, "", false, meta)); err != nil {
+		slog.Warn("policies: audit write failed", "event", event, "error", err)
 	}
 }
 
@@ -195,56 +249,106 @@ func actorID(r *http.Request) *string {
 	return nil
 }
 
-// ResumeRollout handles POST /rollouts/{rolloutId}/resume.
-func (h *PoliciesHandler) ResumeRollout(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "rolloutId")
-	if err := h.store.ResumeRollout(r.Context(), id, actorID(r)); err != nil {
-		h.writeRolloutError(w, err)
-		return
+// rolloutCheck is what every rollout action needs, read against the rollout's hosts: can_manage_patching,
+// and can_reboot_hosts when a host's runs under its policy may reboot it.
+func (h *PoliciesHandler) rolloutCheck(r *http.Request) store.RolloutCheck {
+	canPatch, canReboot := h.hasPermission(r, "can_manage_patching"), h.hasPermission(r, "can_reboot_hosts")
+	return func(ctx context.Context, q *db.Queries, ro *db.Rollout) error {
+		if !canPatch {
+			return errAutoPatchPermission
+		}
+		if canReboot {
+			return nil
+		}
+		ids, err := q.ListRolloutHostIDs(ctx, ro.ID)
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		autos, err := policy.AutomationFor(ctx, q, ids)
+		if err != nil {
+			return err
+		}
+		for _, a := range autos {
+			if a.Reboots() {
+				return errAutoRebootPermission
+			}
+		}
+		return nil
 	}
-	h.record(r, auditEventRolloutResumed, map[string]any{"rollout_id": id})
-	h.GetRollout(w, r)
 }
 
-// SkipRolloutHost handles POST /rollouts/{rolloutId}/skip-host with {"host_id": "..."}.
-func (h *PoliciesHandler) SkipRolloutHost(w http.ResponseWriter, r *http.Request) {
+type rolloutActionBody struct {
+	FromRing *int32 `json:"from_ring"`
+	HostID   string `json:"host_id"`
+}
+
+// rolloutAction decodes {"from_ring": N, ...}, runs act and writes the rollout. from_ring must be the
+// rollout's current ring, so an action meant for one ring never lands on the next.
+func (h *PoliciesHandler) rolloutAction(w http.ResponseWriter, r *http.Request, event string, needHost bool,
+	act func(ctx context.Context, id string, b rolloutActionBody, check store.RolloutCheck) error) {
 	id := chi.URLParam(r, "rolloutId")
-	var b struct {
-		HostID string `json:"host_id"`
+	if !h.hasPermission(r, "can_manage_patching") {
+		h.writeRolloutError(w, r, event, id, errAutoPatchPermission)
+		return
 	}
+	var b rolloutActionBody
 	if !decodeLimited(w, r, &b) {
 		return
 	}
-	if strings.TrimSpace(b.HostID) == "" {
-		writeValidation(w, []policy.FieldError{{Field: "host_id", Message: "is required"}})
+	var errs []policy.FieldError
+	if b.FromRing == nil || *b.FromRing < 1 {
+		errs = append(errs, policy.FieldError{Field: "from_ring", Message: "is required: the ring the action is for"})
+	}
+	if needHost && strings.TrimSpace(b.HostID) == "" {
+		errs = append(errs, policy.FieldError{Field: "host_id", Message: "is required"})
+	}
+	if len(errs) > 0 {
+		writeValidation(w, errs)
 		return
 	}
-	if err := h.store.SkipRolloutHost(r.Context(), id, b.HostID, actorID(r)); err != nil {
-		h.writeRolloutError(w, err)
+	if err := act(r.Context(), id, b, h.rolloutCheck(r)); err != nil {
+		h.writeRolloutError(w, r, event, id, err)
 		return
 	}
-	h.record(r, auditEventRolloutHostSkipped, map[string]any{"rollout_id": id, "host_id": b.HostID})
-	h.GetRollout(w, r)
+	meta := map[string]any{"rollout_id": id, "from_ring": *b.FromRing, "at": time.Now().UTC().Format(time.RFC3339)}
+	if needHost {
+		meta["host_id"] = b.HostID
+	}
+	h.record(r, event, meta)
+	h.writeRollout(w, r, id, defaultRolloutEvents, 0)
 }
 
-// OverrideRollout handles POST /rollouts/{rolloutId}/override: the next ring starts now. It needs can_manage_patching too.
+// ResumeRollout handles POST /rollouts/{rolloutId}/resume with {"from_ring": N}.
+func (h *PoliciesHandler) ResumeRollout(w http.ResponseWriter, r *http.Request) {
+	h.rolloutAction(w, r, auditEventRolloutResumed, false, func(ctx context.Context, id string, b rolloutActionBody, check store.RolloutCheck) error {
+		return h.store.ResumeRollout(ctx, id, *b.FromRing, actorID(r), check)
+	})
+}
+
+// SkipRolloutHost handles POST /rollouts/{rolloutId}/skip-host with {"from_ring": N, "host_id": "..."}.
+func (h *PoliciesHandler) SkipRolloutHost(w http.ResponseWriter, r *http.Request) {
+	h.rolloutAction(w, r, auditEventRolloutHostSkipped, true, func(ctx context.Context, id string, b rolloutActionBody, check store.RolloutCheck) error {
+		return h.store.SkipRolloutHost(ctx, id, b.HostID, *b.FromRing, actorID(r), check)
+	})
+}
+
+// OverrideRollout handles POST /rollouts/{rolloutId}/override with {"from_ring": N}: the next ring starts now.
 func (h *PoliciesHandler) OverrideRollout(w http.ResponseWriter, r *http.Request) {
-	if !h.hasPermission(r, "can_manage_patching") {
-		writePolicyPermissionError(w, errAutoPatchPermission)
-		return
-	}
-	id := chi.URLParam(r, "rolloutId")
 	setFor := func(ctx context.Context, q *db.Queries, rows []db.ListRolloutRingHostsRow) ([]byte, error) {
-		set, err := policysched.BuildPackageSet(ctx, q, rows, nil, id)
+		set, _, err := policysched.BuildPackageSet(ctx, q, rows)
 		if err != nil {
 			return nil, err
 		}
 		return json.Marshal(set)
 	}
-	if err := h.store.OverrideRollout(r.Context(), id, actorID(r), setFor); err != nil {
-		h.writeRolloutError(w, err)
-		return
-	}
-	h.record(r, auditEventRolloutOverridden, map[string]any{"rollout_id": id, "at": time.Now().UTC().Format(time.RFC3339)})
-	h.GetRollout(w, r)
+	h.rolloutAction(w, r, auditEventRolloutOverridden, false, func(ctx context.Context, id string, b rolloutActionBody, check store.RolloutCheck) error {
+		return h.store.OverrideRollout(ctx, id, *b.FromRing, actorID(r), check, setFor)
+	})
+}
+
+// CancelRollout handles POST /rollouts/{rolloutId}/cancel with {"from_ring": N}: the rollout is abandoned.
+func (h *PoliciesHandler) CancelRollout(w http.ResponseWriter, r *http.Request) {
+	h.rolloutAction(w, r, auditEventRolloutCancelled, false, func(ctx context.Context, id string, b rolloutActionBody, check store.RolloutCheck) error {
+		return h.store.CancelRollout(ctx, id, *b.FromRing, actorID(r), check)
+	})
 }

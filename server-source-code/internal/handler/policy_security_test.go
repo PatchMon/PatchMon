@@ -313,3 +313,46 @@ func TestRingRunsPinVersionsWhereTheManagerCan(t *testing.T) {
 		}
 	}
 }
+
+func TestRingRunsRefuseWhatTheyCannotPinOrSelect(t *testing.T) {
+	f := newPostPatchFixture(t)
+	ring := func(host string, versions map[string]string, names ...string) (string, error) {
+		return f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: host, PolicyID: "p1", PolicyName: "Rings", Trigger: "recurring", RebootPolicy: "never",
+			Packages: names, PackageVersions: versions, RolloutID: "ro", Ring: 2})
+	}
+	for _, c := range []struct {
+		osType, pm string
+		structural bool
+	}{{"Arch Linux", "pacman", true}, {"openSUSE Tumbleweed", "zypper", true}, {"openSUSE Leap Micro", "zypper", true}} {
+		_, err := ring(f.securityHost(c.osType, "1", c.pm, "2.1.55"), map[string]string{"openssl": "3.0.13-1"}, "openssl")
+		var re *policysched.RefusedError
+		if !errors.As(err, &re) || re.Structural != c.structural {
+			t.Errorf("%s: %v", c.osType, err)
+		}
+	}
+	for v, ok := range map[string]bool{"3.0.13-1.el9": true, "1:3.0.13-1.el9": true, "3.0.13": false, "3.0-13-1": false, "-1": false, "a1-2": false, "1:a-2": false} {
+		_, err := ring(f.securityHost("Rocky Linux", "9.4", "dnf", "2.1.55"), map[string]string{"openssl": v}, "openssl")
+		var re *policysched.RefusedError
+		if refused := errors.As(err, &re); refused == ok || (refused && re.Structural) {
+			t.Errorf("dnf version %q: %v", v, err)
+		}
+	}
+	if _, err := ring(f.securityHost("Ubuntu", "24.04", "apt", "2.1.55"), map[string]string{"openssl": "3.0.13-1"}, "openssl", "curl"); err == nil {
+		t.Error("a ring run with a package that has no version to pin must be refused")
+	}
+	names := make([]string, 0, maxPatchTargets+7)
+	versions := map[string]string{}
+	for i := range maxPatchTargets + 7 {
+		n := fmt.Sprintf("pkg%03d", i)
+		names = append(names, n)
+		versions[n] = "1.0-1"
+	}
+	id, err := ring(f.securityHost("Ubuntu", "24.04", "apt", "2.1.55"), versions, names...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, got, snap, _ := f.runRow(id)
+	if len(got) != maxPatchTargets || snap["packages_capped"] != true || snap["packages_remaining"] != float64(7) {
+		t.Errorf("capped run: %d packages, %v", len(got), snap)
+	}
+}

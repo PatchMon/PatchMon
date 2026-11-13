@@ -95,6 +95,40 @@ func RefusesSelectedPatch(packageManager *string, patchType string) bool {
 	return patchType == "patch_package" && packageManager != nil && *packageManager == "pacman"
 }
 
+// ZypperTransactional matches the OS names the agent reports for read-only-root SUSE releases, whose
+// agent refuses every patch run; the agent's own check reads the mounts instead.
+func ZypperTransactional(packageManager *string, osType string) bool {
+	return packageManager != nil && *packageManager == "zypper" && strings.Contains(strings.ToLower(osType), "micro")
+}
+
+// ZypperRolling matches rolling openSUSE releases, which are only updated with zypper dist-upgrade.
+func ZypperRolling(packageManager *string, osType string) bool {
+	if packageManager == nil || *packageManager != "zypper" {
+		return false
+	}
+	t := strings.ToLower(osType)
+	return strings.Contains(t, "tumbleweed") || strings.Contains(t, "slowroll")
+}
+
+// PinsVersions reports whether the agent installs an exact version for a selected package on this manager.
+func PinsVersions(packageManager *string) bool {
+	return packageManager != nil && (*packageManager == "apt" || *packageManager == "dnf" || *packageManager == "yum")
+}
+
+var packageVersionPattern = regexp.MustCompile(`^(?:[0-9]+:)?[0-9][A-Za-z0-9.+~_-]{0,127}$`)
+
+// ValidPinnedVersion reports whether v may be pinned on the manager: it starts with a digit or an epoch,
+// and on dnf and yum it is version-release.
+func ValidPinnedVersion(packageManager *string, v string) bool {
+	if !packageVersionPattern.MatchString(v) {
+		return false
+	}
+	if packageManager != nil && (*packageManager == "dnf" || *packageManager == "yum") {
+		return strings.Count(v, "-") == 1
+	}
+	return true
+}
+
 const (
 	macOSInstalledMarker    = "PATCHMON: installed "
 	macOSWouldInstallMarker = "PATCHMON: would-install "
@@ -634,11 +668,6 @@ const (
 	RunOptionsAgentTooOld   = "agent_too_old"
 	RunOptionsNotOnPlatform = "not_supported_on_platform"
 )
-
-// MarkPackageVersionsIgnored records in the run's snapshot that its package versions were not sent.
-func (s *PatchRunsStore) MarkPackageVersionsIgnored(ctx context.Context, id, reason string) error {
-	return s.db.DB(ctx).Queries.MarkPackageVersionsIgnored(ctx, db.MarkPackageVersionsIgnoredParams{ID: id, Reason: reason})
-}
 
 // ClearRunOptionsIgnored removes a run_options_ignored marker once the options have been sent.
 func (s *PatchRunsStore) ClearRunOptionsIgnored(ctx context.Context, id string) error {

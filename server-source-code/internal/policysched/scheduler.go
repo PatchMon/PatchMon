@@ -55,7 +55,11 @@ var ErrClaimLost = errors.New("policy scheduler claim was taken by another sweep
 
 // RefusedError is returned by CreateRun when the run was refused for a reason that retrying in a
 // minute will not fix (licence, agent version, an OS the run type does not support).
-type RefusedError struct{ Reason string }
+type RefusedError struct {
+	Reason string
+	// Structural marks a refusal no run of this kind can ever pass on the host, such as selected packages on pacman.
+	Structural bool
+}
 
 func (e *RefusedError) Error() string { return "policy run refused: " + e.Reason }
 
@@ -125,8 +129,8 @@ type Deps struct {
 	OrgTimezone func(ctx context.Context) string
 	// RebootsEnabled reads REBOOTS_ENABLED; when it says no, every run is created with reboot_policy never.
 	RebootsEnabled func(ctx context.Context) bool
-	// HostOnline reports whether the host's agent is connected; nil counts every host as online.
-	HostOnline func(apiID string) bool
+	// HostOnline reports whether the host's agent is connected to this context; nil counts every host as online.
+	HostOnline func(apiID, contextHost string) bool
 	// RolloutHalted is told when a rollout halts, to send the rollout_halted notification.
 	RolloutHalted func(ctx context.Context, rolloutID, policyName, reason string)
 	Log           *slog.Logger
@@ -169,6 +173,8 @@ type ringPolicy struct {
 	hosts     map[string]target
 	fireAt    *time.Time
 	available []target
+	sched     policy.ScheduleSettings
+	loc       *time.Location
 }
 
 type sweep struct {
@@ -260,10 +266,11 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			}
 			rp := ringPolicies[policyID]
 			if rp == nil {
-				rp = &ringPolicy{id: policyID, name: policyName, hosts: map[string]target{}}
+				rp = &ringPolicy{id: policyID, name: policyName, hosts: map[string]target{}, sched: e.Schedule, loc: location(e.Schedule.Timezone, orgTZ)}
 				ringPolicies[policyID] = rp
 				ringOrder = append(ringOrder, policyID)
 			}
+			t.run.Delay, t.run.DispatchWait = availableTiming(e)
 			rp.hosts[row.HostID] = t
 			if row.HostStatus == "pending" {
 				continue
@@ -301,13 +308,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			if !s.eligible(t) {
 				continue
 			}
-			if e.Schedule.Trigger == "on_available_delay" && e.Schedule.DelayMinutes != nil {
-				t.run.Delay = time.Duration(*e.Schedule.DelayMinutes) * time.Minute
-			}
-			t.run.DispatchWait = DefaultDispatchWait
-			if e.Reboot.WaitMinutes > 0 {
-				t.run.DispatchWait = max(time.Duration(e.Reboot.WaitMinutes)*time.Minute, MinDispatchWait)
-			}
+			t.run.Delay, t.run.DispatchWait = availableTiming(e)
 			available = append(available, t)
 		}
 	}
@@ -389,6 +390,19 @@ func securityDue(row db.ListPolicyScheduleLayersRow, u db.ListHostUpdateFingerpr
 	return u.SecurityUpdates > 0 || (u.Updates > 0 && store.IsMacOSHost(row.HostPackageManager, row.HostOsType))
 }
 
+// availableTiming is an on-available run's delay and how long after it is due it may still start.
+func availableTiming(e *policy.Effective) (time.Duration, time.Duration) {
+	var delay time.Duration
+	if e.Schedule.Trigger == "on_available_delay" && e.Schedule.DelayMinutes != nil {
+		delay = time.Duration(*e.Schedule.DelayMinutes) * time.Minute
+	}
+	wait := DefaultDispatchWait
+	if e.Reboot.WaitMinutes > 0 {
+		wait = max(time.Duration(e.Reboot.WaitMinutes)*time.Minute, MinDispatchWait)
+	}
+	return delay, wait
+}
+
 func windowLength(sc policy.ScheduleSettings) time.Duration {
 	if sc.WindowMinutes != nil && *sc.WindowMinutes > 0 {
 		return time.Duration(*sc.WindowMinutes) * time.Minute
@@ -434,7 +448,7 @@ const (
 )
 
 // create runs CreateRun for a claimed host and sorts the result; release undoes the claim.
-func (s *sweep) create(ctx context.Context, run Run, release func(context.Context), refuse func(context.Context, string)) outcome {
+func (s *sweep) create(ctx context.Context, run Run, release func(context.Context), refuse func(context.Context, *RefusedError)) outcome {
 	_, err := s.deps.CreateRun(ctx, run)
 	bg := context.WithoutCancel(ctx)
 	var r *RefusedError
@@ -448,7 +462,7 @@ func (s *sweep) create(ctx context.Context, run Run, release func(context.Contex
 	case errors.As(err, &r):
 		s.res.Skipped++
 		s.log.Info("policy scheduler: run refused", "host_id", run.HostID, "policy_id", run.PolicyID, "trigger", run.Trigger, "reason", r.Reason)
-		refuse(bg, r.Reason)
+		refuse(bg, r)
 		return refused
 	case errors.Is(err, ErrOpenRun), errors.Is(err, ErrNothingToPatch):
 		s.res.Skipped++
@@ -517,8 +531,8 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 			if err := s.q.ReleasePolicyFireHost(c, db.ReleasePolicyFireHostParams{PolicyID: k.policyID, FireAt: fireAt, HostID: hostID, PatchRunID: &run.RunID}); err != nil {
 				s.log.Warn("policy scheduler: could not release a claim; it goes stale on its own", "host_id", hostID, "error", err)
 			}
-		}, func(c context.Context, reason string) {
-			if err := s.q.RefusePolicyFireHost(c, db.RefusePolicyFireHostParams{Refusal: &reason, PolicyID: k.policyID, FireAt: fireAt, HostID: hostID, PatchRunID: &run.RunID}); err != nil {
+		}, func(c context.Context, re *RefusedError) {
+			if err := s.q.RefusePolicyFireHost(c, db.RefusePolicyFireHostParams{Refusal: &re.Reason, PolicyID: k.policyID, FireAt: fireAt, HostID: hostID, PatchRunID: &run.RunID}); err != nil {
 				s.log.Warn("policy scheduler: could not record a refusal", "host_id", hostID, "error", err)
 			}
 		}) {
@@ -604,8 +618,8 @@ func (s *sweep) onAvailable(ctx context.Context, cands []target, updates map[str
 			continue
 		}
 		row := t.row
-		if s.create(ctx, run, func(c context.Context) { s.unclaim(c, row, run.RunID) }, func(c context.Context, reason string) {
-			if err := s.q.RefusePolicyHostTrigger(c, db.RefusePolicyHostTriggerParams{Refusal: &reason, HostID: row.HostID, PatchRunID: &run.RunID}); err != nil {
+		if s.create(ctx, run, func(c context.Context) { s.unclaim(c, row, run.RunID) }, func(c context.Context, re *RefusedError) {
+			if err := s.q.RefusePolicyHostTrigger(c, db.RefusePolicyHostTriggerParams{Refusal: &re.Reason, HostID: row.HostID, PatchRunID: &run.RunID}); err != nil {
 				s.log.Warn("policy scheduler: could not record a refusal", "host_id", row.HostID, "error", err)
 			}
 		}) == created {
@@ -648,8 +662,12 @@ func (s *sweep) unclaim(ctx context.Context, row db.ListPolicyScheduleLayersRow,
 }
 
 func (s *sweep) audit(ctx context.Context, meta map[string]any) {
+	s.auditEvent(ctx, auditEventPolicyFired, meta)
+}
+
+func (s *sweep) auditEvent(ctx context.Context, event string, meta map[string]any) {
 	meta["context"] = s.contextHost
-	if err := store.NewAuditLogsStore(s.d).Record(context.WithoutCancel(ctx), store.AuditEntry{Event: auditEventPolicyFired, Success: true, Metadata: meta}); err != nil {
+	if err := store.NewAuditLogsStore(s.d).Record(context.WithoutCancel(ctx), store.AuditEntry{Event: event, Success: true, Metadata: meta}); err != nil {
 		s.log.Warn("policy scheduler: audit write failed", "error", err)
 	}
 }

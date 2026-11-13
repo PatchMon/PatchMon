@@ -3,6 +3,7 @@ package policysched_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -39,9 +40,25 @@ func (f *fixture) pkg(hostID, name, current, available string) {
 func (f *fixture) finishRuns(status string, hosts ...string) {
 	f.t.Helper()
 	for _, h := range hosts {
-		f.exec(`UPDATE patch_runs SET status = $2, started_at = NOW(), completed_at = NOW() WHERE host_id = $1 AND status IN ('queued', 'scheduled', 'running')`, h, status)
+		f.exec(`UPDATE patch_runs SET status = $2, started_at = LOCALTIMESTAMP - INTERVAL '2 seconds', completed_at = LOCALTIMESTAMP - INTERVAL '1 second'
+		        WHERE host_id = $1 AND status IN ('queued', 'scheduled', 'running')`, h, status)
+		if status == "completed" {
+			f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = $1`, h)
+		}
 	}
 }
+
+func (f *fixture) os(hostID, pm, osType, osVersion string) {
+	f.t.Helper()
+	f.exec(`UPDATE hosts SET package_manager = $2, os_type = $3, os_version = $4 WHERE id = $1`, hostID, pm, osType, osVersion)
+}
+
+func (f *fixture) events(rolloutID, event string) int {
+	f.t.Helper()
+	return f.count(`SELECT count(*) FROM rollout_events WHERE rollout_id = $1 AND event = $2`, rolloutID, event)
+}
+
+var nextDay = window.Add(24 * time.Hour)
 
 func (f *fixture) rollout(policyID string) (string, string, int, string) {
 	f.t.Helper()
@@ -109,12 +126,22 @@ func TestATwoRingRolloutInstallsOnlyTheVersionsRingOneInstalled(t *testing.T) {
 	}
 	f.sweep(window.Add(32*time.Minute), "", "")
 	f.sweep(window.Add(33*time.Minute), "", "")
+	if runs = f.take(); len(runs) != 0 {
+		t.Fatalf("ring 2 must wait for a window that opens after it became current: %+v", runs)
+	}
+	f.sweep(nextDay, "", "")
 	runs = f.take()
-	if len(runs) != 1 || runs[0].HostID != "web1" || strings.Join(runs[0].Packages, ",") != "openssl" || runs[0].PackageVersions["openssl"] != "2" || runs[0].Ring != 2 {
+	end := time.Date(2026, 6, 2, 3, 0, 0, 0, time.UTC)
+	if len(runs) != 1 || runs[0].HostID != "web1" || strings.Join(runs[0].Packages, ",") != "openssl" || runs[0].PackageVersions["openssl"] != "2" || runs[0].Ring != 2 ||
+		runs[0].Deadline == nil || !runs[0].Deadline.Equal(end) {
 		t.Fatalf("ring 2 runs %+v", runs)
 	}
-	if st, _ := f.ringHost(id, "web2"); st != policysched.RingHostSucceeded {
-		t.Errorf("web2 is offered 3, which ring 1 never installed, so it gets nothing: %s", st)
+	var detail string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT detail FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = 'web2'`, id).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := f.ringHost(id, "web2"); st != policysched.RingHostSucceeded || !strings.Contains(detail, "nothing verified") {
+		t.Errorf("web2 is offered 3, which ring 1 never installed, so it gets nothing: %s %q", st, detail)
 	}
 	if n := f.count(`SELECT count(*) FROM rollout_events WHERE rollout_id = $1 AND event = 'versions_held' AND host_id = 'web2'`, id); n != 1 {
 		t.Errorf("versions_held events for web2: %d", n)
@@ -130,7 +157,7 @@ func TestATwoRingRolloutInstallsOnlyTheVersionsRingOneInstalled(t *testing.T) {
 	}
 	f.finishRuns("completed", "web1")
 	f.pkg("web1", "openssl", "2", "2")
-	f.sweep(window.Add(34*time.Minute), "", "")
+	f.sweep(nextDay.Add(time.Minute), "", "")
 	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutCompleted {
 		t.Errorf("after ring 2: %s", status)
 	}
@@ -164,7 +191,7 @@ func TestAFailedHostHaltsAndAnAdminCanResumeSkipOrOverride(t *testing.T) {
 		t.Fatalf("rollout %s %q, notified %v", status, reason, halted)
 	}
 	ps := store.NewPoliciesStore(f.d)
-	if err := ps.ResumeRollout(f.ctx, id, nil); err != nil {
+	if err := ps.ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.take()
@@ -177,29 +204,32 @@ func TestAFailedHostHaltsAndAnAdminCanResumeSkipOrOverride(t *testing.T) {
 	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutHalted {
 		t.Fatalf("second failure: %s", status)
 	}
-	if err := ps.SkipRolloutHost(f.ctx, id, "a", nil); err != nil {
+	if err := ps.SkipRolloutHost(f.ctx, id, "a", 2, nil, nil); !errors.Is(err, store.ErrRolloutRingMoved) {
+		t.Fatalf("skip for the wrong ring: %v", err)
+	}
+	if err := ps.SkipRolloutHost(f.ctx, id, "a", 1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := ps.ResumeRollout(f.ctx, id, nil); err != nil {
+	if err := ps.ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	sweep(window.Add(4 * time.Minute))
 	if _, status, ring, _ := f.rollout("nightly"); status != policysched.RolloutRunning || ring != 2 {
 		t.Fatalf("after skipping a: %s ring %d", status, ring)
 	}
-	sweep(window.Add(5 * time.Minute))
+	sweep(nextDay)
 	if runs := f.take(); len(runs) != 1 || runs[0].HostID != "c" || runs[0].PackageVersions["openssl"] != "2" {
 		t.Fatalf("ring 2 run for c: %+v", runs)
 	}
 	f.finishRuns("failed", "c")
-	sweep(window.Add(6 * time.Minute))
-	if err := ps.OverrideRollout(f.ctx, id, nil, nil); err != nil {
+	sweep(nextDay.Add(time.Minute))
+	if err := ps.OverrideRollout(f.ctx, id, 2, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutCompleted {
 		t.Errorf("override on the last ring completes the rollout: %s", status)
 	}
-	for _, ev := range []string{"halted", "resumed", "host_skipped", "override", "completed"} {
+	for _, ev := range []string{"halted", "resumed", "host_skipped", "override", "completed", "ring_passed", "ring_started"} {
 		if n := f.count(`SELECT count(*) FROM rollout_events WHERE rollout_id = $1 AND event = $2`, id, ev); n == 0 {
 			t.Errorf("no %s event", ev)
 		}
@@ -212,7 +242,11 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 		"no report": func(f *fixture) {
 			f.exec(`UPDATE hosts h SET awaiting_post_patch_report_run_id = r.id FROM patch_runs r WHERE r.host_id = h.id`)
 		},
-		"reboot": func(f *fixture) { f.exec(`UPDATE hosts SET needs_reboot = true`) },
+		"no report since the run": func(f *fixture) { f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP - INTERVAL '1 hour'`) },
+		"reboot":                  func(f *fixture) { f.exec(`UPDATE hosts SET patch_reboot_pending_boot_time = NOW()`) },
+		"failed reboot": func(f *fixture) {
+			f.exec(`INSERT INTO host_reboots (id, host_id, status, source, created_at) VALUES ('rb1', 'a', 'failed', 'policy', LOCALTIMESTAMP)`)
+		},
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -225,7 +259,7 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 			f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
 			sweep := func(at time.Time) {
 				deps := f.deps(at)
-				deps.HostOnline = func(string) bool { return name != "offline" }
+				deps.HostOnline = func(string, string) bool { return name != "offline" }
 				if _, err := policysched.Sweep(f.ctx, f.d, "", "", deps); err != nil {
 					t.Fatal(err)
 				}
@@ -239,7 +273,8 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 			}
 			sweep(window.Add(policysched.DefaultRingWait + time.Minute))
 			_, status, _, reason := f.rollout("nightly")
-			want := map[string]string{"offline": "offline", "no report": "no inventory report", "reboot": "reboot is pending"}[name]
+			want := map[string]string{"offline": "offline", "no report": "no inventory report", "no report since the run": "no inventory report",
+				"reboot": "reboot is pending", "failed reboot": "reboot failed"}[name]
 			if status != policysched.RolloutHalted || !strings.Contains(reason, want) {
 				t.Errorf("after the ring's wait: %s %q, want %q", status, reason, want)
 			}
@@ -326,13 +361,350 @@ func TestOnAvailableStartsARolloutWhenARingHostHasNewUpdates(t *testing.T) {
 		t.Errorf("a has nothing pending, so ring 1 has nothing to install there: %s", st)
 	}
 	f.sweep(window.Add(2*time.Minute), "", "")
-	if st, _ := f.ringHost(id, "b"); st != policysched.RingHostSkipped {
-		t.Errorf("ring 1 verified nothing, so b gets nothing: %s", st)
+	if st, _ := f.ringHost(id, "b"); st != policysched.RingHostSucceeded {
+		t.Errorf("a has no openssl, so ring 1 verified none for b: %s", st)
+	}
+	if n := f.events(id, "not_verified"); n != 1 {
+		t.Errorf("not_verified events %d", n)
 	}
 	if n := f.count(`SELECT count(*) FROM patch_runs`); n != 0 {
 		t.Errorf("runs %d", n)
 	}
 	if n := f.count(`SELECT count(*) FROM rollouts`); n != 1 {
 		t.Errorf("rollouts %d", n)
+	}
+}
+
+func TestMajorReleaseIgnoresWhatPatchingChanges(t *testing.T) {
+	for _, c := range []struct{ osType, version, want string }{
+		{"Rocky Linux", "9.3 (Blue Onyx)", "9"},
+		{"Rocky Linux", "9.8 (Blue Onyx)", "9"},
+		{"AlmaLinux", "9.4 (Seafoam Ocelot)", "9"},
+		{"Red Hat Enterprise Linux", "9.4 (Plow)", "9"},
+		{"Red Hat Enterprise Linux", "10.0 (Coughlan)", "10"},
+		{"Fedora Linux", "40 (Server Edition)", "40"},
+		{"Debian GNU/Linux", "12 (bookworm)", "12"},
+		{"Ubuntu", "22.04.4 LTS (Jammy Jellyfish)", "22.04"},
+		{"Ubuntu", "22.04.5 LTS (Jammy Jellyfish)", "22.04"},
+		{"Ubuntu", "24.04.1 LTS (Noble Numbat)", "24.04"},
+		{"Ubuntu", "24.04.3 LTS (Noble Numbat)", "24.04"},
+		{"Pop!_OS", "22.04 LTS", "22.04"},
+		{"SLES", "15-SP5", "15-sp5"},
+		{"SLES", "15-SP6", "15-sp6"},
+		{"openSUSE Leap", "15.6", "15.6"},
+		{"openSUSE Tumbleweed", "20241010", "rolling"},
+		{"Arch Linux", "rolling", "rolling"},
+		{"Alpine Linux", "3.20.3", "3.20"},
+		{"Alpine Linux", "3.20.6", "3.20"},
+		{"Alpine Linux", "3.21.0", "3.21"},
+		{"FreeBSD", "14.1-RELEASE-p5", "14"},
+		{"FreeBSD", "14.2-RELEASE", "14"},
+		{"macOS", "14.5", "14"},
+		{"Windows", "Server 2022 (21H2)", "2022"},
+		{"Windows", "10.0.19045.4529 Build 19045.4529", "10.0.19045"},
+		{"linux", "Unknown", ""},
+	} {
+		if got := policysched.MajorRelease(c.osType, c.version); got != c.want {
+			t.Errorf("MajorRelease(%q, %q) = %q, want %q", c.osType, c.version, got, c.want)
+		}
+	}
+	dnf := "dnf"
+	if a, b := policysched.Platform(&dnf, "Rocky Linux", "9.3 (Blue Onyx)"), policysched.Platform(&dnf, "Rocky Linux", "9.8 (Blue Onyx)"); a != b || a != "dnf|rocky linux|9" {
+		t.Errorf("platform changed with a point release: %q %q", a, b)
+	}
+}
+
+func TestAPointReleaseInRingOneStillVerifiesRingTwo(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"canary", "web"} {
+		f.host(h, "")
+		f.os(h, "dnf", "Rocky Linux", "9.3 (Blue Onyx)")
+		f.pkg(h, "openssl", "1:3.0.7-24.el9", "1:3.0.7-27.el9")
+	}
+	f.policy("nightly", ringedNightly, "canary", "web")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"canary"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"web"}]`)
+	f.sweep(window, "", "")
+	id, _, _, _ := f.rollout("nightly")
+	var platform string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT platform FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = 'canary'`, id).Scan(&platform); err != nil || platform != "dnf|rocky linux|9" {
+		t.Fatalf("platform recorded before the run: %q %v", platform, err)
+	}
+	f.finishRuns("completed", "canary")
+	f.os("canary", "dnf", "Rocky Linux", "9.8 (Blue Onyx)")
+	f.pkg("canary", "openssl", "1:3.0.7-27.el9", "1:3.0.7-27.el9")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.take()
+	f.sweep(nextDay, "", "")
+	runs := f.take()
+	if len(runs) != 1 || runs[0].HostID != "web" || runs[0].PackageVersions["openssl"] != "1:3.0.7-27.el9" {
+		t.Fatalf("ring 2 after ring 1 moved to 9.8: %+v", runs)
+	}
+}
+
+func TestAnUpToDateRingOneHostVerifiesWhatItHasInstalled(t *testing.T) {
+	f := newFixture(t)
+	f.host("canary", "")
+	f.host("web", "")
+	f.pkg("canary", "openssl", "2", "2")
+	f.pkg("canary", "curl", "8", "8")
+	f.pkg("web", "openssl", "1", "2")
+	f.pkg("web", "zlib", "1", "2")
+	f.policy("nightly", ringedNightly, "canary", "web")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"canary"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"web"}]`)
+	f.sweep(window, "", "")
+	id, _, _, _ := f.rollout("nightly")
+	if st, _ := f.ringHost(id, "canary"); st != policysched.RingHostSucceeded {
+		t.Fatalf("canary has nothing to install: %s", st)
+	}
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(nextDay, "", "")
+	runs := f.take()
+	if len(runs) != 1 || runs[0].HostID != "web" || strings.Join(runs[0].Packages, ",") != "openssl" || runs[0].PackageVersions["openssl"] != "2" {
+		t.Fatalf("web installs only the openssl canary runs: %+v", runs)
+	}
+	if n := f.events(id, "not_verified"); n != 1 {
+		t.Errorf("zlib was never verified, one not_verified event: %d", n)
+	}
+	f.sweep(nextDay.Add(time.Minute), "", "")
+	if n := f.events(id, "not_verified"); n != 1 {
+		t.Errorf("not_verified must be recorded once per host per ring: %d", n)
+	}
+}
+
+func TestApproveFirstRingsFollowTheApprovedRun(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.host("b", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.policy("nightly", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","approval":"approve_first"}}`, "a", "b")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	runs := f.take()
+	if len(runs) != 1 || !runs[0].PendingApproval {
+		t.Fatalf("ring 1 run %+v", runs)
+	}
+	val := runs[0].RunID
+	f.exec(`UPDATE patch_runs SET status = 'approved' WHERE id = $1`, val)
+	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, validation_run_id, policy_snapshot, started_at, updated_at)
+	        VALUES ('approved-run', 'a', 'j', 'patch_all', 'running', $1, (SELECT policy_snapshot FROM patch_runs WHERE id = $1), LOCALTIMESTAMP, NOW())`, val)
+	f.sweep(window.Add(time.Minute), "", "")
+	id, status, ring, _ := f.rollout("nightly")
+	var tracked string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT patch_run_id FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = 'a'`, id).Scan(&tracked); err != nil || tracked != "approved-run" {
+		t.Fatalf("the ring host must follow the approved run: %q %v", tracked, err)
+	}
+	if status != policysched.RolloutRunning || ring != 1 {
+		t.Fatalf("still running: %s %d", status, ring)
+	}
+	f.exec(`UPDATE patch_runs SET status = 'completed', completed_at = LOCALTIMESTAMP - INTERVAL '1 second' WHERE id = 'approved-run'`)
+	f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP, awaiting_post_patch_report_run_id = 'approved-run' WHERE id = 'a'`)
+	f.sweep(window.Add(2*time.Minute), "", "")
+	if _, _, ring, _ := f.rollout("nightly"); ring != 1 {
+		t.Fatal("the awaiting marker of the approved run must hold the ring")
+	}
+	f.exec(`UPDATE hosts SET awaiting_post_patch_report_run_id = NULL WHERE id = 'a'`)
+	f.sweep(window.Add(3*time.Minute), "", "")
+	if _, _, ring, _ := f.rollout("nightly"); ring != 2 {
+		t.Errorf("after the approved run finished and reported: ring %d", ring)
+	}
+}
+
+func TestAFailedStartIsTriedAgainInTheSameWindow(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.policy("nightly", ringedNightly, "a")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.exec(`CREATE FUNCTION fail_ring_host() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$ LANGUAGE plpgsql`)
+	f.exec(`CREATE TRIGGER fail_ring_host BEFORE INSERT ON rollout_ring_hosts FOR EACH ROW EXECUTE FUNCTION fail_ring_host()`)
+	if res := f.sweep(window, "", ""); res.Failures == 0 {
+		t.Fatal("the injected failure was not hit")
+	}
+	if n := f.count(`SELECT count(*) FROM rollouts`) + f.count(`SELECT count(*) FROM policy_fires`); n != 0 {
+		t.Fatalf("a failed start left %d rows", n)
+	}
+	f.exec(`DROP TRIGGER fail_ring_host ON rollout_ring_hosts`)
+	f.sweep(window.Add(time.Minute), "", "")
+	if n := f.count(`SELECT count(*) FROM rollouts`); n != 1 {
+		t.Fatalf("the next sweep must start the rollout: %d", n)
+	}
+	if runs := f.take(); len(runs) != 1 {
+		t.Errorf("runs %+v", runs)
+	}
+}
+
+func TestLaterRingsSkipHostsThatCannotTakeSelectedPackages(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "arch", "tw", "odd"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.os("arch", "pacman", "Arch Linux", "rolling")
+	f.os("tw", "zypper", "openSUSE Tumbleweed", "20241010")
+	f.policy("nightly", ringedNightly, "a", "arch", "tw", "odd")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"arch"},{"type":"host","id":"tw"},{"type":"host","id":"odd"}]`)
+	f.fail = func(r policysched.Run) error {
+		if r.HostID == "odd" {
+			return &policysched.RefusedError{Reason: "cannot take selected packages", Structural: true}
+		}
+		return nil
+	}
+	f.sweep(window, "", "")
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(nextDay, "", "")
+	f.sweep(nextDay.Add(time.Minute), "", "")
+	id, status, _, reason := f.rollout("nightly")
+	if status != policysched.RolloutCompleted {
+		t.Fatalf("structural refusals in ring 2 must skip, not halt: %s %q", status, reason)
+	}
+	for _, h := range []string{"arch", "tw", "odd"} {
+		if st, _ := f.ringHost(id, h); st != policysched.RingHostSkipped {
+			t.Errorf("%s: %s", h, st)
+		}
+	}
+	if n := f.count(`SELECT count(*) FROM patch_runs WHERE host_id IN ('arch', 'tw')`); n != 0 {
+		t.Errorf("runs for hosts that cannot take them: %d", n)
+	}
+}
+
+func TestOnAvailableRingsUseTheDelayAndDispatchWait(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.host("b", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.pkg("b", "openssl", "1", "2")
+	f.policy("avail", `{"version":1,"schedule":{"trigger":"on_available_delay","delay_minutes":30}}`, "a", "b")
+	f.ring("avail", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("avail", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	runs := f.take()
+	if len(runs) != 1 || runs[0].Delay != 30*time.Minute || runs[0].Deadline != nil || runs[0].DispatchWait != policysched.DefaultDispatchWait {
+		t.Fatalf("ring 1 %+v", runs)
+	}
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(window.Add(2*time.Minute), "", "")
+	runs = f.take()
+	if len(runs) != 1 || runs[0].HostID != "b" || runs[0].Delay != 30*time.Minute || runs[0].Deadline != nil {
+		t.Fatalf("ring 2 starts once ring 1 passed, with the same delay: %+v", runs)
+	}
+}
+
+func TestResumeAfterATimeoutRetriesRunsThatEndedBadly(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.host("b", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.pkg("b", "openssl", "1", "2")
+	f.policy("nightly", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","max_concurrent":5}}`, "a", "b")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"},{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	f.take()
+	f.finishRuns("completed", "a")
+	f.sweep(window.Add(policysched.DefaultRingWait+time.Minute), "", "")
+	id, status, _, reason := f.rollout("nightly")
+	if status != policysched.RolloutHalted || !strings.Contains(reason, "did not pass") {
+		t.Fatalf("timeout halt: %s %q", status, reason)
+	}
+	f.exec(`UPDATE patch_runs SET status = 'timed_out', completed_at = LOCALTIMESTAMP WHERE host_id = 'b'`)
+	if err := store.NewPoliciesStore(f.d).ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := f.ringHost(id, "b"); st != policysched.RingHostPending {
+		t.Fatalf("b's run timed out while the rollout was halted; resume must retry it: %s", st)
+	}
+	f.sweep(window.Add(3*time.Hour), "", "")
+	if runs := f.take(); len(runs) != 0 {
+		t.Fatalf("no window is open: %+v", runs)
+	}
+	f.sweep(nextDay, "", "")
+	runs := f.take()
+	if len(runs) != 1 || runs[0].HostID != "b" || runs[0].Deadline == nil || !runs[0].Deadline.Equal(time.Date(2026, 6, 2, 3, 0, 0, 0, time.UTC)) {
+		t.Fatalf("b in the next window with its deadline: %+v", runs)
+	}
+	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutRunning {
+		t.Errorf("the wait restarts in the new window: %s", status)
+	}
+}
+
+func TestALaterRingHostThatInstalledOtherVersionsFails(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.host("b", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.pkg("b", "openssl", "1", "2")
+	f.policy("nightly", ringedNightly, "a", "b")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(nextDay, "", "")
+	f.finishRuns("completed", "b")
+	f.pkg("b", "openssl", "3", "3")
+	f.sweep(nextDay.Add(time.Minute), "", "")
+	_, status, _, reason := f.rollout("nightly")
+	if status != policysched.RolloutHalted || !strings.Contains(reason, "openssl 3 installed instead of the verified 2") {
+		t.Errorf("a mismatched install must fail the host: %s %q", status, reason)
+	}
+}
+
+func TestRingSoakAndWaitAreFixedWhenTheRolloutStarts(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.host("b", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.policy("nightly", ringedNightly, "a", "b")
+	f.ring("nightly", 1, 30, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	f.exec(`UPDATE rollout_rings SET soak_minutes = 0, wait_minutes = 1 WHERE policy_id = 'nightly'`)
+	f.sweep(window.Add(5*time.Minute), "", "")
+	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutRunning {
+		t.Fatalf("a ring edit must not shorten the running ring's wait: %s", status)
+	}
+	f.finishRuns("completed", "a")
+	f.sweep(window.Add(6*time.Minute), "", "")
+	if _, status, ring, _ := f.rollout("nightly"); status != policysched.RolloutSoaking || ring != 1 {
+		t.Errorf("the soak of 30 minutes still applies: %s %d", status, ring)
+	}
+}
+
+func TestOnlyTheLatestRebootSinceTheRunCounts(t *testing.T) {
+	for name, c := range map[string]struct {
+		settings, setup string
+		passes          bool
+	}{
+		"failed then rebooted": {ringedNightly, `INSERT INTO host_reboots (id, host_id, status, source, created_at) VALUES
+			('r1', 'a', 'failed', 'policy', LOCALTIMESTAMP - INTERVAL '1 second'), ('r2', 'a', 'completed', 'manual', LOCALTIMESTAMP)`, true},
+		"needs a reboot, never reboots": {`{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC"},"reboot":{"reboot_policy":"never"}}`,
+			`UPDATE hosts SET needs_reboot = true`, true},
+		"needs a reboot, reboots if required": {`{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC"},"reboot":{"reboot_policy":"if_required"}}`,
+			`UPDATE hosts SET needs_reboot = true`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.host("a", "")
+			f.host("b", "")
+			f.pkg("a", "openssl", "1", "2")
+			f.policy("nightly", c.settings, "a", "b")
+			f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+			f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+			f.sweep(window, "", "")
+			f.finishRuns("completed", "a")
+			f.exec(c.setup)
+			f.sweep(window.Add(time.Minute), "", "")
+			if _, _, ring, _ := f.rollout("nightly"); (ring == 2) != c.passes {
+				t.Errorf("ring %d, want passed %v", ring, c.passes)
+			}
+		})
 	}
 }

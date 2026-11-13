@@ -410,11 +410,6 @@ UPDATE patch_runs
 SET policy_snapshot = COALESCE(policy_snapshot, '{}'::jsonb) || jsonb_build_object('run_options_ignored', sqlc.arg('reason')::text), updated_at = NOW()
 WHERE id = sqlc.arg('id');
 
--- name: MarkPackageVersionsIgnored :exec
-UPDATE patch_runs
-SET policy_snapshot = COALESCE(policy_snapshot, '{}'::jsonb) || jsonb_build_object('package_versions_ignored', sqlc.arg('reason')::text), updated_at = NOW()
-WHERE id = sqlc.arg('id');
-
 -- name: ClearRunOptionsIgnored :exec
 UPDATE patch_runs SET policy_snapshot = policy_snapshot - 'run_options_ignored'
 WHERE id = sqlc.arg('id') AND policy_snapshot ? 'run_options_ignored';

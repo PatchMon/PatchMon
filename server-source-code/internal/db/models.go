@@ -850,6 +850,8 @@ type Rollout struct {
 	RingStartedAt pgtype.Timestamp `json:"ring_started_at"`
 	SoakUntil     pgtype.Timestamp `json:"soak_until"`
 	HaltedReason  *string          `json:"halted_reason"`
+	Rings         []byte           `json:"rings"`
+	RingWindowAt  pgtype.Timestamp `json:"ring_window_at"`
 }
 
 type RolloutEvent struct {

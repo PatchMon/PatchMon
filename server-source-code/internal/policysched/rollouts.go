@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -24,6 +27,7 @@ const (
 	RolloutSoaking   = "soaking"
 	RolloutHalted    = "halted"
 	RolloutCompleted = "completed"
+	RolloutCancelled = "cancelled"
 
 	RingHostPending   = "pending"
 	RingHostRunning   = "running"
@@ -32,9 +36,20 @@ const (
 	RingHostSkipped   = "skipped"
 )
 
-// PackageSet holds the versions ring 1 installed, by platform (package manager, OS and OS version)
-// then package name.
+const auditEventRolloutAdvanced = "rollout_advanced"
+
+const maxEventItems = 200
+
+// PackageSet holds the versions ring 1's hosts have installed, by platform (package manager, OS and
+// major release) then package name.
 type PackageSet map[string]map[string]string
+
+// RingSnapshot is a ring's soak and wait as they were when the rollout started.
+type RingSnapshot struct {
+	Ordinal     int32  `json:"ordinal"`
+	SoakMinutes int32  `json:"soak_minutes"`
+	WaitMinutes *int32 `json:"wait_minutes"`
+}
 
 // Platform is the key a host's verified versions are kept under.
 func Platform(packageManager *string, osType, osVersion string) string {
@@ -42,34 +57,90 @@ func Platform(packageManager *string, osType, osVersion string) string {
 	if packageManager != nil {
 		pm = *packageManager
 	}
-	return pm + "|" + osType + "|" + osVersion
+	return pm + "|" + strings.ToLower(strings.TrimSpace(osType)) + "|" + MajorRelease(osType, osVersion)
+}
+
+var (
+	slesServicePack = regexp.MustCompile(`(?i)^(\d+)[- ]?SP(\d+)`)
+	versionNumbers  = regexp.MustCompile(`(\d+)(?:\.(\d+))?(?:\.(\d+))?`)
+	rollingDate     = regexp.MustCompile(`^\d{8}$`)
+)
+
+// MajorRelease is the part of an OS version that patching does not change, such as 9 for Rocky 9.3,
+// 24.04 for Ubuntu 24.04.1, 3.20 for Alpine 3.20.3 and 15-sp5 for SLES 15-SP5.
+func MajorRelease(osType, osVersion string) string {
+	t := strings.ToLower(osType)
+	v := strings.TrimSpace(osVersion)
+	lv := strings.ToLower(v)
+	switch {
+	case lv == "" || lv == "unknown":
+		return ""
+	case lv == "rolling" || rollingDate.MatchString(lv) || strings.Contains(t, "tumbleweed") || strings.Contains(t, "slowroll") ||
+		strings.Contains(t, "arch") || strings.Contains(t, "manjaro") || strings.Contains(t, "gentoo"):
+		return "rolling"
+	}
+	if m := slesServicePack.FindStringSubmatch(v); m != nil {
+		return m[1] + "-sp" + m[2]
+	}
+	m := versionNumbers.FindStringSubmatch(v)
+	if m == nil {
+		return lv
+	}
+	switch {
+	case strings.Contains(t, "windows"):
+		if strings.HasPrefix(lv, "server ") {
+			return m[1]
+		}
+		if m[3] != "" {
+			return m[1] + "." + m[2] + "." + m[3]
+		}
+	case m[2] != "" && (ubuntuLike(t) || strings.Contains(t, "alpine") || strings.Contains(t, "leap")):
+		return m[1] + "." + m[2]
+	}
+	return m[1]
+}
+
+func ubuntuLike(osType string) bool {
+	for _, n := range []string{"ubuntu", "pop!_os", "mint", "elementary", "zorin", "neon"} {
+		if strings.Contains(osType, n) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *sweep) event(ctx context.Context, rolloutID, event string, hostID *string, detail map[string]any) {
-	var raw []byte
-	if detail != nil {
-		raw, _ = json.Marshal(detail)
-	}
-	if err := s.q.InsertRolloutEvent(context.WithoutCancel(ctx), db.InsertRolloutEventParams{ID: uuid.NewString(), RolloutID: rolloutID, Event: event, HostID: hostID, Detail: raw}); err != nil {
+	if err := insertEvent(context.WithoutCancel(ctx), s.q, rolloutID, event, hostID, detail); err != nil {
 		s.log.Warn("policy scheduler: could not record a rollout event", "rollout_id", rolloutID, "event", event, "error", err)
 	}
 }
 
-// startRollout starts a rollout when the policy's trigger fires and no rollout of it is active.
+func insertEvent(ctx context.Context, q *db.Queries, rolloutID, event string, hostID *string, detail map[string]any) error {
+	var raw []byte
+	if detail != nil {
+		raw, _ = json.Marshal(detail)
+	}
+	return q.InsertRolloutEvent(ctx, db.InsertRolloutEventParams{ID: uuid.NewString(), RolloutID: rolloutID, Event: event, HostID: hostID, Detail: raw})
+}
+
+// hostEvent records event for a host at most once per ring of the rollout.
+func (s *sweep) hostEvent(ctx context.Context, r db.Rollout, hostID, event string, detail map[string]any) {
+	seen, err := s.q.HasRolloutHostEvent(ctx, db.HasRolloutHostEventParams{RolloutID: r.ID, Event: event, HostID: &hostID, Ring: fmt.Sprint(r.CurrentRing)})
+	if err != nil || seen {
+		return
+	}
+	detail["ring"] = r.CurrentRing
+	s.event(ctx, r.ID, event, &hostID, detail)
+}
+
+// startRollout starts a rollout when the policy's trigger fires and no rollout of it is active. The fire,
+// the rollout and its hosts are written together, so a start that fails is tried again by the next sweep.
 func (s *sweep) startRollout(ctx context.Context, rp *ringPolicy, updates map[string]db.ListHostUpdateFingerprintsRow) error {
 	trigger, ref := "", ""
 	var fireAt *time.Time
 	var due []target
 	switch {
 	case rp.fireAt != nil:
-		n, err := s.q.InsertPolicyFire(ctx, db.InsertPolicyFireParams{PolicyID: rp.id, FireAt: pgtime.From(*rp.fireAt)})
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return nil
-		}
-		s.res.Fired++
 		trigger, ref, fireAt = "recurring", rp.fireAt.UTC().Format(time.RFC3339), rp.fireAt
 	case len(rp.available) > 0:
 		for _, t := range rp.available {
@@ -84,28 +155,59 @@ func (s *sweep) startRollout(ctx context.Context, rp *ringPolicy, updates map[st
 	default:
 		return nil
 	}
-	active, err := s.q.GetActiveRolloutForPolicy(ctx, &rp.id)
-	switch {
-	case err == nil:
-		if trigger == "recurring" {
-			s.event(ctx, active.ID, "trigger_skipped", nil, map[string]any{"trigger": trigger, "fire_at": ref})
-			s.audit(ctx, map[string]any{"policy_id": rp.id, "trigger": trigger, "rollout_skipped": active.ID, "fire_at": ref})
-		} else if seen, _ := s.q.HasRolloutEvent(ctx, db.HasRolloutEventParams{RolloutID: active.ID, Event: "trigger_skipped"}); !seen {
-			s.event(ctx, active.ID, "trigger_skipped", nil, map[string]any{"trigger": trigger})
-		}
-		return nil
-	case !errors.Is(err, pgx.ErrNoRows):
-		return err
-	}
-	id := uuid.NewString()
 	tx, err := s.d.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	q := s.q.WithTx(tx)
+	if fireAt != nil {
+		n, err := q.InsertPolicyFire(ctx, db.InsertPolicyFireParams{PolicyID: rp.id, FireAt: pgtime.From(*fireAt)})
+		if err != nil || n == 0 {
+			return err
+		}
+	}
+	active, err := q.GetActiveRolloutForPolicy(ctx, &rp.id)
+	switch {
+	case err == nil:
+		if fireAt == nil {
+			if seen, err := q.HasRolloutEvent(ctx, db.HasRolloutEventParams{RolloutID: active.ID, Event: "trigger_skipped"}); err != nil || seen {
+				return err
+			}
+		}
+		detail := map[string]any{"trigger": trigger}
+		if fireAt != nil {
+			detail["fire_at"] = ref
+		}
+		if err := insertEvent(ctx, q, active.ID, "trigger_skipped", nil, detail); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		if fireAt != nil {
+			s.res.Fired++
+			s.audit(ctx, map[string]any{"policy_id": rp.id, "trigger": trigger, "rollout_skipped": active.ID, "fire_at": ref})
+		}
+		return nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	rings, err := q.ListPolicyRings(ctx, rp.id)
+	if err != nil {
+		return err
+	}
+	snap := make([]RingSnapshot, 0, len(rings))
+	for _, rg := range rings {
+		snap = append(snap, RingSnapshot{Ordinal: rg.Ordinal, SoakMinutes: rg.SoakMinutes, WaitMinutes: rg.WaitMinutes})
+	}
+	snapJSON, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	id := uuid.NewString()
 	n, err := q.StartRollout(ctx, db.StartRolloutParams{ID: id, PolicyID: &rp.id, PolicyName: rp.name, Trigger: &trigger, FireAt: pgtime.FromPtr(fireAt),
-		TriggerRef: &ref, Now: pgtime.From(s.now)})
+		TriggerRef: &ref, Now: pgtime.From(s.now), Rings: snapJSON})
 	if err != nil || n == 0 {
 		return err
 	}
@@ -118,7 +220,7 @@ func (s *sweep) startRollout(ctx context.Context, rp *ringPolicy, updates map[st
 		fp := ringFingerprint(t, updates[t.row.HostID])
 		if _, err := q.ClaimPolicyHostTrigger(ctx, db.ClaimPolicyHostTriggerParams{HostID: t.row.HostID, PolicyID: rp.id, Fingerprint: fp, Now: pgtime.From(s.now),
 			SeenFingerprint: t.row.TriggerFingerprint, SeenAttemptedAt: t.row.TriggerAttemptedAt}); err != nil {
-			s.log.Warn("policy scheduler: could not record a rollout trigger", "host_id", t.row.HostID, "error", err)
+			return err
 		}
 	}
 	members, err := q.ListRingTargetHosts(ctx, []string{rp.id})
@@ -147,6 +249,9 @@ func (s *sweep) startRollout(ctx context.Context, rp *ringPolicy, updates map[st
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
+	}
+	if fireAt != nil {
+		s.res.Fired++
 	}
 	counts := map[string]int{}
 	for r, c := range perRing {
@@ -179,11 +284,11 @@ func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPoli
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		var hosts map[string]target
-		if r.PolicyID != nil && ringed[*r.PolicyID] != nil {
-			hosts = ringed[*r.PolicyID].hosts
+		var rp *ringPolicy
+		if r.PolicyID != nil {
+			rp = ringed[*r.PolicyID]
 		}
-		if err := s.advance(ctx, r, hosts); err != nil {
+		if err := s.advance(ctx, r, rp); err != nil {
 			s.log.Warn("policy scheduler: could not advance a rollout", "rollout_id", r.ID, "error", err)
 			s.res.Failures++
 		}
@@ -191,12 +296,64 @@ func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPoli
 	return nil
 }
 
-func (s *sweep) advance(ctx context.Context, r db.Rollout, hosts map[string]target) error {
+// ringTiming is when the current ring may dispatch runs and when it halts for not passing its gate.
+type ringTiming struct {
+	dispatch    bool
+	runDeadline *time.Time
+	halts       bool
+	haltAt      time.Time
+	wait        time.Duration
+}
+
+// timing: a recurring ring dispatches only in a window of its policy, a later ring in one that opened
+// after the ring became current; its wait counts from that window. Other triggers dispatch at once.
+func (s *sweep) timing(ctx context.Context, r db.Rollout, rp *ringPolicy) (ringTiming, error) {
+	tm := ringTiming{wait: ringWait(r, s.liveRings(ctx, r))}
+	started := s.now
+	if r.RingStartedAt.Valid {
+		started = r.RingStartedAt.Time
+	}
+	if rp == nil || rp.sched.Trigger != "recurring" {
+		tm.dispatch, tm.halts, tm.haltAt = true, true, started.Add(tm.wait)
+		return tm, nil
+	}
+	window := r.RingWindowAt
+	at, open := policyWindow(rp, s.now)
+	eligible := open && ((window.Valid && !at.Before(window.Time)) || (!window.Valid && !at.Before(started)))
+	if eligible && (!window.Valid || at.After(window.Time)) {
+		n, err := s.q.SetRolloutRingWindow(ctx, db.SetRolloutRingWindowParams{WindowAt: pgtime.From(at), ID: r.ID, Ring: r.CurrentRing})
+		if err != nil {
+			return tm, err
+		}
+		if n > 0 {
+			window = pgtime.From(at)
+		}
+	}
+	if eligible {
+		end := at.Add(windowLength(rp.sched))
+		tm.dispatch, tm.runDeadline = true, &end
+	}
+	if window.Valid {
+		tm.halts, tm.haltAt = true, window.Time.Add(tm.wait)
+		if started.After(window.Time) {
+			tm.haltAt = started.Add(tm.wait)
+		}
+	}
+	return tm, nil
+}
+
+func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error {
 	if r.Status == RolloutSoaking {
 		if r.SoakUntil.Valid && s.now.Before(r.SoakUntil.Time) {
 			return nil
 		}
-		return s.nextRing(ctx, r, RolloutSoaking, nil)
+		return s.nextRing(ctx, r, RolloutSoaking, nil, false)
+	}
+	if !r.RingStartedAt.Valid {
+		if _, err := s.q.SetRolloutRingStarted(ctx, db.SetRolloutRingStartedParams{Now: pgtime.From(s.now), ID: r.ID, Ring: r.CurrentRing}); err != nil {
+			return err
+		}
+		r.RingStartedAt = pgtime.From(s.now)
 	}
 	ring := r.CurrentRing
 	rows, err := s.q.ListRolloutRingHosts(ctx, db.ListRolloutRingHostsParams{RolloutID: r.ID, RingOrdinal: &ring})
@@ -204,12 +361,15 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, hosts map[string]targ
 		return err
 	}
 	if len(rows) == 0 {
-		return s.nextRing(ctx, r, RolloutRunning, nil)
+		return s.nextRing(ctx, r, RolloutRunning, nil, false)
 	}
-	wait := s.ringWait(ctx, r, ring)
-	deadline := s.now.Add(wait)
-	if r.RingStartedAt.Valid {
-		deadline = r.RingStartedAt.Time.Add(wait)
+	tm, err := s.timing(ctx, r, rp)
+	if err != nil {
+		return err
+	}
+	var hosts map[string]target
+	if rp != nil {
+		hosts = rp.hosts
 	}
 	var set PackageSet
 	if ring > 1 && len(r.PackageSet) > 0 {
@@ -218,11 +378,20 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, hosts map[string]targ
 	batch := batchID("rollout", r.ID+"|"+fmt.Sprint(ring), time.Time{})
 	room := -1
 	made := 0
-	var failed []string
-	var waiting []string
-	done := 0
+	var failed, waiting []string
+	done, forWindow := 0, 0
 	for _, h := range rows {
 		hostID := h.HostID
+		if h.RunID != "" && h.PatchRunID != nil && h.RunID != *h.PatchRunID {
+			if _, err := s.q.SetRolloutHostRun(ctx, db.SetRolloutHostRunParams{RunID: &h.RunID, ID: h.ID, FromRunID: h.PatchRunID}); err != nil {
+				return err
+			}
+		}
+		t, inPolicy := hosts[hostID]
+		rebootPolicy := ""
+		if inPolicy {
+			rebootPolicy = t.run.RebootPolicy
+		}
 		switch h.Status {
 		case RingHostSkipped:
 			done++
@@ -231,11 +400,18 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, hosts map[string]targ
 			failed = append(failed, fmt.Sprintf("%s: %s", hostID, deref(h.Detail)))
 			continue
 		case RingHostSucceeded:
-			if why := s.gate(h); why != "" {
-				waiting = append(waiting, hostID+": "+why)
-				continue
+			ok, why, err := s.settled(ctx, r, h, rebootPolicy)
+			if err != nil {
+				return err
 			}
-			done++
+			switch {
+			case ok:
+				done++
+			case why.failed:
+				failed = append(failed, hostID+": "+why.text)
+			default:
+				waiting = append(waiting, hostID+": "+why.text)
+			}
 			continue
 		}
 		if h.Status == RingHostRunning && h.RunStatus != "" {
@@ -244,10 +420,17 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, hosts map[string]targ
 				if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostSucceeded, FromStatus: RingHostRunning}); err != nil {
 					return err
 				}
-				if why := s.gate(h); why != "" {
-					waiting = append(waiting, hostID+": "+why)
-				} else {
+				ok, why, err := s.settled(ctx, r, h, rebootPolicy)
+				if err != nil {
+					return err
+				}
+				switch {
+				case ok:
 					done++
+				case why.failed:
+					failed = append(failed, hostID+": "+why.text)
+				default:
+					waiting = append(waiting, hostID+": "+why.text)
 				}
 			case "failed", "timed_out", "cancelled", "skipped":
 				d := "patch run " + h.RunStatus
@@ -260,14 +443,18 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, hosts map[string]targ
 			}
 			continue
 		}
-		t, ok := hosts[hostID]
-		if !ok {
+		if !inPolicy {
 			d := "the host is no longer under this policy"
 			if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostSkipped, FromStatus: h.Status, Detail: &d}); err != nil {
 				return err
 			}
-			s.event(ctx, r.ID, "host_skipped", &hostID, map[string]any{"reason": d})
+			s.event(ctx, r.ID, "host_skipped", &hostID, map[string]any{"reason": d, "ring": ring})
 			done++
+			continue
+		}
+		if !tm.dispatch {
+			forWindow++
+			waiting = append(waiting, hostID+": waiting for the policy's next window")
 			continue
 		}
 		if room < 0 {
@@ -279,7 +466,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, hosts map[string]targ
 			waiting = append(waiting, hostID+": waiting for a slot in the ring's batch")
 			continue
 		}
-		outcome, err := s.ringRun(ctx, r, h, t, set, batch, made, deadline)
+		outcome, err := s.ringRun(ctx, r, h, t, set, batch, made, tm.runDeadline)
 		if err != nil {
 			return err
 		}
@@ -300,66 +487,155 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, hosts map[string]targ
 		return s.halt(ctx, r, "a host in ring "+fmt.Sprint(ring)+" failed: "+strings.Join(failed, "; "))
 	case done == len(rows):
 		return s.ringPassed(ctx, r)
-	case !s.now.Before(deadline):
+	case tm.halts && !s.now.Before(tm.haltAt) && forWindow == 0:
 		sort.Strings(waiting)
-		return s.halt(ctx, r, fmt.Sprintf("ring %d did not pass within %s: %s", ring, wait, strings.Join(waiting, "; ")))
+		return s.halt(ctx, r, fmt.Sprintf("ring %d did not pass within %s: %s", ring, tm.wait, strings.Join(waiting, "; ")))
 	}
 	return nil
 }
 
-func (s *sweep) ringWait(ctx context.Context, r db.Rollout, ring int32) time.Duration {
+func policyWindow(rp *ringPolicy, now time.Time) (time.Time, bool) {
+	return policy.OpenWindow(rp.sched, now, rp.loc)
+}
+
+func (s *sweep) liveRings(ctx context.Context, r db.Rollout) []RingSnapshot {
+	var snap []RingSnapshot
+	if len(r.Rings) > 0 && json.Unmarshal(r.Rings, &snap) == nil {
+		return snap
+	}
 	if r.PolicyID == nil {
-		return DefaultRingWait
+		return nil
 	}
 	rings, err := s.q.ListPolicyRings(ctx, *r.PolicyID)
 	if err != nil {
-		return DefaultRingWait
+		return nil
 	}
 	for _, rg := range rings {
-		if rg.Ordinal == ring && rg.WaitMinutes != nil && *rg.WaitMinutes > 0 {
+		snap = append(snap, RingSnapshot{Ordinal: rg.Ordinal, SoakMinutes: rg.SoakMinutes, WaitMinutes: rg.WaitMinutes})
+	}
+	return snap
+}
+
+func ringWait(r db.Rollout, rings []RingSnapshot) time.Duration {
+	for _, rg := range rings {
+		if rg.Ordinal == r.CurrentRing && rg.WaitMinutes != nil && *rg.WaitMinutes > 0 {
 			return time.Duration(*rg.WaitMinutes) * time.Minute
 		}
 	}
 	return DefaultRingWait
 }
 
-func (s *sweep) ringSoak(ctx context.Context, r db.Rollout, ring int32) time.Duration {
-	if r.PolicyID == nil {
-		return 0
-	}
-	rings, err := s.q.ListPolicyRings(ctx, *r.PolicyID)
-	if err != nil {
-		return 0
-	}
+func ringSoak(r db.Rollout, rings []RingSnapshot) time.Duration {
 	for _, rg := range rings {
-		if rg.Ordinal == ring {
+		if rg.Ordinal == r.CurrentRing {
 			return time.Duration(rg.SoakMinutes) * time.Minute
 		}
 	}
 	return 0
 }
 
+type unsettled struct {
+	text   string
+	failed bool
+}
+
+// settled reports whether a host that finished its run lets the next ring start; a later ring's host
+// whose reported versions differ from the planned ones fails.
+func (s *sweep) settled(ctx context.Context, r db.Rollout, h db.ListRolloutRingHostsRow, rebootPolicy string) (bool, unsettled, error) {
+	if why := s.gate(h, rebootPolicy); why != "" {
+		return false, unsettled{text: why}, nil
+	}
+	bad, err := s.verifyInstalled(ctx, r, h)
+	if err != nil || bad == "" {
+		return err == nil, unsettled{}, err
+	}
+	if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostFailed, FromStatus: RingHostSucceeded, Detail: &bad}); err != nil {
+		return false, unsettled{}, err
+	}
+	return false, unsettled{text: bad, failed: true}, nil
+}
+
 // gate returns why a host that finished its run does not yet let the next ring start, or empty.
-func (s *sweep) gate(h db.ListRolloutRingHostsRow) string {
-	if h.PatchRunID == nil {
+func (s *sweep) gate(h db.ListRolloutRingHostsRow, rebootPolicy string) string {
+	if h.RunID == "" {
 		return ""
 	}
 	switch {
 	case !s.online(h.ApiID):
 		return "offline"
-	case h.AwaitingReport:
+	case h.AwaitingReport || !h.ReportedSince:
 		return "no inventory report since its patch run"
-	case h.RebootFailed:
+	case h.LastRebootStatus == "failed" || h.LastRebootStatus == "timed_out":
 		return "a reboot failed"
-	case h.NeedsReboot || h.RebootPending || h.RebootActive:
+	case h.RebootPending || h.RebootActive:
+		return "a reboot is pending"
+	case h.NeedsReboot && rebootPolicy != "" && rebootPolicy != store.RebootPolicyNever:
 		return "a reboot is pending"
 	}
 	return ""
 }
 
+// verifyInstalled compares a later ring's reported versions with the ones its run was to install, and
+// returns what differs, or empty.
+func (s *sweep) verifyInstalled(ctx context.Context, r db.Rollout, h db.ListRolloutRingHostsRow) (string, error) {
+	if r.CurrentRing < 2 || h.RunID == "" || len(h.Planned) == 0 {
+		return "", nil
+	}
+	planned := map[string]string{}
+	if err := json.Unmarshal(h.Planned, &planned); err != nil || len(planned) == 0 {
+		return "", nil
+	}
+	var sent []string
+	if len(h.RunPackageNames) == 0 || json.Unmarshal(h.RunPackageNames, &sent) != nil {
+		for n := range planned {
+			sent = append(sent, n)
+		}
+	}
+	var names []string
+	for _, n := range sent {
+		if planned[n] != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	rows, err := s.q.ListHostPackageVersions(ctx, db.ListHostPackageVersionsParams{HostID: h.HostID, Names: names})
+	if err != nil {
+		return "", err
+	}
+	have := map[string][]string{}
+	for _, p := range rows {
+		have[p.Name] = append(have[p.Name], p.CurrentVersion)
+	}
+	sort.Strings(names)
+	var bad []string
+	for _, n := range names {
+		switch got := have[n]; {
+		case len(got) == 0:
+			bad = append(bad, fmt.Sprintf("%s is not installed (verified %s)", n, planned[n]))
+		case !contains(got, planned[n]):
+			bad = append(bad, fmt.Sprintf("%s %s installed instead of the verified %s", n, strings.Join(got, ", "), planned[n]))
+		}
+	}
+	if len(bad) == 0 {
+		return "", nil
+	}
+	return "the reported versions differ from the verified ones: " + strings.Join(bad, "; "), nil
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *sweep) online(apiID string) bool {
 	if s.deps.HostOnline != nil {
-		return s.deps.HostOnline(apiID)
+		return s.deps.HostOnline(apiID, s.contextHost)
 	}
 	return true
 }
@@ -373,19 +649,45 @@ const (
 	ringRunFailed
 )
 
+// structuralRefusal is why a host can never take a later ring's selected-package run, or empty.
+func structuralRefusal(h db.ListRolloutRingHostsRow) string {
+	switch {
+	case store.RefusesSelectedPatch(h.PackageManager, "patch_package"):
+		return store.PacmanSelectedPatchUnsupported
+	case store.ZypperRolling(h.PackageManager, h.OsType):
+		return "Rolling openSUSE releases are only updated with zypper dist-upgrade, so a later ring cannot install selected versions on this host."
+	case store.ZypperTransactional(h.PackageManager, h.OsType):
+		return "This host is updated with transactional-update, which PatchMon does not run yet."
+	}
+	return ""
+}
+
 // ringRun claims a ring host and creates its run. Ring 1 patches as the policy says; later rings install
-// only the versions ring 1 installed on the same platform, and only where the host is offered exactly that version.
-func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingHostsRow, t target, set PackageSet, batch string, offset int, deadline time.Time) (ringRunOutcome, error) {
+// only the versions ring 1's hosts on the same platform have installed, and only where the host is offered
+// exactly that version.
+func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingHostsRow, t target, set PackageSet, batch string, offset int, deadline *time.Time) (ringRunOutcome, error) {
 	hostID := h.HostID
+	platform := Platform(h.PackageManager, h.OsType, h.OsVersion)
+	run := t.run
+	run.RunID, run.RolloutID, run.Ring, run.RolloutHostID, run.BatchID = uuid.NewString(), r.ID, int(r.CurrentRing), h.ID, batch
+	run.Stagger = time.Duration(offset) * time.Duration(t.eff.Schedule.StaggerSeconds) * time.Second
+	if deadline != nil {
+		if !s.now.Add(run.Stagger).Before(*deadline) {
+			return ringRunWaiting, nil
+		}
+		run.Deadline, run.DispatchWait, run.Delay = deadline, 0, 0
+	}
+	if r.CurrentRing > 1 {
+		if why := structuralRefusal(h); why != "" {
+			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_skipped", why, platform)
+		}
+	}
 	pending, err := s.q.ListHostPendingPackages(ctx, hostID)
 	if err != nil {
 		return ringRunWaiting, err
 	}
-	run := t.run
-	run.RunID, run.RolloutID, run.Ring, run.RolloutHostID, run.BatchID = uuid.NewString(), r.ID, int(r.CurrentRing), h.ID, batch
-	run.Stagger = time.Duration(offset) * time.Duration(t.eff.Schedule.StaggerSeconds) * time.Second
-	run.Deadline, run.DispatchWait, run.Delay = &deadline, 0, 0
 	planned := map[string]string{}
+	unverified := 0
 	if r.CurrentRing == 1 {
 		for _, p := range pending {
 			if !run.Security || p.IsSecurityUpdate {
@@ -393,15 +695,16 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 			}
 		}
 	} else {
-		verified, ok := set[Platform(h.PackageManager, h.OsType, h.OsVersion)]
+		verified, ok := set[platform]
 		if !ok {
-			return s.finishWithout(ctx, r, h, RingHostSkipped, "no host on this platform was patched in ring 1, so it has no verified versions")
+			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_skipped", "no host on this platform passed ring 1, so it has no verified versions", platform)
 		}
-		var held []string
+		var held, notVerified []string
 		for _, p := range pending {
 			v, ok := verified[p.Name]
 			switch {
 			case !ok:
+				notVerified = append(notVerified, p.Name+" "+p.AvailableVersion)
 			case p.AvailableVersion == v:
 				planned[p.Name] = v
 			default:
@@ -409,8 +712,12 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 			}
 		}
 		if len(held) > 0 {
-			s.event(ctx, r.ID, "versions_held", &hostID, map[string]any{"held": held})
+			s.hostEvent(ctx, r, hostID, "versions_held", map[string]any{"held": held[:min(len(held), maxEventItems)], "count": len(held)})
 		}
+		if len(notVerified) > 0 {
+			s.hostEvent(ctx, r, hostID, "not_verified", map[string]any{"packages": notVerified[:min(len(notVerified), maxEventItems)], "count": len(notVerified)})
+		}
+		unverified = len(held) + len(notVerified)
 		run.Security = false
 		for name := range planned {
 			run.Packages = append(run.Packages, name)
@@ -419,42 +726,57 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 		run.PackageVersions = planned
 	}
 	if len(planned) == 0 {
-		return s.finishWithout(ctx, r, h, RingHostSucceeded, "nothing to install")
+		if unverified > 0 {
+			return s.finishWithout(ctx, r, h, RingHostSucceeded, "host_nothing_verified",
+				fmt.Sprintf("succeeded, nothing verified: none of the %d offered updates has a version ring 1 verified", unverified), platform)
+		}
+		return s.finishWithout(ctx, r, h, RingHostSucceeded, "host_succeeded", "nothing to install", platform)
 	}
 	plannedJSON, _ := json.Marshal(planned)
-	claimed, err := s.q.ClaimRolloutHost(ctx, db.ClaimRolloutHostParams{ID: h.ID, PatchRunID: &run.RunID, Planned: plannedJSON, StaleSeconds: ClaimStale.Seconds()})
+	claimed, err := s.q.ClaimRolloutHost(ctx, db.ClaimRolloutHostParams{ID: h.ID, PatchRunID: &run.RunID, Planned: plannedJSON, Platform: &platform, StaleSeconds: ClaimStale.Seconds()})
 	if err != nil || claimed == 0 {
 		return ringRunWaiting, err
 	}
+	skippedStructurally := false
 	switch s.create(ctx, run, func(c context.Context) {
 		if err := s.q.ReleaseRolloutHost(c, db.ReleaseRolloutHostParams{ID: h.ID, PatchRunID: &run.RunID}); err != nil {
 			s.log.Warn("policy scheduler: could not release a ring host claim", "host_id", hostID, "error", err)
 		}
-	}, func(c context.Context, reason string) {
-		d := "refused: " + reason
-		if _, err := s.q.SetRolloutHostStatus(c, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostFailed, FromStatus: RingHostRunning, Detail: &d}); err != nil {
+	}, func(c context.Context, re *RefusedError) {
+		status, d := RingHostFailed, "refused: "+re.Reason
+		if re.Structural && r.CurrentRing > 1 {
+			status, d, skippedStructurally = RingHostSkipped, re.Reason, true
+		}
+		if _, err := s.q.SetRolloutHostStatus(c, db.SetRolloutHostStatusParams{ID: h.ID, Status: status, FromStatus: RingHostRunning, Detail: &d}); err != nil {
 			s.log.Warn("policy scheduler: could not record a ring host refusal", "host_id", hostID, "error", err)
+		}
+		if skippedStructurally {
+			s.event(c, r.ID, "host_skipped", &hostID, map[string]any{"reason": d, "ring": r.CurrentRing})
 		}
 	}) {
 	case created:
 		return ringRunCreated, nil
 	case refused:
+		if skippedStructurally {
+			return ringRunDone, nil
+		}
 		return ringRunFailed, nil
 	}
 	return ringRunWaiting, nil
 }
 
-func (s *sweep) finishWithout(ctx context.Context, r db.Rollout, h db.ListRolloutRingHostsRow, status, detail string) (ringRunOutcome, error) {
-	if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: status, FromStatus: h.Status, Detail: &detail}); err != nil {
+func (s *sweep) finishWithout(ctx context.Context, r db.Rollout, h db.ListRolloutRingHostsRow, status, event, detail, platform string) (ringRunOutcome, error) {
+	n, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: status, FromStatus: h.Status, Detail: &detail, Platform: &platform})
+	if err != nil || n == 0 {
 		return ringRunWaiting, err
 	}
 	hostID := h.HostID
-	s.event(ctx, r.ID, "host_"+status, &hostID, map[string]any{"reason": detail})
+	s.event(ctx, r.ID, event, &hostID, map[string]any{"reason": detail, "ring": r.CurrentRing})
 	return ringRunDone, nil
 }
 
 // ringPassed soaks before the next ring, or completes the rollout after the last one. Ring 1 also
-// records the versions its hosts installed.
+// records the versions its hosts have installed.
 func (s *sweep) ringPassed(ctx context.Context, r db.Rollout) error {
 	var setJSON []byte
 	if r.CurrentRing == 1 {
@@ -473,42 +795,49 @@ func (s *sweep) ringPassed(ctx context.Context, r db.Rollout) error {
 	if err != nil {
 		return err
 	}
-	s.event(ctx, r.ID, "ring_passed", nil, map[string]any{"ring": r.CurrentRing})
-	if r.CurrentRing >= last {
-		n, err := s.q.CompleteRollout(ctx, db.CompleteRolloutParams{ID: r.ID, Ring: r.CurrentRing, Now: pgtime.From(s.now), FromStatuses: []string{RolloutRunning}})
-		if err == nil && n > 0 {
-			s.event(ctx, r.ID, "completed", nil, nil)
-		}
+	soak := ringSoak(r, s.liveRings(ctx, r))
+	if r.CurrentRing >= last || soak <= 0 {
+		return s.nextRing(ctx, r, RolloutRunning, setJSON, true)
+	}
+	until := s.now.Add(soak)
+	n, err := s.q.SoakRollout(ctx, db.SoakRolloutParams{ID: r.ID, Ring: r.CurrentRing, SoakUntil: pgtime.From(until), PackageSet: setJSON})
+	if err != nil || n == 0 {
 		return err
 	}
-	soak := s.ringSoak(ctx, r, r.CurrentRing)
-	if soak <= 0 {
-		return s.nextRing(ctx, r, RolloutRunning, setJSON)
-	}
-	n, err := s.q.SoakRollout(ctx, db.SoakRolloutParams{ID: r.ID, Ring: r.CurrentRing, SoakUntil: pgtime.From(s.now.Add(soak)), PackageSet: setJSON})
-	if err == nil && n > 0 {
-		s.event(ctx, r.ID, "soaking", nil, map[string]any{"ring": r.CurrentRing, "until": s.now.Add(soak).UTC().Format(time.RFC3339)})
-	}
-	return err
+	s.event(ctx, r.ID, "ring_passed", nil, map[string]any{"ring": r.CurrentRing})
+	s.event(ctx, r.ID, "soaking", nil, map[string]any{"ring": r.CurrentRing, "until": until.UTC().Format(time.RFC3339)})
+	return nil
 }
 
-func (s *sweep) nextRing(ctx context.Context, r db.Rollout, from string, setJSON []byte) error {
+// nextRing starts the next ring, or completes the rollout after the last one; passed records that the
+// current ring passed its gate.
+func (s *sweep) nextRing(ctx context.Context, r db.Rollout, from string, setJSON []byte, passed bool) error {
 	last, err := s.q.MaxRolloutRing(ctx, r.ID)
 	if err != nil {
 		return err
 	}
+	var n int64
 	if r.CurrentRing >= last {
-		n, err := s.q.CompleteRollout(ctx, db.CompleteRolloutParams{ID: r.ID, Ring: r.CurrentRing, Now: pgtime.From(s.now), FromStatuses: []string{from}})
-		if err == nil && n > 0 {
-			s.event(ctx, r.ID, "completed", nil, nil)
-		}
+		n, err = s.q.CompleteRollout(ctx, db.CompleteRolloutParams{ID: r.ID, Ring: r.CurrentRing, Now: pgtime.From(s.now), FromStatuses: []string{from}})
+	} else {
+		n, err = s.q.AdvanceRollout(ctx, db.AdvanceRolloutParams{ID: r.ID, Ring: r.CurrentRing, Now: pgtime.From(s.now), FromStatuses: []string{from}, PackageSet: setJSON})
+	}
+	if err != nil || n == 0 {
 		return err
 	}
-	n, err := s.q.AdvanceRollout(ctx, db.AdvanceRolloutParams{ID: r.ID, Ring: r.CurrentRing, Now: pgtime.From(s.now), FromStatuses: []string{from}, PackageSet: setJSON})
-	if err == nil && n > 0 {
-		s.event(ctx, r.ID, "ring_started", nil, map[string]any{"ring": r.CurrentRing + 1})
+	if passed {
+		s.event(ctx, r.ID, "ring_passed", nil, map[string]any{"ring": r.CurrentRing})
 	}
-	return err
+	meta := map[string]any{"rollout_id": r.ID, "policy_id": deref(r.PolicyID), "from_ring": r.CurrentRing}
+	if r.CurrentRing >= last {
+		s.event(ctx, r.ID, "completed", nil, nil)
+		meta["completed"] = true
+	} else {
+		s.event(ctx, r.ID, "ring_started", nil, map[string]any{"ring": r.CurrentRing + 1})
+		meta["ring_started"] = r.CurrentRing + 1
+	}
+	s.auditEvent(ctx, auditEventRolloutAdvanced, meta)
+	return nil
 }
 
 func (s *sweep) halt(ctx context.Context, r db.Rollout, reason string) error {
@@ -527,52 +856,48 @@ func (s *sweep) halt(ctx context.Context, r db.Rollout, reason string) error {
 	return nil
 }
 
-// packageSet collects, per platform, the versions ring 1's hosts now have installed of the updates
-// they were offered. A version two hosts of one platform disagree on is left out.
 func (s *sweep) packageSet(ctx context.Context, r db.Rollout, rows []db.ListRolloutRingHostsRow) (PackageSet, error) {
-	return BuildPackageSet(ctx, s.q, rows, func(rolloutID, name string, versions []string) {
-		s.event(ctx, rolloutID, "package_set_conflict", nil, map[string]any{"package": name, "versions": versions})
-	}, r.ID)
+	set, conflicts, err := BuildPackageSet(ctx, s.q, rows)
+	if err == nil && len(conflicts) > 0 {
+		s.event(ctx, r.ID, "package_set_conflict", nil, map[string]any{"packages": conflicts[:min(len(conflicts), maxEventItems)], "count": len(conflicts)})
+	}
+	return set, err
 }
 
-// BuildPackageSet is packageSet for callers outside a sweep, such as an override.
-func BuildPackageSet(ctx context.Context, q *db.Queries, rows []db.ListRolloutRingHostsRow, conflict func(rolloutID, name string, versions []string), rolloutID string) (PackageSet, error) {
+// BuildPackageSet collects, per platform recorded before each run, the versions ring 1's succeeded hosts
+// have installed. A version two hosts of one platform disagree on is left out and returned as a conflict.
+func BuildPackageSet(ctx context.Context, q *db.Queries, rows []db.ListRolloutRingHostsRow) (PackageSet, []string, error) {
 	set := PackageSet{}
+	var conflicts []string
 	dropped := map[string]map[string]bool{}
 	for _, h := range rows {
-		if h.Status != RingHostSucceeded || h.PatchRunID == nil || len(h.Planned) == 0 {
+		if h.Status != RingHostSucceeded {
 			continue
 		}
-		planned := map[string]string{}
-		if err := json.Unmarshal(h.Planned, &planned); err != nil {
-			continue
+		key := deref(h.Platform)
+		if key == "" {
+			key = Platform(h.PackageManager, h.OsType, h.OsVersion)
 		}
-		names := make([]string, 0, len(planned))
-		for n := range planned {
-			names = append(names, n)
-		}
-		now, err := q.ListHostPackageVersions(ctx, db.ListHostPackageVersionsParams{HostID: h.HostID, Names: names})
+		installed, err := q.ListHostInstalledVersions(ctx, h.HostID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		key := Platform(h.PackageManager, h.OsType, h.OsVersion)
 		if set[key] == nil {
 			set[key], dropped[key] = map[string]string{}, map[string]bool{}
 		}
-		for _, p := range now {
-			if planned[p.Name] == "" || p.CurrentVersion != planned[p.Name] || dropped[key][p.Name] {
+		for _, p := range installed {
+			if dropped[key][p.Name] {
 				continue
 			}
 			if v, ok := set[key][p.Name]; ok && v != p.CurrentVersion {
 				delete(set[key], p.Name)
 				dropped[key][p.Name] = true
-				if conflict != nil {
-					conflict(rolloutID, p.Name, []string{v, p.CurrentVersion})
-				}
+				conflicts = append(conflicts, fmt.Sprintf("%s %s: %s or %s", key, p.Name, v, p.CurrentVersion))
 				continue
 			}
 			set[key][p.Name] = p.CurrentVersion
 		}
 	}
-	return set, nil
+	sort.Strings(conflicts)
+	return set, conflicts, nil
 }
