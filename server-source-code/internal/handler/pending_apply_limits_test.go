@@ -590,3 +590,31 @@ func TestPingRunsTheCheckinHook(t *testing.T) {
 		t.Error("an unauthenticated ping does not run it")
 	}
 }
+
+func TestApplyGoroutinesRecoverFromAPanic(t *testing.T) {
+	f, _, ids := applyFixtureWithRedis(t, 3)
+	hosts := f.h.hosts
+	f.h.hosts = nil
+	res, _ := f.h.applyPendingFor(f.ctx, ids, bulkApplyOpts{})
+	if res.Failed != len(ids) || contextSendsHeld() != 0 {
+		t.Fatalf("a worker that panics fails its host and frees its slot: %+v, slots %d", res, contextSendsHeld())
+	}
+
+	msgs := connectRecordingAgent(t, f.reg, "api-"+ids[0], "")
+	if _, err := f.h.pendingConfig.RequestApply(f.ctx, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	f.h.DeliverOnCheckin(f.ctx, ids[0], "api-"+ids[0])
+	deadline := time.Now().Add(2 * time.Second)
+	for contextSendsHeld() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if contextSendsHeld() != 0 {
+		t.Fatal("a check-in delivery that panics frees its slot")
+	}
+	f.h.hosts = hosts
+	f.h.DeliverOnCheckin(f.ctx, ids[0], "api-"+ids[0])
+	if got := received(msgs); len(got) != 1 {
+		t.Errorf("the next check-in still delivers: %v", got)
+	}
+}

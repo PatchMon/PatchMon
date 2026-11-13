@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -232,6 +233,13 @@ func (h *HostsHandler) sendSlotsFor(ctx context.Context) (*sendSlots, func()) {
 			delete(contextSends.m, key)
 		}
 		contextSends.Unlock()
+	}
+}
+
+// recoverApplyPanic logs a panic in a detached apply goroutine so it cannot take down the process.
+func recoverApplyPanic(where string, attrs ...any) {
+	if r := recover(); r != nil {
+		slog.Error("pending apply: recovered from a panic", append([]any{"where", where, "panic", r, "stack", string(debug.Stack())}, attrs...)...)
 	}
 }
 

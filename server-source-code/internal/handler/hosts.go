@@ -1690,6 +1690,7 @@ func (h *HostsHandler) DeliverOnCheckin(ctx context.Context, hostID, apiID strin
 	bg := context.WithoutCancel(ctx)
 	go func() {
 		defer release()
+		defer recoverApplyPanic("check-in delivery", "api_id", apiID)
 		h.deliverRequested(bg, apiID, "check_in")
 	}()
 }
@@ -1839,44 +1840,48 @@ func (h *HostsHandler) applyPendingFor(ctx context.Context, hostIDs []string, o 
 	if workers < 1 {
 		workers = bulkApplyWorkers
 	}
+	one := func(id string) (outcome string) {
+		outcome = applyFailed
+		defer recoverApplyPanic("bulk apply", "host_id", id)
+		if o.fromTask {
+			h.releaseApplyMarks(ctx, id)
+		}
+		until := deadline
+		if o.fromTask {
+			until = time.Now().Add(taskSlotWait)
+			if !deadline.IsZero() && deadline.Before(until) {
+				until = deadline
+			}
+		}
+		var release func()
+		ok := !saturated.Load()
+		if ok {
+			release, ok = h.acquireSendSlot(ctx, until)
+		}
+		if !ok {
+			if o.fromTask {
+				saturated.Store(true)
+			}
+			return leftover(id)
+		}
+		defer release()
+		host, err := h.hosts.GetByID(ctx, id)
+		switch {
+		case err != nil:
+			return applyFailed
+		case host == nil:
+			return applyNothing
+		}
+		res, _, err := h.applyPending(ctx, host, applyOpts{slotHeld: true, backoff: true})
+		if err != nil {
+			slog.Warn("bulk apply: failed for a host", "host_id", id, "error", err)
+		}
+		return res
+	}
 	for range min(workers, max(len(unique), 1)) {
 		wg.Go(func() {
 			for id := range work {
-				if o.fromTask {
-					h.releaseApplyMarks(ctx, id)
-				}
-				until := deadline
-				if o.fromTask {
-					until = time.Now().Add(taskSlotWait)
-					if !deadline.IsZero() && deadline.Before(until) {
-						until = deadline
-					}
-				}
-				var release func()
-				ok := !saturated.Load()
-				if ok {
-					release, ok = h.acquireSendSlot(ctx, until)
-				}
-				if !ok {
-					if o.fromTask {
-						saturated.Store(true)
-					}
-					record(id, leftover(id))
-					continue
-				}
-				outcome := applyFailed
-				host, err := h.hosts.GetByID(ctx, id)
-				switch {
-				case err != nil:
-				case host == nil:
-					outcome = applyNothing
-				default:
-					if outcome, _, err = h.applyPending(ctx, host, applyOpts{slotHeld: true, backoff: true}); err != nil {
-						slog.Warn("bulk apply: failed for a host", "host_id", id, "error", err)
-					}
-				}
-				release()
-				record(id, outcome)
+				record(id, one(id))
 			}
 		})
 	}
