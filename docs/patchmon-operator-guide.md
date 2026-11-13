@@ -296,6 +296,10 @@ docker compose up -d
 
 Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes before upgrading.
 
+#### Upgrading to the release with policy rollout rings {#upgrading-rollout-rings}
+
+One of its database migrations adds a unique index to the `patch_runs` table, and the index is not built `CONCURRENTLY`. While it is being built, new patch runs and patch run output cannot be written, so the server finishes starting only once it is done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
+
 #### Upgrading to 2.1.4: guacd compose change for in-browser RDP {#upgrading-to-2-1-4-guacd}
 
 Up to 2.1.3, the `guacd` service in the shipped `docker-compose.yml` could not open any RDP session. It ran on its own network address, so it could not reach the per-session port the server opens on `127.0.0.1`, and its read-only filesystem left FreeRDP no writable home directory. Every connection failed straight after **Connect**, typically with *Server refused connection* or *Security negotiation failed*.
