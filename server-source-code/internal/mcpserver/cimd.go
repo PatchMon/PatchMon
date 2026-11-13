@@ -230,11 +230,22 @@ func parseClientMetadata(id string, body []byte) (Client, error) {
 	if doc.ClientID != id {
 		return Client{}, transientf("the response is not the metadata document for this client_id")
 	}
-	if len(doc.ClientSecret) > 0 || len(doc.ClientSecretExpiresAt) > 0 {
-		return Client{}, invalid("client metadata asserts a client secret")
+	if len(doc.ClientSecret) > 0 {
+		var secret string
+		if json.Unmarshal(doc.ClientSecret, &secret) == nil && secret != "" {
+			return Client{}, invalid("client metadata asserts a client secret")
+		}
+		return Client{}, rejected("client metadata has a client_secret field that is not a secret")
 	}
-	if doc.TokenEndpointAuthMethod != nil && *doc.TokenEndpointAuthMethod != "none" {
-		return Client{}, invalid("client metadata asserts a confidential token_endpoint_auth_method")
+	if len(doc.ClientSecretExpiresAt) > 0 {
+		return Client{}, rejected("client metadata has client_secret_expires_at")
+	}
+	if m := doc.TokenEndpointAuthMethod; m != nil && *m != "none" {
+		switch *m {
+		case "client_secret_basic", "client_secret_post", "client_secret_jwt":
+			return Client{}, invalid("client metadata asserts a secret-based token_endpoint_auth_method")
+		}
+		return Client{}, rejected("only public clients (token_endpoint_auth_method none) are supported")
 	}
 	for _, m := range doc.TokenEndpointAuthMeths {
 		if m != "none" {

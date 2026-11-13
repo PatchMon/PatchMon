@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -226,6 +227,7 @@ func TestMetadataDocumentInvalidationRevokesGrants(t *testing.T) {
 	if _, err := f.db.Exec(context.Background(), `UPDATE mcp_oauth_clients SET metadata_expires_at=now()-interval '1 minute' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
+	f.s.cimdCache.forget()
 	h.set(path, secretDoc(id), nil, 0)
 	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 400 {
 		t.Fatalf("confidential refetched document accepted: %d", out.Code)
@@ -273,6 +275,7 @@ func (c *cimdCache) forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.failures = nil
+	c.docs = nil
 	c.global = cimdWindow{}
 	c.contexts = nil
 }
@@ -321,6 +324,7 @@ func TestMetadataRefetchFailuresKeepExistingGrants(t *testing.T) {
 			if _, err := f.db.Exec(context.Background(), `UPDATE mcp_oauth_clients SET metadata_expires_at=now()-interval '1 minute' WHERE id=$1`, q.Get("client_id")); err != nil {
 				t.Fatal(err)
 			}
+			f.s.cimdCache.forget()
 			h.set(path, tc.doc, tc.header, tc.status)
 			if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != tc.consent {
 				t.Fatalf("consent after %s: %d, want %d", name, out.Code, tc.consent)
@@ -484,6 +488,14 @@ func TestMetadataPolicyChangesKeepGrants(t *testing.T) {
 		}, true, false, 400},
 		"client secret":     {secretDoc, false, true, 400},
 		"confidential auth": {func(id string) string { return strings.Replace(metadataDoc(id), `"none"`, `"client_secret_basic"`, 1) }, false, true, 400},
+		"secret post":       {func(id string) string { return withAuth(id, "client_secret_post") }, false, true, 400},
+		"secret jwt":        {func(id string) string { return withAuth(id, "client_secret_jwt") }, false, true, 400},
+		"private key jwt":   {func(id string) string { return withAuth(id, "private_key_jwt") }, true, false, 400},
+		"empty method":      {func(id string) string { return withAuth(id, "") }, true, false, 400},
+		"null secret":       {func(id string) string { return withField(id, `"client_secret":null`) }, true, false, 400},
+		"empty secret":      {func(id string) string { return withField(id, `"client_secret":""`) }, true, false, 400},
+		"numeric secret":    {func(id string) string { return withField(id, `"client_secret":42`) }, true, false, 400},
+		"expiry alone":      {func(id string) string { return withField(id, `"client_secret_expires_at":0`) }, true, false, 400},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -591,5 +603,75 @@ func TestDefaultMetadataTrustIsExact(t *testing.T) {
 	h.set(path, metadataDoc(id), nil, 0)
 	if out := f.browser("GET", "/oauth/authorize?"+f.metadataQuery(id, "http://127.0.0.1:43123/callback").Encode(), nil); out.Code != 200 || h.hits.Load() != 1 {
 		t.Fatalf("configured prefix: %d hits=%d", out.Code, h.hits.Load())
+	}
+}
+
+func withAuth(id, method string) string {
+	return strings.Replace(metadataDoc(id), `"token_endpoint_auth_method":"none"`, `"token_endpoint_auth_method":"`+method+`"`, 1)
+}
+
+func withField(id, field string) string {
+	return strings.Replace(metadataDoc(id), `"client_name"`, field+`,"client_name"`, 1)
+}
+
+func TestMetadataSuccessIsSharedAcrossContexts(t *testing.T) {
+	f := newFixture(t)
+	h := newMetadataHost(t)
+	f.s.cimd = h.dialer(true)
+	path := "/" + uuid.NewString() + "/client"
+	id := h.set(path, "", nil, 0)
+	h.set(path, metadataDoc(id), http.Header{"Cache-Control": {"max-age=600"}}, 0)
+	for i := 0; i < 5; i++ {
+		c, ttl, err := f.s.cachedClientMetadata(contextFor(fmt.Sprintf("ctx%d.example", i)), id)
+		if err != nil || c.ID != id || ttl <= 0 || ttl > 10*time.Minute {
+			t.Fatalf("context %d: %v %v", i, err, ttl)
+		}
+	}
+	if n := h.hits.Load(); n != 1 {
+		t.Fatalf("5 contexts caused %d upstream fetches, want 1", n)
+	}
+	q := f.metadataQuery(id, "http://127.0.0.1:43123/callback")
+	for i := 0; i < 5; i++ {
+		if _, err := f.db.Exec(context.Background(), `DELETE FROM mcp_oauth_clients WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 200 {
+			t.Fatalf("consent %d: %d", i, out.Code)
+		}
+		var expires time.Time
+		if err := f.db.RawQueryRow(context.Background(), `SELECT metadata_expires_at FROM mcp_oauth_clients WHERE id=$1 AND source='metadata_document'`, id).Scan(&expires); err != nil || time.Until(expires) <= 0 {
+			t.Fatalf("consent %d did not cache the document in the context database: %v", i, err)
+		}
+	}
+	if n := h.hits.Load(); n != 1 {
+		t.Fatalf("consents without a cached row caused %d upstream fetches, want 1", n)
+	}
+	f.s.cimdCache.mu.Lock()
+	d := f.s.cimdCache.docs[id]
+	d.until = time.Now().Add(-time.Second)
+	f.s.cimdCache.docs[id] = d
+	f.s.cimdCache.mu.Unlock()
+	if _, _, err := f.s.cachedClientMetadata(context.Background(), id); err != nil || h.hits.Load() != 2 {
+		t.Fatalf("expired in-process copy not refetched: %v hits=%d", err, h.hits.Load())
+	}
+}
+
+func TestMetadataDocumentCacheIsBounded(t *testing.T) {
+	var c cimdCache
+	now := time.Now()
+	c.keep("a", Client{ID: "a"}, time.Minute, 2, now)
+	c.keep("b", Client{ID: "b"}, time.Second, 2, now)
+	c.keep("c", Client{ID: "c"}, time.Minute, 2, now)
+	if _, _, ok := c.document("c", now); ok || len(c.docs) != 2 {
+		t.Fatalf("cache grew past its bound: %d", len(c.docs))
+	}
+	later := now.Add(2 * time.Second)
+	c.keep("c", Client{ID: "c"}, time.Minute, 2, later)
+	if _, _, ok := c.document("c", later); !ok || len(c.docs) != 2 {
+		t.Fatalf("expired entry not pruned: %d", len(c.docs))
+	}
+	c.keep("a", Client{ID: "a2"}, time.Minute, 2, later)
+	if got, _, ok := c.document("a", later); !ok || got.ID != "a2" {
+		t.Fatal("an existing entry was not refreshed at the bound")
 	}
 }

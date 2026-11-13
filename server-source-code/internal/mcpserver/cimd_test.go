@@ -358,6 +358,7 @@ func TestMetadataClientRefetchAndTransientFailure(t *testing.T) {
 		if _, err := f.db.Exec(context.Background(), `UPDATE mcp_oauth_clients SET metadata_expires_at=now()-interval '1 minute' WHERE id=$1`, id); err != nil {
 			t.Fatal(err)
 		}
+		f.s.cimdCache.forget()
 	}
 	expire()
 	h.set(path, "", nil, http.StatusServiceUnavailable)

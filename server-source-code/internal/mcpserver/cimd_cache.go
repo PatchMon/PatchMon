@@ -19,6 +19,11 @@ const (
 	errBudgetExceeded = "client metadata fetch budget exhausted"
 )
 
+type cimdDocument struct {
+	client Client
+	until  time.Time
+}
+
 type cimdFailure struct {
 	err   error
 	until time.Time
@@ -39,6 +44,7 @@ func (w *cimdWindow) available(now time.Time, limit int) bool {
 type cimdCache struct {
 	mu       sync.Mutex
 	failures map[string]cimdFailure
+	docs     map[string]cimdDocument
 	global   cimdWindow
 	contexts map[string]*cimdWindow
 	group    singleflight.Group
@@ -74,6 +80,35 @@ func (c *cimdCache) remember(id string, err error, now time.Time) {
 	c.failures[id] = cimdFailure{err: err, until: now.Add(cimdNegativeTTL)}
 }
 
+func (c *cimdCache) document(id string, now time.Time) (Client, time.Duration, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, ok := c.docs[id]
+	if !ok || !now.Before(d.until) {
+		return Client{}, 0, false
+	}
+	return d.client, d.until.Sub(now), true
+}
+
+func (c *cimdCache) keep(id string, client Client, ttl time.Duration, limit int, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.docs == nil {
+		c.docs = map[string]cimdDocument{}
+	}
+	if _, ok := c.docs[id]; !ok && len(c.docs) >= limit {
+		for k, d := range c.docs {
+			if !now.Before(d.until) {
+				delete(c.docs, k)
+			}
+		}
+		if len(c.docs) >= limit {
+			return
+		}
+	}
+	c.docs[id] = cimdDocument{client: client, until: now.Add(ttl)}
+}
+
 func (c *cimdCache) spend(contextKey string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -94,10 +129,16 @@ func (c *cimdCache) spend(contextKey string, now time.Time) bool {
 }
 
 func (s *Server) cachedClientMetadata(ctx context.Context, id string) (Client, time.Duration, error) {
+	if c, ttl, ok := s.cimdCache.document(id, time.Now()); ok {
+		return c, ttl, nil
+	}
 	if err := s.cimdCache.failure(id, time.Now()); err != nil {
 		return Client{}, 0, err
 	}
 	v, err, _ := s.cimdCache.group.Do(id, func() (any, error) {
+		if c, ttl, ok := s.cimdCache.document(id, time.Now()); ok {
+			return cimdFetched{client: c, ttl: ttl}, nil
+		}
 		if err := s.cimdCache.failure(id, time.Now()); err != nil {
 			return nil, err
 		}
@@ -109,6 +150,7 @@ func (s *Server) cachedClientMetadata(ctx context.Context, id string) (Client, t
 			s.cimdCache.remember(id, err, time.Now())
 			return nil, err
 		}
+		s.cimdCache.keep(id, c, ttl, cimdFailurePrune+len(s.config.CIMDTrustedPrefixes), time.Now())
 		return cimdFetched{client: c, ttl: ttl}, nil
 	})
 	if err != nil {
