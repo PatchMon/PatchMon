@@ -1107,3 +1107,21 @@ func TestLegacyPatchPolicyWritesAreGone(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestADefaultWithNoDescriptionSavesWithoutOne(t *testing.T) {
+	for stored, set := range map[string]string{"NULL": `UPDATE policies SET description = NULL WHERE is_default`, "empty": `UPDATE policies SET description = '' WHERE is_default`} {
+		f := newPoliciesFixture(t)
+		f.exec(set)
+		for name, body := range map[string]string{
+			"omitted": `{"name":"Default","settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`,
+			"empty":   `{"name":"Default","description":"","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`,
+		} {
+			if rec := f.do(f.h.Update, http.MethodPut, "/", body, "policyId", "policy-default"); rec.Code != http.StatusOK {
+				t.Errorf("stored %s, description %s: %d %s", stored, name, rec.Code, rec.Body.String())
+			}
+		}
+		if rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"New","settings":{"version":1}}`, "policyId", "policy-default"); rec.Code != http.StatusBadRequest {
+			t.Errorf("stored %s, adding a description is a change: %d", stored, rec.Code)
+		}
+	}
+}
