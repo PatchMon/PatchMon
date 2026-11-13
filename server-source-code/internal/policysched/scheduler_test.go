@@ -256,16 +256,14 @@ func TestContextsAreSweptSeparately(t *testing.T) {
 
 func TestOnAvailableFiresOnNewUpdatesAndBacksOff(t *testing.T) {
 	f := newFixture(t)
-	for _, h := range []string{"now", "later", "clean", "secure", "new"} {
+	for _, h := range []string{"now", "later", "clean", "new"} {
 		f.host(h, "")
 	}
 	f.exec(`UPDATE hosts SET status = 'pending' WHERE id = 'new'`)
 	f.policy("instant", `{"version":1,"schedule":{"trigger":"on_available"}}`, "now", "clean", "new")
 	f.policy("delayed", `{"version":1,"schedule":{"trigger":"on_available_delay","delay_minutes":30}}`, "later")
-	f.policy("security", `{"version":1,"schedule":{"trigger":"on_available","scope":"security"}}`, "secure")
 	f.updates("now", 2, false)
 	f.updates("later", 1, false)
-	f.updates("secure", 1, true)
 	f.updates("new", 1, false)
 	t0 := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
 
@@ -274,11 +272,9 @@ func TestOnAvailableFiresOnNewUpdatesAndBacksOff(t *testing.T) {
 	for _, r := range f.take() {
 		got[r.HostID] = r
 	}
-	if len(got) != 2 || got["now"].Delay != 0 || got["later"].Delay != 30*time.Minute || got["now"].Fingerprint == "" {
+	if len(got) != 2 || got["now"].Delay != 0 || got["later"].Delay != 30*time.Minute || got["now"].Fingerprint == "" ||
+		got["now"].DispatchWait != policysched.DefaultDispatchWait {
 		t.Fatalf("runs %+v (result %+v)", got, res)
-	}
-	if res.Skipped != 1 {
-		t.Errorf("a security-only scope must be skipped until runs can be limited to security updates: %+v", res)
 	}
 	if again := f.sweep(t0.Add(time.Minute), "", ""); again.Created != 0 {
 		t.Errorf("hosts with a queued policy run were queued again: %+v", again)
@@ -745,5 +741,52 @@ func TestOnePolicyRunPerHostPerFireIsEnforcedByTheDatabase(t *testing.T) {
 	}
 	if err := ins("fire-approved", fired, "fire-1"); err != nil {
 		t.Errorf("the run an approval creates must be allowed: %v", err)
+	}
+}
+
+func TestSecurityScopeRunsOnlyForSecurityUpdates(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"sec", "plain", "nightly-sec", "nightly-plain", "mac"} {
+		f.host(h, "")
+	}
+	f.exec(`UPDATE hosts SET os_type = 'macOS', package_manager = 'macos' WHERE id = 'mac'`)
+	f.policy("avail", `{"version":1,"schedule":{"trigger":"on_available","scope":"security"},"reboot":{"wait_minutes":45}}`, "sec", "plain", "mac")
+	f.policy("nightly", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":90,"timezone":"UTC","scope":"security"}}`, "nightly-sec", "nightly-plain")
+	f.updates("sec", 1, true)
+	f.updates("plain", 2, false)
+	f.updates("nightly-sec", 1, true)
+	f.updates("nightly-plain", 1, false)
+	f.updates("mac", 1, false)
+	f.sweep(window, "", "")
+	got := map[string]policysched.Run{}
+	for _, r := range f.take() {
+		got[r.HostID] = r
+	}
+	if len(got) != 3 || !got["sec"].Security || !got["nightly-sec"].Security || !got["mac"].Security {
+		t.Fatalf("runs %+v, want sec, nightly-sec and the unflagged macOS host (to be refused)", got)
+	}
+	if !strings.HasPrefix(got["sec"].Fingerprint, "security:") || got["sec"].DispatchWait != 45*time.Minute {
+		t.Errorf("on-available security run %+v", got["sec"])
+	}
+	if d := got["nightly-sec"].Deadline; d == nil || !d.Equal(time.Date(2026, 6, 1, 3, 30, 0, 0, time.UTC)) {
+		t.Errorf("recurring deadline %v, want the end of the 90 minute window", d)
+	}
+
+	f.exec(`UPDATE patch_runs SET status = 'completed'`)
+	f.exec(`UPDATE host_packages SET available_version = '9' WHERE host_id = 'sec' AND NOT is_security_update`)
+	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ('sec-extra', 'sec-extra', NOW())`)
+	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update, is_security_update)
+	        VALUES ('sec-extra', 'sec', 'sec-extra', '1', '2', true, false)`)
+	var fp string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT fingerprint FROM policy_host_triggers WHERE host_id = 'sec'`).Scan(&fp); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(window.Add(62*time.Minute), "", "sec")
+	var after string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT fingerprint FROM policy_host_triggers WHERE host_id = 'sec'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != fp {
+		t.Errorf("a non-security update changed the security fingerprint: %s -> %s", fp, after)
 	}
 }

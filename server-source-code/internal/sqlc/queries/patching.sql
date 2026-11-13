@@ -1,7 +1,7 @@
 -- patch_runs
 -- name: CreatePatchRun :exec
-INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, NOW(), NOW());
+INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, NOW(), NOW());
 
 -- name: UpdatePatchRunValidated :exec
 -- Agent streams progress chunks during the run, then sends the final authoritative
@@ -404,6 +404,23 @@ WHERE patch_runs.status IN ('scheduled', 'queued', 'pending_validation')
       WHERE patch_runs.batch_id IS NOT NULL AND sib.batch_id = patch_runs.batch_id AND sib.id <> patch_runs.id
         AND ((sib.started_at IS NOT NULL AND sib.completed_at IS NULL) OR sib.completed_at >= sqlc.arg('due_before'))))
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
+
+-- name: CloseWindowForPatchRun :one
+-- Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
+UPDATE patch_runs
+SET status = 'timed_out', error_message = sqlc.arg('error_message'), completed_at = NOW(), updated_at = NOW()
+WHERE patch_runs.id = sqlc.arg('id') AND patch_runs.status IN ('queued', 'scheduled', 'pending_validation')
+  AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
+RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
+          (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
+
+-- name: CloseWindowForPatchRuns :many
+UPDATE patch_runs
+SET status = 'timed_out', error_message = sqlc.arg('error_message'), completed_at = NOW(), updated_at = NOW()
+WHERE patch_runs.status IN ('queued', 'scheduled', 'pending_validation')
+  AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
+RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
+          (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
 
 -- name: MarkPatchRunsTimedOut :many
 -- Stall sweep. The predicate is deliberately "no activity since", NOT "started

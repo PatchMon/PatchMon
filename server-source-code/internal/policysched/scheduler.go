@@ -30,6 +30,9 @@ const (
 	ClaimStale = 2 * time.Minute
 	// LeaseTTL bounds how long a dead sweep keeps others out of its context or host.
 	LeaseTTL = 90 * time.Second
+	// DefaultDispatchWait is how long after it is due an on-available run may still start when the
+	// policy's reboot wait_minutes is not set.
+	DefaultDispatchWait = 2 * time.Hour
 	// MinInterval is the least time between two on-available attempts for one host under one policy,
 	// however often its pending updates change.
 	MinInterval = time.Hour
@@ -42,6 +45,9 @@ const (
 
 // ErrOpenRun is returned by CreateRun when the host already has an open patch run.
 var ErrOpenRun = errors.New("host already has an open patch run")
+
+// ErrNothingToPatch is returned by CreateRun when the run would have nothing to install; the host is not due.
+var ErrNothingToPatch = errors.New("nothing to patch on this host")
 
 // ErrClaimLost is returned by CreateRun when another sweep has taken the host's claim since this one made it.
 var ErrClaimLost = errors.New("policy scheduler claim was taken by another sweep")
@@ -67,6 +73,12 @@ type Run struct {
 	RebootPolicy    string
 	PendingApproval bool
 	Fingerprint     string
+	// Security limits the run to the host's pending security updates.
+	Security bool
+	// Deadline is when a recurring window closes; a run that has not started by then is timed out.
+	Deadline *time.Time
+	// DispatchWait is how long after it is due an on-available run may still start.
+	DispatchWait time.Duration
 }
 
 // Snapshot is what the run records as its policy_snapshot.
@@ -81,6 +93,12 @@ func (r Run) Snapshot() []byte {
 	}
 	if r.Fingerprint != "" {
 		m["fingerprint"] = r.Fingerprint
+	}
+	if r.Security {
+		m["scope"] = "security"
+	}
+	if r.DispatchWait > 0 {
+		m["dispatch_wait_minutes"] = int(r.DispatchWait / time.Minute)
 	}
 	b, _ := json.Marshal(m)
 	return b
@@ -205,7 +223,8 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			continue
 		}
 		t := target{row: row, eff: e, run: Run{HostID: row.HostID, ContextHost: contextHost, PolicyID: policyID, PolicyName: policyName,
-			Trigger: e.Schedule.Trigger, RebootPolicy: e.Reboot.RebootPolicy, PendingApproval: e.Schedule.Approval == "approve_first"}}
+			Trigger: e.Schedule.Trigger, RebootPolicy: e.Reboot.RebootPolicy, PendingApproval: e.Schedule.Approval == "approve_first",
+			Security: e.Schedule.Scope == "security"}}
 		if rebootsOff {
 			t.run.RebootPolicy = store.RebootPolicyNever
 		}
@@ -221,6 +240,8 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			if !s.eligible(t) {
 				continue
 			}
+			end := fireAt.Add(windowLength(e.Schedule))
+			t.run.Deadline = &end
 			k := fireKey{policyID, fireAt}
 			if _, seen := fires[k]; !seen {
 				fireOrder = append(fireOrder, k)
@@ -233,13 +254,51 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			if e.Schedule.Trigger == "on_available_delay" && e.Schedule.DelayMinutes != nil {
 				t.run.Delay = time.Duration(*e.Schedule.DelayMinutes) * time.Minute
 			}
+			t.run.DispatchWait = DefaultDispatchWait
+			if e.Reboot.WaitMinutes > 0 {
+				t.run.DispatchWait = time.Duration(e.Reboot.WaitMinutes) * time.Minute
+			}
 			available = append(available, t)
 		}
+	}
+
+	var counted []string
+	for _, ts := range fires {
+		for _, t := range ts {
+			if t.run.Security {
+				counted = append(counted, t.row.HostID)
+			}
+		}
+	}
+	for _, t := range available {
+		counted = append(counted, t.row.HostID)
+	}
+	updates := map[string]db.ListHostUpdateFingerprintsRow{}
+	if len(counted) > 0 {
+		fps, err := s.q.ListHostUpdateFingerprints(ctx, counted)
+		if err != nil {
+			return s.res, err
+		}
+		for _, f := range fps {
+			updates[f.HostID] = f
+		}
+	}
+	for k, ts := range fires {
+		kept := ts[:0]
+		for _, t := range ts {
+			if !t.run.Security || securityDue(t.row, updates[t.row.HostID]) {
+				kept = append(kept, t)
+			}
+		}
+		fires[k] = kept
 	}
 
 	for _, k := range fireOrder {
 		if err := ctx.Err(); err != nil {
 			return s.res, err
+		}
+		if len(fires[k]) == 0 {
+			continue
 		}
 		if err := s.fire(ctx, k, fires[k]); err != nil {
 			s.log.Warn("policy scheduler: could not fire a window", "policy_id", k.policyID, "fire_at", k.at, "error", err)
@@ -249,18 +308,26 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 	if err := ctx.Err(); err != nil {
 		return s.res, err
 	}
-	if err := s.onAvailable(ctx, available); err != nil {
+	if err := s.onAvailable(ctx, available, updates); err != nil {
 		return s.res, err
 	}
 	return s.res, ctx.Err()
 }
 
-func (s *sweep) eligible(t target) bool {
-	if t.eff.Schedule.Scope == "security" {
-		s.log.Debug("policy scheduler: security-only runs are not supported yet; skipping", "host_id", t.row.HostID, "policy_id", t.run.PolicyID)
-		s.res.Skipped++
-		return false
+// securityDue: a security-scoped host is worth a run when it has security updates pending, or when it
+// is a macOS host with updates none of which is flagged, so the run is refused and recorded once.
+func securityDue(row db.ListPolicyScheduleLayersRow, u db.ListHostUpdateFingerprintsRow) bool {
+	return u.SecurityUpdates > 0 || (u.Updates > 0 && store.IsMacOSHost(row.HostPackageManager, row.HostOsType))
+}
+
+func windowLength(sc policy.ScheduleSettings) time.Duration {
+	if sc.WindowMinutes != nil && *sc.WindowMinutes > 0 {
+		return time.Duration(*sc.WindowMinutes) * time.Minute
 	}
+	return policy.DefaultWindowMinutes * time.Minute
+}
+
+func (s *sweep) eligible(t target) bool {
 	if t.row.Busy {
 		s.res.Skipped++
 		return false
@@ -314,7 +381,7 @@ func (s *sweep) create(ctx context.Context, run Run, release func(context.Contex
 		s.log.Info("policy scheduler: run refused", "host_id", run.HostID, "policy_id", run.PolicyID, "trigger", run.Trigger, "reason", r.Reason)
 		refuse(bg, r.Reason)
 		return refused
-	case errors.Is(err, ErrOpenRun):
+	case errors.Is(err, ErrOpenRun), errors.Is(err, ErrNothingToPatch):
 		s.res.Skipped++
 	default:
 		s.res.Failures++
@@ -404,22 +471,22 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 
 // onAvailable queues hosts whose pending updates changed since their last attempt under the same policy,
 // or whose back-off has run out, at most once per MinInterval and within each policy's rolling batch budget.
-func (s *sweep) onAvailable(ctx context.Context, cands []target) error {
+func (s *sweep) onAvailable(ctx context.Context, cands []target, updates map[string]db.ListHostUpdateFingerprintsRow) error {
 	if len(cands) == 0 {
 		return nil
 	}
-	ids := make([]string, len(cands))
-	for i, t := range cands {
-		ids[i] = t.row.HostID
-	}
-	fps, err := s.q.ListHostUpdateFingerprints(ctx, ids)
-	if err != nil {
-		return err
-	}
-	byHost := make(map[string]string, len(fps))
-	for _, f := range fps {
-		if f.Updates > 0 {
-			byHost[f.HostID] = f.Fingerprint
+	var err error
+	byHost := make(map[string]string, len(cands))
+	for _, t := range cands {
+		u := updates[t.row.HostID]
+		switch {
+		case u.Updates == 0:
+		case !t.run.Security:
+			byHost[t.row.HostID] = u.Fingerprint
+		case u.SecurityUpdates > 0:
+			byHost[t.row.HostID] = "security:" + u.SecurityFingerprint
+		case securityDue(t.row, u):
+			byHost[t.row.HostID] = "macos-unflagged:" + u.Fingerprint
 		}
 	}
 	type perPolicy struct {

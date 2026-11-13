@@ -621,6 +621,24 @@ type CreateRunOpts struct {
 	BatchID               *string
 	// PolicyClaim makes the insert conditional on the scheduler's claim still naming this run.
 	PolicyClaim *PolicyClaim
+	// DispatchDeadline, when set, is when a run that has not started is timed out instead.
+	DispatchDeadline *time.Time
+}
+
+// WindowClosedMessage is the error a run gets when its dispatch deadline passes before it starts.
+const WindowClosedMessage = "The maintenance window closed before the run could start"
+
+// CloseWindow times out the run if its dispatch deadline has passed and it has not started; nil when it was left alone.
+func (s *PatchRunsStore) CloseWindow(ctx context.Context, id string) (*db.CloseWindowForPatchRunRow, error) {
+	msg := WindowClosedMessage
+	row, err := s.db.DB(ctx).Queries.CloseWindowForPatchRun(ctx, db.CloseWindowForPatchRunParams{ID: id, ErrorMessage: &msg})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 // PolicyClaim names the policy scheduler claim a run belongs to: a recurring fire when FireAt is set,
@@ -808,11 +826,13 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var macOSScope []byte
 	rebootPolicy := RebootPolicyNever
 	var batchID *string
+	var deadline *time.Time
 	if opts != nil {
 		if opts.RebootPolicy != "" {
 			rebootPolicy = opts.RebootPolicy
 		}
 		batchID = opts.BatchID
+		deadline = opts.DispatchDeadline
 		macOSScope = opts.MacOSScope
 		validationRunID = opts.ValidationRunID
 		approvedByUserID = opts.ApprovedByUserID
@@ -841,6 +861,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		MacosScope:            macOSScope,
 		RebootPolicy:          rebootPolicy,
 		BatchID:               batchID,
+		DispatchDeadline:      pgtime.FromPtr(deadline),
 	}, nil
 }
 

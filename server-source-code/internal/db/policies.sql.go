@@ -584,21 +584,49 @@ func (q *Queries) ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([
 	return items, nil
 }
 
+const listHostSecurityUpdateNames = `-- name: ListHostSecurityUpdateNames :many
+SELECT p.name FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = $1 AND hp.needs_update AND hp.is_security_update
+ORDER BY p.name, p.id
+`
+
+func (q *Queries) ListHostSecurityUpdateNames(ctx context.Context, hostID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listHostSecurityUpdateNames, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostUpdateFingerprints = `-- name: ListHostUpdateFingerprints :many
 SELECT host_id,
        COUNT(*)::INTEGER AS updates,
        COUNT(*) FILTER (WHERE is_security_update)::INTEGER AS security_updates,
-       md5(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id))::TEXT AS fingerprint
+       md5(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id))::TEXT AS fingerprint,
+       md5(COALESCE(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id) FILTER (WHERE is_security_update), ''))::TEXT AS security_fingerprint
 FROM host_packages
 WHERE needs_update AND host_id = ANY($1::TEXT[])
 GROUP BY host_id
 `
 
 type ListHostUpdateFingerprintsRow struct {
-	HostID          string `json:"host_id"`
-	Updates         int32  `json:"updates"`
-	SecurityUpdates int32  `json:"security_updates"`
-	Fingerprint     string `json:"fingerprint"`
+	HostID              string `json:"host_id"`
+	Updates             int32  `json:"updates"`
+	SecurityUpdates     int32  `json:"security_updates"`
+	Fingerprint         string `json:"fingerprint"`
+	SecurityFingerprint string `json:"security_fingerprint"`
 }
 
 func (q *Queries) ListHostUpdateFingerprints(ctx context.Context, hostIds []string) ([]ListHostUpdateFingerprintsRow, error) {
@@ -615,6 +643,7 @@ func (q *Queries) ListHostUpdateFingerprints(ctx context.Context, hostIds []stri
 			&i.Updates,
 			&i.SecurityUpdates,
 			&i.Fingerprint,
+			&i.SecurityFingerprint,
 		); err != nil {
 			return nil, err
 		}
@@ -780,7 +809,7 @@ func (q *Queries) ListPolicyIDsWithRings(ctx context.Context) ([]string, error) 
 }
 
 const listPolicyScheduleLayers = `-- name: ListPolicyScheduleLayers :many
-SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status,
+SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status, h.os_type AS host_os_type, h.package_manager AS host_package_manager,
        COALESCE(o.settings, '{}'::jsonb) AS override_settings,
        COALESCE(w.id, '')::TEXT AS policy_id, COALESCE(w.name, '')::TEXT AS policy_name,
        COALESCE(w.settings, '{}'::jsonb) AS policy_settings, COALESCE(w.target_type, '')::TEXT AS target_type,
@@ -811,6 +840,8 @@ type ListPolicyScheduleLayersRow struct {
 	HostID             string           `json:"host_id"`
 	AgentPermissions   []byte           `json:"agent_permissions"`
 	HostStatus         string           `json:"host_status"`
+	HostOsType         string           `json:"host_os_type"`
+	HostPackageManager *string          `json:"host_package_manager"`
 	OverrideSettings   []byte           `json:"override_settings"`
 	PolicyID           string           `json:"policy_id"`
 	PolicyName         string           `json:"policy_name"`
@@ -837,6 +868,8 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 			&i.HostID,
 			&i.AgentPermissions,
 			&i.HostStatus,
+			&i.HostOsType,
+			&i.HostPackageManager,
 			&i.OverrideSettings,
 			&i.PolicyID,
 			&i.PolicyName,

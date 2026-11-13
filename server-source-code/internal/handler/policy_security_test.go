@@ -1,0 +1,223 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+)
+
+func (f *postPatchFixture) securityHost(osType, osVersion, pm, agentVersion string) string {
+	f.t.Helper()
+	id := uuid.NewString()
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, package_manager, agent_version, created_at, updated_at)
+		VALUES ($1, $1, $2, $3, 'active', $1, $1, $4, $5, NOW(), NOW())`, id, osType, osVersion, pm, agentVersion); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *postPatchFixture) pending(hostID, name string, security bool, wuaGUID string) {
+	f.t.Helper()
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO packages (id, name, updated_at) VALUES ($1, $1, NOW()) ON CONFLICT (name) DO NOTHING`, name); err != nil {
+		f.t.Fatal(err)
+	}
+	var guid any
+	if wuaGUID != "" {
+		guid = wuaGUID
+	}
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update, is_security_update, wua_guid)
+		SELECT $1 || '/' || $2, $1, p.id, '1', '2', true, $3, $4 FROM packages p WHERE p.name = $2`, hostID, name, security, guid); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *postPatchFixture) securityRun(hostID string) (string, error) {
+	return f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: hostID, PolicyID: "p1", PolicyName: "Security", Trigger: "on_available",
+		RebootPolicy: "never", Security: true, DispatchWait: 2 * time.Hour})
+}
+
+func (f *postPatchFixture) runRow(id string) (string, []string, map[string]any, *time.Time) {
+	f.t.Helper()
+	var patchType string
+	var names, snap []byte
+	var deadline *time.Time
+	if err := f.d.RawQueryRow(f.ctx, `SELECT patch_type, package_names, policy_snapshot, dispatch_deadline FROM patch_runs WHERE id = $1`, id).
+		Scan(&patchType, &names, &snap, &deadline); err != nil {
+		f.t.Fatal(err)
+	}
+	var list []string
+	_ = json.Unmarshal(names, &list)
+	m := map[string]any{}
+	_ = json.Unmarshal(snap, &m)
+	return patchType, list, m, deadline
+}
+
+func TestSecurityScopePerPlatform(t *testing.T) {
+	f := newPostPatchFixture(t)
+	supported := []struct{ os, version, pm string }{
+		{"Ubuntu", "24.04", "apt"}, {"Rocky Linux", "9.4", "dnf"}, {"CentOS Linux", "7", "yum"}, {"Alpine Linux", "3.20.1", "apk"},
+		{"openSUSE Leap", "15.6", "zypper"}, {"FreeBSD", "14.1-RELEASE", "pkg"},
+	}
+	for _, c := range supported {
+		host := f.securityHost(c.os, c.version, c.pm, "2.1.55")
+		f.pending(host, "zlib", true, "")
+		f.pending(host, "openssl", true, "")
+		f.pending(host, "vim", false, "")
+		id, err := f.securityRun(host)
+		if err != nil {
+			t.Errorf("%s: %v", c.pm, err)
+			continue
+		}
+		pt, names, snap, _ := f.runRow(id)
+		if pt != "patch_package" || strings.Join(names, ",") != "openssl,zlib" || snap["scope"] != "security" {
+			t.Errorf("%s: %s %v %v", c.pm, pt, names, snap)
+		}
+	}
+
+	refused := map[string]string{}
+	arch := f.securityHost("Arch Linux", "rolling", "pacman", "2.1.55")
+	f.pending(arch, "openssl", true, "")
+	refused["pacman"] = arch
+	tw := f.securityHost("openSUSE Tumbleweed", "20261101", "zypper", "2.1.55")
+	f.pending(tw, "openssl", true, "")
+	refused["zypper rolling"] = tw
+	mac := f.securityHost("macOS", "15.1", "macos", "2.1.55")
+	f.pending(mac, "git", false, "")
+	refused["macOS with nothing flagged"] = mac
+	for name, host := range refused {
+		var r *policysched.RefusedError
+		if _, err := f.securityRun(host); !errors.As(err, &r) {
+			t.Errorf("%s: %v, want a refusal", name, err)
+		}
+	}
+
+	flagged := f.securityHost("macOS", "15.1", "macos", "2.1.55")
+	f.pending(flagged, "macOS Sequoia 15.1.1-24B91", true, "")
+	f.pending(flagged, "git", false, "")
+	if names, _, err := f.h.securityTargets(f.ctx, mustHost(t, f.d, flagged)); err != nil || strings.Join(names, ",") != "macOS Sequoia 15.1.1-24B91" {
+		t.Errorf("macOS with a flagged update: %v %v", names, err)
+	}
+
+	win := f.securityHost("Windows", "Server 2022 (21H2)", "", "2.1.55")
+	f.pending(win, "2026-11 Cumulative Update", true, "6f8c1a8e-3b8b-4a6f-9d36-6a6f2f5d1c11")
+	f.pending(win, "Unpatchable", true, "")
+	f.pending(win, "Feature Pack", false, "0a0b0c0d-0000-4000-8000-000000000001")
+	if id, err := f.securityRun(win); err != nil {
+		t.Errorf("windows: %v", err)
+	} else if pt, names, _, _ := f.runRow(id); pt != "patch_package" || strings.Join(names, ",") != "2026-11 Cumulative Update" {
+		t.Errorf("windows: %s %v", pt, names)
+	}
+
+	none := f.securityHost("Ubuntu", "24.04", "apt", "2.1.55")
+	f.pending(none, "vim", false, "")
+	if _, err := f.securityRun(none); !errors.Is(err, policysched.ErrNothingToPatch) {
+		t.Errorf("no security updates: %v, want not due", err)
+	}
+}
+
+func TestSecurityScopeTakesTheFirstHundred(t *testing.T) {
+	f := newPostPatchFixture(t)
+	host := f.securityHost("Ubuntu", "24.04", "apt", "2.1.55")
+	for i := range 150 {
+		f.pending(host, fmt.Sprintf("lib%03d", i), true, "")
+	}
+	id, err := f.securityRun(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, names, snap, _ := f.runRow(id)
+	if len(names) != 100 || names[0] != "lib000" || names[99] != "lib099" || snap["security_updates_capped"] != true || snap["security_updates_remaining"] != float64(50) {
+		t.Errorf("names %d %v..%v snapshot %v", len(names), names[0], names[len(names)-1], snap)
+	}
+	if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET status = 'completed' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Exec(f.ctx, `UPDATE host_packages hp SET needs_update = false FROM packages p
+	    WHERE p.id = hp.package_id AND hp.host_id = $1 AND p.name < 'lib100'`, host); err != nil {
+		t.Fatal(err)
+	}
+	id, err = f.securityRun(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, names, snap, _ = f.runRow(id)
+	if len(names) != 50 || names[0] != "lib100" || snap["security_updates_capped"] != nil {
+		t.Errorf("the next run takes the rest: %d %v %v", len(names), names[:1], snap)
+	}
+}
+
+func TestPolicyRunsGetADispatchDeadline(t *testing.T) {
+	f := newPostPatchFixture(t)
+	end := time.Now().Add(40 * time.Minute).UTC().Truncate(time.Millisecond)
+	fire := end.Add(-time.Hour)
+	recurring := insertBulkTestHost(t, f.d, "apt")
+	id, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: recurring, PolicyID: "p1", PolicyName: "N", Trigger: "recurring", FireAt: &fire, Deadline: &end, RebootPolicy: "never"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, dl := f.runRow(id); dl == nil || !dl.Equal(end) {
+		t.Errorf("recurring deadline %v, want %v", dl, end)
+	}
+	avail := insertBulkTestHost(t, f.d, "apt")
+	id, err = f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: avail, PolicyID: "p1", PolicyName: "N", Trigger: "on_available_delay", Delay: 30 * time.Minute, DispatchWait: 2 * time.Hour, RebootPolicy: "never"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, snap, dl := f.runRow(id); dl == nil || time.Until(*dl) < 149*time.Minute || time.Until(*dl) > 151*time.Minute || snap["dispatch_wait_minutes"] != float64(120) {
+		t.Errorf("on-available deadline %v snapshot %v, want due plus two hours", dl, snap)
+	}
+	approval := insertBulkTestHost(t, f.d, "apt")
+	id, err = f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: approval, PolicyID: "p1", PolicyName: "N", Trigger: "on_available", DispatchWait: 2 * time.Hour, PendingApproval: true, RebootPolicy: "never"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, dl := f.runRow(id); dl != nil {
+		t.Errorf("an on-available run awaiting approval gets its deadline at approval, got %v", dl)
+	}
+	approve := func(runID string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/patching/runs/"+runID+"/approve", nil)
+		rc := chi.NewRouteContext()
+		rc.URLParams.Add("id", runID)
+		rec := httptest.NewRecorder()
+		f.h.ApproveRun(rec, r.WithContext(context.WithValue(context.WithValue(f.ctx, chi.RouteCtxKey, rc), middleware.UserRoleKey, "superadmin")))
+		return rec
+	}
+	rec := approve(id)
+	var resp struct {
+		PatchRunID string `json:"patch_run_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if _, _, _, dl := f.runRow(resp.PatchRunID); rec.Code != http.StatusOK || dl == nil || time.Until(*dl) < 119*time.Minute {
+		t.Errorf("approved on-available run: %d %s deadline %v", rec.Code, rec.Body.String(), dl)
+	}
+
+	late := insertBulkTestHost(t, f.d, "apt")
+	past := time.Now().Add(-time.Minute)
+	id, err = f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: late, PolicyID: "p1", PolicyName: "N", Trigger: "recurring", FireAt: &fire, Deadline: &past, PendingApproval: true, RebootPolicy: "never"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := approve(id); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "window_closed") {
+		t.Errorf("approval after the window closed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	manual := insertBulkTestHost(t, f.d, "apt")
+	body := strings.NewReader(`{"host_id":"` + manual + `","patch_type":"patch_all"}`)
+	trec := httptest.NewRecorder()
+	f.h.Trigger(trec, httptest.NewRequest(http.MethodPost, "/patching/trigger", body).WithContext(f.ctx))
+	var deadline *time.Time
+	if err := f.d.RawQueryRow(f.ctx, `SELECT dispatch_deadline FROM patch_runs WHERE host_id = $1`, manual).Scan(&deadline); err != nil || deadline != nil {
+		t.Errorf("manual run: %d %s deadline %v %v", trec.Code, trec.Body.String(), deadline, err)
+	}
+}

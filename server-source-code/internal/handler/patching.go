@@ -781,6 +781,10 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Only validated, pending-validation, or pending-approval runs can be approved"})
 		return
 	}
+	if valRun.DispatchDeadline.Valid && time.Now().After(valRun.DispatchDeadline.Time) {
+		JSON(w, http.StatusConflict, map[string]string{"error": "The maintenance window for this run has closed; it will be picked up by the next window", "code": "window_closed"})
+		return
+	}
 
 	// Parse optional body for schedule_override.
 	var body struct {
@@ -867,7 +871,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	var policySnap []byte
 	var runAt time.Time
 	var delayMs int64
-	own, fromPolicy := policyRunTiming(valRun.PolicySnapshot)
+	own, waitAfterDue, fromPolicy := policyRunTiming(valRun.PolicySnapshot)
 	if fromPolicy {
 		// A run a host policy queued keeps that policy's snapshot and delay, counted from approval.
 		policySnap, policyNamePtr = valRun.PolicySnapshot, valRun.PolicyName
@@ -952,6 +956,14 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	}
 	approveOpts.RebootPolicy = rebootPolicy
 	approveOpts.BatchID = valRun.BatchID
+	switch {
+	case valRun.DispatchDeadline.Valid:
+		deadline := valRun.DispatchDeadline.Time
+		approveOpts.DispatchDeadline = &deadline
+	case fromPolicy && waitAfterDue > 0:
+		deadline := runAt.Add(waitAfterDue)
+		approveOpts.DispatchDeadline = &deadline
+	}
 	if err := h.patchRuns.ApproveAndCreateRun(r.Context(), validationID, approvedBy, newRunID, valRun.HostID, jobID, valRun.PatchType, pkgName, pkgNames, valRun.TriggeredByUserID, schedAt, policyID, policyNamePtr, policySnap, approveOpts); err != nil {
 		switch {
 		case errors.Is(err, store.ErrValidationNotApprovable):
@@ -1013,16 +1025,18 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// policyRunTiming returns the delay a host policy recorded on its run, and whether the run came from one.
-func policyRunTiming(snapshot []byte) (time.Duration, bool) {
+// policyRunTiming returns the delay a host policy recorded on its run, how long after it is due an
+// on-available run may still start (0 when the run has a window instead), and whether the run came from one.
+func policyRunTiming(snapshot []byte) (time.Duration, time.Duration, bool) {
 	var snap struct {
-		Source       string `json:"source"`
-		DelayMinutes int    `json:"delay_minutes"`
+		Source              string `json:"source"`
+		DelayMinutes        int    `json:"delay_minutes"`
+		DispatchWaitMinutes int    `json:"dispatch_wait_minutes"`
 	}
 	if len(snapshot) == 0 || json.Unmarshal(snapshot, &snap) != nil || snap.Source != "policy" {
-		return 0, false
+		return 0, 0, false
 	}
-	return time.Duration(max(snap.DelayMinutes, 0)) * time.Minute, true
+	return time.Duration(max(snap.DelayMinutes, 0)) * time.Minute, time.Duration(max(snap.DispatchWaitMinutes, 0)) * time.Minute, true
 }
 
 // cancelOrphanedRun terminates a committed run whose task never reached the
@@ -1454,6 +1468,7 @@ type runOrigin struct {
 type fixedRunTiming struct {
 	runID      string
 	claim      *store.PolicyClaim
+	deadline   *time.Time
 	delay      time.Duration
 	policyName string
 	snapshot   []byte
@@ -1535,6 +1550,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	createOpts.BatchID = batchID
 	if origin.fixed != nil {
 		createOpts.PolicyClaim = origin.fixed.claim
+		createOpts.DispatchDeadline = origin.fixed.deadline
 	}
 
 	var policy *db.PatchPolicy

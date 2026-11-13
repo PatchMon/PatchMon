@@ -692,6 +692,7 @@ type PatchRun struct {
 	MacosScope            []byte           `json:"macos_scope"`
 	RebootPolicy          string           `json:"reboot_policy"`
 	BatchID               *string          `json:"batch_id"`
+	DispatchDeadline      pgtype.Timestamp `json:"dispatch_deadline"`
 }
 
 type PatchRunItem struct {

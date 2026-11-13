@@ -398,3 +398,8 @@ func (s *PatchRunsStore) PackageIDsByName(ctx context.Context, names []string) (
 	}
 	return out, nil
 }
+
+// SecurityUpdateNames lists the host's pending security updates by package name.
+func (s *PatchRunsStore) SecurityUpdateNames(ctx context.Context, hostID string) ([]string, error) {
+	return s.db.DB(ctx).Queries.ListHostSecurityUpdateNames(ctx, hostID)
+}

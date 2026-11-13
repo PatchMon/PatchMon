@@ -666,6 +666,15 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 	for _, r := range undispatched {
 		h.logTimedOut(contextHost, "never_dispatched", r.ID, r.HostID, r.HostName, stallMin)
 	}
+	closedMsg := store.WindowClosedMessage
+	closed, err := d.Queries.CloseWindowForPatchRuns(ctx, &closedMsg)
+	if err != nil {
+		return err
+	}
+	for _, r := range closed {
+		h.logTimedOut(contextHost, "window_closed", r.ID, r.HostID, r.HostName, stallMin)
+		EmitPatchRunWindowClosed(ctx, h.emit, d, contextHost, r.ID, r.HostID, r.HostName, r.PolicyName)
+	}
 	expired, err := d.Queries.ExpirePatchRunPendingReboots(ctx)
 	if err != nil {
 		attrs := []any{"error", err}
@@ -682,6 +691,28 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 		h.log.Warn("patch run cleanup: no post-patch report within 10 minutes, recorded reboot_required=false", attrs...)
 	}
 	return h.cleanupReboots(ctx, d, contextHost)
+}
+
+// EmitPatchRunWindowClosed sends patch_run_failed for a run timed out because its maintenance window closed.
+func EmitPatchRunWindowClosed(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, runID, hostID, hostName, policyName string) {
+	if emit == nil || d == nil {
+		return
+	}
+	msg := fmt.Sprintf("Patch run failed on host %s.\nError: %s", hostName, store.WindowClosedMessage)
+	meta := map[string]interface{}{"host_id": hostID, "host_name": hostName, "stage": "timed_out", "error_message": store.WindowClosedMessage}
+	if policyName != "" {
+		msg += "\nPolicy: " + policyName
+		meta["policy_name"] = policyName
+	}
+	emit.EmitEvent(ctx, d, contextHost, notifications.Event{
+		Type:          "patch_run_failed",
+		Severity:      alerts.ResolveSeverity(ctx, d, "patch_run_failed", "error"),
+		Title:         "Patch Run Failed - " + hostName,
+		Message:       msg,
+		ReferenceType: "patch_run",
+		ReferenceID:   runID,
+		Metadata:      meta,
+	})
 }
 
 func (h *PatchRunCleanupHandler) logTimedOut(contextHost, reason, runID, hostID, hostName string, stallMin int) {

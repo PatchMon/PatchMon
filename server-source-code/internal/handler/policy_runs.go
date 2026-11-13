@@ -2,16 +2,21 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
-// CreatePolicyRun creates and queues a patch_all run for a policy schedule, through the same path as a
-// manual trigger. ctx must carry the run's context. It returns policysched.ErrOpenRun when the host is
-// busy and a *policysched.RefusedError when the run is refused for a reason a retry will not fix.
+// CreatePolicyRun creates and queues a policy schedule's run through the same path as a manual trigger:
+// patch_all, or patch_package over the host's security updates for scope security. ctx must carry the
+// run's context. It returns policysched.ErrOpenRun when the host is busy and a *policysched.RefusedError
+// when the run is refused for a reason a retry will not fix.
 func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.Run) (string, error) {
 	host, err := h.hosts.GetByID(ctx, run.HostID)
 	if err != nil {
@@ -21,6 +26,17 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 		return "", &policysched.RefusedError{Reason: "host not found"}
 	}
 	body := triggerBody{PatchType: "patch_all", RebootPolicy: run.RebootPolicy, PendingApproval: run.PendingApproval}
+	snapshot := run.Snapshot()
+	if run.Security {
+		names, remaining, err := h.securityTargets(ctx, host)
+		if err != nil {
+			return "", err
+		}
+		body.PatchType, body.PackageNames = "patch_package", names
+		if remaining > 0 {
+			snapshot = withSnapshotKeys(snapshot, map[string]any{"security_updates_capped": true, "security_updates_remaining": remaining})
+		}
+	}
 	if e := body.validate(); e != nil {
 		return "", &policysched.RefusedError{Reason: runRequestErrorMessage(e)}
 	}
@@ -33,7 +49,8 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 		claim = &store.PolicyClaim{PolicyID: run.PolicyID, FireAt: run.FireAt}
 	}
 	out, e := h.createRun(ctx, host, &body, batchID, run.Stagger, runOrigin{contextHost: run.ContextHost,
-		fixed: &fixedRunTiming{runID: run.RunID, claim: claim, delay: run.Delay, policyName: run.PolicyName, snapshot: run.Snapshot()}})
+		fixed: &fixedRunTiming{runID: run.RunID, claim: claim, delay: run.Delay, policyName: run.PolicyName, snapshot: snapshot,
+			deadline: dispatchDeadline(run)}})
 	if e != nil {
 		switch {
 		case e.Status == http.StatusConflict && e.Body["code"] == policyClaimLostCode:
@@ -49,6 +66,99 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 }
 
 const policyClaimLostCode = "policy_claim_lost"
+
+// Refusals for a security-scoped run.
+const (
+	securityRollingRefusal  = "Rolling openSUSE releases (Tumbleweed, Slowroll) are only updated with zypper dist-upgrade, so PatchMon cannot patch only their security updates. Use a policy with scope all."
+	securityMacOSRefusal    = "None of this macOS host's pending updates are flagged as security updates."
+	securityNoTargetRefusal = "None of this host's security updates can be patched individually."
+)
+
+// securityTargets returns the first maxPatchTargets security updates by name that the host can patch
+// individually, and how many more there are.
+func (h *PatchingHandler) securityTargets(ctx context.Context, host *models.Host) ([]string, int, error) {
+	if store.RefusesSelectedPatch(host.PackageManager, "patch_package") {
+		return nil, 0, &policysched.RefusedError{Reason: store.PacmanSelectedPatchUnsupported}
+	}
+	if zypperRolling(host) {
+		return nil, 0, &policysched.RefusedError{Reason: securityRollingRefusal}
+	}
+	all, err := h.patchRuns.SecurityUpdateNames(ctx, host.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(all) == 0 {
+		if isMacOSHost(host) {
+			return nil, 0, &policysched.RefusedError{Reason: securityMacOSRefusal}
+		}
+		return nil, 0, policysched.ErrNothingToPatch
+	}
+	var names []string
+	if store.IsWindowsOSType(host.OSType) {
+		var valid []string
+		for _, n := range all {
+			if isValidWindowsPackageName(n) {
+				valid = append(valid, n)
+			}
+		}
+		rows, err := h.patchRuns.ResolveWindowsPatchTargets(ctx, host.ID, valid)
+		if err != nil {
+			return nil, 0, err
+		}
+		items, _ := classifyWindowsTargets(valid, rows, host.AgentVersion)
+		names = itemTitles(items)
+	} else {
+		valid := packageNameValidator(host)
+		for _, n := range all {
+			if valid(n) {
+				names = append(names, n)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil, 0, &policysched.RefusedError{Reason: securityNoTargetRefusal}
+	}
+	remaining := max(len(names)-maxPatchTargets, 0)
+	return names[:min(len(names), maxPatchTargets)], remaining, nil
+}
+
+func zypperRolling(host *models.Host) bool {
+	if host.PackageManager == nil || *host.PackageManager != "zypper" {
+		return false
+	}
+	t := strings.ToLower(host.OSType)
+	return strings.Contains(t, "tumbleweed") || strings.Contains(t, "slowroll")
+}
+
+// dispatchDeadline: a recurring run must start before its window closes; an on-available run within
+// its dispatch wait of becoming due. A run awaiting approval from an on-available policy gets its
+// deadline when it is approved.
+func dispatchDeadline(run policysched.Run) *time.Time {
+	if run.Deadline != nil {
+		d := *run.Deadline
+		return &d
+	}
+	if run.DispatchWait <= 0 || run.PendingApproval {
+		return nil
+	}
+	d := time.Now().Add(run.Delay + run.Stagger + run.DispatchWait)
+	return &d
+}
+
+func withSnapshotKeys(snapshot []byte, extra map[string]any) []byte {
+	m := map[string]any{}
+	if err := json.Unmarshal(snapshot, &m); err != nil {
+		return snapshot
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return snapshot
+	}
+	return b
+}
 
 // PolicySchedulerOrgTimezone returns the organisation timezone the scheduler falls back to.
 func (h *PatchingHandler) PolicySchedulerOrgTimezone(ctx context.Context) string {

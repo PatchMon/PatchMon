@@ -13,6 +13,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
@@ -799,6 +800,28 @@ type RunPatchHandler struct {
 	queueClient *asynq.Client
 	log         *slog.Logger
 	guard       PatchGuardFunc
+	emit        *notifications.Emitter
+}
+
+// WithEmitter sends patch_run_failed for runs whose maintenance window closes before they start.
+func (h *RunPatchHandler) WithEmitter(e *notifications.Emitter) *RunPatchHandler {
+	h.emit = e
+	return h
+}
+
+// windowClosed times the run out when its dispatch deadline has passed and it has not started, and
+// reports whether it did; the caller then drops the task.
+func (h *RunPatchHandler) windowClosed(ctx context.Context, p RunPatchPayload) (bool, error) {
+	if h.patchRuns == nil {
+		return false, nil
+	}
+	row, err := h.patchRuns.CloseWindow(ctx, p.PatchRunID)
+	if err != nil || row == nil {
+		return false, err
+	}
+	h.log.Info("run_patch: maintenance window closed before the run started", "patch_run_id", p.PatchRunID, "host_id", row.HostID)
+	EmitPatchRunWindowClosed(ctx, h.emit, hostctx.DBFromContext(ctx), p.Host, row.ID, row.HostID, row.HostName, row.PolicyName)
+	return true, nil
 }
 
 // PatchGuardFunc returns why the licence refuses a patch run on hostID now, or "" to allow it; ctx carries the context's database.
@@ -875,6 +898,10 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		}
 	}
 
+	if closed, err := h.windowClosed(ctx, p); err != nil || closed {
+		return err
+	}
+
 	proceed, err := activateIfScheduled(ctx, h.patchRuns, h.log, p)
 	if err != nil || !proceed {
 		return err
@@ -900,6 +927,9 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return nil
 		}
 
+		if closed, err := h.windowClosed(ctx, p); err != nil || closed {
+			return err
+		}
 		requeued, err := h.patchRuns.Requeue(ctx, p.PatchRunID, status)
 		if err != nil {
 			return err
@@ -1010,6 +1040,9 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 }
 
 func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, reason string) error {
+	if closed, err := h.windowClosed(ctx, p); err != nil || closed {
+		return err
+	}
 	currentTaskID, _ := asynq.GetTaskID(ctx)
 	wait := DisruptionWait
 	if reason == batchFullReason && p.PolicyBatch {

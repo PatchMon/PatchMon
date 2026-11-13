@@ -888,7 +888,8 @@ CREATE TABLE IF NOT EXISTS patch_runs (
     windows_include_apps BOOLEAN,
     macos_scope JSONB,
     reboot_policy TEXT NOT NULL DEFAULT 'never' CHECK (reboot_policy IN ('never', 'if_required', 'always')),
-    batch_id TEXT REFERENCES patch_batches(id) ON DELETE SET NULL
+    batch_id TEXT REFERENCES patch_batches(id) ON DELETE SET NULL,
+    dispatch_deadline TIMESTAMP(3)
 );
 
 CREATE INDEX IF NOT EXISTS patch_runs_batch_status

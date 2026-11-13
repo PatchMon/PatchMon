@@ -154,7 +154,7 @@ SELECT host_id FROM host_group_memberships WHERE host_group_id = @host_group_id;
 
 -- Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 -- name: ListPolicyScheduleLayers :many
-SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status,
+SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status, h.os_type AS host_os_type, h.package_manager AS host_package_manager,
        COALESCE(o.settings, '{}'::jsonb) AS override_settings,
        COALESCE(w.id, '')::TEXT AS policy_id, COALESCE(w.name, '')::TEXT AS policy_name,
        COALESCE(w.settings, '{}'::jsonb) AS policy_settings, COALESCE(w.target_type, '')::TEXT AS target_type,
@@ -200,7 +200,8 @@ DELETE FROM policy_scheduler_leases WHERE name = @name AND holder = @holder;
 SELECT host_id,
        COUNT(*)::INTEGER AS updates,
        COUNT(*) FILTER (WHERE is_security_update)::INTEGER AS security_updates,
-       md5(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id))::TEXT AS fingerprint
+       md5(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id))::TEXT AS fingerprint,
+       md5(COALESCE(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id) FILTER (WHERE is_security_update), ''))::TEXT AS security_fingerprint
 FROM host_packages
 WHERE needs_update AND host_id = ANY(@host_ids::TEXT[])
 GROUP BY host_id;
@@ -287,3 +288,8 @@ JOIN policies p ON p.id = pa.policy_id
 WHERE pa.target_type = 'group' AND pa.target_id = @host_group_id AND NOT p.is_default
 ORDER BY p.priority, p.created_at, p.id
 LIMIT 1;
+
+-- name: ListHostSecurityUpdateNames :many
+SELECT p.name FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = @host_id AND hp.needs_update AND hp.is_security_update
+ORDER BY p.name, p.id;
