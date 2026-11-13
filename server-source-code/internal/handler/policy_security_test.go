@@ -13,6 +13,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -358,5 +359,32 @@ func TestRingRunsRefuseWhatTheyCannotPinOrSelect(t *testing.T) {
 	_, got, snap, _ := f.runRow(id)
 	if len(got) != maxPatchTargets || snap["packages_capped"] != true || snap["packages_remaining"] != float64(7) {
 		t.Errorf("capped run: %d packages, %v", len(got), snap)
+	}
+}
+
+func TestEveryApprovalIsAudited(t *testing.T) {
+	f := newPostPatchFixture(t)
+	f.h.WithAudit(store.NewAuditLogsStore(f.d))
+	host := insertBulkTestHost(t, f.d, "apt")
+	id, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: host, PolicyID: "p1", PolicyName: "Nightly", Trigger: "on_available", RebootPolicy: "never", PendingApproval: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/patching/runs/"+id+"/approve", nil)
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("id", id)
+	rec := httptest.NewRecorder()
+	f.h.ApproveRun(rec, r.WithContext(context.WithValue(context.WithValue(f.ctx, chi.RouteCtxKey, rc), middleware.UserRoleKey, "superadmin")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+	}
+	var details string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT details FROM audit_logs WHERE event = 'patch_run_approved'`).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{id, host, "Nightly"} {
+		if !strings.Contains(details, want) {
+			t.Errorf("audit details %s lack %s", details, want)
+		}
 	}
 }

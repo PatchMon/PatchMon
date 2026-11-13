@@ -176,6 +176,9 @@ type RunPatchPayload struct {
 	PolicyBatch bool `json:"policy_batch,omitempty"`
 	// BatchHolds counts how often the run has waited for a slot in its batch, for the back-off.
 	BatchHolds int `json:"batch_holds,omitempty"`
+	// CoordHolds and CoordSince (Unix seconds) track how long coordination rules have held the run.
+	CoordHolds int   `json:"coord_holds,omitempty"`
+	CoordSince int64 `json:"coord_since,omitempty"`
 }
 
 // NewRunPatchTask creates a run_patch task.
@@ -1029,11 +1032,16 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 	var held string
+	var hold *store.CoordinationHold
 	claimed := false
+	due := run.CreatedAt.Time
+	if run.ScheduledAt.Valid {
+		due = run.ScheduledAt.Time
+	}
 	err = h.patchRuns.Disrupt(ctx, run.HostID, func(tx store.DisruptionTx) error {
-		ok, why, err := canDisrupt(ctx, tx, run.HostID, DisruptPatch, run.BatchID)
+		ok, why, coord, err := canDisrupt(ctx, tx, disruption{hostID: run.HostID, kind: DisruptPatch, batchID: run.BatchID, dueAt: due, dryRun: run.DryRun})
 		if err != nil || !ok {
-			held = why
+			held, hold = why, coord
 			return err
 		}
 		claimed, err = tx.ClaimRun(ctx, p.PatchRunID, run.BatchID)
@@ -1044,6 +1052,9 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	})
 	if err != nil {
 		return err
+	}
+	if hold != nil {
+		return h.holdForCoordination(ctx, p, run, hold)
 	}
 	if held != "" {
 		return h.waitToDisrupt(ctx, p, held)
@@ -1070,6 +1081,36 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			h.log.Warn("run_patch: could not clear a stale run options marker", "patch_run_id", p.PatchRunID, "error", err)
 		}
 	}
+	return nil
+}
+
+// holdForCoordination re-queues a run a coordination rule holds back, with the batch back-off, and fails it
+// with the rule's reason once it has waited as long as the rule allows.
+func (h *RunPatchHandler) holdForCoordination(ctx context.Context, p RunPatchPayload, run *db.GetPatchRunByIDRow, hold *store.CoordinationHold) error {
+	now := time.Now()
+	if p.CoordSince == 0 {
+		p.CoordSince = now.Unix()
+	}
+	var deadline *time.Time
+	if run.DispatchDeadline.Valid {
+		t := run.DispatchDeadline.Time
+		deadline = &t
+	}
+	if !now.Before(coordinationDeadline(hold, time.Unix(p.CoordSince, 0), deadline)) {
+		h.log.Info("run_patch: coordination wait ran out, marked failed", "patch_run_id", p.PatchRunID, "rule_id", hold.RuleID)
+		return h.patchRuns.FailRun(ctx, p.PatchRunID, coordinationFailure(hold))
+	}
+	currentTaskID, _ := asynq.GetTaskID(ctx)
+	wait := batchHoldDelay(p.CoordHolds)
+	p.CoordHolds++
+	task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
+	if err != nil {
+		return err
+	}
+	if _, err := h.queueClient.Enqueue(task, asynq.ProcessIn(wait)); err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		return err
+	}
+	h.log.Info("run_patch: held back by a coordination rule", "patch_run_id", p.PatchRunID, "rule_id", hold.RuleID, "retry_in", wait)
 	return nil
 }
 

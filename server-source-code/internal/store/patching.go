@@ -1178,6 +1178,14 @@ type DisruptionTx interface {
 	BatchAtLimit(ctx context.Context, batchID string) (bool, error)
 	ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error)
 	MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error)
+	CoordinationHold(ctx context.Context, hostID string, reboot bool, dueAt time.Time) (*CoordinationHold, error)
+}
+
+// CoordinationHold is the coordination rule that holds a disruption back, and why.
+type CoordinationHold struct {
+	RuleID, RuleName, Reason string
+	// WaitMinutes is how long the rule lets a held job wait; nil leaves it to the default.
+	WaitMinutes *int32
 }
 
 type disruptionTx struct{ q *db.Queries }
@@ -1247,6 +1255,61 @@ func (t disruptionTx) ClaimRun(ctx context.Context, runID string, batchID *strin
 	}
 	n, err := t.q.MarkPatchRunDispatched(ctx, runID)
 	return n > 0, err
+}
+
+// CoordinationHold locks every enabled coordination rule the host is a member of, in ID order, and returns
+// the one holding the disruption back (the one with the shortest wait when several do), or nil. A rule with
+// reboots_only ignores patch runs: they neither count nor are held.
+func (t disruptionTx) CoordinationHold(ctx context.Context, hostID string, reboot bool, dueAt time.Time) (*CoordinationHold, error) {
+	rules, err := t.q.ListCoordinationRulesForHost(ctx, hostID)
+	if err != nil || len(rules) == 0 {
+		return nil, err
+	}
+	for _, r := range rules {
+		if err := t.q.LockCoordinationRule(ctx, r.ID); err != nil {
+			return nil, err
+		}
+	}
+	var hold *CoordinationHold
+	for _, r := range rules {
+		if r.RebootsOnly && !reboot {
+			continue
+		}
+		var why string
+		switch r.Kind {
+		case "max_concurrent", "mutually_exclusive":
+			n, err := t.q.CountCoordinationDisruptions(ctx, db.CountCoordinationDisruptionsParams{HostID: hostID, RebootsOnly: r.RebootsOnly, RuleID: r.ID})
+			if err != nil {
+				return nil, err
+			}
+			limit := int32(1)
+			if r.Kind == "max_concurrent" && r.LimitCount != nil {
+				limit = *r.LimitCount
+			}
+			if n >= limit {
+				why = fmt.Sprintf("coordination rule %q allows %d disrupted at a time and %d other hosts are", r.Name, limit, n)
+				if r.Kind == "mutually_exclusive" {
+					why = fmt.Sprintf("coordination rule %q: another of its hosts is disrupted", r.Name)
+				}
+			}
+		case "after":
+			n, err := t.q.CountPendingPredecessors(ctx, db.CountPendingPredecessorsParams{HostID: hostID, RebootsOnly: r.RebootsOnly, DueAt: pgtime.From(dueAt), RuleID: r.ID})
+			if err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				why = fmt.Sprintf("coordination rule %q: %d hosts that go first have not finished", r.Name, n)
+			}
+		}
+		if why == "" {
+			continue
+		}
+		h := &CoordinationHold{RuleID: r.ID, RuleName: r.Name, Reason: why, WaitMinutes: r.WaitMinutes}
+		if hold == nil || (h.WaitMinutes != nil && (hold.WaitMinutes == nil || *h.WaitMinutes < *hold.WaitMinutes)) {
+			hold = h
+		}
+	}
+	return hold, nil
 }
 
 func (t disruptionTx) MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error) {

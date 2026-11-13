@@ -3,6 +3,9 @@ package queue
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 type fakeDisruption struct{ activeRun, rebooting, batchFull bool }
@@ -14,6 +17,9 @@ func (f fakeDisruption) HostRebootInProgress(context.Context, string) (bool, err
 	return f.rebooting, nil
 }
 func (f fakeDisruption) BatchAtLimit(context.Context, string) (bool, error) { return f.batchFull, nil }
+func (f fakeDisruption) CoordinationHold(context.Context, string, bool, time.Time) (*store.CoordinationHold, error) {
+	return nil, nil
+}
 
 func TestCanDisrupt(t *testing.T) {
 	batch := "b1"
@@ -34,7 +40,7 @@ func TestCanDisrupt(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ok, why, err := canDisrupt(context.Background(), tc.s, "h1", tc.kind, tc.batch)
+			ok, why, _, err := canDisrupt(context.Background(), tc.s, disruption{hostID: "h1", kind: tc.kind, batchID: tc.batch})
 			if err != nil || ok != tc.want || (!ok && why == "") {
 				t.Fatalf("ok=%v why=%q err=%v, want %v", ok, why, err, tc.want)
 			}

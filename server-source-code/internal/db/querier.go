@@ -161,6 +161,9 @@ type Querier interface {
 	CountComplianceScansHistory(ctx context.Context, arg CountComplianceScansHistoryParams) (int64, error)
 	CountContainers(ctx context.Context, arg CountContainersParams) (int32, error)
 	CountContainersByImageID(ctx context.Context, imageID *string) (int32, error)
+	// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, and
+	// runs that just finished and are about to reboot.
+	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
 	CountDockerHosts(ctx context.Context) (int32, error)
@@ -179,6 +182,9 @@ type Querier interface {
 	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)
 	CountPatchRuns(ctx context.Context, arg CountPatchRunsParams) (int64, error)
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
+	// Predecessor hosts that are disrupted now, or have a patch run (unless reboots only) or reboot that became
+	// due at or before due_at and has not finished.
+	CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error)
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
 	CountRolloutEvents(ctx context.Context, rolloutID string) (int32, error)
@@ -228,6 +234,8 @@ type Querier interface {
 	DeleteComplianceResultsByScan(ctx context.Context, scanID string) error
 	DeleteContainer(ctx context.Context, id string) error
 	DeleteContainersByIDs(ctx context.Context, dollar_1 []string) error
+	DeleteCoordinationRule(ctx context.Context, id string) (int64, error)
+	DeleteCoordinationRuleTargets(ctx context.Context, ruleID string) error
 	DeleteDashboardPreferencesByUserID(ctx context.Context, userID string) error
 	DeleteExpiredSessions(ctx context.Context) error
 	DeleteExpiredTrustedDevices(ctx context.Context) error
@@ -328,6 +336,7 @@ type Querier interface {
 	GetContainersByImageID(ctx context.Context, arg GetContainersByImageIDParams) ([]DockerContainer, error)
 	GetContainersByImageIDAll(ctx context.Context, imageID *string) ([]DockerContainer, error)
 	GetContainersByStatus(ctx context.Context) ([]GetContainersByStatusRow, error)
+	GetCoordinationRule(ctx context.Context, id string) (CoordinationRule, error)
 	GetDashboardLayout(ctx context.Context, userID string) (DashboardLayout, error)
 	GetDashboardStats(ctx context.Context, arg GetDashboardStatsParams) (GetDashboardStatsRow, error)
 	GetDefaultPolicy(ctx context.Context) (GetDefaultPolicyRow, error)
@@ -561,6 +570,8 @@ type Querier interface {
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
+	InsertCoordinationRule(ctx context.Context, arg InsertCoordinationRuleParams) error
+	InsertCoordinationRuleTarget(ctx context.Context, arg InsertCoordinationRuleTargetParams) error
 	InsertDashboardPreference(ctx context.Context, arg InsertDashboardPreferenceParams) error
 	InsertDockerImageFromContainer(ctx context.Context, arg InsertDockerImageFromContainerParams) (string, error)
 	// ON CONFLICT: callers may pass the same group id twice, and the delete has
@@ -609,6 +620,10 @@ type Querier interface {
 	ListComplianceScansByHost(ctx context.Context, arg ListComplianceScansByHostParams) ([]ListComplianceScansByHostRow, error)
 	ListComplianceScansHistory(ctx context.Context, arg ListComplianceScansHistoryParams) ([]ListComplianceScansHistoryRow, error)
 	ListContainers(ctx context.Context, arg ListContainersParams) ([]DockerContainer, error)
+	ListCoordinationRuleTargets(ctx context.Context, ruleIds []string) ([]ListCoordinationRuleTargetsRow, error)
+	ListCoordinationRules(ctx context.Context) ([]CoordinationRule, error)
+	// The rules that cover a host as a member, oldest first by ID so locks are always taken in one order.
+	ListCoordinationRulesForHost(ctx context.Context, hostID string) ([]ListCoordinationRulesForHostRow, error)
 	ListCveAffected(ctx context.Context, cveID string) ([]ListCveAffectedRow, error)
 	ListDashboardPreferencesByUserID(ctx context.Context, userID string) ([]DashboardPreference, error)
 	ListDockerHostAPIIDs(ctx context.Context) ([]ListDockerHostAPIIDsRow, error)
@@ -711,6 +726,7 @@ type Querier interface {
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
+	LockCoordinationRule(ctx context.Context, ruleID string) error
 	// Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 	LockHostForDelivery(ctx context.Context, id string) ([]byte, error)
 	LockHostForDisruption(ctx context.Context, hostID string) error
@@ -842,6 +858,7 @@ type Querier interface {
 	UpdateAutoEnrollmentToken(ctx context.Context, arg UpdateAutoEnrollmentTokenParams) error
 	UpdateAutoEnrollmentTokenLastUsedAt(ctx context.Context, id string) error
 	UpdateComplianceRule(ctx context.Context, arg UpdateComplianceRuleParams) error
+	UpdateCoordinationRule(ctx context.Context, arg UpdateCoordinationRuleParams) (int64, error)
 	UpdateHostApiCredentials(ctx context.Context, arg UpdateHostApiCredentialsParams) error
 	UpdateHostAutoUpdate(ctx context.Context, arg UpdateHostAutoUpdateParams) error
 	UpdateHostComplianceDefaultProfile(ctx context.Context, arg UpdateHostComplianceDefaultProfileParams) error

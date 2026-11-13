@@ -66,7 +66,16 @@ type PatchingHandler struct {
 	registry    *agentregistry.Registry
 	reboots     *HostRebootsHandler
 	permissions *store.PermissionsStore
+	audit       *store.AuditLogsStore
 }
+
+// WithAudit records every approval in the audit log.
+func (h *PatchingHandler) WithAudit(a *store.AuditLogsStore) *PatchingHandler {
+	h.audit = a
+	return h
+}
+
+const auditEventPatchRunApproved = "patch_run_approved"
 
 // WithPermissions lets the handler check can_reboot_hosts for a reboot_policy other than never.
 func (h *PatchingHandler) WithPermissions(p *store.PermissionsStore) *PatchingHandler {
@@ -1022,6 +1031,22 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if h.audit != nil {
+		actor := ""
+		if approvedBy != nil {
+			actor = *approvedBy
+		}
+		meta := map[string]any{"validation_run_id": validationID, "patch_run_id": newRunID, "host_id": valRun.HostID, "patch_type": valRun.PatchType}
+		if policyID != nil {
+			meta["policy_id"] = *policyID
+		}
+		if policyNamePtr != nil {
+			meta["policy_name"] = *policyNamePtr
+		}
+		if err := h.audit.Record(r.Context(), newAuditEntry(r, auditEventPatchRunApproved, actor, "", true, meta)); err != nil {
+			h.log.Warn("patching: approval audit write failed", "validation_run_id", validationID, "error", err)
+		}
+	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message":           msg,
 		"patch_run_id":      newRunID,

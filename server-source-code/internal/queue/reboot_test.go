@@ -36,6 +36,9 @@ func (f *fakeRebootStore) MarkRebootSent(context.Context, string, *time.Time) (b
 	return true, nil
 }
 func (f *fakeRebootStore) ClaimRun(context.Context, string, *string) (bool, error) { return true, nil }
+func (f *fakeRebootStore) CoordinationHold(context.Context, string, bool, time.Time) (*store.CoordinationHold, error) {
+	return nil, nil
+}
 func (f *fakeRebootStore) Disrupt(_ context.Context, _ string, fn func(store.DisruptionTx) error) error {
 	return fn(f)
 }

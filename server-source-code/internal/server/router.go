@@ -302,7 +302,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	patchPoliciesStore := store.NewPatchPoliciesStore(dbProvider)
 	patchAssignmentsStore := store.NewPatchPolicyAssignmentsStore(dbProvider)
 	patchExclusionsStore := store.NewPatchPolicyExclusionsStore(dbProvider)
-	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore)
+	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider))
 	// Wire up the live patch-run stream hub and the agent WebSocket registry
 	// for the stop-run endpoint. Kept as optional dependencies so unrelated
 	// call-sites don't need to thread them.
@@ -701,6 +701,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			// Policies + approval workflow: patching_policies module.
 			viewPolicies := middleware.RequirePermission("can_view_hosts", permissionsStore)
 			managePolicies := middleware.RequirePermission("can_manage_policies", permissionsStore)
+			coordinationHandler := handler.NewCoordinationHandler(store.NewCoordinationStore(dbProvider), store.NewAuditLogsStore(dbProvider), permissionsStore)
+			r.With(viewPolicies).Get("/coordination-rules", coordinationHandler.List)
+			r.With(managePolicies).Post("/coordination-rules", coordinationHandler.Create)
+			r.With(viewPolicies).Get("/coordination-rules/{ruleId}", coordinationHandler.Get)
+			r.With(managePolicies).Put("/coordination-rules/{ruleId}", coordinationHandler.Update)
+			r.With(managePolicies).Delete("/coordination-rules/{ruleId}", coordinationHandler.Delete)
 			r.With(viewPolicies).Get("/policies", policiesHandler.List)
 			r.With(managePolicies).Post("/policies", policiesHandler.Create)
 			r.With(managePolicies).Post("/policies/reorder", policiesHandler.Reorder)

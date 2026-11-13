@@ -39,6 +39,8 @@ type RebootHostPayload struct {
 	Attempt  int    `json:"attempt,omitempty"`
 	// Wait counts holds by the disruption gate; it only keeps retry task IDs unique.
 	Wait int `json:"wait,omitempty"`
+	// CoordSince (Unix seconds) is when coordination rules first held the reboot.
+	CoordSince int64 `json:"coord_since,omitempty"`
 }
 
 // RebootHostTaskID is the asynq task ID for a reboot's dispatch attempt.
@@ -182,11 +184,16 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 		return h.retryOrFail(ctx, d, p, r, host, rebootOfflineRetryDelay, "Host offline: the agent did not connect in time")
 	}
 	var held string
+	var hold *store.CoordinationHold
 	sent := false
+	due := r.CreatedAt.Time
+	if r.ScheduledAt.Valid {
+		due = r.ScheduledAt.Time
+	}
 	err = h.gate.Disrupt(ctx, host.ID, func(tx store.DisruptionTx) error {
-		ok, why, err := canDisrupt(ctx, tx, host.ID, DisruptReboot, nil)
+		ok, why, coord, err := canDisrupt(ctx, tx, disruption{hostID: host.ID, kind: DisruptReboot, dueAt: due})
 		if err != nil || !ok {
-			held = why
+			held, hold = why, coord
 			return err
 		}
 		sent, err = tx.MarkRebootSent(ctx, r.ID, host.BootTime)
@@ -194,6 +201,15 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	})
 	if err != nil {
 		return err
+	}
+	if hold != nil {
+		now := time.Now()
+		if p.CoordSince == 0 {
+			p.CoordSince = now.Unix()
+		}
+		if !now.Before(coordinationDeadline(hold, time.Unix(p.CoordSince, 0), nil)) {
+			return h.fail(ctx, d, p, r, host, coordinationFailure(hold))
+		}
 	}
 	if held != "" {
 		return h.holdBack(p, held)
