@@ -6,7 +6,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -35,21 +37,31 @@ const (
 	auditEventHostOverrideSet        = "host_policy_override_set"
 	auditEventHostOverrideCleared    = "host_policy_override_cleared"
 	auditEventUpgradeNotesAcked      = "policy_upgrade_notes_acknowledged"
+	auditEventVulnScansStarted       = "policy_vuln_scans_started"
 )
 
 // VulnScanStarter sends vuln_scan to hosts of the request's context whose CVE scanning was just turned on.
 type VulnScanStarter func(ctx context.Context, hostIDs []string)
+
+const (
+	vulnFlipWorkers    = 4
+	vulnFlipTimeout    = 2 * time.Minute
+	vulnFlipAuditHosts = 20
+)
 
 // VulnScanFlips starts a CVE scan on hosts whose scanning a change turned on. Take Before for the
 // hosts a change may affect, make the change, then call After; it is a no-op until a starter is set.
 type VulnScanFlips struct {
 	resolver *policy.Resolver
 	start    VulnScanStarter
+	audit    *store.AuditLogsStore
+	sem      chan struct{}
+	wg       sync.WaitGroup
 }
 
 // NewVulnScanFlips creates the shared flip check.
 func NewVulnScanFlips(r *policy.Resolver) *VulnScanFlips {
-	return &VulnScanFlips{resolver: r}
+	return &VulnScanFlips{resolver: r, sem: make(chan struct{}, vulnFlipWorkers)}
 }
 
 // SetStarter sets what sends the scans; NewRouter calls it before serving.
@@ -57,6 +69,12 @@ func (v *VulnScanFlips) SetStarter(f VulnScanStarter) {
 	if v != nil {
 		v.start = f
 	}
+}
+
+// WithAudit records each batch of scans a change started.
+func (v *VulnScanFlips) WithAudit(a *store.AuditLogsStore) *VulnScanFlips {
+	v.audit = a
+	return v
 }
 
 func (v *VulnScanFlips) active() bool {
@@ -76,29 +94,76 @@ func (v *VulnScanFlips) Before(ctx context.Context, hostIDs []string) map[string
 	return m
 }
 
-// After sends vuln_scan to the hosts in before whose CVE scanning went from off to on.
-func (v *VulnScanFlips) After(ctx context.Context, before map[string]bool) {
+// After checks again in the background, detached from the request so a client that disconnects after
+// the commit does not lose the scans, and sends vuln_scan to the hosts that went from off to on.
+func (v *VulnScanFlips) After(r *http.Request, before map[string]bool) {
 	if !v.active() || before == nil {
 		return
 	}
-	ids := make([]string, 0, len(before))
-	for id := range before {
-		ids = append(ids, id)
-	}
-	after, err := v.resolver.VulnScanningEnabledFor(ctx, ids)
-	if err != nil {
-		slog.Warn("policies: could not read CVE scanning after a change", "error", err)
-		return
-	}
-	var flipped []string
-	for _, id := range ids {
-		if !before[id] && after[id] {
-			flipped = append(flipped, id)
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	entry := newAuditEntry(r, auditEventVulnScansStarted, actor, "", true, nil)
+	ctx := context.WithoutCancel(r.Context())
+	v.wg.Add(1)
+	go func() {
+		defer v.wg.Done()
+		ctx, cancel := context.WithTimeout(ctx, vulnFlipTimeout)
+		defer cancel()
+		select {
+		case v.sem <- struct{}{}:
+		case <-ctx.Done():
+			slog.Warn("policies: no capacity to start CVE scans after a change; agents scan on their own schedule", "hosts", len(before))
+			return
 		}
-	}
-	if len(flipped) > 0 {
+		defer func() { <-v.sem }()
+		ids := make([]string, 0, len(before))
+		for id := range before {
+			ids = append(ids, id)
+		}
+		after, err := v.resolver.VulnScanningEnabledFor(ctx, ids)
+		if err != nil {
+			slog.Warn("policies: could not read CVE scanning after a change", "error", err)
+			return
+		}
+		var flipped []string
+		for _, id := range ids {
+			if !before[id] && after[id] {
+				flipped = append(flipped, id)
+			}
+		}
+		if len(flipped) == 0 {
+			return
+		}
+		sort.Strings(flipped)
 		v.start(ctx, flipped)
+		slog.Info("policies: CVE scanning turned on; asked the hosts' agents to scan", "hosts", len(flipped))
+		if v.audit != nil {
+			entry.Metadata = map[string]any{"count": len(flipped), "host_ids": flipped[:min(len(flipped), vulnFlipAuditHosts)]}
+			if err := v.audit.Record(ctx, entry); err != nil {
+				slog.Warn("policies: audit write failed", "event", auditEventVulnScansStarted, "error", err)
+			}
+		}
+	}()
+}
+
+func (v *VulnScanFlips) wait() {
+	if v != nil {
+		v.wg.Wait()
 	}
+}
+
+// vulnSetting is a document's own CVE scanning value: "true", "false" or "" when it inherits.
+func vulnSetting(raw []byte) string {
+	s, err := policy.Parse(raw)
+	if err != nil {
+		return "?"
+	}
+	if s.Integrations == nil || s.Integrations.VulnScanningEnabled == nil {
+		return ""
+	}
+	if *s.Integrations.VulnScanningEnabled {
+		return "true"
+	}
+	return "false"
 }
 
 // PoliciesHandler serves /policies and the per-host policy routes.
@@ -313,6 +378,20 @@ func (h *PoliciesHandler) record(r *http.Request, event string, meta map[string]
 	}
 }
 
+// reorderMayChangeVuln reports whether the listed policies disagree on CVE scanning; if they all set
+// the same value, reordering them cannot change any host's.
+func (h *PoliciesHandler) reorderMayChangeVuln(ctx context.Context, ids []string) bool {
+	seen := map[string]bool{}
+	for _, id := range ids {
+		p, err := h.store.GetPolicy(ctx, id)
+		if err != nil || p == nil {
+			return true
+		}
+		seen[vulnSetting(p.Settings)] = true
+	}
+	return len(seen) > 1
+}
+
 func (h *PoliciesHandler) hostsForPolicy(ctx context.Context, p *db.Policy) []string {
 	if !h.flips.active() {
 		return nil
@@ -421,13 +500,16 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if h.settingsRefusal(w, r, &stored, in.Settings) {
 		return
 	}
-	before := h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
+	var before map[string]bool
+	if vulnSetting(cur.Settings) != vulnSetting(in.Settings) {
+		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
+	}
 	p, err := h.store.UpdatePolicy(r.Context(), id, in)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
-	h.flips.After(r.Context(), before)
+	h.flips.After(r, before)
 	h.record(r, auditEventPolicyUpdated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority,
 		"settings_before": json.RawMessage(settingsJSON(cur.Settings)), "settings_after": json.RawMessage(settingsJSON(p.Settings))})
 	JSON(w, http.StatusOK, policyJSON(p))
@@ -453,7 +535,7 @@ func (h *PoliciesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, err)
 		return
 	}
-	h.flips.After(r.Context(), before)
+	h.flips.After(r, before)
 	h.record(r, auditEventPolicyDeleted, map[string]any{"policy_id": cur.ID, "name": cur.Name})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -467,7 +549,7 @@ func (h *PoliciesHandler) Reorder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var before map[string]bool
-	if h.flips.active() {
+	if h.flips.active() && h.reorderMayChangeVuln(r.Context(), b.PolicyIDs) {
 		ids, err := h.store.HostIDsForPolicies(r.Context(), b.PolicyIDs)
 		if err == nil {
 			before = h.flips.Before(r.Context(), ids)
@@ -477,7 +559,7 @@ func (h *PoliciesHandler) Reorder(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, err)
 		return
 	}
-	h.flips.After(r.Context(), before)
+	h.flips.After(r, before)
 	h.record(r, auditEventPoliciesReordered, map[string]any{"policy_ids": b.PolicyIDs})
 	h.List(w, r)
 }
@@ -539,7 +621,7 @@ func (h *PoliciesHandler) AddAssignment(w http.ResponseWriter, r *http.Request) 
 		h.writeStoreError(w, err)
 		return
 	}
-	h.flips.After(r.Context(), before)
+	h.flips.After(r, before)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -569,7 +651,7 @@ func (h *PoliciesHandler) RemoveAssignment(w http.ResponseWriter, r *http.Reques
 		h.writeStoreError(w, err)
 		return
 	}
-	h.flips.After(r.Context(), before)
+	h.flips.After(r, before)
 	h.record(r, auditEventPolicyAssignmentRemove, map[string]any{"policy_id": policyID, "target_type": a.TargetType, "target_id": a.TargetID})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -653,12 +735,15 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 	if h.settingsRefusal(w, r, &prev, raw) {
 		return
 	}
-	before := h.flips.Before(r.Context(), []string{hostID})
+	var before map[string]bool
+	if vulnSetting(oldRaw) != vulnSetting(raw) {
+		before = h.flips.Before(r.Context(), []string{hostID})
+	}
 	if err := h.store.SetHostOverride(r.Context(), hostID, raw); err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
-	h.flips.After(r.Context(), before)
+	h.flips.After(r, before)
 	h.record(r, auditEventHostOverrideSet, map[string]any{"host_id": hostID,
 		"settings_before": json.RawMessage(settingsJSON(oldRaw)), "settings_after": json.RawMessage(raw)})
 	JSON(w, http.StatusOK, map[string]any{"host_id": hostID, "settings": json.RawMessage(raw)})
@@ -667,7 +752,10 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 // DeleteOverride handles DELETE /hosts/{hostId}/policy-override.
 func (h *PoliciesHandler) DeleteOverride(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
-	before := h.flips.Before(r.Context(), []string{hostID})
+	var before map[string]bool
+	if ov, err := h.store.HostOverride(r.Context(), hostID); err == nil && ov != nil && vulnSetting(ov.Settings) != "" {
+		before = h.flips.Before(r.Context(), []string{hostID})
+	}
 	removed, err := h.store.DeleteHostOverride(r.Context(), hostID)
 	if err != nil {
 		h.writeStoreError(w, err)
@@ -677,7 +765,7 @@ func (h *PoliciesHandler) DeleteOverride(w http.ResponseWriter, r *http.Request)
 		Error(w, http.StatusNotFound, "Host has no policy override")
 		return
 	}
-	h.flips.After(r.Context(), before)
+	h.flips.After(r, before)
 	h.record(r, auditEventHostOverrideCleared, map[string]any{"host_id": hostID})
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -321,3 +321,7 @@ DELETE FROM vuln_lookup_log WHERE fetched_at < date_trunc('month', NOW()) - INTE
 
 -- name: ListKnownVulnCveIDs :many
 SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND doc <> '{}'::jsonb;
+
+-- name: ListRecentVulnManualRequests :many
+SELECT host_id FROM vuln_manual_requests
+WHERE host_id = ANY(@host_ids::text[]) AND requested_at > NOW() - INTERVAL '60 minutes';

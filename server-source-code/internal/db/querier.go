@@ -633,6 +633,7 @@ type Querier interface {
 	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
 	ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error)
 	ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRunsParams) ([]ListRecentPatchRunsRow, error)
+	ListRecentVulnManualRequests(ctx context.Context, hostIds []string) ([]string, error)
 	ListRepositories(ctx context.Context, arg ListRepositoriesParams) ([]ListRepositoriesRow, error)
 	ListRoles(ctx context.Context) ([]RolePermission, error)
 	ListScheduledReports(ctx context.Context) ([]ScheduledReport, error)

@@ -87,6 +87,22 @@ func TestPolicyScanStarter(t *testing.T) {
 	}
 
 	agents.sends = nil
+	startPolicyScans(agents, d, fakeLicence{})(ctx, []string{"ok"})
+	if len(agents.sends) != 0 {
+		t.Errorf("a host asked to scan in the last hour was asked again: %v", agents.sends)
+	}
+	if _, err := d.Exec(ctx, `UPDATE vuln_manual_requests SET requested_at = NOW() - INTERVAL '61 minutes' WHERE host_id = 'ok'`); err != nil {
+		t.Fatal(err)
+	}
+	startPolicyScans(agents, d, fakeLicence{})(ctx, []string{"ok"})
+	if !slices.Equal(agents.sends, []string{"api-ok"}) {
+		t.Errorf("a host past the hour was not asked again: %v", agents.sends)
+	}
+	if _, err := d.Exec(ctx, `DELETE FROM vuln_manual_requests`); err != nil {
+		t.Fatal(err)
+	}
+
+	agents.sends = nil
 	startPolicyScans(agents, d, fakeLicence{refuse: true})(ctx, []string{"ok"})
 	if len(agents.sends) != 0 {
 		t.Errorf("sent with the module refused: %v", agents.sends)

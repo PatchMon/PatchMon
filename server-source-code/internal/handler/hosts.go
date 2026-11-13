@@ -306,7 +306,7 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to update host groups")
 		return
 	}
-	h.vulnFlips.After(r.Context(), before)
+	h.vulnFlips.After(r, before)
 
 	host, _ = h.hosts.GetByID(r.Context(), hostID)
 	groups, _ := h.hosts.GetHostGroups(r.Context(), hostID)
@@ -896,7 +896,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusInternalServerError, "Failed to update host groups")
 		return
 	}
-	h.vulnFlips.After(r.Context(), before)
+	h.vulnFlips.After(r, before)
 
 	hostsList, _ := h.hosts.GetByIDs(r.Context(), req.HostIds)
 	groupsByHost, _ := h.hosts.GetHostGroupsForHosts(r.Context(), req.HostIds)

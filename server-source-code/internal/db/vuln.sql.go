@@ -628,6 +628,31 @@ func (q *Queries) ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]stri
 	return items, nil
 }
 
+const listRecentVulnManualRequests = `-- name: ListRecentVulnManualRequests :many
+SELECT host_id FROM vuln_manual_requests
+WHERE host_id = ANY($1::text[]) AND requested_at > NOW() - INTERVAL '60 minutes'
+`
+
+func (q *Queries) ListRecentVulnManualRequests(ctx context.Context, hostIds []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRecentVulnManualRequests, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host_id string
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVulnCveInfo = `-- name: ListVulnCveInfo :many
 SELECT id, severity, epss, kev FROM vuln_cves WHERE id = ANY($1::text[])
 `

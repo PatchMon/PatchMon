@@ -34,7 +34,8 @@ func policyScanStarter(d server.ModuleDeps) handler.VulnScanStarter {
 }
 
 // startPolicyScans sends vuln_scan to hosts whose CVE scanning a policy change turned on, with the same
-// licence, limit, OS, connection and capability checks as a manual scan; hosts that fail one are skipped.
+// licence, limit, OS, connection and capability checks as a manual scan; hosts that fail one, or were
+// asked to scan in the last hour, are skipped.
 func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicence) handler.VulnScanStarter {
 	return func(ctx context.Context, hostIDs []string) {
 		if len(hostIDs) == 0 {
@@ -52,6 +53,14 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 		want := make(map[string]bool, len(hostIDs))
 		for _, id := range hostIDs {
 			want[id] = true
+		}
+		recent, err := q.ListRecentVulnManualRequests(ctx, hostIDs)
+		if err != nil {
+			slog.Warn("vuln: could not read recent scan requests", "error", err)
+			return
+		}
+		for _, id := range recent {
+			delete(want, id)
 		}
 		var hostLimit, dayLimit int
 		var hasHostLimit, hasDayLimit bool

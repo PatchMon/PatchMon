@@ -13,6 +13,13 @@ import (
 type HostGroupsHandler struct {
 	hostGroups *store.HostGroupsStore
 	hosts      *store.HostsStore
+	vulnFlips  *VulnScanFlips
+}
+
+// WithVulnScanFlips starts a CVE scan on members whose scanning deleting their group turned on.
+func (h *HostGroupsHandler) WithVulnScanFlips(f *VulnScanFlips) *HostGroupsHandler {
+	h.vulnFlips = f
+	return h
 }
 
 // NewHostGroupsHandler creates a new host groups handler.
@@ -137,10 +144,15 @@ func (h *HostGroupsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Host group not found")
 		return
 	}
+	var before map[string]bool
+	if members, err := h.hostGroups.GetHostIDs(r.Context(), id); err == nil {
+		before = h.vulnFlips.Before(r.Context(), members)
+	}
 	if err := h.hostGroups.Delete(r.Context(), id); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to delete host group")
 		return
 	}
+	h.vulnFlips.After(r, before)
 	JSON(w, http.StatusOK, map[string]string{"message": "Host group deleted successfully"})
 }
 

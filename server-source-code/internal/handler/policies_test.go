@@ -41,6 +41,7 @@ func newPoliciesFixture(t *testing.T) *policiesFixture {
 		slices.Sort(sorted)
 		f.started = append(f.started, sorted)
 	})
+	f.h.flips.WithAudit(store.NewAuditLogsStore(d))
 	return f
 }
 
@@ -95,6 +96,7 @@ func (f *policiesFixture) assign(policyID, targetType, targetID string) *httptes
 }
 
 func (f *policiesFixture) takeStarted() [][]string {
+	f.h.flips.wait()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := f.started
@@ -600,5 +602,80 @@ func TestPolicySettingsNeedTheFeaturePermissions(t *testing.T) {
 	}
 	if !strings.Contains(details, "settings_before") || !strings.Contains(details, `"trigger":"recurring"`) {
 		t.Errorf("policy_updated audit lacks the before and after settings: %s", details)
+	}
+}
+
+func TestDeletingAGroupStartsScansForItsMembers(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	f.host("h2")
+	f.group("g1", "h1")
+	f.group("g2", "h2")
+	off := f.create(`{"name":"Off","settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`)
+	f.assign(off.ID, "group", "g1")
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, "policyId", "policy-default")
+	f.takeStarted()
+	gh := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithVulnScanFlips(f.h.flips)
+	if rec := f.do(gh.Delete, http.MethodDelete, "/", "", "id", "g1"); rec.Code != http.StatusOK {
+		t.Fatalf("delete group: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := f.takeStarted(); len(got) != 1 || strings.Join(got[0], ",") != "h1" {
+		t.Errorf("started %v, want [[h1]]", got)
+	}
+	if rec := f.do(gh.Delete, http.MethodDelete, "/", "", "id", "g2"); rec.Code != http.StatusOK {
+		t.Fatalf("delete group: %d", rec.Code)
+	}
+	if got := f.takeStarted(); len(got) != 0 {
+		t.Errorf("h2 already scanned through the default; started %v", got)
+	}
+	var meta string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT details FROM audit_logs WHERE event = 'policy_vuln_scans_started' ORDER BY created_at DESC LIMIT 1`).Scan(&meta); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(meta, `"count":1`) || !strings.Contains(meta, `"h1"`) {
+		t.Errorf("scan audit metadata %s", meta)
+	}
+}
+
+func TestFlipsSurviveTheRequestBeingCancelled(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	on := f.create(`{"name":"On","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`)
+	ctx, cancel := context.WithCancel(f.ctx)
+	saved := f.ctx
+	f.ctx = ctx
+	before := f.h.flips.Before(ctx, []string{"h1"})
+	if _, _, err := f.h.store.AddAssignment(ctx, on.ID, "host", "h1"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+	cancel()
+	f.h.flips.After(req, before)
+	f.ctx = saved
+	if got := f.takeStarted(); len(got) != 1 || got[0][0] != "h1" {
+		t.Errorf("started %v after the client went away, want [[h1]]", got)
+	}
+}
+
+func TestVulnSettingDecidesWhetherToLook(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"version":1}`: "",
+		`{"version":1,"integrations":{"docker_enabled":true}}`:         "",
+		`{"version":1,"integrations":{"vuln_scanning_enabled":true}}`:  "true",
+		`{"version":1,"integrations":{"vuln_scanning_enabled":false}}`: "false",
+	} {
+		if got := vulnSetting([]byte(raw)); got != want {
+			t.Errorf("%s: %q, want %q", raw, got, want)
+		}
+	}
+	f := newPoliciesFixture(t)
+	a := f.create(`{"name":"A","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`)
+	b := f.create(`{"name":"B","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`)
+	c := f.create(`{"name":"C"}`)
+	if f.h.reorderMayChangeVuln(f.ctx, []string{b.ID, a.ID}) {
+		t.Error("two policies with the same value cannot change anything by swapping")
+	}
+	if !f.h.reorderMayChangeVuln(f.ctx, []string{c.ID, a.ID}) {
+		t.Error("an inheriting policy and an explicit one can")
 	}
 }

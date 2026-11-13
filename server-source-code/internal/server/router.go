@@ -189,7 +189,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	}
 	pendingConfigStore := store.NewPendingConfigStore(dbProvider)
 	policyResolver := policy.NewResolver(store.NewPoliciesStore(dbProvider))
-	vulnFlips := handler.NewVulnScanFlips(policyResolver)
+	vulnFlips := handler.NewVulnScanFlips(policyResolver).WithAudit(store.NewAuditLogsStore(dbProvider))
 	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips)
 	packagesHandler := handler.NewPackagesHandler(store.NewPackagesStore(dbProvider))
 	repositoriesHandler := handler.NewRepositoriesHandler(store.NewRepositoriesStore(dbProvider))
@@ -205,7 +205,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		agentActivityStore,
 		queueInspector,
 	).WithConnectedAgents(registry)
-	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore)
+	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore).WithVulnScanFlips(vulnFlips)
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
 	dockerHandler := handler.NewDockerHandler(dockerStore, registry)
 	reportStore := store.NewReportStore(dbProvider)
