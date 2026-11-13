@@ -654,6 +654,7 @@ type Querier interface {
 	LockAdminSet(ctx context.Context) error
 	LockMCPConsentSession(ctx context.Context, arg LockMCPConsentSessionParams) (string, error)
 	LockMCPConsentUser(ctx context.Context, id string) (string, error)
+	LockMCPOAuthAuditKey(ctx context.Context, key string) error
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
@@ -689,6 +690,7 @@ type Querier interface {
 	PruneVulnRiskHistory(ctx context.Context) error
 	PruneVulnScanRequests(ctx context.Context) error
 	PruneVulnScans(ctx context.Context) error
+	RecentMCPOAuthAuditExists(ctx context.Context, arg RecentMCPOAuthAuditExistsParams) (bool, error)
 	RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error
 	RecordRefreshFailure(ctx context.Context, arg RecordRefreshFailureParams) (int64, error)
 	ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyParams) (int64, error)
@@ -829,6 +831,7 @@ type Querier interface {
 	UpdateUserDiscordProfile(ctx context.Context, arg UpdateUserDiscordProfileParams) error
 	UpdateUserDiscordUnlink(ctx context.Context, id string) error
 	UpdateUserOidcLink(ctx context.Context, arg UpdateUserOidcLinkParams) error
+	UpdateUserOidcLogin(ctx context.Context, arg UpdateUserOidcLoginParams) error
 	UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcProfileParams) error
 	UpdateUserOidcProvider(ctx context.Context, arg UpdateUserOidcProviderParams) error
 	UpdateUserPreferences(ctx context.Context, arg UpdateUserPreferencesParams) error

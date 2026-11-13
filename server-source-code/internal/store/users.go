@@ -174,16 +174,14 @@ func (s *UsersStore) ClearOidcLink(ctx context.Context, userID string) error {
 	return d.Queries.ClearUserOidcLink(ctx, userID)
 }
 
-// UpdateOidcProfile updates user profile from OIDC (last_login, avatar, name, role).
-func (s *UsersStore) UpdateOidcProfile(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string, role string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
+// UpdateOidcLogin records an SSO sign-in's time, avatar and name; role changes go through UpdateOidcProfileRevoking.
+func (s *UsersStore) UpdateOidcLogin(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string) error {
+	return s.db.DB(ctx).Queries.UpdateUserOidcLogin(ctx, db.UpdateUserOidcLoginParams{
 		ID:        userID,
 		LastLogin: pgtime.From(lastLogin),
 		AvatarUrl: avatarURL,
 		FirstName: firstName,
 		LastName:  lastName,
-		Role:      role,
 	})
 }
 

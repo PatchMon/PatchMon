@@ -947,6 +947,33 @@ func (q *Queries) UpdateUserOidcLink(ctx context.Context, arg UpdateUserOidcLink
 	return err
 }
 
+const updateUserOidcLogin = `-- name: UpdateUserOidcLogin :exec
+UPDATE users SET
+    last_login = $1, avatar_url = COALESCE($2, avatar_url),
+    first_name = COALESCE($3, first_name), last_name = COALESCE($4, last_name),
+    updated_at = NOW()
+WHERE id = $5
+`
+
+type UpdateUserOidcLoginParams struct {
+	LastLogin pgtype.Timestamp `json:"last_login"`
+	AvatarUrl *string          `json:"avatar_url"`
+	FirstName *string          `json:"first_name"`
+	LastName  *string          `json:"last_name"`
+	ID        string           `json:"id"`
+}
+
+func (q *Queries) UpdateUserOidcLogin(ctx context.Context, arg UpdateUserOidcLoginParams) error {
+	_, err := q.db.Exec(ctx, updateUserOidcLogin,
+		arg.LastLogin,
+		arg.AvatarUrl,
+		arg.FirstName,
+		arg.LastName,
+		arg.ID,
+	)
+	return err
+}
+
 const updateUserOidcProfile = `-- name: UpdateUserOidcProfile :exec
 UPDATE users SET
     last_login = $1, avatar_url = COALESCE($2, avatar_url),

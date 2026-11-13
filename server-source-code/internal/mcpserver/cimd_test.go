@@ -118,7 +118,7 @@ func TestMetadataURLPolicy(t *testing.T) {
 	if err != nil || strings.Join(c.CIMDTrustedPrefixes, ",") != "https://claude.ai/oauth/,https://example.com/clients/" {
 		t.Fatalf("trusted prefixes %v %v", c.CIMDTrustedPrefixes, err)
 	}
-	for _, bad := range []string{"claude.ai", "https://claude.ai", "https://claude.ai/oauth", "http://claude.ai/oauth/", "https://CLAUDE.ai/oauth/", "https://claude.ai:443/oauth/", "https://user@claude.ai/oauth/", "https://claude.ai/oauth/?x=1/", "https://claude.ai/a/../oauth/", "https://claude.ai/%2e/", "https://127.0.0.1/oauth/", "https://*.claude.ai/oauth/"} {
+	for _, bad := range []string{"claude.ai", "https://claude.ai", "http://claude.ai/oauth/", "https://CLAUDE.ai/oauth/", "https://claude.ai:443/oauth/", "https://user@claude.ai/oauth/", "https://claude.ai/oauth/?x=1/", "https://claude.ai/a/../oauth/", "https://claude.ai/%2e/", "https://127.0.0.1/oauth/", "https://*.claude.ai/oauth/"} {
 		if _, err := ParseConfig("https://patchmon.example", strings.Repeat("s", 32), "", bad); err == nil {
 			t.Errorf("accepted trusted prefix %q", bad)
 		}
@@ -233,7 +233,16 @@ func TestMetadataFetchPolicy(t *testing.T) {
 		"unavailable":     {func() string { return h.set("/503", "", nil, http.StatusServiceUnavailable) }, cimdTransient},
 		"not found":       {func() string { return h.set("/missing", "{}", nil, http.StatusNotFound) }, cimdGone},
 		"gone":            {func() string { return h.set("/gone", "{}", nil, http.StatusGone) }, cimdGone},
-		"wrong client_id": {func() string { return h.set("/mismatch", metadataDoc("https://example.com/other"), nil, 0) }, cimdInvalid},
+		"wrong client_id": {func() string { return h.set("/mismatch", metadataDoc("https://example.com/other"), nil, 0) }, cimdTransient},
+		"error body":      {func() string { return h.set("/error", `{"error":"temporarily unavailable"}`, nil, 0) }, cimdTransient},
+		"custom scheme": {func() string {
+			id := "https://example.com/scheme"
+			return h.set("/scheme", metadataDoc(id, "claude://callback"), nil, 0)
+		}, cimdRejected},
+		"auth method": {func() string {
+			id := "https://example.com/basic"
+			return h.set("/basic", strings.Replace(metadataDoc(id), `"none"`, `"client_secret_basic"`, 1), nil, 0)
+		}, cimdInvalid},
 		"client secret": {func() string {
 			id := "https://example.com/secret"
 			return h.set("/secret", strings.Replace(metadataDoc(id), `"client_name"`, `"client_secret":"x","client_name"`, 1), nil, 0)
@@ -364,8 +373,8 @@ func TestMetadataClientRefetchAndTransientFailure(t *testing.T) {
 	f.s.cimdCache.forget()
 	h.set(path, metadataDoc("https://example.com/someone-else"), nil, 0)
 	q.Set("redirect_uri", "https://example.com/new-callback")
-	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 400 {
-		t.Fatalf("invalid refetched document accepted: %d", out.Code)
+	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 200 {
+		t.Fatalf("a response for another client_id discarded the cached document: %d", out.Code)
 	}
 }
 

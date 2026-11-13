@@ -26,5 +26,8 @@ describe("describeAuditEvent", () => {
 		expect(describeAuditEvent("client_metadata_invalid")).toBe(
 			"Client metadata became invalid",
 		);
+		expect(describeAuditEvent("client_metadata_rejected")).toBe(
+			"Client metadata rejected",
+		);
 	});
 });

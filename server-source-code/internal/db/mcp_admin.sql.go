@@ -317,6 +317,31 @@ func (q *Queries) ListMCPUserConnections(ctx context.Context, userID string) ([]
 	return items, nil
 }
 
+const lockMCPOAuthAuditKey = `-- name: LockMCPOAuthAuditKey :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+func (q *Queries) LockMCPOAuthAuditKey(ctx context.Context, key string) error {
+	_, err := q.db.Exec(ctx, lockMCPOAuthAuditKey, key)
+	return err
+}
+
+const recentMCPOAuthAuditExists = `-- name: RecentMCPOAuthAuditExists :one
+SELECT EXISTS (SELECT 1 FROM mcp_oauth_audit WHERE event = $1 AND client_id = $2 AND created_at > now() - interval '1 day')
+`
+
+type RecentMCPOAuthAuditExistsParams struct {
+	Event    string  `json:"event"`
+	ClientID *string `json:"client_id"`
+}
+
+func (q *Queries) RecentMCPOAuthAuditExists(ctx context.Context, arg RecentMCPOAuthAuditExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, recentMCPOAuthAuditExists, arg.Event, arg.ClientID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const revokeMCPOAuthClientGrants = `-- name: RevokeMCPOAuthClientGrants :execrows
 UPDATE mcp_oauth_grants SET revoked_at = now() WHERE client_id = $1 AND revoked_at IS NULL
 `

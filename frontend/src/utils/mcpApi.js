@@ -70,6 +70,7 @@ const AUDIT_LABELS = {
 	settings_changed: "Settings changed",
 	user_connections_revoked: "User's connections revoked",
 	client_metadata_invalid: "Client metadata became invalid",
+	client_metadata_rejected: "Client metadata rejected",
 };
 
 export const describeAuditEvent = (event) => AUDIT_LABELS[event] ?? event;

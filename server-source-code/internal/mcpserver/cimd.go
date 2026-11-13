@@ -30,6 +30,7 @@ const (
 	cimdTimeout      = 5 * time.Second
 	cimdMinTTL       = 5 * time.Minute
 	cimdMaxTTL       = 24 * time.Hour
+	cimdMaxStale     = 7 * 24 * time.Hour
 	cimdMaxIDLen     = 255
 	cimdMaxNameRunes = 100
 	cimdMaxRedirects = 10
@@ -41,6 +42,7 @@ type cimdKind int
 const (
 	cimdTransient cimdKind = iota
 	cimdGone
+	cimdRejected
 	cimdInvalid
 )
 
@@ -60,6 +62,10 @@ func gone(format string, a ...any) error {
 	return &cimdError{kind: cimdGone, err: fmt.Errorf(format, a...)}
 }
 
+func rejected(format string, a ...any) error {
+	return &cimdError{kind: cimdRejected, err: fmt.Errorf(format, a...)}
+}
+
 func invalid(format string, a ...any) error {
 	return &cimdError{kind: cimdInvalid, err: fmt.Errorf(format, a...)}
 }
@@ -75,6 +81,8 @@ func cimdErrorKind(err error) cimdKind {
 func isTransient(err error) bool { return err != nil && cimdErrorKind(err) == cimdTransient }
 
 func isInvalid(err error) bool { return err != nil && cimdErrorKind(err) == cimdInvalid }
+
+func isRejected(err error) bool { return err != nil && cimdErrorKind(err) == cimdRejected }
 
 type cimdDialer struct {
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -152,19 +160,20 @@ func (c Config) trustsMetadataURL(raw string) bool {
 	if _, ok := parseMetadataURL(raw); !ok {
 		return false
 	}
-	for _, prefix := range c.CIMDTrustedPrefixes {
-		if strings.HasPrefix(raw, prefix) {
+	for _, entry := range c.CIMDTrustedPrefixes {
+		if raw == entry || (strings.HasSuffix(entry, "/") && strings.HasPrefix(raw, entry)) {
 			return true
 		}
 	}
 	return false
 }
 
-func validMetadataPrefix(prefix string) bool {
-	if !strings.HasSuffix(prefix, "/") {
-		return false
+func validMetadataPrefix(entry string) bool {
+	if !strings.HasSuffix(entry, "/") {
+		_, ok := parseMetadataURL(entry)
+		return ok
 	}
-	u, ok := parseURLParts(prefix)
+	u, ok := parseURLParts(entry)
 	return ok && strings.HasPrefix(u.Path, "/")
 }
 
@@ -219,41 +228,41 @@ func parseClientMetadata(id string, body []byte) (Client, error) {
 		return Client{}, transientf("client metadata has trailing content")
 	}
 	if doc.ClientID != id {
-		return Client{}, invalid("client_id in the metadata document does not match its URL")
+		return Client{}, transientf("the response is not the metadata document for this client_id")
 	}
 	if len(doc.ClientSecret) > 0 || len(doc.ClientSecretExpiresAt) > 0 {
-		return Client{}, invalid("client metadata must not contain a client secret")
+		return Client{}, invalid("client metadata asserts a client secret")
 	}
 	if doc.TokenEndpointAuthMethod != nil && *doc.TokenEndpointAuthMethod != "none" {
-		return Client{}, invalid("only public clients (token_endpoint_auth_method none) are supported")
+		return Client{}, invalid("client metadata asserts a confidential token_endpoint_auth_method")
 	}
 	for _, m := range doc.TokenEndpointAuthMeths {
 		if m != "none" {
-			return Client{}, invalid("only public clients (token_endpoint_auth_method none) are supported")
+			return Client{}, rejected("only public clients (token_endpoint_auth_method none) are supported")
 		}
 	}
 	if len(doc.GrantTypes) > 0 && !slices.Contains(doc.GrantTypes, "authorization_code") {
-		return Client{}, invalid("client metadata does not allow the authorization_code grant")
+		return Client{}, rejected("client metadata does not allow the authorization_code grant")
 	}
 	if len(doc.ResponseTypes) > 0 && !slices.Contains(doc.ResponseTypes, "code") {
-		return Client{}, invalid("client metadata does not allow the code response type")
+		return Client{}, rejected("client metadata does not allow the code response type")
 	}
 	name := strings.TrimSpace(doc.ClientName)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > cimdMaxNameRunes {
-		return Client{}, invalid("client_name is required and limited to %d characters", cimdMaxNameRunes)
+		return Client{}, rejected("client_name is required and limited to %d characters", cimdMaxNameRunes)
 	}
 	for _, r := range name {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return Client{}, invalid("client_name contains control characters")
+			return Client{}, rejected("client_name contains control characters")
 		}
 	}
 	if len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > cimdMaxRedirects {
-		return Client{}, invalid("client metadata must list 1 to %d redirect_uris", cimdMaxRedirects)
+		return Client{}, rejected("client metadata must list 1 to %d redirect_uris", cimdMaxRedirects)
 	}
 	seen := map[string]bool{}
 	for _, uri := range doc.RedirectURIs {
 		if len(uri) > cimdMaxURILength || seen[uri] || !validURL(uri, true) {
-			return Client{}, invalid("client metadata has an invalid redirect URI")
+			return Client{}, rejected("client metadata has an invalid redirect URI")
 		}
 		seen[uri] = true
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -225,9 +226,9 @@ func TestMetadataDocumentInvalidationRevokesGrants(t *testing.T) {
 	if _, err := f.db.Exec(context.Background(), `UPDATE mcp_oauth_clients SET metadata_expires_at=now()-interval '1 minute' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	h.set(path, metadataDoc("https://example.com/someone-else"), nil, 0)
+	h.set(path, secretDoc(id), nil, 0)
 	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 400 {
-		t.Fatalf("invalid refetched document accepted: %d", out.Code)
+		t.Fatalf("confidential refetched document accepted: %d", out.Code)
 	}
 	if out := f.call(access, "list_hosts"); out.Code != 401 {
 		t.Fatalf("grant survived an invalid metadata document: %d", out.Code)
@@ -272,7 +273,8 @@ func (c *cimdCache) forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.failures = nil
-	c.spent = 0
+	c.global = cimdWindow{}
+	c.contexts = nil
 }
 
 func (f *fixture) metadataToken(h *metadataHost, path string) (string, url.Values) {
@@ -397,24 +399,46 @@ func TestMetadataConcurrentFetchesAreCoalesced(t *testing.T) {
 	}
 }
 
-func TestMetadataFetchBudgetIsProcessWide(t *testing.T) {
+func contextFor(host string) context.Context {
+	return hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: host})
+}
+
+func TestMetadataFetchBudgetPerContextAndProcess(t *testing.T) {
 	f := newFixture(t)
 	h := newMetadataHost(t)
 	f.s.cimd = h.dialer(true)
-	ctx := context.Background()
-	for i := 0; i < cimdFetchBudget; i++ {
-		if _, _, err := f.s.cachedClientMetadata(ctx, h.set("/"+uuid.NewString(), "{}", nil, http.StatusNotFound)); err == nil {
-			t.Fatal("missing document fetched")
+	missing := func() string { return h.set("/"+uuid.NewString(), "{}", nil, http.StatusNotFound) }
+	fetch := func(host string) error {
+		_, _, err := f.s.cachedClientMetadata(contextFor(host), missing())
+		return err
+	}
+	for i := 0; i < cimdContextBudget; i++ {
+		if err := fetch("a.example"); isTransient(err) {
+			t.Fatalf("context a fetch %d refused: %v", i+1, err)
 		}
 	}
-	_, _, err := f.s.cachedClientMetadata(ctx, h.set("/"+uuid.NewString(), "{}", nil, http.StatusNotFound))
-	if !isTransient(err) || !strings.Contains(err.Error(), errBudgetExceeded) || h.hits.Load() != cimdFetchBudget {
-		t.Fatalf("over budget: %v hits=%d", err, h.hits.Load())
+	if err := fetch("a.example"); !isTransient(err) || !strings.Contains(err.Error(), errBudgetExceeded) {
+		t.Fatalf("context a over its sub-budget: %v", err)
+	}
+	for _, host := range []string{"b.example", "c.example"} {
+		for i := 0; i < cimdContextBudget; i++ {
+			if err := fetch(host); isTransient(err) {
+				t.Fatalf("%s fetch %d refused: %v", host, i+1, err)
+			}
+		}
+	}
+	if err := fetch("d.example"); !isTransient(err) || !strings.Contains(err.Error(), errBudgetExceeded) {
+		t.Fatalf("process budget not enforced: %v", err)
+	}
+	if n := h.hits.Load(); n != cimdFetchBudget {
+		t.Fatalf("hits = %d, want %d", n, cimdFetchBudget)
 	}
 	f.s.cimdCache.mu.Lock()
-	f.s.cimdCache.windowStart = time.Now().Add(-cimdBudgetWindow)
+	past := time.Now().Add(-cimdBudgetWindow)
+	f.s.cimdCache.global.start = past
+	f.s.cimdCache.contexts["a.example"].start = past
 	f.s.cimdCache.mu.Unlock()
-	if _, _, err := f.s.cachedClientMetadata(ctx, h.set("/"+uuid.NewString(), "{}", nil, http.StatusNotFound)); err == nil || isTransient(err) || h.hits.Load() != cimdFetchBudget+1 {
+	if err := fetch("a.example"); err == nil || isTransient(err) || h.hits.Load() != cimdFetchBudget+1 {
 		t.Fatalf("budget did not refill: %v hits=%d", err, h.hits.Load())
 	}
 }
@@ -438,5 +462,134 @@ func TestConsentReadsSettingsInsideTransaction(t *testing.T) {
 	setSettings(t, f.db, false, false)
 	if out := f.browser("POST", "/oauth/authorize", url.Values{"consent": {id}, "decision": {"allow"}}); out.Code != 404 || f.liveGrants() != 1 {
 		t.Fatalf("consent after MCP was switched off: %d grants=%d", out.Code, f.liveGrants())
+	}
+}
+
+func secretDoc(id string) string {
+	return strings.Replace(metadataDoc(id), `"client_name"`, `"client_secret":"s","client_name"`, 1)
+}
+
+func TestMetadataPolicyChangesKeepGrants(t *testing.T) {
+	for name, tc := range map[string]struct {
+		doc      func(id string) string
+		audited  bool
+		revoked  bool
+		consents int
+	}{
+		"error body":     {func(string) string { return `{"error":"temporarily unavailable"}` }, false, false, 200},
+		"custom scheme":  {func(id string) string { return metadataDoc(id, "claude://callback") }, true, false, 400},
+		"redirect query": {func(id string) string { return metadataDoc(id, "http://localhost/callback?x=1") }, true, false, 400},
+		"zwj in name": {func(id string) string {
+			return strings.Replace(metadataDoc(id), "Metadata app", "Metadata \u200d app", 1)
+		}, true, false, 400},
+		"client secret":     {secretDoc, false, true, 400},
+		"confidential auth": {func(id string) string { return strings.Replace(metadataDoc(id), `"none"`, `"client_secret_basic"`, 1) }, false, true, 400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			h := newMetadataHost(t)
+			f.s.cimd = h.dialer(true)
+			path := "/" + uuid.NewString() + "/client"
+			access, q := f.metadataToken(h, path)
+			id := q.Get("client_id")
+			for attempt := 0; attempt < 2; attempt++ {
+				if _, err := f.db.Exec(context.Background(), `UPDATE mcp_oauth_clients SET metadata_expires_at=now()-interval '1 minute' WHERE id=$1`, id); err != nil {
+					t.Fatal(err)
+				}
+				f.s.cimdCache.forget()
+				h.set(path, tc.doc(id), nil, 0)
+				if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != tc.consents {
+					t.Fatalf("consent: %d, want %d", out.Code, tc.consents)
+				}
+			}
+			want := 200
+			if tc.revoked {
+				want = 401
+			}
+			if out := f.call(access, "list_hosts"); out.Code != want {
+				t.Fatalf("existing grant: %d, want %d", out.Code, want)
+			}
+			rejectedRows := auditCount(t, f.db, store.MCPEventClientMetadataRejected, id)
+			if (tc.audited && rejectedRows != 1) || (!tc.audited && rejectedRows != 0) {
+				t.Fatalf("client_metadata_rejected rows: %d", rejectedRows)
+			}
+		})
+	}
+}
+
+func TestMetadataNegativeCacheKeepsClassification(t *testing.T) {
+	f := newFixture(t)
+	h := newMetadataHost(t)
+	f.s.cimd = h.dialer(true)
+	path := "/" + uuid.NewString()
+	id := h.set(path, "", nil, http.StatusForbidden)
+	ctx := context.Background()
+	if _, _, err := f.s.cachedClientMetadata(ctx, id); cimdErrorKind(err) != cimdTransient {
+		t.Fatalf("first: %v", err)
+	}
+	h.set(path, secretDoc(id), nil, 0)
+	for i := 0; i < 3; i++ {
+		if _, _, err := f.s.cachedClientMetadata(ctx, id); cimdErrorKind(err) != cimdTransient {
+			t.Fatalf("cached verdict changed on replay %d: %v", i, err)
+		}
+	}
+}
+
+func TestMetadataStaleCopyIsCappedAtSevenDays(t *testing.T) {
+	for name, tc := range map[string]struct {
+		age     string
+		consent int
+	}{"six days": {"6 days", 200}, "eight days": {"8 days", 400}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			h := newMetadataHost(t)
+			f.s.cimd = h.dialer(true)
+			path := "/" + uuid.NewString() + "/client"
+			access, q := f.metadataToken(h, path)
+			if _, err := f.db.Exec(context.Background(), `UPDATE mcp_oauth_clients SET metadata_expires_at=now()-$2::interval WHERE id=$1`, q.Get("client_id"), tc.age); err != nil {
+				t.Fatal(err)
+			}
+			f.s.cimdCache.forget()
+			h.set(path, "", nil, http.StatusServiceUnavailable)
+			if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != tc.consent {
+				t.Fatalf("consent with a copy expired %s ago: %d, want %d", tc.age, out.Code, tc.consent)
+			}
+			if out := f.call(access, "list_hosts"); out.Code != 200 {
+				t.Fatalf("existing grant: %d", out.Code)
+			}
+		})
+	}
+}
+
+func TestDefaultMetadataTrustIsExact(t *testing.T) {
+	def := "https://claude.ai/oauth/claude-code-client-metadata,https://claude.ai/oauth/mcp-oauth-client-metadata"
+	c, err := ParseConfig("https://patchmon.example", strings.Repeat("s", 32), "", def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]bool{
+		"https://claude.ai/oauth/claude-code-client-metadata":   true,
+		"https://claude.ai/oauth/mcp-oauth-client-metadata":     true,
+		"https://claude.ai/oauth/x":                             false,
+		"https://claude.ai/oauth/claude-code-client-metadata/x": false,
+		"https://claude.ai/oauth/claude-code-client-metadatax":  false,
+	} {
+		if got := c.trustsMetadataURL(raw); got != want {
+			t.Errorf("%s: %v, want %v", raw, got, want)
+		}
+	}
+	f := newFixture(t)
+	h := newMetadataHost(t)
+	f.s.cimd = h.dialer(true)
+	f.s.config.CIMDTrustedPrefixes = c.CIMDTrustedPrefixes
+	if out := f.browser("GET", "/oauth/authorize?"+f.metadataQuery("https://claude.ai/oauth/"+uuid.NewString(), "http://127.0.0.1:43123/callback").Encode(), nil); out.Code != 400 || h.hits.Load() != 0 {
+		t.Fatalf("random path under the default trust: %d hits=%d", out.Code, h.hits.Load())
+	}
+	f.s.config.CIMDTrustedPrefixes = []string{"https://example.com/clients/"}
+	path := "/clients/" + uuid.NewString()
+	id := h.set(path, "", nil, 0)
+	h.set(path, metadataDoc(id), nil, 0)
+	if out := f.browser("GET", "/oauth/authorize?"+f.metadataQuery(id, "http://127.0.0.1:43123/callback").Encode(), nil); out.Code != 200 || h.hits.Load() != 1 {
+		t.Fatalf("configured prefix: %d hits=%d", out.Code, h.hits.Load())
 	}
 }

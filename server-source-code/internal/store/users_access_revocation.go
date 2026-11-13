@@ -84,7 +84,7 @@ func (s *UsersStore) DisableTfaRevoking(ctx context.Context, userID string, a Ac
 	})
 }
 
-// UpdateOidcProfileRevoking is UpdateOidcProfile plus a revocation in one transaction.
+// UpdateOidcProfileRevoking is UpdateOidcLogin plus a role change and a revocation in one transaction.
 func (s *UsersStore) UpdateOidcProfileRevoking(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string, role string, a AccessRevocation) error {
 	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
 		return q.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{ID: userID, LastLogin: pgtime.From(lastLogin), AvatarUrl: avatarURL, FirstName: firstName, LastName: lastName, Role: role})

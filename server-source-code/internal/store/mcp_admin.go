@@ -92,6 +92,7 @@ const (
 	MCPEventUserConnectionsRevoked = "user_connections_revoked"
 	MCPEventGrantRevoked           = "grant_revoked"
 	MCPEventClientMetadataInvalid  = "client_metadata_invalid"
+	MCPEventClientMetadataRejected = "client_metadata_rejected"
 )
 
 func optString(s string) *string {
@@ -311,6 +312,22 @@ func (s *MCPAdminStore) RevokeConnection(ctx context.Context, id, userID, actorI
 		return insertMCPAudit(ctx, q, MCPAuditEntry{UserID: userID, ActorID: actorID, Event: MCPEventGrantRevoked, Detail: "grant=" + id, IP: ip})
 	})
 	return revoked && err == nil, err
+}
+
+func (s *MCPAdminStore) AuditClientOncePerDay(ctx context.Context, e MCPAuditEntry) (bool, error) {
+	written := false
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		if err := q.LockMCPOAuthAuditKey(ctx, e.Event+":"+e.ClientID); err != nil {
+			return err
+		}
+		recent, err := q.RecentMCPOAuthAuditExists(ctx, db.RecentMCPOAuthAuditExistsParams{Event: e.Event, ClientID: optString(e.ClientID)})
+		if err != nil || recent {
+			return err
+		}
+		written = true
+		return insertMCPAudit(ctx, q, e)
+	})
+	return written && err == nil, err
 }
 
 func (s *MCPAdminStore) RevokeClientGrants(ctx context.Context, e MCPAuditEntry) (int64, error) {

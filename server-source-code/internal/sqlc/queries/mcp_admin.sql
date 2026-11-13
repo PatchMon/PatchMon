@@ -53,3 +53,9 @@ WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now() ORDER BY create
 
 -- name: InsertMCPAdminClient :execrows
 INSERT INTO mcp_oauth_clients (id, name, redirect_uris) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;
+
+-- name: LockMCPOAuthAuditKey :exec
+SELECT pg_advisory_xact_lock(hashtextextended(@key::text, 0));
+
+-- name: RecentMCPOAuthAuditExists :one
+SELECT EXISTS (SELECT 1 FROM mcp_oauth_audit WHERE event = $1 AND client_id = $2 AND created_at > now() - interval '1 day');

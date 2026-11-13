@@ -29,3 +29,16 @@ func TestLoadWarnsAboutReplacedCIMDHosts(t *testing.T) {
 		t.Fatalf("warnings = %d: %s", n, buf.String())
 	}
 }
+
+func TestCIMDTrustDefaultsToExactClaudeDocuments(t *testing.T) {
+	t.Setenv("ENV_FILE", "/nonexistent")
+	t.Setenv("DATABASE_URL", "postgresql://localhost/test")
+	t.Setenv("JWT_SECRET", "test-secret")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://claude.ai/oauth/claude-code-client-metadata,https://claude.ai/oauth/mcp-oauth-client-metadata"; cfg.MCPCIMDTrustedPrefixes != want {
+		t.Fatalf("default = %q", cfg.MCPCIMDTrustedPrefixes)
+	}
+}

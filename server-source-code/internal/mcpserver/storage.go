@@ -94,11 +94,14 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 	c, ttl, err := s.fetch(ctx, id)
 	if err != nil {
 		s.log.Warn("MCP client metadata fetch failed", "client_id", id, "transient", isTransient(err), "error", err.Error())
-		if cached && isTransient(err) {
+		if cached && isTransient(err) && (rec.MetadataExpiresAt == nil || time.Now().Before(rec.MetadataExpiresAt.Add(cimdMaxStale))) {
 			return Client{ID: rec.ID, Name: rec.Name, RedirectURIs: rec.RedirectURIs}, nil
 		}
 		if cached && isInvalid(err) {
 			s.invalidateMetadataClient(ctx, id, err)
+		}
+		if isRejected(err) {
+			s.auditRejectedMetadata(ctx, id, err)
 		}
 		return Client{}, fosite.ErrNotFound
 	}
@@ -129,6 +132,14 @@ func (s *storage) invalidateMetadataClient(ctx context.Context, id string, cause
 	}
 	if n > 0 {
 		s.log.Warn("MCP client metadata document became invalid; grants revoked", "client_id", id, "revoked", n)
+	}
+}
+func (s *storage) auditRejectedMetadata(ctx context.Context, id string, cause error) {
+	ip, _ := ctx.Value(requestIPKey{}).(string)
+	actor, _ := ctx.Value(middleware.UserIDKey).(string)
+	e := store.MCPAuditEntry{ActorID: actor, ClientID: id, Event: store.MCPEventClientMetadataRejected, Detail: cause.Error(), IP: ip}
+	if _, err := store.NewMCPAdminStore(s.db).AuditClientOncePerDay(ctx, e); err != nil {
+		s.log.Error("MCP audit write failed", "event", e.Event, "client_id", id, "error", err)
 	}
 }
 func (s *storage) ClientAssertionJWTValid(context.Context, string) error {

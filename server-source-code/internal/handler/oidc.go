@@ -519,7 +519,7 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		_ = h.users.UpdateOidcProfile(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole)
+		_ = h.users.UpdateOidcLogin(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName))
 	}
 	user.LastLogin = &now
 	user.AvatarURL = strPtr(userInfo.Picture)

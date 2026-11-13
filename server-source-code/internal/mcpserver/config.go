@@ -48,7 +48,7 @@ func (c Config) validate() error {
 	}
 	for _, prefix := range c.CIMDTrustedPrefixes {
 		if !validMetadataPrefix(prefix) {
-			return errors.New("MCP_CIMD_TRUSTED_PREFIXES must be a comma-separated list of https:// URL prefixes with a lower-case host and a path ending in /")
+			return errors.New("MCP_CIMD_TRUSTED_PREFIXES must be a comma-separated list of https:// client ID URLs, or URL prefixes ending in /, with a lower-case host")
 		}
 	}
 	return nil

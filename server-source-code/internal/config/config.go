@@ -228,7 +228,7 @@ func Load() (*Config, error) {
 		MCPIssuerURL:           getEnv("MCP_ISSUER_URL", ""),
 		MCPSecret:              getEnv("MCP_SECRET", ""),
 		MCPClients:             getEnv("MCP_CLIENTS", ""),
-		MCPCIMDTrustedPrefixes: lookupEnv("MCP_CIMD_TRUSTED_PREFIXES", "https://claude.ai/oauth/"),
+		MCPCIMDTrustedPrefixes: lookupEnv("MCP_CIMD_TRUSTED_PREFIXES", "https://claude.ai/oauth/claude-code-client-metadata,https://claude.ai/oauth/mcp-oauth-client-metadata"),
 		Port:                   getEnvInt("PORT", 3000),
 		Env:                    getEnvEnv(),
 		Version:                strings.TrimPrefix(DefaultVersion, "v"),

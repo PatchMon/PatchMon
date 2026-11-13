@@ -120,6 +120,13 @@ UPDATE users SET
     role = $5, updated_at = NOW()
 WHERE id = $6;
 
+-- name: UpdateUserOidcLogin :exec
+UPDATE users SET
+    last_login = $1, avatar_url = COALESCE($2, avatar_url),
+    first_name = COALESCE($3, first_name), last_name = COALESCE($4, last_name),
+    updated_at = NOW()
+WHERE id = $5;
+
 -- name: UpdateUserPreferences :exec
 UPDATE users SET
     theme_preference = COALESCE(sqlc.narg('theme_preference')::text, theme_preference),
