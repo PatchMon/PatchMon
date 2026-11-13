@@ -58,6 +58,8 @@ const OidcSettings = lazy(pageLoaders.OidcSettings);
 const Billing = lazy(pageLoaders.Billing);
 const SettingsLicence = lazy(pageLoaders.SettingsLicence);
 const Vulnerabilities = lazy(pageLoaders.Vulnerabilities);
+const Policies = lazy(pageLoaders.Policies);
+const PolicyEditor = lazy(pageLoaders.PolicyEditor);
 
 // Full-screen loading fallback (for initial app load / auth check)
 const LoadingFallback = () => (
@@ -239,6 +241,22 @@ function AppRoutes() {
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
 								<ComplianceRuleDetail />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/policies"
+						element={
+							<ProtectedRoute requirePermission="can_view_hosts">
+								<Policies />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/policies/:id"
+						element={
+							<ProtectedRoute requirePermission="can_view_hosts">
+								<PolicyEditor />
 							</ProtectedRoute>
 						}
 					/>

@@ -1,0 +1,439 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	AlertTriangle,
+	ChevronDown,
+	GitMerge,
+	ListOrdered,
+	Plus,
+	RefreshCw,
+	ScrollText,
+	Server,
+	X,
+} from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
+import { refusalWithHosts } from "../components/policies/AssignmentsPanel";
+import CoordinationRules from "../components/policies/CoordinationRules";
+import HostOverrides from "../components/policies/HostOverrides";
+import { controlClass, FieldError } from "../components/policies/PolicyFields";
+import PolicyList from "../components/policies/PolicyList";
+import { useTargetNames } from "../components/policies/targets";
+import ModalPortal from "../components/ui/ModalPortal";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
+import { useAuth } from "../contexts/AuthContext";
+import { useToast } from "../contexts/ToastContext";
+import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useTabParam } from "../hooks/useTabParam";
+import {
+	policiesListQuery,
+	policyUpgradeNotesQuery,
+} from "../queries/pageQueries";
+import {
+	fieldErrors,
+	policiesAPI,
+	policyKeys,
+	refusalMessage,
+} from "../utils/policiesApi";
+import {
+	emptySettings,
+	moveItem,
+	reorderIds,
+	sortPolicies,
+	withNewPriorities,
+} from "../utils/policySettings";
+
+const TABS = [
+	{ id: "policies", label: "Policies", icon: ListOrdered },
+	{ id: "coordination", label: "Coordination", icon: GitMerge },
+	{ id: "overrides", label: "Host overrides", icon: Server },
+];
+
+const UpgradeNotes = ({ canWrite }) => {
+	const { data: notes } = useQuery(policyUpgradeNotesQuery);
+	const { hostName } = useTargetNames();
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	const [open, setOpen] = useState(false);
+	const listId = useId();
+	const ack = useMutation({
+		mutationFn: (ids) => policiesAPI.acknowledgeUpgradeNotes(ids),
+		onSuccess: (data) =>
+			toast.success(
+				`${data?.acknowledged ?? 0} ${data?.acknowledged === 1 ? "note" : "notes"} acknowledged`,
+			),
+		onError: (err) =>
+			toast.error(refusalMessage(err, "Could not acknowledge the notes")),
+		onSettled: () =>
+			queryClient.invalidateQueries({ queryKey: policyKeys.upgradeNotes }),
+	});
+	if (!notes || notes.length === 0) return null;
+	const n = notes.length;
+	return (
+		<section
+			aria-label="Upgrade notes"
+			className="card p-4 border-l-4 border-l-warning-500 space-y-3"
+		>
+			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+				<div className="flex items-start gap-3">
+					<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
+					<div>
+						<p className="text-sm font-medium text-secondary-900 dark:text-white">
+							{n} {n === 1 ? "host" : "hosts"} changed policy in the upgrade
+						</p>
+						<p className="text-sm text-secondary-600 dark:text-secondary-300">
+							These hosts were in several groups whose patch policies differed.
+							Each now follows the group policy with the lowest priority number.
+							Where that would have changed its timing, the old timing is kept
+							as a host override.
+						</p>
+					</div>
+				</div>
+				<div className="flex flex-wrap gap-2 flex-shrink-0">
+					<button
+						type="button"
+						aria-expanded={open}
+						aria-controls={listId}
+						onClick={() => setOpen((v) => !v)}
+						className="btn-outline gap-2 min-h-[44px] md:min-h-0"
+					>
+						<ChevronDown
+							className={`h-4 w-4 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+						/>
+						{open ? "Hide hosts" : "Show hosts"}
+					</button>
+					{canWrite && (
+						<button
+							type="button"
+							onClick={() => ack.mutate(notes.map((x) => x.id))}
+							disabled={ack.isPending}
+							className="btn-primary gap-2 min-h-[44px] md:min-h-0"
+						>
+							{ack.isPending && <RefreshCw className="h-4 w-4 animate-spin" />}
+							Acknowledge
+						</button>
+					)}
+				</div>
+			</div>
+			{open && (
+				<ul
+					id={listId}
+					className="divide-y divide-secondary-200 dark:divide-secondary-600 rounded-md border border-secondary-200 dark:border-secondary-600"
+				>
+					{notes.map((note) => (
+						<li
+							key={note.id}
+							className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-3 py-2 text-sm"
+						>
+							<Link
+								to={`/policies?tab=overrides&host=${encodeURIComponent(note.host_id)}`}
+								className="font-medium text-primary-600 hover:underline dark:text-primary-400"
+							>
+								{hostName(note.host_id)}
+							</Link>
+							<span className="text-secondary-600 dark:text-secondary-300">
+								Now follows {note.policy_name || "its group policy"}
+								{note.legacy_timing_kept ? ", old timing kept" : ""}
+							</span>
+						</li>
+					))}
+				</ul>
+			)}
+		</section>
+	);
+};
+
+const NewPolicyModal = ({ isOpen, onClose }) => {
+	const panelRef = useRef(null);
+	const titleId = useId();
+	const nameId = useId();
+	const descId = useId();
+	const navigate = useNavigate();
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	const [name, setName] = useState("");
+	const [description, setDescription] = useState("");
+	const [errors, setErrors] = useState({});
+	useDialogFocus(panelRef, { isOpen, onClose });
+	const create = useMutation({
+		mutationFn: () =>
+			policiesAPI.create({
+				name,
+				description: description || undefined,
+				settings: emptySettings(),
+			}),
+		onSuccess: (p) => {
+			toast.success(`Policy "${p.name}" created`);
+			queryClient.invalidateQueries({ queryKey: policyKeys.list });
+			navigate(`/policies/${p.id}?tab=assignments`);
+		},
+		onError: (err) => {
+			setErrors(fieldErrors(err));
+			toast.error(refusalMessage(err, "Could not create the policy"));
+		},
+	});
+	if (!isOpen) return null;
+	return (
+		<ModalPortal>
+			<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120] p-4">
+				<button
+					type="button"
+					onClick={onClose}
+					className="fixed inset-0 cursor-default"
+					aria-label="Close"
+					tabIndex={-1}
+				/>
+				<form
+					ref={panelRef}
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby={titleId}
+					onSubmit={(e) => {
+						e.preventDefault();
+						create.mutate();
+					}}
+					className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full relative z-10"
+				>
+					<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between">
+						<h3
+							id={titleId}
+							className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+						>
+							<ScrollText className="h-5 w-5 text-primary-600" />
+							New policy
+						</h3>
+						<button
+							type="button"
+							onClick={onClose}
+							aria-label="Close"
+							className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-400 hover:text-secondary-600 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center"
+						>
+							<X className="h-5 w-5" />
+						</button>
+					</div>
+					<div className="px-6 py-4 space-y-4">
+						<div>
+							<label
+								htmlFor={nameId}
+								className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
+							>
+								Name <span className="text-danger-500 ml-0.5">*</span>
+							</label>
+							<input
+								id={nameId}
+								type="text"
+								maxLength={100}
+								value={name}
+								onChange={(e) => setName(e.target.value)}
+								className={controlClass(errors.name)}
+							/>
+							<FieldError error={errors.name} />
+						</div>
+						<div>
+							<label
+								htmlFor={descId}
+								className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
+							>
+								Description
+							</label>
+							<textarea
+								id={descId}
+								rows={2}
+								maxLength={1000}
+								value={description}
+								onChange={(e) => setDescription(e.target.value)}
+								className={controlClass(errors.description)}
+							/>
+							<FieldError error={errors.description} />
+						</div>
+						<p className="text-xs text-secondary-500 dark:text-secondary-300">
+							A new policy goes to the end of the list and inherits everything
+							from the Default policy until you change it.
+						</p>
+					</div>
+					<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
+						<button
+							type="button"
+							onClick={onClose}
+							className="btn-outline min-h-[44px] md:min-h-0"
+						>
+							Cancel
+						</button>
+						<button
+							type="submit"
+							disabled={!name.trim() || create.isPending}
+							className="btn-primary gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							{create.isPending && (
+								<RefreshCw className="h-4 w-4 animate-spin" />
+							)}
+							Create policy
+						</button>
+					</div>
+				</form>
+			</div>
+		</ModalPortal>
+	);
+};
+
+const PoliciesTab = ({ canWrite }) => {
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const { hostName } = useTargetNames();
+	const { data, isLoading, error, refetch } = useQuery(policiesListQuery);
+	const policies = sortPolicies(data);
+
+	const reorder = useMutation({
+		mutationFn: (ordered) => policiesAPI.reorder(reorderIds(ordered)),
+		onMutate: async (ordered) => {
+			await queryClient.cancelQueries({ queryKey: policyKeys.list });
+			const previous = queryClient.getQueryData(policyKeys.list);
+			queryClient.setQueryData(policyKeys.list, withNewPriorities(ordered));
+			return { previous };
+		},
+		onError: (err, _v, ctx) => {
+			if (ctx?.previous)
+				queryClient.setQueryData(policyKeys.list, ctx.previous);
+			toast.error(
+				refusalWithHosts(err, hostName, "Could not reorder the policies"),
+			);
+		},
+		onSettled: () =>
+			queryClient.invalidateQueries({ queryKey: policyKeys.all }),
+	});
+
+	if (isLoading) {
+		return (
+			<div className="flex items-center justify-center h-64">
+				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
+			</div>
+		);
+	}
+	if (error) {
+		return (
+			<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex gap-3">
+				<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />
+				<div>
+					<h3 className="text-sm font-medium text-danger-800 dark:text-danger-200">
+						Could not load policies
+					</h3>
+					<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
+						{refusalMessage(error)}
+					</p>
+					<button
+						type="button"
+						onClick={() => refetch()}
+						className="mt-2 btn-danger text-xs"
+					>
+						Try again
+					</button>
+				</div>
+			</div>
+		);
+	}
+
+	const onReorder = (from, to) => {
+		const others = policies.filter((p) => !p.is_default);
+		const defaults = policies.filter((p) => p.is_default);
+		reorder.mutate([...moveItem(others, from, to), ...defaults]);
+	};
+
+	return (
+		<div className="flex flex-col gap-4">
+			<UpgradeNotes canWrite={canWrite} />
+			<p className="text-sm text-secondary-600 dark:text-secondary-300">
+				A host takes its policy from its own override, then a policy assigned to
+				the host, then the highest policy in this list among its groups, then
+				the Default policy. Settings are never mixed between two group policies.
+				{canWrite && " Drag a row, or use the arrows, to change the order."}
+			</p>
+			<PolicyList
+				policies={policies}
+				canWrite={canWrite}
+				onReorder={onReorder}
+				busy={reorder.isPending}
+			/>
+		</div>
+	);
+};
+
+const Policies = () => {
+	const [searchParams, setSearchParams] = useSearchParams();
+	const urlTab = searchParams.get("tab");
+	const activeTab = TABS.some((t) => t.id === urlTab) ? urlTab : "policies";
+	useTabParam(activeTab);
+	const setActiveTab = (tab) =>
+		setSearchParams(() => new URLSearchParams({ tab }));
+	const { canManagePolicies, canManagePatching } = useAuth();
+	const canWrite = canManagePolicies();
+	const [creating, setCreating] = useState(false);
+	const { refresh, isRefreshing } = usePageRefresh([
+		policyKeys.all,
+		policyKeys.coordination,
+	]);
+	const { data: notes } = useQuery(policyUpgradeNotesQuery);
+
+	return (
+		<div className="space-y-4">
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={TABS.map((t) =>
+							t.id === "policies" && notes?.length
+								? { ...t, badge: notes.length }
+								: t,
+						)}
+						active={activeTab}
+						onChange={setActiveTab}
+						label="Host Policies sections"
+					/>
+				}
+				actions={
+					<>
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh host policies"
+							onClick={refresh}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
+						/>
+						{activeTab === "policies" && canWrite && (
+							<button
+								type="button"
+								onClick={() => setCreating(true)}
+								className="btn-primary gap-2"
+							>
+								<Plus className="h-4 w-4" />
+								<span className="hidden sm:inline">New policy</span>
+								<span className="sm:hidden">New</span>
+							</button>
+						)}
+					</>
+				}
+			/>
+			{activeTab === "policies" && <PoliciesTab canWrite={canWrite} />}
+			{activeTab === "coordination" && (
+				<>
+					{canWrite && !canManagePatching() && (
+						<p className="text-sm text-warning-700 dark:text-warning-300">
+							Changing coordination rules also needs the "Manage Patching"
+							permission.
+						</p>
+					)}
+					<CoordinationRules />
+				</>
+			)}
+			{activeTab === "overrides" && <HostOverrides />}
+			<NewPolicyModal
+				key={creating ? "open" : "closed"}
+				isOpen={creating}
+				onClose={() => setCreating(false)}
+			/>
+		</div>
+	);
+};
+
+export default Policies;

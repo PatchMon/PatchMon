@@ -1,0 +1,265 @@
+export const SETTINGS_VERSION = 1;
+
+export const TRIGGER_OPTIONS = [
+	{ value: "manual", label: "Manual only" },
+	{ value: "on_available", label: "When updates are available" },
+	{
+		value: "on_available_delay",
+		label: "When updates are available, after a delay",
+	},
+	{ value: "recurring", label: "In a recurring window" },
+];
+
+export const RECURRENCE_OPTIONS = [
+	{ value: "daily", label: "Daily" },
+	{ value: "weekly", label: "Weekly" },
+	{ value: "monthly", label: "Monthly, on a day of the month" },
+	{ value: "monthly_nth_weekday", label: "Monthly, on a weekday" },
+	{ value: "patch_tuesday", label: "Patch Tuesday" },
+];
+
+export const WEEKDAYS = [
+	{ value: 1, short: "Mon", label: "Monday" },
+	{ value: 2, short: "Tue", label: "Tuesday" },
+	{ value: 3, short: "Wed", label: "Wednesday" },
+	{ value: 4, short: "Thu", label: "Thursday" },
+	{ value: 5, short: "Fri", label: "Friday" },
+	{ value: 6, short: "Sat", label: "Saturday" },
+	{ value: 0, short: "Sun", label: "Sunday" },
+];
+
+export const NTH_OPTIONS = [
+	{ value: 1, label: "First" },
+	{ value: 2, label: "Second" },
+	{ value: 3, label: "Third" },
+	{ value: 4, label: "Fourth" },
+	{ value: 5, label: "Fifth" },
+	{ value: "last", label: "Last" },
+];
+
+export const SCOPE_OPTIONS = [
+	{ value: "all", label: "All updates" },
+	{ value: "security", label: "Security updates only" },
+];
+
+export const APPROVAL_OPTIONS = [
+	{ value: "auto", label: "Run automatically" },
+	{ value: "approve_first", label: "Wait for approval" },
+];
+
+export const COMPLIANCE_MODE_OPTIONS = [
+	{ value: "off", label: "Off" },
+	{ value: "on_demand", label: "On demand" },
+	{ value: "scheduled", label: "Scheduled" },
+];
+
+export const BUILT_IN = {
+	"schedule.trigger": "Manual only",
+	"schedule.scope": "All updates",
+	"schedule.approval": "Run automatically",
+	"schedule.max_concurrent": "5",
+	"schedule.stagger_seconds": "0",
+	"schedule.window_minutes": "60",
+	"schedule.timezone": "organisation time zone",
+	"reboot.reboot_policy": "Never",
+	"reboot.wait_minutes": "2 hours",
+	"run_options.autoremove": "Off",
+	"run_options.purge": "Off",
+	"run_options.clean_cache": "Off",
+	"approval.approver_must_differ": "Off",
+};
+
+export const emptySettings = () => ({ version: SETTINGS_VERSION });
+
+const isEmptyValue = (v) =>
+	v === undefined || v === null || v === "" || Number.isNaN(v);
+
+export const getSetting = (settings, section, key) =>
+	settings?.[section]?.[key];
+
+export const setSetting = (settings, section, key, value) => {
+	const next = { ...(settings || emptySettings()) };
+	const sec = { ...(next[section] || {}) };
+	if (isEmptyValue(value)) delete sec[key];
+	else sec[key] = value;
+	if (Object.keys(sec).length === 0) delete next[section];
+	else next[section] = sec;
+	return next;
+};
+
+export const cleanSchedule = (schedule) => {
+	if (!schedule) return schedule;
+	const sc = { ...schedule };
+	const rec = sc.recurrence;
+	if (rec !== undefined) {
+		if (rec !== "monthly_nth_weekday") {
+			delete sc.nth;
+			delete sc.weekday;
+		}
+		if (rec !== "patch_tuesday") delete sc.offset_days;
+		if (rec !== "weekly") delete sc.weekdays;
+		if (rec !== "monthly") delete sc.monthday;
+	}
+	if (sc.trigger !== undefined && sc.trigger !== "on_available_delay") {
+		delete sc.delay_minutes;
+	}
+	if (Array.isArray(sc.weekdays) && sc.weekdays.length === 0) {
+		delete sc.weekdays;
+	}
+	return sc;
+};
+
+export const OVERRIDE_FORBIDDEN = ["max_concurrent", "stagger_seconds"];
+
+export const settingsForWrite = (settings, { override = false } = {}) => {
+	const out = { version: SETTINGS_VERSION };
+	for (const [section, value] of Object.entries(settings || {})) {
+		if (section === "version" || !value || typeof value !== "object") continue;
+		let sec = section === "schedule" ? cleanSchedule(value) : { ...value };
+		if (override && section === "schedule") {
+			sec = { ...sec };
+			for (const k of OVERRIDE_FORBIDDEN) delete sec[k];
+		}
+		if (Object.keys(sec).length > 0) out[section] = sec;
+	}
+	return out;
+};
+
+const sortKeys = (v) => {
+	if (Array.isArray(v)) return v.map(sortKeys);
+	if (v && typeof v === "object") {
+		return Object.fromEntries(
+			Object.keys(v)
+				.sort()
+				.map((k) => [k, sortKeys(v[k])]),
+		);
+	}
+	return v;
+};
+
+export const settingsEqual = (a, b) =>
+	JSON.stringify(sortKeys(settingsForWrite(a))) ===
+	JSON.stringify(sortKeys(settingsForWrite(b)));
+
+export const integrationsChanged = (before, after) =>
+	JSON.stringify(sortKeys(before?.integrations || {})) !==
+	JSON.stringify(sortKeys(after?.integrations || {}));
+
+const pad = (n) => String(n).padStart(2, "0");
+
+const labelOf = (options, value) =>
+	options.find((o) => o.value === value)?.label ?? String(value);
+
+const ordinalDay = (n) => {
+	const s = ["th", "st", "nd", "rd"];
+	const v = n % 100;
+	return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
+};
+
+export const recurrenceSummary = (sc) => {
+	if (!sc?.recurrence) return "Recurring window";
+	const at = sc.window_start ? ` at ${sc.window_start}` : "";
+	const tz = sc.timezone ? ` (${sc.timezone})` : "";
+	switch (sc.recurrence) {
+		case "daily":
+			return `Daily${at}${tz}`;
+		case "weekly": {
+			const days = (sc.weekdays || [])
+				.slice()
+				.sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7))
+				.map((d) => WEEKDAYS.find((w) => w.value === d)?.short)
+				.filter(Boolean);
+			return `Weekly${days.length ? ` on ${days.join(", ")}` : ""}${at}${tz}`;
+		}
+		case "monthly":
+			return `Monthly${sc.monthday ? ` on the ${ordinalDay(sc.monthday)}` : ""}${at}${tz}`;
+		case "monthly_nth_weekday": {
+			const nth = sc.nth !== undefined ? labelOf(NTH_OPTIONS, sc.nth) : "Nth";
+			const day =
+				sc.weekday !== undefined
+					? (WEEKDAYS.find((w) => w.value === sc.weekday)?.label ?? "weekday")
+					: "weekday";
+			return `${nth} ${day} of the month${at}${tz}`;
+		}
+		case "patch_tuesday": {
+			const off = sc.offset_days ? ` + ${sc.offset_days} days` : "";
+			return `Patch Tuesday${off}${at}${tz}`;
+		}
+		default:
+			return `Recurring${at}${tz}`;
+	}
+};
+
+export const scheduleSummary = (settings) => {
+	const sc = settings?.schedule;
+	if (!sc || sc.trigger === undefined) return "Inherits the schedule";
+	switch (sc.trigger) {
+		case "manual":
+			return "Manual only";
+		case "on_available":
+			return "When updates are available";
+		case "on_available_delay":
+			return sc.delay_minutes
+				? `When updates are available, after ${formatMinutes(sc.delay_minutes)}`
+				: "When updates are available, after a delay";
+		case "recurring":
+			return recurrenceSummary(sc);
+		default:
+			return sc.trigger;
+	}
+};
+
+export const formatMinutes = (mins) => {
+	const m = Number(mins) || 0;
+	if (m < 60) return `${m} min`;
+	if (m % 1440 === 0) {
+		const d = m / 1440;
+		return `${d} ${d === 1 ? "day" : "days"}`;
+	}
+	if (m % 60 === 0) {
+		const h = m / 60;
+		return `${h} ${h === 1 ? "hour" : "hours"}`;
+	}
+	return `${Math.floor(m / 60)}h ${pad(m % 60)}m`;
+};
+
+export const toggleWeekday = (weekdays, day) => {
+	const set = new Set(weekdays || []);
+	if (set.has(day)) set.delete(day);
+	else set.add(day);
+	return [...set].sort((a, b) => a - b);
+};
+
+export const moveItem = (list, from, to) => {
+	if (from === to || from < 0 || to < 0) return list.slice();
+	if (from >= list.length || to >= list.length) return list.slice();
+	const next = list.slice();
+	const [item] = next.splice(from, 1);
+	next.splice(to, 0, item);
+	return next;
+};
+
+export const sortPolicies = (policies) => {
+	const list = (policies || []).slice();
+	const others = list
+		.filter((p) => !p.is_default)
+		.sort(
+			(a, b) =>
+				a.priority - b.priority ||
+				String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")),
+		);
+	const def = list.filter((p) => p.is_default);
+	return [...others, ...def];
+};
+
+export const reorderIds = (policies) =>
+	(policies || []).filter((p) => !p.is_default).map((p) => p.id);
+
+export const withNewPriorities = (ordered) => {
+	let i = 0;
+	return ordered.map((p) => {
+		if (p.is_default) return p;
+		i += 1;
+		return { ...p, priority: i * 10 };
+	});
+};

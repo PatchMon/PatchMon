@@ -1,0 +1,192 @@
+import api from "./api";
+
+const enc = encodeURIComponent;
+
+export const policyKeys = {
+	all: ["policies"],
+	list: ["policies", "list"],
+	detail: (id) => ["policies", "detail", id],
+	assignments: (id) => ["policies", "assignments", id],
+	rings: (id) => ["policies", "rings", id],
+	rollouts: (id) => ["policies", "rollouts", id],
+	rollout: (id) => ["policies", "rollout", id],
+	upgradeNotes: ["policies", "upgrade-notes"],
+	override: (hostId) => ["policies", "override", hostId],
+	effective: (hostId) => ["policies", "effective", hostId],
+	coordination: ["coordination-rules"],
+	groupHosts: (groupId) => ["policies", "group-hosts", groupId],
+};
+
+export const policiesAPI = {
+	list: () => api.get("/policies").then((res) => res.data?.policies ?? []),
+	get: (id) => api.get(`/policies/${enc(id)}`).then((res) => res.data),
+	create: (body) => api.post("/policies", body).then((res) => res.data),
+	update: (id, body) =>
+		api.put(`/policies/${enc(id)}`, body).then((res) => res.data),
+	delete: (id) => api.delete(`/policies/${enc(id)}`),
+	reorder: (policyIds) =>
+		api
+			.post("/policies/reorder", { policy_ids: policyIds })
+			.then((res) => res.data?.policies ?? []),
+	listAssignments: (id) =>
+		api
+			.get(`/policies/${enc(id)}/assignments`)
+			.then((res) => res.data?.assignments ?? []),
+	addAssignment: (id, targetType, targetId) =>
+		api
+			.post(`/policies/${enc(id)}/assignments`, {
+				target_type: targetType,
+				target_id: targetId,
+			})
+			.then((res) => res.data),
+	removeAssignment: (id, assignmentId) =>
+		api.delete(`/policies/${enc(id)}/assignments/${enc(assignmentId)}`),
+	getRings: (id) =>
+		api.get(`/policies/${enc(id)}/rings`).then((res) => res.data?.rings ?? []),
+	putRings: (id, rings) =>
+		api
+			.put(`/policies/${enc(id)}/rings`, { rings })
+			.then((res) => res.data?.rings ?? []),
+	listRollouts: (id) =>
+		api
+			.get(`/policies/${enc(id)}/rollouts`)
+			.then((res) => res.data?.rollouts ?? []),
+	applyPending: (id) =>
+		api.post(`/policies/${enc(id)}/apply-pending`).then((res) => ({
+			status: res.status,
+			...res.data,
+		})),
+	upgradeNotes: () =>
+		api.get("/policies/upgrade-notes").then((res) => res.data?.notes ?? []),
+	acknowledgeUpgradeNotes: (ids) =>
+		api
+			.post("/policies/upgrade-notes/acknowledge", { ids })
+			.then((res) => res.data),
+};
+
+export const rolloutsAPI = {
+	get: (id) => api.get(`/rollouts/${enc(id)}`).then((res) => res.data),
+	resume: (id, fromRing) =>
+		api
+			.post(`/rollouts/${enc(id)}/resume`, { from_ring: fromRing })
+			.then((res) => res.data),
+	skipHost: (id, fromRing, hostId) =>
+		api
+			.post(`/rollouts/${enc(id)}/skip-host`, {
+				from_ring: fromRing,
+				host_id: hostId,
+			})
+			.then((res) => res.data),
+	override: (id, fromRing) =>
+		api
+			.post(`/rollouts/${enc(id)}/override`, { from_ring: fromRing })
+			.then((res) => res.data),
+	cancel: (id, fromRing) =>
+		api
+			.post(`/rollouts/${enc(id)}/cancel`, { from_ring: fromRing })
+			.then((res) => res.data),
+};
+
+export const policyOverridesAPI = {
+	get: (hostId) =>
+		api.get(`/hosts/${enc(hostId)}/policy-override`).then((res) => res.data),
+	put: (hostId, settings) =>
+		api
+			.put(`/hosts/${enc(hostId)}/policy-override`, { settings })
+			.then((res) => res.data),
+	delete: (hostId) => api.delete(`/hosts/${enc(hostId)}/policy-override`),
+	effective: (hostId) =>
+		api.get(`/hosts/${enc(hostId)}/effective-policy`).then((res) => res.data),
+	applyPending: (hostId) =>
+		api
+			.post(`/hosts/${enc(hostId)}/integrations/apply-pending-config`)
+			.then((res) => res.data),
+};
+
+export const coordinationAPI = {
+	list: () =>
+		api.get("/coordination-rules").then((res) => res.data?.rules ?? []),
+	create: (body) =>
+		api.post("/coordination-rules", body).then((res) => res.data),
+	update: (id, body) =>
+		api.put(`/coordination-rules/${enc(id)}`, body).then((res) => res.data),
+	delete: (id) => api.delete(`/coordination-rules/${enc(id)}`),
+};
+
+export const groupHostsAPI = {
+	list: (groupId) =>
+		api.get(`/host-groups/${enc(groupId)}/hosts`).then((res) => res.data ?? []),
+};
+
+export const apiErrorCode = (error) => error?.response?.data?.code ?? null;
+
+export const fieldErrors = (error) => {
+	const fields = error?.response?.data?.fields;
+	if (!Array.isArray(fields)) return {};
+	const out = {};
+	for (const f of fields) {
+		const key =
+			String(f?.field ?? "").replace(/^settings\.?/, "") || "settings";
+		if (!out[key]) out[key] = f?.message ?? "is invalid";
+	}
+	return out;
+};
+
+const REFUSALS = {
+	approval_rules_permission_required:
+		'Removing four-eyes approval from hosts needs the "Manage approval rules" permission. Ask someone who has it to make this change.',
+	override_cannot_loosen_approval:
+		"A host override can require a second approver, but it cannot turn that off where the host's policy requires one.",
+	coordination_cycle:
+		"These after rules would make hosts wait on each other in a loop. Change the predecessors so the chain has an end.",
+	coordination_graph_too_large:
+		"The after rules cover too many host links to check for loops. Narrow the groups they use.",
+	coordination_rule_limit:
+		"This organisation already has the maximum number of coordination rules. Delete one before adding another.",
+	coordination_check_busy:
+		"Too many loop checks are running at the moment. Try again in a minute.",
+	integrations_permission_required:
+		'Changing integration settings needs the "Manage Hosts" permission.',
+	reboot_permission_required:
+		'Rebooting hosts after patching needs the "Reboot Hosts" permission.',
+	patching_permission_required:
+		'Starting patch runs automatically needs the "Manage Patching" permission.',
+};
+
+export const refusalMessage = (error, fallback = "Something went wrong") => {
+	const code = apiErrorCode(error);
+	if (code && REFUSALS[code]) return REFUSALS[code];
+	if (!error?.response) return "Could not reach the server. Try again.";
+	return error.response.data?.error || fallback;
+};
+
+export const refusedHostIds = (error) => {
+	const ids = error?.response?.data?.host_ids;
+	return Array.isArray(ids) ? ids : [];
+};
+
+export const cyclePath = (error) => {
+	const cycle = error?.response?.data?.cycle;
+	return Array.isArray(cycle) ? cycle : [];
+};
+
+export const applyResultMessage = (result) => {
+	const hosts = result?.hosts ?? 0;
+	const noun = hosts === 1 ? "host" : "hosts";
+	if (result?.status === 207) {
+		return {
+			kind: "warning",
+			text: `Only part of the apply could be queued: ${result.hosts_enqueued ?? 0} of ${hosts} ${noun}. Apply again to retry the rest.`,
+		};
+	}
+	if (hosts === 0) {
+		return {
+			kind: "info",
+			text: "No hosts of this policy have changes waiting.",
+		};
+	}
+	return {
+		kind: "success",
+		text: `Applying to ${hosts} ${noun}. Connected agents get the change now; offline agents get it at their next check-in.`,
+	};
+};

@@ -20,6 +20,7 @@ import {
 	Settings,
 	ShieldCheck,
 	Terminal,
+	UserCheck,
 	UserCog,
 	Users,
 	Wrench,
@@ -121,6 +122,13 @@ export const PERMISSION_GROUPS = [
 				description:
 					"Create, edit, reorder and assign host policies, and set per-host overrides",
 				icon: ScrollText,
+			},
+			{
+				key: "can_manage_approval_rules",
+				label: "Manage approval rules",
+				description:
+					"Turn off four-eyes approval (a second approver) on hosts that have it",
+				icon: UserCheck,
 			},
 			{
 				key: "can_reboot_hosts",
@@ -264,7 +272,7 @@ const buildPreset = (predicate) => {
 	const data = {};
 	for (const g of PERMISSION_GROUPS) {
 		for (const p of g.permissions) {
-			data[p.key] = predicate(g);
+			data[p.key] = predicate(g, p);
 		}
 	}
 	return data;
@@ -272,7 +280,10 @@ const buildPreset = (predicate) => {
 
 export const ROLE_PRESETS = {
 	readonly: buildPreset((g) => g.id === "monitoring"),
-	operator: buildPreset((g) => g.id !== "administration"),
+	operator: buildPreset(
+		(g, p) =>
+			g.id !== "administration" && p.key !== "can_manage_approval_rules",
+	),
 	admin: buildPreset(() => true),
 	clear: buildPreset(() => false),
 };

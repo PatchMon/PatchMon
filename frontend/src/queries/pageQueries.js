@@ -1,4 +1,5 @@
-import { dashboardAPI, licenseAPI } from "../utils/api";
+import { dashboardAPI, hostGroupsAPI, licenseAPI } from "../utils/api";
+import { coordinationAPI, policiesAPI, policyKeys } from "../utils/policiesApi";
 import { vulnAPI, vulnKeys } from "../utils/vulnApi";
 
 export const licenseEntitlementsQuery = {
@@ -90,4 +91,35 @@ export const vulnActionsQuery = {
 	queryKey: vulnKeys.actions,
 	queryFn: vulnAPI.getActions,
 	staleTime: 30 * 1000,
+};
+
+export const policiesListQuery = {
+	queryKey: policyKeys.list,
+	queryFn: policiesAPI.list,
+};
+
+export const policyUpgradeNotesQuery = {
+	queryKey: policyKeys.upgradeNotes,
+	queryFn: policiesAPI.upgradeNotes,
+};
+
+export const coordinationRulesQuery = {
+	queryKey: policyKeys.coordination,
+	queryFn: coordinationAPI.list,
+};
+
+export const hostGroupsQuery = {
+	queryKey: ["hostGroups"],
+	queryFn: () => hostGroupsAPI.list().then((res) => res.data),
+};
+
+export const HOST_NAME_LIMIT = 5000;
+
+export const hostNamesQuery = {
+	queryKey: ["hostOptions", "names"],
+	queryFn: () =>
+		dashboardAPI
+			.getHostOptions({ limit: HOST_NAME_LIMIT })
+			.then((res) => res.data ?? []),
+	staleTime: 5 * 60 * 1000,
 };
