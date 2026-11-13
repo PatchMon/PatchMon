@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useScrollEdges } from "../../hooks/useScrollEdges";
 
 const OFFSET = 140;
 
@@ -75,40 +76,80 @@ export const useSectionNav = (ids) => {
 	return { active, goTo };
 };
 
-const SectionNav = ({ sections, active, onSelect, label = "Sections" }) => (
-	<nav
-		aria-label={label}
-		className="sticky top-[calc(var(--app-header-h,3.5rem)+0.5rem)] z-20 -mx-4 px-4 sm:mx-0 sm:px-0 lg:z-auto"
-	>
-		<ul className="flex gap-1 overflow-x-auto scrollbar-hide rounded-xl bg-secondary-50/90 dark:bg-secondary-900/90 p-1 shadow-sm backdrop-blur lg:flex-col lg:overflow-visible lg:bg-transparent lg:dark:bg-transparent lg:p-0 lg:shadow-none lg:backdrop-blur-none">
-			{sections.map((s) => {
-				const isActive = s.id === active;
-				const Icon = s.icon;
-				return (
-					<li key={s.id} className="flex-shrink-0">
-						<button
-							type="button"
-							aria-current={isActive ? "true" : undefined}
-							onClick={() => onSelect(s.id)}
-							className={`flex w-full items-center gap-2 whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors min-h-[44px] lg:min-h-[36px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
-								isActive
-									? "bg-primary-100 text-primary-900 dark:bg-primary-600 dark:text-white"
-									: "text-secondary-600 hover:text-secondary-900 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
-							}`}
-						>
-							{Icon && <Icon className="h-4 w-4 flex-shrink-0" />}
-							<span>{s.label}</span>
-							{s.error && (
-								<span className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-xs font-semibold bg-danger-100 text-danger-700 dark:bg-danger-900 dark:text-danger-200">
-									!<span className="sr-only">, has errors</span>
-								</span>
-							)}
-						</button>
-					</li>
-				);
-			})}
-		</ul>
-	</nav>
-);
+export const scrollLeftFor = (strip, item) => {
+	const start = item.offsetLeft - strip.offsetLeft;
+	const end = start + item.offsetWidth;
+	if (start < strip.scrollLeft) return Math.max(0, start - 8);
+	if (end > strip.scrollLeft + strip.clientWidth)
+		return end - strip.clientWidth + 8;
+	return strip.scrollLeft;
+};
+
+const fade = (start, end) => {
+	if (!start && !end) return undefined;
+	const l = start ? "transparent, #000 24px" : "#000";
+	const r = end ? "#000 calc(100% - 32px), transparent" : "#000";
+	const image = `linear-gradient(to right, ${l}, ${r})`;
+	return { maskImage: image, WebkitMaskImage: image };
+};
+
+const SectionNav = ({ sections, active, onSelect, label = "Sections" }) => {
+	const strip = useRef(null);
+	const edges = useScrollEdges(strip);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs again whenever the active section changes
+	useEffect(() => {
+		const el = strip.current;
+		if (!el || el.scrollWidth <= el.clientWidth) return;
+		const item = el.querySelector('[aria-current="true"]')?.closest("li");
+		if (!item) return;
+		const left = scrollLeftFor(el, item);
+		if (left !== el.scrollLeft) {
+			el.scrollTo({
+				left,
+				behavior: prefersReducedMotion() ? "auto" : "smooth",
+			});
+		}
+	}, [active]);
+
+	return (
+		<nav aria-label={label} className="-mx-4 px-4 sm:mx-0 sm:px-0">
+			<ul
+				ref={strip}
+				style={fade(edges.start, edges.end)}
+				className="flex gap-1 overflow-x-auto scrollbar-hide rounded-xl bg-[var(--glass-surface-solid,#ffffff)] dark:bg-[var(--glass-surface-solid,#1e293b)] p-1 shadow-md ring-1 ring-secondary-200 dark:ring-secondary-700 lg:flex-col lg:overflow-visible lg:bg-transparent lg:dark:bg-transparent lg:ring-0 lg:p-0 lg:shadow-none"
+			>
+				{sections.map((s) => {
+					const isActive = s.id === active;
+					const Icon = s.icon;
+					return (
+						<li key={s.id} className="flex-shrink-0">
+							<button
+								type="button"
+								aria-current={isActive ? "true" : undefined}
+								onClick={() => onSelect(s.id)}
+								className={`flex w-full items-center gap-2 whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors min-h-[44px] lg:min-h-[36px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 ${
+									s.indent ? "lg:pl-9 lg:text-[13px]" : ""
+								} ${
+									isActive
+										? "bg-primary-100 text-primary-900 dark:bg-primary-600 dark:text-white"
+										: "text-secondary-600 hover:text-secondary-900 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
+								}`}
+							>
+								{Icon && <Icon className="h-4 w-4 flex-shrink-0" />}
+								<span>{s.label}</span>
+								{s.error && (
+									<span className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-xs font-semibold bg-danger-100 text-danger-700 dark:bg-danger-900 dark:text-danger-200">
+										!<span className="sr-only">, has errors</span>
+									</span>
+								)}
+							</button>
+						</li>
+					);
+				})}
+			</ul>
+		</nav>
+	);
+};
 
 export default SectionNav;

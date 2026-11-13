@@ -51,9 +51,9 @@ export const REBOOT_OPTIONS = [
 ];
 
 export const COMPLIANCE_MODE_OPTIONS = [
-	{ value: "off", label: "Off" },
 	{ value: "on_demand", label: "On demand" },
 	{ value: "scheduled", label: "Scheduled" },
+	{ value: "off", label: "Off" },
 ];
 
 export const BUILT_IN = {

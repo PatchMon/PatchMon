@@ -374,6 +374,8 @@ const Policies = () => {
 	const [searchParams, setSearchParams] = useSearchParams();
 	const urlTab = searchParams.get("tab");
 	const activeTab = TABS.some((t) => t.id === urlTab) ? urlTab : "policies";
+	const editingOverride =
+		activeTab === "overrides" && Boolean(searchParams.get("host"));
 	useTabParam(activeTab);
 	const setActiveTab = (tab) =>
 		setSearchParams(() => new URLSearchParams({ tab }));
@@ -385,6 +387,8 @@ const Policies = () => {
 		policyKeys.coordination,
 	]);
 	const { data: notes } = useQuery(policyUpgradeNotesQuery);
+
+	if (editingOverride) return <HostOverrides />;
 
 	return (
 		<div className="space-y-4">

@@ -2,17 +2,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
-	CalendarClock,
-	GitMerge,
-	Layers,
-	Plug,
 	RefreshCw,
-	RotateCcw,
 	Save,
-	SlidersHorizontal,
 	Trash2,
-	UserCheck,
-	Users,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -29,6 +21,7 @@ import CoordinationRules from "../../components/policies/CoordinationRules";
 import InheritedNotice from "../../components/policies/InheritedNotice";
 import InlineText from "../../components/policies/InlineText";
 import PendingApplyBar from "../../components/policies/PendingApplyBar";
+import { SECTION_SCROLL_CLASS } from "../../components/policies/PolicyFields";
 import {
 	ApprovalSection,
 	IntegrationsSection,
@@ -36,6 +29,10 @@ import {
 	RunOptionsSection,
 	ScheduleSection,
 } from "../../components/policies/PolicySettingsSections";
+import {
+	navEntries,
+	sectionFromLink,
+} from "../../components/policies/policyNav";
 import RingsPanel from "../../components/policies/RingsPanel";
 import SectionNav, {
 	useSectionNav,
@@ -55,46 +52,20 @@ import {
 	policyKeys,
 	refusalMessage,
 } from "../../utils/policiesApi";
+import { inheritanceFor } from "../../utils/policyInheritance";
 import {
 	emptySettings,
 	inheritedLoaded,
-	sectionHasError,
+	scheduleScope,
 	setSetting,
 	settingsEqual,
 	updateBody,
 } from "../../utils/policySettings";
 import { invalidateHostScope } from "../../utils/queryScopes";
 
-export const POLICY_SECTIONS = [
-	{
-		id: "schedule",
-		label: "Schedule",
-		icon: CalendarClock,
-		settings: "schedule",
-	},
-	{ id: "reboots", label: "Reboots", icon: RotateCcw, settings: "reboot" },
-	{
-		id: "run-options",
-		label: "Run options",
-		icon: SlidersHorizontal,
-		settings: "run_options",
-	},
-	{
-		id: "integrations",
-		label: "Integrations",
-		icon: Plug,
-		settings: "integrations",
-	},
-	{ id: "approval", label: "Approval", icon: UserCheck, settings: "approval" },
-	{ id: "coordination", label: "Coordination", icon: GitMerge },
-	{ id: "assignments", label: "Assignments", icon: Users },
-	{ id: "rings", label: "Rings and rollouts", icon: Layers },
-];
+const PREFIX = "policy-";
 
-export const sectionDomId = (id) => `policy-section-${id}`;
-
-const SECTION_CLASS =
-	"space-y-6 scroll-mt-[calc(var(--app-header-h,3.5rem)+4.5rem)] lg:scroll-mt-[calc(var(--app-header-h,3.5rem)+1rem)]";
+const scrollSection = (extra = "") => `${SECTION_SCROLL_CLASS} ${extra}`.trim();
 
 const formFrom = (p) => ({
 	name: p?.name ?? "",
@@ -115,8 +86,6 @@ const PolicyEditor = ({ id }) => {
 	const navigate = useNavigate();
 	const [searchParams] = useSearchParams();
 	const urlTab = searchParams.get("tab");
-	const sectionIds = POLICY_SECTIONS.map((s) => sectionDomId(s.id));
-	const { active, goTo } = useSectionNav(sectionIds);
 	const jumped = useRef(false);
 	const queryClient = useQueryClient();
 	const toast = useToast();
@@ -168,16 +137,25 @@ const PolicyEditor = ({ id }) => {
 	}, [policy, dirty]);
 
 	const mode = policy?.is_default ? "default" : "policy";
+	const defaultSettings = policy?.is_default
+		? undefined
+		: defaults.data?.find((p) => p.is_default)?.settings;
+	const inherit = inheritanceFor({ mode, defaultSettings });
+	const entries = navEntries({
+		prefix: PREFIX,
+		showWindow:
+			scheduleScope(form.settings?.schedule, { inherited }).trigger ===
+			"recurring",
+		errors,
+	});
+	const { active, goTo } = useSectionNav(entries.map((e) => e.id));
 
 	useEffect(() => {
 		if (!policy || jumped.current) return;
 		jumped.current = true;
-		const fromHash = window.location.hash.replace(/^#policy-section-/, "");
-		const target = [urlTab, fromHash].find((t) =>
-			POLICY_SECTIONS.some((s) => s.id === t),
-		);
-		if (target) requestAnimationFrame(() => goTo(sectionDomId(target)));
-	}, [policy, urlTab, goTo]);
+		const key = sectionFromLink(urlTab, window.location.hash, PREFIX, entries);
+		if (key) requestAnimationFrame(() => goTo(`${PREFIX}${key}`));
+	}, [policy, urlTab, goTo, entries]);
 	const unchanged =
 		!dirty ||
 		!policy ||
@@ -326,6 +304,8 @@ const PolicyEditor = ({ id }) => {
 	}
 
 	const sectionProps = {
+		inherit,
+		idPrefix: PREFIX,
 		settings: form.settings,
 		onChange: onSettingChange,
 		errors,
@@ -337,13 +317,6 @@ const PolicyEditor = ({ id }) => {
 		type: a.target_type,
 		id: a.target_id,
 		name: a.target_name || a.target_id,
-	}));
-
-	const navSections = POLICY_SECTIONS.map((sec) => ({
-		id: sectionDomId(sec.id),
-		label: sec.label,
-		icon: sec.icon,
-		error: sectionHasError(sec, errors),
 	}));
 
 	const coordination = (
@@ -360,10 +333,11 @@ const PolicyEditor = ({ id }) => {
 						Coordination rules name groups and hosts, not policies. These are
 						every rule in this organisation.
 					</p>
-					<CoordinationRules />
+					<CoordinationRules embedded />
 				</>
 			) : (
 				<CoordinationRules
+					embedded
 					filterTargets={policyTargets}
 					shortcut={
 						policyTargets.length > 0
@@ -463,7 +437,7 @@ const PolicyEditor = ({ id }) => {
 						/>
 						<p className="text-sm text-secondary-600 dark:text-white/80">
 							{policy.is_default
-								? "Applies to every host no other policy covers, and fills in what other policies leave unset. Its name and description are fixed."
+								? "Fills in what other policies leave unset. Its name and description are fixed."
 								: `Priority ${policy.priority}. A lower number wins when a host is in several groups; reorder the list to change it.`}
 						</p>
 					</div>
@@ -473,7 +447,7 @@ const PolicyEditor = ({ id }) => {
 						type="button"
 						onClick={askDelete}
 						disabled={remove.isPending}
-						className="btn-outline gap-2 text-danger-600 dark:text-danger-400 min-h-[44px] md:min-h-0 flex-shrink-0"
+						className="btn-outline gap-2 text-danger-600 dark:text-danger-400 min-h-[44px] md:min-h-0 flex-shrink-0 self-start md:self-auto"
 					>
 						<Trash2 className="h-4 w-4" />
 						Delete policy
@@ -513,60 +487,48 @@ const PolicyEditor = ({ id }) => {
 			)}
 
 			<div className="lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-6 space-y-6 lg:space-y-0">
-				<aside className="lg:self-start lg:sticky lg:top-[calc(var(--app-header-h,3.5rem)+1rem)]">
+				<aside className="sticky top-[calc(var(--app-header-h,3.5rem)+0.25rem)] z-20 lg:self-start lg:top-[calc(var(--app-header-h,3.5rem)+1rem)] lg:z-auto">
 					<SectionNav
-						sections={navSections}
+						sections={entries}
 						active={active}
 						onSelect={goTo}
 						label="Policy sections"
 					/>
 				</aside>
-				<div className="space-y-10 min-w-0">
-					<div id={sectionDomId("schedule")} className={SECTION_CLASS}>
-						<ScheduleSection {...sectionProps} inherited={inherited} />
-					</div>
-					<div id={sectionDomId("reboots")} className={SECTION_CLASS}>
-						<RebootSection {...sectionProps} />
-					</div>
-					<div id={sectionDomId("run-options")} className={SECTION_CLASS}>
-						<RunOptionsSection {...sectionProps} />
-					</div>
-					<div id={sectionDomId("integrations")} className={SECTION_CLASS}>
-						{!canManageHosts() && canWrite && (
-							<p className="text-sm text-warning-700 dark:text-warning-300">
-								Changing integrations needs the "Manage Hosts" permission.
-							</p>
-						)}
-						<IntegrationsSection
-							{...sectionProps}
-							disabled={!canWrite || !canManageHosts()}
-						/>
-					</div>
-					<div id={sectionDomId("approval")} className={SECTION_CLASS}>
-						<ApprovalSection
-							{...sectionProps}
-							canManageApprovalRules={canManageApprovalRules()}
-						/>
-					</div>
+				<div className="space-y-6 min-w-0">
+					<ScheduleSection {...sectionProps} inherited={inherited} />
+					<RebootSection {...sectionProps} />
+					<RunOptionsSection {...sectionProps} />
+					{!canManageHosts() && canWrite && (
+						<p className="text-sm text-warning-700 dark:text-warning-300">
+							Changing integrations needs the "Manage Hosts" permission.
+						</p>
+					)}
+					<IntegrationsSection
+						{...sectionProps}
+						disabled={!canWrite || !canManageHosts()}
+					/>
+					<ApprovalSection
+						{...sectionProps}
+						canManageApprovalRules={canManageApprovalRules()}
+					/>
 					<section
-						id={sectionDomId("coordination")}
-						aria-labelledby={`${sectionDomId("coordination")}-title`}
-						className={SECTION_CLASS}
+						id={`${PREFIX}coordination`}
+						aria-labelledby={`${PREFIX}coordination-title`}
+						className={`card p-4 sm:p-6 space-y-4 ${scrollSection()}`}
 					>
 						<h2
-							id={`${sectionDomId("coordination")}-title`}
+							id={`${PREFIX}coordination-title`}
 							className="text-lg font-medium text-secondary-900 dark:text-white"
 						>
 							Coordination
 						</h2>
 						{coordination}
 					</section>
-					<div id={sectionDomId("assignments")} className={SECTION_CLASS}>
+					<div id={`${PREFIX}assignments`} className={scrollSection()}>
 						<AssignmentsPanel policy={policy} canWrite={canWrite} />
 					</div>
-					<div id={sectionDomId("rings")} className={SECTION_CLASS}>
-						<RingsPanel policy={policy} canWrite={canWrite} />
-					</div>
+					<RingsPanel policy={policy} canWrite={canWrite} idPrefix={PREFIX} />
 				</div>
 			</div>
 		</div>

@@ -35,6 +35,8 @@ const SegmentedControl = ({
 	const buttons = useRef([]);
 	const selected = options.findIndex((o) => keyOf(o.value) === keyOf(value));
 	const focusable = Math.max(selected, 0);
+	const stack = options.length >= 4;
+	const neutralSelected = Boolean(options[selected]?.neutral);
 
 	const choose = (index) => {
 		const opt = options[index];
@@ -60,14 +62,20 @@ const SegmentedControl = ({
 			aria-invalid={invalid || undefined}
 			aria-disabled={disabled || undefined}
 			data-track
-			data-tone="soft"
-			className={`glass-segmented inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg p-1 bg-secondary-100 dark:bg-secondary-900/60 ${
+			data-tone={neutralSelected ? undefined : "soft"}
+			className={`glass-segmented max-w-full gap-1 rounded-lg p-1 bg-secondary-100 dark:bg-secondary-900/60 ${
+				stack
+					? "grid w-full grid-cols-2 sm:inline-flex sm:w-auto sm:flex-wrap sm:items-center"
+					: "inline-flex flex-wrap items-center"
+			} ${
 				invalid ? "ring-1 ring-danger-500 dark:ring-danger-400" : ""
 			} ${className}`}
 		>
 			{seg.indicator}
 			{options.map((opt, index) => {
 				const checked = index === selected;
+				const spanLast =
+					stack && index === options.length - 1 && options.length % 2 === 1;
 				return (
 					// biome-ignore lint/a11y/useSemanticElements: buttons keep the glass indicator and focus ring a native radio cannot
 					<button
@@ -84,9 +92,15 @@ const SegmentedControl = ({
 						title={opt.title}
 						onClick={() => choose(index)}
 						onKeyDown={(e) => onKeyDown(e, index)}
-						className={`inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${
+						className={`inline-flex items-center justify-center rounded-md px-3 py-1 text-sm font-medium transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${
+							stack
+								? "w-full text-center sm:w-auto sm:whitespace-nowrap"
+								: "whitespace-nowrap"
+						} ${spanLast ? "col-span-2 sm:col-span-1" : ""} ${
 							checked
-								? "bg-white text-primary-900 shadow-sm dark:bg-primary-600 dark:text-white"
+								? opt.neutral
+									? "bg-white text-secondary-800 shadow-sm ring-1 ring-secondary-300 dark:bg-secondary-700 dark:text-white dark:ring-secondary-500"
+									: "bg-white text-primary-900 shadow-sm dark:bg-primary-600 dark:text-white"
 								: "text-secondary-600 hover:text-secondary-900 hover:bg-white/60 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
 						}`}
 					>

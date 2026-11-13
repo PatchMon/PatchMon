@@ -6,17 +6,11 @@ import {
 } from "@tanstack/react-query";
 import {
 	AlertTriangle,
-	CalendarClock,
+	ArrowLeft,
 	ExternalLink,
-	Plug,
 	RefreshCw,
-	RotateCcw,
 	Save,
-	Server,
-	SlidersHorizontal,
 	Trash2,
-	UserCheck,
-	X,
 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -30,16 +24,18 @@ import {
 	policyOverridesAPI,
 	refusalMessage,
 } from "../../utils/policiesApi";
+import { inheritanceFor } from "../../utils/policyInheritance";
 import {
 	emptySettings,
 	inheritedLoaded,
+	scheduleScope,
 	scheduleSummary,
-	sectionHasError,
 	setSetting,
 	settingsEqual,
 	settingsForWrite,
 } from "../../utils/policySettings";
 import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
+import PageHeader from "../layout/PageHeader";
 import TableShell from "../ui/TableShell";
 import { refusalWithHosts } from "./AssignmentsPanel";
 import InheritedNotice from "./InheritedNotice";
@@ -52,37 +48,11 @@ import {
 	RunOptionsSection,
 	ScheduleSection,
 } from "./PolicySettingsSections";
+import { navEntries } from "./policyNav";
 import SectionNav, { useSectionNav } from "./SectionNav";
 import { TargetPicker, useTargetNames } from "./targets";
 import { useSingleFlight } from "./useSingleFlight";
-
-const SECTIONS = [
-	{
-		id: "schedule",
-		label: "Schedule",
-		icon: CalendarClock,
-		settings: "schedule",
-	},
-	{ id: "reboots", label: "Reboots", icon: RotateCcw, settings: "reboot" },
-	{
-		id: "run-options",
-		label: "Run options",
-		icon: SlidersHorizontal,
-		settings: "run_options",
-	},
-	{
-		id: "integrations",
-		label: "Integrations",
-		icon: Plug,
-		settings: "integrations",
-	},
-	{ id: "approval", label: "Approval", icon: UserCheck, settings: "approval" },
-];
-
-const overrideDomId = (id) => `override-section-${id}`;
-
-const SECTION_CLASS =
-	"space-y-6 scroll-mt-[calc(var(--app-header-h,3.5rem)+4.5rem)] lg:scroll-mt-[calc(var(--app-header-h,3.5rem)+1rem)]";
+import { useUnsavedChangesGuard } from "./useUnsavedChangesGuard";
 
 const SOURCE_LABEL = {
 	host: "Host",
@@ -204,7 +174,9 @@ const EffectiveSummary = ({ effective }) => {
 	);
 };
 
-const OverrideEditor = ({ host, onClear }) => {
+const OVERRIDE_PREFIX = "override-";
+
+const OverrideEditor = ({ host }) => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
@@ -213,9 +185,6 @@ const OverrideEditor = ({ host, onClear }) => {
 		useAuth();
 	const canWrite = canManagePolicies();
 	const once = useSingleFlight();
-	const { active, goTo } = useSectionNav(
-		SECTIONS.map((x) => overrideDomId(x.id)),
-	);
 	const [settings, setSettings] = useState(null);
 	const [errors, setErrors] = useState({});
 	const [applyResult, setApplyResult] = useState(null);
@@ -243,6 +212,23 @@ const OverrideEditor = ({ host, onClear }) => {
 	const current = settings ?? stored;
 	const hasOverride = Boolean(override.data?.updated_at);
 	const dirty = settings !== null && !settingsEqual(settings, stored);
+	const inherit = inheritanceFor({
+		mode: "override",
+		effective: effective.data,
+	});
+	const entries = navEntries({
+		prefix: OVERRIDE_PREFIX,
+		override: true,
+		showWindow:
+			scheduleScope(current.schedule, { inherited, override: true }).trigger ===
+			"recurring",
+		errors,
+	});
+	const { active, goTo } = useSectionNav(entries.map((e) => e.id));
+	useUnsavedChangesGuard(
+		dirty && canWrite,
+		"This host's override has changes that are not saved.",
+	);
 
 	const invalidate = () => {
 		queryClient.invalidateQueries({ queryKey: policyKeys.override(host.id) });
@@ -341,64 +327,85 @@ const OverrideEditor = ({ host, onClear }) => {
 		errors,
 		mode: "override",
 		disabled: !canWrite,
+		inherit,
+		idPrefix: OVERRIDE_PREFIX,
 	};
 
 	return (
-		<div className="space-y-4">
-			<div className="card p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-				<div className="flex items-center gap-3 min-w-0">
-					<Server className="h-5 w-5 text-primary-600 flex-shrink-0" />
-					<div className="min-w-0">
-						<Link
-							to={`/hosts/${host.id}`}
-							className="text-base font-semibold text-secondary-900 dark:text-white hover:underline inline-flex items-center gap-1"
-						>
-							<span className="truncate">{host.name}</span>
-							<ExternalLink className="h-3 w-3 flex-shrink-0" />
-						</Link>
-						<p className="text-sm text-secondary-500 dark:text-secondary-300">
+		<div className="space-y-6">
+			<PageHeader
+				actions={
+					canWrite && (
+						<>
+							{dirty && (
+								<button
+									type="button"
+									onClick={() => {
+										setSettings(null);
+										setErrors({});
+									}}
+									className="btn-outline"
+								>
+									Discard
+								</button>
+							)}
+							<button
+								type="button"
+								onClick={() => once(save)}
+								disabled={!dirty || !inheritedReady || save.isPending}
+								className="btn-primary gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+							>
+								{save.isPending ? (
+									<RefreshCw className="h-4 w-4 animate-spin" />
+								) : (
+									<Save className="h-4 w-4" />
+								)}
+								{save.isPending ? "Saving" : "Save"}
+							</button>
+						</>
+					)
+				}
+			/>
+
+			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 pb-4 border-b border-secondary-200 dark:border-secondary-600">
+				<div className="flex items-start gap-3 min-w-0 flex-1">
+					<Link
+						to="/policies?tab=overrides"
+						aria-label="Back to Host overrides"
+						className="mt-1 text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-start justify-center"
+					>
+						<ArrowLeft className="h-5 w-5" />
+					</Link>
+					<div className="min-w-0 flex-1 space-y-1">
+						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white flex flex-wrap items-center gap-2 min-w-0">
+							<span className="break-words">{host.name}</span>
+							<span className="badge-secondary">Host override</span>
+							<Link
+								to={`/hosts/${host.id}`}
+								aria-label={`Open host ${host.name}`}
+								className="rounded p-1 text-secondary-400 hover:bg-secondary-100 hover:text-secondary-700 dark:hover:bg-secondary-700 dark:hover:text-white min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] inline-flex items-center justify-center"
+							>
+								<ExternalLink className="h-4 w-4" />
+							</Link>
+						</h1>
+						<p className="text-sm text-secondary-600 dark:text-white/80">
 							{hasOverride
-								? "Has an override. Anything set here wins over its policy."
-								: "No override. Everything comes from its policy."}
+								? "Anything set here wins over the host's policy."
+								: "No override yet. Everything comes from the host's policy."}
 						</p>
 					</div>
 				</div>
-				<div className="flex flex-wrap gap-2">
+				{canWrite && hasOverride && (
 					<button
 						type="button"
-						onClick={onClear}
-						className="btn-outline gap-2 min-h-[44px] md:min-h-0"
+						onClick={askClear}
+						disabled={clear.isPending}
+						className="btn-outline gap-2 text-danger-600 dark:text-danger-400 min-h-[44px] md:min-h-0 flex-shrink-0 self-start md:self-auto"
 					>
-						<X className="h-4 w-4" />
-						Choose another host
+						<Trash2 className="h-4 w-4" />
+						Clear override
 					</button>
-					{canWrite && hasOverride && (
-						<button
-							type="button"
-							onClick={askClear}
-							disabled={clear.isPending}
-							className="btn-outline gap-2 text-danger-600 dark:text-danger-400 min-h-[44px] md:min-h-0"
-						>
-							<Trash2 className="h-4 w-4" />
-							Clear override
-						</button>
-					)}
-					{canWrite && (
-						<button
-							type="button"
-							onClick={() => once(save)}
-							disabled={!dirty || !inheritedReady || save.isPending}
-							className="btn-primary gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
-						>
-							{save.isPending ? (
-								<RefreshCw className="h-4 w-4 animate-spin" />
-							) : (
-								<Save className="h-4 w-4" />
-							)}
-							Save override
-						</button>
-					)}
-				</div>
+				)}
 			</div>
 
 			{canWrite && !inheritedReady && (
@@ -428,41 +435,26 @@ const OverrideEditor = ({ host, onClear }) => {
 			<EffectiveSummary effective={effective.data} />
 
 			<div className="lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-6 space-y-6 lg:space-y-0">
-				<aside className="lg:self-start lg:sticky lg:top-[calc(var(--app-header-h,3.5rem)+1rem)]">
+				<aside className="sticky top-[calc(var(--app-header-h,3.5rem)+0.25rem)] z-20 lg:self-start lg:top-[calc(var(--app-header-h,3.5rem)+1rem)] lg:z-auto">
 					<SectionNav
-						sections={SECTIONS.map((x) => ({
-							id: overrideDomId(x.id),
-							label: x.label,
-							icon: x.icon,
-							error: sectionHasError(x, errors),
-						}))}
+						sections={entries}
 						active={active}
 						onSelect={goTo}
 						label="Override sections"
 					/>
 				</aside>
-				<div className="space-y-10 min-w-0">
-					<div id={overrideDomId("schedule")} className={SECTION_CLASS}>
-						<ScheduleSection {...sectionProps} inherited={inherited} />
-					</div>
-					<div id={overrideDomId("reboots")} className={SECTION_CLASS}>
-						<RebootSection {...sectionProps} />
-					</div>
-					<div id={overrideDomId("run-options")} className={SECTION_CLASS}>
-						<RunOptionsSection {...sectionProps} />
-					</div>
-					<div id={overrideDomId("integrations")} className={SECTION_CLASS}>
-						<IntegrationsSection
-							{...sectionProps}
-							disabled={!canWrite || !canManageHosts()}
-						/>
-					</div>
-					<div id={overrideDomId("approval")} className={SECTION_CLASS}>
-						<ApprovalSection
-							{...sectionProps}
-							canManageApprovalRules={canManageApprovalRules()}
-						/>
-					</div>
+				<div className="space-y-6 min-w-0">
+					<ScheduleSection {...sectionProps} inherited={inherited} />
+					<RebootSection {...sectionProps} />
+					<RunOptionsSection {...sectionProps} />
+					<IntegrationsSection
+						{...sectionProps}
+						disabled={!canWrite || !canManageHosts()}
+					/>
+					<ApprovalSection
+						{...sectionProps}
+						canManageApprovalRules={canManageApprovalRules()}
+					/>
 				</div>
 			</div>
 		</div>
@@ -610,18 +602,7 @@ const HostOverrides = () => {
 			{ replace: true },
 		);
 	};
-	const clearHost = () =>
-		setSearchParams(
-			(prev) => {
-				const next = new URLSearchParams(prev);
-				next.delete("host");
-				return next;
-			},
-			{ replace: true },
-		);
-
-	if (host)
-		return <OverrideEditor key={host.id} host={host} onClear={clearHost} />;
+	if (host) return <OverrideEditor key={host.id} host={host} />;
 
 	return (
 		<div className="flex flex-col gap-4">

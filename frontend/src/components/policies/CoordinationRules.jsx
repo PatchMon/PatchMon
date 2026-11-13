@@ -416,7 +416,10 @@ const matchesAny = (rule, targets) =>
 		targets.some((x) => x.type === t.type && x.id === t.id),
 	);
 
-const CoordinationRules = ({ filterTargets, shortcut }) => {
+const CoordinationRules = ({ filterTargets, shortcut, embedded = false }) => {
+	const surface = embedded
+		? "rounded-lg border border-secondary-200 dark:border-secondary-600"
+		: "card";
 	const allowedTargets = filterTargets ?? null;
 	const {
 		data: allRules,
@@ -542,7 +545,7 @@ const CoordinationRules = ({ filterTargets, shortcut }) => {
 					<button
 						type="button"
 						onClick={openNew}
-						className="btn-primary gap-2 min-h-[44px] md:min-h-0 flex-shrink-0"
+						className={`${embedded ? "btn-outline" : "btn-primary"} gap-2 min-h-[44px] md:min-h-0 flex-shrink-0 self-start sm:self-auto`}
 					>
 						<Plus className="h-4 w-4" />
 						{shortcut ? "Make a rule for this policy's hosts" : "New rule"}
@@ -551,7 +554,7 @@ const CoordinationRules = ({ filterTargets, shortcut }) => {
 			</div>
 
 			{rules.length === 0 ? (
-				<div className="card text-center py-8 px-4">
+				<div className={`${surface} text-center py-8 px-4`}>
 					<GitMerge className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 					<p className="text-secondary-500 dark:text-white">
 						{allowedTargets
@@ -566,7 +569,7 @@ const CoordinationRules = ({ filterTargets, shortcut }) => {
 				</div>
 			) : (
 				<>
-					<TableShell className="hidden md:block card">
+					<TableShell className={`hidden md:block ${embedded ? "" : "card"}`}>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
@@ -637,7 +640,7 @@ const CoordinationRules = ({ filterTargets, shortcut }) => {
 					</TableShell>
 					<div className="md:hidden flex flex-col gap-3" data-glass-table>
 						{rules.map((rule) => (
-							<div key={rule.id} className="card p-4 space-y-3">
+							<div key={rule.id} className={`${surface} p-4 space-y-3`}>
 								<div className="flex items-start justify-between gap-2">
 									<div className="min-w-0">
 										<p className="text-base font-semibold text-secondary-900 dark:text-white truncate">

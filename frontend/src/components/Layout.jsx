@@ -1570,7 +1570,7 @@ const Layout = ({ children }) => {
 		>
 			<PageHeaderContext.Provider value={pageHeaderSlots}>
 				<div
-					className="min-h-screen relative overflow-hidden"
+					className="min-h-screen relative overflow-clip"
 					data-shell-enter={entering && motionAllowed ? "" : undefined}
 					style={{ backgroundColor: "var(--app-bg-primary)" }}
 				>

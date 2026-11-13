@@ -98,6 +98,60 @@ describe("SegmentedControl", () => {
 	});
 });
 
+describe("layout and inherit styling", () => {
+	it("stacks groups of four or more into two columns on phones", () => {
+		const { container } = render(
+			<SegmentedControl
+				ariaLabel="Repeats"
+				value="daily"
+				options={[
+					...OPTIONS,
+					{ value: "x", label: "X" },
+					{ value: "y", label: "Y" },
+				]}
+				onChange={() => {}}
+			/>,
+		);
+		const group = container.querySelector('[role="radiogroup"]');
+		expect(group.className).toContain("grid-cols-2");
+		const radios = screen.getAllByRole("radio");
+		expect(radios[radios.length - 1].className).toContain("col-span-2");
+	});
+
+	it("keeps three options in one row", () => {
+		const { container } = render(
+			<SegmentedControl
+				ariaLabel="T"
+				value="manual"
+				options={OPTIONS}
+				onChange={() => {}}
+			/>,
+		);
+		expect(
+			container.querySelector('[role="radiogroup"]').className,
+		).not.toContain("grid-cols-2");
+	});
+
+	it("styles a selected inherit choice as neutral", () => {
+		const { container } = render(
+			<SegmentedControl
+				ariaLabel="Docker"
+				value={undefined}
+				options={[
+					{ value: undefined, label: "Inherit", neutral: true },
+					{ value: true, label: "On" },
+				]}
+				onChange={() => {}}
+			/>,
+		);
+		const group = container.querySelector('[role="radiogroup"]');
+		expect(group.getAttribute("data-tone")).toBeNull();
+		expect(screen.getByRole("radio", { name: "Inherit" }).className).toContain(
+			"text-secondary-800",
+		);
+	});
+});
+
 describe("SegmentedField", () => {
 	it("adds an inherit choice that maps to undefined and shows its hint", async () => {
 		const onChange = vi.fn();

@@ -29,7 +29,7 @@ import { moveItem } from "../../utils/policySettings";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
-import { FieldError, NumberField } from "./PolicyFields";
+import { FieldError, NumberField, SECTION_SCROLL_CLASS } from "./PolicyFields";
 import { TargetChip, TargetPicker, useTargetNames } from "./targets";
 import { useSingleFlight } from "./useSingleFlight";
 import { useUnsavedChangesGuard } from "./useUnsavedChangesGuard";
@@ -379,7 +379,7 @@ const RolloutModal = ({ rolloutId, onClose, canWrite }) => {
 	);
 };
 
-const RolloutsList = ({ policyId, canWrite }) => {
+const RolloutsList = ({ policyId, canWrite, id }) => {
 	const { canManagePatching } = useAuth();
 	const canAct = canWrite && canManagePatching();
 	const [open, setOpen] = useState(null);
@@ -392,7 +392,10 @@ const RolloutsList = ({ policyId, canWrite }) => {
 				: false,
 	});
 	return (
-		<section className="card p-4 sm:p-6 space-y-4">
+		<section
+			id={id}
+			className={`card p-4 sm:p-6 space-y-4 ${SECTION_SCROLL_CLASS}`}
+		>
 			<h2 className="text-lg font-medium text-secondary-900 dark:text-white">
 				Rollouts
 			</h2>
@@ -510,7 +513,7 @@ const RolloutsList = ({ policyId, canWrite }) => {
 	);
 };
 
-const RingsPanel = ({ policy, canWrite }) => {
+const RingsPanel = ({ policy, canWrite, idPrefix = "" }) => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const { nameOf } = useTargetNames();
@@ -554,7 +557,10 @@ const RingsPanel = ({ policy, canWrite }) => {
 
 	return (
 		<div className="space-y-6">
-			<section className="card p-4 sm:p-6 space-y-4">
+			<section
+				id={idPrefix ? `${idPrefix}rollout-rings` : undefined}
+				className={`card p-4 sm:p-6 space-y-4 ${SECTION_SCROLL_CLASS}`}
+			>
 				<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
 					<div>
 						<h2 className="text-lg font-medium text-secondary-900 dark:text-white">
@@ -753,7 +759,11 @@ const RingsPanel = ({ policy, canWrite }) => {
 					</div>
 				)}
 			</section>
-			<RolloutsList policyId={policy.id} canWrite={canWrite} />
+			<RolloutsList
+				policyId={policy.id}
+				canWrite={canWrite}
+				id={idPrefix ? `${idPrefix}rollouts` : undefined}
+			/>
 		</div>
 	);
 };

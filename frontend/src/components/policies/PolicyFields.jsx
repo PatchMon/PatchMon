@@ -11,6 +11,11 @@ const borderClass = (error) =>
 
 export const controlClass = (error) => `${CONTROL_CLASS} ${borderClass(error)}`;
 
+export const SECTION_SCROLL_CLASS =
+	"scroll-mt-[calc(var(--app-header-h,3.5rem)+4.5rem)] lg:scroll-mt-[calc(var(--app-header-h,3.5rem)+1rem)]";
+
+const NOTE_CLASS = "mt-1 text-xs text-secondary-500 dark:text-secondary-300";
+
 export const FieldError = ({ id, error }) =>
 	error ? (
 		<p id={id} className="mt-1 text-sm text-danger-600 dark:text-danger-400">
@@ -18,7 +23,31 @@ export const FieldError = ({ id, error }) =>
 		</p>
 	) : null;
 
-export const Field = ({ id, label, help, error, children }) => (
+const Notes = ({ id, hint, help, error }) =>
+	error ? null : (
+		<>
+			{hint && (
+				<p id={`${id}-hint`} className={NOTE_CLASS}>
+					{hint}
+				</p>
+			)}
+			{help && (
+				<p id={`${id}-help`} className={NOTE_CLASS}>
+					{help}
+				</p>
+			)}
+		</>
+	);
+
+const describedBy = (id, { hint, help, error }) =>
+	error
+		? `${id}-error`
+		: [hint && `${id}-hint`, help && `${id}-help`].filter(Boolean).join(" ") ||
+			undefined;
+
+const isEmpty = (v) => v === undefined || v === null || v === "";
+
+export const Field = ({ id, label, help, hint, error, children }) => (
 	<div>
 		<label
 			htmlFor={id}
@@ -27,11 +56,7 @@ export const Field = ({ id, label, help, error, children }) => (
 			{label}
 		</label>
 		{children}
-		{help && !error && (
-			<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-300">
-				{help}
-			</p>
-		)}
+		<Notes id={id} hint={hint} help={help} error={error} />
 		<FieldError id={`${id}-error`} error={error} />
 	</div>
 );
@@ -42,20 +67,22 @@ export const SelectField = ({
 	options,
 	onChange,
 	inheritLabel,
+	inheritHint,
 	help,
 	error,
 	disabled,
 }) => {
 	const id = useId();
-	const current = value === undefined || value === null ? "" : String(value);
+	const current = isEmpty(value) ? "" : String(value);
+	const hint = isEmpty(value) ? inheritHint : null;
 	return (
-		<Field id={id} label={label} help={help} error={error}>
+		<Field id={id} label={label} help={help} hint={hint} error={error}>
 			<select
 				id={id}
 				value={current}
 				disabled={disabled}
 				aria-invalid={error ? true : undefined}
-				aria-describedby={error ? `${id}-error` : undefined}
+				aria-describedby={describedBy(id, { hint, help, error })}
 				onChange={(e) => {
 					const raw = e.target.value;
 					if (raw === "") return onChange(undefined);
@@ -91,9 +118,8 @@ export const SegmentedField = ({
 	const choices =
 		inheritLabel === null || inheritLabel === undefined
 			? options
-			: [{ value: undefined, label: inheritLabel }, ...options];
+			: [{ value: undefined, label: inheritLabel, neutral: true }, ...options];
 	const hint = value === undefined ? inheritHint : null;
-	const note = error ? null : [hint, help].filter(Boolean).join(" ");
 	return (
 		<div className={wide ? "md:col-span-2" : undefined}>
 			<p
@@ -108,19 +134,10 @@ export const SegmentedField = ({
 				onChange={onChange}
 				disabled={disabled}
 				ariaLabelledby={`${id}-label`}
-				ariaDescribedby={
-					error ? `${id}-error` : note ? `${id}-note` : undefined
-				}
+				ariaDescribedby={describedBy(id, { hint, help, error })}
 				invalid={Boolean(error)}
 			/>
-			{note && (
-				<p
-					id={`${id}-note`}
-					className="mt-1 text-xs text-secondary-500 dark:text-secondary-300"
-				>
-					{note}
-				</p>
-			)}
+			<Notes id={id} hint={hint} help={help} error={error} />
 			<FieldError id={`${id}-error`} error={error} />
 		</div>
 	);
@@ -143,13 +160,15 @@ export const NumberField = ({
 	max,
 	placeholder,
 	help,
+	inheritHint,
 	error,
 	disabled,
 	suffix,
 }) => {
 	const id = useId();
+	const hint = isEmpty(value) ? inheritHint : null;
 	return (
-		<Field id={id} label={label} help={help} error={error}>
+		<Field id={id} label={label} help={help} hint={hint} error={error}>
 			<div className="flex items-center gap-2">
 				<input
 					id={id}
@@ -161,7 +180,7 @@ export const NumberField = ({
 					placeholder={placeholder}
 					disabled={disabled}
 					aria-invalid={error ? true : undefined}
-					aria-describedby={error ? `${id}-error` : undefined}
+					aria-describedby={describedBy(id, { hint, help, error })}
 					onChange={(e) => {
 						const raw = e.target.value;
 						if (raw === "") return onChange(undefined);
@@ -185,19 +204,21 @@ export const TimeField = ({
 	value,
 	onChange,
 	help,
+	inheritHint,
 	error,
 	disabled,
 }) => {
 	const id = useId();
+	const hint = isEmpty(value) ? inheritHint : null;
 	return (
-		<Field id={id} label={label} help={help} error={error}>
+		<Field id={id} label={label} help={help} hint={hint} error={error}>
 			<input
 				id={id}
 				type="time"
 				value={value ?? ""}
 				disabled={disabled}
 				aria-invalid={error ? true : undefined}
-				aria-describedby={error ? `${id}-error` : undefined}
+				aria-describedby={describedBy(id, { hint, help, error })}
 				onChange={(e) => onChange(e.target.value || undefined)}
 				className={`${controlClass(error)} sm:max-w-[12rem]`}
 			/>
@@ -221,6 +242,7 @@ export const TimezoneField = ({
 	value,
 	onChange,
 	inheritLabel,
+	inheritHint,
 	help,
 	error,
 	disabled,
@@ -234,6 +256,7 @@ export const TimezoneField = ({
 			value={value}
 			onChange={onChange}
 			inheritLabel={inheritLabel}
+			inheritHint={inheritHint}
 			help={help}
 			error={error}
 			disabled={disabled}
@@ -246,7 +269,7 @@ export const SectionCard = ({ id, title, description, children }) => (
 	<section
 		id={id}
 		aria-labelledby={id ? `${id}-title` : undefined}
-		className="card p-4 sm:p-6 scroll-mt-28"
+		className={`card p-4 sm:p-6 ${SECTION_SCROLL_CLASS}`}
 	>
 		<h2
 			id={id ? `${id}-title` : undefined}

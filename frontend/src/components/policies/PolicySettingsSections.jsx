@@ -1,7 +1,8 @@
-import { CheckSquare, Square } from "lucide-react";
+import { Check } from "lucide-react";
+import { useId } from "react";
+import { inheritanceFor } from "../../utils/policyInheritance";
 import {
 	APPROVAL_OPTIONS,
-	BUILT_IN,
 	COMPLIANCE_MODE_OPTIONS,
 	NTH_OPTIONS,
 	REBOOT_OPTIONS,
@@ -22,44 +23,40 @@ import {
 	TriStateField,
 } from "./PolicyFields";
 
-export const inheritText = (mode) =>
-	mode === "default" ? "Not set" : "Inherit";
-
-export const inheritHint = (mode, path, inheritedLabel) => {
-	if (mode === "override") return "Inherit uses the host's policy.";
-	if (mode === "policy")
-		return inheritedLabel
-			? `Inherit uses the Default policy: ${inheritedLabel}.`
-			: "Inherit uses the Default policy's value.";
-	const builtIn = BUILT_IN[path];
-	return builtIn ? `Not set uses the built-in value: ${builtIn}.` : null;
+export const CARD_IDS = {
+	schedule: "schedule",
+	recurring: "recurring-window",
+	batch: "batch",
+	reboots: "reboots",
+	runOptions: "run-options",
+	integrations: "integrations",
+	approval: "approval",
 };
 
-const integrationHint = (mode, path) =>
-	mode === "default"
-		? "Not set leaves hosts as they are."
-		: inheritHint(mode, path);
+const fallbackInherit = (mode) => inheritanceFor({ mode });
 
-const labelFor = (options, value) =>
-	value === undefined || value === null
-		? undefined
-		: options?.find((o) => o.value === value)?.label;
-
-const useSection = (settings, section, onChange, errors, mode, inherited) => {
+const bindSection = (
+	section,
+	{ settings, onChange, errors, mode, inherit },
+) => {
 	const values = settings?.[section] || {};
-	const bind = (key, options) => ({
+	const inh = inherit ?? fallbackInherit(mode);
+	const bind = (key) => ({
 		value: values[key],
 		onChange: (v) => onChange(section, key, v),
 		error: errors?.[`${section}.${key}`],
-		inheritLabel: inheritText(mode),
-		inheritHint: inheritHint(
-			mode,
-			`${section}.${key}`,
-			labelFor(options, inherited?.[key]),
-		),
+		inheritLabel: inh.label,
+		inheritHint: inh.hint(`${section}.${key}`),
 	});
-	return { values, bind };
+	const numberBind = (key) => ({
+		...bind(key),
+		placeholder: mode === "default" ? undefined : "Inherit",
+	});
+	return { values, bind, numberBind, inh };
 };
+
+const cardId = (prefix, key) =>
+	prefix ? `${prefix}${CARD_IDS[key]}` : undefined;
 
 const SHORT_WEEKDAYS = WEEKDAYS.map((d) => ({
 	value: d.value,
@@ -67,62 +64,60 @@ const SHORT_WEEKDAYS = WEEKDAYS.map((d) => ({
 	title: d.label,
 }));
 
-const WeekdayPicker = ({ value, onChange, error, disabled }) => (
-	<fieldset className="md:col-span-2">
-		<legend className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
-			Days of the week
-		</legend>
-		<div className="flex flex-wrap gap-2">
-			{WEEKDAYS.map((d) => {
-				const on = (value || []).includes(d.value);
-				const Icon = on ? CheckSquare : Square;
-				return (
-					<button
-						key={d.value}
-						type="button"
-						aria-pressed={on}
-						disabled={disabled}
-						onClick={() => onChange(toggleWeekday(value, d.value))}
-						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] md:min-h-[36px] text-sm disabled:opacity-50 disabled:cursor-not-allowed"
-					>
-						<Icon
-							className={`h-4 w-4 ${on ? "text-primary-600 dark:text-primary-400" : "text-secondary-400"}`}
-						/>
-						<span>{d.short}</span>
-					</button>
-				);
-			})}
-		</div>
-		<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-300">
-			Leave every day clear to inherit the days.
-		</p>
-		<FieldError error={error} />
-	</fieldset>
-);
-
-export const ScheduleSection = ({
-	settings,
-	onChange,
-	errors,
-	mode,
-	disabled,
-	inherited,
-}) => {
-	const { values: sc, bind } = useSection(
-		settings,
-		"schedule",
-		onChange,
-		errors,
-		mode,
-		inherited,
+const WeekdayPicker = ({ value, onChange, error, disabled, hint }) => {
+	const id = useId();
+	const empty = !value || value.length === 0;
+	return (
+		<fieldset className="md:col-span-2" aria-describedby={`${id}-note`}>
+			<legend className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
+				Days of the week
+			</legend>
+			<div className="grid grid-cols-4 gap-1 rounded-lg p-1 bg-secondary-100 dark:bg-secondary-900/60 sm:inline-flex sm:flex-wrap">
+				{WEEKDAYS.map((d) => {
+					const on = (value || []).includes(d.value);
+					return (
+						<button
+							key={d.value}
+							type="button"
+							aria-pressed={on}
+							title={d.label}
+							disabled={disabled}
+							onClick={() => onChange(toggleWeekday(value, d.value))}
+							className={`inline-flex items-center justify-center gap-1 rounded-md px-3 text-sm font-medium transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${
+								on
+									? "bg-white text-primary-900 shadow-sm dark:bg-primary-600 dark:text-white"
+									: "text-secondary-600 hover:text-secondary-900 hover:bg-white/60 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
+							}`}
+						>
+							{on && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+							{d.short}
+						</button>
+					);
+				})}
+			</div>
+			<p
+				id={`${id}-note`}
+				className="mt-1 text-xs text-secondary-500 dark:text-secondary-300"
+			>
+				{empty && hint
+					? hint
+					: "Pick one or more days. Clear them all to inherit."}
+			</p>
+			<FieldError error={error} />
+		</fieldset>
 	);
+};
+
+export const ScheduleSection = (props) => {
+	const { onChange, errors, mode, disabled, inherited, idPrefix } = props;
+	const { values: sc, bind, numberBind, inh } = bindSection("schedule", props);
 	const scope = scheduleScope(sc, {
 		inherited,
 		override: mode === "override",
 	});
 	const showWindow = scope.trigger === "recurring";
-	const dayLabel = () => (mode === "override" ? inheritText(mode) : null);
-	const recurrence = bind("recurrence", RECURRENCE_OPTIONS);
+	const dayLabel = mode === "override" ? inh.label : null;
+	const recurrence = bind("recurrence");
 	const onRecurrence = (v) => {
 		recurrence.onChange(v);
 		if (v === "monthly_nth_weekday" && mode !== "override") {
@@ -130,18 +125,20 @@ export const ScheduleSection = ({
 			if (sc.weekday === undefined) onChange("schedule", "weekday", 1);
 		}
 	};
+	const who = mode === "override" ? "this host" : "this policy's hosts";
 	return (
 		<div className="space-y-6">
 			<SectionCard
+				id={cardId(idPrefix, "schedule")}
 				title="Schedule"
-				description="When PatchMon patches this policy's hosts on its own, and what it installs."
+				description={`When PatchMon patches ${who} on its own, and what it installs.`}
 			>
 				<SegmentedField
 					wide
 					label="Trigger"
 					options={TRIGGER_OPTIONS}
 					disabled={disabled}
-					{...bind("trigger", TRIGGER_OPTIONS)}
+					{...bind("trigger")}
 					help="Anything other than manual needs the Manage Patching permission."
 				/>
 				{scope.trigger === "on_available_delay" && (
@@ -151,27 +148,20 @@ export const ScheduleSection = ({
 						max={525600}
 						suffix="minutes"
 						disabled={disabled}
-						placeholder="Inherit"
-						{...bind("delay_minutes")}
+						{...numberBind("delay_minutes")}
 					/>
 				)}
 				<SegmentedField
 					label="Updates to install"
 					options={SCOPE_OPTIONS}
 					disabled={disabled}
-					{...bind("scope", SCOPE_OPTIONS)}
-				/>
-				<SegmentedField
-					label="Approval"
-					options={APPROVAL_OPTIONS}
-					disabled={disabled}
-					{...bind("approval", APPROVAL_OPTIONS)}
-					help="Wait for approval holds each run until someone approves it."
+					{...bind("scope")}
 				/>
 			</SectionCard>
 
 			{showWindow && (
 				<SectionCard
+					id={cardId(idPrefix, "recurring")}
 					title="Recurring window"
 					description={
 						sc.trigger === "recurring"
@@ -192,6 +182,7 @@ export const ScheduleSection = ({
 							value={sc.weekdays}
 							disabled={disabled}
 							error={errors?.["schedule.weekdays"]}
+							hint={mode === "default" ? null : inh.hint("schedule.weekdays")}
 							onChange={(v) => onChange("schedule", "weekdays", v)}
 						/>
 					)}
@@ -201,9 +192,8 @@ export const ScheduleSection = ({
 							min={1}
 							max={31}
 							disabled={disabled}
-							placeholder="Inherit"
 							help="A day the month does not have, such as 31 in February, means its last day."
-							{...bind("monthday")}
+							{...numberBind("monthday")}
 						/>
 					)}
 					{scope.dayRecurrence === "monthly_nth_weekday" && (
@@ -213,7 +203,7 @@ export const ScheduleSection = ({
 								options={NTH_OPTIONS}
 								disabled={disabled}
 								{...bind("nth")}
-								inheritLabel={dayLabel()}
+								inheritLabel={dayLabel}
 								help="A fifth weekday the month does not have is skipped that month."
 							/>
 							<SegmentedField
@@ -221,7 +211,7 @@ export const ScheduleSection = ({
 								options={SHORT_WEEKDAYS}
 								disabled={disabled}
 								{...bind("weekday")}
-								inheritLabel={dayLabel()}
+								inheritLabel={dayLabel}
 							/>
 						</>
 					)}
@@ -232,9 +222,8 @@ export const ScheduleSection = ({
 							max={27}
 							suffix="days"
 							disabled={disabled}
-							placeholder="0"
 							help="Patch Tuesday is the second Tuesday of the month. 7 is the Tuesday after; an offset can carry into the next month."
-							{...bind("offset_days")}
+							{...numberBind("offset_days")}
 						/>
 					)}
 					<TimeField
@@ -242,8 +231,8 @@ export const ScheduleSection = ({
 						disabled={disabled}
 						value={sc.window_start}
 						error={errors?.["schedule.window_start"]}
+						inheritHint={inh.hint("schedule.window_start")}
 						onChange={(v) => onChange("schedule", "window_start", v)}
-						help="Leave empty to inherit."
 					/>
 					<NumberField
 						label="Window length"
@@ -251,8 +240,7 @@ export const ScheduleSection = ({
 						max={1440}
 						suffix="minutes"
 						disabled={disabled}
-						placeholder={mode === "default" ? "60" : "Inherit"}
-						{...bind("window_minutes")}
+						{...numberBind("window_minutes")}
 					/>
 					<TimezoneField
 						label="Time zone"
@@ -264,6 +252,7 @@ export const ScheduleSection = ({
 
 			{mode !== "override" && (
 				<SectionCard
+					id={cardId(idPrefix, "batch")}
 					title="Batch"
 					description="How many of this policy's hosts patch at the same time. Set on the policy, not per host."
 				>
@@ -273,8 +262,7 @@ export const ScheduleSection = ({
 						max={50}
 						suffix="hosts"
 						disabled={disabled}
-						placeholder={mode === "default" ? "5" : "Inherit"}
-						{...bind("max_concurrent")}
+						{...numberBind("max_concurrent")}
 					/>
 					<NumberField
 						label="Stagger starts by"
@@ -282,8 +270,7 @@ export const ScheduleSection = ({
 						max={3600}
 						suffix="seconds"
 						disabled={disabled}
-						placeholder={mode === "default" ? "0" : "Inherit"}
-						{...bind("stagger_seconds")}
+						{...numberBind("stagger_seconds")}
 					/>
 				</SectionCard>
 			)}
@@ -291,18 +278,14 @@ export const ScheduleSection = ({
 	);
 };
 
-export const RebootSection = ({
-	settings,
-	onChange,
-	errors,
-	mode,
-	disabled,
-}) => {
-	const { bind } = useSection(settings, "reboot", onChange, errors, mode);
+export const RebootSection = (props) => {
+	const { disabled, idPrefix, mode } = props;
+	const { bind, numberBind } = bindSection("reboot", props);
 	return (
 		<SectionCard
+			id={cardId(idPrefix, "reboots")}
 			title="Reboots"
-			description="Whether a policy run reboots the host afterwards. A host whose policy.yaml forbids reboots is never rebooted."
+			description={`Whether a policy run reboots ${mode === "override" ? "this host" : "the host"} afterwards. A host whose policy.yaml forbids reboots is never rebooted.`}
 		>
 			<SegmentedField
 				label="Reboot after patching"
@@ -317,24 +300,19 @@ export const RebootSection = ({
 				max={1440}
 				suffix="minutes"
 				disabled={disabled}
-				placeholder={mode === "default" ? "120" : "Inherit"}
-				help="An on-available run must start within this time of becoming due (at least 30 minutes). Empty means 2 hours."
-				{...bind("wait_minutes")}
+				help="An on-available run must start within this time of becoming due (at least 30 minutes)."
+				{...numberBind("wait_minutes")}
 			/>
 		</SectionCard>
 	);
 };
 
-export const RunOptionsSection = ({
-	settings,
-	onChange,
-	errors,
-	mode,
-	disabled,
-}) => {
-	const { bind } = useSection(settings, "run_options", onChange, errors, mode);
+export const RunOptionsSection = (props) => {
+	const { disabled, idPrefix } = props;
+	const { bind, numberBind } = bindSection("run_options", props);
 	return (
 		<SectionCard
+			id={cardId(idPrefix, "runOptions")}
 			title="Run options"
 			description="Package manager clean-up for policy runs on Linux and FreeBSD. Each applies only where the host's policy.yaml allows package clean-up."
 		>
@@ -359,89 +337,87 @@ export const RunOptionsSection = ({
 				max={3600}
 				suffix="seconds"
 				disabled={disabled}
-				placeholder={mode === "default" ? "Agent default" : "Inherit"}
-				{...bind("apt_lock_wait_seconds")}
+				{...numberBind("apt_lock_wait_seconds")}
 			/>
 		</SectionCard>
 	);
 };
 
-export const IntegrationsSection = ({
-	settings,
-	onChange,
-	errors,
-	mode,
-	disabled,
-}) => {
-	const { bind } = useSection(settings, "integrations", onChange, errors, mode);
-	const integ = (key) => ({
-		...bind(key),
-		inheritHint: integrationHint(mode, `integrations.${key}`),
-	});
+export const IntegrationsSection = (props) => {
+	const { disabled, idPrefix, mode } = props;
+	const { bind } = bindSection("integrations", props);
 	return (
 		<SectionCard
+			id={cardId(idPrefix, "integrations")}
 			title="Integrations"
-			description="What hosts should have turned on. A value the host's policy.yaml forbids stays off, and the host shows it as blocked by policy.yaml on host."
+			description={`What ${mode === "override" ? "this host" : "hosts"} should have turned on. A value the host's policy.yaml forbids stays off, and the host shows it as blocked by policy.yaml on host.`}
 		>
 			<TriStateField
 				label="Docker"
 				disabled={disabled}
-				{...integ("docker_enabled")}
+				{...bind("docker_enabled")}
 			/>
 			<SegmentedField
 				label="Compliance scanning"
 				options={COMPLIANCE_MODE_OPTIONS}
 				disabled={disabled}
-				{...integ("compliance_mode")}
+				{...bind("compliance_mode")}
 			/>
 			<TriStateField
 				label="OpenSCAP"
 				disabled={disabled}
-				{...integ("openscap_enabled")}
+				{...bind("openscap_enabled")}
 			/>
 			<TriStateField
 				label="Docker Bench"
 				disabled={disabled}
-				{...integ("docker_bench_enabled")}
+				{...bind("docker_bench_enabled")}
 			/>
 			<TriStateField
 				label="CVE scanning"
 				disabled={disabled}
-				{...integ("vuln_scanning_enabled")}
+				{...bind("vuln_scanning_enabled")}
 			/>
 		</SectionCard>
 	);
 };
 
-export const ApprovalSection = ({
-	settings,
-	onChange,
-	errors,
-	mode,
-	disabled,
-	canManageApprovalRules,
-}) => {
-	const { bind } = useSection(settings, "approval", onChange, errors, mode);
+export const ApprovalSection = (props) => {
+	const { mode, disabled, canManageApprovalRules, idPrefix } = props;
+	const { bind: bindRun } = bindSection("schedule", props);
+	const { bind } = bindSection("approval", props);
 	return (
 		<SectionCard
+			id={cardId(idPrefix, "approval")}
 			title="Approval"
-			description="Who may approve a run that waits for approval."
+			description="Whether runs wait for someone to approve them, and who may approve."
 		>
-			<div className="md:col-span-2">
+			<SegmentedField
+				label="Before a run starts"
+				options={APPROVAL_OPTIONS}
+				disabled={disabled}
+				{...bindRun("approval")}
+				help="Wait for approval holds each run until someone approves it."
+			/>
+			<div>
 				<TriStateField
-					label="A different person must approve"
+					label="Four-eyes approval"
 					disabled={disabled}
 					{...bind("approver_must_differ")}
-					help="When on, a different person must approve runs that someone requested. Runs PatchMon starts itself, from a window, an on-available trigger or a rollout ring, can be approved by anyone allowed to approve."
+					help="When on, a different person must approve runs that someone requested."
 				/>
+				<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-300">
+					Runs PatchMon starts itself, from a window, an on-available trigger or
+					a rollout ring, can be approved by anyone allowed to approve.
+				</p>
 				{mode === "override" && (
-					<p className="mt-2 text-xs text-secondary-500 dark:text-secondary-300">
+					<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-300">
 						An override can turn this on, but cannot turn it off where the
 						host's policy requires it.
 					</p>
 				)}
 				{!canManageApprovalRules && (
-					<p className="mt-2 text-xs text-warning-700 dark:text-warning-300">
+					<p className="mt-1 text-xs text-warning-700 dark:text-warning-300">
 						Turning this off for hosts that have it needs the "Manage Approval
 						Rules" permission.
 					</p>

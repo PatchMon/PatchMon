@@ -1,0 +1,166 @@
+import {
+	APPROVAL_OPTIONS,
+	COMPLIANCE_MODE_OPTIONS,
+	formatMinutes,
+	NTH_OPTIONS,
+	REBOOT_OPTIONS,
+	RECURRENCE_OPTIONS,
+	SCOPE_OPTIONS,
+	TRIGGER_OPTIONS,
+	WEEKDAYS,
+} from "./policySettings";
+
+const ON_OFF = { true: "On", false: "Off" };
+
+const FORMATS = {
+	"schedule.trigger": TRIGGER_OPTIONS,
+	"schedule.recurrence": RECURRENCE_OPTIONS,
+	"schedule.scope": SCOPE_OPTIONS,
+	"schedule.approval": APPROVAL_OPTIONS,
+	"schedule.nth": NTH_OPTIONS,
+	"reboot.reboot_policy": REBOOT_OPTIONS,
+	"integrations.compliance_mode": COMPLIANCE_MODE_OPTIONS,
+};
+
+const UNITS = {
+	"schedule.delay_minutes": "minutes",
+	"schedule.window_minutes": "minutes",
+	"reboot.wait_minutes": "minutes",
+	"schedule.max_concurrent": "hosts",
+	"schedule.stagger_seconds": "seconds",
+	"run_options.apt_lock_wait_seconds": "seconds",
+	"schedule.offset_days": "days",
+};
+
+export const BUILT_IN_VALUES = {
+	"schedule.trigger": "manual",
+	"schedule.scope": "all",
+	"schedule.approval": "auto",
+	"schedule.max_concurrent": 5,
+	"schedule.stagger_seconds": 0,
+	"schedule.window_minutes": 60,
+	"reboot.reboot_policy": "never",
+	"run_options.autoremove": false,
+	"run_options.purge": false,
+	"run_options.clean_cache": false,
+	"approval.approver_must_differ": false,
+};
+
+const BUILT_IN_TEXT = {
+	"reboot.wait_minutes": "2 hours",
+	"schedule.timezone": "the organisation time zone",
+};
+
+const dayName = (d) => WEEKDAYS.find((w) => w.value === d)?.short ?? String(d);
+
+export const formatValue = (path, value) => {
+	if (value === undefined || value === null) return null;
+	if (typeof value === "boolean") return ON_OFF[value];
+	const options = FORMATS[path];
+	if (options)
+		return options.find((o) => o.value === value)?.label ?? String(value);
+	if (path === "schedule.weekdays") {
+		const days = Array.isArray(value) ? value : [];
+		return days.length ? days.map(dayName).join(", ") : null;
+	}
+	if (path === "schedule.weekday") return dayName(value);
+	if (path === "schedule.monthday") return `day ${value}`;
+	if (path === "reboot.wait_minutes" && value === 0) return "2 hours";
+	if (UNITS[path] === "minutes" && typeof value === "number")
+		return formatMinutes(value);
+	if (UNITS[path]) return `${value} ${UNITS[path]}`;
+	return String(value);
+};
+
+const builtInText = (path) => {
+	if (BUILT_IN_TEXT[path]) return BUILT_IN_TEXT[path];
+	return formatValue(path, BUILT_IN_VALUES[path]);
+};
+
+const valueAt = (doc, path) => {
+	const [section, key] = path.split(".");
+	return doc?.[section]?.[key];
+};
+
+const isIntegration = (path) => path.startsWith("integrations.");
+
+const ownOverride = (src) => src?.kind === "host" && !src?.policy_id;
+
+export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
+	const hint = (path) => {
+		if (mode === "default") {
+			if (isIntegration(path)) return "Not set leaves hosts as they are.";
+			const built = builtInText(path);
+			return built ? `Built-in: ${built}.` : null;
+		}
+		if (mode === "policy") {
+			const v = formatValue(path, valueAt(defaultSettings, path));
+			if (v) return `Inherits ${v} from the Default policy.`;
+			if (isIntegration(path))
+				return "Inherits nothing, so hosts are left as they are.";
+			const built = builtInText(path);
+			return built
+				? `Inherits the built-in ${built}.`
+				: "Inherits from the Default policy.";
+		}
+		const src = effective?.sources?.[path];
+		if (!effective || ownOverride(src))
+			return "Inherits from the host's policy.";
+		const v = formatValue(path, valueAt(effective, path));
+		if (src?.kind === "host_lock")
+			return `${v ?? "Off"}: blocked by policy.yaml on the host.`;
+		if (!v) {
+			if (isIntegration(path))
+				return "Inherits nothing, so the host is left as it is.";
+			const built = builtInText(path);
+			return built
+				? `Inherits the built-in ${built}.`
+				: "Inherits from the host's policy.";
+		}
+		if (src?.policy_name) {
+			const from =
+				src.kind === "default" ? "the Default policy" : src.policy_name;
+			return `Inherits ${v} from ${from}.`;
+		}
+		return `Inherits the built-in ${v}.`;
+	};
+	return { label: mode === "default" ? "Not set" : "Inherit", hint };
+};
+
+const RECURRING_KEYS = new Set([
+	"recurrence",
+	"weekdays",
+	"monthday",
+	"nth",
+	"weekday",
+	"offset_days",
+	"window_start",
+	"window_minutes",
+	"timezone",
+]);
+const BATCH_KEYS = new Set(["max_concurrent", "stagger_seconds"]);
+
+export const cardForErrorKey = (key) => {
+	const [section, field] = String(key).split(".");
+	if (section === "schedule") {
+		if (field === "approval") return "approval";
+		if (RECURRING_KEYS.has(field)) return "recurring-window";
+		if (BATCH_KEYS.has(field)) return "batch";
+		return "schedule";
+	}
+	return (
+		{
+			reboot: "reboots",
+			run_options: "run-options",
+			integrations: "integrations",
+			approval: "approval",
+		}[section] ?? null
+	);
+};
+
+export const cardsWithErrors = (errors) =>
+	new Set(
+		Object.keys(errors || {})
+			.map(cardForErrorKey)
+			.filter(Boolean),
+	);

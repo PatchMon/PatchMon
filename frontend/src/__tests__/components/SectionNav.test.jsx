@@ -1,7 +1,10 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import SectionNav, { pickActive } from "../../components/policies/SectionNav";
+import SectionNav, {
+	pickActive,
+	scrollLeftFor,
+} from "../../components/policies/SectionNav";
 import { sectionHasError } from "../../utils/policySettings";
 
 const SECTIONS = [
@@ -60,5 +63,19 @@ describe("SectionNav", () => {
 		expect(sectionHasError({ settings: "reboot" }, errors)).toBe(true);
 		expect(sectionHasError({ settings: "schedule" }, errors)).toBe(false);
 		expect(sectionHasError({}, errors)).toBe(false);
+	});
+
+	it("scrolls the strip only as far as needed to show the current pill", () => {
+		const strip = { offsetLeft: 0, scrollLeft: 0, clientWidth: 300 };
+		expect(scrollLeftFor(strip, { offsetLeft: 100, offsetWidth: 80 })).toBe(0);
+		expect(scrollLeftFor(strip, { offsetLeft: 400, offsetWidth: 100 })).toBe(
+			208,
+		);
+		expect(
+			scrollLeftFor(
+				{ ...strip, scrollLeft: 300 },
+				{ offsetLeft: 50, offsetWidth: 60 },
+			),
+		).toBe(42);
 	});
 });
