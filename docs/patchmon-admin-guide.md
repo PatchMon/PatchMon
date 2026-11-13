@@ -2645,6 +2645,8 @@ Every change that can alter what applies to a host is also checked against the h
 
 The same check applies when you create an auto-enrolment token, or change its default group: if that group's policy starts runs on its own you need `can_manage_patching`, and if those runs also reboot you need `can_reboot_hosts` as well. A host that later enrols with the token joins the group without a further check, since no user is involved at that point.
 
+**Integrations come from policies.** A host's effective Docker, compliance mode, OpenSCAP and Docker Bench settings are what the host should have. Whenever a change alters them for a host (a policy created, edited, deleted or reordered, an assignment added or removed, an override set or cleared, a host created, a host's groups changed or a group deleted), PatchMon queues the new values as the host's pending configuration, only for hosts whose effective values changed and only for values the host does not already have. You then push them to the agent with **Apply** on the host, as before. A setting left unset by every policy leaves the host as it is. A value the host's `policy.yaml` forbids is always queued as off, never on. The per-host **Integrations** toggles (`POST /hosts/{id}/integrations/{docker|compliance}/toggle`, `/integrations/compliance/mode` and `/integrations/compliance/scanners`) keep working with the same permission (`can_manage_hosts`) and responses, but they now write the host's own policy override, so the host page and **Policies** never disagree; clear the override to return the host to its policy. When CVE scanning is turned on for a host whose agent is offline, or whose last inventory was refused, the agent is asked to scan when it next connects, at most once an hour, until it has sent an inventory.
+
 Policy changes in one organisation are applied one at a time, so two changes made together cannot add up to something neither was checked against. Changing the groups of several hosts at once is all or nothing: if the check refuses one host, none of them change.
 
 **API.** All routes are under `/api/v1` and use a signed-in session.
@@ -3035,7 +3037,7 @@ The agent then:
 
 #### What "Pending configuration changes" means
 
-The toggle on the UI writes the **desired** state to the PatchMon server. The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** is disabled and the banner tells you so. The change waits in pending state until the agent reconnects.
+The toggle on the UI writes the **desired** state to the PatchMon server: on PatchMon PRO it becomes the host's own policy override (see [Host Policies](#host-policies)), and a policy change that alters a host's integrations queues pending changes the same way. The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** is disabled and the banner tells you so. The change waits in pending state until the agent reconnects.
 
 You'll see `integrations.docker` change in the agent's `config.yml` shortly after **Apply** is clicked, without needing to restart the service (the update interval and integration toggles are synced at runtime).
 
