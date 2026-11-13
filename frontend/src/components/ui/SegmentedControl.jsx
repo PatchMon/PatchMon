@@ -1,0 +1,101 @@
+import { useRef } from "react";
+import { useGlassSegmented } from "../glass/useGlassSegmented";
+
+const keyOf = (v) => (v === undefined || v === null ? "" : String(v));
+
+export const nextIndex = (key, index, count) => {
+	switch (key) {
+		case "ArrowRight":
+		case "ArrowDown":
+			return (index + 1) % count;
+		case "ArrowLeft":
+		case "ArrowUp":
+			return (index - 1 + count) % count;
+		case "Home":
+			return 0;
+		case "End":
+			return count - 1;
+		default:
+			return null;
+	}
+};
+
+const SegmentedControl = ({
+	value,
+	options,
+	onChange,
+	disabled = false,
+	ariaLabel,
+	ariaLabelledby,
+	ariaDescribedby,
+	invalid = false,
+	className = "",
+}) => {
+	const seg = useGlassSegmented([keyOf(value), options.length]);
+	const buttons = useRef([]);
+	const selected = options.findIndex((o) => keyOf(o.value) === keyOf(value));
+	const focusable = Math.max(selected, 0);
+
+	const choose = (index) => {
+		const opt = options[index];
+		if (!opt || opt.disabled) return;
+		if (keyOf(opt.value) !== keyOf(value)) onChange(opt.value);
+	};
+
+	const onKeyDown = (event, index) => {
+		const next = nextIndex(event.key, index, options.length);
+		if (next === null) return;
+		event.preventDefault();
+		buttons.current[next]?.focus();
+		choose(next);
+	};
+
+	return (
+		<div
+			ref={seg.ref}
+			role="radiogroup"
+			aria-label={ariaLabelledby ? undefined : ariaLabel}
+			aria-labelledby={ariaLabelledby}
+			aria-describedby={ariaDescribedby}
+			aria-invalid={invalid || undefined}
+			aria-disabled={disabled || undefined}
+			data-track
+			data-tone="soft"
+			className={`glass-segmented inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg p-1 bg-secondary-100 dark:bg-secondary-900/60 ${
+				invalid ? "ring-1 ring-danger-500 dark:ring-danger-400" : ""
+			} ${className}`}
+		>
+			{seg.indicator}
+			{options.map((opt, index) => {
+				const checked = index === selected;
+				return (
+					// biome-ignore lint/a11y/useSemanticElements: buttons keep the glass indicator and focus ring a native radio cannot
+					<button
+						key={keyOf(opt.value)}
+						ref={(el) => {
+							buttons.current[index] = el;
+						}}
+						type="button"
+						role="radio"
+						aria-checked={checked}
+						data-active={checked ? "true" : undefined}
+						tabIndex={index === focusable ? 0 : -1}
+						disabled={disabled || opt.disabled}
+						title={opt.title}
+						onClick={() => choose(index)}
+						onKeyDown={(e) => onKeyDown(e, index)}
+						className={`inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${
+							checked
+								? "bg-white text-primary-900 shadow-sm dark:bg-primary-600 dark:text-white"
+								: "text-secondary-600 hover:text-secondary-900 hover:bg-white/60 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
+						}`}
+					>
+						{opt.label}
+					</button>
+				);
+			})}
+		</div>
+	);
+};
+
+export default SegmentedControl;

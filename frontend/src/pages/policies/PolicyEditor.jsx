@@ -14,25 +14,21 @@ import {
 	UserCheck,
 	Users,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	Link,
 	useNavigate,
 	useParams,
 	useSearchParams,
 } from "react-router-dom";
-import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
+import PageHeader from "../../components/layout/PageHeader";
 import AssignmentsPanel, {
 	refusalWithHosts,
 } from "../../components/policies/AssignmentsPanel";
 import CoordinationRules from "../../components/policies/CoordinationRules";
 import InheritedNotice from "../../components/policies/InheritedNotice";
+import InlineText from "../../components/policies/InlineText";
 import PendingApplyBar from "../../components/policies/PendingApplyBar";
-import {
-	controlClass,
-	FieldError,
-	NumberField,
-} from "../../components/policies/PolicyFields";
 import {
 	ApprovalSection,
 	IntegrationsSection,
@@ -41,13 +37,15 @@ import {
 	ScheduleSection,
 } from "../../components/policies/PolicySettingsSections";
 import RingsPanel from "../../components/policies/RingsPanel";
+import SectionNav, {
+	useSectionNav,
+} from "../../components/policies/SectionNav";
 import { useTargetNames } from "../../components/policies/targets";
 import { useSingleFlight } from "../../components/policies/useSingleFlight";
 import { useUnsavedChangesGuard } from "../../components/policies/useUnsavedChangesGuard";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
-import { useTabParam } from "../../hooks/useTabParam";
 import { policiesListQuery } from "../../queries/pageQueries";
 import {
 	applyResultMessage,
@@ -60,30 +58,43 @@ import {
 import {
 	emptySettings,
 	inheritedLoaded,
+	sectionHasError,
 	setSetting,
 	settingsEqual,
 	updateBody,
 } from "../../utils/policySettings";
 import { invalidateHostScope } from "../../utils/queryScopes";
 
-const TABS = [
-	{ id: "schedule", label: "Schedule", icon: CalendarClock },
-	{ id: "reboots", label: "Reboots", icon: RotateCcw },
+export const POLICY_SECTIONS = [
+	{
+		id: "schedule",
+		label: "Schedule",
+		icon: CalendarClock,
+		settings: "schedule",
+	},
+	{ id: "reboots", label: "Reboots", icon: RotateCcw, settings: "reboot" },
+	{
+		id: "run-options",
+		label: "Run options",
+		icon: SlidersHorizontal,
+		settings: "run_options",
+	},
+	{
+		id: "integrations",
+		label: "Integrations",
+		icon: Plug,
+		settings: "integrations",
+	},
+	{ id: "approval", label: "Approval", icon: UserCheck, settings: "approval" },
 	{ id: "coordination", label: "Coordination", icon: GitMerge },
-	{ id: "run-options", label: "Run options", icon: SlidersHorizontal },
-	{ id: "integrations", label: "Integrations", icon: Plug },
-	{ id: "approval", label: "Approval", icon: UserCheck },
 	{ id: "assignments", label: "Assignments", icon: Users },
 	{ id: "rings", label: "Rings and rollouts", icon: Layers },
 ];
 
-const SECTION_FOR_TAB = {
-	schedule: "schedule",
-	reboots: "reboot",
-	"run-options": "run_options",
-	integrations: "integrations",
-	approval: "approval",
-};
+export const sectionDomId = (id) => `policy-section-${id}`;
+
+const SECTION_CLASS =
+	"space-y-6 scroll-mt-[calc(var(--app-header-h,3.5rem)+4.5rem)] lg:scroll-mt-[calc(var(--app-header-h,3.5rem)+1rem)]";
 
 const formFrom = (p) => ({
 	name: p?.name ?? "",
@@ -102,12 +113,11 @@ const PolicyEditorRoute = () => {
 
 const PolicyEditor = ({ id }) => {
 	const navigate = useNavigate();
-	const [searchParams, setSearchParams] = useSearchParams();
+	const [searchParams] = useSearchParams();
 	const urlTab = searchParams.get("tab");
-	const activeTab = TABS.some((t) => t.id === urlTab) ? urlTab : "schedule";
-	useTabParam(activeTab);
-	const setActiveTab = (tab) =>
-		setSearchParams(() => new URLSearchParams({ tab }), { replace: true });
+	const sectionIds = POLICY_SECTIONS.map((s) => sectionDomId(s.id));
+	const { active, goTo } = useSectionNav(sectionIds);
+	const jumped = useRef(false);
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
@@ -119,8 +129,6 @@ const PolicyEditor = ({ id }) => {
 		canManagePatching,
 	} = useAuth();
 	const canWrite = canManagePolicies();
-	const nameId = useId();
-	const descId = useId();
 
 	const {
 		data: policy,
@@ -160,13 +168,22 @@ const PolicyEditor = ({ id }) => {
 	}, [policy, dirty]);
 
 	const mode = policy?.is_default ? "default" : "policy";
+
+	useEffect(() => {
+		if (!policy || jumped.current) return;
+		jumped.current = true;
+		const fromHash = window.location.hash.replace(/^#policy-section-/, "");
+		const target = [urlTab, fromHash].find((t) =>
+			POLICY_SECTIONS.some((s) => s.id === t),
+		);
+		if (target) requestAnimationFrame(() => goTo(sectionDomId(target)));
+	}, [policy, urlTab, goTo]);
 	const unchanged =
 		!dirty ||
 		!policy ||
 		(settingsEqual(form.settings, policy.settings) &&
 			form.name === policy.name &&
-			(form.description || "") === (policy.description || "") &&
-			form.priority === policy.priority);
+			(form.description || "") === (policy.description || ""));
 	useUnsavedChangesGuard(!unchanged && canWrite);
 
 	const onSettingChange = (section, key, value) => {
@@ -322,25 +339,54 @@ const PolicyEditor = ({ id }) => {
 		name: a.target_name || a.target_id,
 	}));
 
-	const tabBadge = (tabId) => {
-		const section = SECTION_FOR_TAB[tabId];
-		if (!section) return undefined;
-		return Object.keys(errors).some((k) => k.startsWith(`${section}.`))
-			? "!"
-			: undefined;
-	};
+	const navSections = POLICY_SECTIONS.map((sec) => ({
+		id: sectionDomId(sec.id),
+		label: sec.label,
+		icon: sec.icon,
+		error: sectionHasError(sec, errors),
+	}));
+
+	const coordination = (
+		<>
+			{canWrite && !canManagePatching() && (
+				<p className="text-sm text-warning-700 dark:text-warning-300">
+					Changing coordination rules also needs the "Manage Patching"
+					permission.
+				</p>
+			)}
+			{policy.is_default ? (
+				<>
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						Coordination rules name groups and hosts, not policies. These are
+						every rule in this organisation.
+					</p>
+					<CoordinationRules />
+				</>
+			) : (
+				<CoordinationRules
+					filterTargets={policyTargets}
+					shortcut={
+						policyTargets.length > 0
+							? {
+									name: `${policy.name} hosts`.slice(0, 100),
+									kind: "max_concurrent",
+									limit_count: 1,
+									targets: policyTargets.map((t) => ({
+										type: t.type,
+										id: t.id,
+										role: "member",
+									})),
+								}
+							: null
+					}
+				/>
+			)}
+		</>
+	);
 
 	return (
 		<div className="space-y-6">
 			<PageHeader
-				tabs={
-					<HeaderTabs
-						tabs={TABS.map((t) => ({ ...t, badge: tabBadge(t.id) }))}
-						active={activeTab}
-						onChange={setActiveTab}
-						label="Policy sections"
-					/>
-				}
 				actions={
 					canWrite && (
 						<>
@@ -368,7 +414,7 @@ const PolicyEditor = ({ id }) => {
 			/>
 
 			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 pb-4 border-b border-secondary-200 dark:border-secondary-600">
-				<div className="flex items-start gap-3 min-w-0">
+				<div className="flex items-start gap-3 min-w-0 flex-1">
 					<Link
 						to="/policies"
 						aria-label="Back to Host Policies"
@@ -376,17 +422,49 @@ const PolicyEditor = ({ id }) => {
 					>
 						<ArrowLeft className="h-5 w-5" />
 					</Link>
-					<div className="min-w-0">
-						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white flex flex-wrap items-center gap-2">
-							<span className="truncate">{policy.name}</span>
-							{policy.is_default && (
-								<span className="badge-primary">Default</span>
+					<div className="min-w-0 flex-1 space-y-1">
+						<InlineText
+							label="Name"
+							value={form.name}
+							editable={canWrite && !policy.is_default}
+							maxLength={100}
+							error={errors.name}
+							onChange={(v) => setField("name", v)}
+							renderValue={(v) => (
+								<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white flex flex-wrap items-center gap-2 min-w-0">
+									<span className="break-words">{v}</span>
+									{policy.is_default && (
+										<span className="badge-primary">Default</span>
+									)}
+								</h1>
 							)}
-						</h1>
-						<p className="text-sm text-secondary-600 dark:text-white/80 mt-1">
+						/>
+						<InlineText
+							label="Description"
+							multiline
+							value={form.description}
+							editable={canWrite && !policy.is_default}
+							maxLength={1000}
+							placeholder="What this policy is for"
+							error={errors.description}
+							onChange={(v) => setField("description", v)}
+							renderValue={(v) => (
+								<p
+									className={`text-sm break-words ${
+										v
+											? "text-secondary-700 dark:text-secondary-200"
+											: "text-secondary-400 dark:text-secondary-400 italic"
+									}`}
+								>
+									{v ||
+										(canWrite && !policy.is_default ? "No description" : "")}
+								</p>
+							)}
+						/>
+						<p className="text-sm text-secondary-600 dark:text-white/80">
 							{policy.is_default
-								? "Applies to every host no other policy covers, and fills in what other policies leave unset."
-								: `Priority ${policy.priority}. A lower number wins when a host is in several groups.`}
+								? "Applies to every host no other policy covers, and fills in what other policies leave unset. Its name and description are fixed."
+								: `Priority ${policy.priority}. A lower number wins when a host is in several groups; reorder the list to change it.`}
 						</p>
 					</div>
 				</div>
@@ -434,153 +512,63 @@ const PolicyEditor = ({ id }) => {
 				/>
 			)}
 
-			{policy.is_default ? (
-				<section className="card p-4 sm:p-6">
-					<dl className="grid grid-cols-1 md:grid-cols-2 gap-4">
-						<div>
-							<dt className="text-sm font-medium text-secondary-700 dark:text-white">
-								Name
-							</dt>
-							<dd className="mt-1 text-sm text-secondary-900 dark:text-white">
-								{policy.name}
-							</dd>
-						</div>
-						<div className="md:col-span-2">
-							<dt className="text-sm font-medium text-secondary-700 dark:text-white">
-								Description
-							</dt>
-							<dd className="mt-1 text-sm text-secondary-900 dark:text-white">
-								{policy.description || "None"}
-							</dd>
-						</div>
-					</dl>
-					<p className="mt-3 text-xs text-secondary-500 dark:text-secondary-300">
-						The Default policy's name and description are fixed. Its settings
-						below can still be changed.
-					</p>
-				</section>
-			) : (
-				<section className="card p-4 sm:p-6">
-					<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-						<div>
-							<label
-								htmlFor={nameId}
-								className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
-							>
-								Name <span className="text-danger-500 ml-0.5">*</span>
-							</label>
-							<input
-								id={nameId}
-								type="text"
-								maxLength={100}
-								value={form.name}
-								disabled={!canWrite}
-								onChange={(e) => setField("name", e.target.value)}
-								className={controlClass(errors.name)}
-							/>
-							<FieldError error={errors.name} />
-						</div>
-						{!policy.is_default && (
-							<NumberField
-								label="Priority"
-								min={0}
-								max={1000000}
-								value={form.priority}
-								disabled={!canWrite}
-								error={errors.priority}
-								onChange={(v) => setField("priority", v)}
-								help="Lower numbers win. Reordering the list renumbers them."
-							/>
-						)}
-						<div className="md:col-span-2">
-							<label
-								htmlFor={descId}
-								className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
-							>
-								Description
-							</label>
-							<textarea
-								id={descId}
-								rows={2}
-								maxLength={1000}
-								value={form.description}
-								disabled={!canWrite}
-								onChange={(e) => setField("description", e.target.value)}
-								className={controlClass(errors.description)}
-							/>
-							<FieldError error={errors.description} />
-						</div>
-					</div>
-				</section>
-			)}
-
-			{activeTab === "schedule" && (
-				<ScheduleSection {...sectionProps} inherited={inherited} />
-			)}
-			{activeTab === "reboots" && <RebootSection {...sectionProps} />}
-			{activeTab === "run-options" && <RunOptionsSection {...sectionProps} />}
-			{activeTab === "integrations" && (
-				<div className="space-y-4">
-					{!canManageHosts() && canWrite && (
-						<p className="text-sm text-warning-700 dark:text-warning-300">
-							Changing integrations needs the "Manage Hosts" permission.
-						</p>
-					)}
-					<IntegrationsSection
-						{...sectionProps}
-						disabled={!canWrite || !canManageHosts()}
+			<div className="lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-6 space-y-6 lg:space-y-0">
+				<aside className="lg:self-start lg:sticky lg:top-[calc(var(--app-header-h,3.5rem)+1rem)]">
+					<SectionNav
+						sections={navSections}
+						active={active}
+						onSelect={goTo}
+						label="Policy sections"
 					/>
-				</div>
-			)}
-			{activeTab === "approval" && (
-				<ApprovalSection
-					{...sectionProps}
-					canManageApprovalRules={canManageApprovalRules()}
-				/>
-			)}
-			{activeTab === "coordination" && (
-				<section className="space-y-4">
-					{canWrite && !canManagePatching() && (
-						<p className="text-sm text-warning-700 dark:text-warning-300">
-							Changing coordination rules also needs the "Manage Patching"
-							permission.
-						</p>
-					)}
-					{policy.is_default ? (
-						<>
-							<p className="text-sm text-secondary-600 dark:text-secondary-300">
-								Coordination rules name groups and hosts, not policies. These
-								are every rule in this organisation.
+				</aside>
+				<div className="space-y-10 min-w-0">
+					<div id={sectionDomId("schedule")} className={SECTION_CLASS}>
+						<ScheduleSection {...sectionProps} inherited={inherited} />
+					</div>
+					<div id={sectionDomId("reboots")} className={SECTION_CLASS}>
+						<RebootSection {...sectionProps} />
+					</div>
+					<div id={sectionDomId("run-options")} className={SECTION_CLASS}>
+						<RunOptionsSection {...sectionProps} />
+					</div>
+					<div id={sectionDomId("integrations")} className={SECTION_CLASS}>
+						{!canManageHosts() && canWrite && (
+							<p className="text-sm text-warning-700 dark:text-warning-300">
+								Changing integrations needs the "Manage Hosts" permission.
 							</p>
-							<CoordinationRules />
-						</>
-					) : (
-						<CoordinationRules
-							filterTargets={policyTargets}
-							shortcut={
-								policyTargets.length > 0
-									? {
-											name: `${policy.name} hosts`.slice(0, 100),
-											kind: "max_concurrent",
-											limit_count: 1,
-											targets: policyTargets.map((t) => ({
-												type: t.type,
-												id: t.id,
-												role: "member",
-											})),
-										}
-									: null
-							}
+						)}
+						<IntegrationsSection
+							{...sectionProps}
+							disabled={!canWrite || !canManageHosts()}
 						/>
-					)}
-				</section>
-			)}
-			{activeTab === "assignments" && (
-				<AssignmentsPanel policy={policy} canWrite={canWrite} />
-			)}
-			{activeTab === "rings" && (
-				<RingsPanel policy={policy} canWrite={canWrite} />
-			)}
+					</div>
+					<div id={sectionDomId("approval")} className={SECTION_CLASS}>
+						<ApprovalSection
+							{...sectionProps}
+							canManageApprovalRules={canManageApprovalRules()}
+						/>
+					</div>
+					<section
+						id={sectionDomId("coordination")}
+						aria-labelledby={`${sectionDomId("coordination")}-title`}
+						className={SECTION_CLASS}
+					>
+						<h2
+							id={`${sectionDomId("coordination")}-title`}
+							className="text-lg font-medium text-secondary-900 dark:text-white"
+						>
+							Coordination
+						</h2>
+						{coordination}
+					</section>
+					<div id={sectionDomId("assignments")} className={SECTION_CLASS}>
+						<AssignmentsPanel policy={policy} canWrite={canWrite} />
+					</div>
+					<div id={sectionDomId("rings")} className={SECTION_CLASS}>
+						<RingsPanel policy={policy} canWrite={canWrite} />
+					</div>
+				</div>
+			</div>
 		</div>
 	);
 };

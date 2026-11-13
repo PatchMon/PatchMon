@@ -3,6 +3,7 @@ import { FolderOpen, Plus, RefreshCw, Search, Server, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { hostGroupsQuery, hostNamesQuery } from "../../queries/pageQueries";
 import { dashboardAPI } from "../../utils/api";
+import SegmentedControl from "../ui/SegmentedControl";
 import { controlClass } from "./PolicyFields";
 
 export const useTargetNames = () => {
@@ -146,16 +147,17 @@ export const TargetPicker = ({
 		<div className="space-y-2">
 			<div className="flex flex-col sm:flex-row gap-2">
 				{allowGroups && allowHosts && (
-					<select
-						aria-label="Target type"
+					<SegmentedControl
+						ariaLabel="Target type"
 						value={type}
 						disabled={disabled}
-						onChange={(e) => setType(e.target.value)}
-						className={`${controlClass()} sm:w-36`}
-					>
-						<option value="group">Group</option>
-						<option value="host">Host</option>
-					</select>
+						onChange={setType}
+						className="self-start"
+						options={[
+							{ value: "group", label: "Groups" },
+							{ value: "host", label: "Hosts" },
+						]}
+					/>
 				)}
 				<div className="relative flex-1">
 					<Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />

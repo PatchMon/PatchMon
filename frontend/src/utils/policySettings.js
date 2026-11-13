@@ -1,20 +1,17 @@
 export const SETTINGS_VERSION = 1;
 
 export const TRIGGER_OPTIONS = [
-	{ value: "manual", label: "Manual only" },
+	{ value: "manual", label: "Manual" },
 	{ value: "on_available", label: "When updates are available" },
-	{
-		value: "on_available_delay",
-		label: "When updates are available, after a delay",
-	},
-	{ value: "recurring", label: "In a recurring window" },
+	{ value: "on_available_delay", label: "After a delay" },
+	{ value: "recurring", label: "Recurring window" },
 ];
 
 export const RECURRENCE_OPTIONS = [
 	{ value: "daily", label: "Daily" },
 	{ value: "weekly", label: "Weekly" },
-	{ value: "monthly", label: "Monthly, on a day of the month" },
-	{ value: "monthly_nth_weekday", label: "Monthly, on a weekday" },
+	{ value: "monthly", label: "Monthly, by date" },
+	{ value: "monthly_nth_weekday", label: "Monthly, by weekday" },
 	{ value: "patch_tuesday", label: "Patch Tuesday" },
 ];
 
@@ -39,12 +36,18 @@ export const NTH_OPTIONS = [
 
 export const SCOPE_OPTIONS = [
 	{ value: "all", label: "All updates" },
-	{ value: "security", label: "Security updates only" },
+	{ value: "security", label: "Security only" },
 ];
 
 export const APPROVAL_OPTIONS = [
 	{ value: "auto", label: "Run automatically" },
 	{ value: "approve_first", label: "Wait for approval" },
+];
+
+export const REBOOT_OPTIONS = [
+	{ value: "never", label: "Never" },
+	{ value: "if_required", label: "If required" },
+	{ value: "always", label: "Always" },
 ];
 
 export const COMPLIANCE_MODE_OPTIONS = [
@@ -307,3 +310,7 @@ export const updateBody = (policy, form, inherited) => {
 		settings,
 	};
 };
+
+export const sectionHasError = (section, errors) =>
+	Boolean(section.settings) &&
+	Object.keys(errors || {}).some((k) => k.startsWith(`${section.settings}.`));

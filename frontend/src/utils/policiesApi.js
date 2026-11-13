@@ -125,7 +125,7 @@ export const coordinationAPI = {
 export const apiErrorCode = (error) => error?.response?.data?.code ?? null;
 
 const RECURRENCE_NAMES = [
-	["monthly_nth_weekday", '"Monthly, on a weekday"'],
+	["monthly_nth_weekday", '"Monthly, by weekday"'],
 	["patch_tuesday", "Patch Tuesday"],
 ];
 

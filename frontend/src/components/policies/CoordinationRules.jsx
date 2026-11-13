@@ -25,7 +25,12 @@ import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import Toggle from "../ui/Toggle";
 import { useDialogFocus } from "../ui/useDialogFocus";
-import { controlClass, FieldError, NumberField } from "./PolicyFields";
+import {
+	controlClass,
+	FieldError,
+	NumberField,
+	SegmentedField,
+} from "./PolicyFields";
 import {
 	FixedTargetPicker,
 	TargetChip,
@@ -111,7 +116,6 @@ export const RuleModal = ({ isOpen, initial, onClose, allowedTargets }) => {
 	const panelRef = useRef(null);
 	const titleId = useId();
 	const nameId = useId();
-	const kindId = useId();
 	const toast = useToast();
 	const queryClient = useQueryClient();
 	const { hostName, nameOf } = useTargetNames();
@@ -257,27 +261,17 @@ export const RuleModal = ({ isOpen, initial, onClose, allowedTargets }) => {
 							<FieldError error={errors.name} />
 						</div>
 						<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-							<div>
-								<label
-									htmlFor={kindId}
-									className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
-								>
-									Kind
-								</label>
-								<select
-									id={kindId}
-									value={form.kind}
-									onChange={(e) => set("kind", e.target.value)}
-									className={controlClass(errors.kind)}
-								>
-									{Object.entries(KIND_LABELS).map(([v, l]) => (
-										<option key={v} value={v}>
-											{l}
-										</option>
-									))}
-								</select>
-								<FieldError error={errors.kind} />
-							</div>
+							<SegmentedField
+								wide
+								label="Kind"
+								value={form.kind}
+								options={Object.entries(KIND_LABELS).map(([value, label]) => ({
+									value,
+									label,
+								}))}
+								onChange={(v) => set("kind", v)}
+								error={errors.kind}
+							/>
 							{form.kind === "max_concurrent" && (
 								<NumberField
 									label="Limit"

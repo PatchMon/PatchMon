@@ -4,6 +4,7 @@ import {
 	BUILT_IN,
 	COMPLIANCE_MODE_OPTIONS,
 	NTH_OPTIONS,
+	REBOOT_OPTIONS,
 	RECURRENCE_OPTIONS,
 	SCOPE_OPTIONS,
 	scheduleScope,
@@ -11,39 +12,60 @@ import {
 	toggleWeekday,
 	WEEKDAYS,
 } from "../../utils/policySettings";
-import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
 import {
 	FieldError,
 	NumberField,
 	SectionCard,
-	SelectField,
+	SegmentedField,
 	TimeField,
 	TimezoneField,
 	TriStateField,
 } from "./PolicyFields";
 
-export const inheritText = (mode, path) => {
-	if (mode === "override") return "Inherit from the host's policy";
-	if (mode === "policy") return "Inherit from the Default policy";
+export const inheritText = (mode) =>
+	mode === "default" ? "Not set" : "Inherit";
+
+export const inheritHint = (mode, path, inheritedLabel) => {
+	if (mode === "override") return "Inherit uses the host's policy.";
+	if (mode === "policy")
+		return inheritedLabel
+			? `Inherit uses the Default policy: ${inheritedLabel}.`
+			: "Inherit uses the Default policy's value.";
 	const builtIn = BUILT_IN[path];
-	return builtIn ? `Not set (built-in: ${builtIn})` : "Not set";
+	return builtIn ? `Not set uses the built-in value: ${builtIn}.` : null;
 };
 
-const integrationInherit = (mode, path) =>
+const integrationHint = (mode, path) =>
 	mode === "default"
-		? "Not set (leave hosts as they are)"
-		: inheritText(mode, path);
+		? "Not set leaves hosts as they are."
+		: inheritHint(mode, path);
 
-const useSection = (settings, section, onChange, errors, mode) => {
+const labelFor = (options, value) =>
+	value === undefined || value === null
+		? undefined
+		: options?.find((o) => o.value === value)?.label;
+
+const useSection = (settings, section, onChange, errors, mode, inherited) => {
 	const values = settings?.[section] || {};
-	const bind = (key) => ({
+	const bind = (key, options) => ({
 		value: values[key],
 		onChange: (v) => onChange(section, key, v),
 		error: errors?.[`${section}.${key}`],
-		inheritLabel: inheritText(mode, `${section}.${key}`),
+		inheritLabel: inheritText(mode),
+		inheritHint: inheritHint(
+			mode,
+			`${section}.${key}`,
+			labelFor(options, inherited?.[key]),
+		),
 	});
 	return { values, bind };
 };
+
+const SHORT_WEEKDAYS = WEEKDAYS.map((d) => ({
+	value: d.value,
+	label: d.short,
+	title: d.label,
+}));
 
 const WeekdayPicker = ({ value, onChange, error, disabled }) => (
 	<fieldset className="md:col-span-2">
@@ -92,15 +114,15 @@ export const ScheduleSection = ({
 		onChange,
 		errors,
 		mode,
+		inherited,
 	);
 	const scope = scheduleScope(sc, {
 		inherited,
 		override: mode === "override",
 	});
 	const showWindow = scope.trigger === "recurring";
-	const dayLabel = (key) =>
-		mode === "override" ? inheritText(mode, `schedule.${key}`) : null;
-	const recurrence = bind("recurrence");
+	const dayLabel = () => (mode === "override" ? inheritText(mode) : null);
+	const recurrence = bind("recurrence", RECURRENCE_OPTIONS);
 	const onRecurrence = (v) => {
 		recurrence.onChange(v);
 		if (v === "monthly_nth_weekday" && mode !== "override") {
@@ -114,11 +136,12 @@ export const ScheduleSection = ({
 				title="Schedule"
 				description="When PatchMon patches this policy's hosts on its own, and what it installs."
 			>
-				<SelectField
+				<SegmentedField
+					wide
 					label="Trigger"
 					options={TRIGGER_OPTIONS}
 					disabled={disabled}
-					{...bind("trigger")}
+					{...bind("trigger", TRIGGER_OPTIONS)}
 					help="Anything other than manual needs the Manage Patching permission."
 				/>
 				{scope.trigger === "on_available_delay" && (
@@ -132,17 +155,17 @@ export const ScheduleSection = ({
 						{...bind("delay_minutes")}
 					/>
 				)}
-				<SelectField
+				<SegmentedField
 					label="Updates to install"
 					options={SCOPE_OPTIONS}
 					disabled={disabled}
-					{...bind("scope")}
+					{...bind("scope", SCOPE_OPTIONS)}
 				/>
-				<SelectField
+				<SegmentedField
 					label="Approval"
 					options={APPROVAL_OPTIONS}
 					disabled={disabled}
-					{...bind("approval")}
+					{...bind("approval", APPROVAL_OPTIONS)}
 					help="Wait for approval holds each run until someone approves it."
 				/>
 			</SectionCard>
@@ -156,7 +179,8 @@ export const ScheduleSection = ({
 							: "The inherited trigger is a recurring window."
 					}
 				>
-					<SelectField
+					<SegmentedField
+						wide
 						label="Repeats"
 						options={RECURRENCE_OPTIONS}
 						disabled={disabled}
@@ -184,23 +208,20 @@ export const ScheduleSection = ({
 					)}
 					{scope.dayRecurrence === "monthly_nth_weekday" && (
 						<>
-							<SelectField
+							<SegmentedField
 								label="Which one"
 								options={NTH_OPTIONS}
 								disabled={disabled}
 								{...bind("nth")}
-								inheritLabel={dayLabel("nth")}
+								inheritLabel={dayLabel()}
 								help="A fifth weekday the month does not have is skipped that month."
 							/>
-							<SelectField
+							<SegmentedField
 								label="Weekday"
-								options={WEEKDAYS.map((d) => ({
-									value: d.value,
-									label: d.label,
-								}))}
+								options={SHORT_WEEKDAYS}
 								disabled={disabled}
 								{...bind("weekday")}
-								inheritLabel={dayLabel("weekday")}
+								inheritLabel={dayLabel()}
 							/>
 						</>
 					)}
@@ -283,9 +304,9 @@ export const RebootSection = ({
 			title="Reboots"
 			description="Whether a policy run reboots the host afterwards. A host whose policy.yaml forbids reboots is never rebooted."
 		>
-			<SelectField
+			<SegmentedField
 				label="Reboot after patching"
-				options={REBOOT_POLICY_OPTIONS}
+				options={REBOOT_OPTIONS}
 				disabled={disabled}
 				{...bind("reboot_policy")}
 				help="Anything other than never needs the Reboot Hosts permission."
@@ -355,7 +376,7 @@ export const IntegrationsSection = ({
 	const { bind } = useSection(settings, "integrations", onChange, errors, mode);
 	const integ = (key) => ({
 		...bind(key),
-		inheritLabel: integrationInherit(mode, `integrations.${key}`),
+		inheritHint: integrationHint(mode, `integrations.${key}`),
 	});
 	return (
 		<SectionCard
@@ -367,7 +388,7 @@ export const IntegrationsSection = ({
 				disabled={disabled}
 				{...integ("docker_enabled")}
 			/>
-			<SelectField
+			<SegmentedField
 				label="Compliance scanning"
 				options={COMPLIANCE_MODE_OPTIONS}
 				disabled={disabled}

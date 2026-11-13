@@ -93,7 +93,7 @@ describe("error helpers", () => {
 				}),
 			),
 		).toEqual({
-			"schedule.nth": 'is required with the "Monthly, on a weekday" schedule',
+			"schedule.nth": 'is required with the "Monthly, by weekday" schedule',
 			"schedule.offset_days": "is only used with the Patch Tuesday schedule",
 		});
 	});

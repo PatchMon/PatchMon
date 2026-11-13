@@ -1,4 +1,5 @@
 import { useId } from "react";
+import SegmentedControl from "../ui/SegmentedControl";
 
 export const CONTROL_CLASS =
 	"w-full px-3 py-2 border rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed";
@@ -74,13 +75,64 @@ export const SelectField = ({
 	);
 };
 
-const ON_OFF = [
+export const SegmentedField = ({
+	label,
+	value,
+	options,
+	onChange,
+	inheritLabel,
+	inheritHint,
+	help,
+	error,
+	disabled,
+	wide = false,
+}) => {
+	const id = useId();
+	const choices =
+		inheritLabel === null || inheritLabel === undefined
+			? options
+			: [{ value: undefined, label: inheritLabel }, ...options];
+	const hint = value === undefined ? inheritHint : null;
+	const note = error ? null : [hint, help].filter(Boolean).join(" ");
+	return (
+		<div className={wide ? "md:col-span-2" : undefined}>
+			<p
+				id={`${id}-label`}
+				className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
+			>
+				{label}
+			</p>
+			<SegmentedControl
+				value={value}
+				options={choices}
+				onChange={onChange}
+				disabled={disabled}
+				ariaLabelledby={`${id}-label`}
+				ariaDescribedby={
+					error ? `${id}-error` : note ? `${id}-note` : undefined
+				}
+				invalid={Boolean(error)}
+			/>
+			{note && (
+				<p
+					id={`${id}-note`}
+					className="mt-1 text-xs text-secondary-500 dark:text-secondary-300"
+				>
+					{note}
+				</p>
+			)}
+			<FieldError id={`${id}-error`} error={error} />
+		</div>
+	);
+};
+
+export const ON_OFF = [
 	{ value: true, label: "On" },
 	{ value: false, label: "Off" },
 ];
 
 export const TriStateField = (props) => (
-	<SelectField {...props} options={props.options ?? ON_OFF} />
+	<SegmentedField {...props} options={props.options ?? ON_OFF} />
 );
 
 export const NumberField = ({
@@ -190,9 +242,16 @@ export const TimezoneField = ({
 	);
 };
 
-export const SectionCard = ({ title, description, children }) => (
-	<section className="card p-4 sm:p-6">
-		<h2 className="text-lg font-medium text-secondary-900 dark:text-white">
+export const SectionCard = ({ id, title, description, children }) => (
+	<section
+		id={id}
+		aria-labelledby={id ? `${id}-title` : undefined}
+		className="card p-4 sm:p-6 scroll-mt-28"
+	>
+		<h2
+			id={id ? `${id}-title` : undefined}
+			className="text-lg font-medium text-secondary-900 dark:text-white"
+		>
 			{title}
 		</h2>
 		{description && (
@@ -200,6 +259,8 @@ export const SectionCard = ({ title, description, children }) => (
 				{description}
 			</p>
 		)}
-		<div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">{children}</div>
+		<div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5">
+			{children}
+		</div>
 	</section>
 );

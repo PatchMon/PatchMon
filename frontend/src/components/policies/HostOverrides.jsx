@@ -6,11 +6,16 @@ import {
 } from "@tanstack/react-query";
 import {
 	AlertTriangle,
+	CalendarClock,
 	ExternalLink,
+	Plug,
 	RefreshCw,
+	RotateCcw,
 	Save,
 	Server,
+	SlidersHorizontal,
 	Trash2,
+	UserCheck,
 	X,
 } from "lucide-react";
 import { useState } from "react";
@@ -29,12 +34,12 @@ import {
 	emptySettings,
 	inheritedLoaded,
 	scheduleSummary,
+	sectionHasError,
 	setSetting,
 	settingsEqual,
 	settingsForWrite,
 } from "../../utils/policySettings";
 import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
-import { useGlassSegmented } from "../glass/useGlassSegmented";
 import TableShell from "../ui/TableShell";
 import { refusalWithHosts } from "./AssignmentsPanel";
 import InheritedNotice from "./InheritedNotice";
@@ -47,16 +52,37 @@ import {
 	RunOptionsSection,
 	ScheduleSection,
 } from "./PolicySettingsSections";
+import SectionNav, { useSectionNav } from "./SectionNav";
 import { TargetPicker, useTargetNames } from "./targets";
 import { useSingleFlight } from "./useSingleFlight";
 
 const SECTIONS = [
-	{ id: "schedule", label: "Schedule" },
-	{ id: "reboots", label: "Reboots" },
-	{ id: "run-options", label: "Run options" },
-	{ id: "integrations", label: "Integrations" },
-	{ id: "approval", label: "Approval" },
+	{
+		id: "schedule",
+		label: "Schedule",
+		icon: CalendarClock,
+		settings: "schedule",
+	},
+	{ id: "reboots", label: "Reboots", icon: RotateCcw, settings: "reboot" },
+	{
+		id: "run-options",
+		label: "Run options",
+		icon: SlidersHorizontal,
+		settings: "run_options",
+	},
+	{
+		id: "integrations",
+		label: "Integrations",
+		icon: Plug,
+		settings: "integrations",
+	},
+	{ id: "approval", label: "Approval", icon: UserCheck, settings: "approval" },
 ];
+
+const overrideDomId = (id) => `override-section-${id}`;
+
+const SECTION_CLASS =
+	"space-y-6 scroll-mt-[calc(var(--app-header-h,3.5rem)+4.5rem)] lg:scroll-mt-[calc(var(--app-header-h,3.5rem)+1rem)]";
 
 const SOURCE_LABEL = {
 	host: "Host",
@@ -187,7 +213,9 @@ const OverrideEditor = ({ host, onClear }) => {
 		useAuth();
 	const canWrite = canManagePolicies();
 	const once = useSingleFlight();
-	const [section, setSection] = useState("schedule");
+	const { active, goTo } = useSectionNav(
+		SECTIONS.map((x) => overrideDomId(x.id)),
+	);
 	const [settings, setSettings] = useState(null);
 	const [errors, setErrors] = useState({});
 	const [applyResult, setApplyResult] = useState(null);
@@ -208,7 +236,6 @@ const OverrideEditor = ({ host, onClear }) => {
 	});
 	const pending = integrations.data?.pending_config_exists === true;
 	const queued = integrations.data?.queued_for_next_check_in === true;
-	const seg = useGlassSegmented([section, Boolean(override.data)]);
 	const inheritedReady = inheritedLoaded(false, effective.isSuccess);
 
 	const stored = override.data?.settings ?? emptySettings();
@@ -400,47 +427,44 @@ const OverrideEditor = ({ host, onClear }) => {
 
 			<EffectiveSummary effective={effective.data} />
 
-			<div
-				ref={seg.ref}
-				className="flex flex-wrap gap-1 glass-segmented"
-				data-track
-				data-tone="soft"
-			>
-				{seg.indicator}
-				{SECTIONS.map((s) => (
-					<button
-						key={s.id}
-						type="button"
-						aria-pressed={section === s.id}
-						onClick={() => setSection(s.id)}
-						className={`rounded-md px-3 text-sm font-medium min-h-[44px] md:min-h-0 md:h-8 ${
-							section === s.id
-								? "bg-primary-100 text-primary-900 dark:bg-primary-600 dark:text-white"
-								: "text-secondary-600 hover:text-secondary-900 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
-						}`}
-					>
-						{s.label}
-					</button>
-				))}
+			<div className="lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-6 space-y-6 lg:space-y-0">
+				<aside className="lg:self-start lg:sticky lg:top-[calc(var(--app-header-h,3.5rem)+1rem)]">
+					<SectionNav
+						sections={SECTIONS.map((x) => ({
+							id: overrideDomId(x.id),
+							label: x.label,
+							icon: x.icon,
+							error: sectionHasError(x, errors),
+						}))}
+						active={active}
+						onSelect={goTo}
+						label="Override sections"
+					/>
+				</aside>
+				<div className="space-y-10 min-w-0">
+					<div id={overrideDomId("schedule")} className={SECTION_CLASS}>
+						<ScheduleSection {...sectionProps} inherited={inherited} />
+					</div>
+					<div id={overrideDomId("reboots")} className={SECTION_CLASS}>
+						<RebootSection {...sectionProps} />
+					</div>
+					<div id={overrideDomId("run-options")} className={SECTION_CLASS}>
+						<RunOptionsSection {...sectionProps} />
+					</div>
+					<div id={overrideDomId("integrations")} className={SECTION_CLASS}>
+						<IntegrationsSection
+							{...sectionProps}
+							disabled={!canWrite || !canManageHosts()}
+						/>
+					</div>
+					<div id={overrideDomId("approval")} className={SECTION_CLASS}>
+						<ApprovalSection
+							{...sectionProps}
+							canManageApprovalRules={canManageApprovalRules()}
+						/>
+					</div>
+				</div>
 			</div>
-
-			{section === "schedule" && (
-				<ScheduleSection {...sectionProps} inherited={inherited} />
-			)}
-			{section === "reboots" && <RebootSection {...sectionProps} />}
-			{section === "run-options" && <RunOptionsSection {...sectionProps} />}
-			{section === "integrations" && (
-				<IntegrationsSection
-					{...sectionProps}
-					disabled={!canWrite || !canManageHosts()}
-				/>
-			)}
-			{section === "approval" && (
-				<ApprovalSection
-					{...sectionProps}
-					canManageApprovalRules={canManageApprovalRules()}
-				/>
-			)}
 		</div>
 	);
 };
