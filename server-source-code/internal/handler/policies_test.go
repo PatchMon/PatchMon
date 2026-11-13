@@ -13,6 +13,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -30,9 +31,10 @@ type policiesFixture struct {
 
 func newPoliciesFixture(t *testing.T) *policiesFixture {
 	d := pgtest.OpenEmpty(t)
-	f := &policiesFixture{t: t, d: d, ctx: context.WithValue(context.Background(), middleware.UserIDKey, "")}
+	ctx := context.WithValue(context.Background(), middleware.UserIDKey, "")
+	f := &policiesFixture{t: t, d: d, ctx: context.WithValue(ctx, middleware.UserRoleKey, "superadmin")}
 	ps := store.NewPoliciesStore(d)
-	f.h = NewPoliciesHandler(ps, policy.NewResolver(ps), store.NewAuditLogsStore(d)).WithVulnScanStarter(func(_ context.Context, ids []string) {
+	f.h = NewPoliciesHandler(ps, policy.NewResolver(ps), store.NewAuditLogsStore(d)).WithPermissions(store.NewPermissionsStore(d)).WithVulnScanStarter(func(_ context.Context, ids []string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		sorted := slices.Clone(ids)
@@ -205,10 +207,10 @@ func TestDefaultPolicyIsProtected(t *testing.T) {
 	f.host("h1")
 	for name, rec := range map[string]*httptest.ResponseRecorder{
 		"delete default":          f.do(f.h.Delete, http.MethodDelete, "/", "", "policyId", "policy-default"),
-		"un-default":              f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","is_default":false}`, "policyId", "policy-default"),
-		"move default":            f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","priority":1}`, "policyId", "policy-default"),
+		"un-default":              f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","is_default":false,"settings":{"version":1}}`, "policyId", "policy-default"),
+		"move default":            f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","priority":1,"settings":{"version":1}}`, "policyId", "policy-default"),
 		"second default (create)": f.do(f.h.Create, http.MethodPost, "/", `{"name":"D2","is_default":true}`),
-		"second default (update)": f.do(f.h.Update, http.MethodPut, "/", `{"name":"P","is_default":true}`, "policyId", p.ID),
+		"second default (update)": f.do(f.h.Update, http.MethodPut, "/", `{"name":"P","is_default":true,"settings":{"version":1}}`, "policyId", p.ID),
 		"assign default":          f.assign("policy-default", "host", "h1"),
 		"reorder default":         f.do(f.h.Reorder, http.MethodPost, "/", `{"policy_ids":["policy-default","`+p.ID+`"]}`),
 	} {
@@ -534,4 +536,69 @@ func TestGroupMembershipChangesStartScans(t *testing.T) {
 	expect("bulk join", "h1", "h2")
 	bulk(`{"hostIds":["h1","h2"],"groupIds":["g1"]}`)
 	expect("bulk repeat")
+}
+
+func TestPolicySettingsNeedTheFeaturePermissions(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	perms := store.NewPermissionsStore(f.d)
+	for _, r := range []models.RolePermission{
+		{ID: "r-noreboot", Role: "pol_noreboot", CanViewHosts: true, CanManagePolicies: true, CanManageHosts: true},
+		{ID: "r-nohosts", Role: "pol_nohosts", CanViewHosts: true, CanManagePolicies: true, CanRebootHosts: true},
+	} {
+		if err := perms.UpsertRole(f.ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := f.create(`{"name":"P","settings":{"version":1,"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`)
+	as := func(role string, fn http.HandlerFunc, method, body string, params ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		saved := f.ctx
+		f.ctx = context.WithValue(f.ctx, middleware.UserRoleKey, role)
+		defer func() { f.ctx = saved }()
+		return f.do(fn, method, "/", body, params...)
+	}
+	code := func(rec *httptest.ResponseRecorder) string {
+		var b struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &b)
+		return b.Code
+	}
+	cases := []struct {
+		name, role   string
+		fn           http.HandlerFunc
+		method, body string
+		params       []string
+		status       int
+		code         string
+	}{
+		{"create with a reboot", "pol_noreboot", f.h.Create, http.MethodPost, `{"name":"R","settings":{"version":1,"reboot":{"reboot_policy":"if_required"}}}`, nil, 403, "reboot_permission_required"},
+		{"create with never", "pol_noreboot", f.h.Create, http.MethodPost, `{"name":"N","settings":{"version":1,"reboot":{"reboot_policy":"never"}}}`, nil, 201, ""},
+		{"rename keeps the stored reboot", "pol_noreboot", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 200, ""},
+		{"change the reboot", "pol_noreboot", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"if_required"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 403, "reboot_permission_required"},
+		{"create with integrations", "pol_nohosts", f.h.Create, http.MethodPost, `{"name":"I","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, nil, 403, "integrations_permission_required"},
+		{"schedule edit keeps integrations", "pol_nohosts", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"schedule":{"trigger":"recurring"},"reboot":{"reboot_policy":"always"},"integrations":{"docker_enabled":true}}}`, []string{"policyId", p.ID}, 200, ""},
+		{"change integrations", "pol_nohosts", f.h.Update, http.MethodPut, `{"name":"P2","settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, []string{"policyId", p.ID}, 403, "integrations_permission_required"},
+		{"override with integrations", "pol_nohosts", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"integrations":{"docker_enabled":false}}}`, []string{"hostId", "h1"}, 403, "integrations_permission_required"},
+		{"override with a reboot", "pol_noreboot", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, []string{"hostId", "h1"}, 403, "reboot_permission_required"},
+		{"override with a schedule", "pol_nohosts", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"schedule":{"scope":"security"}}}`, []string{"hostId", "h1"}, 200, ""},
+		{"no role", "", f.h.Create, http.MethodPost, `{"name":"X","settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, nil, 403, "reboot_permission_required"},
+	}
+	for _, c := range cases {
+		rec := as(c.role, c.fn, c.method, c.body, c.params...)
+		if rec.Code != c.status || code(rec) != c.code {
+			t.Errorf("%s: %d %s, want %d %q", c.name, rec.Code, rec.Body.String(), c.status, c.code)
+		}
+	}
+	if rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"P3"}`, "policyId", p.ID); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"field":"settings"`) {
+		t.Errorf("PUT without settings: %d %s", rec.Code, rec.Body.String())
+	}
+	var details string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT details FROM audit_logs WHERE event = 'policy_updated' ORDER BY created_at DESC LIMIT 1`).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(details, "settings_before") || !strings.Contains(details, `"trigger":"recurring"`) {
+		t.Errorf("policy_updated audit lacks the before and after settings: %s", details)
+	}
 }

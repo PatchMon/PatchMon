@@ -2636,7 +2636,7 @@ Host Policies (PatchMon PRO) are replacing the patch policies above. A host poli
 
 **How a host's policy is worked out.** Each setting comes from the first of these that sets it: the host's own override, a policy assigned directly to the host, the policy with the lowest priority number among the host's groups (the oldest wins a tie), then the **Default** policy. Settings are never mixed between two group policies. Whatever a policy says, a setting the host's `policy.yaml` forbids stays off.
 
-**Permissions.** Reading needs `can_view_hosts`; every change needs `can_manage_policies`.
+**Permissions.** Reading needs `can_view_hosts`; every change needs `can_manage_policies`. Two settings also need the permission that guards them elsewhere: setting a policy's or override's **reboot after patching** to anything but `never` (or changing it to another such value) needs `can_reboot_hosts`, and any change to the `integrations` section needs `can_manage_hosts`. Without them the change is refused with status 403 and a `code` of `reboot_permission_required` or `integrations_permission_required`. Moving hosts between policies (assignments, groups, reordering) needs only `can_manage_policies`.
 
 **API.** All routes are under `/api/v1` and use a signed-in session.
 
@@ -2644,7 +2644,7 @@ Host Policies (PatchMon PRO) are replacing the patch policies above. A host poli
 |---|---|
 | `GET /policies` | Every policy, the Default last, the rest by priority |
 | `POST /policies` | Create a policy: `name` (required), `description`, `priority` and `settings`. Without a priority it goes after all the others (the highest priority so far plus 10) |
-| `GET /policies/{id}`, `PUT /policies/{id}`, `DELETE /policies/{id}` | Read, replace or delete one policy |
+| `GET /policies/{id}`, `PUT /policies/{id}`, `DELETE /policies/{id}` | Read, replace or delete one policy. `PUT` replaces the name, description, priority and settings together, so send all of them: `settings` is required, leaving out `description` clears it, and leaving out `priority` keeps the current one |
 | `POST /policies/reorder` | Body `{"policy_ids": [...]}`: every policy except the Default, highest precedence first. Priorities become 10, 20, 30 and so on, all at once |
 | `GET /policies/{id}/assignments`, `POST /policies/{id}/assignments`, `DELETE /policies/{id}/assignments/{assignmentId}` | List, add (`{"target_type": "group" or "host", "target_id": "..."}`) or remove an assignment |
 | `GET /hosts/{id}/policy-override`, `PUT /hosts/{id}/policy-override`, `DELETE /hosts/{id}/policy-override` | Read, replace (`{"settings": {...}}`) or remove a host's override |

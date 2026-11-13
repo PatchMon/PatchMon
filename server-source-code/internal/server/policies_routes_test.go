@@ -115,4 +115,18 @@ func TestPoliciesRoutesNeedTheirPermissions(t *testing.T) {
 			t.Errorf("%s %s: got %d, want %d", c.method, c.path, got, c.want)
 		}
 	}
+	for _, c := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/policies"},
+		{http.MethodPost, "/api/v1/policies"},
+		{http.MethodGet, "/api/v1/hosts/x/effective-policy"},
+		{http.MethodPut, "/api/v1/hosts/x/policy-override"},
+	} {
+		req := httptest.NewRequest(c.method, c.path, strings.NewReader(create))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s without a session: got %d, want 401", c.method, c.path, rec.Code)
+		}
+	}
 }

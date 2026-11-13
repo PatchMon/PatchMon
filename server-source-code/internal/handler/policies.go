@@ -103,10 +103,67 @@ func (v *VulnScanFlips) After(ctx context.Context, before map[string]bool) {
 
 // PoliciesHandler serves /policies and the per-host policy routes.
 type PoliciesHandler struct {
-	store    *store.PoliciesStore
-	resolver *policy.Resolver
-	audit    *store.AuditLogsStore
-	flips    *VulnScanFlips
+	store       *store.PoliciesStore
+	resolver    *policy.Resolver
+	audit       *store.AuditLogsStore
+	flips       *VulnScanFlips
+	permissions *store.PermissionsStore
+}
+
+// WithPermissions lets the handler require can_reboot_hosts and can_manage_hosts for the settings they govern.
+func (h *PoliciesHandler) WithPermissions(p *store.PermissionsStore) *PoliciesHandler {
+	h.permissions = p
+	return h
+}
+
+func (h *PoliciesHandler) hasPermission(r *http.Request, perm string) bool {
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if h.permissions == nil || role == "" {
+		return false
+	}
+	p, err := h.permissions.GetByRole(r.Context(), role)
+	return err == nil && p != nil && middleware.HasPermission(p, perm)
+}
+
+func integrationsJSON(s *policy.Settings) string {
+	if s == nil || s.Integrations == nil {
+		return "{}"
+	}
+	b, err := json.Marshal(s.Integrations)
+	if err != nil {
+		return "?"
+	}
+	return string(b)
+}
+
+// settingsRefusal requires can_reboot_hosts to set a reboot_policy other than never, and can_manage_hosts to
+// change the integrations section, as the patching and per-host integration routes do. before is nil on create.
+func (h *PoliciesHandler) settingsRefusal(w http.ResponseWriter, r *http.Request, before *policy.Settings, after []byte) bool {
+	next, err := policy.Parse(after)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "Invalid policy settings")
+		return true
+	}
+	var was *string
+	if before != nil && before.Reboot != nil {
+		was = before.Reboot.RebootPolicy
+	}
+	if next.Reboot != nil && next.Reboot.RebootPolicy != nil && *next.Reboot.RebootPolicy != store.RebootPolicyNever &&
+		(was == nil || *was != *next.Reboot.RebootPolicy) && !h.hasPermission(r, "can_reboot_hosts") {
+		JSON(w, http.StatusForbidden, map[string]any{
+			"error": "Rebooting after patching needs the can_reboot_hosts permission",
+			"code":  "reboot_permission_required",
+		})
+		return true
+	}
+	if integrationsJSON(before) != integrationsJSON(&next) && !h.hasPermission(r, "can_manage_hosts") {
+		JSON(w, http.StatusForbidden, map[string]any{
+			"error": "Changing integration settings needs the can_manage_hosts permission",
+			"code":  "integrations_permission_required",
+		})
+		return true
+	}
+	return false
 }
 
 // NewPoliciesHandler creates a policies handler.
@@ -318,6 +375,9 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, errs)
 		return
 	}
+	if h.settingsRefusal(w, r, nil, in.Settings) {
+		return
+	}
 	p, err := h.store.CreatePolicy(r.Context(), in)
 	if err != nil {
 		h.writeStoreError(w, err)
@@ -334,6 +394,10 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if !decodeLimited(w, r, &b) {
 		return
 	}
+	if len(b.Settings) == 0 {
+		writeValidation(w, []policy.FieldError{{Field: "settings", Message: "is required; PUT replaces the whole policy"}})
+		return
+	}
 	in, errs := policyInput(b)
 	if len(errs) > 0 {
 		writeValidation(w, errs)
@@ -348,6 +412,15 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Policy not found")
 		return
 	}
+	stored, err := policy.Parse(cur.Settings)
+	if err != nil {
+		slog.Error("policies: stored settings do not parse", "policy_id", id, "error", err)
+		Error(w, http.StatusInternalServerError, "Policy change failed")
+		return
+	}
+	if h.settingsRefusal(w, r, &stored, in.Settings) {
+		return
+	}
 	before := h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	p, err := h.store.UpdatePolicy(r.Context(), id, in)
 	if err != nil {
@@ -355,7 +428,8 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.flips.After(r.Context(), before)
-	h.record(r, auditEventPolicyUpdated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority})
+	h.record(r, auditEventPolicyUpdated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority,
+		"settings_before": json.RawMessage(settingsJSON(cur.Settings)), "settings_after": json.RawMessage(settingsJSON(p.Settings))})
 	JSON(w, http.StatusOK, policyJSON(p))
 }
 
@@ -561,13 +635,32 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, []policy.FieldError{{Field: "settings", Message: err.Error()}})
 		return
 	}
+	old, err := h.store.HostOverride(r.Context(), hostID)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	prev := policy.Settings{Version: policy.SettingsVersion}
+	oldRaw := []byte(`{}`)
+	if old != nil {
+		oldRaw = old.Settings
+		if prev, err = policy.Parse(old.Settings); err != nil {
+			slog.Error("policies: stored override does not parse", "host_id", hostID, "error", err)
+			Error(w, http.StatusInternalServerError, "Policy change failed")
+			return
+		}
+	}
+	if h.settingsRefusal(w, r, &prev, raw) {
+		return
+	}
 	before := h.flips.Before(r.Context(), []string{hostID})
 	if err := h.store.SetHostOverride(r.Context(), hostID, raw); err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
 	h.flips.After(r.Context(), before)
-	h.record(r, auditEventHostOverrideSet, map[string]any{"host_id": hostID})
+	h.record(r, auditEventHostOverrideSet, map[string]any{"host_id": hostID,
+		"settings_before": json.RawMessage(settingsJSON(oldRaw)), "settings_after": json.RawMessage(raw)})
 	JSON(w, http.StatusOK, map[string]any{"host_id": hostID, "settings": json.RawMessage(raw)})
 }
 
