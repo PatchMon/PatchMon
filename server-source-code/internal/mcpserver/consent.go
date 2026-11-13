@@ -11,36 +11,113 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/ory/fosite"
 )
 
-var consentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect to PatchMon</title><body><main><h1>Connect to PatchMon</h1>{{if .Login}}<p>Sign in to PatchMon, then return to this page to continue connecting the application.</p><p><a href="/login" target="_blank" rel="noopener">Sign in to PatchMon</a></p><a href="">Continue</a>{{else}}<p><strong>{{.Client}}</strong> is requesting access as <strong>{{.User}}</strong>.</p><ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul><p>Access tokens last one hour. If continued access is requested, the connection can renew for up to 30 days without another sign-in. Access remains limited by your current PatchMon permissions. Manage or revoke access from <a href="/oauth/connections" target="_blank" rel="noopener">Connected applications</a>.</p><p>Return address: <code>{{.Redirect}}</code></p><form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="{{.ID}}"><button name="decision" value="allow">Allow access</button> <button name="decision" value="deny">Cancel</button></form>{{end}}</main></body></html>`))
+var consentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect to PatchMon</title><body><main><h1>Connect to PatchMon</h1><p><strong>{{.Client}}</strong> is requesting access to the PatchMon instance <strong>{{.Instance}}</strong> as <strong>{{.User}}</strong>.</p>{{if .ClientHost}}<p>This application's identity is published by <strong>{{.ClientHost}}</strong>.</p>{{end}}<ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul>{{if .Dropped}}<p>Not included, because your role or this instance's settings do not allow it:</p><ul>{{range .Dropped}}<li>{{.}}</li>{{end}}</ul>{{end}}<p>Access tokens last one hour. If continued access is requested, the connection can renew for up to 30 days without another sign-in. Access remains limited by your current PatchMon permissions. You can revoke access at any time from Connected applications in your PatchMon profile.</p><p>Return address: <code>{{.Redirect}}</code></p>{{if .Loopback}}<p role="alert"><strong>Warning:</strong> this address is on your own device, so any program running on this computer could receive the access. Only continue if you started this connection yourself from an application on this computer.</p>{{end}}<form method="post" action="/oauth/authorize"><input type="hidden" name="consent" value="{{.ID}}"><button name="decision" value="allow">Allow access</button> <button name="decision" value="deny">Cancel</button></form></main></body></html>`))
 
 func securityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
-	// no-referrer makes native browser form POSTs send Origin: null, breaking
-	// the consent/revocation CSRF check. Send only the origin, never OAuth query data.
+	// no-referrer makes form POSTs send Origin: null and breaks the CSRF origin check.
 	w.Header().Set("Referrer-Policy", "strict-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 }
 
-// AuthorizationEntry uses PatchMon's normal session authentication and account
-// setup requirements. OAuth clients never receive the browser's session token.
+const maxAuthorizeQuery = 4096
+
+func loginLocation(r *http.Request) string {
+	return "/login?return_to=" + url.QueryEscape("/oauth/authorize?"+r.URL.RawQuery)
+}
+
+type loginRedirectWriter struct {
+	http.ResponseWriter
+	location   string
+	reached    bool
+	redirected bool
+}
+
+func (w *loginRedirectWriter) WriteHeader(status int) {
+	if !w.reached && status == http.StatusUnauthorized {
+		w.redirected = true
+		w.Header().Del("Content-Type")
+		w.Header().Del("X-Content-Type-Options")
+		w.Header().Set("Location", w.location)
+		w.ResponseWriter.WriteHeader(http.StatusFound)
+		return
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *loginRedirectWriter) Write(b []byte) (int, error) {
+	if w.redirected {
+		return len(b), nil
+	}
+	return w.ResponseWriter.Write(b)
+}
+
 func (s *Server) AuthorizationEntry(auth func(http.Handler) http.Handler) http.Handler {
-	protected := auth(http.HandlerFunc(s.Authorize))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
-		if r.Method == http.MethodGet {
-			if _, err := r.Cookie("token"); err != nil && r.Header.Get("Authorization") == "" {
-				_ = consentPage.Execute(w, map[string]any{"Login": true})
-				return
-			}
+		if r.Method != http.MethodGet {
+			auth(http.HandlerFunc(s.Authorize)).ServeHTTP(w, r)
+			return
 		}
-		protected.ServeHTTP(w, r)
+		if len(r.URL.RawQuery) > maxAuthorizeQuery {
+			fail(w, 400, "invalid_request")
+			return
+		}
+		location := loginLocation(r)
+		if _, err := r.Cookie("token"); err != nil && r.Header.Get("Authorization") == "" {
+			w.Header().Set("Location", location)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		lw := &loginRedirectWriter{ResponseWriter: w, location: location}
+		auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			lw.reached = true
+			s.Authorize(w, r)
+		})).ServeHTTP(lw, r)
 	})
 }
+
+func scopeLabel(scope string) string {
+	switch scope {
+	case OfflineAccess:
+		return "Stay connected for up to 30 days without signing in again"
+	case HostsRead:
+		return "Read host details and reporting status"
+	case PatchingRead:
+		return "Preview selected updates and read patch job status"
+	case PatchingWrite:
+		return "Install selected updates on hosts using your patching permissions (changes hosts)"
+	case RepositoriesRead:
+		return "Read repository names and configuration status"
+	case PackagesRead:
+		return "Read installed packages and pending updates"
+	}
+	return scope
+}
+
+func scopeLabels(list []string) []string {
+	out := []string{}
+	for _, scope := range list {
+		out = append(out, scopeLabel(scope))
+	}
+	return out
+}
+
+func hasResourceScope(list []string) bool {
+	for _, scope := range list {
+		if scope != OfflineAccess {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
 	w = &issuerResponseWriter{ResponseWriter: w, issuer: s.issuer(r.Context())}
@@ -51,12 +128,10 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "unauthorized")
 		return
 	}
-	st := s.storage(r)
+	st := s.fetchingStorage(r)
 	p := s.provider(st)
 	query := r.URL.Query()
 	if r.Method == http.MethodPost {
-		// A same-origin form plus a random, session-bound one-use intent prevents
-		// consent CSRF. OAuth state remains the client's own callback protection.
 		if r.Header.Get("Origin") != s.issuer(ctx) {
 			fail(w, 403, "invalid_origin")
 			return
@@ -66,16 +141,13 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "invalid_request")
 			return
 		}
-		var raw string
-		err := st.row(ctx, `DELETE FROM mcp_oauth_consents WHERE id=$1 AND user_id=$2 AND session_id=$3 AND expires_at>now() RETURNING request_query`, r.PostForm.Get("consent"), userID, sessionID).Scan(&raw)
+		raw, err := st.q(ctx).ConsumeConsent(ctx, r.PostForm.Get("consent"), userID, sessionID)
 		if err != nil {
 			fail(w, 400, "invalid_consent")
 			return
 		}
 		query, _ = url.ParseQuery(raw)
 	}
-	// Reject duplicate parameters, unapproved redirect URLs, and resources before
-	// presenting consent. Fosite performs protocol/client validation below.
 	for _, values := range query {
 		if len(values) != 1 {
 			fail(w, 400, "invalid_request")
@@ -84,6 +156,11 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validResource(query, st.resource) || query.Get("code_challenge_method") != "S256" || len(query.Get("code_challenge")) != 43 || len(query.Get("scope")) == 0 {
 		fail(w, 400, "invalid_request")
+		return
+	}
+	u, perms, err := userPermissions(ctx, st.q(ctx), userID)
+	if err != nil {
+		fail(w, 403, "insufficient_permissions")
 		return
 	}
 	client, err := st.GetClient(ctx, query.Get("client_id"))
@@ -101,6 +178,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_redirect_uri")
 		return
 	}
+	st.redirect = query.Get("redirect_uri")
 	input := r.Clone(ctx)
 	copyURL := *r.URL
 	copyURL.RawQuery = query.Encode()
@@ -114,28 +192,30 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		p.WriteAuthorizeError(ctx, w, ar, err)
 		return
 	}
-	// Chromium applies form-action to the POST's redirect chain too. Permit the
-	// already validated callback origin, otherwise Allow/Cancel succeeds on the
-	// server but the browser blocks the redirect to the OAuth client.
+	// Chromium applies form-action to the POST's redirect, so allow the validated callback origin.
 	callback := ar.GetRedirectURI()
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self' "+callback.Scheme+"://"+callback.Host+"; frame-ancestors 'none'; base-uri 'none'")
-	requested := []string(ar.GetRequestedScopes())
-	u, err := authorize(ctx, s.db, userID, requested, requested...)
+	settings, err := s.contextSettings(ctx)
 	if err != nil {
-		fail(w, 403, "insufficient_permissions")
+		fail(w, 500, "server_error")
+		return
+	}
+	allowed, dropped := grantableScopes(perms, settings, ar.GetRequestedScopes())
+	if !hasResourceScope(allowed) {
+		p.WriteAuthorizeError(ctx, w, ar, fosite.ErrAccessDenied.WithHint("Your PatchMon role does not allow any of the requested access."))
 		return
 	}
 	if r.Method == http.MethodGet {
-		if _, err := st.exec(ctx, `DELETE FROM mcp_oauth_consents WHERE expires_at<now()`); err != nil {
+		if err := st.q(ctx).DeleteExpiredConsents(ctx); err != nil {
 			fail(w, 500, "server_error")
 			return
 		}
-		if _, err := st.exec(ctx, `DELETE FROM mcp_oauth_grants WHERE expires_at<now()`); err != nil {
+		if err := st.q(ctx).DeleteExpiredGrants(ctx); err != nil {
 			fail(w, 500, "server_error")
 			return
 		}
 		id := base64.RawURLEncoding.EncodeToString(randomBytes())
-		if _, err = st.exec(ctx, `INSERT INTO mcp_oauth_consents(id,user_id,session_id,request_query,expires_at) VALUES($1,$2,$3,$4,$5)`, id, userID, sessionID, query.Encode(), time.Now().Add(10*time.Minute)); err != nil {
+		if err = st.q(ctx).CreateConsent(ctx, id, userID, sessionID, query.Encode(), time.Now().Add(10*time.Minute)); err != nil {
 			fail(w, 500, "server_error")
 			return
 		}
@@ -143,43 +223,35 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		if registration, err := st.registration(ctx, name); err == nil {
 			name = registration.Name
 		}
-
-		labels := []string{}
-		for _, scope := range requested {
-			switch scope {
-			case OfflineAccess:
-				labels = append(labels, "Stay connected for up to 30 days without signing in again")
-			case HostsRead:
-				labels = append(labels, "Read host details and reporting status")
-			case PatchingRead:
-				labels = append(labels, "Preview selected updates and read patch job status")
-			case PatchingWrite:
-				labels = append(labels, "Install selected updates on hosts using your patching permissions (changes hosts)")
-			case RepositoriesRead:
-				labels = append(labels, "Read repository names and configuration status")
-			case PackagesRead:
-				labels = append(labels, "Read installed packages and pending updates")
+		clientHost := ""
+		if isMetadataClientID(client.GetID()) {
+			if mu, ok := parseMetadataURL(client.GetID()); ok {
+				clientHost = mu.Host
 			}
 		}
-		_ = consentPage.Execute(w, map[string]any{"Client": name, "User": u.Username, "Scopes": labels, "Redirect": query.Get("redirect_uri"), "ID": id})
+		instance := s.issuer(ctx)
+		if iu, err := url.Parse(instance); err == nil {
+			instance = iu.Host
+		}
+		_ = consentPage.Execute(w, map[string]any{"Client": name, "ClientHost": clientHost, "Instance": instance, "User": u.Username, "Scopes": scopeLabels(allowed), "Dropped": scopeLabels(dropped), "Redirect": query.Get("redirect_uri"), "Loopback": isLoopbackRedirect(query.Get("redirect_uri")), "ID": id})
 		return
 	}
 	if r.PostForm.Get("decision") != "allow" {
 		p.WriteAuthorizeError(ctx, w, ar, fosite.ErrAccessDenied)
 		return
 	}
-	for _, scope := range requested {
+	ar.SetRequestedScopes(allowed)
+	for _, scope := range allowed {
 		ar.GrantScope(scope)
 	}
 	ar.GrantAudience(st.resource)
-	b, _ := json.Marshal(requested)
-	tx, err := st.db.Begin(ctx)
+	b, _ := json.Marshal(allowed)
+	tx, err := st.begin(ctx)
 	if err != nil {
 		fail(w, 500, "server_error")
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	st.tx = tx
 	if _, err := st.GetClient(ctx, client.GetID()); err != nil {
 		fail(w, 400, "invalid_client")
 		return
@@ -188,7 +260,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	if ar.GetGrantedScopes().Has(OfflineAccess) {
 		expires = time.Now().Add(30 * 24 * time.Hour)
 	}
-	if _, err = st.exec(ctx, `INSERT INTO mcp_oauth_grants(id,user_id,client_id,resource,scopes,expires_at) VALUES($1,$2,$3,$4,$5,$6)`, ar.GetID(), userID, client.GetID(), st.resource, b, expires); err != nil {
+	if err = tx.CreateGrant(ctx, store.MCPGrant{ID: ar.GetID(), UserID: userID, ClientID: client.GetID(), Resource: st.resource, Scopes: b, ExpiresAt: expires}); err != nil {
 		fail(w, 500, "server_error")
 		return
 	}
@@ -202,65 +274,12 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.AddParameter("iss", s.issuer(ctx))
-	s.log.Info("MCP consent granted", "user_id", userID, "client_id", client.GetID(), "scopes", strings.Join(requested, " "), "resource", st.resource)
+	s.audit(ctx, userID, client.GetID(), "grant_created", "grant "+ar.GetID()+"; scopes "+strings.Join(allowed, " "))
+	s.log.Info("MCP consent granted", "user_id", userID, "client_id", client.GetID(), "scopes", strings.Join(allowed, " "), "dropped_scopes", strings.Join(dropped, " "), "resource", st.resource)
 	p.WriteAuthorizeResponse(ctx, w, ar, response)
 }
 func randomBytes() []byte { b := make([]byte, 32); _, _ = rand.Read(b); return b }
 
-// Grants lists and revokes only the signed-in user's application grants.
-func (s *Server) Grants(w http.ResponseWriter, r *http.Request) {
-	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	if userID == "" {
-		fail(w, 401, "unauthorized")
-		return
-	}
-	st := s.storage(r)
-	if r.Method == http.MethodDelete {
-		if r.Header.Get("Origin") != s.issuer(r.Context()) {
-			fail(w, 403, "invalid_origin")
-			return
-		}
-		n, err := st.exec(r.Context(), `UPDATE mcp_oauth_grants SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL`, r.URL.Query().Get("id"), userID)
-		if err != nil {
-			fail(w, 500, "server_error")
-			return
-		}
-		if n > 0 {
-			s.log.Info("MCP access revoked", "user_id", userID, "grant_id", r.URL.Query().Get("id"), "resource", st.resource)
-		}
-		writeJSON(w, 200, map[string]bool{"revoked": true})
-		return
-	}
-	rows, err := st.db.Raw(r.Context(), `SELECT id,client_id,scopes,created_at,expires_at FROM mcp_oauth_grants WHERE user_id=$1 AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC LIMIT 100`, userID)
-	if err != nil {
-		fail(w, 500, "server_error")
-		return
-	}
-	defer rows.Close()
-	type grant struct {
-		ID        string          `json:"id"`
-		ClientID  string          `json:"client_id"`
-		Scopes    json.RawMessage `json:"scopes"`
-		CreatedAt time.Time       `json:"created_at"`
-		ExpiresAt time.Time       `json:"expires_at"`
-	}
-	out := []grant{}
-	for rows.Next() {
-		var g grant
-		if err := rows.Scan(&g.ID, &g.ClientID, &g.Scopes, &g.CreatedAt, &g.ExpiresAt); err != nil {
-			fail(w, 500, "server_error")
-			return
-		}
-		out = append(out, g)
-	}
-	if rows.Err() != nil {
-		fail(w, 500, "server_error")
-		return
-	}
-	writeJSON(w, 200, out)
-}
-
-// Include RFC 9207 issuer identification on both successful and error callbacks.
 type issuerResponseWriter struct {
 	http.ResponseWriter
 	issuer string

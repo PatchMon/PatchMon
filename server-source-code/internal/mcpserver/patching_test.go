@@ -10,7 +10,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -165,7 +164,7 @@ func TestMCPPatchPreviewBoundaries(t *testing.T) {
 				f.redis.Close()
 			}
 			r := f.submit(id)
-			if !strings.Contains(r.Body.String(), `"isError":true`) && !strings.Contains(r.Body.String(), `"submission_state":"failed"`) {
+			if !strings.Contains(r.Body.String(), `"isError":true`) && r.Code != 403 {
 				t.Fatalf("unexpected success: %s", r.Body.String())
 			}
 			var count int
@@ -246,8 +245,11 @@ func TestMCPPatchUncertainClaimAndActiveHost(t *testing.T) {
 		t.Fatal("first submission failed")
 	}
 	second := f.preview()
-	if patchData(t, f.submit(second))["submission_state"] != "failed" {
-		t.Fatal("active host accepted second run")
+	for range 2 {
+		out := f.submit(second)
+		if !strings.Contains(out.Body.String(), `"isError":true`) || strings.Contains(out.Body.String(), "run_id") || !strings.Contains(out.Body.String(), "no job was created") {
+			t.Fatalf("failed dispatch must be a tool error without a run ID: %s", out.Body.String())
+		}
 	}
 }
 
@@ -256,12 +258,18 @@ func TestMCPPatchAuditPageAndRollback(t *testing.T) {
 	id := f.preview()
 	data := patchData(t, f.submit(id))
 	runID := data["run_id"].(string)
-	req := httptest.NewRequest("GET", "/oauth/activity", nil)
-	req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, f.user))
-	out := httptest.NewRecorder()
-	f.s.Activity(out, req)
-	if out.Code != 200 || !strings.Contains(out.Body.String(), f.names) || !strings.Contains(out.Body.String(), runID) || !strings.Contains(out.Body.String(), "submitted") {
-		t.Fatal(out.Code, out.Body.String())
+	events, err := store.NewMCPPatchRequestsStore(f.db).Recent(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range events {
+		if e.RunID == runID && e.State == "submitted" && strings.Contains(e.Packages, f.names) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("submitted request missing from activity")
 	}
 	tx, err := f.db.Begin(context.Background())
 	if err != nil {

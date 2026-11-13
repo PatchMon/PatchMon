@@ -141,6 +141,7 @@ func (h *TfaHandler) VerifySetup(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to enable two-factor authentication")
 		return
 	}
+	revokeMCPGrants(r, h.db, h.log, userID, "tfa_enabled")
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message":     "Two-factor authentication has been enabled successfully",
@@ -206,6 +207,7 @@ func (h *TfaHandler) Disable(w http.ResponseWriter, r *http.Request) {
 			h.log.Error("tfa disable revoke trusted devices failed", "user_id", userID, "error", err)
 		}
 	}
+	revokeMCPGrants(r, h.db, h.log, userID, "tfa_disabled")
 	clearDeviceTrustCookie(w, r)
 
 	// Emit user_tfa_disabled event
@@ -289,6 +291,7 @@ func (h *TfaHandler) RegenerateBackupCodes(w http.ResponseWriter, r *http.Reques
 		Error(w, http.StatusInternalServerError, "Failed to regenerate backup codes")
 		return
 	}
+	revokeMCPGrants(r, h.db, h.log, userID, "backup_codes_regenerated")
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message":     "Backup codes have been regenerated successfully",

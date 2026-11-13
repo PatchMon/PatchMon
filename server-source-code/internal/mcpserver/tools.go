@@ -1,12 +1,17 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,15 +33,29 @@ type packagesInput struct {
 	Limit  int    `json:"limit,omitempty"`
 	Offset int    `json:"offset,omitempty"`
 }
+type hostReported struct {
+	Name      string  `json:"name"`
+	Hostname  *string `json:"hostname"`
+	OS        string  `json:"os"`
+	OSVersion string  `json:"os_version"`
+}
 type hostView struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Hostname       *string   `json:"hostname"`
-	OS             string    `json:"os"`
-	OSVersion      string    `json:"os_version"`
-	LastReport     time.Time `json:"last_report"`
-	Status         string    `json:"status"`
-	ReportingState string    `json:"reporting_state"`
+	ID             string       `json:"id"`
+	LastReport     time.Time    `json:"last_report"`
+	Status         string       `json:"status"`
+	ReportingState string       `json:"reporting_state"`
+	Untrusted      hostReported `json:"untrusted"`
+}
+type packageReported struct {
+	Name      string  `json:"name"`
+	Installed string  `json:"installed_version"`
+	Available *string `json:"available_version"`
+}
+type packageView struct {
+	NeedsUpdate bool            `json:"needs_update"`
+	Security    bool            `json:"is_security_update"`
+	LastChecked time.Time       `json:"last_checked"`
+	Untrusted   packageReported `json:"untrusted"`
 }
 
 func hostDTO(h models.Host, interval int) hostView {
@@ -48,7 +67,14 @@ func hostDTO(h models.Host, interval int) hostView {
 	if h.LastUpdate.Before(store.StaleCutoff(now, interval)) {
 		state = "stale"
 	}
-	return hostView{h.ID, h.FriendlyName, h.Hostname, h.OSType, h.OSVersion, h.LastUpdate, h.Status, state}
+	return hostView{ID: h.ID, LastReport: h.LastUpdate, Status: h.Status, ReportingState: state, Untrusted: hostReported{Name: clean(h.FriendlyName, capName), Hostname: cleanPtr(h.Hostname, capName), OS: clean(h.OSType, capOS), OSVersion: clean(h.OSVersion, capOS)}}
+}
+func packageDTO(p store.MCPHostPackage) packageView {
+	return packageView{NeedsUpdate: p.NeedsUpdate, Security: p.Security, LastChecked: p.LastChecked, Untrusted: packageReported{Name: clean(p.Name, capName), Installed: clean(p.Installed, capVersion), Available: cleanPtr(p.Available, capVersion)}}
+}
+func withNotice(out map[string]any) map[string]any {
+	out["untrusted_notice"] = untrustedNotice
+	return out
 }
 func page(limit, offset int) (int, error) {
 	if limit == 0 {
@@ -59,42 +85,127 @@ func page(limit, offset int) (int, error) {
 	}
 	return limit, nil
 }
+
+type rpcCall struct {
+	Method string `json:"method"`
+	Params struct {
+		Name string `json:"name"`
+	} `json:"params"`
+}
+
+func toolCalls(body []byte) []string {
+	body = bytes.TrimSpace(body)
+	var calls []rpcCall
+	if len(body) > 0 && body[0] == '[' {
+		if json.Unmarshal(body, &calls) != nil {
+			return nil
+		}
+	} else {
+		var one rpcCall
+		if json.Unmarshal(body, &one) != nil {
+			return nil
+		}
+		calls = []rpcCall{one}
+	}
+	var names []string
+	for _, c := range calls {
+		if c.Method == "tools/call" {
+			names = append(names, c.Params.Name)
+		}
+	}
+	return names
+}
+
+func stepUpScopes(tools, granted []string, perms db.RolePermission, settings ContextSettings) []string {
+	var needed []string
+	for _, tool := range tools {
+		required, ok := toolScopes[tool]
+		if !ok {
+			continue
+		}
+		missing := missingScopes(granted, required)
+		if len(missing) == 0 {
+			continue
+		}
+		if allowed, _ := grantableScopes(perms, settings, missing); len(allowed) != len(missing) {
+			continue
+		}
+		needed = append(needed, required...)
+	}
+	if len(needed) == 0 {
+		return nil
+	}
+	var out []string
+	for _, scope := range scopes {
+		if slices.Contains(needed, scope) || slices.Contains(granted, scope) {
+			out = append(out, scope)
+		}
+	}
+	return out
+}
+
 func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
-	// Browser cookies cannot authenticate MCP requests. Tokens are bound to the
-	// resolved tenant's exact resource URL and to a currently enabled account.
-	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if raw == "" || raw == r.Header.Get("Authorization") {
-		s.challenge(w, r)
+	scheme, raw, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || raw == "" {
+		s.challenge(w, r, false)
+		return
+	}
+	if len(raw) > maxCredentialLength {
+		s.challenge(w, r, true)
 		return
 	}
 	st := s.storage(r)
 	p := s.provider(st)
 	_, ar, err := p.IntrospectToken(r.Context(), raw, fosite.AccessToken, &fosite.DefaultSession{})
 	if err != nil || !ar.GetGrantedAudience().Has(st.resource) {
-		s.challenge(w, r)
+		s.challenge(w, r, true)
 		return
 	}
 	userID := ar.GetSession().GetSubject()
 	granted := []string(ar.GetGrantedScopes())
-	if _, err = authorize(r.Context(), s.db, userID, granted); err != nil {
-		s.challenge(w, r)
+	_, perms, err := userPermissions(r.Context(), st.q(r.Context()), userID)
+	if err != nil {
+		s.challenge(w, r, true)
 		return
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && origin != s.issuer(r.Context()) {
 		fail(w, 403, "invalid_origin")
 		return
 	}
-	if _, err := st.exec(r.Context(), `DELETE FROM mcp_oauth_activity WHERE created_at<now()-interval '30 days'`); err != nil {
+	settings, err := s.contextSettings(r.Context())
+	if err != nil {
+		fail(w, 500, "server_error")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		fail(w, 413, "request_too_large")
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if needed := stepUpScopes(toolCalls(body), granted, perms, settings); len(needed) > 0 {
+		s.insufficientScope(w, r, needed)
+		return
+	}
+	if err := st.q(r.Context()).PurgeActivity(r.Context()); err != nil {
 		fail(w, 500, "server_error")
 		return
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "patchmon", Version: "0.1.0"}, nil)
-	check := func(ctx context.Context, tool string, required ...string) error {
-		_, err := authorize(ctx, s.db, userID, granted, required...)
-		if _, auditErr := s.db.DB(ctx).Exec(ctx, `INSERT INTO mcp_oauth_activity(user_id,client_id,tool,allowed) VALUES($1,$2,$3,$4)`, userID, ar.GetClient().GetID(), tool, err == nil); auditErr != nil {
+	check := func(ctx context.Context, tool string) error {
+		required, ok := toolScopes[tool]
+		err := errDenied
+		if ok {
+			_, err = authorize(ctx, s.db, userID, granted, required...)
+			if err == nil && slices.Contains(required, PatchingWrite) && !settings.PatchingWrite {
+				err = errDenied
+			}
+		}
+		oauth := store.NewMCPOAuthStore(s.db).Conn(ctx)
+		if auditErr := oauth.RecordActivity(ctx, userID, ar.GetClient().GetID(), tool, err == nil); auditErr != nil {
 			return errors.New("unable to record MCP access")
 		}
-		if _, usedErr := s.db.DB(ctx).Exec(ctx, `UPDATE mcp_oauth_grants SET last_used_at=now() WHERE id=$1`, ar.GetID()); usedErr != nil {
+		if usedErr := oauth.TouchGrant(ctx, ar.GetID()); usedErr != nil {
 			return errors.New("unable to record MCP access")
 		}
 		s.log.Info("MCP tool call", "user_id", userID, "client_id", ar.GetClient().GetID(), "tool", tool, "allowed", err == nil, "resource", st.resource)
@@ -106,9 +217,8 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 		interval = store.DefaultUpdateIntervalMinutes
 	}
 	annotations := &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: boolPtr(false), IdempotentHint: true, OpenWorldHint: boolPtr(false)}
-	// Tools are advertised consistently; calls always enforce both scope and role.
-	mcp.AddTool(server, &mcp.Tool{Name: "list_hosts", Description: "List reported host inventory and reporting status. Data reflects the last agent report, not a live probe.", Annotations: annotations}, func(ctx context.Context, _ *mcp.CallToolRequest, in pageInput) (*mcp.CallToolResult, any, error) {
-		if err := check(ctx, "list_hosts", HostsRead); err != nil {
+	mcp.AddTool(server, &mcp.Tool{Name: "list_hosts", Description: "List reported host inventory and reporting status. Data reflects the last agent report, not a live probe." + hostDataNote, Annotations: annotations}, func(ctx context.Context, _ *mcp.CallToolRequest, in pageInput) (*mcp.CallToolResult, any, error) {
+		if err := check(ctx, "list_hosts"); err != nil {
 			return nil, nil, err
 		}
 		limit, err := page(in.Limit, in.Offset)
@@ -123,21 +233,21 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 		for _, h := range list {
 			out = append(out, hostDTO(h, interval))
 		}
-		return nil, map[string]any{"hosts": out, "offset": in.Offset, "limit": limit}, nil
+		return nil, withNotice(map[string]any{"hosts": out, "offset": in.Offset, "limit": limit}), nil
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_host", Description: "Read a host's recorded details and reporting status.", Annotations: annotations}, func(ctx context.Context, _ *mcp.CallToolRequest, in hostInput) (*mcp.CallToolResult, any, error) {
-		if err := check(ctx, "get_host", HostsRead); err != nil {
+	mcp.AddTool(server, &mcp.Tool{Name: "get_host", Description: "Read a host's recorded details and reporting status." + hostDataNote, Annotations: annotations}, func(ctx context.Context, _ *mcp.CallToolRequest, in hostInput) (*mcp.CallToolResult, any, error) {
+		if err := check(ctx, "get_host"); err != nil {
 			return nil, nil, err
 		}
 		h, err := hosts.GetByID(ctx, in.HostID)
 		if err != nil || h == nil {
 			return nil, nil, errors.New("host not found")
 		}
-		return nil, hostDTO(*h, interval), nil
+		return nil, withNotice(map[string]any{"host": hostDTO(*h, interval)}), nil
 	})
 	for _, name := range []string{"list_host_packages", "list_host_updates"} {
-		mcp.AddTool(server, &mcp.Tool{Name: name, Description: "Read paginated package inventory from the last agent report. Update and security flags are agent-reported; no scan or installation is triggered.", Annotations: annotations}, func(ctx context.Context, _ *mcp.CallToolRequest, in packagesInput) (*mcp.CallToolResult, any, error) {
-			if err := check(ctx, name, HostsRead, PackagesRead); err != nil {
+		mcp.AddTool(server, &mcp.Tool{Name: name, Description: "Read paginated package inventory from the last agent report. Update and security flags are agent-reported; no scan or installation is triggered." + hostDataNote, Annotations: annotations}, func(ctx context.Context, _ *mcp.CallToolRequest, in packagesInput) (*mcp.CallToolResult, any, error) {
+			if err := check(ctx, name); err != nil {
 				return nil, nil, err
 			}
 			limit, err := page(in.Limit, in.Offset)
@@ -147,36 +257,19 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 			if h, err := hosts.GetByID(ctx, in.HostID); err != nil || h == nil {
 				return nil, nil, errors.New("host not found")
 			}
-			rows, err := s.db.DB(ctx).Raw(ctx, `SELECT p.name,hp.current_version,hp.available_version,hp.needs_update,hp.is_security_update,hp.last_checked FROM host_packages hp JOIN packages p ON p.id=hp.package_id WHERE hp.host_id=$1 AND (NOT $2 OR hp.needs_update) ORDER BY p.name,hp.id LIMIT $3 OFFSET $4`, in.HostID, name == "list_host_updates", limit, in.Offset)
+			list, err := store.NewMCPInventoryStore(s.db).HostPackages(ctx, in.HostID, name == "list_host_updates", limit, in.Offset)
 			if err != nil {
 				return nil, nil, errors.New("unable to retrieve packages")
 			}
-			defer rows.Close()
-			type pkg struct {
-				Name        string    `json:"name"`
-				Installed   string    `json:"installed_version"`
-				Available   *string   `json:"available_version"`
-				NeedsUpdate bool      `json:"needs_update"`
-				Security    bool      `json:"is_security_update"`
-				LastChecked time.Time `json:"last_checked"`
+			out := []packageView{}
+			for _, p := range list {
+				out = append(out, packageDTO(p))
 			}
-			out := []pkg{}
-			for rows.Next() {
-				var v pkg
-				if err := rows.Scan(&v.Name, &v.Installed, &v.Available, &v.NeedsUpdate, &v.Security, &v.LastChecked); err != nil {
-					return nil, nil, errors.New("unable to retrieve packages")
-				}
-				out = append(out, v)
-			}
-			if rows.Err() != nil {
-				return nil, nil, errors.New("unable to retrieve packages")
-			}
-			return nil, map[string]any{"packages": out, "offset": in.Offset, "limit": limit}, nil
+			return nil, withNotice(map[string]any{"packages": out, "offset": in.Offset, "limit": limit}), nil
 		})
 	}
 	s.addInventoryTools(server, check, annotations)
-	s.addPatchTools(server, check, userID, ar.GetClient().GetID(), ar.GetID())
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	s.addPatchTools(server, check, userID, ar.GetClient().GetID(), ar.GetID(), settings.PatchingWrite)
 	mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}).ServeHTTP(w, r)
 }
 func boolPtr(v bool) *bool { return &v }

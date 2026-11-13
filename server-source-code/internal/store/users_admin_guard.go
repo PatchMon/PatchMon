@@ -80,6 +80,15 @@ func (s *UsersStore) UpdateKeepingAdmin(ctx context.Context, u *models.User) err
 		if err := q.UpdateUser(ctx, updateUserParams(u)); err != nil {
 			return err
 		}
+		if before.Role != u.Role || (before.IsActive && !u.IsActive) {
+			reason := "role_changed"
+			if before.IsActive && !u.IsActive {
+				reason = "deactivated"
+			}
+			if _, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: u.ID, Detail: reason}); err != nil {
+				return err
+			}
+		}
 		if before.IsActive && before.Role == "superadmin" && (!u.IsActive || u.Role != "superadmin") {
 			n, err := q.CountSuperadmins(ctx)
 			if err != nil {

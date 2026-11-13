@@ -1,3 +1,3 @@
-DROP TABLE mcp_oauth_consents;
-DROP TABLE mcp_oauth_sessions;
-DROP TABLE mcp_oauth_grants;
+DROP TABLE IF EXISTS mcp_oauth_consents;
+DROP TABLE IF EXISTS mcp_oauth_sessions;
+DROP TABLE IF EXISTS mcp_oauth_grants;

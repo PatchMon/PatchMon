@@ -45,11 +45,18 @@ func newFixture(t *testing.T) *fixture {
 	if err := store.NewUsersStore(d).Create(context.Background(), u); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Issuer: "http://localhost:3000", Secret: []byte(strings.Repeat("s", 32)), Clients: []Client{{ID: "test", Name: "Test app", RedirectURIs: []string{"http://127.0.0.1:8089/callback"}}}}, d, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := New(Config{Issuer: "http://localhost:3000", Secret: []byte(strings.Repeat("s", 32)), Clients: []Client{{ID: "test", Name: "Test app", RedirectURIs: []string{"http://127.0.0.1:8089/callback"}}}, CIMDTrustedHosts: []string{"example.com"}}, d, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	setSettings(t, d, true, true)
 	return &fixture{t, s, d, u.ID}
+}
+func setSettings(t *testing.T, d *database.DB, enabled, patchingWrite bool) {
+	t.Helper()
+	if _, err := d.Exec(context.Background(), `INSERT INTO mcp_settings (id, enabled, patching_write_enabled) VALUES (1, $1, $2) ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, patching_write_enabled = EXCLUDED.patching_write_enabled`, enabled, patchingWrite); err != nil {
+		t.Fatal(err)
+	}
 }
 func (f *fixture) authorizeQuery() url.Values {
 	verifier := strings.Repeat("v", 43)
@@ -203,7 +210,7 @@ func TestConcurrentExchange(t *testing.T) {
 		t.Fatalf("successful exchanges=%d", success)
 	}
 }
-func TestScopesRolesRevocationAndTenant(t *testing.T) {
+func TestScopesRolesRevocationAndContext(t *testing.T) {
 	f := newFixture(t)
 	q := f.authorizeQuery()
 	q.Set("scope", HostsRead)
@@ -323,8 +330,8 @@ func TestPackageScopeAndRoleChecks(t *testing.T) {
 	q.Set("scope", HostsRead)
 	token := f.token(q)
 	out := f.call(token, "list_host_packages")
-	if out.Code != 200 || !strings.Contains(out.Body.String(), `"isError":true`) || !strings.Contains(out.Body.String(), "access denied") {
-		t.Fatalf("package call without scope: %d %s", out.Code, out.Body.String())
+	if challenge := out.Header().Get("WWW-Authenticate"); out.Code != 403 || !strings.Contains(challenge, `error="insufficient_scope"`) || !strings.Contains(challenge, `scope="hosts:read packages:read"`) || !strings.Contains(challenge, "resource_metadata=") {
+		t.Fatalf("package call without scope: %d %s", out.Code, challenge)
 	}
 	// Use a private test role so other tests' role definitions stay intact.
 	role := "mcp-" + uuid.NewString()
@@ -334,9 +341,31 @@ func TestPackageScopeAndRoleChecks(t *testing.T) {
 	if _, err := f.db.Exec(context.Background(), `UPDATE users SET role=$2 WHERE id=$1`, f.user, role); err != nil {
 		t.Fatal(err)
 	}
+	if out = f.call(token, "list_host_packages"); out.Code != 200 || !strings.Contains(out.Body.String(), `"isError":true`) || !strings.Contains(out.Body.String(), "access denied") {
+		t.Fatalf("role failure must stay a tool error: %d %s", out.Code, out.Body.String())
+	}
 	out = f.browser("GET", "/oauth/authorize?"+f.authorizeQuery().Encode(), nil)
-	if out.Code != 403 {
-		t.Fatalf("consent exceeded current role: %d", out.Code)
+	if out.Code != 200 || !strings.Contains(out.Body.String(), "Not included") || !strings.Contains(out.Body.String(), scopeLabel(PackagesRead)) {
+		t.Fatalf("consent did not offer the permitted subset: %d %s", out.Code, out.Body.String())
+	}
+	var granted []string
+	token = f.token(f.authorizeQuery())
+	if err := f.db.RawQueryRow(context.Background(), `SELECT scopes FROM mcp_oauth_grants WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1`, f.user).Scan(&granted); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(granted, " ") != HostsRead {
+		t.Fatalf("granted %v, want only %s", granted, HostsRead)
+	}
+	if out = f.call(token, "list_hosts"); out.Code != 200 || strings.Contains(out.Body.String(), `"isError":true`) {
+		t.Fatalf("subset token unusable: %d %s", out.Code, out.Body.String())
+	}
+	if _, err := f.db.Exec(context.Background(), `UPDATE role_permissions SET can_view_hosts=false WHERE role=$1`, role); err != nil {
+		t.Fatal(err)
+	}
+	out = f.browser("GET", "/oauth/authorize?"+f.authorizeQuery().Encode(), nil)
+	location, _ := url.Parse(out.Header().Get("Location"))
+	if out.Code != 302 && out.Code != 303 || location == nil || location.Query().Get("error") != "access_denied" || !strings.HasPrefix(location.String(), "http://127.0.0.1:8089/callback") {
+		t.Fatalf("no usable scope must return access_denied to the client: %d %s", out.Code, out.Header().Get("Location"))
 	}
 }
 func TestConfigRejectsUnsafeURLs(t *testing.T) {
@@ -348,34 +377,20 @@ func TestConfigRejectsUnsafeURLs(t *testing.T) {
 	}
 }
 
-func TestTokenResourceAndUserBoundRevocation(t *testing.T) {
+func TestTokenResourceBinding(t *testing.T) {
 	f := newFixture(t)
-	token := f.token(f.authorizeQuery())
-	var grantID string
-	if err := f.db.RawQueryRow(context.Background(), `SELECT id FROM mcp_oauth_grants WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1`, f.user).Scan(&grantID); err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest("POST", "/oauth/connections", strings.NewReader(url.Values{"grant": {grantID}}.Encode()))
-	req.Header.Set("Origin", f.s.config.Issuer)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, uuid.NewString()))
-	out := httptest.NewRecorder()
-	f.s.Connections(out, req)
-	if out = f.call(token, "list_hosts"); out.Code != 200 {
-		t.Fatal("another user revoked the grant")
-	}
 	code := f.code(f.authorizeQuery())
 	form := url.Values{"client_id": {"test"}, "redirect_uri": {"http://127.0.0.1:8089/callback"}, "grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {strings.Repeat("v", 43)}, "resource": {"https://other.invalid/mcp"}}
-	req = httptest.NewRequest("POST", "/oauth/token", strings.NewReader(form.Encode()))
+	req := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	out = httptest.NewRecorder()
+	out := httptest.NewRecorder()
 	f.s.Token(out, req)
 	if out.Code != 400 {
 		t.Fatalf("wrong token resource: %d", out.Code)
 	}
 }
 
-func TestTenantDatabaseIsolation(t *testing.T) {
+func TestContextDatabaseIsolation(t *testing.T) {
 	f := newFixture(t)
 	token := f.token(f.authorizeQuery())
 	ctx := context.Background()
@@ -383,7 +398,7 @@ func TestTenantDatabaseIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := "mcp_tenant_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	name := "mcp_context_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err = admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
 		_ = admin.Close(ctx)
 		t.Fatal(err)
@@ -405,8 +420,7 @@ func TestTenantDatabaseIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(other.Close)
-	// Even with the same issuer and signing secret, another tenant's database
-	// cannot resolve this grant. Resource binding is an additional boundary.
+	// Same issuer and secret: another context's database must still not resolve this grant.
 	f.s.db = &hostctx.DBResolver{Default: f.db}
 	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -418,8 +432,7 @@ func TestTenantDatabaseIsolation(t *testing.T) {
 	}
 }
 
-// Native form POSTs under no-referrer send Origin: null in Chromium. This
-// regression is not caught by HTTP helpers that supply an Origin explicitly.
+// Chromium sends Origin: null on native form POSTs under no-referrer; helpers that set Origin miss it.
 func TestBrowserConsentOriginPolicy(t *testing.T) {
 	f := newFixture(t)
 	out := f.browser("GET", "/oauth/authorize?"+f.authorizeQuery().Encode(), nil)
@@ -497,51 +510,6 @@ func TestStoredOAuthRequestsExcludeSecrets(t *testing.T) {
 	}
 }
 
-func TestGrantManagementOwnerIsolation(t *testing.T) {
-	f := newFixture(t)
-	other := newFixture(t)
-	token := f.token(f.authorizeQuery())
-	otherToken := other.token(other.authorizeQuery())
-	request := func(user, method, path string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, nil)
-		r.Header.Set("Origin", f.s.config.Issuer)
-		r = r.WithContext(context.WithValue(r.Context(), middleware.UserIDKey, user))
-		out := httptest.NewRecorder()
-		f.s.Grants(out, r)
-		return out
-	}
-	if out := request("", "GET", "/api/v1/auth/mcp-grants"); out.Code != 401 {
-		t.Fatal("anonymous grant list allowed")
-	}
-	out := request(f.user, "GET", "/api/v1/auth/mcp-grants")
-	var grants []struct {
-		ID string `json:"id"`
-	}
-	if out.Code != 200 {
-		t.Fatalf("grant list: %d", out.Code)
-	}
-	if err := json.Unmarshal(out.Body.Bytes(), &grants); err != nil {
-		t.Fatal(err)
-	}
-	if len(grants) != 1 {
-		t.Fatalf("expected own grant only, got %d", len(grants))
-	}
-	path := "/api/v1/auth/mcp-grants?id=" + url.QueryEscape(grants[0].ID)
-	request(other.user, "DELETE", path)
-	if out := f.call(token, "list_hosts"); out.Code != 200 {
-		t.Fatal("another user revoked the grant")
-	}
-	if out := request(f.user, "DELETE", path); out.Code != 200 {
-		t.Fatalf("revoke: %d", out.Code)
-	}
-	if out := f.call(token, "list_hosts"); out.Code != 401 {
-		t.Fatal("owner revocation did not block token")
-	}
-	if out := other.call(otherToken, "list_hosts"); out.Code != 200 {
-		t.Fatal("revocation affected another user")
-	}
-}
-
 func TestGrantExpiryMatchesAccessToken(t *testing.T) {
 	f := newFixture(t)
 	f.token(f.authorizeQuery())
@@ -551,51 +519,5 @@ func TestGrantExpiryMatchesAccessToken(t *testing.T) {
 	}
 	if !matches {
 		t.Fatal("connection expiry differs from access token expiry")
-	}
-}
-
-func TestRevocationAuditReflectsChanges(t *testing.T) {
-	for _, endpoint := range []string{"html", "json"} {
-		t.Run(endpoint, func(t *testing.T) {
-			f := newFixture(t)
-			token := f.token(f.authorizeQuery())
-			var id string
-			if err := f.db.RawQueryRow(context.Background(), `SELECT id FROM mcp_oauth_grants WHERE user_id=$1`, f.user).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			var logs strings.Builder
-			f.s.log = slog.New(slog.NewJSONHandler(&logs, nil))
-			revoke := func(user, grant string) {
-				r := httptest.NewRequest("DELETE", "/api/v1/auth/mcp-grants?id="+url.QueryEscape(grant), nil)
-				handler := f.s.Grants
-				want := http.StatusOK
-				if endpoint == "html" {
-					r = httptest.NewRequest("POST", "/oauth/connections", strings.NewReader(url.Values{"grant": {grant}}.Encode()))
-					r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-					handler = f.s.Connections
-					want = http.StatusSeeOther
-				}
-				r.Header.Set("Origin", f.s.config.Issuer)
-				r = r.WithContext(context.WithValue(r.Context(), middleware.UserIDKey, user))
-				out := httptest.NewRecorder()
-				handler(out, r)
-				if out.Code != want {
-					t.Fatalf("revocation response: %d", out.Code)
-				}
-			}
-			revoke(uuid.NewString(), id)
-			revoke(f.user, uuid.NewString())
-			if strings.Contains(logs.String(), "MCP access revoked") {
-				t.Fatal("logged a revocation that changed no grant")
-			}
-			revoke(f.user, id)
-			revoke(f.user, id)
-			if strings.Count(logs.String(), "MCP access revoked") != 1 {
-				t.Fatal("expected exactly one audit event for the state change")
-			}
-			if out := f.call(token, "list_hosts"); out.Code != 401 {
-				t.Fatal("revocation did not block the access token")
-			}
-		})
 	}
 }

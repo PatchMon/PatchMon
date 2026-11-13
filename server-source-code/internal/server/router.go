@@ -311,38 +311,44 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		log.Warn("GUACD_ADDRESS is not a loopback address; RDP sessions will fail unless guacd shares this server's network namespace. Use 127.0.0.1:4822.", "addr", cfg.GuacdAddress)
 	}
 
+	var mcp *mcpserver.Server
 	if cfg.MCPEnabled {
-		mc, err := mcpserver.ParseConfig(cfg.MCPIssuerURL, cfg.MCPSecret, cfg.MCPClients)
+		mc, err := mcpserver.ParseConfig(cfg.MCPIssuerURL, cfg.MCPSecret, cfg.MCPClients, cfg.MCPCIMDTrustedHosts)
 		if err != nil {
 			log.Error("MCP configuration invalid; endpoints disabled", "error", err)
-		} else {
-			ms, err := mcpserver.New(mc, dbProvider, log)
-			if err != nil {
-				log.Error("MCP initialization failed", "error", err)
-			} else {
-				ms.SetPatchExecutor(patchingHandler)
-				browserAuth := middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log)
-				r.Group(func(r chi.Router) {
-					r.Use(middleware.Timeout(30 * time.Second))
-					r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth))
-					r.Get("/.well-known/oauth-authorization-server", ms.Metadata)
-					r.Get("/.well-known/oauth-protected-resource/mcp", ms.ResourceMetadata)
-					r.Get("/.well-known/oauth-protected-resource", ms.ResourceMetadata)
-					r.Method(http.MethodGet, "/oauth/authorize", ms.AuthorizationEntry(browserAuth))
-					r.Method(http.MethodPost, "/oauth/authorize", ms.AuthorizationEntry(browserAuth))
-					r.Post("/oauth/token", ms.Token)
-					r.Post("/oauth/revoke", ms.Revoke)
-				})
-				r.With(browserAuth).Get("/oauth/clients", ms.Clients)
-				r.With(browserAuth).Post("/oauth/clients", ms.Clients)
-				r.With(browserAuth).Get("/oauth/activity", ms.Activity)
-				r.With(browserAuth).Get("/oauth/connections", ms.Connections)
-				r.With(browserAuth).Post("/oauth/connections", ms.Connections)
-				r.With(browserAuth).Get("/api/v1/auth/mcp-grants", ms.Grants)
-				r.With(browserAuth).Delete("/api/v1/auth/mcp-grants", ms.Grants)
-				r.With(middleware.Timeout(30*time.Second), middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral)).Handle("/mcp", http.HandlerFunc(ms.MCP))
-			}
+		} else if mcp, err = mcpserver.New(mc, dbProvider, log); err != nil {
+			log.Error("MCP initialization failed", "error", err)
+			mcp = nil
 		}
+	}
+	if mcp != nil {
+		mcp.SetPatchExecutor(patchingHandler)
+		mcp.SetLicence(func(ctx context.Context) bool { return lic.Has(ctx, mcpserver.ModuleKey) == license.ModuleActive })
+		mcp.SetMultiContext(poolCache != nil)
+		browserAuth := middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.HSTS(resolved.EnableHSTS))
+			r.Use(middleware.Timeout(30 * time.Second))
+			r.Get("/.well-known/openid-configuration", mcpserver.NotFound)
+			r.Get("/.well-known/openid-configuration/*", mcpserver.NotFound)
+			r.Get("/.well-known/oauth-authorization-server/*", mcpserver.NotFound)
+			r.Get("/.well-known/oauth-protected-resource/*", mcpserver.NotFound)
+			r.HandleFunc("/oauth/register", mcpserver.NotFound)
+			r.HandleFunc("/register", mcpserver.NotFound)
+			r.HandleFunc("/oauth/*", mcpserver.NotFound)
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth))
+				r.Use(mcp.Gate)
+				r.Get("/.well-known/oauth-authorization-server", mcp.Metadata)
+				r.Get("/.well-known/oauth-protected-resource/mcp", mcp.ResourceMetadata)
+				r.Get("/.well-known/oauth-protected-resource", mcp.ResourceMetadata)
+				r.Method(http.MethodGet, "/oauth/authorize", mcp.AuthorizationEntry(browserAuth))
+				r.Method(http.MethodPost, "/oauth/authorize", mcp.AuthorizationEntry(browserAuth))
+				r.Post("/oauth/token", mcp.Token)
+				r.Post("/oauth/revoke", mcp.Revoke)
+			})
+			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral), mcp.Gate).Handle("/mcp", http.HandlerFunc(mcp.MCP))
+		})
 	}
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
@@ -549,6 +555,13 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 					middleware.RateLimitPerUser(redisResolver, "rdp-ticket", rdpTicketRateLimit, time.Minute),
 				).Post("/auth/rdp-ticket", rdpHandler.ServeCreateTicket)
 			}
+			r.Route("/mcp", func(r chi.Router) {
+				if mcp == nil {
+					r.HandleFunc("/*", mcpserver.NotFound)
+					return
+				}
+				mcp.APIRoutes(r, middleware.RequirePermission("can_manage_settings", permissionsStore), middleware.RequirePermission("can_manage_users", permissionsStore), handler.MCPTargetGuard(usersStore, permissionsStore))
+			})
 			r.Get("/user/preferences", userPrefsHandler.Get)
 			r.Patch("/user/preferences", userPrefsHandler.Update)
 			r.Get("/permissions/user-permissions", permissionsHandler.UserPermissions)

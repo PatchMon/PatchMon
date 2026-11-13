@@ -177,9 +177,7 @@ func TestRefreshLifetimeAndStorage(t *testing.T) {
 	}
 }
 
-// Exercise actual OAuth client renewal plus the official MCP client over HTTP.
-// The standard OAuth transport omits resource on refresh; the stored audience
-// must remain bound to the original tenant rather than requiring a client shim.
+// The OAuth transport omits resource on refresh; the stored audience must still bind the original context.
 func TestOAuthClientAutomaticRefreshAndMCP(t *testing.T) {
 	f := newFixture(t)
 	pair := f.pair()

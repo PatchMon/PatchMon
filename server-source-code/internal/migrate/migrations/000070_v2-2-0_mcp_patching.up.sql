@@ -1,6 +1,4 @@
--- Intents are retained independently of OAuth grant revocation for attribution.
--- A claimed intent is never automatically retried: queue delivery can be ambiguous.
-CREATE TABLE mcp_patch_requests (
+CREATE TABLE IF NOT EXISTS mcp_patch_requests (
  id TEXT PRIMARY KEY,
  user_id TEXT NOT NULL,
  client_id TEXT NOT NULL,
@@ -15,4 +13,4 @@ CREATE TABLE mcp_patch_requests (
  expires_at TIMESTAMPTZ NOT NULL DEFAULT now()+interval '10 minutes',
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX mcp_patch_requests_owner ON mcp_patch_requests(user_id,client_id,created_at);
+CREATE INDEX IF NOT EXISTS mcp_patch_requests_owner ON mcp_patch_requests(user_id,client_id,created_at);

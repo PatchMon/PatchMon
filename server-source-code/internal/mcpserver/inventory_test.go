@@ -76,11 +76,13 @@ func TestPackageInventoryFilteringAndPagination(t *testing.T) {
 					IsError bool `json:"isError"`
 					Data    struct {
 						Packages []struct {
-							Name        string  `json:"name"`
-							Installed   string  `json:"installed_version"`
-							Available   *string `json:"available_version"`
-							Security    bool    `json:"is_security_update"`
-							NeedsUpdate bool    `json:"needs_update"`
+							Untrusted struct {
+								Name      string  `json:"name"`
+								Installed string  `json:"installed_version"`
+								Available *string `json:"available_version"`
+							} `json:"untrusted"`
+							Security    bool `json:"is_security_update"`
+							NeedsUpdate bool `json:"needs_update"`
 						} `json:"packages"`
 						Offset int `json:"offset"`
 						Limit  int `json:"limit"`
@@ -95,17 +97,17 @@ func TestPackageInventoryFilteringAndPagination(t *testing.T) {
 				t.Fatalf("unexpected tool result: %s", out.Body.String())
 			}
 			for i, p := range data.Packages {
-				if p.Name != prefix+"-"+tc.want[i] || p.Installed != "1.0" {
+				if p.Untrusted.Name != prefix+"-"+tc.want[i] || p.Untrusted.Installed != "1.0" {
 					t.Fatalf("wrong package: %+v", p)
 				}
-				if strings.HasSuffix(p.Name, "a-current") {
-					if p.Available != nil || p.NeedsUpdate {
+				if strings.HasSuffix(p.Untrusted.Name, "a-current") {
+					if p.Untrusted.Available != nil || p.NeedsUpdate {
 						t.Fatalf("current package changed: %+v", p)
 					}
-				} else if p.Available == nil || !p.NeedsUpdate {
+				} else if p.Untrusted.Available == nil || !p.NeedsUpdate {
 					t.Fatalf("missing update: %+v", p)
 				}
-				if p.Security != strings.HasSuffix(p.Name, "c-security") {
+				if p.Security != strings.HasSuffix(p.Untrusted.Name, "c-security") {
 					t.Fatalf("wrong security flag: %+v", p)
 				}
 			}

@@ -1093,7 +1093,7 @@ func parseTfaRememberDuration(s string) time.Duration {
 
 // CompleteOidcLogin creates tokens, sets cookies (SameSite=Lax for IdP redirects), and redirects to success.
 // Used by OIDC callback after successful authentication.
-func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
+func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
@@ -1144,12 +1144,12 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 	// via /auth/profile and renders the dashboard directly. Going to /login would force the
 	// Login page to mount first and flash before a second full reload. Relative redirect
 	// avoids ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
-	http.Redirect(w, r, "/?oidc=success", http.StatusFound)
+	http.Redirect(w, r, loginRedirect(returnTo, "/?oidc=success"), http.StatusFound)
 }
 
 // CompleteDiscordLogin creates tokens, sets cookies, and redirects to /?discord=success.
 // Used by Discord OAuth callback after successful authentication.
-func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
+func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
@@ -1199,7 +1199,7 @@ func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Reques
 	// Redirect to root (not /login) so the SPA auth bootstrap validates the fresh cookie
 	// via /auth/profile and renders the dashboard directly. Relative redirect avoids
 	// ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
-	http.Redirect(w, r, "/?discord=success", http.StatusFound)
+	http.Redirect(w, r, loginRedirect(returnTo, "/?discord=success"), http.StatusFound)
 }
 
 // isSecureRequest returns true if the request is over HTTPS (TLS or X-Forwarded-Proto).
@@ -1623,6 +1623,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			h.log.Error("change password revoke sessions failed", "user_id", userID, "error", err)
 		}
 	}
+	revokeMCPGrants(r, h.db, h.log, userID, "password_changed")
 	clearDeviceTrustCookie(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Password changed successfully"})
 }
@@ -1885,6 +1886,7 @@ func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusInternalServerError, "Failed to revoke sessions")
 		return
 	}
+	revokeMCPGrants(r, h.db, h.log, userID, "sessions_revoked")
 	JSON(w, http.StatusOK, map[string]string{"message": "All other sessions revoked successfully"})
 }
 

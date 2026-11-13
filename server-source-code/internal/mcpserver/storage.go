@@ -4,41 +4,55 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/ory/fosite"
 )
 
-// storage is scoped to a single HTTP request and its resolved tenant database.
-// Token exchanges use one outer transaction, including PKCE validation.
 type storage struct {
 	db            *database.DB
-	tx            pgx.Tx
+	tx            *store.MCPOAuthTx
 	config        Config
 	resource      string
 	revoked       bool
+	revokedGrant  string
 	requestClient string
+	redirect      string
+	fetch         func(context.Context, string) (Client, time.Duration, error)
+	log           *slog.Logger
 }
 
-func (s *storage) row(ctx context.Context, q string, args ...any) pgx.Row {
+func (s *storage) q(ctx context.Context) store.MCPOAuthQueries {
 	if s.tx != nil {
-		return s.tx.QueryRow(ctx, q, args...)
+		return s.tx.MCPOAuthQueries
 	}
-	return s.db.RawQueryRow(ctx, q, args...)
+	return store.NewMCPOAuthStore(s.db).Conn(ctx)
 }
-func (s *storage) exec(ctx context.Context, q string, args ...any) (int64, error) {
-	if s.tx != nil {
-		tag, err := s.tx.Exec(ctx, q, args...)
-		return tag.RowsAffected(), err
+func (s *storage) begin(ctx context.Context) (*store.MCPOAuthTx, error) {
+	tx, err := store.NewMCPOAuthStore(s.db).Begin(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return s.db.Exec(ctx, q, args...)
+	s.tx = tx
+	return tx, nil
 }
 func (s *storage) GetClient(ctx context.Context, id string) (fosite.Client, error) {
 	c, err := s.registration(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if s.redirect != "" && !slices.Contains(c.RedirectURIs, s.redirect) {
+		for _, uri := range c.RedirectURIs {
+			if redirectMatches(uri, s.redirect) {
+				c.RedirectURIs = append(slices.Clone(c.RedirectURIs), s.redirect)
+				break
+			}
+		}
 	}
 	return (Config{Clients: []Client{c}}).client(id, s.resource)
 }
@@ -48,21 +62,57 @@ func (s *storage) registration(ctx context.Context, id string) (Client, error) {
 			return c, nil
 		}
 	}
-	var c Client
-	var raw []byte
-	query := `SELECT id,name,redirect_uris FROM mcp_oauth_clients WHERE id=$1 AND enabled`
-	if s.tx != nil {
-		query += " FOR SHARE"
+	if isMetadataClientID(id) {
+		if !s.config.trustsMetadataURL(id) {
+			return Client{}, fosite.ErrNotFound
+		}
+		if s.tx == nil && s.fetch != nil {
+			return s.metadataClient(ctx, id)
+		}
 	}
-	err := s.row(ctx, query, id).Scan(&c.ID, &c.Name, &raw)
+	r, err := s.q(ctx).Client(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return c, fosite.ErrNotFound
+		return Client{}, fosite.ErrNotFound
+	}
+	return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, err
+}
+func (s *storage) metadataClient(ctx context.Context, id string) (Client, error) {
+	rec, err := s.q(ctx).ClientRecord(ctx, id)
+	cached := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Client{}, err
+	}
+	if cached {
+		if !rec.Enabled {
+			return Client{}, fosite.ErrNotFound
+		}
+		if rec.Source != "metadata_document" || (rec.MetadataExpiresAt != nil && time.Now().Before(*rec.MetadataExpiresAt)) {
+			return Client{ID: rec.ID, Name: rec.Name, RedirectURIs: rec.RedirectURIs}, nil
+		}
+	}
+	c, ttl, err := s.fetch(ctx, id)
+	if err != nil {
+		s.log.Warn("MCP client metadata fetch failed", "client_id", id, "transient", isTransient(err), "error", err.Error())
+		if cached && isTransient(err) {
+			return Client{ID: rec.ID, Name: rec.Name, RedirectURIs: rec.RedirectURIs}, nil
+		}
+		return Client{}, fosite.ErrNotFound
+	}
+	enabled, err := s.q(ctx).UpsertMetadataClient(ctx, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
+	if errors.Is(err, pgx.ErrNoRows) {
+		r, err := s.q(ctx).Client(ctx, id)
+		if err != nil {
+			return Client{}, fosite.ErrNotFound
+		}
+		return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, nil
 	}
 	if err != nil {
-		return c, err
+		return Client{}, err
 	}
-	err = json.Unmarshal(raw, &c.RedirectURIs)
-	return c, err
+	if !enabled {
+		return Client{}, fosite.ErrNotFound
+	}
+	return c, nil
 }
 func (s *storage) ClientAssertionJWTValid(context.Context, string) error {
 	return fosite.ErrRequestUnauthorized
@@ -82,17 +132,10 @@ func (s *storage) put(ctx context.Context, kind, signature string, r fosite.Requ
 	case "refresh":
 		expires = r.GetSession().GetExpiresAt(fosite.RefreshToken)
 	}
-	_, err = s.exec(ctx, `INSERT INTO mcp_oauth_sessions(kind,signature,grant_id,request,expires_at) VALUES($1,$2,$3,$4,$5)`, kind, signature, r.GetID(), b, expires)
-	return err
+	return s.q(ctx).PutSession(ctx, kind, signature, r.GetID(), b, expires)
 }
 func (s *storage) get(ctx context.Context, kind, signature string) (fosite.Requester, error) {
-	var b []byte
-	var active bool
-	q := `SELECT s.request,s.active FROM mcp_oauth_sessions s JOIN mcp_oauth_grants g ON g.id=s.grant_id WHERE s.kind=$1 AND s.signature=$2 AND s.expires_at>now() AND g.expires_at>now() AND g.revoked_at IS NULL AND g.resource=$3`
-	if s.tx != nil {
-		q += " FOR UPDATE OF s,g"
-	}
-	err := s.row(ctx, q, kind, signature, s.resource).Scan(&b, &active)
+	b, active, err := s.q(ctx).Session(ctx, kind, signature, s.resource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fosite.ErrNotFound
 	}
@@ -104,11 +147,9 @@ func (s *storage) get(ctx context.Context, kind, signature string) (fosite.Reque
 	if err = json.Unmarshal(b, r); err != nil {
 		return nil, err
 	}
-	// A token presented under another client cannot trigger replay revocation.
 	if s.requestClient != "" && r.Client.GetID() != s.requestClient {
 		return nil, fosite.ErrNotFound
 	}
-	// Do not let a persisted client bypass current registration policy.
 	client, err := s.GetClient(ctx, r.Client.GetID())
 	if err != nil {
 		return nil, err
@@ -126,8 +167,7 @@ func (s *storage) get(ctx context.Context, kind, signature string) (fosite.Reque
 	return r, nil
 }
 func (s *storage) remove(ctx context.Context, kind, signature string) error {
-	_, err := s.exec(ctx, `DELETE FROM mcp_oauth_sessions WHERE kind=$1 AND signature=$2`, kind, signature)
-	return err
+	return s.q(ctx).DeleteSession(ctx, kind, signature)
 }
 func (s *storage) CreateAuthorizeCodeSession(c context.Context, k string, r fosite.Requester) error {
 	return s.put(c, "code", k, r)
@@ -136,7 +176,7 @@ func (s *storage) GetAuthorizeCodeSession(c context.Context, k string, _ fosite.
 	return s.get(c, "code", k)
 }
 func (s *storage) InvalidateAuthorizeCodeSession(c context.Context, k string) error {
-	n, err := s.exec(c, `UPDATE mcp_oauth_sessions SET active=false WHERE kind='code' AND signature=$1 AND active`, k)
+	n, err := s.q(c).InvalidateCode(c, k)
 	if err != nil {
 		return err
 	}
@@ -164,8 +204,7 @@ func (s *storage) DeletePKCERequestSession(c context.Context, k string) error {
 	return s.remove(c, "pkce", k)
 }
 
-// Keep consumed refresh signatures until the grant expires, so replay revokes
-// the entire connection. The outer token transaction serializes redemption.
+// Consumed refresh signatures are kept until the grant expires so a replay revokes the grant.
 func (s *storage) CreateRefreshTokenSession(c context.Context, k, _ string, r fosite.Requester) error {
 	return s.put(c, "refresh", k, r)
 }
@@ -173,24 +212,25 @@ func (s *storage) GetRefreshTokenSession(c context.Context, k string, _ fosite.S
 	return s.get(c, "refresh", k)
 }
 func (s *storage) DeleteRefreshTokenSession(c context.Context, k string) error {
-	_, err := s.exec(c, `UPDATE mcp_oauth_sessions SET active=false WHERE kind='refresh' AND signature=$1`, k)
-	return err
+	return s.q(c).DeactivateRefresh(c, k)
 }
 func (s *storage) RotateRefreshToken(c context.Context, id, k string) error {
-	n, err := s.exec(c, `UPDATE mcp_oauth_sessions SET active=false WHERE kind='refresh' AND signature=$1 AND grant_id=$2 AND active`, k, id)
+	n, err := s.q(c).RotateRefresh(c, id, k)
 	if err != nil {
 		return err
 	}
 	if n != 1 {
 		return fosite.ErrInactiveToken
 	}
-	return nil
+	return s.q(c).DeactivateGrantAccess(c, id)
 }
 func (s *storage) RevokeRefreshToken(c context.Context, id string) error {
 	return s.RevokeAccessToken(c, id)
 }
 func (s *storage) RevokeAccessToken(c context.Context, id string) error {
-	_, err := s.exec(c, `UPDATE mcp_oauth_grants SET revoked_at=now() WHERE id=$1`, id)
-	s.revoked = err == nil
+	err := s.q(c).RevokeGrant(c, id)
+	if err == nil {
+		s.revoked, s.revokedGrant = true, id
+	}
 	return err
 }

@@ -618,6 +618,7 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 			h.log.Error("failed to revoke trusted devices after password reset", "user_id", userID, "error", err)
 		}
 	}
+	revokeMCPGrants(r, h.db, h.log, userID, "password_reset")
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Password reset successfully",

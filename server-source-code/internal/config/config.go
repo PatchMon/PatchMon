@@ -28,10 +28,11 @@ var DefaultVersion = "0.0.0"
 // Config holds application configuration loaded from environment.
 // Uses same variable names as PatchMon/server for compatibility.
 type Config struct {
-	MCPEnabled   bool
-	MCPIssuerURL string
-	MCPSecret    string
-	MCPClients   string
+	MCPEnabled          bool
+	MCPIssuerURL        string
+	MCPSecret           string
+	MCPClients          string
+	MCPCIMDTrustedHosts string
 	// Database
 	DatabaseURL          string
 	DBConnMaxAttempts    int
@@ -221,13 +222,14 @@ func Load() (*Config, error) {
 		DBTransactionMaxWait: getEnvInt("DB_TRANSACTION_MAX_WAIT", 10000),
 		DBTransactionTimeout: getEnvInt("DB_TRANSACTION_TIMEOUT", 30000),
 
-		MCPEnabled:   getEnv("MCP_ENABLED", "") == "true",
-		MCPIssuerURL: getEnv("MCP_ISSUER_URL", ""),
-		MCPSecret:    getEnv("MCP_SECRET", ""),
-		MCPClients:   getEnv("MCP_CLIENTS", ""),
-		Port:         getEnvInt("PORT", 3000),
-		Env:          getEnvEnv(),
-		Version:      strings.TrimPrefix(DefaultVersion, "v"),
+		MCPEnabled:          getEnv("MCP_ENABLED", "") == "true",
+		MCPIssuerURL:        getEnv("MCP_ISSUER_URL", ""),
+		MCPSecret:           getEnv("MCP_SECRET", ""),
+		MCPClients:          getEnv("MCP_CLIENTS", ""),
+		MCPCIMDTrustedHosts: lookupEnv("MCP_CIMD_TRUSTED_HOSTS", "claude.ai"),
+		Port:                getEnvInt("PORT", 3000),
+		Env:                 getEnvEnv(),
+		Version:             strings.TrimPrefix(DefaultVersion, "v"),
 
 		JWTSecret:                 getEnv("JWT_SECRET", ""),
 		JWTExpiresIn:              getEnv("JWT_EXPIRES_IN", "1h"),
@@ -389,6 +391,13 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func lookupEnv(key, defaultVal string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return defaultVal
 }
 
 func getEnv(key, defaultVal string) string {

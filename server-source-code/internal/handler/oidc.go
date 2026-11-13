@@ -384,6 +384,7 @@ func (h *OidcHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Nonce:        session.Nonce,
 		State:        state,
 		CreatedAt:    time.Now().UnixMilli(),
+		ReturnTo:     safeReturnTo(r.URL.Query().Get("return_to")),
 	}
 	if err := h.oidcStore.Store(r.Context(), state, sessionData, ttl); err != nil {
 		if h.log != nil {
@@ -485,6 +486,7 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, failURL, http.StatusFound)
 		return
 	}
+	previousRole := user.Role
 	effectiveRole := user.Role // preserve existing role by default
 	if h.oidcSyncRoles(r.Context()) {
 		mappedRole := h.mapGroupsToRole(r.Context(), userInfo.Groups)
@@ -508,7 +510,9 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now()
-	_ = h.users.UpdateOidcProfile(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole)
+	if err := h.users.UpdateOidcProfile(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole); err == nil && effectiveRole != previousRole && h.auth != nil {
+		revokeMCPGrants(r, h.auth.db, h.log, user.ID, "role_changed")
+	}
 	user.LastLogin = &now
 	user.AvatarURL = strPtr(userInfo.Picture)
 	user.FirstName = strPtr(userInfo.GivenName)
@@ -517,7 +521,7 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	if userInfo.IDToken != "" {
 		_ = h.oidcStore.StoreIDToken(r.Context(), user.ID, userInfo.IDToken)
 	}
-	h.auth.CompleteOidcLogin(w, r, user)
+	h.auth.CompleteOidcLogin(w, r, user, sessionData.ReturnTo)
 }
 
 func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserInfo) (*models.User, string) {

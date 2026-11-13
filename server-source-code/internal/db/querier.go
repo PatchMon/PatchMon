@@ -104,6 +104,7 @@ type Querier interface {
 	// per-row round-trip — the alternative was a SELECT loop in Go.
 	BulkUpsertPackages(ctx context.Context, payload []byte) ([]BulkUpsertPackagesRow, error)
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
+	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
 	ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotParams) (int64, error)
 	ClearHostComplianceHashOnEnable(ctx context.Context, arg ClearHostComplianceHashOnEnableParams) error
 	// Force a fresh docker payload on next check-in by NULLing the hash whenever
@@ -114,6 +115,7 @@ type Querier interface {
 	ClearLicenseState(ctx context.Context, updatedByUserID *string) error
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLink(ctx context.Context, id string) error
+	ConsumeMCPOAuthConsent(ctx context.Context, arg ConsumeMCPOAuthConsentParams) (string, error)
 	ConsumeTfaBackupCode(ctx context.Context, arg ConsumeTfaBackupCodeParams) (int64, error)
 	CountActiveAdmins(ctx context.Context) (int64, error)
 	CountActiveHostsByPlatform(ctx context.Context) ([]CountActiveHostsByPlatformRow, error)
@@ -195,6 +197,8 @@ type Querier interface {
 	CreateSession(ctx context.Context, arg CreateSessionParams) error
 	CreateTrustedDevice(ctx context.Context, arg CreateTrustedDeviceParams) error
 	CreateUser(ctx context.Context, arg CreateUserParams) error
+	DeactivateMCPOAuthGrantAccess(ctx context.Context, grantID string) error
+	DeactivateMCPOAuthRefresh(ctx context.Context, signature string) error
 	DeleteAlert(ctx context.Context, id string) error
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
@@ -202,6 +206,8 @@ type Querier interface {
 	DeleteContainer(ctx context.Context, id string) error
 	DeleteContainersByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteDashboardPreferencesByUserID(ctx context.Context, userID string) error
+	DeleteExpiredMCPOAuthConsents(ctx context.Context) error
+	DeleteExpiredMCPOAuthGrants(ctx context.Context) error
 	DeleteExpiredSessions(ctx context.Context) error
 	DeleteExpiredTrustedDevices(ctx context.Context) error
 	DeleteHost(ctx context.Context, id string) error
@@ -213,9 +219,11 @@ type Querier interface {
 	DeleteHostsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteImageByID(ctx context.Context, id string) error
 	DeleteImagesByIDs(ctx context.Context, dollar_1 []string) error
+	DeleteMCPOAuthSession(ctx context.Context, arg DeleteMCPOAuthSessionParams) error
 	DeleteNetwork(ctx context.Context, id string) error
 	DeleteNotificationDestination(ctx context.Context, id string) error
 	DeleteNotificationRoute(ctx context.Context, id string) error
+	DeleteOldMCPOAuthActivity(ctx context.Context) error
 	// Retention sweep target, deliberately batched. Steady state deletes a day's
 	// worth of rows, but the FIRST sweep after upgrading an existing install has
 	// to clear the entire pre-2.0.3 update_history backlog, which was never pruned
@@ -261,6 +269,7 @@ type Querier interface {
 	FindSessionByUserAndDeviceID(ctx context.Context, arg FindSessionByUserAndDeviceIDParams) (UserSession, error)
 	FindSessionWithTfaBypass(ctx context.Context, arg FindSessionWithTfaBypassParams) (FindSessionWithTfaBypassRow, error)
 	FindValidTrustedDevice(ctx context.Context, arg FindValidTrustedDeviceParams) (UserTrustedDevice, error)
+	FinishMCPPatchRequest(ctx context.Context, arg FinishMCPPatchRequestParams) error
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
 	GetAlertActionByName(ctx context.Context, name string) (AlertAction, error)
@@ -407,6 +416,17 @@ type Querier interface {
 	GetLatestVulnScanID(ctx context.Context, hostID string) (string, error)
 	GetLicenseRevision(ctx context.Context) (int64, error)
 	GetLicenseState(ctx context.Context) (LicenseState, error)
+	GetMCPAdminClient(ctx context.Context, id string) (GetMCPAdminClientRow, error)
+	GetMCPOAuthClient(ctx context.Context, id string) (GetMCPOAuthClientRow, error)
+	GetMCPOAuthClientForShare(ctx context.Context, id string) (GetMCPOAuthClientForShareRow, error)
+	GetMCPOAuthClientRecord(ctx context.Context, id string) (GetMCPOAuthClientRecordRow, error)
+	GetMCPOAuthGrantExpiry(ctx context.Context, id string) (pgtype.Timestamptz, error)
+	GetMCPOAuthGrantOwner(ctx context.Context, id string) (GetMCPOAuthGrantOwnerRow, error)
+	GetMCPOAuthSession(ctx context.Context, arg GetMCPOAuthSessionParams) (GetMCPOAuthSessionRow, error)
+	GetMCPOAuthSessionForUpdate(ctx context.Context, arg GetMCPOAuthSessionForUpdateParams) (GetMCPOAuthSessionForUpdateRow, error)
+	GetMCPPatchRequestState(ctx context.Context, arg GetMCPPatchRequestStateParams) (GetMCPPatchRequestStateRow, error)
+	GetMCPSettings(ctx context.Context) (GetMCPSettingsRow, error)
+	GetMCPUpdateSummary(ctx context.Context, groupID string) (GetMCPUpdateSummaryRow, error)
 	GetNavigationStats(ctx context.Context) (GetNavigationStatsRow, error)
 	// Networks
 	GetNetworkByID(ctx context.Context, id string) (DockerNetwork, error)
@@ -509,6 +529,14 @@ type Querier interface {
 	InsertInstallIdentityIfMissing(ctx context.Context) (int64, error)
 	InsertJobHistory(ctx context.Context, arg InsertJobHistoryParams) error
 	InsertLicenseDocument(ctx context.Context, arg InsertLicenseDocumentParams) error
+	InsertMCPAdminClient(ctx context.Context, arg InsertMCPAdminClientParams) (int64, error)
+	InsertMCPOAuthActivity(ctx context.Context, arg InsertMCPOAuthActivityParams) error
+	InsertMCPOAuthAudit(ctx context.Context, arg InsertMCPOAuthAuditParams) error
+	InsertMCPOAuthClient(ctx context.Context, arg InsertMCPOAuthClientParams) (int64, error)
+	InsertMCPOAuthConsent(ctx context.Context, arg InsertMCPOAuthConsentParams) error
+	InsertMCPOAuthGrant(ctx context.Context, arg InsertMCPOAuthGrantParams) error
+	InsertMCPOAuthSession(ctx context.Context, arg InsertMCPOAuthSessionParams) error
+	InsertMCPPatchRequest(ctx context.Context, arg InsertMCPPatchRequestParams) (pgtype.Timestamptz, error)
 	InsertNotificationDeliveryLog(ctx context.Context, arg InsertNotificationDeliveryLogParams) (NotificationDeliveryLog, error)
 	InsertPatchRunItems(ctx context.Context, arg InsertPatchRunItemsParams) error
 	InsertReleaseNotesAcceptance(ctx context.Context, arg InsertReleaseNotesAcceptanceParams) (string, error)
@@ -523,6 +551,7 @@ type Querier interface {
 	InsertUpdateHistory(ctx context.Context, arg InsertUpdateHistoryParams) error
 	InsertVulnLookup(ctx context.Context, cveID string) (int64, error)
 	InsertVulnScan(ctx context.Context, arg InsertVulnScanParams) error
+	InvalidateMCPOAuthCode(ctx context.Context, signature string) (int64, error)
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	LicenseSeatLock(ctx context.Context) error
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
@@ -560,6 +589,19 @@ type Querier interface {
 	ListImages(ctx context.Context, arg ListImagesParams) ([]DockerImage, error)
 	ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryByApiIDParams) ([]JobHistory, error)
 	ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
+	ListMCPAdminClients(ctx context.Context) ([]ListMCPAdminClientsRow, error)
+	ListMCPHostGroups(ctx context.Context, arg ListMCPHostGroupsParams) ([]ListMCPHostGroupsRow, error)
+	ListMCPHostPackages(ctx context.Context, arg ListMCPHostPackagesParams) ([]ListMCPHostPackagesRow, error)
+	ListMCPHostRepositories(ctx context.Context, arg ListMCPHostRepositoriesParams) ([]ListMCPHostRepositoriesRow, error)
+	ListMCPHosts(ctx context.Context, arg ListMCPHostsParams) ([]ListMCPHostsRow, error)
+	ListMCPOAuthActivity(ctx context.Context) ([]ListMCPOAuthActivityRow, error)
+	ListMCPOAuthActivityNamed(ctx context.Context) ([]ListMCPOAuthActivityNamedRow, error)
+	ListMCPOAuthAudit(ctx context.Context) ([]ListMCPOAuthAuditRow, error)
+	ListMCPOAuthClients(ctx context.Context) ([]ListMCPOAuthClientsRow, error)
+	ListMCPOAuthUserGrants(ctx context.Context, userID string) ([]ListMCPOAuthUserGrantsRow, error)
+	ListMCPPatchRequestActivity(ctx context.Context) ([]ListMCPPatchRequestActivityRow, error)
+	ListMCPPatchRequestsNamed(ctx context.Context) ([]ListMCPPatchRequestsNamedRow, error)
+	ListMCPUserConnections(ctx context.Context, userID string) ([]ListMCPUserConnectionsRow, error)
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
@@ -598,6 +640,7 @@ type Querier interface {
 	ListRoles(ctx context.Context) ([]RolePermission, error)
 	ListScheduledReports(ctx context.Context) ([]ScheduledReport, error)
 	ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.Timestamp) ([]ScheduledReport, error)
+	ListSelectedHostUpdates(ctx context.Context, arg ListSelectedHostUpdatesParams) ([]ListSelectedHostUpdatesRow, error)
 	ListSessionsByUserID(ctx context.Context, userID string) ([]UserSession, error)
 	ListStalledComplianceScans(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansRow, error)
 	ListStalledComplianceScansWithDetails(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansWithDetailsRow, error)
@@ -616,6 +659,7 @@ type Querier interface {
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
 	LockVulnLookups(ctx context.Context) error
+	MCPHostExists(ctx context.Context, id string) (bool, error)
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 	// so progress chunks the agent appended between our read and write are preserved.
 	// Same status guard as UpdatePatchRunCancelled.
@@ -656,14 +700,24 @@ type Querier interface {
 	RevokeAllSessionsForUser(ctx context.Context, userID string) error
 	RevokeAllSessionsForUserExcept(ctx context.Context, arg RevokeAllSessionsForUserExceptParams) error
 	RevokeAllTrustedDevicesForUser(ctx context.Context, userID string) error
+	RevokeMCPOAuthClientGrants(ctx context.Context, clientID string) (int64, error)
+	RevokeMCPOAuthGrant(ctx context.Context, id string) error
+	RevokeMCPOAuthGrantForUser(ctx context.Context, arg RevokeMCPOAuthGrantForUserParams) (int64, error)
+	RevokeMCPOAuthGrantsForClient(ctx context.Context, clientID string) error
+	RevokeMCPOAuthGrantsForUser(ctx context.Context, userID string) (int64, error)
+	RevokeMCPOAuthUserGrant(ctx context.Context, arg RevokeMCPOAuthUserGrantParams) (int64, error)
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
+	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
 	SetHostAwaitingPostPatchReport(ctx context.Context, arg SetHostAwaitingPostPatchReportParams) error
 	SetHostExpectedPlatform(ctx context.Context, arg SetHostExpectedPlatformParams) error
 	SetHostInstallWarning(ctx context.Context, arg SetHostInstallWarningParams) error
 	SetHostLicenseRefused(ctx context.Context, arg SetHostLicenseRefusedParams) error
 	SetHostPatchRebootPending(ctx context.Context, arg SetHostPatchRebootPendingParams) error
+	SetMCPAdminClientEnabled(ctx context.Context, arg SetMCPAdminClientEnabledParams) (int64, error)
+	SetMCPOAuthClientEnabled(ctx context.Context, arg SetMCPOAuthClientEnabledParams) (int64, error)
+	SetMCPOAuthGrantAccessExpiry(ctx context.Context, arg SetMCPOAuthGrantAccessExpiryParams) error
 	SetNewsletterSubscribed(ctx context.Context, id string) error
 	SetPatchRunPolicySnapshot(ctx context.Context, arg SetPatchRunPolicySnapshotParams) error
 	SetPatchRunRebootRequired(ctx context.Context, arg SetPatchRunRebootRequiredParams) error
@@ -677,6 +731,7 @@ type Querier interface {
 	StoreRefreshedDocument(ctx context.Context, arg StoreRefreshedDocumentParams) (int64, error)
 	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
+	TouchMCPOAuthGrant(ctx context.Context, id string) error
 	TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error
 	TouchTrustedDeviceLastUsed(ctx context.Context, arg TouchTrustedDeviceLastUsedParams) error
 	TouchVulnCveStubs(ctx context.Context, ids []string) error
@@ -802,6 +857,8 @@ type Querier interface {
 	UpsertDockerVolume(ctx context.Context, arg UpsertDockerVolumeParams) error
 	UpsertHostFinding(ctx context.Context, arg UpsertHostFindingParams) error
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
+	UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (bool, error)
+	UpsertMCPSettings(ctx context.Context, arg UpsertMCPSettingsParams) (UpsertMCPSettingsRow, error)
 	UpsertPatchRunItemsFromAgent(ctx context.Context, arg UpsertPatchRunItemsFromAgentParams) error
 	UpsertPendingConfig(ctx context.Context, arg UpsertPendingConfigParams) error
 	UpsertPoolUsage(ctx context.Context, arg UpsertPoolUsageParams) error

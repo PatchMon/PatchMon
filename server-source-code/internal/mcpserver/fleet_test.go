@@ -71,8 +71,8 @@ func TestFleetQueriesAndScope(t *testing.T) {
 	}
 	restricted := f.token(f.authorizeQuery())
 	out = f.callWithArgs(restricted, "list_host_repositories", map[string]any{"host_id": h.ID})
-	if !strings.Contains(out.Body.String(), `"isError":true`) {
-		t.Fatal("repository scope not enforced")
+	if out.Code != 403 || !strings.Contains(out.Header().Get("WWW-Authenticate"), `scope="hosts:read packages:read repositories:read"`) {
+		t.Fatalf("repository scope not enforced: %d %s", out.Code, out.Header().Get("WWW-Authenticate"))
 	}
 	for _, tool := range []string{"list_host_groups", "list_host_repositories"} {
 		out = f.callWithArgs(token, tool, map[string]any{"host_id": h.ID, "limit": 101})

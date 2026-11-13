@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -10,8 +11,6 @@ import (
 	"github.com/ory/fosite"
 )
 
-// Client is an operator-registered public client. Redirects match exactly,
-// except for the port of HTTP loopback IP callbacks (RFC 8252 section 7.3).
 type Client struct {
 	ID           string   `json:"client_id"`
 	Name         string   `json:"client_name"`
@@ -19,9 +18,10 @@ type Client struct {
 }
 
 type Config struct {
-	Issuer  string
-	Secret  []byte
-	Clients []Client
+	Issuer           string
+	Secret           []byte
+	Clients          []Client
+	CIMDTrustedHosts []string
 }
 
 func (c Config) validate() error {
@@ -36,6 +36,9 @@ func (c Config) validate() error {
 		if client.ID == "" || client.Name == "" || seen[client.ID] || len(client.RedirectURIs) == 0 {
 			return errors.New("MCP clients require unique IDs, names and redirect URIs")
 		}
+		if isMetadataClientID(client.ID) {
+			return errors.New("MCP client IDs must not be HTTPS URLs; those are resolved from client metadata documents")
+		}
 		seen[client.ID] = true
 		for _, uri := range client.RedirectURIs {
 			if !validURL(uri, true) {
@@ -43,7 +46,32 @@ func (c Config) validate() error {
 			}
 		}
 	}
+	for _, host := range c.CIMDTrustedHosts {
+		if !validHostname(host) {
+			return errors.New("MCP_CIMD_TRUSTED_HOSTS must be a comma-separated list of lower-case host names")
+		}
+	}
 	return nil
+}
+
+func validHostname(host string) bool {
+	if host == "" || len(host) > 253 || host != strings.ToLower(host) || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+		for _, r := range label {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validURL(raw string, callback bool) bool {
@@ -62,11 +90,25 @@ func validURL(raw string, callback bool) bool {
 	if !callback && u.Path != "" {
 		return false
 	}
-	return u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "[::1]" || u.Hostname() == "::1" || u.Hostname() == "localhost"))
+	return u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname()))
 }
 
-func ParseConfig(issuer, secret, clients string) (Config, error) {
+func isLoopbackHost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func isLoopbackRedirect(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "http" && isLoopbackHost(u.Hostname())
+}
+
+func ParseConfig(issuer, secret, clients, cimdTrustedHosts string) (Config, error) {
 	c := Config{Issuer: issuer, Secret: []byte(secret)}
+	for _, host := range strings.Split(cimdTrustedHosts, ",") {
+		if host = strings.TrimSpace(host); host != "" {
+			c.CIMDTrustedHosts = append(c.CIMDTrustedHosts, strings.ToLower(host))
+		}
+	}
 	if clients == "" {
 		clients = "[]"
 	}
@@ -85,9 +127,6 @@ func (c Config) client(id, resource string) (*fosite.DefaultClient, error) {
 	return nil, fosite.ErrNotFound
 }
 
-// redirectMatches permits only a loopback IP port to differ. Preserve raw path
-// encoding and all other URI components; never broaden an HTTPS registration
-// to HTTP or a registered IP literal to localhost.
 func redirectMatches(registered, requested string) bool {
 	if !validURL(requested, true) {
 		return false
@@ -100,10 +139,7 @@ func redirectMatches(registered, requested string) bool {
 		return false
 	}
 	got, err := url.Parse(requested)
-	if err != nil || want.Scheme != "http" || got.Scheme != "http" || want.Hostname() != got.Hostname() {
-		return false
-	}
-	if got.Hostname() != "127.0.0.1" && got.Hostname() != "::1" {
+	if err != nil || want.Scheme != "http" || got.Scheme != "http" || want.Hostname() != got.Hostname() || !isLoopbackHost(got.Hostname()) {
 		return false
 	}
 	got.Host = want.Host
