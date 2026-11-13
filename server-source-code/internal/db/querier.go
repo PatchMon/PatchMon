@@ -219,6 +219,7 @@ type Querier interface {
 	DeleteHostGroupMemberships(ctx context.Context, hostID string) error
 	DeleteHostPackagesByHostID(ctx context.Context, hostID string) error
 	DeleteHostPackagesExceptWindowsUpdates(ctx context.Context, hostID string) error
+	DeleteHostPolicyOverride(ctx context.Context, hostID string) (int64, error)
 	DeleteHostRepositoriesByHostID(ctx context.Context, hostID string) error
 	DeleteHostsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteImageByID(ctx context.Context, id string) error
@@ -245,6 +246,8 @@ type Querier interface {
 	DeletePatchRun(ctx context.Context, id string) error
 	DeletePatchRunItems(ctx context.Context, patchRunID string) error
 	DeletePendingConfig(ctx context.Context, hostID string) error
+	DeletePolicy(ctx context.Context, id string) (int64, error)
+	DeletePolicyAssignment(ctx context.Context, arg DeletePolicyAssignmentParams) (int64, error)
 	DeletePreviousFinishedScansByHostAndProfile(ctx context.Context, arg DeletePreviousFinishedScansByHostAndProfileParams) error
 	DeleteRepositoriesByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteRepository(ctx context.Context, id string) error
@@ -454,6 +457,9 @@ type Querier interface {
 	GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error)
 	GetPendingConfig(ctx context.Context, hostID string) (HostPendingConfig, error)
 	GetPendingUpdateCountsPerHost(ctx context.Context) ([]GetPendingUpdateCountsPerHostRow, error)
+	GetPolicy(ctx context.Context, id string) (Policy, error)
+	GetPolicyAssignment(ctx context.Context, arg GetPolicyAssignmentParams) (PolicyAssignment, error)
+	GetPolicyForUpdate(ctx context.Context, id string) (Policy, error)
 	GetPolicySettings(ctx context.Context, id string) (GetPolicySettingsRow, error)
 	GetRecentComplianceScans(ctx context.Context) ([]GetRecentComplianceScansRow, error)
 	GetRecentHosts(ctx context.Context, limit int32) ([]Host, error)
@@ -512,6 +518,8 @@ type Querier interface {
 	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
+	HostExists(ctx context.Context, id string) (bool, error)
+	HostGroupExists(ctx context.Context, id string) (bool, error)
 	HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error)
 	HostHasActiveReboot(ctx context.Context, hostID string) (bool, error)
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
@@ -533,6 +541,8 @@ type Querier interface {
 	InsertLicenseDocument(ctx context.Context, arg InsertLicenseDocumentParams) error
 	InsertNotificationDeliveryLog(ctx context.Context, arg InsertNotificationDeliveryLogParams) (NotificationDeliveryLog, error)
 	InsertPatchRunItems(ctx context.Context, arg InsertPatchRunItemsParams) error
+	InsertPolicy(ctx context.Context, arg InsertPolicyParams) error
+	InsertPolicyAssignment(ctx context.Context, arg InsertPolicyAssignmentParams) (InsertPolicyAssignmentRow, error)
 	InsertReleaseNotesAcceptance(ctx context.Context, arg InsertReleaseNotesAcceptanceParams) (string, error)
 	InsertScheduledReportRun(ctx context.Context, arg InsertScheduledReportRunParams) (ScheduledReportRun, error)
 	InsertSystemStatistics(ctx context.Context, arg InsertSystemStatisticsParams) error
@@ -555,6 +565,7 @@ type Querier interface {
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
 	ListAlertConfig(ctx context.Context) ([]ListAlertConfigRow, error)
 	ListAlertHistoryByAlertID(ctx context.Context, alertID string) ([]ListAlertHistoryByAlertIDRow, error)
+	ListAllHostIDs(ctx context.Context) ([]string, error)
 	ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error)
 	ListAutoEnrollmentTokens(ctx context.Context) ([]ListAutoEnrollmentTokensRow, error)
 	ListComplianceProfiles(ctx context.Context) ([]ComplianceProfile, error)
@@ -573,6 +584,8 @@ type Querier interface {
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
 	ListHostGroups(ctx context.Context) ([]HostGroup, error)
 	ListHostGroupsWithHostCount(ctx context.Context) ([]ListHostGroupsWithHostCountRow, error)
+	ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error)
+	ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error)
 	ListHostOptions(ctx context.Context, arg ListHostOptionsParams) ([]ListHostOptionsRow, error)
 	ListHostReboots(ctx context.Context, arg ListHostRebootsParams) ([]ListHostRebootsRow, error)
 	ListHostVulnerabilities(ctx context.Context, hostID string) ([]ListHostVulnerabilitiesRow, error)
@@ -615,6 +628,8 @@ type Querier interface {
 	ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchRunsOrderByStatusParams) ([]ListPatchRunsOrderByStatusRow, error)
 	ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPatchRunsOrderByStatusDescParams) ([]ListPatchRunsOrderByStatusDescRow, error)
 	ListPendingPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
+	ListPolicies(ctx context.Context) ([]ListPoliciesRow, error)
+	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
 	ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error)
 	ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRunsParams) ([]ListRecentPatchRunsRow, error)
 	ListRepositories(ctx context.Context, arg ListRepositoriesParams) ([]ListRepositoriesRow, error)
@@ -668,6 +683,7 @@ type Querier interface {
 	// only one of them updates a row here, and the loser must be told so rather
 	// than going on to create a second patch run and enqueue a second task.
 	MarkValidationApproved(ctx context.Context, arg MarkValidationApprovedParams) (int64, error)
+	NextPolicyPriority(ctx context.Context) (int32, error)
 	PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error)
 	PruneLicenseDocuments(ctx context.Context) error
 	PruneOrphanVulnCves(ctx context.Context, before pgtype.Timestamptz) error
@@ -704,6 +720,7 @@ type Querier interface {
 	SetPatchRunPolicySnapshot(ctx context.Context, arg SetPatchRunPolicySnapshotParams) error
 	SetPatchRunRebootRequired(ctx context.Context, arg SetPatchRunRebootRequiredParams) error
 	SetPendingTrial(ctx context.Context, arg SetPendingTrialParams) error
+	SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error)
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error
 	SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error
 	SetVulnManualRequest(ctx context.Context, hostID string) error
@@ -799,6 +816,7 @@ type Querier interface {
 	// output on the terminal stage; REPLACE (not append) so the final record is never
 	// a duplicate of the streamed progress.
 	UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRunValidatedParams) error
+	UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) error
 	UpdateRepository(ctx context.Context, arg UpdateRepositoryParams) error
 	UpdateScheduledReport(ctx context.Context, arg UpdateScheduledReportParams) (ScheduledReport, error)
 	UpdateScheduledReportRunTimes(ctx context.Context, arg UpdateScheduledReportRunTimesParams) error
@@ -838,6 +856,7 @@ type Querier interface {
 	UpsertDockerNetwork(ctx context.Context, arg UpsertDockerNetworkParams) error
 	UpsertDockerVolume(ctx context.Context, arg UpsertDockerVolumeParams) error
 	UpsertHostFinding(ctx context.Context, arg UpsertHostFindingParams) error
+	UpsertHostPolicyOverride(ctx context.Context, arg UpsertHostPolicyOverrideParams) error
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
 	UpsertPatchRunItemsFromAgent(ctx context.Context, arg UpsertPatchRunItemsFromAgentParams) error
 	UpsertPendingConfig(ctx context.Context, arg UpsertPendingConfigParams) error

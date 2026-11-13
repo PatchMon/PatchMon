@@ -107,6 +107,7 @@ type RolePermission struct {
 	CanManageBilling        bool      `db:"can_manage_billing"`
 	CanManageLicense        bool      `db:"can_manage_license"`
 	CanRebootHosts          bool      `db:"can_reboot_hosts"`
+	CanManagePolicies       bool      `db:"can_manage_policies"`
 	CreatedAt               time.Time `db:"created_at"`
 	UpdatedAt               time.Time `db:"updated_at"`
 }

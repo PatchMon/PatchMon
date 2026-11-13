@@ -241,7 +241,7 @@ func TestPoliciesMigrationCopiesLegacyState(t *testing.T) {
 	}
 	exec(`UPDATE hosts SET docker_enabled = true, compliance_enabled = true, compliance_on_demand_only = false WHERE id = 'h-plain'`)
 	steps(t, pmmigrate.OpenEE, dbURL, -1)
-	steps(t, pmmigrate.Open, dbURL, -2)
+	migrateTo(t, pmmigrate.Open, dbURL, lastCoreBeforePolicies)
 	var exists *string
 	if err := conn.QueryRow(ctx, `SELECT to_regclass('policies')::text`).Scan(&exists); err != nil || exists != nil {
 		t.Fatalf("policies still exists after down: %v %v", exists, err)
@@ -343,4 +343,37 @@ func assertValidSettings(t *testing.T, conn *pgx.Conn) {
 	if n == 0 {
 		t.Fatal("no settings documents to check")
 	}
+}
+
+func TestPolicyPermissionMigration(t *testing.T) {
+	dbURL, conn := scratchDatabase(t)
+	ctx := context.Background()
+	migrateTo(t, pmmigrate.Open, dbURL, 71)
+	for _, sql := range []string{
+		`INSERT INTO role_permissions (id, role, can_manage_patching, updated_at) VALUES ('r1', 'patchers', true, NOW()), ('r2', 'viewers', false, NOW())`,
+		`INSERT INTO policies (id, name, priority) VALUES ('p1', 'P', 10)`,
+		`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('p1', 'host', 'gone-host'), ('p1', 'group', 'gone-group')`,
+	} {
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	upAll(t, dbURL)
+	var patchers, viewers bool
+	if err := conn.QueryRow(ctx, `SELECT (SELECT can_manage_policies FROM role_permissions WHERE role = 'patchers'), (SELECT can_manage_policies FROM role_permissions WHERE role = 'viewers')`).Scan(&patchers, &viewers); err != nil {
+		t.Fatal(err)
+	}
+	if !patchers || viewers {
+		t.Errorf("can_manage_policies: patchers=%v viewers=%v, want true/false", patchers, viewers)
+	}
+	var orphans int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM policy_assignments WHERE policy_id = 'p1'`).Scan(&orphans); err != nil || orphans != 0 {
+		t.Errorf("orphaned assignments left: %d %v", orphans, err)
+	}
+	steps(t, pmmigrate.Open, dbURL, -1)
+	var col *string
+	if err := conn.QueryRow(ctx, `SELECT column_name::text FROM information_schema.columns WHERE table_name = 'role_permissions' AND column_name = 'can_manage_policies'`).Scan(&col); err == nil {
+		t.Errorf("down left can_manage_policies")
+	}
+	upAll(t, dbURL)
 }

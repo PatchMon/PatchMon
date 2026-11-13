@@ -221,6 +221,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	if rdb != nil {
 		sshTicketStore = store.NewSshTicketStore(redisResolver)
 	}
+	policyResolver := policy.NewResolver(store.NewPoliciesStore(dbProvider))
+	policiesHandler := handler.NewPoliciesHandler(store.NewPoliciesStore(dbProvider), policyResolver, store.NewAuditLogsStore(dbProvider))
 	hostRebootsHandler := handler.NewHostRebootsHandler(store.NewHostRebootsStore(dbProvider), hostsStore, queueClient, notifyEmit, log).WithAgents(registry)
 	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider))
 	sshProxySessions := sshproxy.NewSessions()
@@ -344,7 +346,10 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.ComplianceBodyLimitBytes })).Post("/compliance/scans", complianceHandler.ReceiveScans)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
-		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), Log: log, VulnScanGate: policy.NewResolver(store.NewPoliciesStore(dbProvider))}
+		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), Log: log, VulnScanGate: policyResolver}
+		if vulnScanStarter != nil {
+			policiesHandler.WithVulnScanStarter(vulnScanStarter(modDeps))
+		}
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {
 				m.Agent(r, modDeps)
@@ -679,6 +684,23 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/trigger", patchingHandler.Trigger)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/trigger/bulk", patchingHandler.TriggerBulk)
 			// Policies + approval workflow: patching_policies module.
+			viewPolicies := middleware.RequirePermission("can_view_hosts", permissionsStore)
+			managePolicies := middleware.RequirePermission("can_manage_policies", permissionsStore)
+			r.With(viewPolicies).Get("/policies", policiesHandler.List)
+			r.With(managePolicies).Post("/policies", policiesHandler.Create)
+			r.With(managePolicies).Post("/policies/reorder", policiesHandler.Reorder)
+			r.With(viewPolicies).Get("/policies/upgrade-notes", policiesHandler.ListUpgradeNotes)
+			r.With(managePolicies).Post("/policies/upgrade-notes/acknowledge", policiesHandler.AcknowledgeUpgradeNotes)
+			r.With(viewPolicies).Get("/policies/{policyId}", policiesHandler.Get)
+			r.With(managePolicies).Put("/policies/{policyId}", policiesHandler.Update)
+			r.With(managePolicies).Delete("/policies/{policyId}", policiesHandler.Delete)
+			r.With(viewPolicies).Get("/policies/{policyId}/assignments", policiesHandler.ListAssignments)
+			r.With(managePolicies).Post("/policies/{policyId}/assignments", policiesHandler.AddAssignment)
+			r.With(managePolicies).Delete("/policies/{policyId}/assignments/{assignmentId}", policiesHandler.RemoveAssignment)
+			r.With(viewPolicies).Get("/hosts/{hostId}/policy-override", policiesHandler.GetOverride)
+			r.With(managePolicies).Put("/hosts/{hostId}/policy-override", policiesHandler.PutOverride)
+			r.With(managePolicies).Delete("/hosts/{hostId}/policy-override", policiesHandler.DeleteOverride)
+			r.With(viewPolicies).Get("/hosts/{hostId}/effective-policy", policiesHandler.EffectivePolicy)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies", patchingHandler.ListPolicies)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies", patchingHandler.CreatePolicy)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies/{id}", patchingHandler.GetPolicy)

@@ -32,6 +32,7 @@ func Register(lic *license.Service) {
 			return &matcher{defaultDB: o.DB, poolCache: o.PoolCache, lic: lic, api: client, queue: o.QueueClient, log: o.Log}
 		},
 	})
+	server.RegisterVulnScanStarter(policyScanStarter)
 	server.RegisterModuleRoutes(server.ModuleRoutes{
 		Agent: func(r chi.Router, d server.ModuleDeps) {
 			a := &api{d: d, cve: client}

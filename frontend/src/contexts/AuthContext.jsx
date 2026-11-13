@@ -742,6 +742,7 @@ export const AuthProvider = ({ children }) => {
 		hasPermission("can_view_notification_logs");
 	const canManagePatching = () => hasPermission("can_manage_patching");
 	const canRebootHosts = () => hasPermission("can_reboot_hosts");
+	const canManagePolicies = () => hasPermission("can_manage_policies");
 	const canManageCompliance = () => hasPermission("can_manage_compliance");
 	const canManageDocker = () => hasPermission("can_manage_docker");
 	const canManageAlerts = () => hasPermission("can_manage_alerts");
@@ -967,6 +968,7 @@ export const AuthProvider = ({ children }) => {
 		canViewNotificationLogs,
 		canManagePatching,
 		canRebootHosts,
+		canManagePolicies,
 		canManageCompliance,
 		canManageDocker,
 		canManageAlerts,

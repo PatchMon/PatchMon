@@ -62,3 +62,81 @@ SELECT count(*) FROM policy_upgrade_notes WHERE acknowledged_at IS NULL;
 -- name: AcknowledgePolicyUpgradeNotes :execrows
 UPDATE policy_upgrade_notes SET acknowledged_at = CURRENT_TIMESTAMP
 WHERE acknowledged_at IS NULL AND id = ANY(@ids::TEXT[]);
+
+-- name: ListPolicies :many
+SELECT p.id, p.name, p.description, p.priority, p.is_default, p.settings, p.created_at, p.updated_at,
+       (SELECT count(*) FROM policy_assignments pa WHERE pa.policy_id = p.id)::INTEGER AS assignment_count
+FROM policies p
+ORDER BY p.is_default, p.priority, p.created_at, p.id;
+
+-- name: GetPolicy :one
+SELECT * FROM policies WHERE id = @id;
+
+-- name: GetPolicyForUpdate :one
+SELECT * FROM policies WHERE id = @id FOR UPDATE;
+
+-- name: NextPolicyPriority :one
+SELECT (COALESCE(MAX(priority), 0) + 10)::INTEGER FROM policies WHERE NOT is_default;
+
+-- name: InsertPolicy :exec
+INSERT INTO policies (id, name, description, priority, is_default, settings)
+VALUES (@id, @name, @description, @priority, false, @settings);
+
+-- name: UpdatePolicy :exec
+UPDATE policies SET name = @name, description = @description, priority = @priority, settings = @settings,
+       updated_at = CURRENT_TIMESTAMP
+WHERE id = @id;
+
+-- name: SetPolicyPriority :execrows
+UPDATE policies SET priority = @priority, updated_at = CURRENT_TIMESTAMP WHERE id = @id AND NOT is_default;
+
+-- name: DeletePolicy :execrows
+DELETE FROM policies WHERE id = @id AND NOT is_default;
+
+-- name: ListPolicyAssignments :many
+SELECT pa.id, pa.policy_id, pa.target_type, pa.target_id, pa.created_at,
+       COALESCE(g.name, h.friendly_name, '')::TEXT AS target_name
+FROM policy_assignments pa
+LEFT JOIN host_groups g ON pa.target_type = 'group' AND g.id = pa.target_id
+LEFT JOIN hosts h ON pa.target_type = 'host' AND h.id = pa.target_id
+WHERE pa.policy_id = @policy_id
+ORDER BY pa.target_type, target_name, pa.target_id;
+
+-- name: InsertPolicyAssignment :one
+INSERT INTO policy_assignments (policy_id, target_type, target_id)
+VALUES (@policy_id, @target_type, @target_id)
+ON CONFLICT (target_type, target_id, policy_id) DO UPDATE SET target_id = EXCLUDED.target_id
+RETURNING id, (xmax = 0)::BOOLEAN AS created;
+
+-- name: DeletePolicyAssignment :execrows
+DELETE FROM policy_assignments WHERE id = @id AND policy_id = @policy_id;
+
+-- name: GetPolicyAssignment :one
+SELECT * FROM policy_assignments WHERE id = @id AND policy_id = @policy_id;
+
+-- name: HostExists :one
+SELECT EXISTS (SELECT 1 FROM hosts WHERE id = @id)::BOOLEAN;
+
+-- name: HostGroupExists :one
+SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = @id)::BOOLEAN;
+
+-- name: UpsertHostPolicyOverride :exec
+INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
+VALUES (@host_id, @settings, false, CURRENT_TIMESTAMP)
+ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP;
+
+-- name: DeleteHostPolicyOverride :execrows
+DELETE FROM host_policy_overrides WHERE host_id = @host_id;
+
+-- name: ListAllHostIDs :many
+SELECT id FROM hosts;
+
+-- name: ListHostIDsForPolicies :many
+SELECT DISTINCT h.id
+FROM policy_assignments pa
+JOIN hosts h ON (pa.target_type = 'host' AND h.id = pa.target_id)
+             OR (pa.target_type = 'group' AND h.id IN (SELECT m.host_id FROM host_group_memberships m WHERE m.host_group_id = pa.target_id))
+WHERE pa.policy_id = ANY(@policy_ids::TEXT[]);
+
+-- name: ListHostIDsInGroup :many
+SELECT host_id FROM host_group_memberships WHERE host_group_id = @host_group_id;

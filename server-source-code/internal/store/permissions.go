@@ -77,6 +77,7 @@ func (s *PermissionsStore) UpsertRole(ctx context.Context, p *models.RolePermiss
 		CanManageBilling:        p.CanManageBilling,
 		CanManageLicense:        p.CanManageLicense,
 		CanRebootHosts:          p.CanRebootHosts,
+		CanManagePolicies:       p.CanManagePolicies,
 	})
 	return err
 }

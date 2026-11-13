@@ -1,0 +1,489 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/go-chi/chi/v5"
+)
+
+type policiesFixture struct {
+	t       *testing.T
+	d       *database.DB
+	h       *PoliciesHandler
+	ctx     context.Context
+	mu      sync.Mutex
+	started [][]string
+}
+
+func newPoliciesFixture(t *testing.T) *policiesFixture {
+	d := pgtest.OpenEmpty(t)
+	f := &policiesFixture{t: t, d: d, ctx: context.WithValue(context.Background(), middleware.UserIDKey, "")}
+	ps := store.NewPoliciesStore(d)
+	f.h = NewPoliciesHandler(ps, policy.NewResolver(ps), store.NewAuditLogsStore(d)).WithVulnScanStarter(func(_ context.Context, ids []string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		sorted := slices.Clone(ids)
+		slices.Sort(sorted)
+		f.started = append(f.started, sorted)
+	})
+	return f
+}
+
+func (f *policiesFixture) exec(sql string, args ...any) {
+	f.t.Helper()
+	if _, err := f.d.Exec(f.ctx, sql, args...); err != nil {
+		f.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (f *policiesFixture) host(id string) {
+	f.t.Helper()
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ($1, $1 || '-name', 'linux', '1', NOW(), $1, $1)`, id)
+}
+
+func (f *policiesFixture) group(id string, hosts ...string) {
+	f.t.Helper()
+	f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ($1, $1 || '-name', NOW())`, id)
+	for _, h := range hosts {
+		f.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ($1 || '-' || $2, $1, $2)`, h, id)
+	}
+}
+
+func (f *policiesFixture) do(fn http.HandlerFunc, method, path, body string, params ...string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	rc := chi.NewRouteContext()
+	for i := 0; i+1 < len(params); i += 2 {
+		rc.URLParams.Add(params[i], params[i+1])
+	}
+	req = req.WithContext(context.WithValue(f.ctx, chi.RouteCtxKey, rc))
+	rec := httptest.NewRecorder()
+	fn(rec, req)
+	return rec
+}
+
+func (f *policiesFixture) create(body string) policyResponse {
+	f.t.Helper()
+	rec := f.do(f.h.Create, http.MethodPost, "/policies", body)
+	if rec.Code != http.StatusCreated {
+		f.t.Fatalf("create %s: %d %s", body, rec.Code, rec.Body.String())
+	}
+	var p policyResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		f.t.Fatal(err)
+	}
+	return p
+}
+
+func (f *policiesFixture) assign(policyID, targetType, targetID string) *httptest.ResponseRecorder {
+	return f.do(f.h.AddAssignment, http.MethodPost, "/", `{"target_type":"`+targetType+`","target_id":"`+targetID+`"}`, "policyId", policyID)
+}
+
+func (f *policiesFixture) takeStarted() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.started
+	f.started = nil
+	return out
+}
+
+func (f *policiesFixture) auditCount(event string) int {
+	f.t.Helper()
+	var n int
+	if err := f.d.RawQueryRow(f.ctx, `SELECT count(*) FROM audit_logs WHERE event = $1`, event).Scan(&n); err != nil {
+		f.t.Fatal(err)
+	}
+	return n
+}
+
+func TestPoliciesCRUDAndPriority(t *testing.T) {
+	f := newPoliciesFixture(t)
+	a := f.create(`{"name":"  Web  ","description":"web servers","settings":{"version":1,"schedule":{"trigger":"recurring"}}}`)
+	b := f.create(`{"name":"DB"}`)
+	c := f.create(`{"name":"Early","priority":5}`)
+	d := f.create(`{"name":"Late"}`)
+	if a.Name != "Web" || a.Priority != 10 || b.Priority != 20 || c.Priority != 5 || d.Priority != 30 {
+		t.Fatalf("priorities a=%d b=%d c=%d d=%d name=%q", a.Priority, b.Priority, c.Priority, d.Priority, a.Name)
+	}
+	if string(b.Settings) != `{"version":1}` {
+		t.Errorf("a policy created without settings stores %s", b.Settings)
+	}
+	if f.auditCount(auditEventPolicyCreated) != 4 {
+		t.Errorf("create audits = %d", f.auditCount(auditEventPolicyCreated))
+	}
+
+	rec := f.do(f.h.List, http.MethodGet, "/policies", "")
+	var list struct {
+		Policies []policyResponse `json:"policies"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range list.Policies {
+		names = append(names, p.Name)
+	}
+	if strings.Join(names, ",") != "Early,Web,DB,Late,Default" {
+		t.Errorf("list order %v", names)
+	}
+
+	rec = f.do(f.h.Update, http.MethodPut, "/", `{"name":"Web servers","priority":15,"settings":{"version":1,"reboot":{"reboot_policy":"if_required"}}}`, "policyId", a.ID)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reboot_policy":"if_required"`) || !strings.Contains(rec.Body.String(), `"priority":15`) {
+		t.Fatalf("update: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.Get, http.MethodGet, "/", "", "policyId", a.ID); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "recurring") {
+		t.Errorf("update must replace settings: %s", rec.Body.String())
+	}
+	if rec := f.do(f.h.Delete, http.MethodDelete, "/", "", "policyId", b.ID); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d", rec.Code)
+	}
+	if rec := f.do(f.h.Get, http.MethodGet, "/", "", "policyId", b.ID); rec.Code != http.StatusNotFound {
+		t.Errorf("deleted policy still readable: %d", rec.Code)
+	}
+	if rec := f.do(f.h.Delete, http.MethodDelete, "/", "", "policyId", b.ID); rec.Code != http.StatusNotFound {
+		t.Errorf("second delete: %d", rec.Code)
+	}
+	if f.auditCount(auditEventPolicyUpdated) != 1 || f.auditCount(auditEventPolicyDeleted) != 1 {
+		t.Errorf("update/delete audits = %d/%d", f.auditCount(auditEventPolicyUpdated), f.auditCount(auditEventPolicyDeleted))
+	}
+}
+
+func TestPoliciesValidation(t *testing.T) {
+	f := newPoliciesFixture(t)
+	cases := []struct {
+		body, field string
+	}{
+		{`{"settings":{"version":1}}`, "name"},
+		{`{"name":"` + strings.Repeat("x", 101) + `"}`, "name"},
+		{`{"name":"x","priority":-1}`, "priority"},
+		{`{"name":"x","priority":1000001}`, "priority"},
+		{`{"name":"x","settings":{"version":1,"schedule":{"trigger":"hourly"}}}`, "settings.schedule.trigger"},
+		{`{"name":"x","settings":{"version":1,"integrations":{"docker_enabled":"yes"}}}`, "settings"},
+		{`{"name":"x","settings":{"version":1,"agent":{}}}`, "settings"},
+		{`{"name":"x","settings":null}`, "settings"},
+		{`{"name":"x","settings":{"version":2}}`, "settings.version"},
+	}
+	for _, c := range cases {
+		rec := f.do(f.h.Create, http.MethodPost, "/policies", c.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", c.body, rec.Code)
+			continue
+		}
+		var resp struct {
+			Fields []policy.FieldError `json:"fields"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		found := false
+		for _, fe := range resp.Fields {
+			found = found || fe.Field == c.field
+		}
+		if !found {
+			t.Errorf("%s: fields %+v do not name %q", c.body, resp.Fields, c.field)
+		}
+	}
+	if rec := f.do(f.h.Create, http.MethodPost, "/policies", `{not json`); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad JSON: %d", rec.Code)
+	}
+}
+
+func TestDefaultPolicyIsProtected(t *testing.T) {
+	f := newPoliciesFixture(t)
+	p := f.create(`{"name":"P"}`)
+	f.host("h1")
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"delete default":          f.do(f.h.Delete, http.MethodDelete, "/", "", "policyId", "policy-default"),
+		"un-default":              f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","is_default":false}`, "policyId", "policy-default"),
+		"move default":            f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","priority":1}`, "policyId", "policy-default"),
+		"second default (create)": f.do(f.h.Create, http.MethodPost, "/", `{"name":"D2","is_default":true}`),
+		"second default (update)": f.do(f.h.Update, http.MethodPut, "/", `{"name":"P","is_default":true}`, "policyId", p.ID),
+		"assign default":          f.assign("policy-default", "host", "h1"),
+		"reorder default":         f.do(f.h.Reorder, http.MethodPost, "/", `{"policy_ids":["policy-default","`+p.ID+`"]}`),
+	} {
+		if rec.Code != http.StatusConflict {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+	rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"Everything else","priority":1000000,"settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`, "policyId", "policy-default")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"is_default":true`) || !strings.Contains(rec.Body.String(), `"priority":1000000`) {
+		t.Errorf("editing the default's name and settings: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReorderPolicies(t *testing.T) {
+	f := newPoliciesFixture(t)
+	a, b, c := f.create(`{"name":"A"}`), f.create(`{"name":"B"}`), f.create(`{"name":"C"}`)
+	if rec := f.do(f.h.Reorder, http.MethodPost, "/", `{"policy_ids":["`+c.ID+`","`+a.ID+`"]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("partial reorder: %d", rec.Code)
+	}
+	if rec := f.do(f.h.Reorder, http.MethodPost, "/", `{"policy_ids":["`+c.ID+`","`+a.ID+`","`+a.ID+`"]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("duplicate in reorder: %d", rec.Code)
+	}
+	if p, _ := store.NewPoliciesStore(f.d).GetPolicy(f.ctx, a.ID); p.Priority != 10 {
+		t.Fatalf("a refused reorder changed priorities: %d", p.Priority)
+	}
+	rec := f.do(f.h.Reorder, http.MethodPost, "/", `{"policy_ids":["`+c.ID+`","`+a.ID+`","`+b.ID+`"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reorder: %d %s", rec.Code, rec.Body.String())
+	}
+	got := map[string]int32{}
+	ps := store.NewPoliciesStore(f.d)
+	for _, id := range []string{a.ID, b.ID, c.ID} {
+		p, _ := ps.GetPolicy(f.ctx, id)
+		got[p.Name] = p.Priority
+	}
+	if got["C"] != 10 || got["A"] != 20 || got["B"] != 30 {
+		t.Errorf("priorities %v", got)
+	}
+	if f.auditCount(auditEventPoliciesReordered) != 1 {
+		t.Error("reorder not audited")
+	}
+}
+
+func TestPolicyAssignments(t *testing.T) {
+	f := newPoliciesFixture(t)
+	p := f.create(`{"name":"P"}`)
+	f.host("h1")
+	f.group("g1", "h1")
+	if rec := f.assign(p.ID, "host", "nope"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown host: %d", rec.Code)
+	}
+	if rec := f.assign(p.ID, "group", "nope"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown group: %d", rec.Code)
+	}
+	if rec := f.assign("nope", "group", "g1"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown policy: %d", rec.Code)
+	}
+	if rec := f.assign(p.ID, "site", "g1"); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad target type: %d", rec.Code)
+	}
+	first := f.assign(p.ID, "group", "g1")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("assign: %d %s", first.Code, first.Body.String())
+	}
+	if again := f.assign(p.ID, "group", "g1"); again.Code != http.StatusOK {
+		t.Errorf("repeat assign: %d", again.Code)
+	}
+	if rec := f.assign(p.ID, "host", "h1"); rec.Code != http.StatusCreated {
+		t.Fatalf("assign host: %d", rec.Code)
+	}
+	rec := f.do(f.h.ListAssignments, http.MethodGet, "/", "", "policyId", p.ID)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"target_name":"g1-name"`) || !strings.Contains(rec.Body.String(), `"target_name":"h1-name"`) {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(first.Body.Bytes(), &created)
+	if rec := f.do(f.h.RemoveAssignment, http.MethodDelete, "/", "", "policyId", p.ID, "assignmentId", created.ID); rec.Code != http.StatusNoContent {
+		t.Fatalf("remove: %d", rec.Code)
+	}
+	if rec := f.do(f.h.RemoveAssignment, http.MethodDelete, "/", "", "policyId", p.ID, "assignmentId", created.ID); rec.Code != http.StatusNotFound {
+		t.Errorf("remove twice: %d", rec.Code)
+	}
+	if f.auditCount(auditEventPolicyAssignmentAdded) != 2 || f.auditCount(auditEventPolicyAssignmentRemove) != 1 {
+		t.Errorf("assignment audits %d/%d", f.auditCount(auditEventPolicyAssignmentAdded), f.auditCount(auditEventPolicyAssignmentRemove))
+	}
+}
+
+func TestHostOverridesAndEffectivePolicy(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	params := []string{"hostId", "h1"}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"reboot":{"reboot_policy":"sometimes"}}}`, params...); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "settings.reboot.reboot_policy") {
+		t.Errorf("invalid override: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{}`, params...); rec.Code != http.StatusBadRequest {
+		t.Errorf("missing settings: %d", rec.Code)
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1}}`, "hostId", "nope"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown host: %d", rec.Code)
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"reboot":{"reboot_policy":"always"}}}`, params...); rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.GetOverride, http.MethodGet, "/", "", params...); !strings.Contains(rec.Body.String(), `"reboot_policy":"always"`) {
+		t.Errorf("get: %s", rec.Body.String())
+	}
+	rec := f.do(f.h.EffectivePolicy, http.MethodGet, "/", "", params...)
+	var e policy.Effective
+	if err := json.Unmarshal(rec.Body.Bytes(), &e); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("effective: %d %s", rec.Code, rec.Body.String())
+	}
+	if e.Reboot.RebootPolicy != "always" || e.Sources["reboot.reboot_policy"].Kind != policy.SourceHost || e.Sources["schedule.trigger"].Kind != policy.SourceDefault {
+		t.Errorf("effective %+v", e)
+	}
+	if rec := f.do(f.h.EffectivePolicy, http.MethodGet, "/", "", "hostId", "nope"); rec.Code != http.StatusNotFound {
+		t.Errorf("effective of unknown host: %d", rec.Code)
+	}
+	if rec := f.do(f.h.DeleteOverride, http.MethodDelete, "/", "", params...); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d", rec.Code)
+	}
+	if rec := f.do(f.h.DeleteOverride, http.MethodDelete, "/", "", params...); rec.Code != http.StatusNotFound {
+		t.Errorf("delete twice: %d", rec.Code)
+	}
+	if f.auditCount(auditEventHostOverrideSet) != 1 || f.auditCount(auditEventHostOverrideCleared) != 1 {
+		t.Error("override changes not audited")
+	}
+}
+
+func TestUpgradeNotesRoutes(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	f.exec(`INSERT INTO policy_upgrade_notes (id, host_id, policy_name, kind) VALUES ('n1', 'h1', 'Nightly', 'multi_group')`)
+	if rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", ""); !strings.Contains(rec.Body.String(), `"id":"n1"`) {
+		t.Fatalf("list: %s", rec.Body.String())
+	}
+	if rec := f.do(f.h.AcknowledgeUpgradeNotes, http.MethodPost, "/", `{"ids":[]}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("empty ack: %d", rec.Code)
+	}
+	if rec := f.do(f.h.AcknowledgeUpgradeNotes, http.MethodPost, "/", `{"ids":["n1"]}`); !strings.Contains(rec.Body.String(), `"acknowledged":1`) {
+		t.Fatalf("ack: %s", rec.Body.String())
+	}
+	if rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", ""); strings.Contains(rec.Body.String(), "n1") {
+		t.Errorf("acknowledged note still listed: %s", rec.Body.String())
+	}
+}
+
+func TestDeletingHostsAndGroupsForgetsTheirPolicyTargets(t *testing.T) {
+	f := newPoliciesFixture(t)
+	p := f.create(`{"name":"P"}`)
+	for _, h := range []string{"h1", "h2", "h3"} {
+		f.host(h)
+	}
+	f.group("g1", "h1")
+	for _, a := range [][2]string{{"host", "h1"}, {"host", "h2"}, {"host", "h3"}, {"group", "g1"}} {
+		if rec := f.assign(p.ID, a[0], a[1]); rec.Code != http.StatusCreated {
+			t.Fatalf("assign %v: %d", a, rec.Code)
+		}
+	}
+	f.exec(`INSERT INTO coordination_rules (id, name, kind, limit_count) VALUES ('r1', 'One at a time', 'max_concurrent', 1)`)
+	f.exec(`INSERT INTO coordination_rule_targets (rule_id, target_type, target_id) VALUES ('r1', 'host', 'h1'), ('r1', 'group', 'g1'), ('r1', 'host', 'h3')`)
+	f.exec(`INSERT INTO policy_upgrade_notes (host_id, policy_name, kind) VALUES ('h1', 'P', 'multi_group')`)
+
+	count := func(sql string) int {
+		var n int
+		if err := f.d.RawQueryRow(f.ctx, sql).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	hosts := store.NewHostsStore(f.d)
+	if err := hosts.Delete(f.ctx, "h1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(`SELECT count(*) FROM policy_assignments WHERE target_id = 'h1'`) + count(`SELECT count(*) FROM coordination_rule_targets WHERE target_id = 'h1'`) + count(`SELECT count(*) FROM policy_upgrade_notes WHERE host_id = 'h1'`); n != 0 {
+		t.Errorf("rows left for a deleted host: %d", n)
+	}
+	if _, err := hosts.DeleteMany(f.ctx, []string{"h2", "h3"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(`SELECT count(*) FROM policy_assignments WHERE target_type = 'host'`) + count(`SELECT count(*) FROM coordination_rule_targets WHERE target_type = 'host'`); n != 0 {
+		t.Errorf("rows left after a bulk host delete: %d", n)
+	}
+	if err := store.NewHostGroupsStore(f.d).Delete(f.ctx, "g1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(`SELECT count(*) FROM policy_assignments`) + count(`SELECT count(*) FROM coordination_rule_targets`); n != 0 {
+		t.Errorf("rows left after a group delete: %d", n)
+	}
+}
+
+func TestTurningCVEScanningOnStartsScansOnlyForFlippedHosts(t *testing.T) {
+	f := newPoliciesFixture(t)
+	for _, h := range []string{"h1", "h2", "h3", "h4", "h5", "h6"} {
+		f.host(h)
+	}
+	f.group("g1", "h1", "h2")
+	f.group("g2", "h4")
+	on := f.create(`{"name":"On","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`)
+	expect := func(step string, want ...string) {
+		t.Helper()
+		got := f.takeStarted()
+		if len(want) == 0 {
+			if len(got) != 0 {
+				t.Errorf("%s: started %v, want nothing", step, got)
+			}
+			return
+		}
+		if len(got) != 1 || strings.Join(got[0], ",") != strings.Join(want, ",") {
+			t.Errorf("%s: started %v, want %v", step, got, want)
+		}
+	}
+
+	f.assign(on.ID, "group", "g1")
+	expect("assign a group", "h1", "h2")
+	f.assign(on.ID, "host", "h3")
+	expect("assign a host", "h3")
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"On","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true},"reboot":{"reboot_policy":"never"}}}`, "policyId", on.ID)
+	expect("true to true")
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"On","settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`, "policyId", on.ID)
+	expect("true to false")
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"On","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, "policyId", on.ID)
+	expect("false to true", "h1", "h2", "h3")
+
+	f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`, "hostId", "h1")
+	expect("override off")
+	f.do(f.h.DeleteOverride, http.MethodDelete, "/", "", "hostId", "h1")
+	expect("override removed", "h1")
+	f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, "hostId", "h6")
+	expect("override on", "h6")
+
+	off := f.create(`{"name":"Off","settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`)
+	f.assign(on.ID, "group", "g2")
+	expect("g2 gets On", "h4")
+	f.assign(off.ID, "group", "g2")
+	expect("Off is assigned but ranks below On")
+	f.do(f.h.Reorder, http.MethodPost, "/", `{"policy_ids":["`+off.ID+`","`+on.ID+`"]}`)
+	expect("Off moved first")
+	f.do(f.h.Reorder, http.MethodPost, "/", `{"policy_ids":["`+on.ID+`","`+off.ID+`"]}`)
+	expect("On moved back first", "h4")
+
+	block := f.create(`{"name":"Block","priority":1,"settings":{"version":1,"integrations":{"vuln_scanning_enabled":false}}}`)
+	f.assign(block.ID, "host", "h5")
+	expect("h5 gets Block")
+	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"integrations":{"vuln_scanning_enabled":true}}}`, "policyId", "policy-default")
+	expect("default on: only hosts that inherit it flip")
+	f.do(f.h.Delete, http.MethodDelete, "/", "", "policyId", block.ID)
+	expect("Block deleted", "h5")
+}
+
+func TestPolicyWritesGoToTheRequestContext(t *testing.T) {
+	home := pgtest.OpenEmpty(t)
+	other := pgtest.OpenEmpty(t)
+	resolver := &hostctx.DBResolver{Default: home}
+	ps := store.NewPoliciesStore(resolver)
+	h := NewPoliciesHandler(ps, policy.NewResolver(ps), store.NewAuditLogsStore(resolver))
+	req := httptest.NewRequest(http.MethodPost, "/policies", strings.NewReader(`{"name":"Other context"}`))
+	req = req.WithContext(hostctx.WithDB(req.Context(), other))
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	count := func(d *database.DB) (n int) {
+		if err := d.RawQueryRow(context.Background(), `SELECT count(*) FROM policies WHERE name = 'Other context'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if count(other) != 1 || count(home) != 0 {
+		t.Fatalf("policy landed in home=%d other=%d", count(home), count(other))
+	}
+	var audits int
+	if err := other.RawQueryRow(context.Background(), `SELECT count(*) FROM audit_logs WHERE event = 'policy_created'`).Scan(&audits); err != nil || audits != 1 {
+		t.Errorf("audit row in the request's context: %d %v", audits, err)
+	}
+}

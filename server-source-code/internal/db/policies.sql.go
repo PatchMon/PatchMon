@@ -7,6 +7,8 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const acknowledgePolicyUpgradeNotes = `-- name: AcknowledgePolicyUpgradeNotes :execrows
@@ -31,6 +33,47 @@ func (q *Queries) CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (in
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const deleteHostPolicyOverride = `-- name: DeleteHostPolicyOverride :execrows
+DELETE FROM host_policy_overrides WHERE host_id = $1
+`
+
+func (q *Queries) DeleteHostPolicyOverride(ctx context.Context, hostID string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteHostPolicyOverride, hostID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deletePolicy = `-- name: DeletePolicy :execrows
+DELETE FROM policies WHERE id = $1 AND NOT is_default
+`
+
+func (q *Queries) DeletePolicy(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePolicy, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deletePolicyAssignment = `-- name: DeletePolicyAssignment :execrows
+DELETE FROM policy_assignments WHERE id = $1 AND policy_id = $2
+`
+
+type DeletePolicyAssignmentParams struct {
+	ID       string `json:"id"`
+	PolicyID string `json:"policy_id"`
+}
+
+func (q *Queries) DeletePolicyAssignment(ctx context.Context, arg DeletePolicyAssignmentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePolicyAssignment, arg.ID, arg.PolicyID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getAssignedPolicyForHost = `-- name: GetAssignedPolicyForHost :one
@@ -113,6 +156,68 @@ func (q *Queries) GetHostPolicyOverride(ctx context.Context, hostID string) (Hos
 	return i, err
 }
 
+const getPolicy = `-- name: GetPolicy :one
+SELECT id, name, description, priority, is_default, settings, created_at, updated_at FROM policies WHERE id = $1
+`
+
+func (q *Queries) GetPolicy(ctx context.Context, id string) (Policy, error) {
+	row := q.db.QueryRow(ctx, getPolicy, id)
+	var i Policy
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.Priority,
+		&i.IsDefault,
+		&i.Settings,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPolicyAssignment = `-- name: GetPolicyAssignment :one
+SELECT id, policy_id, target_type, target_id, created_at FROM policy_assignments WHERE id = $1 AND policy_id = $2
+`
+
+type GetPolicyAssignmentParams struct {
+	ID       string `json:"id"`
+	PolicyID string `json:"policy_id"`
+}
+
+func (q *Queries) GetPolicyAssignment(ctx context.Context, arg GetPolicyAssignmentParams) (PolicyAssignment, error) {
+	row := q.db.QueryRow(ctx, getPolicyAssignment, arg.ID, arg.PolicyID)
+	var i PolicyAssignment
+	err := row.Scan(
+		&i.ID,
+		&i.PolicyID,
+		&i.TargetType,
+		&i.TargetID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getPolicyForUpdate = `-- name: GetPolicyForUpdate :one
+SELECT id, name, description, priority, is_default, settings, created_at, updated_at FROM policies WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetPolicyForUpdate(ctx context.Context, id string) (Policy, error) {
+	row := q.db.QueryRow(ctx, getPolicyForUpdate, id)
+	var i Policy
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.Priority,
+		&i.IsDefault,
+		&i.Settings,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getPolicySettings = `-- name: GetPolicySettings :one
 SELECT id, name, is_default, settings FROM policies WHERE id = $1
 `
@@ -134,6 +239,248 @@ func (q *Queries) GetPolicySettings(ctx context.Context, id string) (GetPolicySe
 		&i.Settings,
 	)
 	return i, err
+}
+
+const hostExists = `-- name: HostExists :one
+SELECT EXISTS (SELECT 1 FROM hosts WHERE id = $1)::BOOLEAN
+`
+
+func (q *Queries) HostExists(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostExists, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hostGroupExists = `-- name: HostGroupExists :one
+SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = $1)::BOOLEAN
+`
+
+func (q *Queries) HostGroupExists(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostGroupExists, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const insertPolicy = `-- name: InsertPolicy :exec
+INSERT INTO policies (id, name, description, priority, is_default, settings)
+VALUES ($1, $2, $3, $4, false, $5)
+`
+
+type InsertPolicyParams struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+	Priority    int32   `json:"priority"`
+	Settings    []byte  `json:"settings"`
+}
+
+func (q *Queries) InsertPolicy(ctx context.Context, arg InsertPolicyParams) error {
+	_, err := q.db.Exec(ctx, insertPolicy,
+		arg.ID,
+		arg.Name,
+		arg.Description,
+		arg.Priority,
+		arg.Settings,
+	)
+	return err
+}
+
+const insertPolicyAssignment = `-- name: InsertPolicyAssignment :one
+INSERT INTO policy_assignments (policy_id, target_type, target_id)
+VALUES ($1, $2, $3)
+ON CONFLICT (target_type, target_id, policy_id) DO UPDATE SET target_id = EXCLUDED.target_id
+RETURNING id, (xmax = 0)::BOOLEAN AS created
+`
+
+type InsertPolicyAssignmentParams struct {
+	PolicyID   string `json:"policy_id"`
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+}
+
+type InsertPolicyAssignmentRow struct {
+	ID      string `json:"id"`
+	Created bool   `json:"created"`
+}
+
+func (q *Queries) InsertPolicyAssignment(ctx context.Context, arg InsertPolicyAssignmentParams) (InsertPolicyAssignmentRow, error) {
+	row := q.db.QueryRow(ctx, insertPolicyAssignment, arg.PolicyID, arg.TargetType, arg.TargetID)
+	var i InsertPolicyAssignmentRow
+	err := row.Scan(&i.ID, &i.Created)
+	return i, err
+}
+
+const listAllHostIDs = `-- name: ListAllHostIDs :many
+SELECT id FROM hosts
+`
+
+func (q *Queries) ListAllHostIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAllHostIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHostIDsForPolicies = `-- name: ListHostIDsForPolicies :many
+SELECT DISTINCT h.id
+FROM policy_assignments pa
+JOIN hosts h ON (pa.target_type = 'host' AND h.id = pa.target_id)
+             OR (pa.target_type = 'group' AND h.id IN (SELECT m.host_id FROM host_group_memberships m WHERE m.host_group_id = pa.target_id))
+WHERE pa.policy_id = ANY($1::TEXT[])
+`
+
+func (q *Queries) ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listHostIDsForPolicies, policyIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHostIDsInGroup = `-- name: ListHostIDsInGroup :many
+SELECT host_id FROM host_group_memberships WHERE host_group_id = $1
+`
+
+func (q *Queries) ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listHostIDsInGroup, hostGroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host_id string
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPolicies = `-- name: ListPolicies :many
+SELECT p.id, p.name, p.description, p.priority, p.is_default, p.settings, p.created_at, p.updated_at,
+       (SELECT count(*) FROM policy_assignments pa WHERE pa.policy_id = p.id)::INTEGER AS assignment_count
+FROM policies p
+ORDER BY p.is_default, p.priority, p.created_at, p.id
+`
+
+type ListPoliciesRow struct {
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Description     *string          `json:"description"`
+	Priority        int32            `json:"priority"`
+	IsDefault       bool             `json:"is_default"`
+	Settings        []byte           `json:"settings"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
+	AssignmentCount int32            `json:"assignment_count"`
+}
+
+func (q *Queries) ListPolicies(ctx context.Context) ([]ListPoliciesRow, error) {
+	rows, err := q.db.Query(ctx, listPolicies)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPoliciesRow
+	for rows.Next() {
+		var i ListPoliciesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.Priority,
+			&i.IsDefault,
+			&i.Settings,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.AssignmentCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPolicyAssignments = `-- name: ListPolicyAssignments :many
+SELECT pa.id, pa.policy_id, pa.target_type, pa.target_id, pa.created_at,
+       COALESCE(g.name, h.friendly_name, '')::TEXT AS target_name
+FROM policy_assignments pa
+LEFT JOIN host_groups g ON pa.target_type = 'group' AND g.id = pa.target_id
+LEFT JOIN hosts h ON pa.target_type = 'host' AND h.id = pa.target_id
+WHERE pa.policy_id = $1
+ORDER BY pa.target_type, target_name, pa.target_id
+`
+
+type ListPolicyAssignmentsRow struct {
+	ID         string           `json:"id"`
+	PolicyID   string           `json:"policy_id"`
+	TargetType string           `json:"target_type"`
+	TargetID   string           `json:"target_id"`
+	CreatedAt  pgtype.Timestamp `json:"created_at"`
+	TargetName string           `json:"target_name"`
+}
+
+func (q *Queries) ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyAssignments, policyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyAssignmentsRow
+	for rows.Next() {
+		var i ListPolicyAssignmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PolicyID,
+			&i.TargetType,
+			&i.TargetID,
+			&i.CreatedAt,
+			&i.TargetName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
@@ -167,6 +514,75 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]P
 		return nil, err
 	}
 	return items, nil
+}
+
+const nextPolicyPriority = `-- name: NextPolicyPriority :one
+SELECT (COALESCE(MAX(priority), 0) + 10)::INTEGER FROM policies WHERE NOT is_default
+`
+
+func (q *Queries) NextPolicyPriority(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, nextPolicyPriority)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const setPolicyPriority = `-- name: SetPolicyPriority :execrows
+UPDATE policies SET priority = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND NOT is_default
+`
+
+type SetPolicyPriorityParams struct {
+	Priority int32  `json:"priority"`
+	ID       string `json:"id"`
+}
+
+func (q *Queries) SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPolicyPriority, arg.Priority, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updatePolicy = `-- name: UpdatePolicy :exec
+UPDATE policies SET name = $1, description = $2, priority = $3, settings = $4,
+       updated_at = CURRENT_TIMESTAMP
+WHERE id = $5
+`
+
+type UpdatePolicyParams struct {
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+	Priority    int32   `json:"priority"`
+	Settings    []byte  `json:"settings"`
+	ID          string  `json:"id"`
+}
+
+func (q *Queries) UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) error {
+	_, err := q.db.Exec(ctx, updatePolicy,
+		arg.Name,
+		arg.Description,
+		arg.Priority,
+		arg.Settings,
+		arg.ID,
+	)
+	return err
+}
+
+const upsertHostPolicyOverride = `-- name: UpsertHostPolicyOverride :exec
+INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
+VALUES ($1, $2, false, CURRENT_TIMESTAMP)
+ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP
+`
+
+type UpsertHostPolicyOverrideParams struct {
+	HostID   string `json:"host_id"`
+	Settings []byte `json:"settings"`
+}
+
+func (q *Queries) UpsertHostPolicyOverride(ctx context.Context, arg UpsertHostPolicyOverrideParams) error {
+	_, err := q.db.Exec(ctx, upsertHostPolicyOverride, arg.HostID, arg.Settings)
+	return err
 }
 
 const vulnScanningEnabledForHosts = `-- name: VulnScanningEnabledForHosts :many

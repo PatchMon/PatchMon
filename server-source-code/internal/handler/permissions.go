@@ -53,6 +53,7 @@ func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 			"can_manage_billing":         p.CanManageBilling,
 			"can_manage_license":         p.CanManageLicense,
 			"can_reboot_hosts":           p.CanRebootHosts,
+			"can_manage_policies":        p.CanManagePolicies,
 			"created_at":                 p.CreatedAt,
 			"updated_at":                 p.UpdatedAt,
 		}
@@ -112,6 +113,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanManageBilling        *bool `json:"can_manage_billing"`
 		CanManageLicense        *bool `json:"can_manage_license"`
 		CanRebootHosts          *bool `json:"can_reboot_hosts"`
+		CanManagePolicies       *bool `json:"can_manage_policies"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -147,6 +149,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanManageBilling:        boolVal(req.CanManageBilling),
 		CanManageLicense:        boolVal(req.CanManageLicense),
 		CanRebootHosts:          boolVal(req.CanRebootHosts),
+		CanManagePolicies:       boolVal(req.CanManagePolicies),
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	if !roleCovers(r.Context(), h.permissions, callerRole, role) {
@@ -230,6 +233,7 @@ func roleToResponse(p *models.RolePermission) map[string]interface{} {
 		"can_manage_billing":         p.CanManageBilling,
 		"can_manage_license":         p.CanManageLicense,
 		"can_reboot_hosts":           p.CanRebootHosts,
+		"can_manage_policies":        p.CanManagePolicies,
 		"created_at":                 p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -274,6 +278,7 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 		"can_manage_billing":         p.CanManageBilling,
 		"can_manage_license":         p.CanManageLicense,
 		"can_reboot_hosts":           p.CanRebootHosts,
+		"can_manage_policies":        p.CanManagePolicies,
 	})
 }
 
@@ -287,8 +292,9 @@ func fullPermissions() map[string]bool {
 		"can_manage_patching": true, "can_manage_compliance": true,
 		"can_manage_docker": true, "can_manage_alerts": true,
 		"can_manage_automation": true, "can_use_remote_access": true,
-		"can_manage_billing": true,
-		"can_manage_license": true,
-		"can_reboot_hosts":   true,
+		"can_manage_billing":  true,
+		"can_manage_license":  true,
+		"can_reboot_hosts":    true,
+		"can_manage_policies": true,
 	}
 }

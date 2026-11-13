@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     can_manage_billing BOOLEAN NOT NULL DEFAULT false,
     can_manage_license BOOLEAN NOT NULL DEFAULT false,
     can_reboot_hosts BOOLEAN NOT NULL DEFAULT false,
+    can_manage_policies BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
 );

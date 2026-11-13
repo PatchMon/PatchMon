@@ -94,6 +94,8 @@ func hasPermission(p *models.RolePermission, perm string) bool {
 		return p.CanManageLicense
 	case "can_reboot_hosts":
 		return p.CanRebootHosts
+	case "can_manage_policies":
+		return p.CanManagePolicies
 	default:
 		return false
 	}

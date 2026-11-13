@@ -14,6 +14,7 @@ import {
 	PackageSearch,
 	PencilRuler,
 	RotateCcw,
+	ScrollText,
 	Send,
 	Server,
 	Settings,
@@ -113,6 +114,13 @@ export const PERMISSION_GROUPS = [
 				label: "Manage Patching",
 				description: "Trigger patches, approve runs, manage patch policies",
 				icon: Wrench,
+			},
+			{
+				key: "can_manage_policies",
+				label: "Manage Policies",
+				description:
+					"Create, edit, reorder and assign host policies, and set per-host overrides",
+				icon: ScrollText,
 			},
 			{
 				key: "can_reboot_hosts",

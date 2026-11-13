@@ -1,0 +1,614 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/go-chi/chi/v5"
+)
+
+const (
+	maxPolicyBody        = 256 << 10
+	maxPolicyName        = 100
+	maxPolicyDescription = 1000
+	maxPolicyPriority    = 1000000
+)
+
+// Audit events for policy changes.
+const (
+	auditEventPolicyCreated          = "policy_created"
+	auditEventPolicyUpdated          = "policy_updated"
+	auditEventPolicyDeleted          = "policy_deleted"
+	auditEventPoliciesReordered      = "policies_reordered"
+	auditEventPolicyAssignmentAdded  = "policy_assignment_added"
+	auditEventPolicyAssignmentRemove = "policy_assignment_removed"
+	auditEventHostOverrideSet        = "host_policy_override_set"
+	auditEventHostOverrideCleared    = "host_policy_override_cleared"
+	auditEventUpgradeNotesAcked      = "policy_upgrade_notes_acknowledged"
+)
+
+// VulnScanStarter sends vuln_scan to hosts of the request's context whose CVE scanning was just turned on.
+type VulnScanStarter func(ctx context.Context, hostIDs []string)
+
+// PoliciesHandler serves /policies and the per-host policy routes.
+type PoliciesHandler struct {
+	store     *store.PoliciesStore
+	resolver  *policy.Resolver
+	audit     *store.AuditLogsStore
+	startScan VulnScanStarter
+}
+
+// NewPoliciesHandler creates a policies handler.
+func NewPoliciesHandler(s *store.PoliciesStore, r *policy.Resolver, audit *store.AuditLogsStore) *PoliciesHandler {
+	return &PoliciesHandler{store: s, resolver: r, audit: audit}
+}
+
+// WithVulnScanStarter sets what starts a CVE scan on hosts whose scanning a change turned on.
+func (h *PoliciesHandler) WithVulnScanStarter(f VulnScanStarter) *PoliciesHandler {
+	h.startScan = f
+	return h
+}
+
+type policyResponse struct {
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	Description     *string         `json:"description"`
+	Priority        int32           `json:"priority"`
+	IsDefault       bool            `json:"is_default"`
+	Settings        json.RawMessage `json:"settings"`
+	AssignmentCount *int32          `json:"assignment_count,omitempty"`
+	CreatedAt       *time.Time      `json:"created_at"`
+	UpdatedAt       *time.Time      `json:"updated_at"`
+}
+
+func policyJSON(p *db.Policy) policyResponse {
+	return policyResponse{ID: p.ID, Name: p.Name, Description: p.Description, Priority: p.Priority, IsDefault: p.IsDefault,
+		Settings: settingsJSON(p.Settings), CreatedAt: tsPtr(p.CreatedAt.Time, p.CreatedAt.Valid), UpdatedAt: tsPtr(p.UpdatedAt.Time, p.UpdatedAt.Valid)}
+}
+
+func settingsJSON(raw []byte) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	return json.RawMessage(raw)
+}
+
+func tsPtr(t time.Time, ok bool) *time.Time {
+	if !ok {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+type policyBody struct {
+	Name        *string         `json:"name"`
+	Description *string         `json:"description"`
+	Priority    *int32          `json:"priority"`
+	IsDefault   *bool           `json:"is_default"`
+	Settings    json.RawMessage `json:"settings"`
+}
+
+func writeValidation(w http.ResponseWriter, fields []policy.FieldError) {
+	JSON(w, http.StatusBadRequest, map[string]any{"error": "Invalid policy", "fields": fields})
+}
+
+func decodeLimited(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxPolicyBody)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		Error(w, http.StatusBadRequest, "Invalid JSON body")
+		return false
+	}
+	return true
+}
+
+// policyInput validates a create or update body; the settings go through policy.ParseForWrite then Marshal.
+func policyInput(b policyBody) (store.PolicyInput, []policy.FieldError) {
+	var errs []policy.FieldError
+	in := store.PolicyInput{Priority: b.Priority, IsDefault: b.IsDefault}
+	if b.Name == nil || strings.TrimSpace(*b.Name) == "" {
+		errs = append(errs, policy.FieldError{Field: "name", Message: "is required"})
+	} else if n := strings.TrimSpace(*b.Name); utf8.RuneCountInString(n) > maxPolicyName {
+		errs = append(errs, policy.FieldError{Field: "name", Message: "must be at most 100 characters"})
+	} else {
+		in.Name = n
+	}
+	if b.Description != nil {
+		d := strings.TrimSpace(*b.Description)
+		if utf8.RuneCountInString(d) > maxPolicyDescription {
+			errs = append(errs, policy.FieldError{Field: "description", Message: "must be at most 1000 characters"})
+		} else if d != "" {
+			in.Description = &d
+		}
+	}
+	if b.Priority != nil && (*b.Priority < 0 || *b.Priority > maxPolicyPriority) {
+		errs = append(errs, policy.FieldError{Field: "priority", Message: "must be between 0 and 1000000"})
+	}
+	raw := []byte(b.Settings)
+	if len(raw) == 0 {
+		raw = []byte(`{"version":1}`)
+	}
+	s, err := policy.ParseForWrite(raw)
+	var v *policy.ValidationError
+	switch {
+	case errors.As(err, &v):
+		for _, f := range v.Fields {
+			if f.Field == "" {
+				f.Field = "settings"
+			} else {
+				f.Field = "settings." + f.Field
+			}
+			errs = append(errs, f)
+		}
+	case err != nil:
+		errs = append(errs, policy.FieldError{Field: "settings", Message: err.Error()})
+	default:
+		if in.Settings, err = s.Marshal(); err != nil {
+			errs = append(errs, policy.FieldError{Field: "settings", Message: err.Error()})
+		}
+	}
+	return in, errs
+}
+
+func (h *PoliciesHandler) writeStoreError(w http.ResponseWriter, err error) {
+	var def *store.DefaultPolicyError
+	switch {
+	case errors.As(err, &def):
+		Error(w, http.StatusConflict, def.Reason)
+	case errors.Is(err, store.ErrPolicyNotFound):
+		Error(w, http.StatusNotFound, "Policy not found")
+	case errors.Is(err, store.ErrPolicyTargetNotFound):
+		Error(w, http.StatusNotFound, "Host or host group not found")
+	case errors.Is(err, store.ErrPolicyHostNotFound):
+		Error(w, http.StatusNotFound, "Host not found")
+	case errors.Is(err, store.ErrReorderSet):
+		Error(w, http.StatusBadRequest, "List every policy except the default exactly once")
+	default:
+		slog.Error("policies: store error", "error", err)
+		Error(w, http.StatusInternalServerError, "Policy change failed")
+	}
+}
+
+func (h *PoliciesHandler) record(r *http.Request, event string, meta map[string]any) {
+	if h.audit == nil {
+		return
+	}
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	if err := h.audit.Record(r.Context(), newAuditEntry(r, event, actor, "", true, meta)); err != nil {
+		slog.Warn("policies: audit write failed", "event", event, "error", err)
+	}
+}
+
+// vulnBefore records CVE scanning for hosts a change may affect; nil means unknown, so nothing is started.
+func (h *PoliciesHandler) vulnBefore(ctx context.Context, hostIDs []string) map[string]bool {
+	if h.startScan == nil || h.resolver == nil || len(hostIDs) == 0 {
+		return nil
+	}
+	m, err := h.resolver.VulnScanningEnabledFor(ctx, hostIDs)
+	if err != nil {
+		slog.Warn("policies: could not read CVE scanning before a change", "error", err)
+		return nil
+	}
+	return m
+}
+
+// startNewlyEnabledScans sends vuln_scan to the hosts whose CVE scanning went from off to on.
+func (h *PoliciesHandler) startNewlyEnabledScans(ctx context.Context, before map[string]bool) {
+	if before == nil {
+		return
+	}
+	ids := make([]string, 0, len(before))
+	for id := range before {
+		ids = append(ids, id)
+	}
+	after, err := h.resolver.VulnScanningEnabledFor(ctx, ids)
+	if err != nil {
+		slog.Warn("policies: could not read CVE scanning after a change", "error", err)
+		return
+	}
+	var flipped []string
+	for _, id := range ids {
+		if !before[id] && after[id] {
+			flipped = append(flipped, id)
+		}
+	}
+	if len(flipped) > 0 {
+		h.startScan(ctx, flipped)
+	}
+}
+
+func (h *PoliciesHandler) hostsForPolicy(ctx context.Context, p *db.Policy) []string {
+	if h.startScan == nil {
+		return nil
+	}
+	var ids []string
+	var err error
+	if p.IsDefault {
+		ids, err = h.store.AllHostIDs(ctx)
+	} else {
+		ids, err = h.store.HostIDsForPolicies(ctx, []string{p.ID})
+	}
+	if err != nil {
+		slog.Warn("policies: could not list hosts for a policy", "policy_id", p.ID, "error", err)
+		return nil
+	}
+	return ids
+}
+
+// List handles GET /policies.
+func (h *PoliciesHandler) List(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.store.ListPolicies(r.Context())
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	out := make([]policyResponse, 0, len(rows))
+	for _, row := range rows {
+		count := row.AssignmentCount
+		p := db.Policy{ID: row.ID, Name: row.Name, Description: row.Description, Priority: row.Priority, IsDefault: row.IsDefault,
+			Settings: row.Settings, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+		resp := policyJSON(&p)
+		resp.AssignmentCount = &count
+		out = append(out, resp)
+	}
+	JSON(w, http.StatusOK, map[string]any{"policies": out})
+}
+
+// Get handles GET /policies/{policyId}.
+func (h *PoliciesHandler) Get(w http.ResponseWriter, r *http.Request) {
+	p, err := h.store.GetPolicy(r.Context(), chi.URLParam(r, "policyId"))
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if p == nil {
+		Error(w, http.StatusNotFound, "Policy not found")
+		return
+	}
+	JSON(w, http.StatusOK, policyJSON(p))
+}
+
+// Create handles POST /policies.
+func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
+	var b policyBody
+	if !decodeLimited(w, r, &b) {
+		return
+	}
+	in, errs := policyInput(b)
+	if len(errs) > 0 {
+		writeValidation(w, errs)
+		return
+	}
+	p, err := h.store.CreatePolicy(r.Context(), in)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	h.record(r, auditEventPolicyCreated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority})
+	JSON(w, http.StatusCreated, policyJSON(p))
+}
+
+// Update handles PUT /policies/{policyId}: name, description, priority and settings are replaced.
+func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "policyId")
+	var b policyBody
+	if !decodeLimited(w, r, &b) {
+		return
+	}
+	in, errs := policyInput(b)
+	if len(errs) > 0 {
+		writeValidation(w, errs)
+		return
+	}
+	cur, err := h.store.GetPolicy(r.Context(), id)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if cur == nil {
+		Error(w, http.StatusNotFound, "Policy not found")
+		return
+	}
+	before := h.vulnBefore(r.Context(), h.hostsForPolicy(r.Context(), cur))
+	p, err := h.store.UpdatePolicy(r.Context(), id, in)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	h.startNewlyEnabledScans(r.Context(), before)
+	h.record(r, auditEventPolicyUpdated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority})
+	JSON(w, http.StatusOK, policyJSON(p))
+}
+
+// Delete handles DELETE /policies/{policyId}.
+func (h *PoliciesHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "policyId")
+	cur, err := h.store.GetPolicy(r.Context(), id)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if cur == nil {
+		Error(w, http.StatusNotFound, "Policy not found")
+		return
+	}
+	var before map[string]bool
+	if !cur.IsDefault {
+		before = h.vulnBefore(r.Context(), h.hostsForPolicy(r.Context(), cur))
+	}
+	if err := h.store.DeletePolicy(r.Context(), id); err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	h.startNewlyEnabledScans(r.Context(), before)
+	h.record(r, auditEventPolicyDeleted, map[string]any{"policy_id": cur.ID, "name": cur.Name})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Reorder handles POST /policies/reorder with {"policy_ids": [...]}, highest precedence first.
+func (h *PoliciesHandler) Reorder(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		PolicyIDs []string `json:"policy_ids"`
+	}
+	if !decodeLimited(w, r, &b) {
+		return
+	}
+	var before map[string]bool
+	if h.startScan != nil {
+		ids, err := h.store.HostIDsForPolicies(r.Context(), b.PolicyIDs)
+		if err == nil {
+			before = h.vulnBefore(r.Context(), ids)
+		}
+	}
+	if err := h.store.ReorderPolicies(r.Context(), b.PolicyIDs); err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	h.startNewlyEnabledScans(r.Context(), before)
+	h.record(r, auditEventPoliciesReordered, map[string]any{"policy_ids": b.PolicyIDs})
+	h.List(w, r)
+}
+
+// ListAssignments handles GET /policies/{policyId}/assignments.
+func (h *PoliciesHandler) ListAssignments(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.store.ListAssignments(r.Context(), chi.URLParam(r, "policyId"))
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, a := range rows {
+		out = append(out, map[string]any{"id": a.ID, "target_type": a.TargetType, "target_id": a.TargetID, "target_name": a.TargetName,
+			"created_at": tsPtr(a.CreatedAt.Time, a.CreatedAt.Valid)})
+	}
+	JSON(w, http.StatusOK, map[string]any{"assignments": out})
+}
+
+func (h *PoliciesHandler) targetHosts(ctx context.Context, targetType, targetID string) []string {
+	if h.startScan == nil {
+		return nil
+	}
+	if targetType == "host" {
+		return []string{targetID}
+	}
+	ids, err := h.store.HostIDsInGroup(ctx, targetID)
+	if err != nil {
+		slog.Warn("policies: could not list group members", "group_id", targetID, "error", err)
+		return nil
+	}
+	return ids
+}
+
+// AddAssignment handles POST /policies/{policyId}/assignments with {"target_type": "group"|"host", "target_id": "..."}.
+func (h *PoliciesHandler) AddAssignment(w http.ResponseWriter, r *http.Request) {
+	policyID := chi.URLParam(r, "policyId")
+	var b struct {
+		TargetType string `json:"target_type"`
+		TargetID   string `json:"target_id"`
+	}
+	if !decodeLimited(w, r, &b) {
+		return
+	}
+	var errs []policy.FieldError
+	if b.TargetType != "group" && b.TargetType != "host" {
+		errs = append(errs, policy.FieldError{Field: "target_type", Message: "must be group or host"})
+	}
+	if strings.TrimSpace(b.TargetID) == "" {
+		errs = append(errs, policy.FieldError{Field: "target_id", Message: "is required"})
+	}
+	if len(errs) > 0 {
+		writeValidation(w, errs)
+		return
+	}
+	before := h.vulnBefore(r.Context(), h.targetHosts(r.Context(), b.TargetType, b.TargetID))
+	id, created, err := h.store.AddAssignment(r.Context(), policyID, b.TargetType, b.TargetID)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	h.startNewlyEnabledScans(r.Context(), before)
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+		h.record(r, auditEventPolicyAssignmentAdded, map[string]any{"policy_id": policyID, "target_type": b.TargetType, "target_id": b.TargetID})
+	}
+	JSON(w, status, map[string]any{"id": id, "policy_id": policyID, "target_type": b.TargetType, "target_id": b.TargetID})
+}
+
+// RemoveAssignment handles DELETE /policies/{policyId}/assignments/{assignmentId}.
+func (h *PoliciesHandler) RemoveAssignment(w http.ResponseWriter, r *http.Request) {
+	policyID, id := chi.URLParam(r, "policyId"), chi.URLParam(r, "assignmentId")
+	a, err := h.store.GetAssignment(r.Context(), policyID, id)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if a == nil {
+		Error(w, http.StatusNotFound, "Assignment not found")
+		return
+	}
+	before := h.vulnBefore(r.Context(), h.targetHosts(r.Context(), a.TargetType, a.TargetID))
+	if err := h.store.RemoveAssignment(r.Context(), policyID, id); err != nil {
+		if errors.Is(err, store.ErrPolicyNotFound) {
+			Error(w, http.StatusNotFound, "Assignment not found")
+			return
+		}
+		h.writeStoreError(w, err)
+		return
+	}
+	h.startNewlyEnabledScans(r.Context(), before)
+	h.record(r, auditEventPolicyAssignmentRemove, map[string]any{"policy_id": policyID, "target_type": a.TargetType, "target_id": a.TargetID})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// GetOverride handles GET /hosts/{hostId}/policy-override.
+func (h *PoliciesHandler) GetOverride(w http.ResponseWriter, r *http.Request) {
+	hostID := chi.URLParam(r, "hostId")
+	ok, err := h.store.HostExists(r.Context(), hostID)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if !ok {
+		Error(w, http.StatusNotFound, "Host not found")
+		return
+	}
+	ov, err := h.store.HostOverride(r.Context(), hostID)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if ov == nil {
+		JSON(w, http.StatusOK, map[string]any{"host_id": hostID, "settings": json.RawMessage(`{"version":1}`), "updated_at": nil})
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"host_id": hostID, "settings": settingsJSON(ov.Settings), "updated_at": tsPtr(ov.UpdatedAt.Time, ov.UpdatedAt.Valid)})
+}
+
+// PutOverride handles PUT /hosts/{hostId}/policy-override with {"settings": {...}}; it replaces the whole override.
+func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
+	hostID := chi.URLParam(r, "hostId")
+	var b struct {
+		Settings json.RawMessage `json:"settings"`
+	}
+	if !decodeLimited(w, r, &b) {
+		return
+	}
+	if len(b.Settings) == 0 {
+		writeValidation(w, []policy.FieldError{{Field: "settings", Message: "is required"}})
+		return
+	}
+	s, err := policy.ParseForWrite(b.Settings)
+	if err != nil {
+		var v *policy.ValidationError
+		if errors.As(err, &v) {
+			fields := make([]policy.FieldError, 0, len(v.Fields))
+			for _, f := range v.Fields {
+				if f.Field == "" {
+					f.Field = "settings"
+				} else {
+					f.Field = "settings." + f.Field
+				}
+				fields = append(fields, f)
+			}
+			writeValidation(w, fields)
+			return
+		}
+		writeValidation(w, []policy.FieldError{{Field: "settings", Message: err.Error()}})
+		return
+	}
+	raw, err := s.Marshal()
+	if err != nil {
+		writeValidation(w, []policy.FieldError{{Field: "settings", Message: err.Error()}})
+		return
+	}
+	before := h.vulnBefore(r.Context(), []string{hostID})
+	if err := h.store.SetHostOverride(r.Context(), hostID, raw); err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	h.startNewlyEnabledScans(r.Context(), before)
+	h.record(r, auditEventHostOverrideSet, map[string]any{"host_id": hostID})
+	JSON(w, http.StatusOK, map[string]any{"host_id": hostID, "settings": json.RawMessage(raw)})
+}
+
+// DeleteOverride handles DELETE /hosts/{hostId}/policy-override.
+func (h *PoliciesHandler) DeleteOverride(w http.ResponseWriter, r *http.Request) {
+	hostID := chi.URLParam(r, "hostId")
+	before := h.vulnBefore(r.Context(), []string{hostID})
+	removed, err := h.store.DeleteHostOverride(r.Context(), hostID)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if !removed {
+		Error(w, http.StatusNotFound, "Host has no policy override")
+		return
+	}
+	h.startNewlyEnabledScans(r.Context(), before)
+	h.record(r, auditEventHostOverrideCleared, map[string]any{"host_id": hostID})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// EffectivePolicy handles GET /hosts/{hostId}/effective-policy.
+func (h *PoliciesHandler) EffectivePolicy(w http.ResponseWriter, r *http.Request) {
+	e, err := h.resolver.ForHost(r.Context(), chi.URLParam(r, "hostId"))
+	if errors.Is(err, policy.ErrHostNotFound) {
+		Error(w, http.StatusNotFound, "Host not found")
+		return
+	}
+	if err != nil {
+		slog.Error("policies: resolve failed", "error", err)
+		Error(w, http.StatusInternalServerError, "Could not resolve the host's policy")
+		return
+	}
+	JSON(w, http.StatusOK, e)
+}
+
+// ListUpgradeNotes handles GET /policies/upgrade-notes.
+func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Request) {
+	notes, err := h.store.UnacknowledgedUpgradeNotes(r.Context())
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(notes))
+	for _, n := range notes {
+		out = append(out, map[string]any{"id": n.ID, "host_id": n.HostID, "policy_id": n.PolicyID, "policy_name": n.PolicyName,
+			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
+	}
+	JSON(w, http.StatusOK, map[string]any{"notes": out})
+}
+
+// AcknowledgeUpgradeNotes handles POST /policies/upgrade-notes/acknowledge with {"ids": [...]}.
+func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		IDs []string `json:"ids"`
+	}
+	if !decodeLimited(w, r, &b) {
+		return
+	}
+	if len(b.IDs) == 0 || len(b.IDs) > 10000 {
+		writeValidation(w, []policy.FieldError{{Field: "ids", Message: "must list between 1 and 10000 note IDs"}})
+		return
+	}
+	n, err := h.store.AcknowledgeUpgradeNotes(r.Context(), b.IDs)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if n > 0 {
+		h.record(r, auditEventUpgradeNotesAcked, map[string]any{"count": n})
+	}
+	JSON(w, http.StatusOK, map[string]any{"acknowledged": n})
+}

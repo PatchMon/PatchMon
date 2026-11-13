@@ -233,7 +233,7 @@ Users also get a one-click button to create an auto-enrolment-style API token sc
 The Roles editor is where custom roles are authored. A role is a named bundle of permission flags:
 
 - `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`
-- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
+- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_policies`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
 - `can_use_remote_access` (SSH terminal and RDP)
 
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
@@ -1624,6 +1624,8 @@ Patching uses two RBAC permissions:
 | Trigger a run, approve, retry validation, stop, delete a run | `can_manage_patching` | `POST /patching/trigger`, `POST /patching/runs/{id}/approve`, etc. |
 | View policies | `can_view_hosts` | `GET /patching/policies` |
 | Create, edit, delete policies and policy assignments / exclusions | `can_manage_patching` | `POST/PUT/DELETE /patching/policies/*` |
+| View host policies, a host's override and its effective policy | `can_view_hosts` | `GET /policies/*`, `GET /hosts/{id}/policy-override`, `GET /hosts/{id}/effective-policy` |
+| Create, edit, reorder, delete and assign host policies, set host overrides | `can_manage_policies` | `POST/PUT/DELETE /policies/*`, `PUT/DELETE /hosts/{id}/policy-override` |
 | Reboot a host, reboot several hosts, cancel a queued reboot | `can_reboot_hosts` | `POST /hosts/{id}/reboot`, `POST /hosts/bulk/reboot`, `POST /hosts/reboots/{id}/cancel` |
 | See a host's reboot history | `can_view_hosts` | `GET /hosts/{id}/reboots` |
 
@@ -2625,6 +2627,33 @@ Create a `Delayed 30min` policy with `patch_delay_type=delayed`, `delay_minutes=
 - [Running a Patch](#running-a-patch): the Patch Wizard flow, including the Timing step that reads the effective policy.
 - [Patch History and Live Logs](#patch-history-and-live-logs): reading run history, including the policy snapshot shown on each run.
 - Hosts and Groups: managing host groups, which are the usual unit of policy assignment.
+
+---
+
+### Host Policies {#host-policies}
+
+Host Policies (PatchMon PRO) are replacing the patch policies above. A host policy holds a patch schedule, reboot behaviour, package manager options and integration settings (Docker, compliance and CVE scanning) in one place. The web interface for them is still being built; until it ships, they are managed through the API below, and the patch policies above keep working as they do today. When you upgrade, every patch policy is copied into a host policy with the same name, timing and assignments.
+
+**How a host's policy is worked out.** Each setting comes from the first of these that sets it: the host's own override, a policy assigned directly to the host, the policy with the lowest priority number among the host's groups (the oldest wins a tie), then the **Default** policy. Settings are never mixed between two group policies. Whatever a policy says, a setting the host's `policy.yaml` forbids stays off.
+
+**Permissions.** Reading needs `can_view_hosts`; every change needs `can_manage_policies`.
+
+**API.** All routes are under `/api/v1` and use a signed-in session.
+
+| Route | What it does |
+|---|---|
+| `GET /policies` | Every policy, the Default last, the rest by priority |
+| `POST /policies` | Create a policy: `name` (required), `description`, `priority` and `settings`. Without a priority it goes after all the others (the highest priority so far plus 10) |
+| `GET /policies/{id}`, `PUT /policies/{id}`, `DELETE /policies/{id}` | Read, replace or delete one policy |
+| `POST /policies/reorder` | Body `{"policy_ids": [...]}`: every policy except the Default, highest precedence first. Priorities become 10, 20, 30 and so on, all at once |
+| `GET /policies/{id}/assignments`, `POST /policies/{id}/assignments`, `DELETE /policies/{id}/assignments/{assignmentId}` | List, add (`{"target_type": "group" or "host", "target_id": "..."}`) or remove an assignment |
+| `GET /hosts/{id}/policy-override`, `PUT /hosts/{id}/policy-override`, `DELETE /hosts/{id}/policy-override` | Read, replace (`{"settings": {...}}`) or remove a host's override |
+| `GET /hosts/{id}/effective-policy` | The host's resolved policy, with where each value came from and what its `policy.yaml` allows |
+| `GET /policies/upgrade-notes`, `POST /policies/upgrade-notes/acknowledge` | Hosts whose policy the upgrade changed, and marking them as seen (`{"ids": [...]}`) |
+
+`settings` is a JSON object such as `{"version": 1, "schedule": {"trigger": "manual", "patch_delay_type": "fixed_time", "fixed_time_utc": "02:00"}, "integrations": {"vuln_scanning_enabled": true}}`. A key you leave out is inherited. An unknown key or an invalid value is refused with status 400 and a `fields` list naming each problem. The Default policy cannot be deleted, assigned, reordered or made non-default; trying returns 409. Deleting a host or a host group removes its assignments automatically.
+
+When a change turns CVE scanning on for a host, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan.
 
 ---
 
@@ -5335,6 +5364,7 @@ Day-to-day NOC tasks.
 |----------------|-------|--------------------------|
 | `can_manage_patching` | Manage Patching | Trigger patches, approve patch runs, manage policies |
 | `can_reboot_hosts` | Reboot Hosts | Reboot hosts on demand, one at a time or in bulk, and cancel queued reboots. Granted to `superadmin`, `admin` and `host_manager` by default. See [Rebooting hosts](#rebooting-hosts) |
+| `can_manage_policies` | Manage Policies | Create, edit, reorder, delete and assign host policies, set per-host overrides and acknowledge upgrade notes. Granted on upgrade to every role that could manage patching. See [Host Policies](#host-policies) |
 | `can_manage_compliance` | Manage Compliance | Trigger compliance scans, remediate findings, install scanners |
 | `can_manage_alerts` | Manage Alerts | Assign, delete and bulk-action alerts |
 | `can_manage_automation` | Manage Automation | Trigger and manage automation jobs |
