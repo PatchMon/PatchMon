@@ -486,6 +486,7 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	effectiveRole := user.Role // preserve existing role by default
+	syncRole := false
 	if h.oidcSyncRoles(r.Context()) {
 		mappedRole := h.mapGroupsToRole(r.Context(), userInfo.Groups)
 		if h.log != nil && len(userInfo.Groups) == 0 {
@@ -505,10 +506,15 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			effectiveRole = mappedRole
+			syncRole = true
 		}
 	}
 	now := time.Now()
-	_ = h.users.UpdateOidcProfile(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole)
+	if syncRole {
+		_ = h.users.UpdateOidcProfile(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole)
+	} else {
+		_ = h.users.UpdateOidcProfileKeepRole(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName))
+	}
 	user.LastLogin = &now
 	user.AvatarURL = strPtr(userInfo.Picture)
 	user.FirstName = strPtr(userInfo.GivenName)

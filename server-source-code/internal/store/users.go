@@ -495,3 +495,35 @@ func (s *UsersStore) ConsumeTfaBackupCode(ctx context.Context, userID, oldCodes,
 	n, err := d.Queries.ConsumeTfaBackupCode(ctx, db.ConsumeTfaBackupCodeParams{ID: userID, OldCodes: oldCodes, NewCodes: &newCodes})
 	return n == 1, err
 }
+
+// ErrProfileManagedByOidc means the user is linked to an OIDC provider, which owns their profile fields.
+var ErrProfileManagedByOidc = errors.New("profile is managed by the OIDC provider")
+
+// UpdateProfile writes only the self-editable profile columns, leaving role and is_active untouched.
+func (s *UsersStore) UpdateProfile(ctx context.Context, userID, username, email string, firstName, lastName *string) error {
+	n, err := s.db.DB(ctx).Queries.UpdateUserProfile(ctx, db.UpdateUserProfileParams{
+		Username:  username,
+		Email:     email,
+		FirstName: firstName,
+		LastName:  lastName,
+		ID:        userID,
+	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrProfileManagedByOidc
+	}
+	return nil
+}
+
+// UpdateOidcProfileKeepRole is UpdateOidcProfile without touching the stored role.
+func (s *UsersStore) UpdateOidcProfileKeepRole(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string) error {
+	return s.db.DB(ctx).Queries.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
+		ID:        userID,
+		LastLogin: pgtime.From(lastLogin),
+		AvatarUrl: avatarURL,
+		FirstName: firstName,
+		LastName:  lastName,
+	})
+}

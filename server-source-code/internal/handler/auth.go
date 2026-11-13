@@ -1472,7 +1472,11 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusConflict, "Username or email already exists")
 		return
 	}
-	if err := h.users.Update(r.Context(), &u); err != nil {
+	if err := h.users.UpdateProfile(r.Context(), userID, u.Username, u.Email, u.FirstName, u.LastName); err != nil {
+		if errors.Is(err, store.ErrProfileManagedByOidc) {
+			Error(w, http.StatusForbidden, "Profile information is managed by your OIDC provider and cannot be modified here")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update profile")
 		return
 	}

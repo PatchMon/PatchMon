@@ -976,6 +976,33 @@ func (q *Queries) UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcP
 	return err
 }
 
+const updateUserOidcProfileKeepRole = `-- name: UpdateUserOidcProfileKeepRole :exec
+UPDATE users SET
+    last_login = $1, avatar_url = COALESCE($2, avatar_url),
+    first_name = COALESCE($3, first_name), last_name = COALESCE($4, last_name),
+    updated_at = NOW()
+WHERE id = $5
+`
+
+type UpdateUserOidcProfileKeepRoleParams struct {
+	LastLogin pgtype.Timestamp `json:"last_login"`
+	AvatarUrl *string          `json:"avatar_url"`
+	FirstName *string          `json:"first_name"`
+	LastName  *string          `json:"last_name"`
+	ID        string           `json:"id"`
+}
+
+func (q *Queries) UpdateUserOidcProfileKeepRole(ctx context.Context, arg UpdateUserOidcProfileKeepRoleParams) error {
+	_, err := q.db.Exec(ctx, updateUserOidcProfileKeepRole,
+		arg.LastLogin,
+		arg.AvatarUrl,
+		arg.FirstName,
+		arg.LastName,
+		arg.ID,
+	)
+	return err
+}
+
 const updateUserOidcProvider = `-- name: UpdateUserOidcProvider :exec
 UPDATE users SET oidc_provider = $1, updated_at = NOW()
 WHERE id = $2
@@ -1019,6 +1046,36 @@ func (q *Queries) UpdateUserPreferences(ctx context.Context, arg UpdateUserPrefe
 		arg.ID,
 	)
 	return err
+}
+
+const updateUserProfile = `-- name: UpdateUserProfile :execrows
+UPDATE users SET
+    username = $1, email = $2,
+    first_name = $3, last_name = $4,
+    updated_at = NOW()
+WHERE id = $5 AND oidc_sub IS NULL AND oidc_provider IS NULL
+`
+
+type UpdateUserProfileParams struct {
+	Username  string  `json:"username"`
+	Email     string  `json:"email"`
+	FirstName *string `json:"first_name"`
+	LastName  *string `json:"last_name"`
+	ID        string  `json:"id"`
+}
+
+func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateUserProfile,
+		arg.Username,
+		arg.Email,
+		arg.FirstName,
+		arg.LastName,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upgradePasswordHash = `-- name: UpgradePasswordHash :execrows

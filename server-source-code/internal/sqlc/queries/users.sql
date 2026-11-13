@@ -120,6 +120,20 @@ UPDATE users SET
     role = $5, updated_at = NOW()
 WHERE id = $6;
 
+-- name: UpdateUserOidcProfileKeepRole :exec
+UPDATE users SET
+    last_login = sqlc.arg('last_login'), avatar_url = COALESCE(sqlc.narg('avatar_url'), avatar_url),
+    first_name = COALESCE(sqlc.narg('first_name'), first_name), last_name = COALESCE(sqlc.narg('last_name'), last_name),
+    updated_at = NOW()
+WHERE id = sqlc.arg('id');
+
+-- name: UpdateUserProfile :execrows
+UPDATE users SET
+    username = sqlc.arg('username'), email = sqlc.arg('email'),
+    first_name = sqlc.narg('first_name'), last_name = sqlc.narg('last_name'),
+    updated_at = NOW()
+WHERE id = sqlc.arg('id') AND oidc_sub IS NULL AND oidc_provider IS NULL;
+
 -- name: UpdateUserPreferences :exec
 UPDATE users SET
     theme_preference = COALESCE(sqlc.narg('theme_preference')::text, theme_preference),
