@@ -199,7 +199,7 @@ PatchMon's existing run details for failure diagnostics. Windows per-item covera
 is documented separately below. Do not infer individual Linux package outcomes
 from an empty array.
 
-#### Known limitation: completion reporting during an outage
+#### Completion reporting during an outage: reproduction and recovery fix
 
 A further live test disconnected the disposable backend from its agent, database
 and Redis network for 60 seconds while the fixture finished installing. The
@@ -209,19 +209,43 @@ report retries. After reconnection, MCP correctly reflected the stored job as
 run and did not install again. A successful fresh inventory report removed the
 installed update from pending inventory but did **not** reconcile the run status.
 
-This is an existing agent completion-reporting limitation, reproduced through MCP;
-round three does not provide durable delivery/reconciliation of terminal agent
-results. The Linux agent returns after an unsuccessful final status send, before
-its normal post-patch report. A short backend restart that recovers before the
-final send passed; that does not establish recovery from a longer outage or an
-agent restart. An operator must inspect the host and run output when status stays
-uncertain. Do not create a new preview as a retry workaround. Durable completion
-reporting is follow-up work before claiming unattended recovery.
+The reproduction used the original agent. Round three now includes a terminal
+result outbox in the agent: results are written to private files under
+`pending-patch-results` beside its config file before the final HTTP send. The
+subdirectory is bound to the server URL, API version and enrollment API ID. It
+contains run IDs, terminal payloads and shell output, but no API credentials.
+A temporary file is synced and renamed into place; an acknowledged result is
+removed. The service retries on startup and every 30 seconds, followed by an
+inventory refresh when results are recovered. This resends results only, never
+package-manager commands or MCP submissions.
 
-Windows 11/Server 2022 operational acceptance was not performed in this pass.
-The Server 2022 node was offline; the Windows 11 node lacked comfortable capacity
-for an additional isolated guest. Existing Windows guests were not altered.
-The disposable Linux environment was removed after evidence capture.
+The same live Linux outage was repeated with the changed agent. While disconnected,
+the package reached `2.0` and one terminal receipt remained on disk. The agent
+container was restarted before restoring connectivity. Recovery automatically
+changed the original job to `completed`, refreshed inventory and removed the
+receipt. The fixture logged one install attempt; the same MCP preview still
+returned the same run ID. No manual result injection or database repair was used.
+
+Agent regressions cover completed/failed/cancelled/dry-run terminal states, new
+client recovery from disk, enrollment isolation, unacknowledged and malformed
+receipt retention, private files and best-effort delivery when storage fails.
+The complete agent test suite, client/command race tests, vet, formatting and lint
+passed; the Windows agent cross-build passed.
+
+Recovery requires the updated agent; updating only the server cannot repair old
+lost results. Receipts are retained until acknowledged, including permanent server
+rejections, so operators must inspect repeated delivery errors and account for
+local output retention. Changing enrollment or server leaves old receipts isolated.
+The outbox does not recover a crash before a terminal receipt is saved, resume
+interrupted installs, persist Windows per-item reports, or establish power-loss
+filesystem durability. The recovery test restarts the agent process/container,
+not the host during package-manager execution. Existing server terminal guards
+handle repeated result delivery; this is not an exactly-once delivery guarantee.
+
+Windows 11 operational acceptance remains pending. Server 2022 acceptance was
+completed after its Proxmox node returned online, as recorded below. Existing
+Windows guests were not altered. The disposable Linux environment was removed
+after evidence capture.
 
 ### Goose/Ollama write approval acceptance (2026-11-12)
 
@@ -293,13 +317,40 @@ session. Both PatchMon jobs contained only their respective selected target.
 The post-install agent report succeeded; both selected updates disappeared from
 pending inventory while the unselected cumulative updates remained pending.
 
-This is live Server 2025 evidence, not a Windows 11 or Server 2022 acceptance run.
+This section records Server 2025 evidence; Server 2022 has a separate test below.
+Windows 11 remains untested in this round.
 The AI-client approval test above was on Linux; this Windows run used an HTTP MCP
 client. macOS remains untested.
 
 After capturing results, the disposable VM and its disks, test backend/Redis,
 test database, temporary network and binary download server were removed.
 Existing lab guests and the separate MCP demonstration environment were retained.
+
+### Windows Server 2022 native-update acceptance (2026-11-12)
+
+A disposable full clone of Kerplunk's pre-PatchMon-install snapshot ran on
+Proxmox03 with 4 GiB RAM. The clone was renamed with its NIC disconnected and DNS
+registration disabled, then used its own DHCP address and a separate test backend,
+Redis, database and enrollment. The source VM and domain controller remained running.
+
+The source-built Windows agent with terminal-result persistence connected as a
+service and reported real native Windows Update inventory. WinGet was absent from
+this clean baseline; this test does not claim Server 2022 WinGet coverage.
+
+- Preview selected only Defender KB2267602, version `1.463.271.0`, using the
+  reported WUA GUID and revision `200`.
+- A separate read-only OAuth grant could not submit the preview.
+- Authorized submission completed with one `installed` WUA item, result code `2`,
+  HRESULT `0x00000000` and `reboot_required=false` in the PatchMon result.
+- Independent `Get-MpComputerStatus` inspection confirmed signatures advanced
+  from `1.321.69.0` to `1.463.271.0`; Windows Update history recorded success.
+- The OS remained on build `20348.587`, and the unselected cumulative updates
+  remained pending. The post-patch report removed Defender from pending inventory.
+- Retrying the preview returned the original run with `replayed=true`.
+
+The disposable clone/disks and test backend resources were removed after evidence
+capture. This verifies native updating with the changed Windows agent; the induced
+outage/agent-restart recovery test was performed on Linux, not Windows.
 
 ## Second-phase management and renewal
 
