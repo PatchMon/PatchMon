@@ -34,6 +34,27 @@ describe("Agent Activity reboot rows", () => {
 		expect(onCancel).toHaveBeenCalledTimes(1);
 	});
 
+	it("does not wait for a boot on a reboot that ended without one", () => {
+		renderTable(
+			row(
+				{ cancellable: false, boot_time_before: "2026-11-01T10:00:00Z" },
+				"cancelled",
+			),
+		);
+		expect(screen.queryAllByText(/not back yet/)).toHaveLength(0);
+		expect(screen.getAllByText(/Boot time:/).length).toBeGreaterThan(0);
+	});
+
+	it("still waits for a boot on a reboot in progress", () => {
+		renderTable(
+			row(
+				{ cancellable: true, boot_time_before: "2026-11-01T10:00:00Z" },
+				"rebooting",
+			),
+		);
+		expect(screen.getAllByText(/not back yet/).length).toBeGreaterThan(0);
+	});
+
 	it("shows no cancel once the reboot can no longer be cancelled", () => {
 		renderTable(row({ cancellable: false }, "completed"));
 		expect(

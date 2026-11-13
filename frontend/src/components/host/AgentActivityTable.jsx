@@ -12,6 +12,13 @@ import SectionChips from "./SectionChips";
 
 const PLACEHOLDER = "-";
 
+const REBOOT_ENDED_WITHOUT_BOOT = new Set([
+	"cancelled",
+	"refused",
+	"failed",
+	"timed_out",
+]);
+
 const STATUS_STYLE = {
 	success:
 		"bg-success-100 text-success-800 dark:bg-success-900 dark:text-success-200",
@@ -179,11 +186,14 @@ export const RebootDetails = ({ item, expanded, onToggle }) => {
 					</Link>
 				)}
 			</div>
-			{(before || after) && (
-				<Meta label="Boot time:">
-					{before || "unknown"} {"→"} {after || "not back yet"}
-				</Meta>
-			)}
+			{(before || after) &&
+				(after || !REBOOT_ENDED_WITHOUT_BOOT.has(item.status) ? (
+					<Meta label="Boot time:">
+						{before || "unknown"} {"→"} {after || "not back yet"}
+					</Meta>
+				) : (
+					<Meta label="Boot time:">{before}</Meta>
+				))}
 			{r.reason && (
 				<ExpandableText
 					text={r.reason}
