@@ -1273,8 +1273,8 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 	username := baseUsername
 	counter := 1
 	for {
-		_, err := h.users.GetByUsername(ctx, username)
-		if err != nil && errors.Is(err, pgx.ErrNoRows) {
+		taken, err := h.users.ExistsByUsernameOrEmail(ctx, username, username, "")
+		if err == nil && !taken {
 			break
 		}
 		username = baseUsername + fmt.Sprintf("%d", counter)
@@ -1334,7 +1334,11 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 		}
 		if !errors.Is(err, store.ErrSetupCompleted) {
 			if h.log != nil {
-				h.log.Error("oidc create first user failed", "error", err, "email", info.Email)
+				if store.IsUserIdentityConflict(err) {
+					h.log.Warn("oidc create first user refused: username or email already in use", "email", info.Email)
+				} else {
+					h.log.Error("oidc create first user failed", "error", err, "email", info.Email)
+				}
 			}
 			return nil
 		}
@@ -1342,7 +1346,11 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 	u := newUser(role)
 	if err := h.users.CreateOidcUser(ctx, u, info.Sub, issuer, strPtr(info.Picture)); err != nil {
 		if h.log != nil {
-			h.log.Error("oidc create user failed", "error", err, "email", info.Email)
+			if store.IsUserIdentityConflict(err) {
+				h.log.Warn("oidc create user refused: username or email already in use", "email", info.Email)
+			} else {
+				h.log.Error("oidc create user failed", "error", err, "email", info.Email)
+			}
 		}
 		return nil
 	}

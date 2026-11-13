@@ -212,6 +212,51 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_key ON users (LOWER(username));
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_key ON users (LOWER(email));
 
+CREATE TABLE IF NOT EXISTS user_identifiers (
+    identifier TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_identifiers_user_id ON user_identifiers (user_id);
+
+CREATE OR REPLACE FUNCTION public.users_sync_identifiers() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND OLD.id IS DISTINCT FROM NEW.id THEN
+        DELETE FROM public.user_identifiers WHERE user_id = OLD.id;
+    END IF;
+    DELETE FROM public.user_identifiers
+     WHERE user_id = NEW.id
+       AND identifier NOT IN (LOWER(NEW.username), LOWER(NEW.email));
+    DELETE FROM public.user_identifiers ui
+     WHERE ui.identifier IN (LOWER(NEW.username), LOWER(NEW.email))
+       AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = ui.user_id);
+    INSERT INTO public.user_identifiers (identifier, user_id)
+    SELECT s.v, NEW.id
+      FROM (SELECT DISTINCT t.v FROM (VALUES (LOWER(NEW.username)), (LOWER(NEW.email))) t(v)) s
+     WHERE NOT EXISTS (SELECT 1 FROM public.user_identifiers ui WHERE ui.identifier = s.v AND ui.user_id = NEW.id);
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.users_drop_identifiers() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM public.user_identifiers WHERE user_id = OLD.id;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.users_truncate_identifiers() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    TRUNCATE public.user_identifiers;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER users_sync_identifiers AFTER INSERT OR UPDATE OF id, username, email ON users
+    FOR EACH ROW EXECUTE FUNCTION public.users_sync_identifiers();
+
+CREATE TRIGGER users_drop_identifiers AFTER DELETE ON users
+    FOR EACH ROW EXECUTE FUNCTION public.users_drop_identifiers();
+
+CREATE TRIGGER users_truncate_identifiers AFTER TRUNCATE ON users
+    FOR EACH STATEMENT EXECUTE FUNCTION public.users_truncate_identifiers();
+
 -- hosts
 CREATE TABLE IF NOT EXISTS hosts (
     id TEXT PRIMARY KEY,

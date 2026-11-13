@@ -43,7 +43,8 @@ LIMIT 1;
 
 -- name: ExistsByUsernameOrEmail :one
 SELECT COUNT(*) > 0 FROM users
-WHERE (LOWER(username) = LOWER(sqlc.arg('username')) OR LOWER(email) = LOWER(sqlc.arg('email')))
+WHERE (LOWER(username) IN (LOWER(sqlc.arg('username')), LOWER(sqlc.arg('email')))
+    OR LOWER(email) IN (LOWER(sqlc.arg('username')), LOWER(sqlc.arg('email'))))
 AND (sqlc.narg('exclude_user_id')::text IS NULL OR id != sqlc.narg('exclude_user_id'));
 
 -- name: CountUsers :one

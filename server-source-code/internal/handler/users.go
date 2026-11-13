@@ -231,6 +231,10 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		LastName:     req.LastName,
 	}
 	if err := h.users.Create(r.Context(), u); err != nil {
+		if store.IsUserIdentityConflict(err) {
+			Error(w, http.StatusConflict, "Username or email already exists")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create user")
 		return
 	}

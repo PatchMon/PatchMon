@@ -342,7 +342,11 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		discordUsername := discordUser.Username
 		if err := h.users.CreateDiscordUser(r.Context(), userID, username, email, defaultRole, &discordID, &discordUsername, avatarPtr, now); err != nil {
 			if h.log != nil {
-				h.log.Error("discord create user failed", "error", err)
+				if store.IsUserIdentityConflict(err) {
+					h.log.Warn("discord create user refused: username or email already in use")
+				} else {
+					h.log.Error("discord create user failed", "error", err)
+				}
 			}
 			redirectTo("/login?error=Authentication+failed")
 			return

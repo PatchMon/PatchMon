@@ -1091,6 +1091,11 @@ type User struct {
 	PreviousPasswordHash   *string          `json:"previous_password_hash"`
 }
 
+type UserIdentifier struct {
+	Identifier string `json:"identifier"`
+	UserID     string `json:"user_id"`
+}
+
 type UserSession struct {
 	ID                string           `json:"id"`
 	UserID            string           `json:"user_id"`

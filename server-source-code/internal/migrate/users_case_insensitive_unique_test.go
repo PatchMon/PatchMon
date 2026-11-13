@@ -113,7 +113,10 @@ func TestUsersCaseInsensitiveUniquePreflight(t *testing.T) {
 		('u3', 'BOB', 'bob3@example.com', 'user', NOW()),
 		('u4', 'carol', 'Carol@Example.com', 'user', NOW()),
 		('u5', 'carol2', 'carol@example.com', 'user', NOW()),
-		('u6', 'dave', 'dave@example.com', 'user', NOW())`)
+		('u6', 'dave', 'dave@example.com', 'user', NOW()),
+		('u7', 'erin@example.com', 'erin-own@example.com', 'user', NOW()),
+		('u8', 'erin', 'Erin@Example.com', 'user', NOW()),
+		('u9', 'Self@Example.com', 'self@example.com', 'user', NOW())`)
 
 	err = migrate.Run(dbURL, quiet)
 	if err == nil {
@@ -123,6 +126,7 @@ func TestUsersCaseInsensitiveUniquePreflight(t *testing.T) {
 	for _, want := range []string{
 		"users.username: bob (3 rows: 'BOB', 'Bob', 'bob')",
 		"users.email: carol@example.com (2 rows: 'Carol@Example.com', 'carol@example.com')",
+		"username matching another account's email: erin@example.com (username 'erin@example.com' of user u7, email 'Erin@Example.com' of user u8)",
 		`"Fix: Duplicate Usernames or Emails Block Startup"`,
 		"No changes were made",
 	} {
@@ -130,8 +134,14 @@ func TestUsersCaseInsensitiveUniquePreflight(t *testing.T) {
 			t.Errorf("error lacks %q", want)
 		}
 	}
-	if strings.Contains(err.Error(), "dave") {
-		t.Error("error names a user with no duplicate")
+	for _, clean := range []string{"dave", "self@example.com"} {
+		if strings.Contains(strings.ToLower(err.Error()), clean) {
+			t.Errorf("error names %q, which has no collision", clean)
+		}
+	}
+	var leftovers int
+	if err := conn.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM pg_tables WHERE tablename = 'user_identifiers') + (SELECT COUNT(*) FROM pg_trigger WHERE tgname = 'users_sync_identifiers')`).Scan(&leftovers); err != nil || leftovers != 0 {
+		t.Fatalf("refusal left user_identifiers or its trigger behind: %d %v", leftovers, err)
 	}
 	if n := indexes(); n != 0 {
 		t.Fatalf("indexes after refusal = %d, want 0", n)
@@ -147,11 +157,19 @@ func TestUsersCaseInsensitiveUniquePreflight(t *testing.T) {
 
 	exec(`UPDATE users SET username = 'bob_' || id WHERE id IN ('u2', 'u3')`)
 	exec(`UPDATE users SET email = 'carol2@example.com' WHERE id = 'u5'`)
+	exec(`UPDATE users SET email = 'erin2@example.com' WHERE id = 'u8'`)
 	exec(`UPDATE schema_migrations SET version = ` + strconv.Itoa(int(prev)) + `, dirty = false`)
 	if err := migrate.Run(dbURL, quiet); err != nil {
 		t.Fatalf("after fix-up: %v", err)
 	}
 	if n := indexes(); n != 2 {
 		t.Fatalf("indexes after fix-up = %d, want 2", n)
+	}
+	var idents, users, selfRows int
+	if err := conn.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM user_identifiers), (SELECT COUNT(*) FROM users), (SELECT COUNT(*) FROM user_identifiers WHERE user_id = 'u9')`).Scan(&idents, &users, &selfRows); err != nil {
+		t.Fatal(err)
+	}
+	if idents != 2*users-1 || selfRows != 1 {
+		t.Fatalf("backfill: %d identifiers for %d users (u9 has %d), want %d and 1", idents, users, selfRows, 2*users-1)
 	}
 }

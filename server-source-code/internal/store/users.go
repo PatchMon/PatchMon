@@ -12,7 +12,22 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+var userIdentityConstraints = map[string]bool{
+	"users_username_key":       true,
+	"users_email_key":          true,
+	"users_username_lower_key": true,
+	"users_email_lower_key":    true,
+	"user_identifiers_pkey":    true,
+}
+
+// IsUserIdentityConflict reports whether err is a unique violation on a username or email constraint.
+func IsUserIdentityConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && userIdentityConstraints[pgErr.ConstraintName]
+}
 
 // UsersStore provides user access.
 type UsersStore struct {

@@ -7221,13 +7221,13 @@ Then restart. Migration 42 re-runs and succeeds.
 
 #### Fix: Duplicate Usernames or Emails Block Startup {#fix-duplicate-usernames-or-emails}
 
-Usernames and email addresses are unique regardless of letter case, so `Bob` and `bob` cannot both exist. The database enforces this with two unique indexes, `users_username_lower_key` and `users_email_lower_key`. Older versions only enforced exact matches, so an install can already hold accounts that differ only by case. If it does, the migration that adds the indexes refuses to run, changes nothing, and the server stops with:
+Usernames and email addresses are unique regardless of letter case, so `Bob` and `bob` cannot both exist. A username also cannot equal another account's email address (an account may still use its own email as its username), because sign-in accepts either. The database enforces this with the unique indexes `users_username_lower_key` and `users_email_lower_key`, and with the `user_identifiers` table, which holds every account's lower-cased username and email under one unique key. Older versions only enforced exact matches within each column, so an install can already hold accounts that collide. If it does, the migration that adds these refuses to run, changes nothing, and the server stops with:
 
 ```
-[fatal] migrations failed: migration up (core): migration failed: PatchMon cannot make usernames and emails case-insensitively unique because the users table already holds values that differ only by letter case. users.username: bob (2 rows: 'Bob', 'bob'). ...
+[fatal] migrations failed: migration up (core): migration failed: PatchMon cannot make usernames and emails unique regardless of letter case, because the users table already holds values that collide once case is ignored, or a username equal to another account's email. users.username: bob (2 rows: 'Bob', 'bob'). username matching another account's email: erin@example.com (username 'erin@example.com' of user 3f2a..., email 'Erin@Example.com' of user 9c41...). ...
 ```
 
-The message lists up to 20 colliding values for each column; the query in step 1 lists them all. The migration is left marked dirty, so the next start prints the `[migrate]` dirty-marker block described above instead of this list. Do not clear the marker until the duplicates are resolved, or the migration fails again.
+The message lists up to 20 collisions of each kind; the queries in step 1 list them all. The migration is left marked dirty, so the next start prints the `[migrate]` dirty-marker block described above instead of this list. Do not clear the marker until the duplicates are resolved, or the migration fails again.
 
 ##### 1. List the duplicates
 
@@ -7247,7 +7247,16 @@ SELECT LOWER(email) AS duplicate, id, username, email, role, is_active,
 FROM users
 WHERE LOWER(email) IN (SELECT LOWER(email) FROM users GROUP BY 1 HAVING COUNT(*) > 1)
 ORDER BY 1, last_login DESC NULLS LAST;
+
+SELECT LOWER(a.username) AS duplicate,
+       a.id AS username_owner_id, a.username, a.last_login AS username_owner_last_login,
+       b.id AS email_owner_id, b.email, b.last_login AS email_owner_last_login
+FROM users a
+JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id
+ORDER BY 1;
 ```
+
+The third query lists accounts whose username is another account's email address.
 
 ##### 2. Decide which account keeps the name
 
@@ -7267,7 +7276,11 @@ UPDATE users SET email = '<new unique address>', is_active = false, updated_at =
 WHERE id = '<id of the account to change>';
 ```
 
-Run both queries from step 1 again. They must return no rows.
+For a username that equals another account's email, rename the username with the first statement, unless the email belongs to the account nobody uses, in which case change that email with the second.
+
+Run all three queries from step 1 again. They must return no rows.
+
+If a name stays blocked after its account was deleted with triggers disabled, list and remove leftover `user_identifiers` rows that no longer belong to any account with `SELECT * FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);` followed by `DELETE FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);`.
 
 ##### 4. Clear the marker and restart
 
@@ -7277,7 +7290,7 @@ Clear the marker so the migration runs again:
 UPDATE schema_migrations SET version = 86, dirty = false;
 ```
 
-This is the same statement the `[migrate]` block prints on the next start. Then restart PatchMon as in step 4 of "Fix: Stuck on Dirty". The migration runs again, creates both indexes and the server starts. Tell the affected people about any username or email you changed: they sign in with the new one from then on.
+This is the same statement the `[migrate]` block prints on the next start. Then restart PatchMon as in step 4 of "Fix: Stuck on Dirty". The migration runs again, creates the indexes and the `user_identifiers` table, and the server starts. Tell the affected people about any username or email you changed: they sign in with the new one from then on.
 
 #### Fix: Run Migrations Manually
 
