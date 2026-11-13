@@ -53,6 +53,8 @@ type ScheduleDoc struct {
 	FixedTimeUTC   *string  `json:"fixed_time_utc,omitempty"`
 	MaxConcurrent  *int32   `json:"max_concurrent,omitempty"`
 	StaggerSeconds *int32   `json:"stagger_seconds,omitempty"`
+	// AllowMajorOSUpgrade lets rollout rings install macOS major upgrades.
+	AllowMajorOSUpgrade *bool `json:"allow_major_os_upgrade,omitempty"`
 }
 
 // RebootDoc is the reboot section of a settings document.

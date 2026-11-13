@@ -836,33 +836,3 @@ func TestAVersionThatCannotBePinnedIsLeftOut(t *testing.T) {
 		t.Errorf("not_verified events: %d", n)
 	}
 }
-
-func TestWindowsUpdatesInLaterRingsAreSkippedAsUnverifiable(t *testing.T) {
-	f := newFixture(t)
-	for _, h := range []string{"a", "b"} {
-		f.host(h, "")
-		f.os(h, "windows", "Windows", "Server 2022 (21H2)")
-	}
-	f.pkg("a", "KB1", "pending", "KB1")
-	f.pkg("b", "KB1", "pending", "KB1")
-	f.exec(`UPDATE host_packages SET wua_guid = 'g1' WHERE id LIKE '%/KB1'`)
-	f.policy("nightly", ringedNightly, "a", "b")
-	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
-	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
-	f.sweep(window, "", "")
-	f.finishRuns("completed", "a")
-	f.exec(`DELETE FROM host_packages WHERE host_id = 'a'`)
-	f.sweep(window.Add(time.Minute), "", "")
-	f.sweep(nextDay, "", "")
-	id, status, _, _ := f.rollout("nightly")
-	var detail string
-	if err := f.d.RawQueryRow(f.ctx, `SELECT detail FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = 'b'`, id).Scan(&detail); err != nil {
-		t.Fatal(err)
-	}
-	if st, _ := f.ringHost(id, "b"); st != policysched.RingHostSkipped || !strings.Contains(detail, "cannot be verified across rings") {
-		t.Errorf("b: %s %q", st, detail)
-	}
-	if n := f.events(id, "host_unverifiable"); n != 1 || status != policysched.RolloutCompleted {
-		t.Errorf("events %d, rollout %s", n, status)
-	}
-}

@@ -1,0 +1,213 @@
+package policysched_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+const (
+	cuOct  = "2026-10 Cumulative Update for Windows Server 2022 (KB5129195)"
+	cuNov  = "2026-11 Cumulative Update for Windows Server 2022 (KB5131402)"
+	guidCU = "22222222-2222-2222-2222-222222222222"
+	guidNx = "33333333-3333-3333-3333-333333333333"
+	clt    = "Command Line Tools for Xcode 26.6-26.6"
+)
+
+// wua stores a pending Windows Update row as the report pipeline does for a WUA scan entry.
+func (f *fixture) wua(hostID, title, guid string, revision int, browseOnly bool) {
+	f.t.Helper()
+	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ($1, $1, NOW()) ON CONFLICT DO NOTHING`, title)
+	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update, is_security_update, wua_guid, wua_revision_number, wua_kb, wua_browse_only)
+	        VALUES ($1 || '/' || $2, $1, $2, 'pending', '', true, true, $3, $4, 'KB5129195', $5)`, hostID, title, guid, revision, browseOnly)
+}
+
+func (f *fixture) macUpdate(hostID, label, version string) {
+	f.t.Helper()
+	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ($1, $1, NOW()) ON CONFLICT DO NOTHING`, label)
+	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update, category)
+	        VALUES ($1 || '/' || $2, $1, $2, '', $3, true, 'macos-update')`, hostID, label, version)
+}
+
+func (f *fixture) runOf(hostID string) string {
+	f.t.Helper()
+	var id string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT id FROM patch_runs WHERE host_id = $1 ORDER BY created_at DESC LIMIT 1`, hostID).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+// installed records the item results a Windows agent posts for its run.
+func (f *fixture) installed(hostID, guid string, revision int32, status string) {
+	f.t.Helper()
+	rc := int32(2)
+	if _, err := store.NewPatchRunsStore(f.d).RecordAgentItems(f.ctx, f.runOf(hostID), hostID, true, []store.AgentItemReport{
+		{Kind: store.PatchItemKindWUA, ID: guid, Revision: &revision, Title: cuOct, KB: "KB5129195", Status: status, ResultCode: &rc}}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) detail(rolloutID, hostID string) string {
+	f.t.Helper()
+	var d *string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT detail FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = $2`, rolloutID, hostID).Scan(&d); err != nil {
+		f.t.Fatal(err)
+	}
+	return deref(d)
+}
+
+func TestWindowsRingsInstallOnlyTheUpdateRingOneInstalled(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"w1", "w2", "w3"} {
+		f.host(h, "")
+		f.os(h, "windows", "Windows", "Server 2022 (21H2)")
+	}
+	f.wua("w1", cuOct, guidCU, 201, false)
+	f.wua("w2", cuOct, guidCU, 201, false)
+	f.wua("w2", cuNov, guidNx, 200, false)
+	f.wua("w3", cuOct, guidCU, 202, false)
+	f.policy("nightly", ringedNightly, "w1", "w2", "w3")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"w1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"w2"},{"type":"host","id":"w3"}]`)
+	f.sweep(window, "", "")
+	f.installed("w1", guidCU, 201, "installed_pending_reboot")
+	f.finishRuns("completed", "w1")
+	f.exec(`DELETE FROM host_packages WHERE host_id = 'w1'`)
+	f.sweep(window.Add(time.Minute), "", "")
+	f.take()
+	f.sweep(nextDay, "", "")
+	runs := f.take()
+	id, _, ring, _ := f.rollout("nightly")
+	if ring != 2 || len(runs) != 1 || runs[0].HostID != "w2" || strings.Join(runs[0].Packages, "|") != cuOct {
+		t.Fatalf("ring 2 runs %+v", runs)
+	}
+	if st, _ := f.ringHost(id, "w3"); st != policysched.RingHostSucceeded || !strings.Contains(f.detail(id, "w3"), "nothing verified") {
+		t.Errorf("w3 is offered revision 202, ring 1 installed 201: %s %q", st, f.detail(id, "w3"))
+	}
+	if f.events(id, "versions_held") != 1 || f.events(id, "not_verified") != 1 {
+		t.Errorf("held %d, not verified %d (the November CU replaces the October one and was never installed in ring 1)", f.events(id, "versions_held"), f.events(id, "not_verified"))
+	}
+	f.installed("w2", guidCU, 201, "installed")
+	f.finishRuns("completed", "w2")
+	f.exec(`DELETE FROM host_packages WHERE host_id = 'w2' AND wua_guid = $1`, guidCU)
+	f.sweep(nextDay.Add(time.Minute), "", "")
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutCompleted {
+		t.Errorf("after w2 installed the verified update: %s %q", status, reason)
+	}
+}
+
+func TestAWindowsRingHostThatDidNotInstallTheUpdateFails(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"w1", "w2"} {
+		f.host(h, "")
+		f.os(h, "windows", "Windows", "Server 2022 (21H2)")
+		f.wua(h, cuOct, guidCU, 201, false)
+	}
+	f.policy("nightly", ringedNightly, "w1", "w2")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"w1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"w2"}]`)
+	f.sweep(window, "", "")
+	f.installed("w1", guidCU, 201, "installed")
+	f.finishRuns("completed", "w1")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(nextDay, "", "")
+	f.installed("w2", guidCU, 201, "failed")
+	f.finishRuns("completed", "w2")
+	f.sweep(nextDay.Add(time.Minute), "", "")
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutHalted || !strings.Contains(reason, "was not reported installed") {
+		t.Errorf("%s %q", status, reason)
+	}
+}
+
+func TestMacOSRingsInstallTheConfirmedLabelAndVersion(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"m1", "m2", "m3"} {
+		f.host(h, "")
+		f.os(h, "macos", "macOS", "15.5")
+	}
+	f.macUpdate("m1", clt, "26.6")
+	f.macUpdate("m2", clt, "26.6")
+	f.macUpdate("m3", clt, "26.7")
+	f.policy("nightly", ringedNightly, "m1", "m2", "m3")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"m1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"m2"},{"type":"host","id":"m3"}]`)
+	f.sweep(window, "", "")
+	f.finishRuns("completed", "m1")
+	f.exec(`UPDATE patch_runs SET shell_output = $2 WHERE host_id = $1`, "m1",
+		"$ softwareupdate --install "+clt+" --agree-to-license\nPATCHMON: installed "+clt+" 26.6\nPATCHMON: confirmed "+clt+" 26.6\n")
+	f.exec(`DELETE FROM host_packages WHERE host_id = 'm1'`)
+	f.sweep(window.Add(time.Minute), "", "")
+	f.take()
+	f.sweep(nextDay, "", "")
+	runs := f.take()
+	id, _, _, _ := f.rollout("nightly")
+	if len(runs) != 1 || runs[0].HostID != "m2" || strings.Join(runs[0].Packages, "|") != clt {
+		t.Fatalf("ring 2 runs %+v", runs)
+	}
+	if f.events(id, "versions_held") != 1 {
+		t.Error("m3 is offered 26.7, ring 1 confirmed 26.6")
+	}
+	f.finishRuns("completed", "m2")
+	f.sweep(nextDay.Add(time.Minute), "", "")
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutHalted || !strings.Contains(reason, "not confirmed in the install history") {
+		t.Fatalf("a run without the confirmed line must fail: %s %q", status, reason)
+	}
+}
+
+func TestMajorMacOSUpgradesStayOutOfRingsUnlessAllowed(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		f := newFixture(t)
+		f.host("m1", "")
+		f.os("m1", "macos", "macOS", "15.5")
+		f.macUpdate("m1", "macOS Tahoe 26.0-25A354", "26.0")
+		f.macUpdate("m1", clt, "26.6")
+		settings := ringedNightly
+		if allow {
+			settings = `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","allow_major_os_upgrade":true}}`
+		}
+		f.policy("nightly", settings, "m1")
+		f.ring("nightly", 1, 0, `[{"type":"host","id":"m1"}]`)
+		f.sweep(window, "", "")
+		runs := f.take()
+		id, _, _, _ := f.rollout("nightly")
+		switch {
+		case len(runs) != 1:
+			t.Fatalf("allow %v: runs %+v", allow, runs)
+		case !allow && (strings.Join(runs[0].Packages, "|") != clt || f.events(id, "major_upgrade_excluded") != 1):
+			t.Errorf("by default ring 1 leaves out the major upgrade: %+v", runs[0].Packages)
+		case allow && len(runs[0].Packages) != 0:
+			t.Errorf("allowed, ring 1 patches everything: %+v", runs[0].Packages)
+		}
+	}
+}
+
+func TestUpdatesWithoutAnIdentityOrBrowseOnlyStayUnverifiable(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"w1", "w2"} {
+		f.host(h, "")
+		f.os(h, "windows", "Windows", "Server 2022 (21H2)")
+	}
+	f.wua("w2", "Optional driver update", "44444444-4444-4444-4444-444444444444", 200, true)
+	f.wua("w2", "Fallback-listed update", "55555555-5555-5555-5555-555555555555", 0, false)
+	f.policy("nightly", ringedNightly, "w1", "w2")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"w1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"w2"}]`)
+	f.sweep(window, "", "")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(nextDay, "", "")
+	id, _, _, _ := f.rollout("nightly")
+	if st, _ := f.ringHost(id, "w2"); st != policysched.RingHostSkipped || f.events(id, "host_unverifiable") != 1 {
+		t.Errorf("w2: %s %q", st, f.detail(id, "w2"))
+	}
+}
+
+func TestConfirmedSoftwareUpdatesReadsTheAgentLines(t *testing.T) {
+	got := policysched.ConfirmedSoftwareUpdates("PATCHMON: installed " + clt + " 26.6\nPATCHMON: confirmed " + clt + " 26.6\nPATCHMON: confirmed Safari -\nnoise\n")
+	if len(got) != 1 || got[clt] != "26.6" {
+		t.Errorf("%v", got)
+	}
+}

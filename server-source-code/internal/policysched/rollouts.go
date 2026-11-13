@@ -604,6 +604,10 @@ func (s *sweep) verifyInstalled(ctx context.Context, r db.Rollout, h db.ListRoll
 	if err := json.Unmarshal(h.Planned, &planned); err != nil || len(planned) == 0 {
 		return "", nil
 	}
+	bad, err := verifyRunUpdates(ctx, s.q, h.RunID, planned)
+	if err != nil {
+		return "", err
+	}
 	var sent []string
 	if len(h.RunPackageNames) == 0 || json.Unmarshal(h.RunPackageNames, &sent) != nil {
 		for n := range planned {
@@ -612,12 +616,15 @@ func (s *sweep) verifyInstalled(ctx context.Context, r db.Rollout, h db.ListRoll
 	}
 	var names []string
 	for _, n := range sent {
-		if planned[n] != "" {
+		if planned[n] != "" && !strings.HasPrefix(n, wuaKeyPrefix) && !strings.HasPrefix(n, softwareUpdateKeyPrefix) {
 			names = append(names, n)
 		}
 	}
 	if len(names) == 0 {
-		return "", nil
+		if len(bad) == 0 {
+			return "", nil
+		}
+		return "the reported versions differ from the verified ones: " + strings.Join(bad, "; "), nil
 	}
 	rows, err := s.q.ListHostPackageVersions(ctx, db.ListHostPackageVersionsParams{HostID: h.HostID, Names: names})
 	if err != nil {
@@ -628,7 +635,6 @@ func (s *sweep) verifyInstalled(ctx context.Context, r db.Rollout, h db.ListRoll
 		have[p.Name] = append(have[p.Name], p.CurrentVersion)
 	}
 	sort.Strings(names)
-	var bad []string
 	for _, n := range names {
 		switch got := have[n]; {
 		case len(got) == 0:
@@ -705,57 +711,50 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 	if err != nil {
 		return ringRunWaiting, err
 	}
-	planned := map[string]string{}
+	allowMajor := t.eff.Schedule.AllowMajorOSUpgrade
+	var plan *ringPlan
 	unverified := 0
 	if r.CurrentRing == 1 {
-		for _, p := range pending {
-			if !run.Security || p.IsSecurityUpdate {
-				planned[p.Name] = p.AvailableVersion
+		plan = planFirstRing(pending, run.Security, allowMajor, h.OsVersion)
+		if len(plan.majorHeld) > 0 {
+			s.hostEvent(ctx, r, hostID, "major_upgrade_excluded", map[string]any{"packages": plan.majorHeld[:min(len(plan.majorHeld), maxEventItems)], "count": len(plan.majorHeld)})
+		}
+		if plan.firstRingFiltered {
+			if dropped := plan.capNames(planKeys(pending)); dropped > 0 {
+				s.hostEvent(ctx, r, hostID, "packages_capped", map[string]any{"remaining": dropped})
 			}
+			run.Packages = plan.names
 		}
 	} else {
 		verified, ok := set[platform]
 		if !ok {
 			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_skipped", "no host on this platform passed ring 1, so it has no verified versions", platform)
 		}
-		var held, notVerified, unverifiable []string
-		for _, p := range pending {
-			if run.Security && !p.IsSecurityUpdate {
-				continue
-			}
-			v, ok := verified[p.Name]
-			switch {
-			case p.Unverifiable:
-				unverifiable = append(unverifiable, p.Name)
-			case store.PinsVersions(h.PackageManager) && !store.ValidPinnedVersion(h.PackageManager, p.AvailableVersion):
-				notVerified = append(notVerified, p.Name+" "+p.AvailableVersion+" (not a version PatchMon can pin)")
-			case !ok:
-				notVerified = append(notVerified, p.Name+" "+p.AvailableVersion)
-			case p.AvailableVersion == v:
-				planned[p.Name] = v
-			default:
-				held = append(held, fmt.Sprintf("%s %s (verified %s)", p.Name, p.AvailableVersion, v))
-			}
-		}
+		plan = planLaterRing(pending, verified, run.Security, allowMajor, h.PackageManager, h.OsVersion)
+		held := append(append([]string{}, plan.held...), plan.majorHeld...)
 		if len(held) > 0 {
 			s.hostEvent(ctx, r, hostID, "versions_held", map[string]any{"held": held[:min(len(held), maxEventItems)], "count": len(held)})
 		}
-		if len(notVerified) > 0 {
-			s.hostEvent(ctx, r, hostID, "not_verified", map[string]any{"packages": notVerified[:min(len(notVerified), maxEventItems)], "count": len(notVerified)})
+		if len(plan.majorHeld) > 0 {
+			s.hostEvent(ctx, r, hostID, "major_upgrade_excluded", map[string]any{"packages": plan.majorHeld[:min(len(plan.majorHeld), maxEventItems)], "count": len(plan.majorHeld)})
 		}
-		if len(planned) == 0 && len(held)+len(notVerified) == 0 && len(unverifiable) > 0 {
-			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_unverifiable", unverifiableReason(len(unverifiable)), platform)
+		if len(plan.notVerified) > 0 {
+			s.hostEvent(ctx, r, hostID, "not_verified", map[string]any{"packages": plan.notVerified[:min(len(plan.notVerified), maxEventItems)], "count": len(plan.notVerified)})
 		}
-		if len(unverifiable) > 0 {
-			s.hostEvent(ctx, r, hostID, "unverifiable", map[string]any{"packages": unverifiable[:min(len(unverifiable), maxEventItems)], "count": len(unverifiable)})
+		if len(plan.names) == 0 && len(held)+len(plan.notVerified) == 0 && len(plan.unverifiable) > 0 {
+			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_unverifiable", unverifiableReason(len(plan.unverifiable)), platform)
 		}
-		unverified = len(held) + len(notVerified) + len(unverifiable)
-		for name := range planned {
-			run.Packages = append(run.Packages, name)
+		if len(plan.unverifiable) > 0 {
+			s.hostEvent(ctx, r, hostID, "unverifiable", map[string]any{"packages": plan.unverifiable[:min(len(plan.unverifiable), maxEventItems)], "count": len(plan.unverifiable)})
 		}
-		sort.Strings(run.Packages)
-		run.PackageVersions = planned
+		unverified = len(held) + len(plan.notVerified) + len(plan.unverifiable)
+		if dropped := plan.capNames(planKeys(pending)); dropped > 0 {
+			s.hostEvent(ctx, r, hostID, "packages_capped", map[string]any{"remaining": dropped})
+		}
+		run.Packages = plan.names
+		run.PackageVersions = plan.versions
 	}
+	planned := plan.planned
 	if len(planned) == 0 {
 		if unverified > 0 {
 			return s.finishWithout(ctx, r, h, RingHostSucceeded, "host_nothing_verified",
@@ -797,7 +796,7 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 }
 
 func unverifiableReason(n int) string {
-	return fmt.Sprintf("platform cannot be verified across rings: its %d pending updates are Windows Update or macOS system updates, which are reported only while missing, so ring 1 cannot record their installed versions", n)
+	return fmt.Sprintf("cannot be verified across rings: its %d pending updates have no update identity or are browse-only", n)
 }
 
 func (s *sweep) finishWithout(ctx context.Context, r db.Rollout, h db.ListRolloutRingHostsRow, status, event, detail, platform string) (ringRunOutcome, error) {
@@ -920,17 +919,29 @@ func BuildPackageSet(ctx context.Context, q *db.Queries, rows []db.ListRolloutRi
 		if set[key] == nil {
 			set[key], dropped[key] = map[string]string{}, map[string]bool{}
 		}
+		put := func(name, version string) {
+			if dropped[key][name] {
+				return
+			}
+			if v, ok := set[key][name]; ok && v != version {
+				delete(set[key], name)
+				dropped[key][name] = true
+				conflicts = append(conflicts, fmt.Sprintf("%s %s: %s or %s", key, name, v, version))
+				return
+			}
+			set[key][name] = version
+		}
 		for _, p := range installed {
-			if dropped[key][p.Name] {
-				continue
+			put(p.Name, p.CurrentVersion)
+		}
+		if h.RunID != "" {
+			updates, err := verifiedRunUpdates(ctx, q, h.RunID)
+			if err != nil {
+				return nil, nil, err
 			}
-			if v, ok := set[key][p.Name]; ok && v != p.CurrentVersion {
-				delete(set[key], p.Name)
-				dropped[key][p.Name] = true
-				conflicts = append(conflicts, fmt.Sprintf("%s %s: %s or %s", key, p.Name, v, p.CurrentVersion))
-				continue
+			for k, v := range updates {
+				put(k, v)
 			}
-			set[key][p.Name] = p.CurrentVersion
 		}
 	}
 	sort.Strings(conflicts)

@@ -50,6 +50,8 @@ type ScheduleSettings struct {
 	FixedTimeUTC   *string `json:"fixed_time_utc"`
 	MaxConcurrent  int32   `json:"max_concurrent"`
 	StaggerSeconds int32   `json:"stagger_seconds"`
+	// AllowMajorOSUpgrade lets rollout rings install macOS major upgrades.
+	AllowMajorOSUpgrade bool `json:"allow_major_os_upgrade"`
 }
 
 // RebootSettings is the effective reboot behaviour after a patch run.
@@ -230,6 +232,7 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	opt(f, "schedule.fixed_time_utc", &e.Schedule.FixedTimeUTC, func(s *Settings) *string { return s.schedule().FixedTimeUTC })
 	val(f, "schedule.max_concurrent", &e.Schedule.MaxConcurrent, DefaultMaxConcurrent, func(s *Settings) *int32 { return s.schedule().MaxConcurrent })
 	val(f, "schedule.stagger_seconds", &e.Schedule.StaggerSeconds, 0, func(s *Settings) *int32 { return s.schedule().StaggerSeconds })
+	val(f, "schedule.allow_major_os_upgrade", &e.Schedule.AllowMajorOSUpgrade, false, func(s *Settings) *bool { return s.schedule().AllowMajorOSUpgrade })
 
 	val(f, "reboot.reboot_policy", &e.Reboot.RebootPolicy, "never", func(s *Settings) *string { return s.reboot().RebootPolicy })
 	val(f, "reboot.wait_minutes", &e.Reboot.WaitMinutes, 0, func(s *Settings) *int32 { return s.reboot().WaitMinutes })

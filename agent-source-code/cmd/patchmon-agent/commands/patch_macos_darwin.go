@@ -188,6 +188,7 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 		args := []string{"--install", a.Name, "--agree-to-license"}
 		sink.WriteString(formatCmd("softwareupdate", args...))
 		sink.Flush()
+		started := time.Now().Add(-time.Minute)
 		cmd := exec.CommandContext(ctx, macos.SoftwareUpdatePath, args...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/var/root"}
 		if _, err := runStreamingPatchCmd(sink, cmd); err != nil {
@@ -196,6 +197,9 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 			continue
 		}
 		sink.WriteString(macPatchInstalled(a.ReportName, a.Version))
+		if history, err := readInstallHistory(); err == nil && macos.InstalledSince(history, a.Title, a.Name, a.Version, started) {
+			sink.WriteString(macPatchConfirmed(a.ReportName, a.Version))
+		}
 	}
 
 	failures = append(failures, runMacOSAppStore(ctx, sink, mgr, plan.AppStore, dryRun)...)
@@ -210,6 +214,7 @@ const macPatchUnconfirmed = "could not confirm upgrade"
 
 var (
 	prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
+	readInstallHistory     = macos.ReadInstallHistory
 	appStoreUpdateCommand  = macos.AppStoreUpdateCommand
 	appStoreAutoUpdate     = macos.AppStoreAutoUpdate
 	appStoreUnprivileged   = unprivilegedAppStoreCommand
@@ -481,6 +486,12 @@ func appStoreSkipReason(err error) string {
 // The server reads the last field of these lines as the version, so it is never empty.
 func macPatchInstalled(name, version string) string {
 	return fmt.Sprintf("PATCHMON: installed %s %s\n", logutil.Sanitize(name), macPatchVersion(version))
+}
+
+// macPatchConfirmed marks a softwareupdate item InstallHistory.plist shows installed in that version;
+// the server verifies rollout rings from these lines.
+func macPatchConfirmed(name, version string) string {
+	return fmt.Sprintf("PATCHMON: confirmed %s %s\n", logutil.Sanitize(name), macPatchVersion(version))
 }
 
 func macPatchWouldInstall(name, version string) string {

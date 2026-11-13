@@ -180,6 +180,17 @@ func (q *Queries) GetActiveRolloutForPolicy(ctx context.Context, policyID *strin
 	return i, err
 }
 
+const getPatchRunShellOutput = `-- name: GetPatchRunShellOutput :one
+SELECT shell_output FROM patch_runs WHERE id = $1
+`
+
+func (q *Queries) GetPatchRunShellOutput(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, getPatchRunShellOutput, id)
+	var shell_output string
+	err := row.Scan(&shell_output)
+	return shell_output, err
+}
+
 const getRollout = `-- name: GetRollout :one
 SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE id = $1
 `
@@ -435,7 +446,9 @@ func (q *Queries) ListHostPackageVersions(ctx context.Context, arg ListHostPacka
 
 const listHostPendingPackages = `-- name: ListHostPendingPackages :many
 SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update,
-       (hp.wua_guid IS NOT NULL OR COALESCE(hp.category, '') = 'macos-update')::BOOLEAN AS unverifiable
+       COALESCE(lower(hp.wua_guid), '')::TEXT AS wua_guid, COALESCE(hp.wua_revision_number, 0)::INTEGER AS wua_revision,
+       (COALESCE(hp.category, '') = 'macos-update')::BOOLEAN AS macos_update,
+       COALESCE(hp.wua_browse_only, false)::BOOLEAN AS unverifiable
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1 AND hp.needs_update
 ORDER BY p.name, p.id
@@ -445,10 +458,13 @@ type ListHostPendingPackagesRow struct {
 	Name             string `json:"name"`
 	AvailableVersion string `json:"available_version"`
 	IsSecurityUpdate bool   `json:"is_security_update"`
+	WuaGuid          string `json:"wua_guid"`
+	WuaRevision      int32  `json:"wua_revision"`
+	MacosUpdate      bool   `json:"macos_update"`
 	Unverifiable     bool   `json:"unverifiable"`
 }
 
-// Windows Update and macOS system update rows exist only while missing, so no ring can verify them.
+// Windows Update and macOS system update rows exist only while missing; rings verify them from run results.
 func (q *Queries) ListHostPendingPackages(ctx context.Context, hostID string) ([]ListHostPendingPackagesRow, error) {
 	rows, err := q.db.Query(ctx, listHostPendingPackages, hostID)
 	if err != nil {
@@ -462,6 +478,9 @@ func (q *Queries) ListHostPendingPackages(ctx context.Context, hostID string) ([
 			&i.Name,
 			&i.AvailableVersion,
 			&i.IsSecurityUpdate,
+			&i.WuaGuid,
+			&i.WuaRevision,
+			&i.MacosUpdate,
 			&i.Unverifiable,
 		); err != nil {
 			return nil, err
@@ -846,6 +865,37 @@ func (q *Queries) ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsFor
 			&i.Rings,
 			&i.RingWindowAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunInstalledWUA = `-- name: ListRunInstalledWUA :many
+SELECT identifier, COALESCE(revision_number, 0)::INTEGER AS revision, status FROM patch_run_items
+WHERE patch_run_id = $1 AND kind = 'wua' ORDER BY identifier
+`
+
+type ListRunInstalledWUARow struct {
+	Identifier string `json:"identifier"`
+	Revision   int32  `json:"revision"`
+	Status     string `json:"status"`
+}
+
+func (q *Queries) ListRunInstalledWUA(ctx context.Context, patchRunID string) ([]ListRunInstalledWUARow, error) {
+	rows, err := q.db.Query(ctx, listRunInstalledWUA, patchRunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRunInstalledWUARow
+	for rows.Next() {
+		var i ListRunInstalledWUARow
+		if err := rows.Scan(&i.Identifier, &i.Revision, &i.Status); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

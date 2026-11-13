@@ -172,10 +172,12 @@ LIMIT @lim OFFSET @off;
 -- name: CountRolloutEvents :one
 SELECT count(*)::INTEGER FROM rollout_events WHERE rollout_id = @rollout_id;
 
--- Windows Update and macOS system update rows exist only while missing, so no ring can verify them.
+-- Windows Update and macOS system update rows exist only while missing; rings verify them from run results.
 -- name: ListHostPendingPackages :many
 SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update,
-       (hp.wua_guid IS NOT NULL OR COALESCE(hp.category, '') = 'macos-update')::BOOLEAN AS unverifiable
+       COALESCE(lower(hp.wua_guid), '')::TEXT AS wua_guid, COALESCE(hp.wua_revision_number, 0)::INTEGER AS wua_revision,
+       (COALESCE(hp.category, '') = 'macos-update')::BOOLEAN AS macos_update,
+       COALESCE(hp.wua_browse_only, false)::BOOLEAN AS unverifiable
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = @host_id AND hp.needs_update
 ORDER BY p.name, p.id;
@@ -191,3 +193,10 @@ WHERE hp.host_id = @host_id AND p.name = ANY(@names::TEXT[]);
 
 -- name: ListRolloutHostIDs :many
 SELECT host_id FROM rollout_ring_hosts WHERE rollout_id = @rollout_id ORDER BY host_id;
+
+-- name: ListRunInstalledWUA :many
+SELECT identifier, COALESCE(revision_number, 0)::INTEGER AS revision, status FROM patch_run_items
+WHERE patch_run_id = @patch_run_id AND kind = 'wua' ORDER BY identifier;
+
+-- name: GetPatchRunShellOutput :one
+SELECT shell_output FROM patch_runs WHERE id = @id;

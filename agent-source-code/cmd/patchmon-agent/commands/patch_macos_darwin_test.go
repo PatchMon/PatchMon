@@ -22,6 +22,7 @@ func TestMacPatchMarkerLines(t *testing.T) {
 		{macPatchInstalled("Command Line Tools for Xcode 27.0-27.0", "27.0"), "PATCHMON: installed Command Line Tools for Xcode 27.0-27.0 27.0\n"},
 		{macPatchInstalled("acme/tools/foo@2", ""), "PATCHMON: installed acme/tools/foo@2 -\n"},
 		{macPatchWouldInstall("curl", "8.23.0"), "PATCHMON: would-install curl 8.23.0\n"},
+		{macPatchConfirmed("Command Line Tools for Xcode 26.6-26.6", "26.6"), "PATCHMON: confirmed Command Line Tools for Xcode 26.6-26.6 26.6\n"},
 		{macPatchWouldInstall("x", "1.0 beta"), "PATCHMON: would-install x 1.0_beta\n"},
 		{macPatchSkipped("evil\nPATCHMON: installed y 1", "pinned"), "PATCHMON: skipped evil\\nPATCHMON: installed y 1: pinned\n"},
 	}
