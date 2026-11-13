@@ -16,6 +16,7 @@ import (
 const (
 	wuaKeyPrefix            = "wua:"
 	softwareUpdateKeyPrefix = "softwareupdate:"
+	wingetKeyPrefix         = "winget:"
 	maxRingPackages         = 100
 )
 
@@ -111,8 +112,8 @@ func planFirstRing(pending []db.ListHostPendingPackagesRow, security, allowMajor
 }
 
 // planLaterRing keeps the updates the host is offered in exactly the version ring 1 verified: a Windows
-// Update by UpdateID and revision, a macOS system update by label and version, anything else by name and
-// version. A superseded Windows Update has a new UpdateID, so it is never verified by the one it replaces.
+// Update by UpdateID and revision, a macOS system update by label and version, a winget app by its id and
+// version (its display name can carry the version), anything else by name and version. A superseded Windows Update has a new UpdateID, so it is never verified by the one it replaces.
 func planLaterRing(pending []db.ListHostPendingPackagesRow, verified map[string]string, security, allowMajor, confirmsUpdates bool, pm *string, osVersion string) *ringPlan {
 	p := newRingPlan()
 	for _, row := range pending {
@@ -152,14 +153,15 @@ func planLaterRing(pending []db.ListHostPendingPackagesRow, verified map[string]
 				p.add(row.Name, key, v, false)
 			}
 		default:
-			v, ok := verified[row.Name]
+			key := packageKey(row.Name, row.WingetID)
+			v, ok := verified[key]
 			switch {
 			case store.PinsVersions(pm) && !store.ValidPinnedVersion(pm, row.AvailableVersion):
 				p.notVerified = append(p.notVerified, row.Name+" "+row.AvailableVersion+" (not a version PatchMon can pin)")
 			case !ok:
 				p.notVerified = append(p.notVerified, row.Name+" "+row.AvailableVersion)
 			case row.AvailableVersion == v:
-				p.add(row.Name, row.Name, v, true)
+				p.add(row.Name, key, v, true)
 			default:
 				p.held = append(p.held, fmt.Sprintf("%s %s (verified %s)", row.Name, row.AvailableVersion, v))
 			}
@@ -194,7 +196,7 @@ func planKeys(pending []db.ListHostPendingPackagesRow) map[string]string {
 		case row.MacosUpdate:
 			out[row.Name] = softwareUpdateKeyPrefix + row.Name
 		default:
-			out[row.Name] = row.Name
+			out[row.Name] = packageKey(row.Name, row.WingetID)
 		}
 	}
 	return out
@@ -229,4 +231,12 @@ func verifyRunUpdates(ctx context.Context, q *db.Queries, runID string, planned 
 		}
 	}
 	return bad, nil
+}
+
+// packageKey is a package's key in the package set: its winget id when it has one, else its name.
+func packageKey(name, wingetID string) string {
+	if wingetID != "" {
+		return wingetKeyPrefix + wingetID
+	}
+	return name
 }

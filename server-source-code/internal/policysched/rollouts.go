@@ -512,7 +512,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 		return s.ringPassed(ctx, r)
 	case tm.halts && !s.now.Before(tm.haltAt) && forWindow == 0:
 		sort.Strings(waiting)
-		return s.halt(ctx, r, store.RingTimeoutHaltReason(ring, tm.wait.String(), strings.Join(waiting, "; ")))
+		return s.halt(ctx, r, store.RingTimeoutHaltReason(ring, tm.wait.String(), restartSummary(waiting)+strings.Join(waiting, "; ")))
 	}
 	return nil
 }
@@ -590,7 +590,9 @@ func (s *sweep) gate(h db.ListRolloutRingHostsRow, rebootPolicy string) string {
 		return "no inventory report since its patch run"
 	case h.LastRebootStatus == "failed" || h.LastRebootStatus == "timed_out":
 		return "a reboot failed"
-	case h.RebootPending || h.RebootActive:
+	case h.RebootPending:
+		return restartPendingText
+	case h.RebootActive:
 		return "a reboot is pending"
 	case h.NeedsReboot && rebootPolicy != "" && rebootPolicy != store.RebootPolicyNever:
 		return "a reboot is pending"
@@ -618,25 +620,45 @@ func (s *sweep) verifyInstalled(ctx context.Context, r db.Rollout, h db.ListRoll
 			sent = append(sent, n)
 		}
 	}
-	var names []string
+	var names, winget []string
 	for _, n := range sent {
-		if planned[n] != "" && !strings.HasPrefix(n, wuaKeyPrefix) && !strings.HasPrefix(n, softwareUpdateKeyPrefix) {
+		if planned[n] != "" && !strings.HasPrefix(n, wuaKeyPrefix) && !strings.HasPrefix(n, softwareUpdateKeyPrefix) && !strings.HasPrefix(n, wingetKeyPrefix) {
 			names = append(names, n)
 		}
 	}
-	if len(names) == 0 {
+	for k := range planned {
+		if strings.HasPrefix(k, wingetKeyPrefix) {
+			winget = append(winget, strings.TrimPrefix(k, wingetKeyPrefix))
+		}
+	}
+	if len(names) == 0 && len(winget) == 0 {
 		if len(bad) == 0 {
 			return "", nil
 		}
 		return "the reported versions differ from the verified ones: " + strings.Join(bad, "; "), nil
 	}
-	rows, err := s.q.ListHostPackageVersions(ctx, db.ListHostPackageVersionsParams{HostID: h.HostID, Names: names})
-	if err != nil {
-		return "", err
-	}
 	have := map[string][]string{}
-	for _, p := range rows {
-		have[p.Name] = append(have[p.Name], p.CurrentVersion)
+	if len(names) > 0 {
+		rows, err := s.q.ListHostPackageVersions(ctx, db.ListHostPackageVersionsParams{HostID: h.HostID, Names: names})
+		if err != nil {
+			return "", err
+		}
+		for _, p := range rows {
+			have[p.Name] = append(have[p.Name], p.CurrentVersion)
+		}
+	}
+	if len(winget) > 0 {
+		rows, err := s.q.ListHostWingetVersions(ctx, db.ListHostWingetVersionsParams{HostID: h.HostID, WingetIds: winget})
+		if err != nil {
+			return "", err
+		}
+		for _, p := range rows {
+			k := wingetKeyPrefix + p.WingetID
+			have[k] = append(have[k], p.CurrentVersion)
+		}
+		for _, id := range winget {
+			names = append(names, wingetKeyPrefix+id)
+		}
 	}
 	sort.Strings(names)
 	for _, n := range names {
@@ -951,7 +973,7 @@ func BuildPackageSet(ctx context.Context, q *db.Queries, rows []db.ListRolloutRi
 			set[key][name] = version
 		}
 		for _, p := range installed {
-			put(p.Name, p.CurrentVersion)
+			put(packageKey(p.Name, p.WingetID), p.CurrentVersion)
 		}
 		if h.RunID != "" {
 			planned := map[string]string{}
@@ -967,4 +989,24 @@ func BuildPackageSet(ctx context.Context, q *db.Queries, rows []db.ListRolloutRi
 	}
 	sort.Strings(conflicts)
 	return set, conflicts, nil
+}
+
+// restartPendingText is why a host whose patch run needs a restart holds its ring, whatever the reboot policy.
+const restartPendingText = "waiting for a restart to finish installing its updates"
+
+// restartSummary leads a timeout halt with how many hosts only need a restart, and what to do about it.
+func restartSummary(waiting []string) string {
+	n := 0
+	for _, w := range waiting {
+		if strings.HasSuffix(w, restartPendingText) {
+			n++
+		}
+	}
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "1 host is waiting for a restart (restart it, or skip it or override the ring); "
+	}
+	return fmt.Sprintf("%d hosts are waiting for a restart (restart them, or skip them or override the ring); ", n)
 }

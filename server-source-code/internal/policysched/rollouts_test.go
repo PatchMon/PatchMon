@@ -277,7 +277,7 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 			sweep(window.Add(policysched.DefaultRingWait + time.Minute))
 			_, status, _, reason := f.rollout("nightly")
 			want := map[string]string{"offline": "offline", "no report": "no inventory report", "no report since the run": "no inventory report",
-				"reboot": "reboot is pending", "failed reboot": "reboot failed"}[name]
+				"reboot": "1 host is waiting for a restart (restart it, or skip it or override the ring); a: waiting for a restart", "failed reboot": "reboot failed"}[name]
 			if status != policysched.RolloutHalted || !strings.Contains(reason, want) {
 				t.Errorf("after the ring's wait: %s %q, want %q", status, reason, want)
 			}

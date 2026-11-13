@@ -189,14 +189,21 @@ SELECT count(*)::INTEGER FROM rollout_events WHERE rollout_id = @rollout_id;
 SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update,
        COALESCE(lower(hp.wua_guid), '')::TEXT AS wua_guid, COALESCE(hp.wua_revision_number, 0)::INTEGER AS wua_revision,
        (COALESCE(hp.category, '') = 'macos-update')::BOOLEAN AS macos_update,
-       COALESCE(hp.wua_browse_only, false)::BOOLEAN AS unverifiable
+       COALESCE(hp.wua_browse_only, false)::BOOLEAN AS unverifiable, COALESCE(hp.winget_id, '')::TEXT AS winget_id
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = @host_id AND hp.needs_update
 ORDER BY p.name, p.id;
 
+-- Windows Updates are verified from run results, so their inventory rows (pending or installed KBs) are left out.
 -- name: ListHostInstalledVersions :many
-SELECT p.name, hp.current_version FROM host_packages hp JOIN packages p ON p.id = hp.package_id
-WHERE hp.host_id = @host_id ORDER BY p.name, hp.current_version;
+SELECT p.name, hp.current_version, COALESCE(hp.winget_id, '')::TEXT AS winget_id
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = @host_id AND COALESCE(hp.wua_guid, '') = '' AND COALESCE(hp.wua_kb, '') = '' AND hp.current_version <> 'pending'
+ORDER BY p.name, hp.current_version;
+
+-- name: ListHostWingetVersions :many
+SELECT hp.winget_id::TEXT AS winget_id, hp.current_version FROM host_packages hp
+WHERE hp.host_id = @host_id AND hp.winget_id = ANY(@winget_ids::TEXT[]);
 
 -- name: ListHostPackageVersions :many
 SELECT p.name, hp.current_version, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.needs_update

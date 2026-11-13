@@ -403,15 +403,19 @@ func (q *Queries) InsertRolloutHost(ctx context.Context, arg InsertRolloutHostPa
 }
 
 const listHostInstalledVersions = `-- name: ListHostInstalledVersions :many
-SELECT p.name, hp.current_version FROM host_packages hp JOIN packages p ON p.id = hp.package_id
-WHERE hp.host_id = $1 ORDER BY p.name, hp.current_version
+SELECT p.name, hp.current_version, COALESCE(hp.winget_id, '')::TEXT AS winget_id
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = $1 AND COALESCE(hp.wua_guid, '') = '' AND COALESCE(hp.wua_kb, '') = '' AND hp.current_version <> 'pending'
+ORDER BY p.name, hp.current_version
 `
 
 type ListHostInstalledVersionsRow struct {
 	Name           string `json:"name"`
 	CurrentVersion string `json:"current_version"`
+	WingetID       string `json:"winget_id"`
 }
 
+// Windows Updates are verified from run results, so their inventory rows (pending or installed KBs) are left out.
 func (q *Queries) ListHostInstalledVersions(ctx context.Context, hostID string) ([]ListHostInstalledVersionsRow, error) {
 	rows, err := q.db.Query(ctx, listHostInstalledVersions, hostID)
 	if err != nil {
@@ -421,7 +425,7 @@ func (q *Queries) ListHostInstalledVersions(ctx context.Context, hostID string) 
 	var items []ListHostInstalledVersionsRow
 	for rows.Next() {
 		var i ListHostInstalledVersionsRow
-		if err := rows.Scan(&i.Name, &i.CurrentVersion); err != nil {
+		if err := rows.Scan(&i.Name, &i.CurrentVersion, &i.WingetID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -479,7 +483,7 @@ const listHostPendingPackages = `-- name: ListHostPendingPackages :many
 SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update,
        COALESCE(lower(hp.wua_guid), '')::TEXT AS wua_guid, COALESCE(hp.wua_revision_number, 0)::INTEGER AS wua_revision,
        (COALESCE(hp.category, '') = 'macos-update')::BOOLEAN AS macos_update,
-       COALESCE(hp.wua_browse_only, false)::BOOLEAN AS unverifiable
+       COALESCE(hp.wua_browse_only, false)::BOOLEAN AS unverifiable, COALESCE(hp.winget_id, '')::TEXT AS winget_id
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1 AND hp.needs_update
 ORDER BY p.name, p.id
@@ -493,6 +497,7 @@ type ListHostPendingPackagesRow struct {
 	WuaRevision      int32  `json:"wua_revision"`
 	MacosUpdate      bool   `json:"macos_update"`
 	Unverifiable     bool   `json:"unverifiable"`
+	WingetID         string `json:"winget_id"`
 }
 
 // Windows Update and macOS system update rows exist only while missing; rings verify them from run results.
@@ -513,7 +518,43 @@ func (q *Queries) ListHostPendingPackages(ctx context.Context, hostID string) ([
 			&i.WuaRevision,
 			&i.MacosUpdate,
 			&i.Unverifiable,
+			&i.WingetID,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHostWingetVersions = `-- name: ListHostWingetVersions :many
+SELECT hp.winget_id::TEXT AS winget_id, hp.current_version FROM host_packages hp
+WHERE hp.host_id = $1 AND hp.winget_id = ANY($2::TEXT[])
+`
+
+type ListHostWingetVersionsParams struct {
+	HostID    string   `json:"host_id"`
+	WingetIds []string `json:"winget_ids"`
+}
+
+type ListHostWingetVersionsRow struct {
+	WingetID       string `json:"winget_id"`
+	CurrentVersion string `json:"current_version"`
+}
+
+func (q *Queries) ListHostWingetVersions(ctx context.Context, arg ListHostWingetVersionsParams) ([]ListHostWingetVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listHostWingetVersions, arg.HostID, arg.WingetIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHostWingetVersionsRow
+	for rows.Next() {
+		var i ListHostWingetVersionsRow
+		if err := rows.Scan(&i.WingetID, &i.CurrentVersion); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

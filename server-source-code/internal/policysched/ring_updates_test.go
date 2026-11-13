@@ -1,6 +1,7 @@
 package policysched_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -329,5 +330,74 @@ func TestAnOfflineMacInALaterRingWaitsInsteadOfLosingItsUpdates(t *testing.T) {
 	sweep(nextDay.Add(time.Minute))
 	if runs := f.take(); len(runs) != 1 || runs[0].HostID != "m2" || strings.Join(runs[0].Packages, "|") != clt {
 		t.Errorf("once it is back: %+v", runs)
+	}
+}
+
+func (f *fixture) winget(hostID, name, wingetID, current, available string) {
+	f.t.Helper()
+	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ($1, $1, NOW()) ON CONFLICT DO NOTHING`, name)
+	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update, winget_id)
+	        VALUES ($1 || '/' || $2, $1, $2, $3, NULLIF($4, ''), $4 <> '' AND $3 <> $4, $5)`, hostID, name, current, available, wingetID)
+}
+
+func TestWingetAppsAreVerifiedByTheirIDAndPendingWindowsUpdatesStayOut(t *testing.T) {
+	const (
+		vcID   = "Microsoft.VCRedist.2015+.x64"
+		oldVC  = "Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.44.35211"
+		newVC  = "Microsoft Visual C++ v14 Redistributable (x64) - 14.52.37029"
+		newVer = "14.52.37029.0"
+		pendKB = "2026-11 Cumulative Update for Microsoft server operating system version 21H2 for x64-based Systems (KB5131090)"
+	)
+	f := newFixture(t)
+	for _, h := range []string{"w1", "w2"} {
+		f.host(h, "")
+		f.os(h, "windows", "Windows", "Server 2022 (21H2)")
+		f.winget(h, oldVC, vcID, "14.44.35211.0", newVer)
+	}
+	f.policy("nightly", ringedNightly, "w1", "w2")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"w1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"w2"}]`)
+	f.sweep(window, "", "")
+	f.take()
+	f.finishRuns("completed", "w1")
+	f.exec(`DELETE FROM host_packages WHERE host_id = 'w1'`)
+	f.winget("w1", newVC, vcID, newVer, "")
+	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ($1, $1, NOW()) ON CONFLICT DO NOTHING`, pendKB)
+	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update, wua_guid, wua_revision_number, wua_kb)
+	        VALUES ('w1/kb', 'w1', $1, 'pending', '', true, '44444444-4444-4444-4444-444444444444', 200, 'KB5131090')`, pendKB)
+	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ('KB5122881', 'KB5122881', NOW()) ON CONFLICT DO NOTHING`)
+	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, needs_update, wua_kb) VALUES ('w1/hotfix', 'w1', 'KB5122881', 'installed', false, 'KB5122881')`)
+	f.sweep(window.Add(time.Minute), "", "")
+	id, _, ring, reason := f.rollout("nightly")
+	if ring != 2 {
+		t.Fatalf("ring 1 passes: ring %d %q", ring, reason)
+	}
+	var raw []byte
+	if err := f.d.RawQueryRow(f.ctx, `SELECT package_set FROM rollouts WHERE id = $1`, id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var set map[string]map[string]string
+	_ = json.Unmarshal(raw, &set)
+	for platform, pkgs := range set {
+		if pkgs["winget:"+vcID] != newVer {
+			t.Errorf("%s: the winget app is recorded by its id: %v", platform, pkgs)
+		}
+		for name, v := range pkgs {
+			if v == "pending" || v == "installed" || strings.Contains(name, "KB5131090") || name == "KB5122881" {
+				t.Errorf("%s: Windows Update inventory row %q = %q in the verified set", platform, name, v)
+			}
+		}
+	}
+	f.sweep(nextDay, "", "")
+	runs := f.take()
+	if len(runs) != 1 || runs[0].HostID != "w2" || strings.Join(runs[0].Packages, "|") != oldVC || runs[0].PackageVersions[oldVC] != newVer {
+		t.Fatalf("ring 2 installs the app ring 1 verified under its offered name: %+v", runs)
+	}
+	f.finishRuns("completed", "w2")
+	f.exec(`DELETE FROM host_packages WHERE host_id = 'w2'`)
+	f.winget("w2", newVC, vcID, newVer, "")
+	f.sweep(nextDay.Add(time.Minute), "", "")
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutCompleted {
+		t.Errorf("w2 installed the verified version under its new name: %s %q", status, reason)
 	}
 }
