@@ -61,7 +61,7 @@ func waitForLockWaiter(t *testing.T, d *database.DB) {
 	for time.Now().Before(deadline) {
 		var n int
 		if err := d.RawQueryRow(context.Background(),
-			`SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+			`SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%name: UpdateUserProfile%'`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n > 0 {

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 )
 
@@ -50,6 +52,13 @@ func TestUpdateProfileRefusesOidcLinkedUser(t *testing.T) {
 	}
 	if got.Username != u.Username {
 		t.Fatalf("username changed to %q", got.Username)
+	}
+}
+
+func TestUpdateProfileMissingUser(t *testing.T) {
+	s := NewUsersStore(pgtest.Open(t))
+	if err := s.UpdateProfile(context.Background(), uuid.New().String(), "nobody", "nobody@example.com", nil, nil); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("err = %v, want ErrUserNotFound", err)
 	}
 }
 

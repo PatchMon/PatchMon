@@ -1477,6 +1477,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusForbidden, "Profile information is managed by your OIDC provider and cannot be modified here")
 			return
 		}
+		if errors.Is(err, store.ErrUserNotFound) {
+			Error(w, http.StatusNotFound, "User not found")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update profile")
 		return
 	}

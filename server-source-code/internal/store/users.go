@@ -496,8 +496,12 @@ func (s *UsersStore) ConsumeTfaBackupCode(ctx context.Context, userID, oldCodes,
 	return n == 1, err
 }
 
-// ErrProfileManagedByOidc means the user is linked to an OIDC provider, which owns their profile fields.
-var ErrProfileManagedByOidc = errors.New("profile is managed by the OIDC provider")
+var (
+	// ErrProfileManagedByOidc means the user is linked to an OIDC provider, which owns their profile fields.
+	ErrProfileManagedByOidc = errors.New("profile is managed by the OIDC provider")
+	// ErrUserNotFound means no user has the given id.
+	ErrUserNotFound = errors.New("user not found")
+)
 
 // UpdateProfile writes only the self-editable profile columns, leaving role and is_active untouched.
 func (s *UsersStore) UpdateProfile(ctx context.Context, userID, username, email string, firstName, lastName *string) error {
@@ -512,6 +516,13 @@ func (s *UsersStore) UpdateProfile(ctx context.Context, userID, username, email 
 		return err
 	}
 	if n == 0 {
+		_, err := s.db.DB(ctx).Queries.GetUserByID(ctx, userID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrUserNotFound
+		case err != nil:
+			return err
+		}
 		return ErrProfileManagedByOidc
 	}
 	return nil
