@@ -490,7 +490,7 @@ func (c *Client) postPatchJSON(ctx context.Context, url string, body interface{}
 		return fmt.Errorf("%s request failed: %w", what, err)
 	}
 	if resp.StatusCode() != 200 {
-		return fmt.Errorf("%s request failed with status %d: %s", what, resp.StatusCode(), truncateResponse(resp.String(), 200))
+		return &patchStatusError{what: what, status: resp.StatusCode(), body: truncateResponse(resp.String(), 200)}
 	}
 	return nil
 }
