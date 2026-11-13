@@ -1,0 +1,43 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import AgentActivityTable from "../../components/host/AgentActivityTable";
+
+const row = (reboot, status = "rebooting") => ({
+	kind: "reboot",
+	id: "r1",
+	type: "reboot",
+	status,
+	occurred_at: new Date().toISOString(),
+	reboot: { source: "manual", delay_seconds: 0, ...reboot },
+});
+
+const renderTable = (item, onCancel = vi.fn()) => {
+	render(
+		<MemoryRouter>
+			<AgentActivityTable items={[item]} onCancelReboot={onCancel} />
+		</MemoryRouter>,
+	);
+	return onCancel;
+};
+
+describe("Agent Activity reboot rows", () => {
+	it("offers Cancel again while a requested cancel is still cancellable", () => {
+		const onCancel = renderTable(
+			row({ cancellable: true, cancel_requested: true }),
+		);
+		expect(screen.getAllByText("Cancel requested").length).toBeGreaterThan(0);
+		const buttons = screen.getAllByRole("button", {
+			name: "Cancel this reboot again",
+		});
+		fireEvent.click(buttons[0]);
+		expect(onCancel).toHaveBeenCalledTimes(1);
+	});
+
+	it("shows no cancel once the reboot can no longer be cancelled", () => {
+		renderTable(row({ cancellable: false }, "completed"));
+		expect(
+			screen.queryByRole("button", { name: /Cancel this reboot/ }),
+		).toBeNull();
+	});
+});

@@ -239,6 +239,18 @@ export const POLICY_SECTIONS = [
 	},
 ];
 
+export const winningPolicyText = (wp) => {
+	if (!wp) return null;
+	const name = wp.name || (wp.via === "default" ? "Default" : "Unnamed policy");
+	const via =
+		wp.via === "group"
+			? `through group ${wp.group_name || "?"}`
+			: wp.via === "host"
+				? "assigned to this host"
+				: "the default policy";
+	return { name, via, id: wp.id || null };
+};
+
 export const UNSET_VALUE = "Not set, the host keeps its current setting";
 
 const INSTALL_FLAG = {

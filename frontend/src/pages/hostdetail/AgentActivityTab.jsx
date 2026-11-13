@@ -103,7 +103,7 @@ export const markRebootCancelled = (data, rebootId) => {
 				status: queued ? "cancelled" : item.status,
 				reboot: {
 					...item.reboot,
-					cancellable: false,
+					cancellable: !queued,
 					cancel_requested: !queued,
 				},
 			};

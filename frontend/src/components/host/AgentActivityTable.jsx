@@ -196,15 +196,14 @@ export const RebootDetails = ({ item, expanded, onToggle }) => {
 };
 
 const CancelRebootButton = ({ item, onCancel, pending }) => {
-	if (!onCancel || !item.reboot?.cancellable || item.reboot?.cancel_requested) {
-		return null;
-	}
+	if (!onCancel || !item.reboot?.cancellable) return null;
+	const again = Boolean(item.reboot?.cancel_requested);
 	return (
 		<button
 			type="button"
 			onClick={() => onCancel(item)}
 			disabled={pending}
-			aria-label="Cancel this reboot"
+			aria-label={again ? "Cancel this reboot again" : "Cancel this reboot"}
 			className="btn-outline inline-flex items-center gap-1 px-2 py-1 text-xs min-h-[44px] md:min-h-0 w-fit disabled:opacity-50 disabled:cursor-not-allowed"
 		>
 			{pending ? (
@@ -212,7 +211,7 @@ const CancelRebootButton = ({ item, onCancel, pending }) => {
 			) : (
 				<XCircle className="h-3 w-3" />
 			)}
-			Cancel
+			{again ? "Cancel again" : "Cancel"}
 		</button>
 	);
 };

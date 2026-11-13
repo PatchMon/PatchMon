@@ -21,6 +21,7 @@ import {
 	lockFix,
 	sourceBadge,
 	UNSET_VALUE,
+	winningPolicyText,
 } from "../../utils/hostPolicy";
 import {
 	CONNECTED_AGENTS_NOTE,
@@ -115,6 +116,7 @@ const HostPolicyTab = ({
 	});
 
 	const pending = pendingApplyState(integrationsData);
+	const follows = winningPolicyText(effective?.winning_policy);
 	const docker = dockerAccessState(dockerStatus);
 	const sections = effective ? effectiveRows(effective, osType) : [];
 	const locks = effective ? hostLockRows(effective) : [];
@@ -122,10 +124,30 @@ const HostPolicyTab = ({
 	return (
 		<div className="flex flex-col gap-4">
 			<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-				<p className="text-sm text-secondary-600 dark:text-secondary-300">
-					What this host gets from its policies, and where each value comes
-					from. A setting the host's policy.yaml forbids always stays off.
-				</p>
+				<div className="min-w-0">
+					{follows && (
+						<p className="text-sm font-medium text-secondary-900 dark:text-white">
+							Follows{" "}
+							{follows.id ? (
+								<Link
+									to={`/policies/${encodeURIComponent(follows.id)}`}
+									className="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 underline"
+								>
+									{follows.name}
+								</Link>
+							) : (
+								follows.name
+							)}{" "}
+							<span className="font-normal text-secondary-600 dark:text-secondary-300">
+								({follows.via})
+							</span>
+						</p>
+					)}
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						What this host gets from its policies, and where each value comes
+						from. A setting the host's policy.yaml forbids always stays off.
+					</p>
+				</div>
 				<div className="flex items-center gap-2 flex-shrink-0">
 					<button
 						type="button"

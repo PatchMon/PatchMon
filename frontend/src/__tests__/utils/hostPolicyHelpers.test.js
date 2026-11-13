@@ -11,6 +11,7 @@ import {
 	hostLockRows,
 	lockFix,
 	sourceBadge,
+	winningPolicyText,
 } from "../../utils/hostPolicy";
 import { patchRunsToast } from "../../utils/patchingApi";
 import {
@@ -103,6 +104,25 @@ describe("effectiveRows", () => {
 		expect(lockFix("allow_reboot", "windows")).toBe(
 			"Set allow_reboot: true in %ProgramData%\\PatchMon\\policy.yaml on the host.",
 		);
+	});
+});
+
+describe("winningPolicyText", () => {
+	it("names the policy a host follows and why", () => {
+		expect(
+			winningPolicyText({
+				id: "p1",
+				name: "Web",
+				via: "group",
+				group_name: "Web servers",
+			}),
+		).toEqual({ id: "p1", name: "Web", via: "through group Web servers" });
+		expect(winningPolicyText({ via: "default" })).toEqual({
+			id: null,
+			name: "Default",
+			via: "the default policy",
+		});
+		expect(winningPolicyText(undefined)).toBeNull();
 	});
 });
 
@@ -267,7 +287,7 @@ describe("markRebootCancelled", () => {
 		const b = markRebootCancelled(data, "r2").items;
 		expect(b[1]).toMatchObject({
 			status: "rebooting",
-			reboot: { cancellable: false, cancel_requested: true },
+			reboot: { cancellable: true, cancel_requested: true },
 		});
 	});
 });
