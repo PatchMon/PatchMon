@@ -212,6 +212,7 @@ allow_docker_socket: false
 allow_remote_scap_fetch: false
 allow_reboot: true
 allow_package_cleanup: true
+allow_package_purge: false
 allow_hooks: false
 hooks_remote_managed: false
 '
@@ -227,10 +228,11 @@ policy_env_bool() {
 apply_policy_env() {
     _pe_reboot=$(policy_env_bool "${PATCHMON_ALLOW_REBOOT:-}")
     _pe_cleanup=$(policy_env_bool "${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}")
+    _pe_purge=$(policy_env_bool "${PATCHMON_ALLOW_PACKAGE_PURGE:-}")
     _pe_hooks=$(policy_env_bool "${PATCHMON_ALLOW_HOOKS:-}")
     _pe_remote=$(policy_env_bool "${PATCHMON_HOOKS_REMOTE_MANAGED:-}")
     _pe_docker=$(policy_env_bool "${PATCHMON_ALLOW_DOCKER:-}")
-    if [ -z "$_pe_reboot$_pe_cleanup$_pe_hooks$_pe_remote$_pe_docker" ]; then
+    if [ -z "$_pe_reboot$_pe_cleanup$_pe_purge$_pe_hooks$_pe_remote$_pe_docker" ]; then
         return 0
     fi
     _policy=/etc/patchmon/policy.yaml
@@ -242,10 +244,10 @@ apply_policy_env() {
     _ptmp="$_pdir/policy.yaml"
     {
         if [ -e "$_policy" ]; then cat "$_policy"; fi
-    } | awk -v r="$_pe_reboot" -v c="$_pe_cleanup" -v h="$_pe_hooks" -v m="$_pe_remote" -v d="$_pe_docker" '
+    } | awk -v r="$_pe_reboot" -v c="$_pe_cleanup" -v p="$_pe_purge" -v h="$_pe_hooks" -v m="$_pe_remote" -v d="$_pe_docker" '
         BEGIN {
-            n = split("allow_reboot allow_package_cleanup allow_hooks hooks_remote_managed allow_docker_socket", keys, " ")
-            want["allow_reboot"] = r; want["allow_package_cleanup"] = c; want["allow_hooks"] = h
+            n = split("allow_reboot allow_package_cleanup allow_package_purge allow_hooks hooks_remote_managed allow_docker_socket", keys, " ")
+            want["allow_reboot"] = r; want["allow_package_cleanup"] = c; want["allow_package_purge"] = p; want["allow_hooks"] = h
             want["hooks_remote_managed"] = m; want["allow_docker_socket"] = d
         }
         {
@@ -283,6 +285,7 @@ apply_policy_env() {
 }
 
 for _pv in "PATCHMON_ALLOW_REBOOT=${PATCHMON_ALLOW_REBOOT:-}" "PATCHMON_ALLOW_PACKAGE_CLEANUP=${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}" \
+    "PATCHMON_ALLOW_PACKAGE_PURGE=${PATCHMON_ALLOW_PACKAGE_PURGE:-}" \
     "PATCHMON_ALLOW_HOOKS=${PATCHMON_ALLOW_HOOKS:-}" "PATCHMON_HOOKS_REMOTE_MANAGED=${PATCHMON_HOOKS_REMOTE_MANAGED:-}" \
     "PATCHMON_ALLOW_DOCKER=${PATCHMON_ALLOW_DOCKER:-}"; do
     case "${_pv#*=}" in

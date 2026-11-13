@@ -118,6 +118,7 @@ type Querier interface {
 	ClearHostDockerHashOnEnable(ctx context.Context, arg ClearHostDockerHashOnEnableParams) error
 	ClearHostLicenseRefused(ctx context.Context, id string) error
 	ClearLicenseState(ctx context.Context, updatedByUserID *string) error
+	ClearRunOptionsIgnored(ctx context.Context, id string) error
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLink(ctx context.Context, id string) error
 	// Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.

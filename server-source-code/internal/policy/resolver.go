@@ -271,6 +271,9 @@ func (e *Effective) applyHostLocks() {
 		e.RunOptions.Purge, e.Sources["run_options.purge"] = false, lock
 		e.RunOptions.CleanCache, e.Sources["run_options.clean_cache"] = false, lock
 	}
+	if e.forbids("allow_package_purge") {
+		e.RunOptions.Purge, e.Sources["run_options.purge"] = false, lock
+	}
 }
 
 func (e *Effective) forbids(key string) bool {

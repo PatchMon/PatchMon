@@ -80,6 +80,7 @@ type HostPermissions struct {
 	AllowCompliance    *bool `json:"allow_compliance,omitempty"`
 	AllowDockerSocket  *bool `json:"allow_docker_socket,omitempty"`
 	AllowVulnInventory *bool `json:"allow_vuln_inventory,omitempty"`
+	AllowPackagePurge  *bool `json:"allow_package_purge,omitempty"`
 }
 
 // Normalised returns the permissions as stored JSON, or nil when p is nil or its mode is unknown.

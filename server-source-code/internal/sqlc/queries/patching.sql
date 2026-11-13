@@ -410,6 +410,10 @@ UPDATE patch_runs
 SET policy_snapshot = COALESCE(policy_snapshot, '{}'::jsonb) || jsonb_build_object('run_options_ignored', sqlc.arg('reason')::text), updated_at = NOW()
 WHERE id = sqlc.arg('id');
 
+-- name: ClearRunOptionsIgnored :exec
+UPDATE patch_runs SET policy_snapshot = policy_snapshot - 'run_options_ignored'
+WHERE id = sqlc.arg('id') AND policy_snapshot ? 'run_options_ignored';
+
 -- name: CloseWindowForPatchRun :one
 -- Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
 UPDATE patch_runs

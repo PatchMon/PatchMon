@@ -633,6 +633,11 @@ const (
 	RunOptionsNotOnPlatform = "not_supported_on_platform"
 )
 
+// ClearRunOptionsIgnored removes a run_options_ignored marker once the options have been sent.
+func (s *PatchRunsStore) ClearRunOptionsIgnored(ctx context.Context, id string) error {
+	return s.db.DB(ctx).Queries.ClearRunOptionsIgnored(ctx, id)
+}
+
 // MarkRunOptionsIgnored records in the run's snapshot why its options were not sent.
 func (s *PatchRunsStore) MarkRunOptionsIgnored(ctx context.Context, id, reason string) error {
 	return s.db.DB(ctx).Queries.MarkRunOptionsIgnored(ctx, db.MarkRunOptionsIgnoredParams{ID: id, Reason: reason})

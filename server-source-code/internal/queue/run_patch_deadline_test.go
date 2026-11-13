@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/gorilla/websocket"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,23 +216,61 @@ func TestAClosedWindowNotifiesWithoutAContextHost(t *testing.T) {
 	}
 }
 
+func connectAgent(t *testing.T, reg *agentregistry.Registry, apiID string, caps ...string) <-chan string {
+	t.Helper()
+	got := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = conn.Close() }()
+			for {
+				_, data, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				got <- string(data)
+			}
+		}()
+	}))
+	t.Cleanup(srv.Close)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	reg.Register(apiID, false, "", caps...)
+	reg.SetConnection(apiID, conn)
+	return got
+}
+
 func TestRunOptionsGoOnlyToAgentsThatApplyThem(t *testing.T) {
 	f := newDeadlineFixture(t)
 	opts := []byte(`{"autoremove":true,"purge":false,"clean_cache":true,"apt_lock_wait_seconds":60}`)
-	create := func(caps ...string) (string, string) {
+	dispatch := func(snapshot string, caps ...string) (string, string) {
 		hostID, runID := uuid.NewString(), uuid.NewString()
 		if _, err := f.d.Exec(f.ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at)
 			VALUES ($1, $1, 'Ubuntu', '24.04', 'active', $1, $1, NOW(), NOW())`, hostID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.runs.CreateRun(f.ctx, runID, hostID, runID, "patch_all", nil, nil, nil, false, nil, nil, nil, []byte(`{"source":"policy"}`),
+		if _, err := f.runs.CreateRun(f.ctx, runID, hostID, runID, "patch_all", nil, nil, nil, false, nil, nil, nil, []byte(snapshot),
 			&store.CreateRunOpts{RunOptions: opts}); err != nil {
 			t.Fatal(err)
 		}
-		f.reg.Register(hostID, false, "", caps...)
+		got := connectAgent(t, f.reg, hostID, caps...)
 		payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
-		_ = f.h.ProcessTask(f.ctx, asynq.NewTask(TypeRunPatch, payload))
-		return hostID, runID
+		if err := f.h.ProcessTask(f.ctx, asynq.NewTask(TypeRunPatch, payload)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case msg := <-got:
+			return runID, msg
+		case <-time.After(5 * time.Second):
+			t.Fatal("no run_patch message reached the agent")
+		}
+		return runID, ""
 	}
 	snapshot := func(runID string) map[string]any {
 		var raw []byte
@@ -239,19 +281,19 @@ func TestRunOptionsGoOnlyToAgentsThatApplyThem(t *testing.T) {
 		_ = json.Unmarshal(raw, &m)
 		return m
 	}
-	_, old := create()
-	if got := snapshot(old)["run_options_ignored"]; got != store.RunOptionsAgentTooOld {
-		t.Errorf("an agent without %s: run_options_ignored = %v", AgentCapabilityPatchRunOptions, got)
+	old, msg := dispatch(`{"source":"policy"}`)
+	if got := snapshot(old)["run_options_ignored"]; got != store.RunOptionsAgentTooOld || strings.Contains(msg, "run_options") {
+		t.Errorf("an agent without %s: marker %v, message %s", AgentCapabilityPatchRunOptions, got, msg)
 	}
-	_, current := create(AgentCapabilityPatchRunOptions)
-	if got, ok := snapshot(current)["run_options_ignored"]; ok {
-		t.Errorf("a capable agent's run was marked %v", got)
+	current, msg := dispatch(`{"source":"policy","run_options_ignored":"agent_too_old"}`, AgentCapabilityPatchRunOptions)
+	if got, ok := snapshot(current)["run_options_ignored"]; ok || !strings.Contains(msg, `"run_options"`) {
+		t.Errorf("a capable agent: marker %v left, message %s", got, msg)
 	}
 
 	run := &db.GetPatchRunByIDRow{RunOptions: opts}
-	msg := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_all"}, run, false, nil)
-	if raw, ok := msg["run_options"].(json.RawMessage); !ok || string(raw) != string(opts) {
-		t.Errorf("message run_options = %v", msg["run_options"])
+	built := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_all"}, run, false, nil)
+	if raw, ok := built["run_options"].(json.RawMessage); !ok || string(raw) != string(opts) {
+		t.Errorf("message run_options = %v", built["run_options"])
 	}
 	if _, ok := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_all"}, &db.GetPatchRunByIDRow{}, false, nil)["run_options"]; ok {
 		t.Error("a run without options must not send the key")

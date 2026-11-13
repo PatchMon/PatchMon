@@ -1011,11 +1011,10 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return nil
 		}
 	}
-	if len(run.RunOptions) > 0 && !h.registry.Get(p.ApiID).HasCapability(AgentCapabilityPatchRunOptions) {
-		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
-			return err
-		}
-		run.RunOptions = nil
+	optionsSent := len(run.RunOptions) > 0 && !windows
+	optionsDropped := optionsSent && !h.registry.Get(p.ApiID).HasCapability(AgentCapabilityPatchRunOptions)
+	if optionsDropped {
+		run.RunOptions, optionsSent = nil, false
 	}
 	msg, err := json.Marshal(buildRunPatchMessage(p, run, windows, pending))
 	if err != nil {
@@ -1053,6 +1052,16 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 	h.log.Info("run_patch sent", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+	switch {
+	case optionsDropped:
+		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
+			h.log.Warn("run_patch: could not record that the run options were not sent", "patch_run_id", p.PatchRunID, "error", err)
+		}
+	case optionsSent:
+		if err := h.patchRuns.ClearRunOptionsIgnored(ctx, run.ID); err != nil {
+			h.log.Warn("run_patch: could not clear a stale run options marker", "patch_run_id", p.PatchRunID, "error", err)
+		}
+	}
 	return nil
 }
 

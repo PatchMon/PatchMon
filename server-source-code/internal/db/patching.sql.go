@@ -24,6 +24,16 @@ func (q *Queries) ActivateScheduledPatchRun(ctx context.Context, id string) (int
 	return result.RowsAffected(), nil
 }
 
+const clearRunOptionsIgnored = `-- name: ClearRunOptionsIgnored :exec
+UPDATE patch_runs SET policy_snapshot = policy_snapshot - 'run_options_ignored'
+WHERE id = $1 AND policy_snapshot ? 'run_options_ignored'
+`
+
+func (q *Queries) ClearRunOptionsIgnored(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, clearRunOptionsIgnored, id)
+	return err
+}
+
 const clearScheduledAt = `-- name: ClearScheduledAt :exec
 UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1
 `
