@@ -1061,3 +1061,68 @@ func TestSkipLiftsATimeoutHaltOnlyOnceNoHostIsStuck(t *testing.T) {
 		}
 	})
 }
+
+func TestADisconnectedRunHaltsOnlyOnceTheAgentIsBackWithoutItsResult(t *testing.T) {
+	const detail = "the agent disconnected during the run and its result never arrived"
+	cases := map[string]struct {
+		online, report, recovers bool
+		want                     string
+	}{
+		"back online and reported":  {online: true, report: true, want: policysched.RolloutHalted},
+		"still offline":             {online: false, report: true, want: policysched.RolloutRunning},
+		"online but not reported":   {online: true, report: false, want: policysched.RolloutRunning},
+		"recovers to a success run": {online: true, report: true, recovers: true, want: policysched.RolloutRunning},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.host("a", "")
+			f.host("b", "")
+			f.pkg("a", "openssl", "1", "2")
+			f.policy("nightly", ringedNightly, "a", "b")
+			f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+			f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+			sweep := func(at time.Time) {
+				t.Helper()
+				deps := f.deps(at)
+				deps.HostOnline = func(string, string) bool { return c.online }
+				if _, err := policysched.Sweep(f.ctx, f.d, "", "", deps); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sweep(window)
+			f.take()
+			f.finishRuns("agent_disconnected", "a")
+			if c.recovers {
+				f.exec(`UPDATE patch_runs SET status = 'completed', completed_at = LOCALTIMESTAMP - INTERVAL '1 second' WHERE host_id = 'a'`)
+				f.pkg("a", "openssl", "2", "2")
+			}
+			if c.report {
+				f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+			}
+			sweep(window.Add(time.Minute))
+			_, status, ring, reason := f.rollout("nightly")
+			if status != c.want {
+				t.Fatalf("status %s ring %d %q, want %s", status, ring, reason, c.want)
+			}
+			switch {
+			case c.want == policysched.RolloutHalted:
+				if !strings.Contains(reason, "a: "+detail) || strings.Contains(reason, " did not pass within ") {
+					t.Errorf("the halt names the lost result and is not a timeout halt: %q", reason)
+				}
+			case c.recovers:
+				if ring != 2 {
+					t.Errorf("a run that recovers to success passes the ring: ring %d", ring)
+				}
+			default:
+				if ring != 1 {
+					t.Errorf("the ring keeps waiting: ring %d", ring)
+				}
+				sweep(window.Add(policysched.DefaultRingWait + 2*time.Minute))
+				if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutHalted || !strings.Contains(reason, " did not pass within ") || !strings.Contains(reason, "waiting for it to reconnect and report") {
+					t.Errorf("at the end of the wait it halts as a timeout naming the disconnect: %s %q", status, reason)
+				}
+			}
+		})
+	}
+}

@@ -455,6 +455,16 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 				}
 				forWindow++
 				waiting = append(waiting, hostID+": the window closed before its run started; waiting for the next window")
+			case "agent_disconnected":
+				if !s.online(h.ApiID) || !h.ReportedSince {
+					waiting = append(waiting, hostID+": the agent disconnected during the run; waiting for it to reconnect and report")
+					break
+				}
+				d := agentDisconnectedDetail
+				if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostFailed, FromStatus: RingHostRunning, Detail: &d}); err != nil {
+					return err
+				}
+				failed = append(failed, hostID+": "+d)
 			case "failed", "cancelled", "skipped":
 				d := "patch run " + h.RunStatus
 				if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostFailed, FromStatus: RingHostRunning, Detail: &d}); err != nil {
@@ -1013,3 +1023,6 @@ func restartSummary(waiting []string) string {
 	}
 	return fmt.Sprintf("%d hosts are waiting for a restart (restart them, or skip them or override the ring); ", n)
 }
+
+// agentDisconnectedDetail fails a ring host whose agent came back and reported without its run's result.
+const agentDisconnectedDetail = "the agent disconnected during the run and its result never arrived (check the host, then resume or skip it)"
