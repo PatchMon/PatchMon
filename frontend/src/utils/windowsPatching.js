@@ -272,6 +272,7 @@ export const RUN_ITEM_STATUS = {
 	failed: { label: "Failed", className: "badge-danger" },
 	aborted: { label: "Aborted", className: "badge-danger" },
 	skipped: { label: "Skipped", className: "badge-secondary" },
+	confirmed: { label: "Confirmed installed", className: "badge-success" },
 };
 
 export const runItemStatus = (status) =>
@@ -280,8 +281,14 @@ export const runItemStatus = (status) =>
 		className: "badge-secondary",
 	};
 
+const RUN_ITEM_SOURCE_LABELS = {
+	wua: "Windows Update",
+	winget: "winget",
+	softwareupdate: "macOS system update",
+};
+
 export const runItemSourceLabel = (kind) =>
-	kind === "wua" ? "Windows Update" : kind === "winget" ? "winget" : kind || "";
+	RUN_ITEM_SOURCE_LABELS[kind] || kind || "";
 
 // Formats an HRESULT or exit code as 0x-prefixed upper-case hex. Negative
 // numbers are treated as uint32, matching how Windows reports them.

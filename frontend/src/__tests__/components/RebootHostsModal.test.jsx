@@ -25,11 +25,11 @@ vi.mock("../../utils/rebootApi", async (importOriginal) => {
 	};
 });
 
-import RebootHostsModal from "../../components/reboot/RebootHostsModal";
-import {
-	REBOOT_POLICY_DISABLED_MESSAGE,
-	rebootAPI,
-} from "../../utils/rebootApi";
+import RebootHostsModal, {
+	scheduledAtError,
+	toLocalInputValue,
+} from "../../components/reboot/RebootHostsModal";
+import { rebootAPI } from "../../utils/rebootApi";
 
 const renderModal = (hosts, props = {}) => {
 	const onClose = vi.fn();
@@ -57,86 +57,208 @@ const click = async (el) => {
 	});
 };
 
-describe("RebootHostsModal", () => {
+const online = { reboot_available: true, reboot_schedulable: true };
+
+describe("RebootHostsModal, one host", () => {
 	beforeEach(() => vi.clearAllMocks());
 
-	it("sends a single reboot with the chosen delay and closes", async () => {
+	it("reboots now with a reason and closes", async () => {
 		rebootAPI.rebootHost.mockResolvedValue({ reboot: { id: "r1" } });
 		const { onClose, onDone } = renderModal([
-			{ id: "h1", friendly_name: "alpha" },
+			{ id: "h1", friendly_name: "alpha", ...online },
 		]);
-		expect(screen.queryByLabelText("Seconds between hosts")).toBeNull();
-		fireEvent.change(screen.getByLabelText("When"), {
-			target: { value: "300" },
+		fireEvent.change(screen.getByLabelText("Reason (optional)"), {
+			target: { value: "Kernel update" },
 		});
-		await click(screen.getByRole("button", { name: "Reboot" }));
+		await click(screen.getByRole("button", { name: "Reboot now" }));
 		await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 		expect(rebootAPI.rebootHost).toHaveBeenCalledWith("h1", {
-			delay_seconds: 300,
+			delay_seconds: 0,
+			reason: "Kernel update",
 		});
 		expect(onDone).toHaveBeenCalledWith({
 			created: [{ host_id: "h1", reboot_id: "r1" }],
 			skipped: [],
 		});
-		expect(toast.success).toHaveBeenCalled();
 	});
 
-	it("explains a policy refusal and stays open", async () => {
-		rebootAPI.rebootHost.mockRejectedValue({
-			response: { status: 422, data: { code: "reboot_not_permitted" } },
+	it("reboots after the chosen delay", async () => {
+		rebootAPI.rebootHost.mockResolvedValue({ reboot: { id: "r1" } });
+		renderModal([{ id: "h1", ...online }]);
+		await click(screen.getByLabelText("After a delay"));
+		fireEvent.change(screen.getByLabelText("Delay"), {
+			target: { value: "300" },
 		});
-		const { onClose } = renderModal([{ id: "h1", friendly_name: "alpha" }]);
-		await click(screen.getByRole("button", { name: "Reboot" }));
-		expect(await screen.findByRole("alert")).toHaveTextContent(
-			REBOOT_POLICY_DISABLED_MESSAGE,
+		await click(screen.getByRole("button", { name: "Reboot after delay" }));
+		expect(rebootAPI.rebootHost).toHaveBeenCalledWith("h1", {
+			delay_seconds: 300,
+			reason: "",
+		});
+	});
+
+	it("schedules a reboot at a future time", async () => {
+		rebootAPI.rebootHost.mockResolvedValue({ reboot: { id: "r1" } });
+		renderModal([{ id: "h1", ...online }]);
+		await click(screen.getByLabelText("At a scheduled time"));
+		const button = screen.getByRole("button", { name: "Schedule reboot" });
+		expect(button).toBeDisabled();
+		const when = new Date(Date.now() + 2 * 60 * 60 * 1000);
+		fireEvent.change(screen.getByLabelText("Scheduled time"), {
+			target: { value: toLocalInputValue(when) },
+		});
+		await click(button);
+		const body = rebootAPI.rebootHost.mock.calls[0][1];
+		expect(body.scheduled_at).toMatch(/Z$/);
+		expect(body.delay_seconds).toBeUndefined();
+	});
+
+	it("offers only a scheduled time for an offline host", () => {
+		renderModal([
+			{
+				id: "h1",
+				reboot_available: false,
+				reboot_schedulable: true,
+				reboot_unavailable_reason: "offline",
+				reboot_unavailable_message: "The agent is not connected.",
+				reboot_unavailable_fix: "Schedule it for later.",
+			},
+		]);
+		expect(screen.getByLabelText("Now")).toBeDisabled();
+		expect(screen.getByLabelText("After a delay")).toBeDisabled();
+		expect(screen.getByLabelText("At a scheduled time")).toBeChecked();
+		expect(
+			screen.getByText(/The agent is not connected\. Schedule it for later\./),
+		).toBeInTheDocument();
+	});
+
+	it("shows the reason and fix with no action button when reboots are not allowed", () => {
+		renderModal([
+			{
+				id: "h1",
+				reboot_available: false,
+				reboot_schedulable: false,
+				reboot_unavailable_reason: "policy_forbids",
+				reboot_unavailable_message:
+					"This host's policy.yaml does not allow reboots.",
+				reboot_unavailable_fix: "Set allow_reboot: true.",
+			},
+		]);
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"This host's policy.yaml does not allow reboots.",
 		);
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"Set allow_reboot: true.",
+		);
+		expect(screen.queryByRole("button", { name: /^Reboot/ })).toBeNull();
+		expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(2);
+	});
+
+	it("turns a 422 policy refusal into the policy state", async () => {
+		rebootAPI.rebootHost.mockRejectedValue({
+			response: {
+				status: 422,
+				data: {
+					code: "reboot_not_permitted",
+					reboot_unavailable_reason: "policy_forbids",
+				},
+			},
+		});
+		const { onClose } = renderModal([{ id: "h1", ...online }]);
+		await click(screen.getByRole("button", { name: "Reboot now" }));
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			/policy\.yaml does not allow reboots/,
+		);
+		expect(screen.queryByRole("button", { name: "Reboot now" })).toBeNull();
 		expect(onClose).not.toHaveBeenCalled();
 	});
 
-	it("lists skipped hosts with their reasons after a bulk reboot", async () => {
-		rebootAPI.bulkReboot.mockResolvedValue({
-			created: [{ host_id: "h1", reboot_id: "r1" }],
-			skipped: [{ host_id: "h2", reason: "A patch run is active" }],
-		});
-		const { onClose } = renderModal([
-			{ id: "h1", friendly_name: "alpha" },
-			{ id: "h2", friendly_name: "bravo" },
-		]);
-		fireEvent.change(screen.getByLabelText("Seconds between hosts"), {
-			target: { value: "30" },
-		});
-		await click(screen.getByRole("button", { name: "Reboot 2 hosts" }));
-		expect(
-			await screen.findByText("A patch run is active"),
-		).toBeInTheDocument();
-		expect(screen.getByText("bravo")).toBeInTheDocument();
-		expect(rebootAPI.bulkReboot).toHaveBeenCalledWith(["h1", "h2"], {
-			delay_seconds: 0,
-			stagger_seconds: 30,
-		});
-		expect(toast.warning).toHaveBeenCalled();
-		await click(screen.getByRole("button", { name: "Done" }));
-		expect(onClose).toHaveBeenCalledTimes(1);
-	});
-
 	it("closes on Escape", async () => {
-		const { onClose } = renderModal([{ id: "h1" }]);
+		const { onClose } = renderModal([{ id: "h1", ...online }]);
 		await act(async () => {
 			fireEvent.keyDown(document, { key: "Escape" });
 		});
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
+});
 
-	it("counts hosts that will be skipped and blocks a batch of only those", () => {
+describe("RebootHostsModal, several hosts", () => {
+	beforeEach(() => vi.clearAllMocks());
+
+	it("sends only the hosts that can reboot and lists the rest", async () => {
+		rebootAPI.bulkReboot.mockResolvedValue({
+			created: [{ host_id: "h1", reboot_id: "r1" }],
+			skipped: [],
+		});
+		const { onDone } = renderModal([
+			{ id: "h1", friendly_name: "alpha", ...online },
+			{
+				id: "h2",
+				friendly_name: "bravo",
+				reboot_available: false,
+				reboot_unavailable_reason: "offline",
+				reboot_unavailable_message: "Agent offline.",
+			},
+		]);
+		expect(screen.getByText("1 host will be skipped:")).toBeInTheDocument();
+		fireEvent.change(screen.getByLabelText("Seconds between hosts"), {
+			target: { value: "30" },
+		});
+		await click(screen.getByRole("button", { name: "Reboot 1 host" }));
+		expect(rebootAPI.bulkReboot).toHaveBeenCalledWith(["h1"], {
+			delay_seconds: 0,
+			stagger_seconds: 30,
+			reason: "",
+		});
+		expect(await screen.findByText("Agent offline.")).toBeInTheDocument();
+		expect(onDone).toHaveBeenCalledWith({
+			created: [{ host_id: "h1", reboot_id: "r1" }],
+			skipped: [{ host_id: "h2", reason: "Agent offline." }],
+		});
+	});
+
+	it("lists skipped hosts the server refused", async () => {
+		rebootAPI.bulkReboot.mockResolvedValue({
+			created: [{ host_id: "h1", reboot_id: "r1" }],
+			skipped: [{ host_id: "h2", reason: "A patch run is active" }],
+		});
+		const { onClose } = renderModal([
+			{ id: "h1", friendly_name: "alpha", ...online },
+			{ id: "h2", friendly_name: "bravo", ...online },
+		]);
+		await click(screen.getByRole("button", { name: "Reboot 2 hosts" }));
+		expect(
+			await screen.findByText("A patch run is active"),
+		).toBeInTheDocument();
+		expect(toast.warning).toHaveBeenCalled();
+		await click(screen.getByRole("button", { name: "Done" }));
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it("offers no action when no host can reboot", () => {
 		renderModal([
 			{ id: "h1", agent_permissions: null },
 			{ id: "h2", agent_permissions: { allow_reboot: false } },
 		]);
 		expect(screen.getByText("2 hosts will be skipped:")).toBeInTheDocument();
-		expect(screen.getByText(/disabled in policy.yaml/)).toBeInTheDocument();
-		expect(screen.getByText(/agent too old/)).toBeInTheDocument();
 		expect(
-			screen.getByRole("button", { name: "Reboot 2 hosts" }),
-		).toBeDisabled();
+			screen.getByText(/Reboots disabled in policy.yaml/),
+		).toBeInTheDocument();
+		expect(screen.getByText(/Agent too old/)).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /^Reboot \d/ })).toBeNull();
+	});
+});
+
+describe("scheduledAtError", () => {
+	const now = Date.parse("2026-11-13T12:00:00Z");
+	it("needs a time within 30 days in the future", () => {
+		expect(scheduledAtError("", now)).toMatch(/Choose/);
+		expect(scheduledAtError("2026-11-13T11:00:00Z", now)).toMatch(
+			/at least a minute/,
+		);
+		expect(scheduledAtError("2026-11-13T12:00:30Z", now)).toMatch(
+			/at least a minute/,
+		);
+		expect(scheduledAtError("2026-12-20T12:00:00Z", now)).toMatch(/30 days/);
+		expect(scheduledAtError("2026-11-14T12:00:00Z", now)).toBeNull();
 	});
 });

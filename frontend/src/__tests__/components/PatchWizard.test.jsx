@@ -53,6 +53,8 @@ vi.mock("../../utils/patchingApi", () => ({
 	},
 	pollDryRunUntilDone: vi.fn(),
 	STILL_RUNNING_MESSAGE: "Validation is still running on the host.",
+	FOUR_EYES_WAITING_LABEL: "Waiting for approval by another user",
+	awaitsSecondApprover: (r) => r?.four_eyes === "approval_required",
 }));
 
 import PatchWizard from "../../components/PatchWizard";
@@ -231,6 +233,32 @@ describe("PatchWizard partial-failure handling", () => {
 
 		expect(onSuccess).toHaveBeenCalledWith("patch", {
 			runs: [{ hostId: "h1", runId: "run-h1", immediate: false }],
+			deferred: false,
+		});
+	});
+
+	it("reports a run held for a second approver as waiting, not queued", async () => {
+		patchingAPI.trigger.mockImplementation(async (hostId) => ({
+			patch_run_id: `run-${hostId}`,
+			run_at: new Date().toISOString(),
+			pending_approval: true,
+			four_eyes: "approval_required",
+		}));
+
+		const { onSuccess } = renderWizard(HOSTS.slice(0, 1));
+
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+
+		expect(onSuccess).toHaveBeenCalledWith("patch", {
+			runs: [
+				{
+					hostId: "h1",
+					runId: "run-h1",
+					immediate: false,
+					awaitingApproval: true,
+				},
+			],
 			deferred: false,
 		});
 	});

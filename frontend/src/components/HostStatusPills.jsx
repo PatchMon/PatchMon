@@ -100,7 +100,7 @@ const HostStatusPills = ({
 	updateIntervalMinutes = 60,
 	compact = false,
 	onRebootClick,
-	rebootBlockedNote,
+	rebootUnavailableNote,
 }) => {
 	if (!host) return null;
 
@@ -235,23 +235,24 @@ const HostStatusPills = ({
 	// ---------- Reboot pill (only when needed) ----------
 	const rebootReason =
 		host.reboot_reason || "Host requires a reboot to apply pending updates.";
+	const rebootGreyed = Boolean(onRebootClick && rebootUnavailableNote);
 	const rebootPill = host.needs_reboot ? (
 		<Pill
 			key="reboot"
-			variant="warning"
+			variant={rebootGreyed ? "neutral" : "warning"}
 			icon={RotateCcw}
 			label={compact ? null : "Reboot pending"}
 			srLabel={
 				onRebootClick
-					? `Reboot pending: reboot ${host.friendly_name || "this host"}`
+					? `Reboot pending: reboot ${host.friendly_name || "this host"}${rebootGreyed ? " (unavailable)" : ""}`
 					: "Reboot pending"
 			}
 			tooltip={
-				onRebootClick
-					? withRebootHint(rebootReason)
-					: rebootBlockedNote
-						? `${rebootReason.trim().replace(/\.?$/, ".")} ${rebootBlockedNote}`
-						: rebootReason
+				!onRebootClick
+					? rebootReason
+					: rebootGreyed
+						? `${rebootReason.trim().replace(/\.?$/, ".")} ${rebootUnavailableNote.trim().replace(/\.?$/, ".")} Click for details.`
+						: withRebootHint(rebootReason)
 			}
 			onClick={onRebootClick ? () => onRebootClick(host) : undefined}
 		/>

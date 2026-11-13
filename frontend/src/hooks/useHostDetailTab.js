@@ -7,7 +7,7 @@ export const HOST_DETAIL_TABS = [
 	"system",
 	"activity",
 	"notes",
-	"integrations",
+	"policy",
 	"reporting",
 	"docker",
 	"patching",
@@ -17,7 +17,11 @@ export const HOST_DETAIL_TABS = [
 	"rdp",
 ];
 
-const LEGACY_TABS = { history: "activity", queue: "activity" };
+const LEGACY_TABS = {
+	history: "activity",
+	queue: "activity",
+	integrations: "policy",
+};
 
 const ACTIVITY_FILTER_PARAMS = [
 	"direction",

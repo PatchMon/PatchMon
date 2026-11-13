@@ -287,3 +287,6 @@ export const withNewPriorities = (ordered) => {
 		return { ...p, priority: i * 10 };
 	});
 };
+
+export const inheritedLoaded = (isDefault, loaded) =>
+	Boolean(isDefault) || Boolean(loaded);

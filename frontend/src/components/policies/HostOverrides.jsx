@@ -21,6 +21,7 @@ import {
 } from "../../utils/policiesApi";
 import {
 	emptySettings,
+	inheritedLoaded,
 	integrationsChanged,
 	scheduleSummary,
 	setSetting,
@@ -30,6 +31,7 @@ import {
 import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
 import { useGlassSegmented } from "../glass/useGlassSegmented";
 import { refusalWithHosts } from "./AssignmentsPanel";
+import InheritedNotice from "./InheritedNotice";
 import PendingApplyBar from "./PendingApplyBar";
 import {
 	ApprovalSection,
@@ -39,6 +41,7 @@ import {
 	ScheduleSection,
 } from "./PolicySettingsSections";
 import { TargetPicker, useTargetNames } from "./targets";
+import { useSingleFlight } from "./useSingleFlight";
 
 const SECTIONS = [
 	{ id: "schedule", label: "Schedule" },
@@ -150,8 +153,8 @@ const OverrideEditor = ({ host, onClear }) => {
 	const { canManagePolicies, canManageHosts, canManageApprovalRules } =
 		useAuth();
 	const canWrite = canManagePolicies();
+	const once = useSingleFlight();
 	const [section, setSection] = useState("schedule");
-	const seg = useGlassSegmented([section]);
 	const [settings, setSettings] = useState(null);
 	const [errors, setErrors] = useState({});
 	const [pendingApply, setPendingApply] = useState(false);
@@ -165,6 +168,8 @@ const OverrideEditor = ({ host, onClear }) => {
 		queryKey: policyKeys.effective(host.id),
 		queryFn: () => policyOverridesAPI.effective(host.id),
 	});
+	const seg = useGlassSegmented([section, Boolean(override.data)]);
+	const inheritedReady = inheritedLoaded(false, effective.isSuccess);
 
 	const stored = override.data?.settings ?? emptySettings();
 	const inherited = inheritedSchedule(effective.data);
@@ -313,8 +318,8 @@ const OverrideEditor = ({ host, onClear }) => {
 					{canWrite && (
 						<button
 							type="button"
-							onClick={() => save.mutate()}
-							disabled={!dirty || save.isPending}
+							onClick={() => once(save)}
+							disabled={!dirty || !inheritedReady || save.isPending}
 							className="btn-primary gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							{save.isPending ? (
@@ -327,6 +332,14 @@ const OverrideEditor = ({ host, onClear }) => {
 					)}
 				</div>
 			</div>
+
+			{canWrite && !inheritedReady && (
+				<InheritedNotice
+					failed={effective.isError}
+					onRetry={() => effective.refetch()}
+					what="this host's policy"
+				/>
+			)}
 
 			{pendingApply && (
 				<PendingApplyBar

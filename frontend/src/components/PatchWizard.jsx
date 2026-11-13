@@ -43,6 +43,8 @@ import {
 	macosPatchAllSummary,
 } from "../utils/macosPatching";
 import {
+	awaitsSecondApprover,
+	FOUR_EYES_WAITING_LABEL,
 	patchingAPI,
 	pollDryRunUntilDone,
 	STILL_RUNNING_MESSAGE,
@@ -577,6 +579,7 @@ export default function PatchWizard({
 					hostId: r.hostId,
 					runId: r.runId,
 					immediate: !!r.immediate,
+					...(r.awaitingApproval ? { awaitingApproval: true } : {}),
 				})),
 		[submitResultByTarget],
 	);
@@ -609,6 +612,7 @@ export default function PatchWizard({
 						hostId: r.hostId,
 						runId: r.runId,
 						immediate: !!r.immediate,
+						...(r.awaitingApproval ? { awaitingApproval: true } : {}),
 					}));
 				const reported = modeOverride || submitMode;
 				onSuccess?.(reported === "approval" ? "approval" : "patch", {
@@ -1169,11 +1173,14 @@ export default function PatchWizard({
 			if (!response?.patch_run_id) {
 				throw new Error("The server did not return a run for this host");
 			}
+			const awaitingApproval = awaitsSecondApprover(response);
 			return {
 				runId: response.patch_run_id,
-				immediate: userChoseSubmit
-					? false
-					: immediateFrom(response.run_at, trigger.override),
+				awaitingApproval,
+				immediate:
+					userChoseSubmit || awaitingApproval
+						? false
+						: immediateFrom(response.run_at, trigger.override),
 			};
 		};
 
@@ -1237,16 +1244,19 @@ export default function PatchWizard({
 				for (const { target } of members) {
 					const row = created.get(target.hostId);
 					if (row?.patch_run_id) {
+						const awaitingApproval = awaitsSecondApprover(row);
 						attempt[target.id] = {
 							status: "success",
 							hostId: target.hostId,
 							runId: row.patch_run_id,
-							immediate: userChoseSubmit
-								? false
-								: immediateFrom(
-										row.run_at,
-										staggerSeconds > 0 ? null : trigger.override,
-									),
+							awaitingApproval,
+							immediate:
+								userChoseSubmit || awaitingApproval
+									? false
+									: immediateFrom(
+											row.run_at,
+											staggerSeconds > 0 ? null : trigger.override,
+										),
 						};
 					} else {
 						failTarget(
@@ -2809,12 +2819,18 @@ export default function PatchWizard({
 													Still validating
 												</span>
 											)}
-											{submitResult?.status === "success" && (
-												<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-													<Check className="h-3 w-3" />
-													{submitMode === "approval" ? "Submitted" : "Queued"}
-												</span>
-											)}
+											{submitResult?.status === "success" &&
+												(submitResult.awaitingApproval ? (
+													<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200">
+														<Clock className="h-3 w-3" />
+														{FOUR_EYES_WAITING_LABEL}
+													</span>
+												) : (
+													<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+														<Check className="h-3 w-3" />
+														{submitMode === "approval" ? "Submitted" : "Queued"}
+													</span>
+												))}
 											{submitResult?.status === "failed" && (
 												<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200">
 													<AlertTriangle className="h-3 w-3" />

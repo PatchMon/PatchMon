@@ -31,6 +31,8 @@ import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import { FieldError, NumberField } from "./PolicyFields";
 import { TargetChip, TargetPicker, useTargetNames } from "./targets";
+import { useSingleFlight } from "./useSingleFlight";
+import { useUnsavedChangesGuard } from "./useUnsavedChangesGuard";
 
 export const ROLLOUT_STATUS = {
 	running: { label: "Running", badge: "badge-primary" },
@@ -516,10 +518,16 @@ const RingsPanel = ({ policy, canWrite }) => {
 		queryKey: policyKeys.rings(policy.id),
 		queryFn: () => policiesAPI.getRings(policy.id),
 	});
+	const once = useSingleFlight();
 	const [draft, setDraft] = useState(null);
 	const [errors, setErrors] = useState({});
 	const [adding, setAdding] = useState(null);
-	const dirty = draft !== null;
+	const dirty =
+		draft !== null && JSON.stringify(draft) !== JSON.stringify(toDraft(rings));
+	useUnsavedChangesGuard(
+		dirty && canWrite,
+		"This policy's rings have changes that are not saved.",
+	);
 
 	useEffect(() => {
 		if (!dirty) setAdding(null);
@@ -736,7 +744,7 @@ const RingsPanel = ({ policy, canWrite }) => {
 						<button
 							type="button"
 							disabled={save.isPending}
-							onClick={() => save.mutate(current)}
+							onClick={() => once(save, current)}
 							className="btn-primary gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50"
 						>
 							{save.isPending && <RefreshCw className="h-4 w-4 animate-spin" />}

@@ -1,4 +1,9 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+	keepPreviousData,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ChevronLeft,
@@ -12,7 +17,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import AgentActivityTable from "../../components/host/AgentActivityTable";
 import QueueStatCards from "../../components/host/QueueStatCards";
+import { useToast } from "../../contexts/ToastContext";
 import { dashboardAPI } from "../../utils/api";
+import { rebootAPI } from "../../utils/rebootApi";
 
 const PAGE_SIZE = 50;
 
@@ -23,7 +30,7 @@ const PARAM_KEYS = ["direction", "type", "status", "since", "q", "page"];
 const DIRECTION_OPTIONS = [
 	{ value: "", label: "All directions" },
 	{ value: "in", label: "Inbound (reports)" },
-	{ value: "out", label: "Outbound (jobs)" },
+	{ value: "out", label: "Outbound (jobs and reboots)" },
 ];
 
 const TIME_RANGE_OPTIONS = [
@@ -39,6 +46,7 @@ const REPORT_TYPE_OPTIONS = [
 	{ value: "partial", label: "Partial" },
 	{ value: "docker", label: "Docker" },
 	{ value: "compliance", label: "Compliance" },
+	{ value: "reboot", label: "Reboot" },
 ];
 
 const COMMON_JOB_OPTIONS = [
@@ -75,7 +83,33 @@ const STATUS_OPTIONS = [
 	{ value: "delayed", label: "Delayed" },
 	{ value: "failed", label: "Failed" },
 	{ value: "error", label: "Error" },
+	{ value: "queued", label: "Queued" },
+	{ value: "sent", label: "Sent" },
+	{ value: "rebooting", label: "Rebooting" },
+	{ value: "refused", label: "Refused" },
+	{ value: "timed_out", label: "Timed out" },
+	{ value: "cancelled", label: "Cancelled" },
 ];
+
+export const markRebootCancelled = (data, rebootId) => {
+	if (!data || !Array.isArray(data.items)) return data;
+	return {
+		...data,
+		items: data.items.map((item) => {
+			if (item.kind !== "reboot" || item.id !== rebootId) return item;
+			const queued = item.status === "queued";
+			return {
+				...item,
+				status: queued ? "cancelled" : item.status,
+				reboot: {
+					...item.reboot,
+					cancellable: false,
+					cancel_requested: !queued,
+				},
+			};
+		}),
+	};
+};
 
 const DEFAULT_TIME_RANGE = "7d";
 
@@ -137,8 +171,10 @@ const ChipMultiSelect = ({ label, options, values, onChange }) => {
 	);
 };
 
-const AgentActivityTab = ({ hostId }) => {
+const AgentActivityTab = ({ hostId, canReboot = false }) => {
 	const [searchParams, setSearchParams] = useSearchParams();
+	const queryClient = useQueryClient();
+	const toast = useToast();
 
 	// Read filter values straight off the URL — single source of truth so deep
 	// links and browser back/forward "just work".
@@ -222,6 +258,7 @@ const AgentActivityTab = ({ hostId }) => {
 		});
 
 	const [showFilters, setShowFilters] = useState(false);
+	const [cancelRequested, setCancelRequested] = useState(() => new Set());
 
 	// The query key carries the time-range KEYWORD, never a resolved timestamp:
 	// a timestamp in the key would mint a new key on every render. The absolute
@@ -268,7 +305,24 @@ const AgentActivityTab = ({ hostId }) => {
 	// `response` here is the parsed JSON body.
 	const data = response || {};
 	const stats = data.stats || {};
-	const items = Array.isArray(data.items) ? data.items : [];
+	const items = useMemo(() => {
+		const list = Array.isArray(data.items) ? data.items : [];
+		if (cancelRequested.size === 0) return list;
+		return list.map((item) =>
+			item.kind === "reboot" &&
+			cancelRequested.has(item.id) &&
+			(item.status === "sent" || item.status === "rebooting")
+				? {
+						...item,
+						reboot: {
+							...item.reboot,
+							cancellable: false,
+							cancel_requested: true,
+						},
+					}
+				: item,
+		);
+	}, [data.items, cancelRequested]);
 	const total = typeof data.total === "number" ? data.total : items.length;
 	const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 	const start = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
@@ -299,6 +353,39 @@ const AgentActivityTab = ({ hostId }) => {
 		statusFilter.length > 0 ||
 		timeRange !== DEFAULT_TIME_RANGE ||
 		urlSearch.trim() !== "";
+
+	const activityKey = ["host-activity", hostId];
+	const cancelMutation = useMutation({
+		mutationFn: (item) => rebootAPI.cancel(item.id),
+		onMutate: async (item) => {
+			await queryClient.cancelQueries({ queryKey: activityKey });
+			const snapshot = queryClient.getQueriesData({ queryKey: activityKey });
+			queryClient.setQueriesData({ queryKey: activityKey }, (old) =>
+				markRebootCancelled(old, item.id),
+			);
+			return { snapshot };
+		},
+		onSuccess: (data, item) => {
+			if (data?.cancel_requested) {
+				setCancelRequested((prev) => new Set(prev).add(item.id));
+			}
+			toast.success(
+				data?.cancel_requested
+					? "Cancel requested. The row changes once the agent confirms."
+					: "Reboot cancelled",
+			);
+		},
+		onError: (err, _item, ctx) => {
+			for (const [key, value] of ctx?.snapshot || []) {
+				queryClient.setQueryData(key, value);
+			}
+			toast.error(err?.response?.data?.error || "Failed to cancel the reboot");
+		},
+		onSettled: () => {
+			queryClient.invalidateQueries({ queryKey: activityKey });
+			queryClient.invalidateQueries({ queryKey: ["host", hostId] });
+		},
+	});
 
 	const setPage = (next) => {
 		const clamped = Math.min(Math.max(1, next), totalPages);
@@ -465,8 +552,16 @@ const AgentActivityTab = ({ hostId }) => {
 						</p>
 					</div>
 				) : (
-					<>
-						<AgentActivityTable items={items} />
+					<div className="flex flex-col gap-4">
+						<AgentActivityTable
+							items={items}
+							onCancelReboot={
+								canReboot ? (item) => cancelMutation.mutate(item) : undefined
+							}
+							cancellingId={
+								cancelMutation.isPending ? cancelMutation.variables?.id : null
+							}
+						/>
 						<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-3 border-t border-secondary-200 dark:border-secondary-600">
 							<p className="text-sm text-secondary-700 dark:text-white">
 								{total > 0 ? `${start}-${end} of ${total}` : "0 of 0"}
@@ -495,7 +590,7 @@ const AgentActivityTab = ({ hostId }) => {
 								</button>
 							</div>
 						</div>
-					</>
+					</div>
 				)}
 			</div>
 		</div>

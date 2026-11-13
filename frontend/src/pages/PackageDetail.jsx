@@ -46,6 +46,7 @@ import {
 	firstMacHostRow,
 	macRowSource,
 } from "../utils/macosAgent";
+import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
@@ -232,7 +233,8 @@ const PackageDetail = () => {
 			return;
 		}
 		if (runs.length > 0) {
-			toast.success("Patch queued. View progress in Patching.");
+			const t = patchRunsToast(runs);
+			toast[t.type](t.message);
 		}
 	};
 

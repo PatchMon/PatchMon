@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
+
+const REPLAY = "data-unsaved-guard-replay";
 
 export const internalLinkTarget = (event, location = window.location) => {
 	if (
@@ -24,27 +25,38 @@ export const internalLinkTarget = (event, location = window.location) => {
 	return `${url.pathname}${url.search}${url.hash}`;
 };
 
-export const useUnsavedChangesGuard = (active) => {
+export const useUnsavedChangesGuard = (
+	active,
+	message = "This policy has changes that are not saved.",
+) => {
 	const confirm = useConfirm();
-	const navigate = useNavigate();
-	const latest = useRef({ confirm, navigate });
-	latest.current = { confirm, navigate };
+	const latest = useRef({ confirm, message });
+	latest.current = { confirm, message };
 
 	useEffect(() => {
 		if (!active) return undefined;
 		const onClick = async (event) => {
+			if (event.target?.closest?.(`[${REPLAY}]`)) return;
 			const to = internalLinkTarget(event);
 			if (!to) return;
+			const anchor = event.target.closest("a[href]");
 			event.preventDefault();
 			event.stopPropagation();
 			const leave = await latest.current.confirm({
 				title: "Leave without saving?",
 				subtitle: null,
-				message: "This policy has changes that are not saved.",
+				message: latest.current.message,
 				confirmLabel: "Leave without saving",
 				cancelLabel: "Keep editing",
 			});
-			if (leave) latest.current.navigate(to);
+			if (leave && anchor.isConnected) {
+				anchor.setAttribute(REPLAY, "");
+				try {
+					anchor.click();
+				} finally {
+					anchor.removeAttribute(REPLAY);
+				}
+			}
 		};
 		const onBeforeUnload = (event) => {
 			event.preventDefault();

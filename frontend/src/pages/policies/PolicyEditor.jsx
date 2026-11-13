@@ -26,6 +26,7 @@ import AssignmentsPanel, {
 	refusalWithHosts,
 } from "../../components/policies/AssignmentsPanel";
 import CoordinationRules from "../../components/policies/CoordinationRules";
+import InheritedNotice from "../../components/policies/InheritedNotice";
 import PendingApplyBar from "../../components/policies/PendingApplyBar";
 import {
 	controlClass,
@@ -41,6 +42,7 @@ import {
 } from "../../components/policies/PolicySettingsSections";
 import RingsPanel from "../../components/policies/RingsPanel";
 import { useTargetNames } from "../../components/policies/targets";
+import { useSingleFlight } from "../../components/policies/useSingleFlight";
 import { useUnsavedChangesGuard } from "../../components/policies/useUnsavedChangesGuard";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -56,6 +58,7 @@ import {
 } from "../../utils/policiesApi";
 import {
 	emptySettings,
+	inheritedLoaded,
 	integrationsChanged,
 	setSetting,
 	settingsEqual,
@@ -92,8 +95,12 @@ const formFrom = (p) => ({
 			: emptySettings(),
 });
 
-const PolicyEditor = () => {
+const PolicyEditorRoute = () => {
 	const { id } = useParams();
+	return <PolicyEditor key={id} id={id} />;
+};
+
+const PolicyEditor = ({ id }) => {
 	const navigate = useNavigate();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const urlTab = searchParams.get("tab");
@@ -124,13 +131,17 @@ const PolicyEditor = () => {
 		queryKey: policyKeys.detail(id),
 		queryFn: () => policiesAPI.get(id),
 	});
-	const { data: allPolicies } = useQuery({
+	const defaults = useQuery({
 		...policiesListQuery,
 		enabled: Boolean(policy) && !policy?.is_default,
 	});
+	const inheritedReady = inheritedLoaded(
+		policy?.is_default,
+		defaults.isSuccess,
+	);
 	const inherited = policy?.is_default
 		? undefined
-		: allPolicies?.find((p) => p.is_default)?.settings?.schedule;
+		: defaults.data?.find((p) => p.is_default)?.settings?.schedule;
 	const { data: assignments } = useQuery({
 		queryKey: policyKeys.assignments(id),
 		queryFn: () => policiesAPI.listAssignments(id),
@@ -138,6 +149,7 @@ const PolicyEditor = () => {
 	});
 
 	const [form, setForm] = useState(() => formFrom(policy));
+	const once = useSingleFlight();
 	const [dirty, setDirty] = useState(false);
 	const [errors, setErrors] = useState({});
 	const [saveError, setSaveError] = useState(null);
@@ -149,7 +161,14 @@ const PolicyEditor = () => {
 	}, [policy, dirty]);
 
 	const mode = policy?.is_default ? "default" : "policy";
-	useUnsavedChangesGuard(dirty && canWrite);
+	const unchanged =
+		!dirty ||
+		!policy ||
+		(settingsEqual(form.settings, policy.settings) &&
+			form.name === policy.name &&
+			(form.description || "") === (policy.description || "") &&
+			form.priority === policy.priority);
+	useUnsavedChangesGuard(!unchanged && canWrite);
 
 	const onSettingChange = (section, key, value) => {
 		setForm((f) => ({
@@ -291,13 +310,6 @@ const PolicyEditor = () => {
 		);
 	}
 
-	const unchanged =
-		!dirty ||
-		(settingsEqual(form.settings, policy.settings) &&
-			form.name === policy.name &&
-			(form.description || "") === (policy.description || "") &&
-			form.priority === policy.priority);
-
 	const sectionProps = {
 		settings: form.settings,
 		onChange: onSettingChange,
@@ -340,8 +352,8 @@ const PolicyEditor = () => {
 							)}
 							<button
 								type="button"
-								onClick={() => save.mutate()}
-								disabled={unchanged || save.isPending}
+								onClick={() => once(save)}
+								disabled={unchanged || !inheritedReady || save.isPending}
 								className="btn-primary gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{save.isPending ? (
@@ -391,6 +403,14 @@ const PolicyEditor = () => {
 					</button>
 				)}
 			</div>
+
+			{canWrite && !inheritedReady && (
+				<InheritedNotice
+					failed={defaults.isError}
+					onRetry={() => defaults.refetch()}
+					what="the Default policy"
+				/>
+			)}
 
 			{saveError && (
 				<div
@@ -549,4 +569,4 @@ const PolicyEditor = () => {
 	);
 };
 
-export default PolicyEditor;
+export default PolicyEditorRoute;

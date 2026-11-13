@@ -40,7 +40,7 @@ const MoveButtons = ({ policy, index, count, onMove, busy }) => (
 			disabled={index === 0}
 			aria-disabled={busy || undefined}
 			aria-label={`Move ${policy.name} up`}
-			className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-500 dark:text-secondary-300 disabled:opacity-30 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center"
+			className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-500 dark:text-secondary-300 disabled:opacity-30 disabled:cursor-not-allowed aria-disabled:opacity-30 aria-disabled:cursor-not-allowed min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center"
 		>
 			<ArrowUp className="h-4 w-4" />
 		</button>
@@ -50,7 +50,7 @@ const MoveButtons = ({ policy, index, count, onMove, busy }) => (
 			disabled={index === count - 1}
 			aria-disabled={busy || undefined}
 			aria-label={`Move ${policy.name} down`}
-			className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-500 dark:text-secondary-300 disabled:opacity-30 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center"
+			className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-500 dark:text-secondary-300 disabled:opacity-30 disabled:cursor-not-allowed aria-disabled:opacity-30 aria-disabled:cursor-not-allowed min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center"
 		>
 			<ArrowDown className="h-4 w-4" />
 		</button>

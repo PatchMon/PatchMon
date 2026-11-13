@@ -1,16 +1,18 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, RefreshCw, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, Info, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
 import {
-	AGENT_UPDATE_REQUIRED_MESSAGE,
 	clampSeconds,
-	hostRebootsQueryKey,
+	MAX_REBOOT_REASON_LENGTH,
+	MAX_REBOOT_SCHEDULE_DAYS,
 	MAX_REBOOT_SECONDS,
 	REBOOT_DELAY_OPTIONS,
+	REBOOT_REASON_SHORT,
 	rebootAPI,
-	rebootBlockReason,
+	rebootAvailability,
 	rebootErrorMessage,
+	rebootRefusal,
 } from "../../utils/rebootApi";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
@@ -20,36 +22,132 @@ const hostLabel = (host) =>
 
 const pluralHosts = (n) => `${n} ${n === 1 ? "host" : "hosts"}`;
 
-const RebootHostsModal = ({ isOpen, onClose, hosts = [], onDone }) => {
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const pad = (n) => String(n).padStart(2, "0");
+
+export const toLocalInputValue = (date) =>
+	`${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+
+export const scheduledAtError = (value, now = Date.now()) => {
+	if (!value) return "Choose a date and time.";
+	const t = new Date(value).getTime();
+	if (!Number.isFinite(t)) return "Choose a valid date and time.";
+	if (t < now + 60 * 1000) return "Choose a time at least a minute from now.";
+	if (t > now + MAX_REBOOT_SCHEDULE_DAYS * DAY_MS) {
+		return `Choose a time within ${MAX_REBOOT_SCHEDULE_DAYS} days.`;
+	}
+	return null;
+};
+
+const inputClass =
+	"w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-h-[44px] sm:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed";
+
+const UnavailablePanel = ({ state }) => (
+	<div
+		role="alert"
+		className="p-3 bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md space-y-1"
+	>
+		<p className="text-sm font-medium text-danger-800 dark:text-danger-200">
+			{state.message}
+		</p>
+		{state.fix && (
+			<p className="text-sm text-danger-700 dark:text-danger-300">
+				<span className="font-medium">How to fix: </span>
+				{state.fix}
+			</p>
+		)}
+	</div>
+);
+
+const WhenChoice = ({
+	id,
+	name,
+	value,
+	current,
+	disabled,
+	onChange,
+	label,
+}) => (
+	<label
+		htmlFor={id}
+		className={`flex items-center gap-2 text-sm min-h-[44px] sm:min-h-0 ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"} text-secondary-800 dark:text-secondary-100`}
+	>
+		<input
+			id={id}
+			type="radio"
+			name={name}
+			value={value}
+			checked={current === value}
+			disabled={disabled}
+			onChange={() => onChange(value)}
+			className="h-4 w-4 text-primary-600 focus:ring-primary-500"
+		/>
+		{label}
+	</label>
+);
+
+const RebootHostsModal = ({
+	isOpen,
+	onClose,
+	hosts = [],
+	onDone,
+	canReboot,
+	connected,
+}) => {
 	const titleId = useId();
+	const whenName = useId();
 	const delayId = useId();
+	const scheduleId = useId();
 	const staggerId = useId();
+	const reasonId = useId();
 	const panelRef = useRef(null);
 	const cancelRef = useRef(null);
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const [delaySeconds, setDelaySeconds] = useState(0);
+	const [when, setWhen] = useState(null);
+	const [delaySeconds, setDelaySeconds] = useState(60);
+	const [bulkDelay, setBulkDelay] = useState(0);
+	const [scheduledLocal, setScheduledLocal] = useState("");
 	const [staggerSeconds, setStaggerSeconds] = useState(0);
+	const [reason, setReason] = useState("");
 	const [error, setError] = useState(null);
+	const [refused, setRefused] = useState(null);
 	const [skippedRows, setSkippedRows] = useState(null);
 
 	const isBulk = hosts.length > 1;
-	const agentUpdateCount = hosts.filter(
-		(h) => rebootBlockReason(h) === AGENT_UPDATE_REQUIRED_MESSAGE,
-	).length;
-	const policyBlockedCount = hosts.filter(
-		(h) =>
-			rebootBlockReason(h) !== null &&
-			rebootBlockReason(h) !== AGENT_UPDATE_REQUIRED_MESSAGE,
-	).length;
-	const skippedUpFront = agentUpdateCount + policyBlockedCount;
+	const single = isBulk ? null : hosts[0];
+	const singleState = single
+		? refused || rebootAvailability(single, { canReboot, connected })
+		: null;
+
+	const assessed = hosts.map((h) => ({
+		host: h,
+		state: rebootAvailability(h, { canReboot }),
+	}));
+	const bulkTargets = assessed.filter((a) => a.state.available);
+	const bulkBlocked = assessed.filter((a) => !a.state.available);
+	const blockedByReason = bulkBlocked.reduce((acc, a) => {
+		const key = a.state.reason || "unknown";
+		acc[key] = (acc[key] || 0) + 1;
+		return acc;
+	}, {});
 	const hostById = new Map(hosts.map((h) => [h.id, h]));
+
+	const onlySchedule =
+		!isBulk && singleState && !singleState.available && singleState.schedulable;
+	const effectiveWhen = onlySchedule ? "scheduled" : when || "now";
 
 	const close = () => {
 		setError(null);
+		setRefused(null);
 		setSkippedRows(null);
-		setDelaySeconds(0);
+		setWhen(null);
+		setDelaySeconds(60);
+		setBulkDelay(0);
+		setScheduledLocal("");
 		setStaggerSeconds(0);
+		setReason("");
 		onClose?.();
 	};
 
@@ -61,25 +159,40 @@ const RebootHostsModal = ({ isOpen, onClose, hosts = [], onDone }) => {
 
 	const invalidate = (hostIds) => {
 		for (const id of hostIds) {
-			queryClient.invalidateQueries({ queryKey: hostRebootsQueryKey(id) });
 			queryClient.invalidateQueries({ queryKey: ["host", id] });
+			queryClient.invalidateQueries({ queryKey: ["host-activity", id] });
 		}
 		queryClient.invalidateQueries({ queryKey: ["hosts"] });
+	};
+
+	const singleRequest = () => {
+		if (effectiveWhen === "scheduled") {
+			return {
+				scheduled_at: new Date(scheduledLocal).toISOString(),
+				reason,
+			};
+		}
+		return {
+			delay_seconds: effectiveWhen === "delay" ? delaySeconds : 0,
+			reason,
+		};
 	};
 
 	const mutation = useMutation({
 		mutationFn: () =>
 			isBulk
 				? rebootAPI.bulkReboot(
-						hosts.map((h) => h.id),
-						{ delay_seconds: delaySeconds, stagger_seconds: staggerSeconds },
+						bulkTargets.map((a) => a.host.id),
+						{
+							delay_seconds: bulkDelay,
+							stagger_seconds: staggerSeconds,
+							reason,
+						},
 					)
-				: rebootAPI
-						.rebootHost(hosts[0].id, { delay_seconds: delaySeconds })
-						.then((data) => ({
-							created: [{ host_id: hosts[0].id, reboot_id: data?.reboot?.id }],
-							skipped: [],
-						})),
+				: rebootAPI.rebootHost(single.id, singleRequest()).then((data) => ({
+						created: [{ host_id: single.id, reboot_id: data?.reboot?.id }],
+						skipped: [],
+					})),
 		onSuccess: (result) => {
 			invalidate(hosts.map((h) => h.id));
 			const created = result.created.length;
@@ -87,24 +200,38 @@ const RebootHostsModal = ({ isOpen, onClose, hosts = [], onDone }) => {
 				toast.success(
 					isBulk
 						? `Reboot requested for ${pluralHosts(created)}`
-						: `Reboot requested for ${hostLabel(hosts[0])}`,
+						: effectiveWhen === "scheduled"
+							? `Reboot scheduled for ${hostLabel(single)}`
+							: `Reboot requested for ${hostLabel(single)}`,
 				);
 			}
-			onDone?.(result);
-			if (result.skipped.length > 0) {
+			const skipped = [
+				...bulkBlocked.map((a) => ({
+					host_id: a.host.id,
+					reason: a.state.message,
+				})),
+				...result.skipped,
+			];
+			onDone?.({ created: result.created, skipped });
+			if (isBulk && skipped.length > 0) {
 				if (created === 0) {
-					toast.error(
-						`No hosts were rebooted (${result.skipped.length} skipped)`,
-					);
+					toast.error(`No hosts were rebooted (${skipped.length} skipped)`);
 				} else {
-					toast.warning(`${pluralHosts(result.skipped.length)} skipped`);
+					toast.warning(`${pluralHosts(skipped.length)} skipped`);
 				}
-				setSkippedRows(result.skipped);
+				setSkippedRows(skipped);
 				return;
 			}
 			close();
 		},
-		onError: (err) => setError(rebootErrorMessage(err)),
+		onError: (err) => {
+			const refusal = isBulk ? null : rebootRefusal(err, single);
+			if (refusal) {
+				setRefused(refusal);
+				return;
+			}
+			setError(rebootErrorMessage(err));
+		},
 	});
 
 	if (!isOpen || hosts.length === 0) return null;
@@ -112,7 +239,224 @@ const RebootHostsModal = ({ isOpen, onClose, hosts = [], onDone }) => {
 	const showSummary = Array.isArray(skippedRows) && skippedRows.length > 0;
 	const title = isBulk
 		? `Reboot ${pluralHosts(hosts.length)}`
-		: `Reboot ${hostLabel(hosts[0])}`;
+		: `Reboot ${hostLabel(single)}`;
+	const singleBlocked =
+		!isBulk && !singleState.available && !singleState.schedulable;
+	const scheduleProblem =
+		effectiveWhen === "scheduled" ? scheduledAtError(scheduledLocal) : null;
+	const noAction = isBulk ? bulkTargets.length === 0 : singleBlocked;
+	const canSubmit = !noAction && !scheduleProblem;
+	const confirmLabel = isBulk
+		? `Reboot ${pluralHosts(bulkTargets.length)}`
+		: effectiveWhen === "scheduled"
+			? "Schedule reboot"
+			: effectiveWhen === "delay"
+				? "Reboot after delay"
+				: "Reboot now";
+	const now = new Date();
+	const minLocal = toLocalInputValue(new Date(now.getTime() + 60 * 1000));
+	const maxLocal = toLocalInputValue(
+		new Date(now.getTime() + MAX_REBOOT_SCHEDULE_DAYS * DAY_MS),
+	);
+
+	const reasonField = (
+		<div>
+			<label htmlFor={reasonId} className="label mb-1">
+				Reason (optional)
+			</label>
+			<textarea
+				id={reasonId}
+				rows={2}
+				maxLength={MAX_REBOOT_REASON_LENGTH}
+				value={reason}
+				onChange={(e) => setReason(e.target.value)}
+				placeholder="Shown in Agent Activity"
+				className={`${inputClass} resize-y`}
+			/>
+			<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-400 text-right">
+				{reason.length}/{MAX_REBOOT_REASON_LENGTH}
+			</p>
+		</div>
+	);
+
+	const renderSingle = () => {
+		if (singleBlocked) {
+			return (
+				<>
+					<p className="text-sm text-secondary-700 dark:text-secondary-300">
+						PatchMon cannot reboot this host.
+					</p>
+					<UnavailablePanel state={singleState} />
+				</>
+			);
+		}
+		return (
+			<>
+				<p className="text-sm text-secondary-700 dark:text-secondary-300">
+					The host will restart and be unavailable until it boots again.
+				</p>
+				<div className="p-3 bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md flex gap-2">
+					<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
+					<p className="text-sm text-warning-800 dark:text-warning-200">
+						Running services and user sessions will be interrupted.
+					</p>
+				</div>
+				{onlySchedule && (
+					<div className="p-3 bg-secondary-50 dark:bg-secondary-700 border border-secondary-200 dark:border-secondary-600 rounded-md flex gap-2">
+						<Info className="h-4 w-4 text-secondary-500 dark:text-secondary-300 flex-shrink-0 mt-0.5" />
+						<p className="text-sm text-secondary-700 dark:text-secondary-200">
+							{singleState.message} {singleState.fix}
+						</p>
+					</div>
+				)}
+				<fieldset className="space-y-1">
+					<legend className="label mb-1">When</legend>
+					<WhenChoice
+						id={`${whenName}-now`}
+						name={whenName}
+						value="now"
+						current={effectiveWhen}
+						disabled={onlySchedule}
+						onChange={setWhen}
+						label="Now"
+					/>
+					<WhenChoice
+						id={`${whenName}-delay`}
+						name={whenName}
+						value="delay"
+						current={effectiveWhen}
+						disabled={onlySchedule}
+						onChange={setWhen}
+						label="After a delay"
+					/>
+					{effectiveWhen === "delay" && (
+						<div className="pl-6">
+							<label htmlFor={delayId} className="sr-only">
+								Delay
+							</label>
+							<select
+								id={delayId}
+								value={delaySeconds}
+								onChange={(e) => setDelaySeconds(clampSeconds(e.target.value))}
+								className={inputClass}
+							>
+								{REBOOT_DELAY_OPTIONS.filter((o) => o.value > 0).map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</select>
+						</div>
+					)}
+					<WhenChoice
+						id={`${whenName}-scheduled`}
+						name={whenName}
+						value="scheduled"
+						current={effectiveWhen}
+						onChange={setWhen}
+						label="At a scheduled time"
+					/>
+					{effectiveWhen === "scheduled" && (
+						<div className="pl-6 space-y-1">
+							<label htmlFor={scheduleId} className="sr-only">
+								Scheduled time
+							</label>
+							<input
+								id={scheduleId}
+								type="datetime-local"
+								value={scheduledLocal}
+								min={minLocal}
+								max={maxLocal}
+								onChange={(e) => setScheduledLocal(e.target.value)}
+								className={inputClass}
+							/>
+							<p className="text-xs text-secondary-500 dark:text-secondary-400">
+								Your local time. Up to {MAX_REBOOT_SCHEDULE_DAYS} days ahead.
+							</p>
+							{scheduledLocal && scheduleProblem && (
+								<p className="text-xs text-danger-600 dark:text-danger-400">
+									{scheduleProblem}
+								</p>
+							)}
+						</div>
+					)}
+				</fieldset>
+				{reasonField}
+			</>
+		);
+	};
+
+	const renderBulk = () => (
+		<>
+			<p className="text-sm text-secondary-700 dark:text-secondary-300">
+				Each selected host will restart. Hosts with a reboot or patch run
+				already in progress are skipped.
+			</p>
+			<div className="p-3 bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md flex gap-2">
+				<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
+				<p className="text-sm text-warning-800 dark:text-warning-200">
+					Running services and user sessions will be interrupted.
+				</p>
+			</div>
+			{bulkBlocked.length > 0 && (
+				<div className="text-xs text-secondary-600 dark:text-secondary-300">
+					<p className="font-medium">
+						{pluralHosts(bulkBlocked.length)} will be skipped:
+					</p>
+					<ul className="list-disc pl-5">
+						{Object.entries(blockedByReason).map(([key, count]) => (
+							<li key={key}>
+								{pluralHosts(count)}: {REBOOT_REASON_SHORT[key] || key}
+							</li>
+						))}
+					</ul>
+					<p className="mt-1">
+						Open a single host's reboot dialog to see how to fix it.
+					</p>
+				</div>
+			)}
+			{bulkTargets.length > 0 && (
+				<>
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+						<div>
+							<label htmlFor={delayId} className="label mb-1">
+								When
+							</label>
+							<select
+								id={delayId}
+								value={bulkDelay}
+								onChange={(e) => setBulkDelay(clampSeconds(e.target.value))}
+								className={inputClass}
+							>
+								{REBOOT_DELAY_OPTIONS.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</select>
+						</div>
+						<div>
+							<label htmlFor={staggerId} className="label mb-1">
+								Seconds between hosts
+							</label>
+							<input
+								id={staggerId}
+								type="number"
+								min={0}
+								max={MAX_REBOOT_SECONDS}
+								value={staggerSeconds}
+								onChange={(e) =>
+									setStaggerSeconds(clampSeconds(e.target.value))
+								}
+								className={inputClass}
+							/>
+						</div>
+					</div>
+					{reasonField}
+				</>
+			)}
+		</>
+	);
 
 	return (
 		<ModalPortal>
@@ -173,77 +517,7 @@ const RebootHostsModal = ({ isOpen, onClose, hosts = [], onDone }) => {
 							</ul>
 						) : (
 							<>
-								<p className="text-sm text-secondary-700 dark:text-secondary-300">
-									{isBulk
-										? "Each selected host will restart. Hosts with a reboot or patch run already in progress, or whose policy.yaml disallows reboots, are skipped."
-										: "The host will restart and be unavailable until it boots again."}
-								</p>
-								<div className="p-3 bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md flex gap-2">
-									<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
-									<p className="text-sm text-warning-800 dark:text-warning-200">
-										Running services and user sessions will be interrupted.
-									</p>
-								</div>
-								{isBulk && skippedUpFront > 0 && (
-									<div className="text-xs text-secondary-600 dark:text-secondary-400">
-										<p className="font-medium">
-											{pluralHosts(skippedUpFront)} will be skipped:
-										</p>
-										<ul className="list-disc pl-5">
-											{policyBlockedCount > 0 && (
-												<li>
-													{pluralHosts(policyBlockedCount)} with reboots
-													disabled in policy.yaml
-												</li>
-											)}
-											{agentUpdateCount > 0 && (
-												<li>
-													{pluralHosts(agentUpdateCount)} with an agent too old
-													to reboot from PatchMon
-												</li>
-											)}
-										</ul>
-									</div>
-								)}
-								<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-									<div>
-										<label htmlFor={delayId} className="label mb-1">
-											When
-										</label>
-										<select
-											id={delayId}
-											value={delaySeconds}
-											onChange={(e) =>
-												setDelaySeconds(clampSeconds(e.target.value))
-											}
-											className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-h-[44px] sm:min-h-0"
-										>
-											{REBOOT_DELAY_OPTIONS.map((o) => (
-												<option key={o.value} value={o.value}>
-													{o.label}
-												</option>
-											))}
-										</select>
-									</div>
-									{isBulk && (
-										<div>
-											<label htmlFor={staggerId} className="label mb-1">
-												Seconds between hosts
-											</label>
-											<input
-												id={staggerId}
-												type="number"
-												min={0}
-												max={MAX_REBOOT_SECONDS}
-												value={staggerSeconds}
-												onChange={(e) =>
-													setStaggerSeconds(clampSeconds(e.target.value))
-												}
-												className="input dark:bg-secondary-800 dark:text-white dark:border-secondary-600 min-h-[44px] sm:min-h-0"
-											/>
-										</div>
-									)}
-								</div>
+								{isBulk ? renderBulk() : renderSingle()}
 								{error && (
 									<div
 										role="alert"
@@ -259,14 +533,14 @@ const RebootHostsModal = ({ isOpen, onClose, hosts = [], onDone }) => {
 					</div>
 
 					<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end gap-3 flex-shrink-0">
-						{showSummary ? (
+						{showSummary || noAction ? (
 							<button
 								ref={cancelRef}
 								type="button"
 								onClick={close}
-								className="btn-primary min-h-[44px] sm:min-h-0"
+								className={`${showSummary ? "btn-primary" : "btn-outline"} min-h-[44px] sm:min-h-0`}
 							>
-								Done
+								{showSummary ? "Done" : "Close"}
 							</button>
 						) : (
 							<>
@@ -284,16 +558,13 @@ const RebootHostsModal = ({ isOpen, onClose, hosts = [], onDone }) => {
 										setError(null);
 										mutation.mutate();
 									}}
-									disabled={
-										mutation.isPending ||
-										(isBulk && skippedUpFront === hosts.length)
-									}
+									disabled={mutation.isPending || !canSubmit}
 									className="btn-danger gap-2 min-h-[44px] sm:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{mutation.isPending && (
 										<RefreshCw className="h-4 w-4 animate-spin" />
 									)}
-									{isBulk ? `Reboot ${pluralHosts(hosts.length)}` : "Reboot"}
+									{confirmLabel}
 								</button>
 							</>
 						)}

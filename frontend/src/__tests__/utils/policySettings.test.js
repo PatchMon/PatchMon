@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	cleanSchedule,
 	formatMinutes,
+	inheritedLoaded,
 	integrationsChanged,
 	moveItem,
 	recurrenceSummary,
@@ -320,5 +321,27 @@ describe("policy ordering", () => {
 		expect(
 			withNewPriorities(sortPolicies(policies)).map((p) => p.priority),
 		).toEqual([10, 20, 30, 100]);
+	});
+});
+
+describe("saving waits for inherited settings", () => {
+	const doc = { version: 1, schedule: { delay_minutes: 60 } };
+
+	it("blocks a save until the inherited source has loaded", () => {
+		expect(inheritedLoaded(false, false)).toBe(false);
+		expect(inheritedLoaded(false, true)).toBe(true);
+		expect(inheritedLoaded(true, false)).toBe(true);
+	});
+
+	it("keeps the delay once the inherited trigger is known", () => {
+		expect(
+			settingsForWrite(doc, { inherited: { trigger: "on_available_delay" } }),
+		).toEqual(doc);
+	});
+
+	it("would drop the delay with no inherited source, which is why saving waits", () => {
+		expect(settingsForWrite(doc, { inherited: undefined })).toEqual({
+			version: 1,
+		});
 	});
 });

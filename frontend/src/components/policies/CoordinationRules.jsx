@@ -26,6 +26,7 @@ import Toggle from "../ui/Toggle";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import { controlClass, FieldError, NumberField } from "./PolicyFields";
 import { TargetChip, TargetPicker, useTargetNames } from "./targets";
+import { useSingleFlight } from "./useSingleFlight";
 
 export const KIND_LABELS = {
 	max_concurrent: "At most N at once",
@@ -120,6 +121,7 @@ export const RuleModal = ({ isOpen, initial, onClose }) => {
 			role: t.role || "member",
 		})),
 	}));
+	const once = useSingleFlight();
 	const [errors, setErrors] = useState({});
 	const [refusal, setRefusal] = useState(null);
 	useDialogFocus(panelRef, { isOpen, onClose });
@@ -173,7 +175,7 @@ export const RuleModal = ({ isOpen, initial, onClose }) => {
 		if (form.kind !== "after") {
 			body.targets = body.targets.filter((t) => t.role === "member");
 		}
-		save.mutate(body);
+		once(save, body);
 	};
 	const targetError = Object.entries(errors)
 		.filter(([k]) => k.startsWith("targets"))

@@ -58,13 +58,18 @@ describe("clickable reboot pill", () => {
 		expect(onRowClick).not.toHaveBeenCalled();
 	});
 
-	it("is not clickable in a row when policy.yaml blocks reboots", () => {
+	it("stays clickable and greyed in a row when policy.yaml blocks reboots", () => {
 		const onRebootHost = vi.fn();
+		const blocked = {
+			...host,
+			reboot_available: false,
+			reboot_unavailable_reason: "policy_forbids",
+		};
 		render(
 			<table>
 				<tbody>
 					<HostTableRow
-						host={{ ...host, agent_permissions: { allow_reboot: false } }}
+						host={blocked}
 						columns={[{ id: "needs_reboot" }]}
 						isSelected={false}
 						onRebootHost={onRebootHost}
@@ -72,8 +77,59 @@ describe("clickable reboot pill", () => {
 				</tbody>
 			</table>,
 		);
-		fireEvent.click(screen.getByRole("button", { name: "Reboot required" }));
-		expect(onRebootHost).not.toHaveBeenCalled();
+		const badge = screen.getByRole("button", {
+			name: "Reboot required: reboot alpha",
+		});
+		expect(badge.className).toMatch(/bg-secondary-100/);
+		fireEvent.click(badge);
+		expect(onRebootHost).toHaveBeenCalledWith(blocked);
+	});
+
+	it("puts a reboot action in the row actions, greyed when unavailable", () => {
+		const onRebootHost = vi.fn();
+		const blocked = {
+			...host,
+			needs_reboot: false,
+			reboot_available: false,
+			reboot_unavailable_reason: "no_permission",
+		};
+		render(
+			<MemoryRouter>
+				<table>
+					<tbody>
+						<HostTableRow
+							host={blocked}
+							columns={[{ id: "actions" }]}
+							isSelected={false}
+							onRebootHost={onRebootHost}
+						/>
+					</tbody>
+				</table>
+			</MemoryRouter>,
+		);
+		const button = screen.getByRole("button", {
+			name: /^Reboot alpha \(unavailable/,
+		});
+		expect(button.className).toMatch(/opacity-50/);
+		fireEvent.click(button);
+		expect(onRebootHost).toHaveBeenCalledWith(blocked);
+	});
+
+	it("greys the pill when the host cannot be rebooted but keeps it clickable", () => {
+		const onRebootClick = vi.fn();
+		render(
+			<HostStatusPills
+				host={host}
+				onRebootClick={onRebootClick}
+				rebootUnavailableNote="Reboots are turned off on this server."
+			/>,
+		);
+		const pill = screen.getByRole("button", {
+			name: "Reboot pending: reboot alpha (unavailable)",
+		});
+		expect(pill.className).toMatch(/bg-secondary-100/);
+		fireEvent.click(pill);
+		expect(onRebootClick).toHaveBeenCalledWith(host);
 	});
 
 	it("opens from the mobile card's status pill", () => {

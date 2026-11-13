@@ -567,7 +567,7 @@ Two toggles:
 - **Docker**: enables container, image, volume, and network discovery via the Docker socket.
 - **Compliance**: enables OpenSCAP CIS benchmark scanning.
 
-These toggles write the initial `docker_enabled` / `compliance_enabled` state on the host record. The agent picks them up on its first connection and updates `config.yml` accordingly. If you're not sure, leave them off; you can switch them on later from the Host Detail → Integrations tab. See [Enabling Docker Integration](#enabling-docker-integration).
+These toggles write the initial `docker_enabled` / `compliance_enabled` state on the host record. The agent picks them up on its first connection and updates `config.yml` accordingly. If you're not sure, leave them off; you can switch them on later in **Policies**, for the host's policy or as an override for this host; the host's **Policy** tab shows what it has. See [Enabling Docker Integration](#enabling-docker-integration).
 
 Click **Next**. PatchMon creates the host in **Pending** state and generates a unique API ID and API key. The key is displayed **only once** (in the command on the next step). If you close the wizard without copying it, you will need to regenerate credentials from the Host Detail page.
 
@@ -589,6 +589,15 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install" \
 ```
 
 On FreeBSD the script drops `sudo`, because root usually runs the command directly.
+
+#### Host permissions
+
+On Linux, FreeBSD and macOS (the Terminal command), two toggles above the command add settings to the host's root-owned `policy.yaml`:
+
+- **Allow reboot** adds `PATCHMON_ALLOW_REBOOT=1`, which writes `allow_reboot: true`, so PatchMon can reboot the host.
+- **Allow Docker socket** adds `PATCHMON_ALLOW_DOCKER=1`, which writes `allow_docker_socket: true`, so the agent can read Docker for the Docker integration. It starts on when you turned on **Docker** in step 2.
+
+With either toggle on, the command runs the installer as `sudo env PATCHMON_ALLOW_REBOOT=1 PATCHMON_ALLOW_DOCKER=1 sh` (`env ... sh` on FreeBSD). They only take effect at install time: PatchMon cannot turn these permissions on later, and only someone with root on the host can change `policy.yaml` afterwards. The toggles are not shown for Windows.
 
 #### Windows
 
@@ -822,7 +831,7 @@ The tab strip is context-aware. Some tabs only appear under certain conditions:
 | **System** | Yes | |
 | **Agent Activity** | Yes | Unified timeline of agent comm cycles (ping, full report, partial report, Docker, compliance) and outbound queue jobs. Replaces the separate Package Reports and Agent Queue tabs from earlier releases. |
 | **Notes** | Yes | Free-text notes. |
-| **Integrations** | Yes | Per-host Docker / Compliance toggles. |
+| **Policy** | Yes | The host's effective policy, where each value comes from, and integration status. Replaces the Integrations tab. |
 | **Reporting** | Conditional | Hidden when global alerts are off. |
 | **Docker** | Conditional | Only when the host has reported a working Docker integration. |
 | **Patching** | Yes | |
@@ -916,33 +925,27 @@ A free-text area for operator notes: change windows, ownership, special configur
 
 Notes are visible to any user with `can_view_hosts` on this PatchMon deployment.
 
-### Integrations
+### Policy
 
-Per-host toggles and setup status for optional agent integrations. Two primary panels:
+The host's effective policy: every value it gets for its schedule, reboots, run options, integrations (Docker, compliance, OpenSCAP, Docker Bench, CVE scanning) and approval, each with where it comes from:
 
-#### Docker
+- **Host override**: the host's own override in **Policies**.
+- **Policy *name* (assigned to host)**: a policy assigned directly to the host.
+- **Group *group* via *policy***: the winning policy among the host's groups.
+- **Default policy** or **Built-in default**.
+- **Locked by host's policy.yaml**: the host forbids it, so it stays off whatever a policy says. The row says which `policy.yaml` key blocks it and how to allow it (for example `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`, or reinstalling with `PATCHMON_ALLOW_DOCKER=1`).
 
-- **Toggle**: enables Docker discovery for this host. When off, no containers / images / volumes / networks are collected.
-- The change is staged as a **pending configuration**; a yellow banner appears at the top of the tab until the change is applied.
-- Click **Apply** in the page header to push the change to the agent via WebSocket. The agent updates its `config.yml` and reports back.
+A policy badge links to that policy. The tab has no switches of its own: change the values in **Policies** (**Edit in Policies**). A card at the bottom lists each `policy.yaml` key the agent reported and whether the host allows it. Older links to `?tab=integrations` open this tab.
 
-See [Enabling Docker Integration](#enabling-docker-integration) for prerequisites and troubleshooting.
+Status rows sit above the values:
 
-#### Compliance Scanning
+- **Pending configuration changes**, with **Apply** for users with `can_manage_hosts`. Connected agents get the changes now; offline agents get them the next time they check in.
+- **Queued for the next check-in**, when Apply was pressed while the agent was offline, and **Settings will be sent again**, when a delivery failed and the host needs a re-apply.
+- **Docker** access as the agent reports it: **ready**, **unavailable**, or **blocked by policy.yaml on host** with the fix.
+- The compliance tools install state (Installing, Ready, Partial, Error) with per-component status.
+- On a Mac, a note that the App Store update lookup is on by default and is turned off with `lookup_enabled: false` under `app_store:` in `/etc/patchmon/config.yml`.
 
-- A three-state selector: **Disabled**, **On-Demand**, **Enabled**.
-  - **Disabled**: no scans.
-  - **On-Demand**: only run when triggered from the UI; not included in scheduled reports.
-  - **Enabled**: scans run on the agent's normal reporting interval.
-- **Setup status** indicator showing Installing / Ready / Partial / Error, with per-component status (OpenSCAP, Docker Bench).
-- **Scanner Types** section: individual toggles for **OpenSCAP (CIS Benchmarks)** and **Docker Bench** (the Docker Bench toggle is disabled if the Docker integration is off on this host).
-- On a Mac the section has one toggle, **macOS benchmark (NIST mSCP)**, described as report-only, and no Docker Bench toggle. The status shows the **mSCP content** release the agent carries. A note above the integrations also says that the App Store update lookup is on by default and is turned off with `lookup_enabled: false` under `app_store:` in `/etc/patchmon/config.yml` on the Mac.
-
-Changes require the agent to be connected via WebSocket.
-
-#### Refresh Status
-
-The **Refresh Status** button at the top right of the tab asks the agent to report its current integration readiness immediately. Useful after installing OpenSCAP manually on the host.
+**Refresh status** asks the agent to report its current integration readiness immediately, for example after installing OpenSCAP or Docker on the host. It needs the agent to be connected.
 
 ### Reporting
 
@@ -972,7 +975,7 @@ Per-host patch run history and trigger point. Shows:
 - Status chips (queued, running, completed, failed, approval pending).
 - Inline output for completed runs.
 - The **Patch all** button at the top of the Host Detail page is the quick way to start a new run scoped to this host.
-- A **Reboot history** card listing the host's reboots, newest first, with their status, what asked for them (**Manual**, **After patching** or **Policy**), delay and completion time. A reboot that is **Queued**, **Sent** or **Rebooting** (counting down until its delay ends) can be cancelled from here. If the host's `policy.yaml` disallows reboots, or its agent is too old to be rebooted from PatchMon, a notice above the card says so and what to change.
+- A link to the host's reboots, which are listed in [Agent Activity](#agent-activity) under the **Reboot** type.
 
 ### Compliance (conditional)
 
@@ -1059,8 +1062,8 @@ Quick reference for the most-asked "how do I…" questions:
 | Open a shell in the browser | **Terminal** tab |
 | See what the agent is doing right now | **Agent Activity** tab |
 | Change which host groups the host is in | **Host Info** tab → **Host Groups** field (or the Hosts table inline edit) |
-| Turn Docker monitoring on / off | **Integrations** tab → **Docker** toggle, then **Apply** in header |
-| Run CIS scans | **Integrations** tab → **Compliance** selector → **Enabled** or **On-Demand** |
+| Turn Docker monitoring on / off | **Policies** (the host's policy or an override), then **Apply** in the header; check it on the **Policy** tab |
+| Run CIS scans | **Policies** → compliance mode **Scheduled** or **On demand**, then **Apply** |
 | Re-copy the install command | **Deploy Agent** (key icon) → **Quick Install** |
 | Rotate the API key | **Deploy Agent** → **API Credentials** → **Regenerate** |
 | Patch this single host | Page header → **Patch all** (opens wizard scoped to host) |
@@ -1068,7 +1071,7 @@ Quick reference for the most-asked "how do I…" questions:
 
 ### Mobile Layout
 
-On smaller screens, the tab strip is replaced with stacked cards (**Host Information**, **Network**, **System**, **Agent Activity**, and so on). The action buttons collapse into an icon row. Some dense sections (for example the Integrations mode selector) show a **Manage in Integrations tab** shortcut.
+On smaller screens, the tab strip is replaced with stacked cards (**Host Information**, **Network**, **System**, **Agent Activity**, and so on). The action buttons collapse into an icon row. The **Host Information** card has a **See in Policy tab** shortcut to the host's policy card.
 
 All data shown on mobile is the same as on desktop; only the layout changes.
 
@@ -2250,7 +2253,7 @@ The **Reboot after patching** choice on the wizard's **Timing** step is stored o
 
 The choice is saved when the run is created, including runs submitted for approval and validation runs, and an approval keeps it. If you validate hosts, then change the choice and pick **Submit for approval**, the hosts already validated keep the choice they were validated with; the wizard warns you, and you can re-run validation to change it. Picking **Approve now** applies your current choice.
 
-The reboot is requested one minute after the run completes successfully and shows up in the host's **Reboot history** as **After patching**. A failed or stopped run, and a dry run, never reboots the host. A host whose `policy.yaml` disallows reboots is not rebooted; the patch run itself is unaffected. See [Rebooting hosts](#rebooting-hosts) for what each reboot status means.
+The reboot is requested one minute after the run completes successfully and shows up in the host's [Agent Activity](#agent-activity) as **After patching**. A failed or stopped run, and a dry run, never reboots the host. A host whose `policy.yaml` disallows reboots is not rebooted; the patch run itself is unaffected. See [Rebooting hosts](#rebooting-hosts) for what each reboot status means.
 
 ---
 
@@ -2258,11 +2261,23 @@ The reboot is requested one minute after the run completes successfully and show
 
 You can reboot a host on demand, without patching it. You need the `can_reboot_hosts` permission. When it was added, it was granted to the `superadmin`, `admin` and `host_manager` roles if they could already manage patching. Custom roles do not get it automatically: tick **Reboot Hosts** for them in **Settings → Roles**.
 
-**One host.** Open the host, click **Reboot** in the page header (or click the **Reboot pending** pill). On the **Hosts** page you can also click a host's **Reboot pending** pill, or **Required** in the Reboot column. Then choose **When** (now, or in 1, 5, 15 or 30 minutes, or 1 hour) and click **Reboot**.
+The reboot control is always shown: the **Reboot** icon in the Host Detail header, the reboot button in each row of the **Hosts** table (next to **View**), and the **Reboot pending** pill or **Required** badge. When the host cannot be rebooted it is greyed out, but you can still click it: the dialog then says why and how to fix it, and has no reboot button. The reasons are:
 
-**Several hosts.** On **Hosts**, tick the hosts and click **Reboot selected**. Choose **When** and, optionally, **Seconds between hosts** to reboot them one after another rather than all together. After you confirm, PatchMon lists any hosts it skipped and why, for example a host that already has a reboot or a patch run in progress, or one whose `policy.yaml` disallows reboots or whose agent needs updating. Before you confirm, the dialog counts the hosts it already knows will be skipped, and the **Reboot pending** badge on those hosts is not clickable; its tooltip gives the reason.
+| Reason | Fix |
+|---|---|
+| Your role cannot reboot hosts | An administrator gives your role the **Reboot Hosts** permission |
+| Reboots are turned off on this server | `REBOOTS_ENABLED` is false in **Settings > Environment** or the server environment |
+| This host's `policy.yaml` does not allow reboots | See [policy.yaml](#reboot-policy-yaml) below |
+| The agent is too old to be rebooted from PatchMon | Update the agent on the host |
+| The agent is not connected | Schedule the reboot for a later time instead |
+
+**One host.** Click the reboot control, then choose **Now**, **After a delay** (1, 5, 15 or 30 minutes, or 1 hour) or **At a scheduled time** (your local time, at least a minute ahead and up to 30 days), optionally type a **Reason** (up to 500 characters), and confirm with **Reboot now**, **Reboot after delay** or **Schedule reboot**. When the agent is offline only **At a scheduled time** can be chosen, and the dialog explains why. If the server refuses the reboot, for example because the host's `policy.yaml` changed since the page loaded, the dialog switches to the reason and its fix.
+
+**Several hosts.** On **Hosts**, tick the hosts and click **Reboot selected**. Choose **When** and, optionally, **Seconds between hosts** to reboot them one after another rather than all together, and a **Reason**. Hosts that cannot be rebooted now (including hosts whose agent is offline) are counted by reason before you confirm and are not sent. After you confirm, PatchMon lists every host it skipped and why, including any the server refused, for example a host that already has a reboot or a patch run in progress.
 
 A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host.
+
+A host whose agent is offline can still be given a reboot at a scheduled time (`reboot_schedulable` on the host is `true`): it is sent when the agent is back online, up to about 55 minutes after the scheduled time. A scheduled time must be in the future (400 `scheduled_at_in_past`). This applies to a single-host reboot only; a reboot of several hosts fails for each host that is offline.
 
 Each reboot records a reason, shown in Agent Activity. A reboot you request can carry a reason of up to 500 characters. A reboot after a patch run records why the host needed a restart, as the agent reported it, `reboot_policy: always` when the run was set to reboot always and the host did not need it, or `policy <name>: <reboot policy>` when a host policy started the run.
 
@@ -2270,9 +2285,9 @@ Each reboot records a reason, shown in Agent Activity. A reboot you request can 
 
 | Status | Meaning |
 |---|---|
-| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot. You can cancel it from **Reboot history**. |
-| **Sent** | Sent to the agent, which has not answered yet. You can still cancel it from **Reboot history**. |
-| **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then restarts the host. Until the restart you can cancel it from **Reboot history**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
+| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot. You can cancel it from its row in **Agent Activity**. |
+| **Sent** | Sent to the agent, which has not answered yet. You can still cancel it from **Agent Activity**. |
+| **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then restarts the host. Until the restart you can cancel it from **Agent Activity**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
 | **Completed** | The host came back with a new boot time. Its **Reboot pending** pill clears at the same time. |
 | **Failed** | The reboot could not be sent or run, for example because the host was offline. The reason is shown in **Details**. |
 | **Refused** | The agent refused, because the host's `policy.yaml` does not allow reboots. |
@@ -2281,9 +2296,11 @@ Each reboot records a reason, shown in Agent Activity. A reboot you request can 
 
 #### When Reboot is greyed out: policy.yaml {#reboot-policy-yaml}
 
-Whether a host may be rebooted is decided on the host, not in PatchMon. The agent reads the root-owned file `/etc/patchmon/policy.yaml` and reports what it allows. If it says reboots are not allowed, the **Reboot** button is greyed out and the host shows:
+Whether a host may be rebooted is decided on the host, not in PatchMon. The agent reads the root-owned file `/etc/patchmon/policy.yaml` and reports what it allows. If it says reboots are not allowed, the reboot control is greyed out and its dialog shows:
 
-> Reboot is disabled on this host by policy.yaml. Set `allow_reboot: true` in /etc/patchmon/policy.yaml or re-run the installer with PATCHMON_ALLOW_REBOOT=1.
+> This host's policy.yaml does not allow reboots. How to fix: Set allow_reboot: true in /etc/patchmon/policy.yaml on the host, or reinstall the agent with PATCHMON_ALLOW_REBOOT=1.
+
+On Windows the file is `%ProgramData%\PatchMon\policy.yaml`. The **Allow reboot** toggle in the **Add Host** install command sets `PATCHMON_ALLOW_REBOOT=1` for you.
 
 The rules for `allow_reboot` are:
 
@@ -2291,7 +2308,7 @@ The rules for `allow_reboot` are:
 - In `mode: security-only`, reboots are allowed only when the file sets `allow_reboot: true` explicitly.
 - In `mode: report-only`, reboots are never allowed.
 
-Changing the file needs root on the host, so a PatchMon user cannot grant a host this permission from the web UI. An agent too old to report its policy cannot be rebooted from PatchMon. The **Reboot** button is greyed out with "This host's agent is too old to be rebooted from PatchMon. Update the agent on the host to enable reboots.", and such hosts are skipped in a bulk reboot. The full list of `policy.yaml` keys is in the operator guide under agent privilege separation.
+Changing the file needs root on the host, so a PatchMon user cannot grant a host this permission from the web UI. An agent too old to report its policy cannot be rebooted from PatchMon. The reboot control is greyed out and its dialog says "This host's agent is too old to be rebooted from PatchMon." with the fix "Update the agent on the host.", and such hosts are skipped in a bulk reboot. The full list of `policy.yaml` keys is in the operator guide under agent privilege separation.
 
 ---
 
@@ -2651,9 +2668,9 @@ The same check applies when you create an auto-enrolment token, or change its de
 
 **Integrations come from policies.** A host's effective Docker, compliance mode, OpenSCAP and Docker Bench settings are what the host should have. Whenever a change alters them for a host (a policy created, edited, deleted or reordered, an assignment added or removed, an override set or cleared, rings changed, a host created, a host's groups changed, a group deleted, or the host's `policy.yaml` changing), PatchMon queues the new values as the host's pending configuration, only for hosts whose effective values changed and only for values the host does not already have. Any of those changes that alters a host's integrations needs `can_manage_hosts`, whichever route makes it; without it the change is refused with 403 and `integrations_permission_required`. A setting left unset by every policy leaves the host as it is. A value the host's `policy.yaml` forbids is always queued as off, never on, and is never sent on, whatever is pending.
 
-You then push the changes with **Apply**, which needs `can_manage_hosts`: on the host; for a list of up to 1000 hosts (`POST /hosts/apply-pending` with `{"host_ids": [...]}`), which answers with the number of hosts `sent`, `queued_for_next_check_in`, `nothing_pending` and `failed` and the first 50 host IDs of each; or for a policy (`POST /policies/{id}/apply-pending`), which covers the hosts whose winning policy it is (for the Default policy, the hosts with pending changes that no other policy covers), answers 202 with a `job_id` and applies them in the background, recording the same counts in the audit log under that job ID (207, with `tasks_enqueued` and `hosts_enqueued`, when only part of the work could be queued). Connected agents get the changes at once. For an agent that is offline, Apply records what the host should have at that moment and sends exactly that when the agent next connects, once. A change made after the Apply waits for a new Apply; what you applied is still delivered. If a send fails, the change is kept and sent on the agent's next connect; if even that cannot be recorded, the host is marked as needing a re-apply (`needs_reapply` on `GET /hosts/{id}/integrations`) and its settings are sent again when the agent next connects or on the next Apply. Every Apply, each delivery on reconnect and each bulk apply is recorded in the audit log; a policy's Apply is also recorded when it is requested (`pending_config_apply_requested`, with the number of tasks queued and, on a partial failure, which chunks were not). A change that a host's `policy.yaml` forbids, such as turning Docker on where `allow_docker_socket` is false, is dropped when the Apply is delivered rather than left pending. `GET /hosts/{id}/integrations` shows `queued_for_next_check_in` and `apply_requested_at` for a host waiting to get its changes.
+You then push the changes with **Apply**, which needs `can_manage_hosts`: on the host (the header **Apply** button, which works while the agent is offline and then reads **Apply queued** until it checks in); for the hosts you select on **Hosts** (**Apply pending changes**, which shows how many were sent, queued, had nothing pending or failed); for a list of up to 1000 hosts (`POST /hosts/apply-pending` with `{"host_ids": [...]}`), which answers with the number of hosts `sent`, `queued_for_next_check_in`, `nothing_pending` and `failed` and the first 50 host IDs of each; or for a policy (`POST /policies/{id}/apply-pending`), which covers the hosts whose winning policy it is (for the Default policy, the hosts with pending changes that no other policy covers), answers 202 with a `job_id` and applies them in the background, recording the same counts in the audit log under that job ID (207, with `tasks_enqueued` and `hosts_enqueued`, when only part of the work could be queued). Connected agents get the changes at once. For an agent that is offline, Apply records what the host should have at that moment and sends exactly that when the agent next connects, once. A change made after the Apply waits for a new Apply; what you applied is still delivered. If a send fails, the change is kept and sent on the agent's next connect; if even that cannot be recorded, the host is marked as needing a re-apply (`needs_reapply` on `GET /hosts/{id}/integrations`) and its settings are sent again when the agent next connects or on the next Apply. Every Apply, each delivery on reconnect and each bulk apply is recorded in the audit log; a policy's Apply is also recorded when it is requested (`pending_config_apply_requested`, with the number of tasks queued and, on a partial failure, which chunks were not). A change that a host's `policy.yaml` forbids, such as turning Docker on where `allow_docker_socket` is false, is dropped when the Apply is delivered rather than left pending. `GET /hosts/{id}/integrations` shows `queued_for_next_check_in` and `apply_requested_at` for a host waiting to get its changes.
 
-The per-host **Integrations** toggles (`POST /hosts/{id}/integrations/{docker|compliance}/toggle`, `/integrations/compliance/mode` and `/integrations/compliance/scanners`) keep working with the same permission (`can_manage_hosts`) and responses, but they now write the host's own policy override, so the host page and **Policies** never disagree; clear the override to return the host to its policy. Turning on an integration the host's `policy.yaml` forbids still saves the override, and the response adds `blocked_by_policy: true` and a message naming the `policy.yaml` key. When CVE scanning is turned on for a host whose agent is offline, or whose last inventory was refused, or when the host's `policy.yaml` stops forbidding it, the agent is asked to scan when it next connects or reports, at most once an hour, until it has sent an inventory.
+The host page no longer has integration switches; its **Policy** tab shows the effective values and links to **Policies**. The per-host integration routes (`POST /hosts/{id}/integrations/{docker|compliance}/toggle`, `/integrations/compliance/mode` and `/integrations/compliance/scanners`) keep working through the API with the same permission (`can_manage_hosts`) and responses, but they write the host's own policy override, so the host page and **Policies** never disagree; clear the override to return the host to its policy. Turning on an integration the host's `policy.yaml` forbids still saves the override, and the response adds `blocked_by_policy: true` and a message naming the `policy.yaml` key. When CVE scanning is turned on for a host whose agent is offline, or whose last inventory was refused, or when the host's `policy.yaml` stops forbidding it, the agent is asked to scan when it next connects or reports, at most once an hour, until it has sent an inventory.
 
 Policy changes in one organisation are applied one at a time, so two changes made together cannot add up to something neither was checked against. Changing the groups of several hosts at once is all or nothing: if the check refuses one host, none of them change.
 
@@ -2729,7 +2746,7 @@ A disruption is a patch run being installed, a reboot in progress, or a run that
 
 Reading rules needs `can_view_hosts`; creating, changing or deleting one needs `can_manage_policies` and `can_manage_patching`, and every change is recorded in the audit log. API: `GET` and `POST /coordination-rules`, and `GET`, `PUT` and `DELETE /coordination-rules/{id}`, with the body `{"name": "...", "kind": "max_concurrent", "limit_count": 2, "reboots_only": false, "wait_minutes": 60, "enabled": true, "targets": [{"type": "group" or "host", "id": "...", "role": "member" or "predecessor"}]}`.
 
-**Four-eyes approval.** Set `approval.approver_must_differ` to `true` (it is inherited like any other setting, and off by default) and a run that someone requested can only be approved by a different user: the requester gets 403 `approver_is_requester`. A patch you start on such a host, alone or in bulk and with or without **Run now**, waits for approval instead of running; the response says `"four_eyes": "approval_required"`. Dry runs still run, and approving one is checked the same way. Runs PatchMon starts itself (a recurring window, an on-available trigger, a rollout ring) have no requester, so anyone allowed to approve can approve them; that includes whoever set up the on-available or recurring policy with `approve_first`. Runs that a rollout **resume** or **override** leads to name the person who resumed or overrode it as their requester, so that person cannot approve them either. Four-eyes separates requesters from approvers for runs a person asked for: someone who can change policies can still set up a schedule whose runs have no requester, and turning four-eyes off is audited.
+**Four-eyes approval.** Set `approval.approver_must_differ` to `true` (it is inherited like any other setting, and off by default) and a run that someone requested can only be approved by a different user: the requester gets 403 `approver_is_requester`. A patch you start on such a host, alone or in bulk and with or without **Run now**, waits for approval instead of running; the response says `"four_eyes": "approval_required"`, and the patch wizard and its message say **Waiting for approval by another user** instead of queued. Dry runs still run, and approving one is checked the same way. Runs PatchMon starts itself (a recurring window, an on-available trigger, a rollout ring) have no requester, so anyone allowed to approve can approve them; that includes whoever set up the on-available or recurring policy with `approve_first`. Runs that a rollout **resume** or **override** leads to name the person who resumed or overrode it as their requester, so that person cannot approve them either. Four-eyes separates requesters from approvers for runs a person asked for: someone who can change policies can still set up a schedule whose runs have no requester, and turning four-eyes off is audited.
 
 The requirement and the requester are recorded on the run when it is created, so turning four-eyes off later, on the policy, through a host override or by moving the host to another group, does not affect runs already waiting; deleting the requester's account does not either. A host override can turn four-eyes on but not off where its policy requires it (400 `override_cannot_loosen_approval`). Only holders of `can_manage_approval_rules` (by default only `superadmin`) can remove four-eyes from a host: any write that would turn it off for a host is refused with 403 `approval_rules_permission_required`, listing the hosts when you have `can_view_hosts`, and the refusal is audited with the hosts (`approval_rules_change_refused`). That covers editing, deleting or reordering policies (the Default policy included), adding or removing assignments, deleting or editing an override that turned it on, and moving hosts between groups, including creating a host in a group. A host enrolled with a token whose default group would drop four-eyes is refused, checked together with adding it to the group so a policy change in between cannot slip past, and no host is left behind, because enrolment has no user who could hold the permission; ask a holder to change the group's policy or the token. Turning four-eyes on, or any change that leaves it on, needs only the usual permissions. Every policy change is recorded in the audit log. Runs that were already waiting for approval before this release follow the host's current policy. Four-eyes compares user accounts, not people: one person with two accounts can approve their own run.
 
@@ -3049,12 +3066,11 @@ See [Adding a Host](#adding-a-host).
 
 #### On an existing host
 
-1. Open **Hosts** → click the host's friendly name to open its Host Detail page.
-2. Click the **Integrations** tab.
-3. Find the **Docker** panel.
-4. Click the toggle at the right of the panel to set it to **Enabled**.
-5. A yellow banner appears at the top of the tab and the page header: *Pending configuration changes*.
-6. Click **Apply** in the page header to push the change to the agent over the WebSocket.
+1. Open **Policies** and set **Docker** on in the policy that applies to the host, or in an override for this host. The host's **Policy** tab shows which policy that is.
+2. The host gets *Pending configuration changes*, shown on its **Policy** tab and as **Apply** in the Host Detail header.
+3. Click **Apply** (or select several hosts on **Hosts** and use **Apply pending changes**). A connected agent gets the change at once; an offline one gets it when it next checks in.
+
+On Linux the agent also needs `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` (install with `PATCHMON_ALLOW_DOCKER=1`). Without it the **Policy** tab shows Docker as **blocked by policy.yaml on host**.
 
 The agent then:
 
@@ -3065,16 +3081,13 @@ The agent then:
 
 #### What "Pending configuration changes" means
 
-The toggle on the UI writes the **desired** state to the PatchMon server: on PatchMon PRO it becomes the host's own policy override (see [Host Policies](#host-policies)), and a policy change that alters a host's integrations queues pending changes the same way. The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** on the host page is disabled and the banner tells you so. Through the API (`POST /hosts/{id}/integrations/apply-pending-config`, or the bulk routes in [Host Policies](#host-policies)), Apply for an offline agent is accepted and what is pending then is sent when the agent next connects; the response's `delivery` is `sent` or `queued_for_next_check_in`. A change made after the Apply, or without one, waits in pending state for the next Apply.
+A policy change that alters a host's integrations writes the **desired** state to the PatchMon server as pending changes (see [Host Policies](#host-policies)). The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** still works: what is pending then is sent when the agent next connects, the message says so, and the button reads **Apply queued** until then. Through the API (`POST /hosts/{id}/integrations/apply-pending-config`, or the bulk routes in [Host Policies](#host-policies)) the response's `delivery` is `sent` or `queued_for_next_check_in`. A change made after the Apply, or without one, waits in pending state for the next Apply.
 
 You'll see `integrations.docker` change in the agent's `config.yml` shortly after **Apply** is clicked, without needing to restart the service (the update interval and integration toggles are synced at runtime).
 
 ### Disabling the Integration
 
-From the same **Integrations** tab on the host:
-
-1. Click the **Docker** toggle to **Disabled**.
-2. Click **Apply** in the page header.
+Set **Docker** off in the host's policy or override in **Policies**, then click **Apply** on the host.
 
 After the change is applied:
 
@@ -3095,7 +3108,7 @@ The integrations block contains the Docker toggle:
 
 ```yaml
 integrations:
-  docker: true          # Enabled by the UI toggle
+  docker: true          # Set from the host's policy
   compliance:
     enabled: false
     on_demand_only: true
@@ -3105,7 +3118,7 @@ integrations:
 
 See Agent Config YML Reference for the full schema and how each field behaves.
 
-You can enable Docker integration by editing the config file directly, but using the UI toggle is strongly preferred: it keeps the server's view of the host in sync with the config and prevents a subsequent **Apply** from silently overwriting your edit.
+You can enable Docker integration by editing the config file directly, but setting it in **Policies** is strongly preferred: it keeps the server's view of the host in sync with the config and prevents a subsequent **Apply** from silently overwriting your edit.
 
 ### When Docker Integration Doesn't Report
 
@@ -3119,7 +3132,7 @@ Work through the checks below in order.
 
 #### 1. Confirm the server saw the toggle
 
-On the Host Detail page, open the **Integrations** tab. The Docker panel should show **Enabled** with a green badge. If it shows **Disabled**: the change was not saved. Toggle again and click **Apply**.
+On the Host Detail page, open the **Policy** tab. **Docker** should read **On**. If it reads **Off**, check which policy it comes from and change it in **Policies**, then click **Apply**. If it says **Locked by host's policy.yaml**, the host forbids Docker access; follow the fix shown on the row.
 
 #### 2. Confirm the agent received the config
 
@@ -3171,12 +3184,12 @@ Back in the UI, on the Host Detail page, click **Fetch Report**. The agent colle
 
 #### 6. Refresh integration status
 
-On the **Integrations** tab, the **Refresh Status** button asks the agent to report its current integration readiness state. Useful after installing Docker, fixing socket permissions, or starting the Docker service.
+On the **Policy** tab, the **Refresh status** button asks the agent to report its current integration readiness state. Useful after installing Docker, fixing socket permissions, or starting the Docker service.
 
 ### Related Pages
 
 - [Docker Inventory Tour](#docker-inventory-tour): what the inventory looks like once the integration is working.
-- [Host Detail Page](#host-detail-page): where the Integrations tab lives and how **Apply** works.
+- [Host Detail Page](#host-detail-page): where the Policy tab lives and how **Apply** works.
 - [Adding a Host](#adding-a-host): enable Docker at enrolment time.
 - Agent Config YML Reference: every field in `config.yml`, including the integrations block.
 - Managing the PatchMon Agent: agent logs, diagnostics, and service management.
@@ -3491,7 +3504,7 @@ The compliance integration on the agent (`patchmon-agent/internal/integrations/c
 - **CIS Level 1 Server** (`level1_server`): the baseline profile, intended for general-purpose systems with minimal operational impact. This is the default profile used for ad-hoc scans.
 - **CIS Level 2 Server** (`level2_server`): the extended profile, for environments that require defence-in-depth (classified/regulated workloads). Some L2 rules impose real operational restrictions (e.g. disabling `wireless` where it's present).
 
-The per-host **default profile** setting (Host Detail → Integrations → Compliance) controls which profile is used for scheduled scans. A manual scan can override the default by passing `profile_id` in the trigger request; the Host Detail Compliance tab exposes this as "Pick a profile".
+The per-host **default profile** setting (Compliance page → **Hosts** tab) controls which profile is used for scheduled scans. A manual scan can override the default by passing `profile_id` in the trigger request; the Host Detail Compliance tab exposes this as "Pick a profile".
 
 **Supported operating systems** (as surfaced by the Compliance Settings panel):
 
@@ -3536,7 +3549,7 @@ Results use a different status model from OpenSCAP: instead of pass/fail, most D
 
 If either is off, Docker Bench is skipped even if the binary is installed.
 
-**Default per-host state:** Docker Bench is disabled by default on every host (per 1.4.2). You must explicitly toggle it on per host (Host Detail → Integrations → Compliance → Docker Bench). Most hosts do not run Docker, and running Docker Bench on a host without Docker produces a long list of misleading "Docker daemon not running" failures.
+**Default per-host state:** Docker Bench is disabled by default on every host (per 1.4.2). You must explicitly turn it on, in the host's policy or an override in **Policies**. Most hosts do not run Docker, and running Docker Bench on a host without Docker produces a long list of misleading "Docker daemon not running" failures.
 
 Docker Bench is not available on macOS. The toggle is hidden for Macs and a Docker Bench scan request for a Mac is refused with "docker-bench scanner is not supported on macOS".
 
@@ -3558,7 +3571,7 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 ### Per-Host Scanner Configuration
 
-Every host that has compliance enabled exposes four compliance-related fields, manageable from the **Host Detail → Integrations → Compliance** panel or from the Compliance page's **Hosts** tab:
+Every host that has compliance enabled exposes four compliance-related fields, manageable from **Policies** (mode and scanners) or from the Compliance page's **Hosts** tab, and shown on the host's **Policy** tab:
 
 | Field | Values | Meaning |
 |---|---|---|
@@ -3790,10 +3803,9 @@ Saving Settings pushes the new interval to every connected agent on the next hea
 
 The default is advisory; every host has its own `compliance_mode`. To change it:
 
-1. Open **Hosts → *host* → Integrations** tab.
-2. Scroll to **Compliance**.
-3. Pick **Disabled**, **On-Demand**, or **Enabled**.
-4. The change is queued as **pending config** and applied via the Apply Pending Config flow on the host's next agent heartbeat.
+1. Open **Policies** and set the compliance mode in the host's policy, or in an override for this host.
+2. Pick **Off**, **On demand** or **Scheduled**.
+3. The change is queued as **pending config**; click **Apply** on the host to send it. An offline agent gets it on its next check-in.
 
 The Compliance page's Hosts tab shows the current mode in the **Mode** column (`Disabled`, `On-demand`, `Scheduled`).
 
