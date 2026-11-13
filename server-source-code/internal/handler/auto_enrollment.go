@@ -37,7 +37,6 @@ type enrollHostStore interface {
 	GetByID(ctx context.Context, id string) (*models.Host, error)
 	GetByMachineIDAndName(ctx context.Context, machineID, friendlyName string) (*models.Host, error)
 	CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check store.PolicyWriteCheck) error
-	SetHostGroups(ctx context.Context, hostID string, groupIDs []string) error
 	ReissueApiKey(ctx context.Context, id, apiKeyHash string) (bool, error)
 }
 

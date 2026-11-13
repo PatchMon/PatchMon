@@ -38,8 +38,6 @@ func (f *fakeEnrollHosts) CreateWithGroups(_ context.Context, h *models.Host, _ 
 	return nil
 }
 
-func (f *fakeEnrollHosts) SetHostGroups(context.Context, string, []string) error { return nil }
-
 func (f *fakeEnrollHosts) GetByID(context.Context, string) (*models.Host, error) { return nil, nil }
 
 func (f *fakeEnrollHosts) ReissueApiKey(context.Context, string, string) (bool, error) {

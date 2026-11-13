@@ -935,7 +935,7 @@ The host's effective policy: every value it gets for its schedule, reboots, run 
 - **Default policy** or **Built-in default**.
 - **Locked by host's policy.yaml**: the host forbids it, so it stays off whatever a policy says. The row says which `policy.yaml` key blocks it and how to allow it (for example `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`, or reinstalling with `PATCHMON_ALLOW_DOCKER=1`).
 
-A policy badge links to that policy. The tab has no switches of its own: change the values in **Policies** (**Edit in Policies**). A card at the bottom lists each `policy.yaml` key the agent reported and whether the host allows it. Older links to `?tab=integrations` open this tab.
+A policy badge links to that policy. The tab has no switches of its own: change the values in **Policies** (**Edit in Policies** opens the host's override editor). A card at the bottom lists each `policy.yaml` key the agent reported and whether the host allows it. Older links to `?tab=integrations` open this tab.
 
 Status rows sit above the values:
 

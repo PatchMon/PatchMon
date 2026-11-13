@@ -118,14 +118,16 @@ func rebootConflict(msg string) *runRequestError {
 func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, req rebootRequest) (*db.HostReboot, *runRequestError) {
 	if !h.rebootsEnabled(ctx) {
 		return nil, &runRequestError{Status: http.StatusUnprocessableEntity, Body: map[string]interface{}{
-			"error": store.RebootsDisabledMessage,
-			"code":  "reboots_disabled",
+			"error":                     store.RebootsDisabledMessage,
+			"code":                      "reboots_disabled",
+			"reboot_unavailable_reason": RebootUnavailableDisabled,
 		}}
 	}
 	if len(host.AgentPermissions) == 0 {
 		return nil, &runRequestError{Status: http.StatusUnprocessableEntity, Body: map[string]interface{}{
-			"error": agentUpdateRequiredMsg,
-			"code":  "agent_update_required",
+			"error":                     agentUpdateRequiredMsg,
+			"code":                      "agent_update_required",
+			"reboot_unavailable_reason": RebootUnavailableAgentUpdate,
 		}}
 	}
 	if rebootRefusedByHost(host) {
@@ -298,10 +300,12 @@ func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be within 30 days"})
 			return
 		}
-		if t.After(time.Now()) {
-			t = t.UTC()
-			scheduledAt = &t
+		if !t.After(time.Now()) {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be in the future; leave it out to reboot now", "code": "scheduled_at_in_past"})
+			return
 		}
+		t = t.UTC()
+		scheduledAt = &t
 	}
 	host, ok := loadHost(w, r, h.hosts, chi.URLParam(r, "hostId"))
 	if !ok {

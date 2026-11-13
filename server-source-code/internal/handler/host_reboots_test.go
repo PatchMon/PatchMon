@@ -295,6 +295,10 @@ func TestRebootEndpointConflicts(t *testing.T) {
 	}
 
 	far := time.Now().Add(31 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if rec := post(newAgentHost(t, d), `{"scheduled_at":"`+past+`"}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"scheduled_at_in_past"`) {
+		t.Fatalf("scheduled_at in the past: %d %s", rec.Code, rec.Body.String())
+	}
 	if rec := post(newAgentHost(t, d), `{"scheduled_at":"`+far+`"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("scheduled_at 31 days ahead: %d", rec.Code)
 	}

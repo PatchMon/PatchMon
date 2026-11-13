@@ -111,7 +111,7 @@ func (v *rebootView) annotate(m map[string]interface{}, apiID string, perms []by
 		code, msg, fix = RebootUnavailableAgentUpdate, "This host's agent is too old to be rebooted from PatchMon.", "Update the agent on the host."
 	case !v.connected(apiID):
 		code, msg, fix = RebootUnavailableOffline, "The agent is not connected, so the host cannot be rebooted now.",
-			"Schedule the reboot for a later time instead: it is sent when the agent is back online, up to an hour after the scheduled time."
+			"Schedule the reboot for a later time instead: it is sent when the agent is back online, up to about 55 minutes after the scheduled time."
 	}
 	m["reboot_schedulable"] = code == "" || code == RebootUnavailableOffline
 	m["reboot_available"] = code == ""

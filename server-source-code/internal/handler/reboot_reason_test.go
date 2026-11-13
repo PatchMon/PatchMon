@@ -383,4 +383,20 @@ func TestAPolicyYAMLRefusalNamesTheAvailabilityReason(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"code":"reboot_not_permitted"`) || !strings.Contains(rec.Body.String(), `"reboot_unavailable_reason":"policy_forbids"`) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
+	old := insertBulkTestHost(t, d, "apt")
+	rc = chi.NewRouteContext()
+	rc.URLParams.Add("hostId", old)
+	rec = httptest.NewRecorder()
+	h.Reboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc)))
+	if !strings.Contains(rec.Body.String(), `"reboot_unavailable_reason":"agent_update_required"`) {
+		t.Fatalf("an old agent: %d %s", rec.Code, rec.Body.String())
+	}
+	off := h.WithRebootsEnabled(func(context.Context) bool { return false })
+	rc = chi.NewRouteContext()
+	rc.URLParams.Add("hostId", newAgentHost(t, d))
+	rec = httptest.NewRecorder()
+	off.Reboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc)))
+	if !strings.Contains(rec.Body.String(), `"reboot_unavailable_reason":"reboots_disabled"`) {
+		t.Fatalf("reboots turned off: %d %s", rec.Code, rec.Body.String())
+	}
 }

@@ -1177,7 +1177,7 @@ const HostDetail = () => {
 			osType={host?.os_type}
 			integrationsData={integrationsData}
 			wsConnected={Boolean(wsStatus?.connected)}
-			editHref="/policies"
+			editHref={`/policies?tab=overrides&host=${encodeURIComponent(hostId)}`}
 			canManageHosts={canManageHosts()}
 			onApply={() => setShowApplyConfigModal(true)}
 			onRefreshStatus={() => refreshIntegrationStatusMutation.mutate()}
