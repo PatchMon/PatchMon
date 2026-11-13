@@ -252,10 +252,11 @@ func TestPinnedVersionsReachTheCommand(t *testing.T) {
 	}{
 		{"apt", "apt-get [-o] [Dpkg::Options::=--force-confdef] [-o] [Dpkg::Options::=--force-confold] [--only-upgrade] [install] [-y] [openssl=3.0.13-1] [curl]"},
 		{"dnf", "dnf [upgrade] [-y] [openssl-1:3.0.13-1.el9] [curl]"},
+		{"yum", "yum [upgrade] [-y] [openssl-0:3.0.13-1.el9] [curl]"},
 	} {
-		bin := map[string]string{"apt": "apt-get", "dnf": "dnf"}[c.manager]
+		bin := map[string]string{"apt": "apt-get", "dnf": "dnf", "yum": "yum"}[c.manager]
 		log := stubScript(t, bin, "exit 0\n")
-		v := map[string]string{"apt": "3.0.13-1", "dnf": "1:3.0.13-1.el9"}[c.manager]
+		v := map[string]string{"apt": "3.0.13-1", "dnf": "1:3.0.13-1.el9", "yum": "3.0.13-1.el9"}[c.manager]
 		req := privileged.Request{Op: privileged.OpPkgPatch, Manager: c.manager, Kind: privileged.KindNamed, Packages: []string{"openssl", "curl"},
 			Versions: map[string]string{"openssl": v}}
 		if err := req.Validate(); err != nil {

@@ -61,6 +61,7 @@ const claimRolloutHost = `-- name: ClaimRolloutHost :execrows
 UPDATE rollout_ring_hosts rh
 SET status = 'running', patch_run_id = $1, claimed_at = LOCALTIMESTAMP, planned = $2, platform = $3, updated_at = NOW()
 WHERE rh.id = $4
+  AND EXISTS (SELECT 1 FROM rollouts ro WHERE ro.id = rh.rollout_id AND ro.status = 'running')
   AND (rh.status = 'pending'
        OR (rh.status = 'running' AND rh.claimed_at < LOCALTIMESTAMP - make_interval(secs => $5::FLOAT8)
            AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id)))
@@ -206,6 +207,17 @@ func (q *Queries) GetRollout(ctx context.Context, id string) (Rollout, error) {
 		&i.RingWindowAt,
 	)
 	return i, err
+}
+
+const getRolloutPackageSet = `-- name: GetRolloutPackageSet :one
+SELECT package_set FROM rollouts WHERE id = $1
+`
+
+func (q *Queries) GetRolloutPackageSet(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getRolloutPackageSet, id)
+	var package_set []byte
+	err := row.Scan(&package_set)
+	return package_set, err
 }
 
 const haltRollout = `-- name: HaltRollout :execrows
@@ -422,7 +434,8 @@ func (q *Queries) ListHostPackageVersions(ctx context.Context, arg ListHostPacka
 }
 
 const listHostPendingPackages = `-- name: ListHostPendingPackages :many
-SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update
+SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update,
+       (hp.wua_guid IS NOT NULL OR COALESCE(hp.category, '') = 'macos-update')::BOOLEAN AS unverifiable
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1 AND hp.needs_update
 ORDER BY p.name, p.id
@@ -432,8 +445,10 @@ type ListHostPendingPackagesRow struct {
 	Name             string `json:"name"`
 	AvailableVersion string `json:"available_version"`
 	IsSecurityUpdate bool   `json:"is_security_update"`
+	Unverifiable     bool   `json:"unverifiable"`
 }
 
+// Windows Update and macOS system update rows exist only while missing, so no ring can verify them.
 func (q *Queries) ListHostPendingPackages(ctx context.Context, hostID string) ([]ListHostPendingPackagesRow, error) {
 	rows, err := q.db.Query(ctx, listHostPendingPackages, hostID)
 	if err != nil {
@@ -443,7 +458,12 @@ func (q *Queries) ListHostPendingPackages(ctx context.Context, hostID string) ([
 	var items []ListHostPendingPackagesRow
 	for rows.Next() {
 		var i ListHostPendingPackagesRow
-		if err := rows.Scan(&i.Name, &i.AvailableVersion, &i.IsSecurityUpdate); err != nil {
+		if err := rows.Scan(
+			&i.Name,
+			&i.AvailableVersion,
+			&i.IsSecurityUpdate,
+			&i.Unverifiable,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -495,18 +515,37 @@ func (q *Queries) ListPolicyRings(ctx context.Context, policyID string) ([]ListP
 }
 
 const listProgressingRollouts = `-- name: ListProgressingRollouts :many
-SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at
 `
 
-func (q *Queries) ListProgressingRollouts(ctx context.Context) ([]Rollout, error) {
+type ListProgressingRolloutsRow struct {
+	ID            string           `json:"id"`
+	PolicyID      *string          `json:"policy_id"`
+	PolicyName    string           `json:"policy_name"`
+	TriggerRef    *string          `json:"trigger_ref"`
+	Status        string           `json:"status"`
+	CurrentRing   int32            `json:"current_ring"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	CompletedAt   pgtype.Timestamp `json:"completed_at"`
+	Trigger       *string          `json:"trigger"`
+	FireAt        pgtype.Timestamp `json:"fire_at"`
+	RingStartedAt pgtype.Timestamp `json:"ring_started_at"`
+	SoakUntil     pgtype.Timestamp `json:"soak_until"`
+	HaltedReason  *string          `json:"halted_reason"`
+	Rings         []byte           `json:"rings"`
+	RingWindowAt  pgtype.Timestamp `json:"ring_window_at"`
+}
+
+func (q *Queries) ListProgressingRollouts(ctx context.Context) ([]ListProgressingRolloutsRow, error) {
 	rows, err := q.db.Query(ctx, listProgressingRollouts)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Rollout
+	var items []ListProgressingRolloutsRow
 	for rows.Next() {
-		var i Rollout
+		var i ListProgressingRolloutsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.PolicyID,
@@ -514,7 +553,6 @@ func (q *Queries) ListProgressingRollouts(ctx context.Context) ([]Rollout, error
 			&i.TriggerRef,
 			&i.Status,
 			&i.CurrentRing,
-			&i.PackageSet,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CompletedAt,
@@ -658,7 +696,7 @@ SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platfo
        (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
        (h.awaiting_post_patch_report_run_id IS NOT NULL AND h.awaiting_post_patch_report_run_id = pr.id)::BOOLEAN AS awaiting_report,
        (h.last_full_report_at IS NOT NULL AND pr.completed_at IS NOT NULL AND h.last_full_report_at > pr.completed_at)::BOOLEAN AS reported_since,
-       COALESCE(pr.status, '')::TEXT AS run_status, pr.started_at AS run_started_at, pr.completed_at AS run_completed_at, pr.package_names AS run_package_names,
+       COALESCE(pr.status, '')::TEXT AS run_status, COALESCE(pr.error_message, '')::TEXT AS run_error, pr.started_at AS run_started_at, pr.completed_at AS run_completed_at, pr.package_names AS run_package_names,
        EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = rh.host_id AND hr.status IN ('queued', 'sent', 'rebooting'))::BOOLEAN AS reboot_active,
        COALESCE((SELECT hr.status FROM host_reboots hr WHERE hr.host_id = rh.host_id AND pr.started_at IS NOT NULL AND hr.created_at >= pr.started_at
                  ORDER BY hr.created_at DESC, hr.id DESC LIMIT 1), '')::TEXT AS last_reboot_status
@@ -697,6 +735,7 @@ type ListRolloutRingHostsRow struct {
 	AwaitingReport   bool             `json:"awaiting_report"`
 	ReportedSince    bool             `json:"reported_since"`
 	RunStatus        string           `json:"run_status"`
+	RunError         string           `json:"run_error"`
 	RunStartedAt     pgtype.Timestamp `json:"run_started_at"`
 	RunCompletedAt   pgtype.Timestamp `json:"run_completed_at"`
 	RunPackageNames  []byte           `json:"run_package_names"`
@@ -735,6 +774,7 @@ func (q *Queries) ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingH
 			&i.AwaitingReport,
 			&i.ReportedSince,
 			&i.RunStatus,
+			&i.RunError,
 			&i.RunStartedAt,
 			&i.RunCompletedAt,
 			&i.RunPackageNames,
@@ -752,7 +792,7 @@ func (q *Queries) ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingH
 }
 
 const listRolloutsForPolicy = `-- name: ListRolloutsForPolicy :many
-SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE policy_id = $1 ORDER BY created_at DESC LIMIT $2
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE policy_id = $1 ORDER BY created_at DESC LIMIT $2
 `
 
 type ListRolloutsForPolicyParams struct {
@@ -760,15 +800,34 @@ type ListRolloutsForPolicyParams struct {
 	Lim      int32   `json:"lim"`
 }
 
-func (q *Queries) ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]Rollout, error) {
+type ListRolloutsForPolicyRow struct {
+	ID            string           `json:"id"`
+	PolicyID      *string          `json:"policy_id"`
+	PolicyName    string           `json:"policy_name"`
+	TriggerRef    *string          `json:"trigger_ref"`
+	Status        string           `json:"status"`
+	CurrentRing   int32            `json:"current_ring"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	CompletedAt   pgtype.Timestamp `json:"completed_at"`
+	Trigger       *string          `json:"trigger"`
+	FireAt        pgtype.Timestamp `json:"fire_at"`
+	RingStartedAt pgtype.Timestamp `json:"ring_started_at"`
+	SoakUntil     pgtype.Timestamp `json:"soak_until"`
+	HaltedReason  *string          `json:"halted_reason"`
+	Rings         []byte           `json:"rings"`
+	RingWindowAt  pgtype.Timestamp `json:"ring_window_at"`
+}
+
+func (q *Queries) ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]ListRolloutsForPolicyRow, error) {
 	rows, err := q.db.Query(ctx, listRolloutsForPolicy, arg.PolicyID, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Rollout
+	var items []ListRolloutsForPolicyRow
 	for rows.Next() {
-		var i Rollout
+		var i ListRolloutsForPolicyRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.PolicyID,
@@ -776,7 +835,6 @@ func (q *Queries) ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsFor
 			&i.TriggerRef,
 			&i.Status,
 			&i.CurrentRing,
-			&i.PackageSet,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CompletedAt,
@@ -799,7 +857,8 @@ func (q *Queries) ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsFor
 }
 
 const lockRolloutHostClaim = `-- name: LockRolloutHostClaim :one
-SELECT id FROM rollout_ring_hosts WHERE id = $1 AND patch_run_id = $2 AND status = 'running' FOR UPDATE
+SELECT rh.id FROM rollout_ring_hosts rh WHERE rh.id = $1 AND rh.patch_run_id = $2 AND rh.status = 'running'
+  AND EXISTS (SELECT 1 FROM rollouts ro WHERE ro.id = rh.rollout_id AND ro.status = 'running') FOR UPDATE OF rh
 `
 
 type LockRolloutHostClaimParams struct {
@@ -838,6 +897,25 @@ type ReleaseRolloutHostParams struct {
 func (q *Queries) ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error {
 	_, err := q.db.Exec(ctx, releaseRolloutHost, arg.ID, arg.PatchRunID)
 	return err
+}
+
+const requeueRolloutHost = `-- name: RequeueRolloutHost :execrows
+UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, updated_at = NOW()
+WHERE id = $1 AND status = 'running' AND patch_run_id = $2
+`
+
+type RequeueRolloutHostParams struct {
+	ID         string  `json:"id"`
+	PatchRunID *string `json:"patch_run_id"`
+}
+
+// A run timed out because its window closed sends its host back for the next window.
+func (q *Queries) RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requeueRolloutHost, arg.ID, arg.PatchRunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const resetFailedRolloutHosts = `-- name: ResetFailedRolloutHosts :execrows

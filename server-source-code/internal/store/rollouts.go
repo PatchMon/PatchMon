@@ -94,7 +94,22 @@ func (s *PoliciesStore) ReplacePolicyRings(ctx context.Context, policyID string,
 
 // RolloutsForPolicy lists a policy's most recent rollouts.
 func (s *PoliciesStore) RolloutsForPolicy(ctx context.Context, policyID string, limit int32) ([]db.Rollout, error) {
-	return s.db.DB(ctx).Queries.ListRolloutsForPolicy(ctx, db.ListRolloutsForPolicyParams{PolicyID: &policyID, Lim: limit})
+	rows, err := s.db.DB(ctx).Queries.ListRolloutsForPolicy(ctx, db.ListRolloutsForPolicyParams{PolicyID: &policyID, Lim: limit})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]db.Rollout, len(rows))
+	for i, r := range rows {
+		out[i] = RolloutWithoutSet(r)
+	}
+	return out, nil
+}
+
+// RolloutWithoutSet is a rollout read without its package set.
+func RolloutWithoutSet(r db.ListRolloutsForPolicyRow) db.Rollout {
+	return db.Rollout{ID: r.ID, PolicyID: r.PolicyID, PolicyName: r.PolicyName, TriggerRef: r.TriggerRef, Status: r.Status, CurrentRing: r.CurrentRing,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, CompletedAt: r.CompletedAt, Trigger: r.Trigger, FireAt: r.FireAt, RingStartedAt: r.RingStartedAt,
+		SoakUntil: r.SoakUntil, HaltedReason: r.HaltedReason, Rings: r.Rings, RingWindowAt: r.RingWindowAt}
 }
 
 // RolloutDetail is a rollout with its hosts and one page of its events.

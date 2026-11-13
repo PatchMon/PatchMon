@@ -308,7 +308,11 @@ func TestRingRunsPinVersionsWhereTheManagerCan(t *testing.T) {
 			t.Errorf("%s: %s %v %v", pm, pt, names, snap)
 		}
 		got := strings.ReplaceAll(string(raw), " ", "")
-		if wantPinned && got != `{"openssl":"3.0.13-1"}` || !wantPinned && raw != nil {
+		want := `{"openssl":"3.0.13-1"}`
+		if pm == "dnf" || pm == "yum" {
+			want = `{"openssl":"0:3.0.13-1"}`
+		}
+		if wantPinned && got != want || !wantPinned && raw != nil {
 			t.Errorf("%s: package_versions %s", pm, raw)
 		}
 	}

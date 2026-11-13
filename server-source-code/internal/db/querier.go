@@ -507,6 +507,7 @@ type Querier interface {
 	GetRepositoryForDelete(ctx context.Context, id string) (GetRepositoryForDeleteRow, error)
 	GetRolePermissions(ctx context.Context, role string) (RolePermission, error)
 	GetRollout(ctx context.Context, id string) (Rollout, error)
+	GetRolloutPackageSet(ctx context.Context, id string) ([]byte, error)
 	GetRuleAggregationsFromScans(ctx context.Context, arg GetRuleAggregationsFromScansParams) ([]GetRuleAggregationsFromScansRow, error)
 	GetScheduledReportByID(ctx context.Context, id string) (ScheduledReport, error)
 	GetSessionAuthState(ctx context.Context, arg GetSessionAuthStateParams) (GetSessionAuthStateRow, error)
@@ -621,6 +622,7 @@ type Querier interface {
 	ListHostInstalledVersions(ctx context.Context, hostID string) ([]ListHostInstalledVersionsRow, error)
 	ListHostOptions(ctx context.Context, arg ListHostOptionsParams) ([]ListHostOptionsRow, error)
 	ListHostPackageVersions(ctx context.Context, arg ListHostPackageVersionsParams) ([]ListHostPackageVersionsRow, error)
+	// Windows Update and macOS system update rows exist only while missing, so no ring can verify them.
 	ListHostPendingPackages(ctx context.Context, hostID string) ([]ListHostPendingPackagesRow, error)
 	ListHostReboots(ctx context.Context, arg ListHostRebootsParams) ([]ListHostRebootsRow, error)
 	ListHostSecurityUpdateNames(ctx context.Context, hostID string) ([]string, error)
@@ -674,7 +676,7 @@ type Querier interface {
 	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 	ListPolicyScheduleLayers(ctx context.Context, hostIds []string) ([]ListPolicyScheduleLayersRow, error)
 	ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error)
-	ListProgressingRollouts(ctx context.Context) ([]Rollout, error)
+	ListProgressingRollouts(ctx context.Context) ([]ListProgressingRolloutsRow, error)
 	ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRunsParams) ([]ListRecentPatchRunsRow, error)
 	ListRecentVulnManualRequests(ctx context.Context, hostIds []string) ([]string, error)
 	ListRepositories(ctx context.Context, arg ListRepositoriesParams) ([]ListRepositoriesRow, error)
@@ -684,7 +686,7 @@ type Querier interface {
 	ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]string, error)
 	// An approved validation run is followed by the run its approval created.
 	ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingHostsParams) ([]ListRolloutRingHostsRow, error)
-	ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]Rollout, error)
+	ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]ListRolloutsForPolicyRow, error)
 	ListScheduledReports(ctx context.Context) ([]ScheduledReport, error)
 	ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.Timestamp) ([]ScheduledReport, error)
 	ListSessionsByUserID(ctx context.Context, userID string) ([]UserSession, error)
@@ -763,6 +765,8 @@ type Querier interface {
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
+	// A run timed out because its window closed sends its host back for the next window.
+	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
 	// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
 	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)
 	ResetFailedRolloutHosts(ctx context.Context, arg ResetFailedRolloutHostsParams) (int64, error)

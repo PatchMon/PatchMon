@@ -64,7 +64,8 @@ func pinRefusal(req *privileged.Request, versions map[string]string) string {
 
 const helperCannotPin = "the privileged helper on this host is older than the agent and cannot install pinned versions, so this rollout run is refused rather than run without them. Restart the PatchMon service to update the helper, then resume the rollout."
 
-// pinned lists the request's packages with their pinned version joined by sep (apt name=version, dnf name-version).
+// pinned lists the request's packages with their pinned version joined by sep (apt name=version, dnf
+// name-epoch:version-release, with epoch 0 added so the spec cannot match a longer package name).
 func pinned(req *privileged.Request, sep string) []string {
 	if len(req.Versions) == 0 {
 		return req.Packages
@@ -73,6 +74,9 @@ func pinned(req *privileged.Request, sep string) []string {
 	for i, n := range req.Packages {
 		out[i] = n
 		if v, ok := req.Versions[n]; ok {
+			if (req.Manager == "dnf" || req.Manager == "yum") && !strings.Contains(v, ":") {
+				v = "0:" + v
+			}
 			out[i] = n + sep + v
 		}
 	}

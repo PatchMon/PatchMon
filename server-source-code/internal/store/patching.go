@@ -115,6 +115,15 @@ func PinsVersions(packageManager *string) bool {
 	return packageManager != nil && (*packageManager == "apt" || *packageManager == "dnf" || *packageManager == "yum")
 }
 
+// PinSpec is the version as the agent pins it: dnf and yum always get an explicit epoch, so name-version
+// cannot match another package whose name continues with a hyphen.
+func PinSpec(packageManager *string, v string) string {
+	if packageManager != nil && (*packageManager == "dnf" || *packageManager == "yum") && !strings.Contains(v, ":") {
+		return "0:" + v
+	}
+	return v
+}
+
 var packageVersionPattern = regexp.MustCompile(`^(?:[0-9]+:)?[0-9][A-Za-z0-9.+~_-]{0,127}$`)
 
 // ValidPinnedVersion reports whether v may be pinned on the manager: it starts with a digit or an epoch,

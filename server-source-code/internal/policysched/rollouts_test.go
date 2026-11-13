@@ -708,3 +708,161 @@ func TestOnlyTheLatestRebootSinceTheRunCounts(t *testing.T) {
 		})
 	}
 }
+
+func (f *fixture) secPkg(hostID, name, current, available string) {
+	f.t.Helper()
+	f.pkg(hostID, name, current, available)
+	f.exec(`UPDATE host_packages SET is_security_update = true WHERE id = $1 || '/' || $2`, hostID, name)
+}
+
+func TestLaterRingsOfASecurityPolicyInstallOnlySecurityUpdates(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.host("b", "")
+	f.secPkg("a", "openssl", "1", "2")
+	f.pkg("a", "vim", "9.1", "9.1")
+	f.secPkg("b", "openssl", "1", "2")
+	f.pkg("b", "vim", "9.0", "9.1")
+	f.policy("sec", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","scope":"security"}}`, "a", "b")
+	f.ring("sec", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("sec", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	f.secPkg("a", "openssl", "2", "2")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.take()
+	f.sweep(nextDay, "", "")
+	runs := f.take()
+	if len(runs) != 1 || strings.Join(runs[0].Packages, ",") != "openssl" || !runs[0].Security {
+		t.Fatalf("ring 2 of a security policy: %+v", runs)
+	}
+	if _, ok := runs[0].PackageVersions["vim"]; ok {
+		t.Error("vim is not a security update")
+	}
+}
+
+func TestAWindowCloseSendsRingHostsToTheNextWindow(t *testing.T) {
+	f := newFixture(t)
+	hosts := []string{"h1", "h2", "h3"}
+	for _, h := range hosts {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.policy("nightly", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":30,"timezone":"UTC","max_concurrent":1}}`, hosts...)
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"h1"},{"type":"host","id":"h2"},{"type":"host","id":"h3"}]`)
+	f.sweep(window, "", "")
+	if runs := f.take(); len(runs) != 2 {
+		t.Fatalf("the batch takes two runs: %+v", runs)
+	}
+	f.exec(`UPDATE patch_runs SET status = 'timed_out', error_message = $1, completed_at = LOCALTIMESTAMP`, store.WindowClosedMessage)
+	f.sweep(window.Add(3*time.Hour), "", "")
+	id, status, _, reason := f.rollout("nightly")
+	if status != policysched.RolloutRunning {
+		t.Fatalf("a closed window must not halt the ring: %s %q", status, reason)
+	}
+	for _, h := range hosts {
+		if st, _ := f.ringHost(id, h); st != policysched.RingHostPending {
+			t.Errorf("%s: %s", h, st)
+		}
+	}
+	f.sweep(nextDay, "", "")
+	if runs := f.take(); len(runs) != 2 {
+		t.Errorf("the next window takes the next two: %+v", runs)
+	}
+}
+
+func TestNothingIsClaimedForACancelledRollout(t *testing.T) {
+	f := newFixture(t)
+	f.host("a", "")
+	f.pkg("a", "openssl", "1", "2")
+	f.policy("nightly", ringedNightly, "a")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.busy["a"] = true
+	f.sweep(window, "", "")
+	id, _, _, _ := f.rollout("nightly")
+	f.exec(`UPDATE rollout_ring_hosts SET status = 'running', patch_run_id = 'late-run', claimed_at = LOCALTIMESTAMP WHERE rollout_id = $1`, id)
+	if err := store.NewPoliciesStore(f.d).CancelRollout(f.ctx, id, 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.busy["a"] = false
+	err := f.insertRun(policysched.Run{RunID: "late-run", HostID: "a", PolicyID: "nightly", RolloutID: id, RolloutHostID: f.ringHostID(id, "a")}, "queued")
+	if !errors.Is(err, policysched.ErrClaimLost) {
+		t.Errorf("a run for a cancelled rollout must not be created: %v", err)
+	}
+	f.exec(`UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL WHERE rollout_id = $1`, id)
+	f.sweep(window.Add(time.Minute), "", "")
+	if n := f.count(`SELECT count(*) FROM patch_runs`); n != 0 {
+		t.Errorf("runs after cancel: %d", n)
+	}
+	if n := f.count(`SELECT count(*) FROM rollout_ring_hosts WHERE rollout_id = $1 AND claimed_at IS NOT NULL AND status = 'running'`, id); n != 0 {
+		t.Errorf("claims after cancel: %d", n)
+	}
+}
+
+func (f *fixture) ringHostID(rolloutID, hostID string) string {
+	f.t.Helper()
+	var id string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT id FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = $2`, rolloutID, hostID).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func TestAVersionThatCannotBePinnedIsLeftOut(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "b"} {
+		f.host(h, "")
+		f.os(h, "dnf", "Fedora Linux", "40")
+		f.pkg(h, "openssl", "1:3.1-1.fc40", "1:3.2-1.fc40")
+		f.pkg(h, "snap", "1.0^20240101git-1", "1.0^20240201git-1")
+	}
+	f.policy("nightly", ringedNightly, "a", "b")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "1:3.2-1.fc40", "1:3.2-1.fc40")
+	f.pkg("a", "snap", "1.0^20240201git-1", "1.0^20240201git-1")
+	f.sweep(window.Add(time.Minute), "", "")
+	f.take()
+	f.sweep(nextDay, "", "")
+	runs := f.take()
+	id, _, _, _ := f.rollout("nightly")
+	if len(runs) != 1 || strings.Join(runs[0].Packages, ",") != "openssl" {
+		t.Fatalf("ring 2 run: %+v", runs)
+	}
+	if n := f.events(id, "not_verified"); n != 1 {
+		t.Errorf("not_verified events: %d", n)
+	}
+}
+
+func TestWindowsUpdatesInLaterRingsAreSkippedAsUnverifiable(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "b"} {
+		f.host(h, "")
+		f.os(h, "windows", "Windows", "Server 2022 (21H2)")
+	}
+	f.pkg("a", "KB1", "pending", "KB1")
+	f.pkg("b", "KB1", "pending", "KB1")
+	f.exec(`UPDATE host_packages SET wua_guid = 'g1' WHERE id LIKE '%/KB1'`)
+	f.policy("nightly", ringedNightly, "a", "b")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.sweep(window, "", "")
+	f.finishRuns("completed", "a")
+	f.exec(`DELETE FROM host_packages WHERE host_id = 'a'`)
+	f.sweep(window.Add(time.Minute), "", "")
+	f.sweep(nextDay, "", "")
+	id, status, _, _ := f.rollout("nightly")
+	var detail string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT detail FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = 'b'`, id).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := f.ringHost(id, "b"); st != policysched.RingHostSkipped || !strings.Contains(detail, "cannot be verified across rings") {
+		t.Errorf("b: %s %q", st, detail)
+	}
+	if n := f.events(id, "host_unverifiable"); n != 1 || status != policysched.RolloutCompleted {
+		t.Errorf("events %d, rollout %s", n, status)
+	}
+}

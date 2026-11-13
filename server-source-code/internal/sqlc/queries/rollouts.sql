@@ -30,10 +30,13 @@ SELECT * FROM rollouts WHERE policy_id = @policy_id AND status IN ('running', 's
 SELECT * FROM rollouts WHERE id = @id;
 
 -- name: ListRolloutsForPolicy :many
-SELECT * FROM rollouts WHERE policy_id = @policy_id ORDER BY created_at DESC LIMIT @lim;
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE policy_id = @policy_id ORDER BY created_at DESC LIMIT @lim;
 
 -- name: ListProgressingRollouts :many
-SELECT * FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at;
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at;
+
+-- name: GetRolloutPackageSet :one
+SELECT package_set FROM rollouts WHERE id = @id;
 
 -- name: SetPolicyFireRollout :exec
 UPDATE policy_fires SET rollout_id = @rollout_id WHERE policy_id = @policy_id AND fire_at = @fire_at;
@@ -51,7 +54,7 @@ SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platfo
        (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
        (h.awaiting_post_patch_report_run_id IS NOT NULL AND h.awaiting_post_patch_report_run_id = pr.id)::BOOLEAN AS awaiting_report,
        (h.last_full_report_at IS NOT NULL AND pr.completed_at IS NOT NULL AND h.last_full_report_at > pr.completed_at)::BOOLEAN AS reported_since,
-       COALESCE(pr.status, '')::TEXT AS run_status, pr.started_at AS run_started_at, pr.completed_at AS run_completed_at, pr.package_names AS run_package_names,
+       COALESCE(pr.status, '')::TEXT AS run_status, COALESCE(pr.error_message, '')::TEXT AS run_error, pr.started_at AS run_started_at, pr.completed_at AS run_completed_at, pr.package_names AS run_package_names,
        EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = rh.host_id AND hr.status IN ('queued', 'sent', 'rebooting'))::BOOLEAN AS reboot_active,
        COALESCE((SELECT hr.status FROM host_reboots hr WHERE hr.host_id = rh.host_id AND pr.started_at IS NOT NULL AND hr.created_at >= pr.started_at
                  ORDER BY hr.created_at DESC, hr.id DESC LIMIT 1), '')::TEXT AS last_reboot_status
@@ -74,12 +77,19 @@ SELECT COALESCE(max(ring_ordinal), 0)::INTEGER FROM rollout_ring_hosts WHERE rol
 UPDATE rollout_ring_hosts rh
 SET status = 'running', patch_run_id = @patch_run_id, claimed_at = LOCALTIMESTAMP, planned = sqlc.narg(planned), platform = @platform, updated_at = NOW()
 WHERE rh.id = @id
+  AND EXISTS (SELECT 1 FROM rollouts ro WHERE ro.id = rh.rollout_id AND ro.status = 'running')
   AND (rh.status = 'pending'
        OR (rh.status = 'running' AND rh.claimed_at < LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
            AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id)));
 
 -- name: LockRolloutHostClaim :one
-SELECT id FROM rollout_ring_hosts WHERE id = @id AND patch_run_id = @patch_run_id AND status = 'running' FOR UPDATE;
+SELECT rh.id FROM rollout_ring_hosts rh WHERE rh.id = @id AND rh.patch_run_id = @patch_run_id AND rh.status = 'running'
+  AND EXISTS (SELECT 1 FROM rollouts ro WHERE ro.id = rh.rollout_id AND ro.status = 'running') FOR UPDATE OF rh;
+
+-- A run timed out because its window closed sends its host back for the next window.
+-- name: RequeueRolloutHost :execrows
+UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, updated_at = NOW()
+WHERE id = @id AND status = 'running' AND patch_run_id = @patch_run_id;
 
 -- name: ReleaseRolloutHost :exec
 UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, updated_at = NOW()
@@ -162,8 +172,10 @@ LIMIT @lim OFFSET @off;
 -- name: CountRolloutEvents :one
 SELECT count(*)::INTEGER FROM rollout_events WHERE rollout_id = @rollout_id;
 
+-- Windows Update and macOS system update rows exist only while missing, so no ring can verify them.
 -- name: ListHostPendingPackages :many
-SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update
+SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update,
+       (hp.wua_guid IS NOT NULL OR COALESCE(hp.category, '') = 'macos-update')::BOOLEAN AS unverifiable
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = @host_id AND hp.needs_update
 ORDER BY p.name, p.id;

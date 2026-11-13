@@ -935,6 +935,9 @@ func TestRolloutActionsNeedWhatTheNextRingDoes(t *testing.T) {
 	actions := map[string]http.HandlerFunc{"resume": f.h.ResumeRollout, "skip-host": f.h.SkipRolloutHost, "override": f.h.OverrideRollout, "cancel": f.h.CancelRollout}
 	for name, fn := range actions {
 		for role, code := range map[string]string{"ro_policies": "patching_permission_required", "ro_noreboot": "reboot_permission_required"} {
+			if name == "cancel" && role == "ro_noreboot" {
+				continue
+			}
 			if rec := as(role, fn, `{"from_ring":1,"host_id":"h1"}`); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), code) {
 				t.Errorf("%s as %s: %d %s", name, role, rec.Code, rec.Body.String())
 			}
@@ -949,8 +952,8 @@ func TestRolloutActionsNeedWhatTheNextRingDoes(t *testing.T) {
 	if st := f.count(`SELECT count(*) FROM rollout_ring_hosts WHERE status = 'failed' AND id = 'rh1'`); st != 1 {
 		t.Fatal("a refused skip changed the host")
 	}
-	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event IN ('rollout_resumed', 'rollout_host_skipped', 'rollout_overridden', 'rollout_cancelled') AND success = false`); n != 12 {
-		t.Errorf("refused attempts audited: %d, want 12", n)
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event IN ('rollout_resumed', 'rollout_host_skipped', 'rollout_overridden', 'rollout_cancelled') AND success = false`); n != 11 {
+		t.Errorf("refused attempts audited: %d, want 11", n)
 	}
 	if rec := as("superadmin", f.h.SkipRolloutHost, `{"from_ring":1,"host_id":"h1"}`); rec.Code != http.StatusOK {
 		t.Fatalf("skip: %d %s", rec.Code, rec.Body.String())
@@ -977,8 +980,19 @@ func TestRolloutActionsNeedWhatTheNextRingDoes(t *testing.T) {
 	if ring := f.count(`SELECT current_ring FROM rollouts WHERE id = 'ro'`); ring != 2 {
 		t.Errorf("ring after the overrides: %d", ring)
 	}
-	if rec := as("superadmin", f.h.CancelRollout, `{"from_ring":2}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"cancelled"`) {
-		t.Fatalf("cancel: %d %s", rec.Code, rec.Body.String())
+	f.exec(`UPDATE rollouts SET package_set = '{"apt|ubuntu|24.04":{"openssl":"3","curl":"8"}}' WHERE id = 'ro'`)
+	rec := f.do(f.h.GetRollout, http.MethodGet, "/", "", "rolloutId", "ro")
+	if body := rec.Body.String(); strings.Contains(body, `"package_set":`) || !strings.Contains(body, `"package_set_counts":{"apt|ubuntu|24.04":2}`) {
+		t.Errorf("default rollout read: %s", body)
+	}
+	if body := f.do(f.h.GetRollout, http.MethodGet, "/?include=package_set", "", "rolloutId", "ro").Body.String(); !strings.Contains(body, `"openssl":"3"`) {
+		t.Errorf("include=package_set: %s", body)
+	}
+	if body := f.do(f.h.ListRollouts, http.MethodGet, "/", "", "policyId", p.ID).Body.String(); strings.Contains(body, `"package_set"`) || strings.Contains(body, `openssl`) {
+		t.Errorf("the list must not carry package sets: %s", body)
+	}
+	if rec := as("ro_noreboot", f.h.CancelRollout, `{"from_ring":2}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"cancelled"`) {
+		t.Fatalf("cancel needs only can_manage_patching: %d %s", rec.Code, rec.Body.String())
 	}
 	if st := f.count(`SELECT count(*) FROM rollout_ring_hosts WHERE id = 'rh2' AND status = 'skipped'`); st != 1 {
 		t.Error("cancel leaves the next ring's hosts pending")
@@ -987,7 +1001,7 @@ func TestRolloutActionsNeedWhatTheNextRingDoes(t *testing.T) {
 	for i := range 130 {
 		f.exec(`INSERT INTO rollout_events (id, rollout_id, event) VALUES ($1, 'ro', 'note')`, fmt.Sprint("ev", i))
 	}
-	rec := f.do(f.h.GetRollout, http.MethodGet, "/?limit=50&offset=60", "", "rolloutId", "ro")
+	rec = f.do(f.h.GetRollout, http.MethodGet, "/?limit=50&offset=60", "", "rolloutId", "ro")
 	var page struct {
 		Events []map[string]any `json:"events"`
 		Total  int              `json:"events_total"`

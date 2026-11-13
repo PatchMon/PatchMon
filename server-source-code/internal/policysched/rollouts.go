@@ -280,10 +280,11 @@ func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPoli
 	if err != nil {
 		return err
 	}
-	for _, r := range rollouts {
+	for _, row := range rollouts {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		r := store.RolloutWithoutSet(db.ListRolloutsForPolicyRow(row))
 		var rp *ringPolicy
 		if r.PolicyID != nil {
 			rp = ringed[*r.PolicyID]
@@ -372,8 +373,12 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 		hosts = rp.hosts
 	}
 	var set PackageSet
-	if ring > 1 && len(r.PackageSet) > 0 {
-		_ = json.Unmarshal(r.PackageSet, &set)
+	if ring > 1 {
+		raw, err := s.q.GetRolloutPackageSet(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		_ = json.Unmarshal(raw, &set)
 	}
 	batch := batchID("rollout", r.ID+"|"+fmt.Sprint(ring), time.Time{})
 	room := -1
@@ -432,7 +437,21 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 				default:
 					waiting = append(waiting, hostID+": "+why.text)
 				}
-			case "failed", "timed_out", "cancelled", "skipped":
+			case "timed_out":
+				if h.RunError != store.WindowClosedMessage || rp == nil || rp.sched.Trigger != "recurring" {
+					d := "patch run timed_out"
+					if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostFailed, FromStatus: RingHostRunning, Detail: &d}); err != nil {
+						return err
+					}
+					failed = append(failed, hostID+": "+d)
+					break
+				}
+				if _, err := s.q.RequeueRolloutHost(ctx, db.RequeueRolloutHostParams{ID: h.ID, PatchRunID: h.PatchRunID}); err != nil {
+					return err
+				}
+				forWindow++
+				waiting = append(waiting, hostID+": the window closed before its run started; waiting for the next window")
+			case "failed", "cancelled", "skipped":
 				d := "patch run " + h.RunStatus
 				if _, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: h.ID, Status: RingHostFailed, FromStatus: RingHostRunning, Detail: &d}); err != nil {
 					return err
@@ -699,10 +718,17 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 		if !ok {
 			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_skipped", "no host on this platform passed ring 1, so it has no verified versions", platform)
 		}
-		var held, notVerified []string
+		var held, notVerified, unverifiable []string
 		for _, p := range pending {
+			if run.Security && !p.IsSecurityUpdate {
+				continue
+			}
 			v, ok := verified[p.Name]
 			switch {
+			case p.Unverifiable:
+				unverifiable = append(unverifiable, p.Name)
+			case store.PinsVersions(h.PackageManager) && !store.ValidPinnedVersion(h.PackageManager, p.AvailableVersion):
+				notVerified = append(notVerified, p.Name+" "+p.AvailableVersion+" (not a version PatchMon can pin)")
 			case !ok:
 				notVerified = append(notVerified, p.Name+" "+p.AvailableVersion)
 			case p.AvailableVersion == v:
@@ -717,8 +743,13 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 		if len(notVerified) > 0 {
 			s.hostEvent(ctx, r, hostID, "not_verified", map[string]any{"packages": notVerified[:min(len(notVerified), maxEventItems)], "count": len(notVerified)})
 		}
-		unverified = len(held) + len(notVerified)
-		run.Security = false
+		if len(planned) == 0 && len(held)+len(notVerified) == 0 && len(unverifiable) > 0 {
+			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_unverifiable", unverifiableReason(len(unverifiable)), platform)
+		}
+		if len(unverifiable) > 0 {
+			s.hostEvent(ctx, r, hostID, "unverifiable", map[string]any{"packages": unverifiable[:min(len(unverifiable), maxEventItems)], "count": len(unverifiable)})
+		}
+		unverified = len(held) + len(notVerified) + len(unverifiable)
 		for name := range planned {
 			run.Packages = append(run.Packages, name)
 		}
@@ -763,6 +794,10 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 		return ringRunFailed, nil
 	}
 	return ringRunWaiting, nil
+}
+
+func unverifiableReason(n int) string {
+	return fmt.Sprintf("platform cannot be verified across rings: its %d pending updates are Windows Update or macOS system updates, which are reported only while missing, so ring 1 cannot record their installed versions", n)
 }
 
 func (s *sweep) finishWithout(ctx context.Context, r db.Rollout, h db.ListRolloutRingHostsRow, status, event, detail, platform string) (ringRunOutcome, error) {

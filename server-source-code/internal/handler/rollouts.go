@@ -124,14 +124,24 @@ func (h *PoliciesHandler) PutRings(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]any{"rings": ringsJSON(rows)})
 }
 
-func rolloutJSON(ro *db.Rollout) map[string]any {
+func rolloutJSON(ro *db.Rollout, withSet bool) map[string]any {
 	m := map[string]any{"id": ro.ID, "policy_id": ro.PolicyID, "policy_name": ro.PolicyName, "trigger": ro.Trigger, "trigger_ref": ro.TriggerRef,
 		"status": ro.Status, "current_ring": ro.CurrentRing, "halted_reason": ro.HaltedReason,
 		"created_at": tsPtr(ro.CreatedAt.Time, ro.CreatedAt.Valid), "completed_at": tsPtr(ro.CompletedAt.Time, ro.CompletedAt.Valid),
 		"ring_started_at": tsPtr(ro.RingStartedAt.Time, ro.RingStartedAt.Valid), "soak_until": tsPtr(ro.SoakUntil.Time, ro.SoakUntil.Valid),
 		"ring_window_at": tsPtr(ro.RingWindowAt.Time, ro.RingWindowAt.Valid)}
 	if len(ro.PackageSet) > 0 {
-		m["package_set"] = json.RawMessage(ro.PackageSet)
+		var set map[string]map[string]string
+		if json.Unmarshal(ro.PackageSet, &set) == nil {
+			counts := make(map[string]int, len(set))
+			for platform, pkgs := range set {
+				counts[platform] = len(pkgs)
+			}
+			m["package_set_counts"] = counts
+		}
+		if withSet {
+			m["package_set"] = json.RawMessage(ro.PackageSet)
+		}
 	}
 	if len(ro.Rings) > 0 {
 		m["rings"] = json.RawMessage(ro.Rings)
@@ -148,7 +158,7 @@ func (h *PoliciesHandler) ListRollouts(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for i := range rows {
-		out = append(out, rolloutJSON(&rows[i]))
+		out = append(out, rolloutJSON(&rows[i], false))
 	}
 	JSON(w, http.StatusOK, map[string]any{"rollouts": out})
 }
@@ -170,8 +180,9 @@ func queryInt(r *http.Request, name string, def, lo, hi int) (int, bool) {
 	return n, true
 }
 
-// GetRollout handles GET /rollouts/{rolloutId}?limit=&offset=: the rollout, its hosts by ring and a page
-// of its events, oldest first (100 by default, at most 500).
+// GetRollout handles GET /rollouts/{rolloutId}?limit=&offset=&include=package_set: the rollout, its hosts by
+// ring, a page of its events, oldest first (100 by default, at most 500), and package counts per platform
+// (the versions themselves only with include=package_set).
 func (h *PoliciesHandler) GetRollout(w http.ResponseWriter, r *http.Request) {
 	limit, ok := queryInt(r, "limit", defaultRolloutEvents, 1, maxRolloutEvents)
 	offset, ok2 := queryInt(r, "offset", 0, 0, math.MaxInt32)
@@ -179,10 +190,10 @@ func (h *PoliciesHandler) GetRollout(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, []policy.FieldError{{Field: "limit", Message: "limit must be 1 to 500 and offset 0 or more"}})
 		return
 	}
-	h.writeRollout(w, r, chi.URLParam(r, "rolloutId"), int32(limit), int32(offset))
+	h.writeRollout(w, r, chi.URLParam(r, "rolloutId"), int32(limit), int32(offset), r.URL.Query().Get("include") == "package_set")
 }
 
-func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, id string, limit, offset int32) {
+func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, id string, limit, offset int32, withSet bool) {
 	d, err := h.store.Rollout(r.Context(), id, limit, offset)
 	if err != nil {
 		h.writeRolloutError(w, r, "", id, err)
@@ -205,7 +216,7 @@ func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, i
 		}
 		eventOut = append(eventOut, m)
 	}
-	out := rolloutJSON(&d.Rollout)
+	out := rolloutJSON(&d.Rollout, withSet)
 	out["hosts"], out["events"] = hostOut, eventOut
 	out["events_total"], out["events_limit"], out["events_offset"] = d.EventsTotal, limit, offset
 	JSON(w, http.StatusOK, out)
@@ -315,7 +326,7 @@ func (h *PoliciesHandler) rolloutAction(w http.ResponseWriter, r *http.Request, 
 		meta["host_id"] = b.HostID
 	}
 	h.record(r, event, meta)
-	h.writeRollout(w, r, id, defaultRolloutEvents, 0)
+	h.writeRollout(w, r, id, defaultRolloutEvents, 0, false)
 }
 
 // ResumeRollout handles POST /rollouts/{rolloutId}/resume with {"from_ring": N}.
@@ -347,8 +358,9 @@ func (h *PoliciesHandler) OverrideRollout(w http.ResponseWriter, r *http.Request
 }
 
 // CancelRollout handles POST /rollouts/{rolloutId}/cancel with {"from_ring": N}: the rollout is abandoned.
+// Stopping is always safe, so it needs can_manage_patching only.
 func (h *PoliciesHandler) CancelRollout(w http.ResponseWriter, r *http.Request) {
-	h.rolloutAction(w, r, auditEventRolloutCancelled, false, func(ctx context.Context, id string, b rolloutActionBody, check store.RolloutCheck) error {
-		return h.store.CancelRollout(ctx, id, *b.FromRing, actorID(r), check)
+	h.rolloutAction(w, r, auditEventRolloutCancelled, false, func(ctx context.Context, id string, b rolloutActionBody, _ store.RolloutCheck) error {
+		return h.store.CancelRollout(ctx, id, *b.FromRing, actorID(r), nil)
 	})
 }

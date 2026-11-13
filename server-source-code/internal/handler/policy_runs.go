@@ -175,7 +175,7 @@ func pinnedVersions(host *models.Host, names []string, versions map[string]strin
 		if !ok || !store.ValidPinnedVersion(host.PackageManager, v) {
 			return nil, &policysched.RefusedError{Reason: pinRefusal}
 		}
-		out[n] = v
+		out[n] = store.PinSpec(host.PackageManager, v)
 	}
 	return json.Marshal(out)
 }
