@@ -59,6 +59,8 @@ type ActivityReboot struct {
 	Reason         *string    `json:"reason"`
 	PatchRunID     *string    `json:"patch_run_id"`
 	Cancellable    bool       `json:"cancellable"`
+	// CancelRequested is set once a cancel reached the agent; the row turns cancelled when the agent confirms.
+	CancelRequested bool `json:"cancel_requested"`
 }
 
 // ListAgentActivityParams configures the merged feed query.
@@ -201,6 +203,7 @@ func agentActivityRowFromDB(r db.ListAgentActivityRow) AgentActivityRow {
 			PatchRunID:     r.PatchRunID,
 			Cancellable:    r.Status == RebootStatusQueued || r.Status == RebootStatusSent || r.Status == RebootStatusRebooting,
 		}
+		rb.CancelRequested = r.CancelRequested != nil && *r.CancelRequested && rb.Cancellable
 		if r.RebootSource != nil {
 			rb.Source = *r.RebootSource
 		}

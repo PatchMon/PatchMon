@@ -94,8 +94,19 @@ type Effective struct {
 	Approval     ApprovalSettings    `json:"approval"`
 	// Sources is keyed by field path, e.g. "integrations.docker_enabled".
 	Sources map[string]Source `json:"sources"`
+	// WinningPolicy is the policy that applies to the host, whether or not it sets any field.
+	WinningPolicy WinningPolicy `json:"winning_policy"`
 	// HostLocks maps each policy.yaml allow_* key the agent reported to whether the host allows it.
 	HostLocks map[string]bool `json:"host_locks"`
+}
+
+// WinningPolicy names the policy a host gets and how: "host" or "group" assignment, or "default".
+type WinningPolicy struct {
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Via       string `json:"via"`
+	GroupID   string `json:"group_id,omitempty"`
+	GroupName string `json:"group_name,omitempty"`
 }
 
 // Store is what the resolver reads.
@@ -264,6 +275,14 @@ func Combine(l HostLayers) *Effective {
 func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	e := &Effective{Sources: map[string]Source{}, HostLocks: parseHostLocks(perms)}
 	f := fields{e: e, layers: layers, builtin: builtin}
+	win := builtin
+	for _, l := range layers {
+		if l.src.PolicyID != "" {
+			win = l.src
+			break
+		}
+	}
+	e.WinningPolicy = WinningPolicy{ID: win.PolicyID, Name: win.PolicyName, Via: win.Kind, GroupID: win.GroupID, GroupName: win.GroupName}
 
 	val(f, "schedule.trigger", &e.Schedule.Trigger, "manual", func(s *Settings) *string { return s.schedule().Trigger })
 	opt(f, "schedule.delay_minutes", &e.Schedule.DelayMinutes, func(s *Settings) *int32 { return s.schedule().DelayMinutes })

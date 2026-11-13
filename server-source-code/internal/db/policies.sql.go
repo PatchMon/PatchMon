@@ -115,6 +115,17 @@ func (q *Queries) ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicy
 	return holder, err
 }
 
+const countHostPolicyOverrides = `-- name: CountHostPolicyOverrides :one
+SELECT count(*)::INTEGER FROM host_policy_overrides
+`
+
+func (q *Queries) CountHostPolicyOverrides(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countHostPolicyOverrides)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countOpenBatchRuns = `-- name: CountOpenBatchRuns :one
 SELECT count(*)::INTEGER FROM patch_runs
 WHERE batch_id = $1 AND status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval')
@@ -125,6 +136,54 @@ func (q *Queries) CountOpenBatchRuns(ctx context.Context, batchID *string) (int3
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const countPolicyGovernedHosts = `-- name: CountPolicyGovernedHosts :one
+WITH cand AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE $1::BOOLEAN OR h.id IN (
+        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = $2::TEXT
+        UNION ALL
+        SELECT m.host_id FROM policy_assignments pa JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+        WHERE pa.target_type = 'group' AND pa.policy_id = $2::TEXT)
+), won AS (
+    SELECT c.id, c.friendly_name, w.policy_id, w.target_type, w.group_name
+    FROM cand c
+    LEFT JOIN LATERAL (
+        SELECT p.id AS policy_id, pa.target_type, COALESCE(g.name, '') AS group_name
+        FROM policy_assignments pa
+        JOIN policies p ON p.id = pa.policy_id
+        LEFT JOIN host_group_memberships m ON pa.target_type = 'group' AND m.host_group_id = pa.target_id AND m.host_id = c.id
+        LEFT JOIN host_groups g ON g.id = m.host_group_id
+        WHERE NOT p.is_default AND ((pa.target_type = 'host' AND pa.target_id = c.id) OR m.host_id IS NOT NULL)
+        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id, g.created_at, g.id
+        LIMIT 1
+    ) w ON true
+), governed AS (
+    SELECT id, friendly_name, policy_id, target_type, group_name FROM won WHERE ($1::BOOLEAN AND policy_id IS NULL) OR policy_id = $2::TEXT
+)
+SELECT count(*)::INTEGER AS hosts,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM host_pending_config pc WHERE pc.host_id = governed.id))::INTEGER AS pending,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM host_pending_config pc WHERE pc.host_id = governed.id AND pc.apply_requested_at IS NOT NULL))::INTEGER AS requested
+FROM governed
+`
+
+type CountPolicyGovernedHostsParams struct {
+	IsDefault bool   `json:"is_default"`
+	PolicyID  string `json:"policy_id"`
+}
+
+type CountPolicyGovernedHostsRow struct {
+	Hosts     int32 `json:"hosts"`
+	Pending   int32 `json:"pending"`
+	Requested int32 `json:"requested"`
+}
+
+func (q *Queries) CountPolicyGovernedHosts(ctx context.Context, arg CountPolicyGovernedHostsParams) (CountPolicyGovernedHostsRow, error) {
+	row := q.db.QueryRow(ctx, countPolicyGovernedHosts, arg.IsDefault, arg.PolicyID)
+	var i CountPolicyGovernedHostsRow
+	err := row.Scan(&i.Hosts, &i.Pending, &i.Requested)
+	return i, err
 }
 
 const countUnacknowledgedPolicyUpgradeNotes = `-- name: CountUnacknowledgedPolicyUpgradeNotes :one
@@ -584,6 +643,49 @@ func (q *Queries) ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([
 	return items, nil
 }
 
+const listHostPolicyOverrides = `-- name: ListHostPolicyOverrides :many
+SELECT o.host_id, h.friendly_name, o.updated_at, o.settings
+FROM host_policy_overrides o JOIN hosts h ON h.id = o.host_id
+ORDER BY h.friendly_name, o.host_id LIMIT $2 OFFSET $1
+`
+
+type ListHostPolicyOverridesParams struct {
+	Off int32 `json:"off"`
+	Lim int32 `json:"lim"`
+}
+
+type ListHostPolicyOverridesRow struct {
+	HostID       string           `json:"host_id"`
+	FriendlyName string           `json:"friendly_name"`
+	UpdatedAt    pgtype.Timestamp `json:"updated_at"`
+	Settings     []byte           `json:"settings"`
+}
+
+func (q *Queries) ListHostPolicyOverrides(ctx context.Context, arg ListHostPolicyOverridesParams) ([]ListHostPolicyOverridesRow, error) {
+	rows, err := q.db.Query(ctx, listHostPolicyOverrides, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHostPolicyOverridesRow
+	for rows.Next() {
+		var i ListHostPolicyOverridesRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.FriendlyName,
+			&i.UpdatedAt,
+			&i.Settings,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostSecurityUpdateNames = `-- name: ListHostSecurityUpdateNames :many
 SELECT p.name FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1 AND hp.needs_update AND hp.is_security_update
@@ -784,6 +886,79 @@ func (q *Queries) ListPolicyFireCoveredHosts(ctx context.Context, arg ListPolicy
 	return items, nil
 }
 
+const listPolicyGovernedHosts = `-- name: ListPolicyGovernedHosts :many
+WITH cand AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE $3::BOOLEAN OR h.id IN (
+        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = $4::TEXT
+        UNION ALL
+        SELECT m.host_id FROM policy_assignments pa JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+        WHERE pa.target_type = 'group' AND pa.policy_id = $4::TEXT)
+), won AS (
+    SELECT c.id, c.friendly_name, w.policy_id, w.target_type, w.group_name
+    FROM cand c
+    LEFT JOIN LATERAL (
+        SELECT p.id AS policy_id, pa.target_type, COALESCE(g.name, '') AS group_name
+        FROM policy_assignments pa
+        JOIN policies p ON p.id = pa.policy_id
+        LEFT JOIN host_group_memberships m ON pa.target_type = 'group' AND m.host_group_id = pa.target_id AND m.host_id = c.id
+        LEFT JOIN host_groups g ON g.id = m.host_group_id
+        WHERE NOT p.is_default AND ((pa.target_type = 'host' AND pa.target_id = c.id) OR m.host_id IS NOT NULL)
+        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id, g.created_at, g.id
+        LIMIT 1
+    ) w ON true
+), governed AS (
+    SELECT id, friendly_name, policy_id, target_type, group_name FROM won WHERE ($3::BOOLEAN AND policy_id IS NULL) OR policy_id = $4::TEXT
+)
+SELECT id, friendly_name, COALESCE(target_type, '')::TEXT AS via, COALESCE(group_name, '')::TEXT AS group_name
+FROM governed ORDER BY friendly_name, id LIMIT $2 OFFSET $1
+`
+
+type ListPolicyGovernedHostsParams struct {
+	Off       int32  `json:"off"`
+	Lim       int32  `json:"lim"`
+	IsDefault bool   `json:"is_default"`
+	PolicyID  string `json:"policy_id"`
+}
+
+type ListPolicyGovernedHostsRow struct {
+	ID           string `json:"id"`
+	FriendlyName string `json:"friendly_name"`
+	Via          string `json:"via"`
+	GroupName    string `json:"group_name"`
+}
+
+// The hosts a policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListPolicyGovernedHosts(ctx context.Context, arg ListPolicyGovernedHostsParams) ([]ListPolicyGovernedHostsRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyGovernedHosts,
+		arg.Off,
+		arg.Lim,
+		arg.IsDefault,
+		arg.PolicyID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyGovernedHostsRow
+	for rows.Next() {
+		var i ListPolicyGovernedHostsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FriendlyName,
+			&i.Via,
+			&i.GroupName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPolicyIDsWithRings = `-- name: ListPolicyIDsWithRings :many
 SELECT DISTINCT policy_id FROM rollout_rings
 `
@@ -892,18 +1067,31 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 }
 
 const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT id, host_id, policy_id, policy_name, legacy_timing_kept, kind, created_at, acknowledged_at FROM policy_upgrade_notes WHERE acknowledged_at IS NULL ORDER BY created_at, host_id
+SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL ORDER BY n.created_at, n.host_id
 `
 
-func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]PolicyUpgradeNote, error) {
+type ListUnacknowledgedPolicyUpgradeNotesRow struct {
+	ID               string           `json:"id"`
+	HostID           string           `json:"host_id"`
+	PolicyID         *string          `json:"policy_id"`
+	PolicyName       string           `json:"policy_name"`
+	LegacyTimingKept bool             `json:"legacy_timing_kept"`
+	Kind             string           `json:"kind"`
+	CreatedAt        pgtype.Timestamp `json:"created_at"`
+	HostFriendlyName string           `json:"host_friendly_name"`
+}
+
+func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error) {
 	rows, err := q.db.Query(ctx, listUnacknowledgedPolicyUpgradeNotes)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []PolicyUpgradeNote
+	var items []ListUnacknowledgedPolicyUpgradeNotesRow
 	for rows.Next() {
-		var i PolicyUpgradeNote
+		var i ListUnacknowledgedPolicyUpgradeNotesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.HostID,
@@ -912,7 +1100,7 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]P
 			&i.LegacyTimingKept,
 			&i.Kind,
 			&i.CreatedAt,
-			&i.AcknowledgedAt,
+			&i.HostFriendlyName,
 		); err != nil {
 			return nil, err
 		}

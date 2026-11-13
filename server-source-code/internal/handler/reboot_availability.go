@@ -81,6 +81,16 @@ func hostAllowsReboot(perms []byte) *bool {
 	return p.AllowReboot
 }
 
+const agentUpdateFix = "Update the agent on the host."
+
+// rebootsDisabledFix says who can turn reboots back on: the environment only the server's operator can change.
+func rebootsDisabledFix(envEnabled bool) string {
+	if envEnabled {
+		return "An administrator can turn REBOOTS_ENABLED back on in Settings > Environment."
+	}
+	return "Reboots are turned off in this server's environment. Contact the administrator who runs your PatchMon server."
+}
+
 func policyYAMLFix(osType string) string {
 	if store.IsWindowsOSType(osType) {
 		return `Set allow_reboot: true in %ProgramData%\PatchMon\policy.yaml on the host.`
@@ -99,16 +109,11 @@ func (v *rebootView) annotate(m map[string]interface{}, apiID string, perms []by
 	case !v.canReboot:
 		code, msg, fix = RebootUnavailableNoPermission, "Your role cannot reboot hosts.", "Ask an administrator to give your role the Reboot hosts permission."
 	case !v.enabled:
-		code, msg = RebootUnavailableDisabled, "Reboots are turned off on this server."
-		if v.envEnabled {
-			fix = "An administrator can turn REBOOTS_ENABLED back on in Settings > Environment."
-		} else {
-			fix = "Reboots are turned off in this server's environment. Contact the administrator who runs your PatchMon server."
-		}
+		code, msg, fix = RebootUnavailableDisabled, "Reboots are turned off on this server.", rebootsDisabledFix(v.envEnabled)
 	case allows != nil && !*allows:
 		code, msg, fix = RebootUnavailablePolicyForbids, "This host's policy.yaml does not allow reboots.", policyYAMLFix(osType)
 	case len(perms) == 0:
-		code, msg, fix = RebootUnavailableAgentUpdate, "This host's agent is too old to be rebooted from PatchMon.", "Update the agent on the host."
+		code, msg, fix = RebootUnavailableAgentUpdate, "This host's agent is too old to be rebooted from PatchMon.", agentUpdateFix
 	case !v.connected(apiID):
 		code, msg, fix = RebootUnavailableOffline, "The agent is not connected, so the host cannot be rebooted now.",
 			"Schedule the reboot for a later time instead: it is sent when the agent is back online, up to about 55 minutes after the scheduled time."

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -396,7 +397,65 @@ func TestAPolicyYAMLRefusalNamesTheAvailabilityReason(t *testing.T) {
 	rc.URLParams.Add("hostId", newAgentHost(t, d))
 	rec = httptest.NewRecorder()
 	off.Reboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc)))
-	if !strings.Contains(rec.Body.String(), `"reboot_unavailable_reason":"reboots_disabled"`) {
-		t.Fatalf("reboots turned off: %d %s", rec.Code, rec.Body.String())
+	if !strings.Contains(rec.Body.String(), `"reboot_unavailable_reason":"reboots_disabled"`) || !strings.Contains(rec.Body.String(), `Settings \u003e Environment`) {
+		t.Fatalf("reboots turned off by the context's setting: %d %s", rec.Code, rec.Body.String())
+	}
+	t.Setenv("REBOOTS_ENABLED", "false")
+	rc = chi.NewRouteContext()
+	rc.URLParams.Add("hostId", newAgentHost(t, d))
+	rec = httptest.NewRecorder()
+	off.Reboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc)))
+	if !strings.Contains(rec.Body.String(), "Contact the administrator") {
+		t.Fatalf("reboots turned off by the environment: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBulkRebootsCanBeScheduledAndCancelsAreRemembered(t *testing.T) {
+	d := pgtest.Open(t)
+	mr := miniredis.RunT(t)
+	client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := hostctx.WithDB(context.Background(), d)
+	t.Setenv("REBOOTS_ENABLED", "true")
+	reboots := store.NewHostRebootsStore(d)
+	agents := &fakeRebootAgents{connected: true}
+	h := NewHostRebootsHandler(reboots, store.NewHostsStore(d), client, nil, slog.Default()).WithAgents(agents)
+	a, b := newAgentHost(t, d), newAgentHost(t, d)
+	bulk := func(body string) (int, string) {
+		rec := httptest.NewRecorder()
+		h.BulkReboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx))
+		return rec.Code, rec.Body.String()
+	}
+	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if code, body := bulk(`{"host_ids":["` + a + `"],"scheduled_at":"` + past + `"}`); code != http.StatusBadRequest || !strings.Contains(body, "scheduled_at_in_past") {
+		t.Fatalf("a past time for a bulk reboot: %d %s", code, body)
+	}
+	at := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	if code, body := bulk(`{"host_ids":["` + a + `","` + b + `"],"scheduled_at":"` + at.Format(time.RFC3339) + `","stagger_seconds":60}`); code != http.StatusOK || strings.Count(body, "reboot_id") != 2 {
+		t.Fatalf("a scheduled bulk reboot: %d %s", code, body)
+	}
+	rows, err := reboots.ListForHost(ctx, b, 1)
+	if err != nil || len(rows) != 1 || !rows[0].ScheduledAt.Valid || !rows[0].ScheduledAt.Time.Equal(at) {
+		t.Fatalf("each host gets the scheduled time: %+v %v", rows, err)
+	}
+
+	c := newAgentHost(t, d)
+	row, err := reboots.Create(ctx, store.NewHostReboot{HostID: c, Source: store.RebootSourceManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reboots.MarkSent(ctx, row.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("rebootId", row.ID)
+	rec := httptest.NewRecorder()
+	h.Cancel(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("cancel a sent reboot: %d %s", rec.Code, rec.Body.String())
+	}
+	items, _, err := store.NewAgentActivityStore(d).List(ctx, store.ListAgentActivityParams{HostID: c, Types: []string{"reboot"}})
+	if err != nil || len(items) != 1 || items[0].Reboot == nil || !items[0].Reboot.CancelRequested {
+		t.Fatalf("Agent Activity remembers the cancel request: %+v %v", items, err)
 	}
 }

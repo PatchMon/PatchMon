@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -299,8 +300,12 @@ type policyResponse struct {
 	IsDefault       bool            `json:"is_default"`
 	Settings        json.RawMessage `json:"settings"`
 	AssignmentCount *int32          `json:"assignment_count,omitempty"`
-	CreatedAt       *time.Time      `json:"created_at"`
-	UpdatedAt       *time.Time      `json:"updated_at"`
+	HostCount       *int32          `json:"host_count,omitempty"`
+	PendingHosts    *int32          `json:"pending_hosts,omitempty"`
+	// PendingRequested counts pending hosts an Apply already covers, delivered when their agents connect.
+	PendingRequested *int32     `json:"pending_requested,omitempty"`
+	CreatedAt        *time.Time `json:"created_at"`
+	UpdatedAt        *time.Time `json:"updated_at"`
 }
 
 func policyJSON(p *db.Policy) policyResponse {
@@ -490,7 +495,83 @@ func (h *PoliciesHandler) Get(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Policy not found")
 		return
 	}
-	JSON(w, http.StatusOK, policyJSON(p))
+	out := policyJSON(p)
+	g, err := h.store.PolicyGovernedHosts(r.Context(), p, 0, 0)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	out.HostCount, out.PendingHosts, out.PendingRequested = &g.Total, &g.Pending, &g.Requested
+	JSON(w, http.StatusOK, out)
+}
+
+const maxPolicyPage = 500
+
+func pageParams(r *http.Request) (int32, int32) {
+	limit := parseIntQuery(r, "limit", 50)
+	if limit < 1 || limit > maxPolicyPage {
+		limit = 50
+	}
+	return int32(limit), int32(clampOffset(parseIntQuery(r, "offset", 0)))
+}
+
+// Hosts handles GET /policies/{policyId}/hosts: a page of the hosts the policy governs after resolution,
+// with why ("host" or "group" assignment, or "default"), and the total.
+func (h *PoliciesHandler) Hosts(w http.ResponseWriter, r *http.Request) {
+	p, err := h.store.GetPolicy(r.Context(), chi.URLParam(r, "policyId"))
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	if p == nil {
+		Error(w, http.StatusNotFound, "Policy not found")
+		return
+	}
+	limit, offset := pageParams(r)
+	g, err := h.store.PolicyGovernedHosts(r.Context(), p, limit, offset)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	hosts := make([]map[string]any, 0, len(g.Hosts))
+	for _, row := range g.Hosts {
+		via, reason := row.Via, "host assignment"
+		switch via {
+		case "group":
+			reason = "group " + row.GroupName
+		case "":
+			via, reason = "default", "default policy"
+		}
+		hosts = append(hosts, map[string]any{"id": row.ID, "friendly_name": row.FriendlyName, "via": via, "group_name": row.GroupName, "reason": reason})
+	}
+	JSON(w, http.StatusOK, map[string]any{"hosts": hosts, "total": g.Total, "pending_hosts": g.Pending, "pending_requested": g.Requested,
+		"limit": limit, "offset": offset})
+}
+
+// Overrides handles GET /policy-overrides: a page of the hosts that have an override, and which sections it sets.
+func (h *PoliciesHandler) Overrides(w http.ResponseWriter, r *http.Request) {
+	limit, offset := pageParams(r)
+	rows, total, err := h.store.HostOverrides(r.Context(), limit, offset)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		sections := []string{}
+		if s, err := policy.Parse(row.Settings); err == nil {
+			for name, set := range map[string]bool{"schedule": s.Schedule != nil, "reboot": s.Reboot != nil, "run_options": s.RunOptions != nil,
+				"integrations": s.Integrations != nil, "approval": s.Approval != nil} {
+				if set {
+					sections = append(sections, name)
+				}
+			}
+			slices.Sort(sections)
+		}
+		out = append(out, map[string]any{"host_id": row.HostID, "friendly_name": row.FriendlyName,
+			"updated_at": tsPtr(row.UpdatedAt.Time, row.UpdatedAt.Valid), "sections": sections})
+	}
+	JSON(w, http.StatusOK, map[string]any{"overrides": out, "total": total, "limit": limit, "offset": offset})
 }
 
 // Create handles POST /policies.
@@ -887,7 +968,7 @@ func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Reques
 	}
 	out := make([]map[string]any, 0, len(notes))
 	for _, n := range notes {
-		out = append(out, map[string]any{"id": n.ID, "host_id": n.HostID, "policy_id": n.PolicyID, "policy_name": n.PolicyName,
+		out = append(out, map[string]any{"id": n.ID, "host_id": n.HostID, "friendly_name": n.HostFriendlyName, "policy_id": n.PolicyID, "policy_name": n.PolicyName,
 			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
 	}
 	JSON(w, http.StatusOK, map[string]any{"notes": out})

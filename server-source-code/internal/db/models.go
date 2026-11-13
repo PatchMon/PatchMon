@@ -458,6 +458,7 @@ type HostReboot struct {
 	CreatedAt         pgtype.Timestamp   `json:"created_at"`
 	UpdatedAt         pgtype.Timestamp   `json:"updated_at"`
 	Reason            *string            `json:"reason"`
+	CancelRequestedAt pgtype.Timestamptz `json:"cancel_requested_at"`
 }
 
 type HostRepository struct {

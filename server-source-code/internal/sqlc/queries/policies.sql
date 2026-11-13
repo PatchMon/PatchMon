@@ -54,7 +54,9 @@ LEFT JOIN LATERAL (
 ) w ON true;
 
 -- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT * FROM policy_upgrade_notes WHERE acknowledged_at IS NULL ORDER BY created_at, host_id;
+SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL ORDER BY n.created_at, n.host_id;
 
 -- name: CountUnacknowledgedPolicyUpgradeNotes :one
 SELECT count(*) FROM policy_upgrade_notes WHERE acknowledged_at IS NULL;
@@ -293,3 +295,68 @@ LIMIT 1;
 SELECT p.name FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = @host_id AND hp.needs_update AND hp.is_security_update
 ORDER BY p.name, p.id;
+
+-- The hosts a policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListPolicyGovernedHosts :many
+WITH cand AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE @is_default::BOOLEAN OR h.id IN (
+        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = @policy_id::TEXT
+        UNION ALL
+        SELECT m.host_id FROM policy_assignments pa JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+        WHERE pa.target_type = 'group' AND pa.policy_id = @policy_id::TEXT)
+), won AS (
+    SELECT c.id, c.friendly_name, w.policy_id, w.target_type, w.group_name
+    FROM cand c
+    LEFT JOIN LATERAL (
+        SELECT p.id AS policy_id, pa.target_type, COALESCE(g.name, '') AS group_name
+        FROM policy_assignments pa
+        JOIN policies p ON p.id = pa.policy_id
+        LEFT JOIN host_group_memberships m ON pa.target_type = 'group' AND m.host_group_id = pa.target_id AND m.host_id = c.id
+        LEFT JOIN host_groups g ON g.id = m.host_group_id
+        WHERE NOT p.is_default AND ((pa.target_type = 'host' AND pa.target_id = c.id) OR m.host_id IS NOT NULL)
+        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id, g.created_at, g.id
+        LIMIT 1
+    ) w ON true
+), governed AS (
+    SELECT * FROM won WHERE (@is_default::BOOLEAN AND policy_id IS NULL) OR policy_id = @policy_id::TEXT
+)
+SELECT id, friendly_name, COALESCE(target_type, '')::TEXT AS via, COALESCE(group_name, '')::TEXT AS group_name
+FROM governed ORDER BY friendly_name, id LIMIT @lim OFFSET @off;
+
+-- name: CountPolicyGovernedHosts :one
+WITH cand AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE @is_default::BOOLEAN OR h.id IN (
+        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = @policy_id::TEXT
+        UNION ALL
+        SELECT m.host_id FROM policy_assignments pa JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+        WHERE pa.target_type = 'group' AND pa.policy_id = @policy_id::TEXT)
+), won AS (
+    SELECT c.id, c.friendly_name, w.policy_id, w.target_type, w.group_name
+    FROM cand c
+    LEFT JOIN LATERAL (
+        SELECT p.id AS policy_id, pa.target_type, COALESCE(g.name, '') AS group_name
+        FROM policy_assignments pa
+        JOIN policies p ON p.id = pa.policy_id
+        LEFT JOIN host_group_memberships m ON pa.target_type = 'group' AND m.host_group_id = pa.target_id AND m.host_id = c.id
+        LEFT JOIN host_groups g ON g.id = m.host_group_id
+        WHERE NOT p.is_default AND ((pa.target_type = 'host' AND pa.target_id = c.id) OR m.host_id IS NOT NULL)
+        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id, g.created_at, g.id
+        LIMIT 1
+    ) w ON true
+), governed AS (
+    SELECT * FROM won WHERE (@is_default::BOOLEAN AND policy_id IS NULL) OR policy_id = @policy_id::TEXT
+)
+SELECT count(*)::INTEGER AS hosts,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM host_pending_config pc WHERE pc.host_id = governed.id))::INTEGER AS pending,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM host_pending_config pc WHERE pc.host_id = governed.id AND pc.apply_requested_at IS NOT NULL))::INTEGER AS requested
+FROM governed;
+
+-- name: ListHostPolicyOverrides :many
+SELECT o.host_id, h.friendly_name, o.updated_at, o.settings
+FROM host_policy_overrides o JOIN hosts h ON h.id = o.host_id
+ORDER BY h.friendly_name, o.host_id LIMIT @lim OFFSET @off;
+
+-- name: CountHostPolicyOverrides :one
+SELECT count(*)::INTEGER FROM host_policy_overrides;

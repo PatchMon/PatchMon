@@ -95,8 +95,42 @@ func nilIfNoRows[T any](row *T, err error) (*T, error) {
 }
 
 // UnacknowledgedUpgradeNotes lists the hosts whose policy changed on upgrade and that nobody has acknowledged yet.
-func (s *PoliciesStore) UnacknowledgedUpgradeNotes(ctx context.Context) ([]db.PolicyUpgradeNote, error) {
+func (s *PoliciesStore) UnacknowledgedUpgradeNotes(ctx context.Context) ([]db.ListUnacknowledgedPolicyUpgradeNotesRow, error) {
 	return s.db.DB(ctx).Queries.ListUnacknowledgedPolicyUpgradeNotes(ctx)
+}
+
+// GovernedHosts is one page of the hosts a policy governs after resolution, with the totals the Apply bar shows.
+type GovernedHosts struct {
+	Hosts                     []db.ListPolicyGovernedHostsRow
+	Total, Pending, Requested int32
+}
+
+// PolicyGovernedHosts returns a page of the hosts p governs (for the default policy, every host no other
+// policy wins) and how many of them have pending config, and how many of those an Apply already covers.
+func (s *PoliciesStore) PolicyGovernedHosts(ctx context.Context, p *db.Policy, limit, offset int32) (*GovernedHosts, error) {
+	q := s.db.DB(ctx).Queries
+	counts, err := q.CountPolicyGovernedHosts(ctx, db.CountPolicyGovernedHostsParams{IsDefault: p.IsDefault, PolicyID: p.ID})
+	if err != nil {
+		return nil, err
+	}
+	out := &GovernedHosts{Total: counts.Hosts, Pending: counts.Pending, Requested: counts.Requested}
+	if limit > 0 {
+		if out.Hosts, err = q.ListPolicyGovernedHosts(ctx, db.ListPolicyGovernedHostsParams{IsDefault: p.IsDefault, PolicyID: p.ID, Lim: limit, Off: offset}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// HostOverrides returns a page of the hosts that have an override, and how many there are.
+func (s *PoliciesStore) HostOverrides(ctx context.Context, limit, offset int32) ([]db.ListHostPolicyOverridesRow, int32, error) {
+	q := s.db.DB(ctx).Queries
+	n, err := q.CountHostPolicyOverrides(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := q.ListHostPolicyOverrides(ctx, db.ListHostPolicyOverridesParams{Lim: limit, Off: offset})
+	return rows, n, err
 }
 
 // AcknowledgeUpgradeNotes marks the given notes as seen and returns how many changed.

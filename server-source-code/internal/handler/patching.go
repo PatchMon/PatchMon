@@ -1170,7 +1170,14 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		"patch_run_id":      newRunID,
 		"validation_run_id": validationID,
 		"run_at":            runAt.UTC().Format(time.RFC3339),
+		"four_eyes":         fourEyes,
 	})
+}
+
+// LegacyPatchPoliciesReadOnly answers every write to the legacy /patching/policies routes, which stay readable
+// for one release after patch policies moved into host policies.
+func LegacyPatchPoliciesReadOnly(w http.ResponseWriter, _ *http.Request) {
+	JSON(w, http.StatusGone, map[string]string{"error": "Patch policies moved to Host Policies; edit them there", "code": "legacy_patch_policies_read_only"})
 }
 
 // auditApproval records an approval that never committed; ApproveAndCreateRun writes the successful one itself.

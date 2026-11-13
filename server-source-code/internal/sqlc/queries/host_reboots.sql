@@ -82,3 +82,7 @@ SELECT EXISTS(SELECT 1 FROM host_reboots WHERE host_id = $1 AND status IN ('sent
 
 -- name: LockHostForDisruption :exec
 SELECT pg_advisory_xact_lock(hashtextextended('patchmon.disrupt:' || sqlc.arg('host_id')::text, 0));
+
+-- name: MarkHostRebootCancelRequested :exec
+UPDATE host_reboots SET cancel_requested_at = clock_timestamp(), updated_at = NOW()
+WHERE id = @id AND status IN ('sent', 'rebooting');

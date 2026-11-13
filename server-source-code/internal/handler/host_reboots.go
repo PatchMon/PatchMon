@@ -121,6 +121,7 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 			"error":                     store.RebootsDisabledMessage,
 			"code":                      "reboots_disabled",
 			"reboot_unavailable_reason": RebootUnavailableDisabled,
+			"reboot_unavailable_fix":    rebootsDisabledFix(config.EnvRebootsEnabled()),
 		}}
 	}
 	if len(host.AgentPermissions) == 0 {
@@ -128,6 +129,7 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 			"error":                     agentUpdateRequiredMsg,
 			"code":                      "agent_update_required",
 			"reboot_unavailable_reason": RebootUnavailableAgentUpdate,
+			"reboot_unavailable_fix":    agentUpdateFix,
 		}}
 	}
 	if rebootRefusedByHost(host) {
@@ -135,6 +137,7 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 			"error":                     rebootNotPermittedMessage,
 			"code":                      "reboot_not_permitted",
 			"reboot_unavailable_reason": RebootUnavailablePolicyForbids,
+			"reboot_unavailable_fix":    policyYAMLFix(host.OSType),
 		}}
 	}
 	if req.source != store.RebootSourcePatchRun {
@@ -289,23 +292,9 @@ func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
 		writeRunRequestError(w, reqErr)
 		return
 	}
-	var scheduledAt *time.Time
-	if body.ScheduledAt != nil && strings.TrimSpace(*body.ScheduledAt) != "" {
-		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.ScheduledAt))
-		if err != nil {
-			JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be an RFC 3339 timestamp"})
-			return
-		}
-		if t.After(time.Now().Add(maxRebootScheduleAhead)) {
-			JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be within 30 days"})
-			return
-		}
-		if !t.After(time.Now()) {
-			JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be in the future; leave it out to reboot now", "code": "scheduled_at_in_past"})
-			return
-		}
-		t = t.UTC()
-		scheduledAt = &t
+	scheduledAt, ok := parseRebootSchedule(w, body.ScheduledAt)
+	if !ok {
+		return
 	}
 	host, ok := loadHost(w, r, h.hosts, chi.URLParam(r, "hostId"))
 	if !ok {
@@ -326,6 +315,28 @@ func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusAccepted, map[string]interface{}{"reboot": rebootToResponse(row)})
 }
 
+// parseRebootSchedule reads an optional scheduled_at, which must be in the next 30 days; it writes the 400 itself.
+func parseRebootSchedule(w http.ResponseWriter, raw *string) (*time.Time, bool) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil, true
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(*raw))
+	if err != nil {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be an RFC 3339 timestamp"})
+		return nil, false
+	}
+	if t.After(time.Now().Add(maxRebootScheduleAhead)) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be within 30 days"})
+		return nil, false
+	}
+	if !t.After(time.Now()) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at must be in the future; leave it out to reboot now", "code": "scheduled_at_in_past"})
+		return nil, false
+	}
+	t = t.UTC()
+	return &t, true
+}
+
 // BulkReboot handles POST /hosts/bulk/reboot.
 func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -333,6 +344,7 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 		DelaySeconds   *int     `json:"delay_seconds"`
 		StaggerSeconds *int     `json:"stagger_seconds"`
 		Reason         *string  `json:"reason"`
+		ScheduledAt    *string  `json:"scheduled_at"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
@@ -356,6 +368,10 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 	reason, reqErr := parseRebootReason(body.Reason)
 	if reqErr != nil {
 		writeRunRequestError(w, reqErr)
+		return
+	}
+	scheduledAt, ok := parseRebootSchedule(w, body.ScheduledAt)
+	if !ok {
 		return
 	}
 	hosts, err := h.hosts.GetByIDs(r.Context(), ids)
@@ -385,6 +401,7 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 			delay:       delay,
 			processIn:   time.Duration(len(created)*stagger) * time.Second,
 			reason:      reason,
+			scheduledAt: scheduledAt,
 		})
 		if reqErr != nil {
 			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(reqErr)})
@@ -423,7 +440,7 @@ func (h *HostRebootsHandler) List(w http.ResponseWriter, r *http.Request) {
 			PatchRunID: rows[i].PatchRunID, RequestedByUserID: rows[i].RequestedByUserID, DelaySeconds: rows[i].DelaySeconds,
 			ScheduledAt: rows[i].ScheduledAt, SentAt: rows[i].SentAt, CompletedAt: rows[i].CompletedAt,
 			BootTimeBefore: rows[i].BootTimeBefore, BootTimeAfter: rows[i].BootTimeAfter, ErrorMessage: rows[i].ErrorMessage,
-			CreatedAt: rows[i].CreatedAt, UpdatedAt: rows[i].UpdatedAt, Reason: rows[i].Reason,
+			CreatedAt: rows[i].CreatedAt, UpdatedAt: rows[i].UpdatedAt, Reason: rows[i].Reason, CancelRequestedAt: rows[i].CancelRequestedAt,
 		}
 		out[i] = rebootToResponse(&row)
 		out[i]["requested_by_username"] = rows[i].RequestedByUsername
@@ -495,6 +512,9 @@ func (h *HostRebootsHandler) requestAgentCancel(w http.ResponseWriter, r *http.R
 		h.log.Warn("reboot: cancel send failed", "reboot_id", row.ID, "error", err)
 		JSON(w, http.StatusBadGateway, map[string]string{"error": "Could not reach the agent to cancel the reboot"})
 		return
+	}
+	if err := h.reboots.MarkCancelRequested(r.Context(), row.ID); err != nil {
+		h.log.Warn("reboot: could not record the cancel request", "reboot_id", row.ID, "error", err)
 	}
 	JSON(w, http.StatusAccepted, map[string]interface{}{"reboot": rebootToResponse(row), "cancel_requested": true})
 }
@@ -695,6 +715,7 @@ func rebootToResponse(r *db.HostReboot) map[string]interface{} {
 		"boot_time_after":  pgtime.PtrTz(r.BootTimeAfter),
 		"error_message":    r.ErrorMessage,
 		"reason":           r.Reason,
+		"cancel_requested": r.CancelRequestedAt.Valid,
 		"created_at":       pgTimeToISOPtr(r.CreatedAt),
 		"updated_at":       pgTimeToISOPtr(r.UpdatedAt),
 	}

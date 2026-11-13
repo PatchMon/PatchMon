@@ -1349,6 +1349,7 @@ ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_username_snapshot T
 ALTER TABLE coordination_rules ADD COLUMN IF NOT EXISTS cycle_warning BOOLEAN;
 ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_requested_by TEXT REFERENCES users(id) ON DELETE SET NULL;
 ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS cancel_requested_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,

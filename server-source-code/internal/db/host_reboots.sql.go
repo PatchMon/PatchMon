@@ -91,7 +91,7 @@ VALUES (
     $10, $11, CASE WHEN $3::text IN ('queued', 'sent', 'rebooting') THEN NULL ELSE NOW() END,
     NOW(), NOW()
 )
-RETURNING id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason
+RETURNING id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason, cancel_requested_at
 `
 
 type CreateHostRebootParams struct {
@@ -141,6 +141,7 @@ func (q *Queries) CreateHostReboot(ctx context.Context, arg CreateHostRebootPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Reason,
+		&i.CancelRequestedAt,
 	)
 	return i, err
 }
@@ -172,7 +173,7 @@ func (q *Queries) EndHostReboot(ctx context.Context, arg EndHostRebootParams) (i
 }
 
 const getHostReboot = `-- name: GetHostReboot :one
-SELECT id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason FROM host_reboots WHERE id = $1
+SELECT id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason, cancel_requested_at FROM host_reboots WHERE id = $1
 `
 
 func (q *Queries) GetHostReboot(ctx context.Context, id string) (HostReboot, error) {
@@ -196,6 +197,7 @@ func (q *Queries) GetHostReboot(ctx context.Context, id string) (HostReboot, err
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Reason,
+		&i.CancelRequestedAt,
 	)
 	return i, err
 }
@@ -223,7 +225,7 @@ func (q *Queries) HostRebootInProgress(ctx context.Context, hostID string) (bool
 }
 
 const listHostReboots = `-- name: ListHostReboots :many
-SELECT r.id, r.host_id, r.status, r.source, r.patch_run_id, r.requested_by_user_id, r.delay_seconds, r.scheduled_at, r.sent_at, r.rebooting_at, r.completed_at, r.boot_time_before, r.boot_time_after, r.error_message, r.created_at, r.updated_at, r.reason, u.username AS requested_by_username
+SELECT r.id, r.host_id, r.status, r.source, r.patch_run_id, r.requested_by_user_id, r.delay_seconds, r.scheduled_at, r.sent_at, r.rebooting_at, r.completed_at, r.boot_time_before, r.boot_time_after, r.error_message, r.created_at, r.updated_at, r.reason, r.cancel_requested_at, u.username AS requested_by_username
 FROM host_reboots r
 LEFT JOIN users u ON u.id = r.requested_by_user_id
 WHERE r.host_id = $1
@@ -254,6 +256,7 @@ type ListHostRebootsRow struct {
 	CreatedAt           pgtype.Timestamp   `json:"created_at"`
 	UpdatedAt           pgtype.Timestamp   `json:"updated_at"`
 	Reason              *string            `json:"reason"`
+	CancelRequestedAt   pgtype.Timestamptz `json:"cancel_requested_at"`
 	RequestedByUsername *string            `json:"requested_by_username"`
 }
 
@@ -284,6 +287,7 @@ func (q *Queries) ListHostReboots(ctx context.Context, arg ListHostRebootsParams
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Reason,
+			&i.CancelRequestedAt,
 			&i.RequestedByUsername,
 		); err != nil {
 			return nil, err
@@ -302,6 +306,16 @@ SELECT pg_advisory_xact_lock(hashtextextended('patchmon.disrupt:' || $1::text, 0
 
 func (q *Queries) LockHostForDisruption(ctx context.Context, hostID string) error {
 	_, err := q.db.Exec(ctx, lockHostForDisruption, hostID)
+	return err
+}
+
+const markHostRebootCancelRequested = `-- name: MarkHostRebootCancelRequested :exec
+UPDATE host_reboots SET cancel_requested_at = clock_timestamp(), updated_at = NOW()
+WHERE id = $1 AND status IN ('sent', 'rebooting')
+`
+
+func (q *Queries) MarkHostRebootCancelRequested(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, markHostRebootCancelRequested, id)
 	return err
 }
 

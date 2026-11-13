@@ -172,6 +172,7 @@ type Querier interface {
 	// Dashboard stats
 	CountDockerHosts(ctx context.Context) (int32, error)
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)
+	CountHostPolicyOverrides(ctx context.Context) (int32, error)
 	CountHostWindowsUpdateRows(ctx context.Context, hostID string) (CountHostWindowsUpdateRowsRow, error)
 	CountHosts(ctx context.Context) (int64, error)
 	// Total count matching the same filter set as GetHostsWithCounts. Used by
@@ -189,6 +190,7 @@ type Querier interface {
 	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
 	// see the design notes before changing it.
 	CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error)
+	CountPolicyGovernedHosts(ctx context.Context, arg CountPolicyGovernedHostsParams) (CountPolicyGovernedHostsRow, error)
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
 	CountRolloutEvents(ctx context.Context, rolloutID string) (int32, error)
@@ -655,6 +657,7 @@ type Querier interface {
 	ListHostPackageVersions(ctx context.Context, arg ListHostPackageVersionsParams) ([]ListHostPackageVersionsRow, error)
 	// Windows Update and macOS system update rows exist only while missing; rings verify them from run results.
 	ListHostPendingPackages(ctx context.Context, hostID string) ([]ListHostPendingPackagesRow, error)
+	ListHostPolicyOverrides(ctx context.Context, arg ListHostPolicyOverridesParams) ([]ListHostPolicyOverridesRow, error)
 	ListHostReboots(ctx context.Context, arg ListHostRebootsParams) ([]ListHostRebootsRow, error)
 	ListHostSecurityUpdateNames(ctx context.Context, hostID string) ([]string, error)
 	ListHostUpdateFingerprints(ctx context.Context, hostIds []string) ([]ListHostUpdateFingerprintsRow, error)
@@ -704,6 +707,8 @@ type Querier interface {
 	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
 	// A claim older than stale_seconds (by the DB clock) whose run was never created was left by a sweep that died.
 	ListPolicyFireCoveredHosts(ctx context.Context, arg ListPolicyFireCoveredHostsParams) ([]string, error)
+	// The hosts a policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+	ListPolicyGovernedHosts(ctx context.Context, arg ListPolicyGovernedHostsParams) ([]ListPolicyGovernedHostsRow, error)
 	ListPolicyIDsWithRings(ctx context.Context) ([]string, error)
 	ListPolicyRings(ctx context.Context, policyID string) ([]ListPolicyRingsRow, error)
 	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
@@ -729,7 +734,7 @@ type Querier interface {
 	ListStalledComplianceScansWithDetails(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansWithDetailsRow, error)
 	ListSystemStatisticsByDateRange(ctx context.Context, arg ListSystemStatisticsByDateRangeParams) ([]SystemStatistic, error)
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
-	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]PolicyUpgradeNote, error)
+	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
 	ListVolumes(ctx context.Context, arg ListVolumesParams) ([]DockerVolume, error)
@@ -756,6 +761,7 @@ type Querier interface {
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
 	LockVulnLookups(ctx context.Context) error
+	MarkHostRebootCancelRequested(ctx context.Context, id string) error
 	MarkHostRebootRebooting(ctx context.Context, arg MarkHostRebootRebootingParams) (int64, error)
 	MarkHostRebootSent(ctx context.Context, arg MarkHostRebootSentParams) (int64, error)
 	MarkHostRebootsTimedOut(ctx context.Context, arg MarkHostRebootsTimedOutParams) ([]MarkHostRebootsTimedOutRow, error)

@@ -148,6 +148,11 @@ func (s *HostRebootsStore) End(ctx context.Context, id, hostID, status, message 
 	return n > 0, err
 }
 
+// MarkCancelRequested records that a cancel of a sent or rebooting reboot reached the agent.
+func (s *HostRebootsStore) MarkCancelRequested(ctx context.Context, id string) error {
+	return s.db.DB(ctx).Queries.MarkHostRebootCancelRequested(ctx, id)
+}
+
 // Cancel cancels a reboot that has not been sent yet.
 func (s *HostRebootsStore) Cancel(ctx context.Context, id string) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.CancelHostReboot(ctx, id)

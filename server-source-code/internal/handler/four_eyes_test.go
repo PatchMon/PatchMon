@@ -115,7 +115,7 @@ func TestFourEyesApproval(t *testing.T) {
 	if rows := auditRows(t, on, same); len(rows) != 1 || rows[0]["success"] != false || rows[0]["four_eyes"] != "refused" || rows[0]["policy_id"] != nil {
 		t.Fatalf("the refusal is audited: %+v", rows)
 	}
-	if code, body := f.approve(on, same, bob); code != http.StatusOK {
+	if code, body := f.approve(on, same, bob); code != http.StatusOK || !strings.Contains(body, `"four_eyes":"passed"`) {
 		t.Fatalf("someone else approving: %d %s", code, body)
 	}
 	if rows := auditRows(t, on, same); len(rows) != 2 || rows[1]["success"] != true || rows[1]["four_eyes"] != "passed" || rows[1]["requested_by"] != alice {

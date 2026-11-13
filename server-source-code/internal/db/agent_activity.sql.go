@@ -119,7 +119,7 @@ func (q *Queries) DeleteOldUpdateHistoryBatch(ctx context.Context, arg DeleteOld
 }
 
 const listAgentActivity = `-- name: ListAgentActivity :many
-SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_sent, sections_unchanged, payload_size_kb, server_processing_ms, agent_execution_ms, attempt_number, status, error_message, packages_count, security_count, completed_at, output, reboot_source, requested_by, delay_seconds, boot_time_before, boot_time_after, reason, patch_run_id, scheduled_at FROM (
+SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_sent, sections_unchanged, payload_size_kb, server_processing_ms, agent_execution_ms, attempt_number, status, error_message, packages_count, security_count, completed_at, output, reboot_source, requested_by, delay_seconds, boot_time_before, boot_time_after, reason, patch_run_id, scheduled_at, cancel_requested FROM (
     SELECT
         'report'::text AS kind,
         uh.id AS row_id,
@@ -147,7 +147,8 @@ SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_s
         NULL::timestamptz AS boot_time_after,
         NULL::text AS reason,
         NULL::text AS patch_run_id,
-        NULL::timestamp AS scheduled_at
+        NULL::timestamp AS scheduled_at,
+        NULL::boolean AS cancel_requested
     FROM update_history uh
     WHERE uh.host_id = $1::text
       AND ($2::text = '' OR $2::text = 'in')
@@ -194,7 +195,8 @@ SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_s
         NULL::timestamptz AS boot_time_after,
         NULL::text AS reason,
         NULL::text AS patch_run_id,
-        NULL::timestamp AS scheduled_at
+        NULL::timestamp AS scheduled_at,
+        NULL::boolean AS cancel_requested
     FROM job_history jh
     WHERE jh.host_id = $1::text
       AND ($2::text = '' OR $2::text = 'out')
@@ -238,7 +240,8 @@ SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_s
         r.boot_time_after AS boot_time_after,
         r.reason AS reason,
         r.patch_run_id AS patch_run_id,
-        r.scheduled_at AS scheduled_at
+        r.scheduled_at AS scheduled_at,
+        (r.cancel_requested_at IS NOT NULL) AS cancel_requested
     FROM host_reboots r
     LEFT JOIN users u ON u.id = r.requested_by_user_id
     LEFT JOIN patch_runs pr ON pr.id = r.patch_run_id
@@ -295,6 +298,7 @@ type ListAgentActivityRow struct {
 	Reason             *string            `json:"reason"`
 	PatchRunID         *string            `json:"patch_run_id"`
 	ScheduledAt        pgtype.Timestamp   `json:"scheduled_at"`
+	CancelRequested    *bool              `json:"cancel_requested"`
 }
 
 func (q *Queries) ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error) {
@@ -343,6 +347,7 @@ func (q *Queries) ListAgentActivity(ctx context.Context, arg ListAgentActivityPa
 			&i.Reason,
 			&i.PatchRunID,
 			&i.ScheduledAt,
+			&i.CancelRequested,
 		); err != nil {
 			return nil, err
 		}

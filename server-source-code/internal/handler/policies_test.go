@@ -1013,3 +1013,88 @@ func TestRolloutActionsNeedWhatTheNextRingDoes(t *testing.T) {
 		t.Errorf("limit over 500: %d", rec.Code)
 	}
 }
+
+func TestPolicyHostsAreThoseItWins(t *testing.T) {
+	f := newPoliciesFixture(t)
+	for _, h := range []string{"a", "b", "c", "d"} {
+		f.host(h)
+	}
+	f.group("web", "a", "b")
+	f.group("db", "b")
+	f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('pw', 'web', 20, '{"version":1}'), ('pd', 'db', 10, '{"version":1}'), ('ph', 'pinned', 30, '{"version":1}');
+		INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('pw', 'group', 'web'), ('pd', 'group', 'db'), ('ph', 'host', 'a');
+		INSERT INTO host_pending_config (host_id, docker_enabled, apply_requested_at) VALUES ('c', true, NOW()), ('d', true, NULL)`)
+	hosts := func(id string, q string) map[string]any {
+		t.Helper()
+		rec := f.do(f.h.Hosts, http.MethodGet, "/?"+q, "", "policyId", id)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", id, rec.Code, rec.Body.String())
+		}
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return m
+	}
+	ids := func(m map[string]any) []string {
+		var out []string
+		for _, h := range m["hosts"].([]any) {
+			out = append(out, h.(map[string]any)["id"].(string)+":"+h.(map[string]any)["reason"].(string))
+		}
+		return out
+	}
+	if got := ids(hosts("pw", "")); strings.Join(got, ",") != "" {
+		t.Errorf("web wins no host: a is pinned by a host assignment and b by the higher-priority db policy: %v", got)
+	}
+	if got := ids(hosts("pd", "")); strings.Join(got, ",") != "b:group db-name" {
+		t.Errorf("db: %v", got)
+	}
+	if got := ids(hosts("ph", "")); strings.Join(got, ",") != "a:host assignment" {
+		t.Errorf("pinned: %v", got)
+	}
+	def := hosts("policy-default", "limit=1")
+	if got := ids(def); def["total"] != float64(2) || len(got) != 1 || got[0] != "c:default policy" || def["pending_hosts"] != float64(2) || def["pending_requested"] != float64(1) {
+		t.Errorf("default governs c and d, a page of one: %v", def)
+	}
+	if next := ids(hosts("policy-default", "limit=1&offset=1")); len(next) != 1 || next[0] != "d:default policy" {
+		t.Errorf("second page: %v", next)
+	}
+	rec := f.do(f.h.Get, http.MethodGet, "/", "", "policyId", "policy-default")
+	if !strings.Contains(rec.Body.String(), `"host_count":2`) || !strings.Contains(rec.Body.String(), `"pending_hosts":2`) || !strings.Contains(rec.Body.String(), `"pending_requested":1`) {
+		t.Errorf("GET /policies/{id} carries the Apply bar counts: %s", rec.Body.String())
+	}
+}
+
+func TestOverridesListAndWinningPolicy(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("a")
+	f.host("b")
+	f.group("web", "b")
+	f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('pw', 'web', 20, '{"version":1}');
+		INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('pw', 'group', 'web');
+		INSERT INTO host_policy_overrides (host_id, settings) VALUES ('a', '{"version":1,"schedule":{"trigger":"manual"},"approval":{"approver_must_differ":true}}');
+		INSERT INTO policy_upgrade_notes (host_id, policy_id, policy_name, kind) VALUES ('b', 'pw', 'web', 'multi_group')`)
+	rec := f.do(f.h.Overrides, http.MethodGet, "/", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"sections":["approval","schedule"]`) || !strings.Contains(rec.Body.String(), `"friendly_name":"a-name"`) ||
+		!strings.Contains(rec.Body.String(), `"total":1`) {
+		t.Fatalf("overrides: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = f.do(f.h.EffectivePolicy, http.MethodGet, "/", "", "hostId", "b")
+	if !strings.Contains(rec.Body.String(), `"winning_policy":{"id":"pw","name":"web","via":"group","group_id":"web","group_name":"web-name"}`) {
+		t.Fatalf("a group policy that sets nothing still wins: %s", rec.Body.String())
+	}
+	rec = f.do(f.h.EffectivePolicy, http.MethodGet, "/", "", "hostId", "a")
+	if !strings.Contains(rec.Body.String(), `"winning_policy":{"id":"policy-default"`) || !strings.Contains(rec.Body.String(), `"via":"default"`) {
+		t.Fatalf("the default policy: %s", rec.Body.String())
+	}
+	rec = f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", "")
+	if !strings.Contains(rec.Body.String(), `"friendly_name":"b-name"`) {
+		t.Fatalf("upgrade notes name the host: %s", rec.Body.String())
+	}
+}
+
+func TestLegacyPatchPolicyWritesAreGone(t *testing.T) {
+	rec := httptest.NewRecorder()
+	LegacyPatchPoliciesReadOnly(rec, httptest.NewRequest(http.MethodPost, "/patching/policies", nil))
+	if rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), `"code":"legacy_patch_policies_read_only"`) || !strings.Contains(rec.Body.String(), "moved to Host Policies") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}

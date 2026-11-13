@@ -78,7 +78,8 @@ SELECT * FROM (
         NULL::timestamptz AS boot_time_after,
         NULL::text AS reason,
         NULL::text AS patch_run_id,
-        NULL::timestamp AS scheduled_at
+        NULL::timestamp AS scheduled_at,
+        NULL::boolean AS cancel_requested
     FROM update_history uh
     WHERE uh.host_id = sqlc.arg('host_id')::text
       AND (sqlc.arg('direction')::text = '' OR sqlc.arg('direction')::text = 'in')
@@ -125,7 +126,8 @@ SELECT * FROM (
         NULL::timestamptz AS boot_time_after,
         NULL::text AS reason,
         NULL::text AS patch_run_id,
-        NULL::timestamp AS scheduled_at
+        NULL::timestamp AS scheduled_at,
+        NULL::boolean AS cancel_requested
     FROM job_history jh
     WHERE jh.host_id = sqlc.arg('host_id')::text
       AND (sqlc.arg('direction')::text = '' OR sqlc.arg('direction')::text = 'out')
@@ -169,7 +171,8 @@ SELECT * FROM (
         r.boot_time_after AS boot_time_after,
         r.reason AS reason,
         r.patch_run_id AS patch_run_id,
-        r.scheduled_at AS scheduled_at
+        r.scheduled_at AS scheduled_at,
+        (r.cancel_requested_at IS NOT NULL) AS cancel_requested
     FROM host_reboots r
     LEFT JOIN users u ON u.id = r.requested_by_user_id
     LEFT JOIN patch_runs pr ON pr.id = r.patch_run_id
