@@ -8,15 +8,17 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/hibiken/asynq"
 )
 
 const (
@@ -37,51 +39,38 @@ const (
 	auditEventHostOverrideSet        = "host_policy_override_set"
 	auditEventHostOverrideCleared    = "host_policy_override_cleared"
 	auditEventUpgradeNotesAcked      = "policy_upgrade_notes_acknowledged"
-	auditEventVulnScansStarted       = "policy_vuln_scans_started"
 )
 
-// VulnScanStarter sends vuln_scan to hosts of the request's context whose CVE scanning was just turned on.
-type VulnScanStarter func(ctx context.Context, hostIDs []string)
+// VulnScanEnqueuer queues tasks; *asynq.Client satisfies it.
+type VulnScanEnqueuer interface {
+	EnqueueContext(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
 
-const (
-	vulnFlipWorkers    = 4
-	vulnFlipTimeout    = 2 * time.Minute
-	vulnFlipAuditHosts = 20
-)
-
-// VulnScanFlips starts a CVE scan on hosts whose scanning a change turned on. Take Before for the
-// hosts a change may affect, make the change, then call After; it is a no-op until a starter is set.
+// VulnScanFlips hands the hosts whose CVE scanning a change may have turned on to a per-context queue
+// task, which checks again and asks their agents to scan. Take Before, make the change, then call After;
+// it does nothing until a queue is set, which NewRouter does only when a module handles the task.
 type VulnScanFlips struct {
 	resolver *policy.Resolver
-	start    VulnScanStarter
-	audit    *store.AuditLogsStore
-	sem      chan struct{}
-	wg       sync.WaitGroup
+	queue    VulnScanEnqueuer
 }
 
 // NewVulnScanFlips creates the shared flip check.
 func NewVulnScanFlips(r *policy.Resolver) *VulnScanFlips {
-	return &VulnScanFlips{resolver: r, sem: make(chan struct{}, vulnFlipWorkers)}
+	return &VulnScanFlips{resolver: r}
 }
 
-// SetStarter sets what sends the scans; NewRouter calls it before serving.
-func (v *VulnScanFlips) SetStarter(f VulnScanStarter) {
+// SetQueue sets where the scan tasks go.
+func (v *VulnScanFlips) SetQueue(q VulnScanEnqueuer) {
 	if v != nil {
-		v.start = f
+		v.queue = q
 	}
 }
 
-// WithAudit records each batch of scans a change started.
-func (v *VulnScanFlips) WithAudit(a *store.AuditLogsStore) *VulnScanFlips {
-	v.audit = a
-	return v
-}
-
 func (v *VulnScanFlips) active() bool {
-	return v != nil && v.start != nil && v.resolver != nil
+	return v != nil && v.queue != nil && v.resolver != nil
 }
 
-// Before records CVE scanning for hostIDs; nil means unknown, so After starts nothing.
+// Before records CVE scanning for hostIDs; nil means unknown, so After queues nothing.
 func (v *VulnScanFlips) Before(ctx context.Context, hostIDs []string) map[string]bool {
 	if !v.active() || len(hostIDs) == 0 {
 		return nil
@@ -94,60 +83,38 @@ func (v *VulnScanFlips) Before(ctx context.Context, hostIDs []string) map[string
 	return m
 }
 
-// After checks again in the background, detached from the request so a client that disconnects after
-// the commit does not lose the scans, and sends vuln_scan to the hosts that went from off to on.
+// After queues the hosts that had CVE scanning off before the change, on a context detached from the
+// request so a client that disconnects after the commit does not lose them.
 func (v *VulnScanFlips) After(r *http.Request, before map[string]bool) {
 	if !v.active() || before == nil {
 		return
 	}
-	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	entry := newAuditEntry(r, auditEventVulnScansStarted, actor, "", true, nil)
+	var off []string
+	for id, on := range before {
+		if !on {
+			off = append(off, id)
+		}
+	}
+	if len(off) == 0 {
+		return
+	}
+	sort.Strings(off)
 	ctx := context.WithoutCancel(r.Context())
-	v.wg.Add(1)
-	go func() {
-		defer v.wg.Done()
-		ctx, cancel := context.WithTimeout(ctx, vulnFlipTimeout)
-		defer cancel()
-		select {
-		case v.sem <- struct{}{}:
-		case <-ctx.Done():
-			slog.Warn("policies: no capacity to start CVE scans after a change; agents scan on their own schedule", "hosts", len(before))
+	actor, _ := ctx.Value(middleware.UserIDKey).(string)
+	entry := newAuditEntry(r, "", actor, "", true, nil)
+	tasks, err := queue.NewPolicyVulnScanTasks(queue.PolicyVulnScanPayload{
+		Host: hostctx.TenantHostKey(ctx), HostIDs: off,
+		ActorID: entry.ActorUserID, IPAddress: entry.IPAddress, UserAgent: entry.UserAgent, RequestID: entry.RequestID,
+	})
+	if err != nil {
+		slog.Warn("policies: could not build CVE scan tasks", "error", err)
+		return
+	}
+	for _, t := range tasks {
+		if _, err := v.queue.EnqueueContext(ctx, t); err != nil {
+			slog.Warn("policies: could not queue CVE scans after a change; agents scan on their own schedule", "hosts", len(off), "error", err)
 			return
 		}
-		defer func() { <-v.sem }()
-		ids := make([]string, 0, len(before))
-		for id := range before {
-			ids = append(ids, id)
-		}
-		after, err := v.resolver.VulnScanningEnabledFor(ctx, ids)
-		if err != nil {
-			slog.Warn("policies: could not read CVE scanning after a change", "error", err)
-			return
-		}
-		var flipped []string
-		for _, id := range ids {
-			if !before[id] && after[id] {
-				flipped = append(flipped, id)
-			}
-		}
-		if len(flipped) == 0 {
-			return
-		}
-		sort.Strings(flipped)
-		v.start(ctx, flipped)
-		slog.Info("policies: CVE scanning turned on; asked the hosts' agents to scan", "hosts", len(flipped))
-		if v.audit != nil {
-			entry.Metadata = map[string]any{"count": len(flipped), "host_ids": flipped[:min(len(flipped), vulnFlipAuditHosts)]}
-			if err := v.audit.Record(ctx, entry); err != nil {
-				slog.Warn("policies: audit write failed", "event", auditEventVulnScansStarted, "error", err)
-			}
-		}
-	}()
-}
-
-func (v *VulnScanFlips) wait() {
-	if v != nil {
-		v.wg.Wait()
 	}
 }
 
@@ -239,12 +206,6 @@ func NewPoliciesHandler(s *store.PoliciesStore, r *policy.Resolver, audit *store
 // WithVulnScanFlips shares the flip check with other handlers that change what applies to a host.
 func (h *PoliciesHandler) WithVulnScanFlips(f *VulnScanFlips) *PoliciesHandler {
 	h.flips = f
-	return h
-}
-
-// WithVulnScanStarter sets what starts a CVE scan on hosts whose scanning a change turned on.
-func (h *PoliciesHandler) WithVulnScanStarter(f VulnScanStarter) *PoliciesHandler {
-	h.flips.SetStarter(f)
 	return h
 }
 

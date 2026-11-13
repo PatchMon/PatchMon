@@ -6,7 +6,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy/vulngate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -35,13 +34,6 @@ type ModuleRoutes struct {
 }
 
 var moduleRoutes []ModuleRoutes
-
-var vulnScanStarter func(ModuleDeps) handler.VulnScanStarter
-
-// RegisterVulnScanStarter sets what starts a CVE scan when a policy change turns scanning on; only ee.Register calls it, before NewRouter.
-func RegisterVulnScanStarter(f func(ModuleDeps) handler.VulnScanStarter) {
-	vulnScanStarter = f
-}
 
 // RegisterModuleRoutes adds a module's routes; only ee.Register calls it, before NewRouter.
 func RegisterModuleRoutes(m ModuleRoutes) {

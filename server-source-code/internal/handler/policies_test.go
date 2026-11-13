@@ -3,9 +3,11 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,8 +18,10 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/hibiken/asynq"
 )
 
 type policiesFixture struct {
@@ -34,14 +38,8 @@ func newPoliciesFixture(t *testing.T) *policiesFixture {
 	ctx := context.WithValue(context.Background(), middleware.UserIDKey, "")
 	f := &policiesFixture{t: t, d: d, ctx: context.WithValue(ctx, middleware.UserRoleKey, "superadmin")}
 	ps := store.NewPoliciesStore(d)
-	f.h = NewPoliciesHandler(ps, policy.NewResolver(ps), store.NewAuditLogsStore(d)).WithPermissions(store.NewPermissionsStore(d)).WithVulnScanStarter(func(_ context.Context, ids []string) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		sorted := slices.Clone(ids)
-		slices.Sort(sorted)
-		f.started = append(f.started, sorted)
-	})
-	f.h.flips.WithAudit(store.NewAuditLogsStore(d))
+	f.h = NewPoliciesHandler(ps, policy.NewResolver(ps), store.NewAuditLogsStore(d)).WithPermissions(store.NewPermissionsStore(d))
+	f.h.flips.SetQueue(&fakeScanQueue{f: f})
 	return f
 }
 
@@ -95,8 +93,43 @@ func (f *policiesFixture) assign(policyID, targetType, targetID string) *httptes
 	return f.do(f.h.AddAssignment, http.MethodPost, "/", `{"target_type":"`+targetType+`","target_id":"`+targetID+`"}`, "policyId", policyID)
 }
 
+// fakeScanQueue stands in for the queue and the ee worker: it keeps the queued hosts whose scanning is on now.
+type fakeScanQueue struct {
+	f      *policiesFixture
+	tasks  []queue.PolicyVulnScanPayload
+	ctxErr error
+}
+
+func (q *fakeScanQueue) EnqueueContext(ctx context.Context, t *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	if t.Type() != queue.TypePolicyVulnScan {
+		return nil, errors.New("unexpected task " + t.Type())
+	}
+	var p queue.PolicyVulnScanPayload
+	if err := json.Unmarshal(t.Payload(), &p); err != nil {
+		return nil, err
+	}
+	q.ctxErr = ctx.Err()
+	q.tasks = append(q.tasks, p)
+	on, err := q.f.h.resolver.VulnScanningEnabledFor(ctx, p.HostIDs)
+	if err != nil {
+		return nil, err
+	}
+	var now []string
+	for _, id := range p.HostIDs {
+		if on[id] {
+			now = append(now, id)
+		}
+	}
+	if len(now) > 0 {
+		slices.Sort(now)
+		q.f.mu.Lock()
+		q.f.started = append(q.f.started, now)
+		q.f.mu.Unlock()
+	}
+	return &asynq.TaskInfo{}, nil
+}
+
 func (f *policiesFixture) takeStarted() [][]string {
-	f.h.flips.wait()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := f.started
@@ -628,13 +661,6 @@ func TestDeletingAGroupStartsScansForItsMembers(t *testing.T) {
 	if got := f.takeStarted(); len(got) != 0 {
 		t.Errorf("h2 already scanned through the default; started %v", got)
 	}
-	var meta string
-	if err := f.d.RawQueryRow(f.ctx, `SELECT details FROM audit_logs WHERE event = 'policy_vuln_scans_started' ORDER BY created_at DESC LIMIT 1`).Scan(&meta); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(meta, `"count":1`) || !strings.Contains(meta, `"h1"`) {
-		t.Errorf("scan audit metadata %s", meta)
-	}
 }
 
 func TestFlipsSurviveTheRequestBeingCancelled(t *testing.T) {
@@ -654,6 +680,9 @@ func TestFlipsSurviveTheRequestBeingCancelled(t *testing.T) {
 	f.ctx = saved
 	if got := f.takeStarted(); len(got) != 1 || got[0][0] != "h1" {
 		t.Errorf("started %v after the client went away, want [[h1]]", got)
+	}
+	if q := f.h.flips.queue.(*fakeScanQueue); q.ctxErr != nil {
+		t.Errorf("the task was queued on the cancelled request context: %v", q.ctxErr)
 	}
 }
 
@@ -679,3 +708,30 @@ func TestVulnSettingDecidesWhetherToLook(t *testing.T) {
 		t.Error("an inheriting policy and an explicit one can")
 	}
 }
+
+func TestScanTasksAreChunkedAndCarryTheContext(t *testing.T) {
+	f := newPoliciesFixture(t)
+	ids := make([]string, 1203)
+	for i := range ids {
+		ids[i] = "h" + strings.Repeat("x", i%3) + string(rune('a'+i%26)) + "-" + itoa(i)
+	}
+	before := map[string]bool{"on-already": true}
+	for _, id := range ids {
+		before[id] = false
+	}
+	ctx := hostctx.WithEntry(f.ctx, &hostctx.Entry{Host: "a.example.com"})
+	ctx = context.WithValue(ctx, middleware.UserIDKey, "user-1")
+	req := httptest.NewRequest(http.MethodPut, "/", nil).WithContext(ctx)
+	f.h.flips.After(req, before)
+	q := f.h.flips.queue.(*fakeScanQueue)
+	if len(q.tasks) != 3 || len(q.tasks[0].HostIDs) != queue.PolicyVulnScanChunk || len(q.tasks[2].HostIDs) != 203 {
+		t.Fatalf("tasks %d, sizes %d/%d", len(q.tasks), len(q.tasks[0].HostIDs), len(q.tasks[len(q.tasks)-1].HostIDs))
+	}
+	for _, p := range q.tasks {
+		if p.Host != "a.example.com" || p.ActorID != "user-1" || slices.Contains(p.HostIDs, "on-already") {
+			t.Errorf("payload %+v", p)
+		}
+	}
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }
