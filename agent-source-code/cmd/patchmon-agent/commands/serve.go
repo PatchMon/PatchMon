@@ -3120,14 +3120,35 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 					stepErr = err
 				}
 			default: // dnf, yum
+				skip := dnfPatchAllSkip(dnfSkipIO{
+					bin:      pe.upgradeBin,
+					security: grant.SecurityOnly,
+					dnf5:     pe.upgradeBin == "dnf" && dnfIsDNF5(),
+					locks:    dnfLocalLocks,
+					show:     func(args ...string) { sink.WriteString(formatCmd(pe.upgradeBin, args...)) },
+					plan: func(args ...string) (string, error) {
+						cmd := exec.CommandContext(ctx, pe.upgradeBin, args...)
+						cmd.Env = pe.env
+						cmd.WaitDelay = patchStepWaitDelay
+						out, err := cmd.CombinedOutput()
+						if ctx.Err() != nil {
+							return string(out), ctx.Err()
+						}
+						return string(out), err
+					},
+					note: func(msg string) { sink.WriteString("[patchmon] " + msg + "\n") },
+				})
 				if dryRun {
-					if err, abort := runStep(true, pe.upgradeBin+" upgrade --assumeno", pe.upgradeBin+" upgrade --assumeno failed: %w", pe.upgradeBin, dnfUpgradeArgs(true, grant.SecurityOnly, nil)...); abort {
+					if err, abort := runStep(true, pe.upgradeBin+" upgrade --assumeno", pe.upgradeBin+" upgrade --assumeno failed: %w", pe.upgradeBin, dnfUpgradeArgs(true, grant.SecurityOnly, skip, nil)...); abort {
 						stepErr = err
 					}
 				} else {
-					if err, abort := runStep(false, pe.upgradeBin+" upgrade", pe.upgradeBin+" upgrade failed: %w", pe.upgradeBin, dnfUpgradeArgs(false, grant.SecurityOnly, nil)...); abort {
+					if err, abort := runStep(false, pe.upgradeBin+" upgrade", pe.upgradeBin+" upgrade failed: %w", pe.upgradeBin, dnfUpgradeArgs(false, grant.SecurityOnly, skip, nil)...); abort {
 						stepErr = err
 					}
+				}
+				if stepErr == nil && skip != "" {
+					noteDNFSkipped(sink, lastStepOutput, dryRun)
 				}
 			}
 		} else {
@@ -3166,12 +3187,12 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 				// "install" on an already-installed package is a no-op on
 				// dnf/yum, unlike apt-get install which upgrades it.
 				if dryRun {
-					args := dnfUpgradeArgs(true, grant.SecurityOnly, pinned(req, "-"))
+					args := dnfUpgradeArgs(true, grant.SecurityOnly, "", pinned(req, "-"))
 					if err, abort := runStep(true, pe.upgradeBin+" upgrade --assumeno", pe.upgradeBin+" upgrade --assumeno failed: %w", pe.upgradeBin, args...); abort {
 						stepErr = err
 					}
 				} else {
-					args := dnfUpgradeArgs(false, grant.SecurityOnly, pinned(req, "-"))
+					args := dnfUpgradeArgs(false, grant.SecurityOnly, "", pinned(req, "-"))
 					if err, abort := runStep(false, pe.upgradeBin+" upgrade", pe.upgradeBin+" upgrade failed: %w", pe.upgradeBin, args...); abort {
 						stepErr = err
 					}

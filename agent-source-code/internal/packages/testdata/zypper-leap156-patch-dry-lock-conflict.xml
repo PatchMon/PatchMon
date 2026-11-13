@@ -1,0 +1,30 @@
+<?xml version='1.0'?>
+<stream>
+<message type="info">Loading repository data...</message>
+<message type="warning">Repository &apos;Update repository of openSUSE Backports&apos; metadata expired since 2026-07-10 11:19:15 UTC.</message>
+<message type="warning">Repository &apos;Main Update Repository&apos; metadata expired since 2026-10-13 22:33:04 UTC.</message>
+<message type="info">    Warning: Repository metadata expired: Check if &apos;autorefresh&apos; is turned on (zypper lr), otherwise
+    manually refresh the repository (zypper ref). If this does not solve the issue, it could be that
+    you are using a broken mirror or the server has actually discontinued to support the repository.</message>
+<message type="info">Reading installed packages...</message>
+<message type="info">Resolving package dependencies...</message>
+<message type="info">2 Problems:</message>
+<message type="info">Problem: 1: the to be installed patch:openSUSE-SLE-15.6-2025-3623-1.noarch conflicts with &apos;sudo.aarch64 &lt; 1.9.15p5-150600.3.12.1&apos; provided by the installed sudo-1.9.15p5-150600.1.2.aarch64</message>
+<message type="info">Problem: 2: the to be installed patch:openSUSE-SLE-15.6-2024-2075-1.noarch conflicts with &apos;sudo.aarch64 &lt; 1.9.15p5-150600.3.3.2&apos; provided by the installed sudo-1.9.15p5-150600.1.2.aarch64</message>
+<prompt id="1">
+<description>Problem: 1: the to be installed patch:openSUSE-SLE-15.6-2025-3623-1.noarch conflicts with &apos;sudo.aarch64 &lt; 1.9.15p5-150600.3.12.1&apos; provided by the installed sudo-1.9.15p5-150600.1.2.aarch64
+ Solution 1: Following actions will be done:
+  do not install patch:openSUSE-SLE-15.6-2025-3623-1.noarch
+  do not install patch:openSUSE-SLE-15.6-2025-2177-1.noarch
+  do not install patch:openSUSE-SLE-15.6-2024-2788-1.noarch
+ Solution 2: remove lock to allow removal of sudo-1.9.15p5-150600.1.2.aarch64
+</description>
+<text>Choose from above solutions by number or skip, retry or cancel</text>
+<option value="1" desc="Choose solution 1"/>
+<option value="2" desc="Choose solution 2"/>
+<option value="s" desc="Skip problem and continue."/>
+<option value="r" desc="Retry solving immediately."/>
+<option default="1" value="c" desc="Choose no solution and cancel."/>
+<option value="d" desc="Toggle show detailed conflict information."/>
+</prompt>
+</stream>

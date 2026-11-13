@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"patchmon-agent/internal/logutil"
@@ -18,11 +20,15 @@ const zypperMaxPasses = 3
 type zypperPatchIO struct {
 	run           func(args ...string) (string, error)
 	plan          func(args ...string) ([]byte, error)
+	planUnlocked  func(args ...string) ([]byte, error)
 	note          func(msg string)
 	locks         func() ([]packages.ZypperLock, error)
 	rolling       bool
 	transactional bool
 }
+
+// Root-owned and not world-writable, unlike TMPDIR; a writable parent allows a symlink swap.
+var zypperTempParent = "/run"
 
 // runPatchZypper holds the in-process zypper slot for the whole run, so a report collected
 // meanwhile waits instead of failing on the zypp lock.
@@ -53,6 +59,29 @@ func runPatchZypper(ctx context.Context, sink patchSink, env []string, patchType
 			cmd.Stdout = &stdout
 			cmd.Stderr = sink
 			err := cmd.Run()
+			return stdout.Bytes(), err
+		},
+		planUnlocked: func(args ...string) ([]byte, error) {
+			dir, err := os.MkdirTemp(zypperTempParent, "patchmon-zypp-")
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = os.RemoveAll(dir) }()
+			conf, err := packages.ZypperConfWithoutLocks(dir)
+			if err != nil {
+				return nil, err
+			}
+			sink.WriteString(formatCmd("ZYPP_CONF="+conf+" zypper", args...))
+			sink.Flush()
+			cmd := exec.CommandContext(ctx, "zypper", args...)
+			cmd.Env = append(slices.Clone(env), "ZYPP_CONF="+conf)
+			cmd.WaitDelay = patchStepWaitDelay
+			var stdout bytes.Buffer
+			cmd.Stdout = &stdout
+			err = cmd.Run()
+			if ctx.Err() != nil {
+				return stdout.Bytes(), ctx.Err()
+			}
 			return stdout.Bytes(), err
 		},
 		note: func(msg string) {
@@ -113,9 +142,28 @@ func runZypperPatch(io zypperPatchIO, patchType string, packageNames []string, d
 	}
 
 	for pass := 1; pass <= zypperMaxPasses; pass++ {
-		out, planErr := io.plan(packages.ZypperTransactionArgs(io.rolling, targets, true)...)
+		skip := false
+		out, planErr := io.plan(packages.ZypperTransactionArgs(io.rolling, targets, true, false)...)
 		plan, parseErr := packages.ParseZypperPlan(out)
 		code := packages.ZypperExitCode(planErr)
+		if code == 4 && patchType == "patch_all" && !io.rolling && len(locks) > 0 && io.planUnlocked != nil {
+			onlyLocks, err := zypperOnlyLocksBlock(io)
+			if err != nil {
+				return err
+			}
+			if onlyLocks {
+				out2, planErr2 := io.plan(packages.ZypperTransactionArgs(io.rolling, targets, true, true)...)
+				if code2 := packages.ZypperExitCode(planErr2); code2 == packages.ZypperExitSyntax {
+					io.note("This zypper cannot skip patches, so the run stops as before.")
+				} else {
+					if zypperPlanOK(code2) {
+						io.note("It can, so the patches that conflict with a zypper lock are skipped and the rest applied.")
+					}
+					skip, out, planErr, code = true, out2, planErr2, code2
+					plan, parseErr = packages.ParseZypperPlan(out)
+				}
+			}
+		}
 		switch code {
 		case 0, packages.ZypperExitRebootNeeded, packages.ZypperExitRestartNeeded, packages.ZypperExitReposSkipped:
 		default:
@@ -133,6 +181,9 @@ func runZypperPatch(io zypperPatchIO, patchType string, packageNames []string, d
 		if refused := plan.Refused(); len(refused) > 0 {
 			return fmt.Errorf("zypper plans changes PatchMon does not apply automatically (%s), so the plan was not applied. Review it with zypper on the host", strings.Join(refused, "; "))
 		}
+		if skip && plan.SkippedPatches {
+			io.note("Skipped the needed patches that conflict with a zypper lock. They stay needed until the lock is removed.")
+		}
 		zypperNotePlan(io, plan, dryRun)
 		stackFirst := code == packages.ZypperExitRestartNeeded
 
@@ -146,7 +197,7 @@ func runZypperPatch(io zypperPatchIO, patchType string, packageNames []string, d
 			return nil
 		}
 
-		out2, err := io.run(packages.ZypperTransactionArgs(io.rolling, targets, false)...)
+		out2, err := io.run(packages.ZypperTransactionArgs(io.rolling, targets, false, skip)...)
 		switch packages.ZypperExitCode(err) {
 		case 0:
 			return nil
@@ -166,6 +217,46 @@ func runZypperPatch(io zypperPatchIO, patchType string, packageNames []string, d
 		}
 	}
 	return fmt.Errorf("zypper still asked to be run again after %d passes. Run zypper patch on the host to see why", zypperMaxPasses)
+}
+
+func zypperPlanOK(code int) bool {
+	switch code {
+	case 0, packages.ZypperExitRebootNeeded, packages.ZypperExitRestartNeeded, packages.ZypperExitReposSkipped:
+		return true
+	}
+	return false
+}
+
+// zypperOnlyLocksBlock reports whether the Patch all plan resolves once the zypper locks
+// are set aside, so that skipping the patches they block can never hide another conflict.
+func zypperOnlyLocksBlock(io zypperPatchIO) (bool, error) {
+	io.note("A needed patch conflicts with this plan. Checking whether it can be planned with the zypper locks set aside:")
+	out, err := io.planUnlocked(packages.ZypperTransactionArgs(false, nil, true, false)...)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false, err
+	}
+	if zypperPlanOK(packages.ZypperExitCode(err)) {
+		return true, nil
+	}
+	msg := "It cannot, so nothing is skipped and the run stops as before."
+	if plan, perr := packages.ParseZypperPlan(out); perr == nil && len(plan.Problems) > 0 {
+		msg += " zypper says: " + zypperProblemSummary(plan.Problems[0])
+	} else if err != nil && packages.ZypperExitCode(err) == -1 {
+		msg = "Could not check the plan with the zypper locks set aside (" + err.Error() + "), so nothing is skipped and the run stops as before."
+	}
+	io.note(msg)
+	return false, nil
+}
+
+// zypperProblemSummary is a problem's first line, or on Leap 16 the first detail line
+// after "Detailed information:".
+func zypperProblemSummary(problem string) string {
+	lines := strings.Split(problem, "\n")
+	first := strings.TrimSpace(lines[0])
+	if strings.HasSuffix(first, "Detailed information:") && len(lines) > 1 {
+		return strings.TrimPrefix(strings.TrimSpace(lines[1]), "- ")
+	}
+	return first
 }
 
 func zypperNotePlan(io zypperPatchIO, plan packages.ZypperPlan, dryRun bool) {

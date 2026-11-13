@@ -1,10 +1,13 @@
 package commands
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +30,8 @@ type zypperResponse struct {
 type fakeZypper struct {
 	t             *testing.T
 	plans         []zypperResponse
+	unlocked      []zypperResponse
+	unlockedErr   error
 	runs          map[string][]zypperResponse
 	locks         []packages.ZypperLock
 	calls         []string
@@ -53,7 +58,20 @@ func (f *fakeZypper) err(code int) error {
 }
 
 func (f *fakeZypper) io() zypperPatchIO {
+	var unlocked func(args ...string) ([]byte, error)
+	if f.unlocked != nil || f.unlockedErr != nil {
+		unlocked = func(args ...string) ([]byte, error) {
+			f.calls = append(f.calls, "UNLOCKED "+strings.Join(args, " "))
+			if f.unlockedErr != nil {
+				return nil, f.unlockedErr
+			}
+			var r zypperResponse
+			r, f.unlocked = f.next(f.unlocked)
+			return []byte(r.out), f.err(r.code)
+		}
+	}
 	return zypperPatchIO{
+		planUnlocked: unlocked,
 		run: func(args ...string) (string, error) {
 			key := strings.Join(args, " ")
 			f.calls = append(f.calls, key)
@@ -127,6 +145,137 @@ func TestZypperPatchAllUpdatesTheStackThenTheRest(t *testing.T) {
 	}
 	if !f.noted("zypper updated itself") || !f.noted("left alone: bash") || !f.noted("upgrade curl") {
 		t.Errorf("notes %q", f.notes)
+	}
+}
+
+const zypperSkippedXML = `<?xml version='1.0'?>
+<stream><message type="info"> Autoresolve: (--skip-not-applicable-patches)</message>
+<install-summary packages-to-change="1"><to-upgrade><solvable type="package" name="curl" edition="8.14.1-150600.4.40.1" edition-old="8.6.0-150600.2.2" arch="aarch64"/></to-upgrade></install-summary></stream>`
+
+func TestZypperPatchAllWithoutLocksDoesNotSkip(t *testing.T) {
+	f := &fakeZypper{t: t, plans: []zypperResponse{{zypperNothingXML, 0}}}
+	if err := runZypperPatch(f.io(), "patch_all", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("--skip-not-applicable-patches") != 0 || f.count(" patch --with-update --auto-agree-with-licenses --dry-run") != 1 {
+		t.Errorf("calls %q", f.calls)
+	}
+}
+
+const zypperUnrelatedProblemXML = `<?xml version='1.0'?>
+<stream><prompt id="1"><description>Problem: 1: the to be installed patch:openSUSE-SLE-15.6-2024-2784-1.noarch conflicts with &apos;curl.aarch64 &lt; 8.6.0-150600.4.3.1&apos; provided by the installed curl-8.6.0-150600.2.2.aarch64
+ Solution 1: do not install patch:openSUSE-SLE-15.6-2024-2784-1.noarch
+</description></prompt></stream>`
+
+func TestZypperProblemSummary(t *testing.T) {
+	leap16, err := packages.ParseZypperPlan([]byte(zypperFixture(t, "zypper-leap160-patch-dry-problem.xml")))
+	if err != nil || len(leap16.Problems) == 0 {
+		t.Fatal("fixture has no problem")
+	}
+	if got := zypperProblemSummary(leap16.Problems[0]); strings.HasSuffix(got, "Detailed information:") || got == "" {
+		t.Errorf("leap 16 summary %q", got)
+	}
+	if got := zypperProblemSummary("Problem: 1: the to be installed patch:x conflicts with y\n Solution 1: z"); got != "Problem: 1: the to be installed patch:x conflicts with y" {
+		t.Errorf("summary %q", got)
+	}
+}
+
+func zypperSudoLocked(t *testing.T) *fakeZypper {
+	return &fakeZypper{t: t, locks: []packages.ZypperLock{{Name: "sudo", Type: "package"}}}
+}
+
+func TestZypperPatchAllWithLocksSkipsConflictingPatches(t *testing.T) {
+	f := zypperSudoLocked(t)
+	f.plans = []zypperResponse{{zypperFixture(t, "zypper-leap156-patch-dry-lock-conflict.xml"), 4}, {zypperSkippedXML, 0}}
+	f.unlocked = []zypperResponse{{zypperSkippedXML, 0}}
+	if err := runZypperPatch(f.io(), "patch_all", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"--non-interactive refresh",
+		"--non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout patch --with-update --auto-agree-with-licenses --dry-run",
+		"UNLOCKED --non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout patch --with-update --auto-agree-with-licenses --dry-run",
+		"--non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout patch --with-update --skip-not-applicable-patches --auto-agree-with-licenses --dry-run",
+		"--non-interactive --non-interactive-include-reboot-patches --no-refresh patch --with-update --skip-not-applicable-patches --auto-agree-with-licenses",
+	}
+	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
+		t.Errorf("calls %q", f.calls)
+	}
+	if !f.noted("left alone: sudo") || !f.noted("It can, so") || !f.noted("conflict with a zypper lock. They stay needed") || !f.noted("upgrade curl") {
+		t.Errorf("notes %q", f.notes)
+	}
+	skipAt := slices.IndexFunc(f.notes, func(n string) bool { return strings.Contains(n, "They stay needed") })
+	planAt := slices.IndexFunc(f.notes, func(n string) bool {
+		return strings.Contains(n, "zypper plans") || strings.Contains(n, "nothing to do")
+	})
+	if skipAt < 0 || planAt < 0 || skipAt > planAt {
+		t.Errorf("skip note must come before the plan: %q", f.notes)
+	}
+}
+
+func TestZypperPatchAllRefusesConflictNotCausedByLocks(t *testing.T) {
+	f := zypperSudoLocked(t)
+	f.plans = []zypperResponse{{zypperFixture(t, "zypper-leap156-patch-dry-lock-conflict.xml"), 4}}
+	f.unlocked = []zypperResponse{{zypperUnrelatedProblemXML, 4}}
+	err := runZypperPatch(f.io(), "patch_all", nil, false)
+	if err == nil || !strings.Contains(err.Error(), "cannot resolve") {
+		t.Fatalf("err %v", err)
+	}
+	if f.count("--skip-not-applicable-patches") != 0 || f.count("--dry-run") != 2 || f.count("UNLOCKED") != 1 {
+		t.Errorf("calls %q", f.calls)
+	}
+	if !f.noted("It cannot") || !f.noted("provided by the installed curl-8.6.0") || f.noted("It can, so") {
+		t.Errorf("notes %q", f.notes)
+	}
+}
+
+func TestZypperPatchAllCancelledDuringLockCheck(t *testing.T) {
+	f := zypperSudoLocked(t)
+	f.plans = []zypperResponse{{zypperFixture(t, "zypper-leap156-patch-dry-lock-conflict.xml"), 4}}
+	f.unlockedErr = context.Canceled
+	if err := runZypperPatch(f.io(), "patch_all", nil, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v, want context.Canceled", err)
+	}
+	if f.count("--skip-not-applicable-patches") != 0 || f.noted("It cannot") || f.noted("It can, so") {
+		t.Errorf("calls %q notes %q", f.calls, f.notes)
+	}
+}
+
+func TestZypperPatchAllWithoutLocksNeverChecks(t *testing.T) {
+	f := &fakeZypper{t: t, plans: []zypperResponse{{zypperFixture(t, "zypper-leap156-patch-dry-lock-conflict.xml"), 4}}, unlocked: []zypperResponse{{zypperSkippedXML, 0}}}
+	if err := runZypperPatch(f.io(), "patch_all", nil, false); err == nil {
+		t.Fatal("want error")
+	}
+	if f.count("UNLOCKED") != 0 || f.count("--skip-not-applicable-patches") != 0 {
+		t.Errorf("calls %q", f.calls)
+	}
+}
+
+func TestZypperLocksWithOldZypperFailsAsBefore(t *testing.T) {
+	f := zypperSudoLocked(t)
+	f.plans = []zypperResponse{{zypperFixture(t, "zypper-leap156-patch-dry-lock-conflict.xml"), 4}, {"Unknown option '--skip-not-applicable-patches'", packages.ZypperExitSyntax}}
+	f.unlocked = []zypperResponse{{zypperSkippedXML, 0}}
+	err := runZypperPatch(f.io(), "patch_all", nil, false)
+	if err == nil || !strings.Contains(err.Error(), "sudo") {
+		t.Fatalf("err %v", err)
+	}
+	if !f.noted("cannot skip patches") || f.noted("It can, so") || f.count("--skip-not-applicable-patches --auto-agree-with-licenses --dry-run") != 1 || f.count("--dry-run") != 3 {
+		t.Errorf("calls %q notes %q", f.calls, f.notes)
+	}
+}
+
+func TestZypperSelectedAndRollingNeverSkip(t *testing.T) {
+	locks := []packages.ZypperLock{{Name: "sudo", Type: "package"}}
+	f := &fakeZypper{t: t, plans: []zypperResponse{{zypperNothingXML, 0}}, locks: locks, rolling: true}
+	if err := runZypperPatch(f.io(), "patch_all", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	f2 := &fakeZypper{t: t, plans: []zypperResponse{{zypperNothingXML, 0}}, locks: locks}
+	if err := runZypperPatch(f2.io(), "patch_package", []string{"curl"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("--skip-not-applicable-patches")+f2.count("--skip-not-applicable-patches") != 0 {
+		t.Errorf("calls %q %q", f.calls, f2.calls)
 	}
 }
 
