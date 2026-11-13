@@ -105,11 +105,12 @@ func hostsOfPolicies(ids ...string) hostLister {
 }
 
 type automationCheck struct {
-	hosts     hostLister
-	canPatch  bool
-	canReboot bool
-	ids       []string
-	before    map[string]policy.Automation
+	hosts       hostLister
+	canPatch    bool
+	canReboot   bool
+	ids         []string
+	before      map[string]policy.Automation
+	integBefore map[string]policy.IntegrationSettings
 }
 
 func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
@@ -121,12 +122,16 @@ func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
 		c.ids = append([]string{}, ids...)
 	}
 	var err error
-	c.before, err = policy.AutomationFor(ctx, q, c.ids)
+	if c.before, err = policy.AutomationFor(ctx, q, c.ids); err != nil {
+		return err
+	}
+	c.integBefore, err = policy.IntegrationsFor(ctx, q, c.ids)
 	return err
 }
 
 // After refuses when a host goes from manual to automatic runs without can_manage_patching, or ends up
-// with automatic runs that reboot, in a form it did not have before, without can_reboot_hosts.
+// with automatic runs that reboot, in a form it did not have before, without can_reboot_hosts. Otherwise
+// it writes pending config for the hosts whose effective integrations changed.
 func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 	after, err := policy.AutomationFor(ctx, q, c.ids)
 	if err != nil {
@@ -141,5 +146,13 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 			return errAutoRebootPermission
 		}
 	}
-	return nil
+	integ, err := policy.IntegrationsFor(ctx, q, c.ids)
+	if err != nil {
+		return err
+	}
+	if c.integBefore == nil {
+		c.integBefore = map[string]policy.IntegrationSettings{}
+	}
+	_, err = policy.SyncPendingConfig(ctx, q, c.integBefore, integ)
+	return err
 }

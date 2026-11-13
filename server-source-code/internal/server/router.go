@@ -196,7 +196,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	if queueClient != nil && queue.HasModuleTask(queue.TypePolicyVulnScan) {
 		vulnFlips.SetQueue(queueClient)
 	}
-	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard)
+	vulnFlips.UseStore(store.NewPoliciesStore(dbProvider))
+	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard).WithPolicies(store.NewPoliciesStore(dbProvider))
 	packagesHandler := handler.NewPackagesHandler(store.NewPackagesStore(dbProvider))
 	repositoriesHandler := handler.NewRepositoriesHandler(store.NewRepositoriesStore(dbProvider))
 	dockerStore := store.NewDockerStore(dbProvider)
@@ -257,7 +258,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	var agentWsHandler *handler.AgentWSHandler
 	agentOpts := []handler.AgentWSHandlerOption{
 		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
-		handler.WithOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log)),
+		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected)),
 	}
 	if rdpHandler != nil {
 		agentOpts = append(agentOpts,

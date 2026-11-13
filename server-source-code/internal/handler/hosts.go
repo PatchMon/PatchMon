@@ -18,6 +18,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -42,6 +43,48 @@ type HostsHandler struct {
 	queueInspector    *asynq.Inspector
 	vulnFlips         *VulnScanFlips
 	policyGuard       *PolicyGuard
+	policies          *store.PoliciesStore
+}
+
+// WithPolicies makes the per-host integration routes write the host's policy override.
+func (h *HostsHandler) WithPolicies(p *store.PoliciesStore) *HostsHandler {
+	h.policies = p
+	return h
+}
+
+// setIntegrationOverride applies edit to the integrations section of the host's policy override, then
+// writes the pending config that brings the host to its effective integrations.
+func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, edit func(*policy.IntegrationsDoc)) error {
+	if h.policies == nil {
+		return errors.New("policies store not configured")
+	}
+	s := policy.Settings{Version: policy.SettingsVersion}
+	old, err := h.policies.HostOverride(r.Context(), hostID)
+	if err != nil {
+		return err
+	}
+	if old != nil {
+		if s, err = policy.Parse(old.Settings); err != nil {
+			return err
+		}
+	}
+	if s.Integrations == nil {
+		s.Integrations = &policy.IntegrationsDoc{}
+	}
+	edit(s.Integrations)
+	raw, err := s.Marshal()
+	if err != nil {
+		return err
+	}
+	guard := h.policyGuard
+	if guard == nil {
+		guard = NewPolicyGuard(nil)
+	}
+	if err := h.policies.SetHostOverride(r.Context(), hostID, raw, guard.For(r, hostsOf(hostID))); err != nil {
+		return err
+	}
+	_, err = policy.SyncHosts(r.Context(), h.db.DB(r.Context()), []string{hostID})
+	return err
 }
 
 // WithPolicyGuard refuses group changes that leave a host patching or rebooting on its own without the permission.
@@ -254,6 +297,10 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 		Error(w, http.StatusInternalServerError, "Failed to create host")
 		return
+	}
+
+	if _, err := policy.SyncHosts(r.Context(), h.db.DB(r.Context()), []string{host.ID}); err != nil {
+		slog.Warn("create host: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
 	}
 
 	groups, _ := h.hosts.GetHostGroups(r.Context(), host.ID)
@@ -1160,12 +1207,9 @@ func (h *HostsHandler) SetComplianceMode(w http.ResponseWriter, r *http.Request)
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	complianceEnabled := req.Mode != "disabled"
-	complianceOnDemandOnly := req.Mode == "on-demand"
-	if err := h.pendingConfig.SetPendingConfig(r.Context(), hostID, store.PendingConfigFields{
-		ComplianceEnabled:      &complianceEnabled,
-		ComplianceOnDemandOnly: &complianceOnDemandOnly,
-	}); err != nil {
+	mode := map[string]string{"disabled": "off", "on-demand": "on_demand", "enabled": "scheduled"}[req.Mode]
+	if err := h.setIntegrationOverride(r, hostID, func(i *policy.IntegrationsDoc) { i.ComplianceMode = &mode }); err != nil {
+		slog.Error("set compliance mode: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to store pending compliance mode")
 		return
 	}
@@ -1207,14 +1251,15 @@ func (h *HostsHandler) SetComplianceScanners(w http.ResponseWriter, r *http.Requ
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	fields := store.PendingConfigFields{}
-	if req.OpenscapEnabled != nil {
-		fields.ComplianceOpenscapEnabled = req.OpenscapEnabled
-	}
-	if req.DockerBenchEnabled != nil {
-		fields.ComplianceDockerBenchEnabled = req.DockerBenchEnabled
-	}
-	if err := h.pendingConfig.SetPendingConfig(r.Context(), hostID, fields); err != nil {
+	if err := h.setIntegrationOverride(r, hostID, func(i *policy.IntegrationsDoc) {
+		if req.OpenscapEnabled != nil {
+			i.OpenSCAPEnabled = req.OpenscapEnabled
+		}
+		if req.DockerBenchEnabled != nil {
+			i.DockerBenchEnabled = req.DockerBenchEnabled
+		}
+	}); err != nil {
+		slog.Error("set compliance scanners: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to store pending scanner settings")
 		return
 	}
@@ -1285,18 +1330,23 @@ func (h *HostsHandler) ToggleIntegration(w http.ResponseWriter, r *http.Request)
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	fields := store.PendingConfigFields{}
-	switch integrationName {
-	case "docker":
-		fields.DockerEnabled = &req.Enabled
-	case "compliance":
-		fields.ComplianceEnabled = &req.Enabled
-		// Preserve on-demand when enabling; when disabling, on-demand is irrelevant
-		if req.Enabled {
-			fields.ComplianceOnDemandOnly = &host.ComplianceOnDemandOnly
+	err = h.setIntegrationOverride(r, hostID, func(i *policy.IntegrationsDoc) {
+		switch integrationName {
+		case "docker":
+			i.DockerEnabled = &req.Enabled
+		case "compliance":
+			mode := "off"
+			switch {
+			case req.Enabled && host.ComplianceOnDemandOnly:
+				mode = "on_demand"
+			case req.Enabled:
+				mode = "scheduled"
+			}
+			i.ComplianceMode = &mode
 		}
-	}
-	if err := h.pendingConfig.SetPendingConfig(r.Context(), hostID, fields); err != nil {
+	})
+	if err != nil {
+		slog.Error("toggle integration: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to store pending integration toggle")
 		return
 	}

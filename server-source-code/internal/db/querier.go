@@ -546,6 +546,8 @@ type Querier interface {
 	HaltRollout(ctx context.Context, arg HaltRolloutParams) (int64, error)
 	HasRolloutEvent(ctx context.Context, arg HasRolloutEventParams) (bool, error)
 	HasRolloutHostEvent(ctx context.Context, arg HasRolloutHostEventParams) (bool, error)
+	// An accepted CVE inventory older than the moment scanning was turned on means the agent has not scanned since.
+	HostAwaitsVulnScan(ctx context.Context, apiID string) (HostAwaitsVulnScanRow, error)
 	HostExists(ctx context.Context, id string) (bool, error)
 	HostGroupExists(ctx context.Context, id string) (bool, error)
 	HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error)
@@ -620,6 +622,7 @@ type Querier interface {
 	ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error)
 	ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error)
 	ListHostInstalledVersions(ctx context.Context, hostID string) ([]ListHostInstalledVersionsRow, error)
+	ListHostIntegrationStates(ctx context.Context, hostIds []string) ([]ListHostIntegrationStatesRow, error)
 	ListHostOptions(ctx context.Context, arg ListHostOptionsParams) ([]ListHostOptionsRow, error)
 	ListHostPackageVersions(ctx context.Context, arg ListHostPackageVersionsParams) ([]ListHostPackageVersionsRow, error)
 	// Windows Update and macOS system update rows exist only while missing, so no ring can verify them.
@@ -744,6 +747,7 @@ type Querier interface {
 	// only one of them updates a row here, and the loser must be told so rather
 	// than going on to create a second patch run and enqueue a second task.
 	MarkValidationApproved(ctx context.Context, arg MarkValidationApprovedParams) (int64, error)
+	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
 	NextPolicyPriority(ctx context.Context) (int32, error)
 	PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error)

@@ -38,6 +38,89 @@ func (q *Queries) GetPendingConfig(ctx context.Context, hostID string) (HostPend
 	return i, err
 }
 
+const hostAwaitsVulnScan = `-- name: HostAwaitsVulnScan :one
+SELECT h.id, (h.vuln_scan_enabled_at IS NOT NULL AND (vi.received_at IS NULL OR vi.received_at < h.vuln_scan_enabled_at))::BOOLEAN AS awaiting
+FROM hosts h LEFT JOIN vuln_inventories vi ON vi.host_id = h.id
+WHERE h.api_id = $1
+`
+
+type HostAwaitsVulnScanRow struct {
+	ID       string `json:"id"`
+	Awaiting bool   `json:"awaiting"`
+}
+
+// An accepted CVE inventory older than the moment scanning was turned on means the agent has not scanned since.
+func (q *Queries) HostAwaitsVulnScan(ctx context.Context, apiID string) (HostAwaitsVulnScanRow, error) {
+	row := q.db.QueryRow(ctx, hostAwaitsVulnScan, apiID)
+	var i HostAwaitsVulnScanRow
+	err := row.Scan(&i.ID, &i.Awaiting)
+	return i, err
+}
+
+const listHostIntegrationStates = `-- name: ListHostIntegrationStates :many
+SELECT h.id, h.docker_enabled, h.compliance_enabled, h.compliance_on_demand_only, h.compliance_openscap_enabled, h.compliance_docker_bench_enabled,
+       pc.docker_enabled AS pending_docker_enabled, pc.compliance_enabled AS pending_compliance_enabled,
+       pc.compliance_on_demand_only AS pending_compliance_on_demand_only, pc.compliance_openscap_enabled AS pending_compliance_openscap_enabled,
+       pc.compliance_docker_bench_enabled AS pending_compliance_docker_bench_enabled
+FROM hosts h LEFT JOIN host_pending_config pc ON pc.host_id = h.id
+WHERE h.id = ANY($1::TEXT[])
+`
+
+type ListHostIntegrationStatesRow struct {
+	ID                                  string `json:"id"`
+	DockerEnabled                       bool   `json:"docker_enabled"`
+	ComplianceEnabled                   bool   `json:"compliance_enabled"`
+	ComplianceOnDemandOnly              bool   `json:"compliance_on_demand_only"`
+	ComplianceOpenscapEnabled           bool   `json:"compliance_openscap_enabled"`
+	ComplianceDockerBenchEnabled        bool   `json:"compliance_docker_bench_enabled"`
+	PendingDockerEnabled                *bool  `json:"pending_docker_enabled"`
+	PendingComplianceEnabled            *bool  `json:"pending_compliance_enabled"`
+	PendingComplianceOnDemandOnly       *bool  `json:"pending_compliance_on_demand_only"`
+	PendingComplianceOpenscapEnabled    *bool  `json:"pending_compliance_openscap_enabled"`
+	PendingComplianceDockerBenchEnabled *bool  `json:"pending_compliance_docker_bench_enabled"`
+}
+
+func (q *Queries) ListHostIntegrationStates(ctx context.Context, hostIds []string) ([]ListHostIntegrationStatesRow, error) {
+	rows, err := q.db.Query(ctx, listHostIntegrationStates, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHostIntegrationStatesRow
+	for rows.Next() {
+		var i ListHostIntegrationStatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DockerEnabled,
+			&i.ComplianceEnabled,
+			&i.ComplianceOnDemandOnly,
+			&i.ComplianceOpenscapEnabled,
+			&i.ComplianceDockerBenchEnabled,
+			&i.PendingDockerEnabled,
+			&i.PendingComplianceEnabled,
+			&i.PendingComplianceOnDemandOnly,
+			&i.PendingComplianceOpenscapEnabled,
+			&i.PendingComplianceDockerBenchEnabled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markVulnScanningTurnedOn = `-- name: MarkVulnScanningTurnedOn :exec
+UPDATE hosts SET vuln_scan_enabled_at = NOW() WHERE id = ANY($1::TEXT[])
+`
+
+func (q *Queries) MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error {
+	_, err := q.db.Exec(ctx, markVulnScanningTurnedOn, hostIds)
+	return err
+}
+
 const upsertPendingConfig = `-- name: UpsertPendingConfig :exec
 INSERT INTO host_pending_config (
     host_id,

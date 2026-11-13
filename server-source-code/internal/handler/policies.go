@@ -52,6 +52,42 @@ type VulnScanEnqueuer interface {
 type VulnScanFlips struct {
 	resolver *policy.Resolver
 	queue    VulnScanEnqueuer
+	awaiting func(ctx context.Context, apiID string) (string, bool, error)
+}
+
+// UseStore lets Reconnected read whether a host has scanned since its scanning was turned on.
+func (v *VulnScanFlips) UseStore(s *store.PoliciesStore) {
+	if v != nil && s != nil {
+		v.awaiting = s.HostAwaitsVulnScan
+	}
+}
+
+// reconnectScanDelay lets a reconnected agent finish its startup work before it is asked to scan.
+const reconnectScanDelay = 30 * time.Second
+
+// Reconnected queues a CVE scan for a host whose scanning was turned on after its last accepted inventory,
+// so an agent that was offline when it flipped, or whose last inventory was refused, scans when it
+// connects. The task re-checks the gate and skips hosts asked to scan in the last hour.
+func (v *VulnScanFlips) Reconnected(ctx context.Context, apiID string) {
+	if !v.active() || v.awaiting == nil {
+		return
+	}
+	hostID, awaiting, err := v.awaiting(ctx, apiID)
+	if err != nil || !awaiting {
+		return
+	}
+	if on, err := v.resolver.VulnScanningEnabled(ctx, hostID); err != nil || !on {
+		return
+	}
+	tasks, err := queue.NewPolicyVulnScanTasks(queue.PolicyVulnScanPayload{Host: hostctx.TenantHostKey(ctx), HostIDs: []string{hostID}})
+	if err != nil {
+		return
+	}
+	for _, t := range tasks {
+		if _, err := v.queue.EnqueueContext(context.WithoutCancel(ctx), t, asynq.ProcessIn(reconnectScanDelay)); err != nil {
+			slog.Warn("agent connect: could not queue a CVE scan", "host_id", hostID, "error", err)
+		}
+	}
 }
 
 // NewVulnScanFlips creates the shared flip check.

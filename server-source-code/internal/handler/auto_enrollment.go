@@ -17,11 +17,13 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientip"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
@@ -761,6 +763,9 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 
 	if defaultGroupID != nil && *defaultGroupID != "" {
 		_ = h.hosts.SetHostGroups(ctx, host.ID, []string{*defaultGroupID})
+	}
+	if _, err := policy.SyncHosts(ctx, hostctx.DBFromContext(ctx), []string{host.ID}); err != nil && h.log != nil {
+		h.log.Warn("auto-enrollment: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
 	}
 	return host, apiKey, true
 }

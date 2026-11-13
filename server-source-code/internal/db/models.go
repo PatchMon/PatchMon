@@ -367,6 +367,7 @@ type Host struct {
 	LicenseRefusedPlatform       *string            `json:"license_refused_platform"`
 	AgentPermissions             []byte             `json:"agent_permissions"`
 	AgentPermissionsUpdatedAt    pgtype.Timestamptz `json:"agent_permissions_updated_at"`
+	VulnScanEnabledAt            pgtype.Timestamptz `json:"vuln_scan_enabled_at"`
 }
 
 type HostGroup struct {

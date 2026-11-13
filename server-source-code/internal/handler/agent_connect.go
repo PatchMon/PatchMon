@@ -66,6 +66,17 @@ func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, q
 	}
 }
 
+// ChainOnAgentConnect runs each callback in turn.
+func ChainOnAgentConnect(fns ...OnAgentConnect) OnAgentConnect {
+	return func(ctx context.Context, apiID string) {
+		for _, f := range fns {
+			if f != nil {
+				f(ctx, apiID)
+			}
+		}
+	}
+}
+
 func expediteComplianceScan(queueInspector *asynq.Inspector, apiID, hostID string, log *slog.Logger) {
 	taskID := queue.RunScanTaskID(hostID)
 	info, err := queueInspector.GetTaskInfo(queue.QueueCompliance, taskID)
