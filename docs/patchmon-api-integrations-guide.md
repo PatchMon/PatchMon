@@ -5502,7 +5502,7 @@ Claude (claude.ai, Claude Desktop and the mobile apps) adds PatchMon as a custom
 2. Paste the MCP URL and add the connector.
 3. Claude opens PatchMon in your browser. Sign in and click **Allow access**.
 
-Claude connects to custom connectors from Anthropic's cloud, not from your device, so PatchMon must be reachable from the internet over HTTPS at the MCP URL. Claude identifies itself with a client metadata document under `https://claude.ai/oauth/`, which PatchMon trusts by default (`MCP_CIMD_TRUSTED_PREFIXES`), so no client registration is needed. The approval page shows that document's URL. See Anthropic's [custom connectors guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) for the current menus and plan availability.
+Claude connects to custom connectors from Anthropic's cloud, not from your device, so PatchMon must be reachable from the internet over HTTPS at the MCP URL. Claude identifies itself with a client metadata document. PatchMon trusts Claude's two documents by default, `https://claude.ai/oauth/claude-code-client-metadata` and `https://claude.ai/oauth/mcp-oauth-client-metadata` (`MCP_CIMD_TRUSTED_PREFIXES`), so no client registration is needed. The approval page shows that document's URL. See Anthropic's [custom connectors guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) for the current menus and plan availability.
 
 ### Connecting Claude Code {#mcp-connecting-claude-code}
 
@@ -5524,7 +5524,7 @@ See the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp) for
 
 ### Connecting Other MCP Clients {#mcp-connecting-other-clients}
 
-Any MCP client that supports the Streamable HTTP transport and OAuth sign-in with PKCE can connect. If the client identifies itself with a client metadata document whose URL starts with a prefix the operator trusts, point it at the MCP URL and approve it. Otherwise, register it manually first (next section) and give the client the same client ID and callback.
+Any MCP client that supports the Streamable HTTP transport and OAuth sign-in with PKCE can connect. If the client identifies itself with a client metadata document at a URL the operator trusts (`MCP_CIMD_TRUSTED_PREFIXES`), point it at the MCP URL and approve it. Otherwise, register it manually first (next section) and give the client the same client ID and callback.
 
 PatchMon does not support dynamic client registration or client secrets: register a public client and leave the secret empty.
 
@@ -5669,8 +5669,8 @@ Host names, OS names, package names and versions, update titles and other text i
 | Symptom | Cause | Fix |
 |---|---|---|
 | `/mcp` returns the PatchMon web page or a 404 | MCP not enabled on the server (web page), or **Allow AI assistants** is off (JSON 404) | See [Before You Start](#mcp-before-you-start) |
-| Browser shows `invalid_client` | The client ID is not registered, the client is disabled, or its metadata document URL is not under a trusted prefix or is invalid | Register the client, enable it, or ask the operator to add a prefix to `MCP_CIMD_TRUSTED_PREFIXES` |
-| HTTP 429 from `/oauth/authorize`, `/oauth/token` or `/oauth/revoke` | Too many sign-in or token requests from one IP address | Wait for the `Retry-After` period, or ask the operator to raise `MCP_OAUTH_RATE_LIMIT_MAX` |
+| Browser shows `invalid_client` | The client ID is not registered or is disabled; or it is a metadata document URL that is not trusted (`MCP_CIMD_TRUSTED_PREFIXES`), was rejected (see **Client metadata rejected** in the audit log), or whose cached copy is more than 7 days stale | Register the client, enable it, ask the operator to trust the document's URL, or fix the document |
+| HTTP 429 from `/oauth/authorize`, `/oauth/token` or `/oauth/revoke` | Too many sign-in or token requests from one IP address. The three endpoints share one allowance per address, so many users behind one NAT or proxy share it | Wait for the `Retry-After` period, or ask the operator to raise `MCP_OAUTH_RATE_LIMIT_MAX` |
 | Browser shows `invalid_redirect_uri` | The callback address does not match the registered redirect URI | Register the exact redirect URI the client uses |
 | Browser shows `invalid_origin` after **Allow access** | The address in the browser does not match `MCP_ISSUER_URL` | Set `MCP_ISSUER_URL` to the exact public address |
 | Client reports `access_denied` with "Your PatchMon role does not allow any of the requested access" | The user's role has none of the permissions the client asked for | Give the role at least `can_view_hosts` |
