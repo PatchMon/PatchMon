@@ -1,0 +1,1 @@
+ALTER TABLE host_reboots DROP COLUMN IF EXISTS reason;

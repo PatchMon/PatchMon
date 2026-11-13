@@ -1,9 +1,9 @@
 -- name: CreateHostReboot :one
-INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, boot_time_before, error_message, completed_at, created_at, updated_at)
+INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, boot_time_before, error_message, reason, completed_at, created_at, updated_at)
 VALUES (
     sqlc.arg('id'), sqlc.arg('host_id'), sqlc.arg('status'), sqlc.arg('source'), sqlc.narg('patch_run_id'),
     sqlc.narg('requested_by_user_id'), sqlc.arg('delay_seconds'), sqlc.narg('scheduled_at'), sqlc.narg('boot_time_before'),
-    sqlc.narg('error_message'), CASE WHEN sqlc.arg('status')::text IN ('queued', 'sent', 'rebooting') THEN NULL ELSE NOW() END,
+    sqlc.narg('error_message'), sqlc.narg('reason'), CASE WHEN sqlc.arg('status')::text IN ('queued', 'sent', 'rebooting') THEN NULL ELSE NOW() END,
     NOW(), NOW()
 )
 RETURNING *;

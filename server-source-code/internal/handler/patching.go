@@ -412,7 +412,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 			h.log.Error("patching: failed to set awaiting post-patch report", "host_id", run.HostID, "patch_run_id", patchRunID, "error", err)
 		}
 		if !verdictPending {
-			h.reboots.AfterPatchRun(r.Context(), r.Header.Get("X-Forwarded-Host"), host, run.ID, run.RebootPolicy, rebootRequired)
+			h.reboots.AfterPatchRun(r.Context(), r.Header.Get("X-Forwarded-Host"), host, run.ID, run.RebootPolicy, rebootRequired, run.PolicySnapshot)
 		}
 	}
 	// Emit patch_run_started when the agent begins execution.
@@ -573,7 +573,14 @@ func (h *PatchingHandler) ResolvePostPatchReport(ctx context.Context, contextHos
 		return
 	}
 	h.notifyRunRebootRequired(ctx, host, runID)
-	h.reboots.AfterPatchRun(ctx, contextHost, host, runID, store.RebootPolicyIfRequired, true)
+	if h.reboots == nil {
+		return
+	}
+	var snapshot []byte
+	if run, err := h.patchRuns.GetByID(ctx, runID); err == nil && run != nil {
+		snapshot = run.PolicySnapshot
+	}
+	h.reboots.AfterPatchRun(ctx, contextHost, host, runID, store.RebootPolicyIfRequired, true, snapshot)
 }
 
 // KeepAwaitingPostPatchReport leaves the host awaiting a full post-patch report after a report that cannot supply the verdict.

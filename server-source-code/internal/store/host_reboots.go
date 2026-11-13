@@ -64,7 +64,11 @@ type NewHostReboot struct {
 	ScheduledAt    *time.Time
 	BootTimeBefore *time.Time
 	ErrorMessage   *string
+	Reason         *string
 }
+
+// MaxRebootReasonRunes bounds host_reboots.reason.
+const MaxRebootReasonRunes = 500
 
 // Create records a reboot. It returns ErrHostHasActiveReboot when the host already has an active one.
 func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.HostReboot, error) {
@@ -83,6 +87,7 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 		ScheduledAt:       pgtime.FromPtr(r.ScheduledAt),
 		BootTimeBefore:    pgtime.FromPtrTz(r.BootTimeBefore),
 		ErrorMessage:      r.ErrorMessage,
+		Reason:            r.Reason,
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -105,6 +107,7 @@ type rebootRequest struct {
 	delay       int
 	scheduledAt *time.Time
 	processIn   time.Duration
+	reason      *string
 }
 
 func rebootConflict(msg string) *runRequestError {
@@ -149,6 +152,7 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 		DelaySeconds:   req.delay,
 		ScheduledAt:    req.scheduledAt,
 		BootTimeBefore: host.BootTime,
+		Reason:         req.reason,
 	})
 	if errors.Is(err, store.ErrHostHasActiveReboot) {
 		return nil, rebootConflict(activeRebootMessage)
@@ -197,6 +201,56 @@ func parseRebootDelay(v *int, field string) (int, *runRequestError) {
 	return *v, nil
 }
 
+func cleanRebootReason(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == unicode.ReplacementChar || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	return strings.TrimSpace(s)
+}
+
+func parseRebootReason(v *string) (*string, *runRequestError) {
+	if v == nil {
+		return nil, nil
+	}
+	s := cleanRebootReason(*v)
+	if utf8.RuneCountInString(s) > store.MaxRebootReasonRunes {
+		return nil, badRunRequest("reason must be 500 characters or fewer")
+	}
+	if s == "" {
+		return nil, nil
+	}
+	return &s, nil
+}
+
+func capRebootReason(s string) *string {
+	s = cleanRebootReason(s)
+	if s == "" {
+		return nil
+	}
+	if r := []rune(s); len(r) > store.MaxRebootReasonRunes {
+		s = string(r[:store.MaxRebootReasonRunes])
+	}
+	return &s
+}
+
+// patchRunRebootReason is "policy <name>: <reboot_policy>" for a run a policy created, else the host's own reboot reason.
+func patchRunRebootReason(host *models.Host, snapshot []byte, rebootPolicy string) *string {
+	var snap struct {
+		Source string `json:"source"`
+		Name   string `json:"name"`
+	}
+	if len(snapshot) > 0 && json.Unmarshal(snapshot, &snap) == nil && snap.Source == "policy" {
+		return capRebootReason("policy " + snap.Name + ": " + rebootPolicy)
+	}
+	if host != nil && host.RebootReason != nil {
+		return capRebootReason(*host.RebootReason)
+	}
+	return nil
+}
+
 func requestUserID(r *http.Request) *string {
 	if id, _ := r.Context().Value(middleware.UserIDKey).(string); id != "" {
 		return &id
@@ -209,12 +263,18 @@ func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		DelaySeconds *int    `json:"delay_seconds"`
 		ScheduledAt  *string `json:"scheduled_at"`
+		Reason       *string `json:"reason"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
 		return
 	}
 	delay, reqErr := parseRebootDelay(body.DelaySeconds, "delay_seconds")
+	if reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	}
+	reason, reqErr := parseRebootReason(body.Reason)
 	if reqErr != nil {
 		writeRunRequestError(w, reqErr)
 		return
@@ -245,6 +305,7 @@ func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
 		requestedBy: requestUserID(r),
 		delay:       delay,
 		scheduledAt: scheduledAt,
+		reason:      reason,
 	})
 	if reqErr != nil {
 		writeRunRequestError(w, reqErr)
@@ -259,6 +320,7 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 		HostIDs        []string `json:"host_ids"`
 		DelaySeconds   *int     `json:"delay_seconds"`
 		StaggerSeconds *int     `json:"stagger_seconds"`
+		Reason         *string  `json:"reason"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
@@ -275,6 +337,11 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	stagger, reqErr := parseRebootDelay(body.StaggerSeconds, "stagger_seconds")
+	if reqErr != nil {
+		writeRunRequestError(w, reqErr)
+		return
+	}
+	reason, reqErr := parseRebootReason(body.Reason)
 	if reqErr != nil {
 		writeRunRequestError(w, reqErr)
 		return
@@ -305,6 +372,7 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 			requestedBy: userID,
 			delay:       delay,
 			processIn:   time.Duration(len(created)*stagger) * time.Second,
+			reason:      reason,
 		})
 		if reqErr != nil {
 			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(reqErr)})
@@ -343,7 +411,7 @@ func (h *HostRebootsHandler) List(w http.ResponseWriter, r *http.Request) {
 			PatchRunID: rows[i].PatchRunID, RequestedByUserID: rows[i].RequestedByUserID, DelaySeconds: rows[i].DelaySeconds,
 			ScheduledAt: rows[i].ScheduledAt, SentAt: rows[i].SentAt, CompletedAt: rows[i].CompletedAt,
 			BootTimeBefore: rows[i].BootTimeBefore, BootTimeAfter: rows[i].BootTimeAfter, ErrorMessage: rows[i].ErrorMessage,
-			CreatedAt: rows[i].CreatedAt, UpdatedAt: rows[i].UpdatedAt,
+			CreatedAt: rows[i].CreatedAt, UpdatedAt: rows[i].UpdatedAt, Reason: rows[i].Reason,
 		}
 		out[i] = rebootToResponse(&row)
 		out[i]["requested_by_username"] = rows[i].RequestedByUsername
@@ -521,14 +589,15 @@ func RebootsEnabledFunc(settings *store.SettingsStore) func(context.Context) boo
 	}
 }
 
-// AfterPatchRun queues the reboot a successful run's reboot_policy asks for.
-func (h *HostRebootsHandler) AfterPatchRun(ctx context.Context, contextHost string, host *models.Host, runID, policy string, rebootRequired bool) {
+// AfterPatchRun queues the reboot a successful run's reboot_policy asks for; snapshot is the run's policy_snapshot.
+func (h *HostRebootsHandler) AfterPatchRun(ctx context.Context, contextHost string, host *models.Host, runID, policy string, rebootRequired bool, snapshot []byte) {
 	if h == nil || host == nil {
 		return
 	}
 	if policy != store.RebootPolicyAlways && (policy != store.RebootPolicyIfRequired || !rebootRequired) {
 		return
 	}
+	reason := patchRunRebootReason(host, snapshot, policy)
 	refusal := ""
 	switch {
 	case !h.rebootsEnabled(ctx):
@@ -542,7 +611,7 @@ func (h *HostRebootsHandler) AfterPatchRun(ctx context.Context, contextHost stri
 		msg := refusal
 		if _, err := h.reboots.Create(ctx, store.NewHostReboot{
 			HostID: host.ID, Status: store.RebootStatusRefused, Source: store.RebootSourcePatchRun,
-			PatchRunID: &runID, DelaySeconds: patchRunRebootDelay, ErrorMessage: &msg,
+			PatchRunID: &runID, DelaySeconds: patchRunRebootDelay, ErrorMessage: &msg, Reason: reason,
 		}); err != nil {
 			h.log.Warn("reboot: failed to record refused post-patch reboot", "patch_run_id", runID, "error", err)
 		}
@@ -553,6 +622,7 @@ func (h *HostRebootsHandler) AfterPatchRun(ctx context.Context, contextHost stri
 		source:      store.RebootSourcePatchRun,
 		patchRunID:  &runID,
 		delay:       patchRunRebootDelay,
+		reason:      reason,
 	}); reqErr != nil {
 		h.log.Warn("reboot: post-patch reboot not queued", "patch_run_id", runID, "host_id", host.ID, "reason", runRequestErrorMessage(reqErr))
 	}
@@ -612,6 +682,7 @@ func rebootToResponse(r *db.HostReboot) map[string]interface{} {
 		"boot_time_before": pgtime.PtrTz(r.BootTimeBefore),
 		"boot_time_after":  pgtime.PtrTz(r.BootTimeAfter),
 		"error_message":    r.ErrorMessage,
+		"reason":           r.Reason,
 		"created_at":       pgTimeToISOPtr(r.CreatedAt),
 		"updated_at":       pgTimeToISOPtr(r.UpdatedAt),
 	}

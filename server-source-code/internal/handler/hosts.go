@@ -50,6 +50,7 @@ type HostsHandler struct {
 	audit             *store.AuditLogsStore
 	applyQueue        PendingApplyEnqueuer
 	loopNotes         *CoordinationLoopNotifier
+	rebootAvail       *RebootAvailability
 }
 
 // WithCoordinationLoops records when a group membership change puts hosts in a loop of after rules.
@@ -79,6 +80,12 @@ func (h *HostsHandler) groupsOf(r *http.Request, hostIDs []string) []string {
 		}
 	}
 	return out
+}
+
+// WithRebootAvailability adds the caller's reboot availability to GET /hosts/{hostId}.
+func (h *HostsHandler) WithRebootAvailability(a *RebootAvailability) *HostsHandler {
+	h.rebootAvail = a
+	return h
 }
 
 // WithAudit records bulk applies in the audit log.
@@ -269,7 +276,9 @@ func (h *HostsHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groups, _ := h.hosts.GetHostGroups(r.Context(), host.ID)
-	JSON(w, http.StatusOK, hostToResponse(host, groups, h.hosts.StaleCutoff(r.Context())))
+	res := hostToResponse(host, groups, h.hosts.StaleCutoff(r.Context()))
+	h.rebootAvail.view(r, []string{host.ApiID}).annotate(res, host.ApiID, host.AgentPermissions, host.OSType)
+	JSON(w, http.StatusOK, res)
 }
 
 func newPendingHost(friendlyName, machineID, apiID, apiKeyHash string) *models.Host {

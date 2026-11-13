@@ -896,6 +896,7 @@ Unified timeline of every agent comm cycle for this host. Each row is one of:
 - **Full / Partial**: `/hosts/update` with the full inventory or just the sections the server flagged as stale.
 - **Docker / Compliance**: integration-specific submissions.
 - **Job**: outbound queue jobs the server sent to the agent (fetch report, patch run, integration setup, etc.).
+- **Reboot**: every reboot PatchMon requested for the host, with its status, what asked for it (**Manual**, **After patching**, **Policy** for a run a host policy started, or **Rollout** for a run in a ring rollout), who requested it, the delay, the boot times before and after, any error, the reason, and a link to the patch run that led to it. A reboot that is **Queued**, **Sent** or **Rebooting** can be cancelled from its row. Filter on the **Reboot** type to see only reboots; reboots count as outbound.
 
 The four queue stat cards (Waiting / Active / Delayed / Failed) sit above the table and reflect in-flight server-to-agent jobs. The auto-refresh interval is 30 seconds.
 
@@ -2262,6 +2263,8 @@ You can reboot a host on demand, without patching it. You need the `can_reboot_h
 **Several hosts.** On **Hosts**, tick the hosts and click **Reboot selected**. Choose **When** and, optionally, **Seconds between hosts** to reboot them one after another rather than all together. After you confirm, PatchMon lists any hosts it skipped and why, for example a host that already has a reboot or a patch run in progress, or one whose `policy.yaml` disallows reboots or whose agent needs updating. Before you confirm, the dialog counts the hosts it already knows will be skipped, and the **Reboot pending** badge on those hosts is not clickable; its tooltip gives the reason.
 
 A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host.
+
+Each reboot records a reason, shown in Agent Activity. A reboot you request can carry a reason of up to 500 characters. A reboot after a patch run records why the host needed a restart, as the agent reported it, or `policy <name>: <reboot policy>` when a host policy started the run.
 
 #### Reboot statuses
 

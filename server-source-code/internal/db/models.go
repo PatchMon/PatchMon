@@ -457,6 +457,7 @@ type HostReboot struct {
 	ErrorMessage      *string            `json:"error_message"`
 	CreatedAt         pgtype.Timestamp   `json:"created_at"`
 	UpdatedAt         pgtype.Timestamp   `json:"updated_at"`
+	Reason            *string            `json:"reason"`
 }
 
 type HostRepository struct {

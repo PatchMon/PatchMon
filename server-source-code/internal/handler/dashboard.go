@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -27,6 +28,38 @@ type DashboardHandler struct {
 	activity  *store.AgentActivityStore
 	inspector *asynq.Inspector
 	agents    connectedAgents
+	reboots   *RebootAvailability
+}
+
+// WithRebootAvailability adds the caller's reboot availability to the hosts list and host detail.
+func (h *DashboardHandler) WithRebootAvailability(a *RebootAvailability) *DashboardHandler {
+	h.reboots = a
+	return h
+}
+
+func annotateRebootItems(v *rebootView, items []map[string]interface{}) {
+	for _, m := range items {
+		apiID, _ := m["api_id"].(string)
+		osType, _ := m["os_type"].(string)
+		var perms []byte
+		switch p := m["agent_permissions"].(type) {
+		case models.JSON:
+			perms = p
+		case []byte:
+			perms = p
+		}
+		v.annotate(m, apiID, perms, osType)
+	}
+}
+
+func itemAPIIDs(items []map[string]interface{}) []string {
+	ids := make([]string, 0, len(items))
+	for _, m := range items {
+		if id, _ := m["api_id"].(string); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 type connectedAgents interface {
@@ -172,6 +205,9 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	if res == nil {
 		res = &store.HostsListResult{Items: []map[string]interface{}{}}
 	}
+	if h.reboots != nil {
+		annotateRebootItems(h.reboots.view(r, itemAPIIDs(res.Items)), res.Items)
+	}
 	if limitRaw == "" {
 		// Legacy unwrapped shape — the bare array.
 		JSON(w, http.StatusOK, res.Items)
@@ -295,6 +331,9 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	if err != nil || detail == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
+	}
+	if h.reboots != nil {
+		annotateRebootItems(h.reboots.view(r, itemAPIIDs([]map[string]interface{}{detail})), []map[string]interface{}{detail})
 	}
 
 	// Include Docker data when requested (matches Node dashboard API)
@@ -539,25 +578,26 @@ func (h *DashboardHandler) HostQueue(w http.ResponseWriter, r *http.Request) {
 // row. Combines Agent Activity (update_history) rows with live asynq jobs
 // for a unified per-host timeline.
 type activityItem struct {
-	Kind               string     `json:"kind"`
-	ID                 string     `json:"id"`
-	OccurredAt         time.Time  `json:"occurred_at"`
-	Type               string     `json:"type"`
-	JobID              *string    `json:"job_id,omitempty"`
-	JobName            *string    `json:"job_name,omitempty"`
-	QueueName          *string    `json:"queue_name,omitempty"`
-	SectionsSent       []string   `json:"sections_sent"`
-	SectionsUnchanged  []string   `json:"sections_unchanged"`
-	PayloadSizeKb      *float64   `json:"payload_size_kb,omitempty"`
-	ServerProcessingMs *float64   `json:"server_processing_ms,omitempty"`
-	AgentExecutionMs   *int       `json:"agent_execution_ms,omitempty"`
-	AttemptNumber      *int       `json:"attempt_number,omitempty"`
-	Status             string     `json:"status"`
-	ErrorMessage       *string    `json:"error_message,omitempty"`
-	PackagesCount      *int       `json:"packages_count,omitempty"`
-	SecurityCount      *int       `json:"security_count,omitempty"`
-	CompletedAt        *time.Time `json:"completed_at,omitempty"`
-	Output             *string    `json:"output,omitempty"`
+	Kind               string                `json:"kind"`
+	ID                 string                `json:"id"`
+	OccurredAt         time.Time             `json:"occurred_at"`
+	Type               string                `json:"type"`
+	JobID              *string               `json:"job_id,omitempty"`
+	JobName            *string               `json:"job_name,omitempty"`
+	QueueName          *string               `json:"queue_name,omitempty"`
+	SectionsSent       []string              `json:"sections_sent"`
+	SectionsUnchanged  []string              `json:"sections_unchanged"`
+	PayloadSizeKb      *float64              `json:"payload_size_kb,omitempty"`
+	ServerProcessingMs *float64              `json:"server_processing_ms,omitempty"`
+	AgentExecutionMs   *int                  `json:"agent_execution_ms,omitempty"`
+	AttemptNumber      *int                  `json:"attempt_number,omitempty"`
+	Status             string                `json:"status"`
+	ErrorMessage       *string               `json:"error_message,omitempty"`
+	PackagesCount      *int                  `json:"packages_count,omitempty"`
+	SecurityCount      *int                  `json:"security_count,omitempty"`
+	CompletedAt        *time.Time            `json:"completed_at,omitempty"`
+	Output             *string               `json:"output,omitempty"`
+	Reboot             *store.ActivityReboot `json:"reboot,omitempty"`
 }
 
 // HostActivity handles GET /dashboard/hosts/:hostId/activity. Returns the
@@ -566,8 +606,8 @@ type activityItem struct {
 //
 // Query params:
 //
-//	direction: "" (all) | "in" (reports) | "out" (jobs)
-//	type:      comma-separated report-type / job-name filter
+//	direction: "" (all) | "in" (reports) | "out" (jobs and reboots)
+//	type:      comma-separated report-type / job-name filter; "reboot" selects reboots
 //	status:    comma-separated status filter
 //	since:     RFC3339 timestamp; rows older than this are excluded
 //	search:    case-insensitive ILIKE match on error_message and job output
@@ -721,5 +761,6 @@ func activityItemFromStore(r store.AgentActivityRow) activityItem {
 		SecurityCount:      r.SecurityCount,
 		CompletedAt:        r.CompletedAt,
 		Output:             r.Output,
+		Reboot:             r.Reboot,
 	}
 }

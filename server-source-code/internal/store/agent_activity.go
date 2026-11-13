@@ -26,25 +26,39 @@ func NewAgentActivityStore(db database.DBProvider) *AgentActivityStore {
 // nullable text fields collapse to nil pointers so JSON serialisation matches
 // the rest of the API (omitempty-friendly).
 type AgentActivityRow struct {
-	Kind               string     `json:"kind"` // "report" or "job"
-	ID                 string     `json:"id"`
-	OccurredAt         time.Time  `json:"occurred_at"`
-	Type               string     `json:"type"`
-	JobID              *string    `json:"job_id,omitempty"`
-	JobName            *string    `json:"job_name,omitempty"`
-	QueueName          *string    `json:"queue_name,omitempty"`
-	SectionsSent       []string   `json:"sections_sent"`
-	SectionsUnchanged  []string   `json:"sections_unchanged"`
-	PayloadSizeKb      *float64   `json:"payload_size_kb,omitempty"`
-	ServerProcessingMs *float64   `json:"server_processing_ms,omitempty"`
-	AgentExecutionMs   *int       `json:"agent_execution_ms,omitempty"`
-	AttemptNumber      *int       `json:"attempt_number,omitempty"`
-	Status             string     `json:"status"`
-	ErrorMessage       *string    `json:"error_message,omitempty"`
-	PackagesCount      *int       `json:"packages_count,omitempty"`
-	SecurityCount      *int       `json:"security_count,omitempty"`
-	CompletedAt        *time.Time `json:"completed_at,omitempty"`
-	Output             *string    `json:"output,omitempty"`
+	Kind               string          `json:"kind"` // "report", "job" or "reboot"
+	ID                 string          `json:"id"`
+	OccurredAt         time.Time       `json:"occurred_at"`
+	Type               string          `json:"type"`
+	JobID              *string         `json:"job_id,omitempty"`
+	JobName            *string         `json:"job_name,omitempty"`
+	QueueName          *string         `json:"queue_name,omitempty"`
+	SectionsSent       []string        `json:"sections_sent"`
+	SectionsUnchanged  []string        `json:"sections_unchanged"`
+	PayloadSizeKb      *float64        `json:"payload_size_kb,omitempty"`
+	ServerProcessingMs *float64        `json:"server_processing_ms,omitempty"`
+	AgentExecutionMs   *int            `json:"agent_execution_ms,omitempty"`
+	AttemptNumber      *int            `json:"attempt_number,omitempty"`
+	Status             string          `json:"status"`
+	ErrorMessage       *string         `json:"error_message,omitempty"`
+	PackagesCount      *int            `json:"packages_count,omitempty"`
+	SecurityCount      *int            `json:"security_count,omitempty"`
+	CompletedAt        *time.Time      `json:"completed_at,omitempty"`
+	Output             *string         `json:"output,omitempty"`
+	Reboot             *ActivityReboot `json:"reboot,omitempty"`
+}
+
+// ActivityReboot carries the host_reboots fields of a kind "reboot" row.
+type ActivityReboot struct {
+	Source         string     `json:"source"`
+	RequestedBy    *string    `json:"requested_by"`
+	DelaySeconds   int        `json:"delay_seconds"`
+	ScheduledAt    *time.Time `json:"scheduled_at"`
+	BootTimeBefore *time.Time `json:"boot_time_before"`
+	BootTimeAfter  *time.Time `json:"boot_time_after"`
+	Reason         *string    `json:"reason"`
+	PatchRunID     *string    `json:"patch_run_id"`
+	Cancellable    bool       `json:"cancellable"`
 }
 
 // ListAgentActivityParams configures the merged feed query.
@@ -177,6 +191,27 @@ func agentActivityRowFromDB(r db.ListAgentActivityRow) AgentActivityRow {
 	if strings.TrimSpace(r.Output) != "" {
 		v := r.Output
 		row.Output = &v
+	}
+	if r.Kind == "reboot" {
+		rb := &ActivityReboot{
+			RequestedBy:    r.RequestedBy,
+			BootTimeBefore: pgtime.PtrTz(r.BootTimeBefore),
+			BootTimeAfter:  pgtime.PtrTz(r.BootTimeAfter),
+			Reason:         r.Reason,
+			PatchRunID:     r.PatchRunID,
+			Cancellable:    r.Status == RebootStatusQueued || r.Status == RebootStatusSent || r.Status == RebootStatusRebooting,
+		}
+		if r.RebootSource != nil {
+			rb.Source = *r.RebootSource
+		}
+		if r.DelaySeconds != nil {
+			rb.DelaySeconds = int(*r.DelaySeconds)
+		}
+		if r.ScheduledAt.Valid {
+			t := r.ScheduledAt.Time
+			rb.ScheduledAt = &t
+		}
+		row.Reboot = rb
 	}
 	return row
 }

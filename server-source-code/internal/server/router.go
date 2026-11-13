@@ -216,6 +216,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		agentActivityStore,
 		queueInspector,
 	).WithConnectedAgents(registry)
+	rebootAvail := handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), nil)
+	if registry != nil {
+		rebootAvail = handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), registry)
+	}
+	dashboardHandler.WithRebootAvailability(rebootAvail)
+	hostsHandler.WithRebootAvailability(rebootAvail)
 	var loopQueue handler.PendingApplyEnqueuer
 	if queueClient != nil {
 		loopQueue = queueClient

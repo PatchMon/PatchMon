@@ -288,7 +288,7 @@ func TestRebootEndpointConflicts(t *testing.T) {
 	if _, err := runs.CreateRun(ctx, oldRun, old, oldRun, "patch_all", nil, nil, nil, false, nil, nil, nil, nil, &store.CreateRunOpts{InitialStatus: "completed"}); err != nil {
 		t.Fatal(err)
 	}
-	h.AfterPatchRun(ctx, "", mustHost(t, d, old), oldRun, store.RebootPolicyAlways, false)
+	h.AfterPatchRun(ctx, "", mustHost(t, d, old), oldRun, store.RebootPolicyAlways, false, nil)
 	rows, err := reboots.ListForHost(ctx, old, 5)
 	if err != nil || len(rows) != 1 || rows[0].Status != store.RebootStatusRefused || rows[0].ErrorMessage == nil || *rows[0].ErrorMessage != agentUpdateRequiredMsg {
 		t.Fatalf("post-patch reboot on an old agent: %+v %v", rows, err)
@@ -497,7 +497,7 @@ func TestRebootsDisabledBlocksEveryPath(t *testing.T) {
 	if _, err := store.NewPatchRunsStore(d).CreateRun(ctx, runID, host, runID, "patch_all", nil, nil, nil, false, nil, nil, nil, nil, &store.CreateRunOpts{InitialStatus: "completed"}); err != nil {
 		t.Fatal(err)
 	}
-	h.AfterPatchRun(ctx, "", mustHost(t, d, host), runID, store.RebootPolicyAlways, true)
+	h.AfterPatchRun(ctx, "", mustHost(t, d, host), runID, store.RebootPolicyAlways, true, nil)
 	rows, err := reboots.ListForHost(ctx, host, 5)
 	if err != nil || len(rows) != 1 || rows[0].Status != store.RebootStatusRefused || rows[0].ErrorMessage == nil || *rows[0].ErrorMessage != store.RebootsDisabledMessage {
 		t.Fatalf("post-patch reboot with REBOOTS_ENABLED false: %+v %v", rows, err)

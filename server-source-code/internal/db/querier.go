@@ -142,10 +142,10 @@ type Querier interface {
 	// Every enabled after rule's members and predecessors, groups expanded, by ID only, for the loop checks.
 	CountAfterRuleHosts(ctx context.Context) (int32, error)
 	// Agent Activity feed. Returns the merged time-ordered stream of agent comm
-	// rows for a given host: inbound reports (update_history) AND outbound jobs
-	// (job_history). The two source tables have different shapes; this query
+	// rows for a given host: inbound reports (update_history), outbound jobs
+	// (job_history) and reboots (host_reboots). The two source tables have different shapes; this query
 	// normalises them to one column set and discriminates via the `kind` column
-	// ('report' or 'job'). Caller passes the host_id, optional direction / type /
+	// ('report', 'job' or 'reboot'). Caller passes the host_id, optional direction / type /
 	// status filters, optional search string (ILIKE on error_message and job
 	// output), optional time-range / limit / offset for pagination.
 	//

@@ -35,6 +35,18 @@ SELECT COUNT(*)::int FROM (
       AND ($6::text = ''
            OR (jh.error_message IS NOT NULL AND jh.error_message ILIKE '%' || $6::text || '%')
            OR (jh.output IS NOT NULL AND jh.output::text ILIKE '%' || $6::text || '%'))
+    UNION ALL
+
+    SELECT r.id
+    FROM host_reboots r
+    WHERE r.host_id = $1::text
+      AND ($2::text = '' OR $2::text = 'out')
+      AND (COALESCE(cardinality($3::text[]), 0) = 0 OR 'reboot' = ANY($3::text[]))
+      AND (COALESCE(cardinality($4::text[]), 0) = 0 OR r.status = ANY($4::text[]))
+      AND ($5::timestamp IS NULL OR r.created_at >= $5::timestamp)
+      AND ($6::text = ''
+           OR (r.error_message IS NOT NULL AND r.error_message ILIKE '%' || $6::text || '%')
+           OR (r.reason IS NOT NULL AND r.reason ILIKE '%' || $6::text || '%'))
 ) merged
 `
 
@@ -48,10 +60,10 @@ type CountAgentActivityParams struct {
 }
 
 // Agent Activity feed. Returns the merged time-ordered stream of agent comm
-// rows for a given host: inbound reports (update_history) AND outbound jobs
-// (job_history). The two source tables have different shapes; this query
+// rows for a given host: inbound reports (update_history), outbound jobs
+// (job_history) and reboots (host_reboots). The two source tables have different shapes; this query
 // normalises them to one column set and discriminates via the `kind` column
-// ('report' or 'job'). Caller passes the host_id, optional direction / type /
+// ('report', 'job' or 'reboot'). Caller passes the host_id, optional direction / type /
 // status filters, optional search string (ILIKE on error_message and job
 // output), optional time-range / limit / offset for pagination.
 //
@@ -107,7 +119,7 @@ func (q *Queries) DeleteOldUpdateHistoryBatch(ctx context.Context, arg DeleteOld
 }
 
 const listAgentActivity = `-- name: ListAgentActivity :many
-SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_sent, sections_unchanged, payload_size_kb, server_processing_ms, agent_execution_ms, attempt_number, status, error_message, packages_count, security_count, completed_at, output FROM (
+SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_sent, sections_unchanged, payload_size_kb, server_processing_ms, agent_execution_ms, attempt_number, status, error_message, packages_count, security_count, completed_at, output, reboot_source, requested_by, delay_seconds, boot_time_before, boot_time_after, reason, patch_run_id, scheduled_at FROM (
     SELECT
         'report'::text AS kind,
         uh.id AS row_id,
@@ -127,7 +139,15 @@ SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_s
         uh.packages_count AS packages_count,
         uh.security_count AS security_count,
         NULL::timestamp AS completed_at,
-        ''::text AS output
+        ''::text AS output,
+        NULL::text AS reboot_source,
+        NULL::text AS requested_by,
+        NULL::int AS delay_seconds,
+        NULL::timestamptz AS boot_time_before,
+        NULL::timestamptz AS boot_time_after,
+        NULL::text AS reason,
+        NULL::text AS patch_run_id,
+        NULL::timestamp AS scheduled_at
     FROM update_history uh
     WHERE uh.host_id = $1::text
       AND ($2::text = '' OR $2::text = 'in')
@@ -166,7 +186,15 @@ SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_s
         0::int AS packages_count,
         0::int AS security_count,
         jh.completed_at AS completed_at,
-        COALESCE(jh.output::text, '') AS output
+        COALESCE(jh.output::text, '') AS output,
+        NULL::text AS reboot_source,
+        NULL::text AS requested_by,
+        NULL::int AS delay_seconds,
+        NULL::timestamptz AS boot_time_before,
+        NULL::timestamptz AS boot_time_after,
+        NULL::text AS reason,
+        NULL::text AS patch_run_id,
+        NULL::timestamp AS scheduled_at
     FROM job_history jh
     WHERE jh.host_id = $1::text
       AND ($2::text = '' OR $2::text = 'out')
@@ -176,6 +204,52 @@ SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_s
       AND ($6::text = ''
            OR (jh.error_message IS NOT NULL AND jh.error_message ILIKE '%' || $6::text || '%')
            OR (jh.output IS NOT NULL AND jh.output::text ILIKE '%' || $6::text || '%'))
+
+    UNION ALL
+
+    SELECT
+        'reboot'::text AS kind,
+        r.id AS row_id,
+        r.created_at AS occurred_at,
+        'reboot'::text AS type,
+        ''::text AS job_id,
+        ''::text AS job_name,
+        ''::text AS queue_name,
+        ARRAY[]::text[] AS sections_sent,
+        ARRAY[]::text[] AS sections_unchanged,
+        NULL::double precision AS payload_size_kb,
+        NULL AS server_processing_ms,
+        NULL::int AS agent_execution_ms,
+        0::int AS attempt_number,
+        r.status AS status,
+        r.error_message AS error_message,
+        0::int AS packages_count,
+        0::int AS security_count,
+        r.completed_at AS completed_at,
+        ''::text AS output,
+        CASE
+            WHEN r.source = 'patch_run' AND pr.policy_snapshot ->> 'source' = 'policy'
+            THEN CASE WHEN pr.policy_snapshot ? 'rollout_id' THEN 'rollout' ELSE 'policy' END
+            ELSE r.source
+        END AS reboot_source,
+        u.username AS requested_by,
+        r.delay_seconds AS delay_seconds,
+        r.boot_time_before AS boot_time_before,
+        r.boot_time_after AS boot_time_after,
+        r.reason AS reason,
+        r.patch_run_id AS patch_run_id,
+        r.scheduled_at AS scheduled_at
+    FROM host_reboots r
+    LEFT JOIN users u ON u.id = r.requested_by_user_id
+    LEFT JOIN patch_runs pr ON pr.id = r.patch_run_id
+    WHERE r.host_id = $1::text
+      AND ($2::text = '' OR $2::text = 'out')
+      AND (COALESCE(cardinality($3::text[]), 0) = 0 OR 'reboot' = ANY($3::text[]))
+      AND (COALESCE(cardinality($4::text[]), 0) = 0 OR r.status = ANY($4::text[]))
+      AND ($5::timestamp IS NULL OR r.created_at >= $5::timestamp)
+      AND ($6::text = ''
+           OR (r.error_message IS NOT NULL AND r.error_message ILIKE '%' || $6::text || '%')
+           OR (r.reason IS NOT NULL AND r.reason ILIKE '%' || $6::text || '%'))
 ) merged
 ORDER BY occurred_at DESC
 LIMIT $8::int
@@ -194,25 +268,33 @@ type ListAgentActivityParams struct {
 }
 
 type ListAgentActivityRow struct {
-	Kind               string           `json:"kind"`
-	RowID              string           `json:"row_id"`
-	OccurredAt         pgtype.Timestamp `json:"occurred_at"`
-	Type               string           `json:"type"`
-	JobID              string           `json:"job_id"`
-	JobName            string           `json:"job_name"`
-	QueueName          string           `json:"queue_name"`
-	SectionsSent       []string         `json:"sections_sent"`
-	SectionsUnchanged  []string         `json:"sections_unchanged"`
-	PayloadSizeKb      *float64         `json:"payload_size_kb"`
-	ServerProcessingMs *float64         `json:"server_processing_ms"`
-	AgentExecutionMs   *int32           `json:"agent_execution_ms"`
-	AttemptNumber      int32            `json:"attempt_number"`
-	Status             string           `json:"status"`
-	ErrorMessage       *string          `json:"error_message"`
-	PackagesCount      int32            `json:"packages_count"`
-	SecurityCount      int32            `json:"security_count"`
-	CompletedAt        pgtype.Timestamp `json:"completed_at"`
-	Output             string           `json:"output"`
+	Kind               string             `json:"kind"`
+	RowID              string             `json:"row_id"`
+	OccurredAt         pgtype.Timestamp   `json:"occurred_at"`
+	Type               string             `json:"type"`
+	JobID              string             `json:"job_id"`
+	JobName            string             `json:"job_name"`
+	QueueName          string             `json:"queue_name"`
+	SectionsSent       []string           `json:"sections_sent"`
+	SectionsUnchanged  []string           `json:"sections_unchanged"`
+	PayloadSizeKb      *float64           `json:"payload_size_kb"`
+	ServerProcessingMs *float64           `json:"server_processing_ms"`
+	AgentExecutionMs   *int32             `json:"agent_execution_ms"`
+	AttemptNumber      int32              `json:"attempt_number"`
+	Status             string             `json:"status"`
+	ErrorMessage       *string            `json:"error_message"`
+	PackagesCount      int32              `json:"packages_count"`
+	SecurityCount      int32              `json:"security_count"`
+	CompletedAt        pgtype.Timestamp   `json:"completed_at"`
+	Output             string             `json:"output"`
+	RebootSource       *string            `json:"reboot_source"`
+	RequestedBy        *string            `json:"requested_by"`
+	DelaySeconds       *int32             `json:"delay_seconds"`
+	BootTimeBefore     pgtype.Timestamptz `json:"boot_time_before"`
+	BootTimeAfter      pgtype.Timestamptz `json:"boot_time_after"`
+	Reason             *string            `json:"reason"`
+	PatchRunID         *string            `json:"patch_run_id"`
+	ScheduledAt        pgtype.Timestamp   `json:"scheduled_at"`
 }
 
 func (q *Queries) ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error) {
@@ -253,6 +335,14 @@ func (q *Queries) ListAgentActivity(ctx context.Context, arg ListAgentActivityPa
 			&i.SecurityCount,
 			&i.CompletedAt,
 			&i.Output,
+			&i.RebootSource,
+			&i.RequestedBy,
+			&i.DelaySeconds,
+			&i.BootTimeBefore,
+			&i.BootTimeAfter,
+			&i.Reason,
+			&i.PatchRunID,
+			&i.ScheduledAt,
 		); err != nil {
 			return nil, err
 		}
