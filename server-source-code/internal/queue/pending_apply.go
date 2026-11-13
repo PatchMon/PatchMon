@@ -131,9 +131,9 @@ func (h *PendingApplyHandler) releaseMarksIfFinal(ctx context.Context, p Pending
 	if !errors.Is(err, asynq.SkipRetry) && retried < maxRetry {
 		return
 	}
-	rdb := hostctx.RedisFromContext(ctx)
+	rdb := h.rdb
 	if rdb == nil {
-		rdb = h.rdb
+		rdb = hostctx.RedisFromContext(ctx)
 	}
 	if rdb == nil || len(p.HostIDs) == 0 {
 		return

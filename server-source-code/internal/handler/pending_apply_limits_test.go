@@ -660,3 +660,43 @@ func TestCheckInsSkipTheDatabaseOnlyWhileNoHostIsWaiting(t *testing.T) {
 		t.Errorf("with the Redis state lost a check-in still delivers: %v", got)
 	}
 }
+
+func TestTheNoneAwaitingMarkerMustMatchTheGeneration(t *testing.T) {
+	f, mr, ids := applyFixtureWithRedis(t, 1)
+	connectRecordingAgent(t, f.reg, "api-"+ids[0], "")
+	f.h.DeliverOnCheckin(f.ctx, ids[0], "api-"+ids[0])
+	marker, err := mr.Get(noneAwaitingKey(f.ctx))
+	if err != nil || marker != "0" || !f.h.noneAwaitingCheckIn(f.ctx) {
+		t.Fatalf("the sweep stores the generation it read: %q %v", marker, err)
+	}
+	if ttl := mr.TTL(noneAwaitingKey(f.ctx)); ttl <= 0 || ttl > noneAwaitingTTL {
+		t.Errorf("marker TTL %v", ttl)
+	}
+	if _, err := mr.Incr(awaitingGenKey(f.ctx), 1); err != nil {
+		t.Fatal(err)
+	}
+	if f.h.noneAwaitingCheckIn(f.ctx) {
+		t.Error("a generation bumped while the marker's delete failed sends the check-in to the database")
+	}
+}
+
+func TestPendingApplyKeysUseTheServerRedis(t *testing.T) {
+	f, ctxRedis, ids := applyFixtureWithRedis(t, 2)
+	server := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	f.h.WithDefaultRedis(rdb)
+	_, _ = f.h.claimApplyMarks(f.ctx, ids)
+	f.h.noteAwaitingCheckIn(f.ctx)
+	release, ok := f.h.taskTurn(f.ctx)
+	if !ok {
+		t.Fatal("turn")
+	}
+	if !server.Exists(applyMarkKey(f.ctx, ids[0])) || !server.Exists(awaitingGenKey(f.ctx)) || !server.Exists(applyTasksKey(f.ctx)) {
+		t.Errorf("coordination keys are in the server's Redis: %v", server.Keys())
+	}
+	if keys := ctxRedis.Keys(); len(keys) != 0 {
+		t.Errorf("none in the request's Redis: %v", keys)
+	}
+	release()
+}

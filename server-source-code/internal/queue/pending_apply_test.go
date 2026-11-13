@@ -81,3 +81,24 @@ func TestAPendingApplyTaskThatWillNotRunAgainClearsItsMarks(t *testing.T) {
 		t.Error("another context's marks are left alone")
 	}
 }
+
+func TestAFailedPendingApplyTaskClearsMarksInTheServerRedis(t *testing.T) {
+	server := miniredis.RunT(t)
+	other := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	ctxRedis := redis.NewClient(&redis.Options{Addr: other.Addr()})
+	t.Cleanup(func() { _ = rdb.Close(); _ = ctxRedis.Close() })
+	h := NewPendingApplyHandler(&database.DB{}, nil, rdb, nil, func(context.Context, PendingApplyPayload) error {
+		return asynq.SkipRetry
+	}, nil)
+	h.resolve = func(ctx context.Context, host string, _ *database.DB, _ *hostctx.PoolCache) (context.Context, *database.DB, error) {
+		return hostctx.WithEntry(ctx, &hostctx.Entry{Host: host}), &database.DB{}, nil
+	}
+	h.redisFor = func(context.Context, string) (*redis.Client, error) { return ctxRedis, nil }
+	_ = server.Set(PendingApplyMarkKey("c.example", "a"), "1")
+	b, _ := json.Marshal(PendingApplyPayload{Host: "c.example", HostIDs: []string{"a"}})
+	_ = h.ProcessTask(context.Background(), asynq.NewTask(TypePendingApply, b))
+	if server.Exists(PendingApplyMarkKey("c.example", "a")) {
+		t.Error("the mark in the server's Redis is cleared")
+	}
+}

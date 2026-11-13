@@ -32,7 +32,7 @@ const (
 
 // The "none awaiting" marker lets a check-in skip its database check; it only ever means no host was waiting.
 const (
-	noneAwaitingTTL        = 10 * time.Minute
+	noneAwaitingTTL        = 2 * time.Minute
 	awaitingSweepGap       = time.Minute
 	checkinDeliveryTimeout = 30 * time.Second
 )
@@ -44,17 +44,18 @@ var (
 	taskTurnWait    = 15 * time.Second
 )
 
-// WithDefaultRedis is the Redis used when the request's context carries none.
+// WithDefaultRedis pins the pending apply coordination keys to the server's Redis, so requests and tasks
+// that resolve Redis differently still share them; the keys carry the context.
 func (h *HostsHandler) WithDefaultRedis(rdb *redis.Client) *HostsHandler {
 	h.rdb = rdb
 	return h
 }
 
 func (h *HostsHandler) applyRedis(ctx context.Context) *redis.Client {
-	if rdb := hostctx.RedisFromContext(ctx); rdb != nil {
-		return rdb
+	if h.rdb != nil {
+		return h.rdb
 	}
-	return h.rdb
+	return hostctx.RedisFromContext(ctx)
 }
 
 // sendCap leaves two of the request's pool connections free for other requests.
@@ -173,20 +174,33 @@ func (h *HostsHandler) noteAwaitingCheckIn(ctx context.Context) {
 	}
 }
 
-// noneAwaitingCheckIn is true only while the marker says no host of the context is waiting for a check-in.
+// noneAwaitingCheckIn is true only while the marker holds the current generation, so a generation bumped
+// without its marker deleted still sends the check-in to the database.
 func (h *HostsHandler) noneAwaitingCheckIn(ctx context.Context) bool {
 	rdb := h.applyRedis(ctx)
 	if rdb == nil {
 		return false
 	}
-	n, err := rdb.Exists(ctx, noneAwaitingKey(ctx)).Result()
-	return err == nil && n > 0
+	vals, err := rdb.MGet(ctx, noneAwaitingKey(ctx), awaitingGenKey(ctx)).Result()
+	if err != nil || len(vals) != 2 {
+		return false
+	}
+	marker, ok := vals[0].(string)
+	if !ok {
+		return false
+	}
+	gen, _ := vals[1].(string)
+	if gen == "" {
+		gen = "0"
+	}
+	return marker == gen
 }
 
-// setNoneAwaiting sets the marker only if no host was noted waiting since the sweep read the generation.
+// setNoneAwaiting stores the generation in the marker, only if no host was noted waiting since the sweep read it.
 var setNoneAwaiting = redis.NewScript(`
-if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
-redis.call('SET', KEYS[2], '1', 'PX', ARGV[2])
+local g = redis.call('GET', KEYS[1]) or '0'
+if g ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[2], g, 'PX', ARGV[2])
 return 1`)
 
 // sweepAwaitingCheckIn sets the marker, at most once a minute per context, when no host is waiting.
@@ -199,7 +213,10 @@ func (h *HostsHandler) sweepAwaitingCheckIn(ctx context.Context) {
 		return
 	}
 	gen, err := rdb.Get(ctx, awaitingGenKey(ctx)).Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
+	switch {
+	case errors.Is(err, redis.Nil):
+		gen = "0"
+	case err != nil:
 		return
 	}
 	if waiting, err := h.pendingConfig.AnyNeedsDelivery(ctx); err != nil || waiting {
