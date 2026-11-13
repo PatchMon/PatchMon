@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -66,6 +67,29 @@ func (g *PolicyGuard) For(r *http.Request, hosts hostLister) store.PolicyWriteCh
 	return &automationCheck{hosts: hosts,
 		canPatch:  roleHasPermission(r, g.perms, "can_manage_patching"),
 		canReboot: roleHasPermission(r, g.perms, "can_reboot_hosts")}
+}
+
+// GroupRefusal returns the 403 error for pointing new hosts at groupID (an enrolment token's default
+// group) when the caller could not set up what that group's policy does to them, or nil.
+func (g *PolicyGuard) GroupRefusal(r *http.Request, groupID string) error {
+	if g == nil {
+		return nil
+	}
+	d := hostctx.DBFromContext(r.Context())
+	if d == nil {
+		return errors.New("no database for this request")
+	}
+	a, err := policy.GroupMemberAutomation(r.Context(), d.Queries, groupID)
+	if err != nil {
+		return err
+	}
+	if a.Automatic() && !roleHasPermission(r, g.perms, "can_manage_patching") {
+		return errAutoPatchPermission
+	}
+	if a.Automatic() && a.Reboots() && !roleHasPermission(r, g.perms, "can_reboot_hosts") {
+		return errAutoRebootPermission
+	}
+	return nil
 }
 
 func hostsOf(ids ...string) hostLister {

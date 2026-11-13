@@ -502,10 +502,11 @@ func RebootsEnabledFunc(settings *store.SettingsStore) func(context.Context) boo
 			return true
 		}
 		s, err := settings.GetFirst(ctx)
-		if err != nil || s == nil {
-			return true
+		if err != nil {
+			slog.Warn("reboots: could not read REBOOTS_ENABLED; treating reboots as turned off", "error", err)
+			return false
 		}
-		return s.RebootsEnabled == nil || *s.RebootsEnabled
+		return s == nil || s.RebootsEnabled == nil || *s.RebootsEnabled
 	}
 }
 

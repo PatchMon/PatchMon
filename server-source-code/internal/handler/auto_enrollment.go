@@ -51,6 +51,25 @@ type AutoEnrollmentHandler struct {
 	presence   agentPresence
 	log        *slog.Logger
 	cfg        *config.Config
+	guard      *PolicyGuard
+}
+
+// WithPolicyGuard refuses a token default group whose policy the caller could not set up for a host.
+func (h *AutoEnrollmentHandler) WithPolicyGuard(g *PolicyGuard) *AutoEnrollmentHandler {
+	h.guard = g
+	return h
+}
+
+func (h *AutoEnrollmentHandler) groupRefused(w http.ResponseWriter, r *http.Request, groupID string) bool {
+	err := h.guard.GroupRefusal(r, groupID)
+	if err == nil {
+		return false
+	}
+	if !writePolicyPermissionError(w, err) {
+		h.log.Error("auto-enrollment: could not check the default group's policy", "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to check the host group's policy")
+	}
+	return true
 }
 
 func NewAutoEnrollmentHandler(tokens *store.AutoEnrollmentStore, hostGroups *store.HostGroupsStore, hosts *store.HostsStore, settings *store.SettingsStore, presence agentPresence, log *slog.Logger, cfg *config.Config) *AutoEnrollmentHandler {
@@ -108,6 +127,9 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if req.DefaultHostGroupID != nil && *req.DefaultHostGroupID != "" {
 		if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
 			Error(w, http.StatusBadRequest, "Host group not found")
+			return
+		}
+		if h.groupRefused(w, r, *req.DefaultHostGroupID) {
 			return
 		}
 	}
@@ -302,6 +324,9 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		} else {
 			if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
 				Error(w, http.StatusBadRequest, "Host group not found")
+				return
+			}
+			if h.groupRefused(w, r, *req.DefaultHostGroupID) {
 				return
 			}
 			hostGroupID = req.DefaultHostGroupID

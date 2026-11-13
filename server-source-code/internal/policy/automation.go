@@ -98,3 +98,27 @@ func AutomationFor(ctx context.Context, q *db.Queries, hostIDs []string) (map[st
 	}
 	return out, nil
 }
+
+// GroupMemberAutomation is the automation a new host gets when it joins only groupID, as an enrolment
+// token's default group does.
+func GroupMemberAutomation(ctx context.Context, q *db.Queries, groupID string) (Automation, error) {
+	def, defSrc, err := DefaultLayer(ctx, q)
+	if err != nil {
+		return Automation{}, err
+	}
+	l := HostLayers{Default: def, DefaultSrc: defSrc}
+	row, err := q.GetGroupWinningPolicySettings(ctx, groupID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return Automation{}, err
+	default:
+		s, err := Parse(row.Settings)
+		if err != nil {
+			return Automation{}, fmt.Errorf("policy %s: %w", row.ID, err)
+		}
+		l.Assigned, l.AssignedSrc = &s, Source{Kind: SourceGroup, PolicyID: row.ID, PolicyName: row.Name}
+	}
+	e := Combine(l)
+	return Automation{Schedule: e.Schedule, Reboot: e.Reboot}, nil
+}

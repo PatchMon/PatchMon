@@ -328,6 +328,8 @@ type Querier interface {
 	GetDockerImageCheckStats(ctx context.Context) (GetDockerImageCheckStatsRow, error)
 	GetFirstComplianceProfileByType(ctx context.Context, type_ string) (ComplianceProfile, error)
 	GetFirstSettings(ctx context.Context) (Setting, error)
+	// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
+	GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error)
 	// The host counters here must match GetDashboardStats, otherwise a widget and
 	// the dashboard card it mirrors report different numbers for the same fleet.
 	// They previously filtered on status = 'active', which silently dropped hosts

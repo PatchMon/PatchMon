@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -227,7 +228,22 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	host.ComplianceEnabled = complianceEnabled
 	host.ComplianceOnDemandOnly = complianceOnDemandOnly
 	host.ExpectedPlatform = req.ExpectedPlatform
-	if err := h.hosts.Create(r.Context(), host); err != nil {
+	if host.ID == "" {
+		host.ID = uuid.New().String()
+	}
+	var check store.PolicyWriteCheck
+	if len(req.HostGroupIds) > 0 {
+		check = h.policyGuard.For(r, hostsOf(host.ID))
+	}
+	if err := h.hosts.CreateWithGroups(r.Context(), host, req.HostGroupIds, check); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			Error(w, http.StatusBadRequest, "One or more host groups not found")
+			return
+		}
 		if ref, ok := license.AsRefusal(err); ok {
 			license.WriteRefusal(w, ref)
 			return
@@ -238,18 +254,6 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 		Error(w, http.StatusInternalServerError, "Failed to create host")
 		return
-	}
-
-	if len(req.HostGroupIds) > 0 {
-		err := h.hosts.SetHostGroupsChecked(r.Context(), []string{host.ID}, req.HostGroupIds, h.policyGuard.For(r, hostsOf(host.ID)))
-		var pe *policyPermissionError
-		if errors.As(err, &pe) {
-			if derr := h.hosts.Delete(context.WithoutCancel(r.Context()), host.ID); derr != nil {
-				slog.Error("hosts: could not remove a host whose groups were refused", "host_id", host.ID, "error", derr)
-			}
-			writePolicyPermissionError(w, err)
-			return
-		}
 	}
 
 	groups, _ := h.hosts.GetHostGroups(r.Context(), host.ID)

@@ -19,6 +19,9 @@ func TestRebootsEnabledCanOnlyBlock(t *testing.T) {
 		{"true", &f, false},
 		{"false", &tr, false},
 		{"0", nil, false},
+		{"No", nil, false},
+		{" OFF ", nil, false},
+		{"yes", nil, true},
 		{"true", &tr, true},
 	}
 	for _, c := range cases {

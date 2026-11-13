@@ -194,8 +194,11 @@ func resolveInt(envKey string, dbVal *int, defaultVal int) int {
 
 // EnvRebootsEnabled reads REBOOTS_ENABLED, default true. It can only block: the DB value is ANDed with it.
 func EnvRebootsEnabled() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("REBOOTS_ENABLED")))
-	return v != "false" && v != "0"
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("REBOOTS_ENABLED"))) {
+	case "false", "0", "no", "off":
+		return false
+	}
+	return true
 }
 
 func resolveBool(envKey string, dbVal *bool, defaultVal bool) bool {

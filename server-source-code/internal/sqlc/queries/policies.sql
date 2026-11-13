@@ -271,3 +271,12 @@ DELETE FROM policy_host_triggers WHERE host_id = @host_id AND patch_run_id = @cl
 -- name: RefusePolicyHostTrigger :exec
 UPDATE policy_host_triggers SET refusal = @refusal, patch_run_id = NULL
 WHERE host_id = @host_id AND patch_run_id = @patch_run_id;
+
+-- The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
+-- name: GetGroupWinningPolicySettings :one
+SELECT p.id, p.name, p.settings
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+WHERE pa.target_type = 'group' AND pa.target_id = @host_group_id AND NOT p.is_default
+ORDER BY p.priority, p.created_at, p.id
+LIMIT 1;

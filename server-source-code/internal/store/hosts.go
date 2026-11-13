@@ -225,6 +225,12 @@ func (s *HostsStore) ListExistingApiIDs(ctx context.Context, apiIDs []string) (m
 
 // Create creates a new host.
 func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
+	return s.CreateWithGroups(ctx, h, nil, nil)
+}
+
+// CreateWithGroups creates the host and its group memberships in one transaction. With a check it runs
+// the policy write check around the memberships, so a refused group leaves no host behind.
+func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check PolicyWriteCheck) error {
 	d := s.db.DB(ctx)
 	if h.ID == "" {
 		h.ID = uuid.New().String()
@@ -257,19 +263,57 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 		EnrolmentTokenID:       h.EnrolmentTokenID,
 		EnrolmentMachineID:     h.EnrolmentMachineID,
 	}
-	if s.seats == nil {
+	if s.seats == nil && len(groupIDs) == 0 {
 		return d.Queries.CreateHost(ctx, params)
 	}
-	check, err := s.seats.SeatCheck(ctx, h)
+	var seatCheck func(context.Context, SeatTx) error
+	if s.seats != nil {
+		c, err := s.seats.SeatCheck(ctx, h)
+		if err != nil {
+			return err
+		}
+		seatCheck = c
+	}
+	tx, err := d.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	return withSeatLock(ctx, d, func(q *db.Queries) error {
-		if err := check(ctx, SeatTx{q: q}); err != nil {
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if check != nil && len(groupIDs) > 0 {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('policies_write'))"); err != nil {
 			return err
 		}
-		return q.CreateHost(ctx, params)
-	})
+	}
+	if seatCheck != nil {
+		if err := q.LicenseSeatLock(ctx); err != nil {
+			return err
+		}
+		if err := seatCheck(ctx, SeatTx{q: q}); err != nil {
+			return err
+		}
+	}
+	if err := q.CreateHost(ctx, params); err != nil {
+		return err
+	}
+	if len(groupIDs) > 0 {
+		if check != nil {
+			if err := check.Before(ctx, q); err != nil {
+				return err
+			}
+		}
+		for _, gid := range groupIDs {
+			if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: h.ID, HostGroupID: gid}); err != nil {
+				return err
+			}
+		}
+		if check != nil {
+			if err := check.After(ctx, q); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // ReissueApiKey replaces the API key of a host that no agent has ever reported

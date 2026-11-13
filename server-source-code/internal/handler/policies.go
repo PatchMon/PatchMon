@@ -703,6 +703,13 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, []policy.FieldError{{Field: "settings", Message: err.Error()}})
 		return
 	}
+	if errs := s.ValidateOverride(); len(errs) > 0 {
+		for i := range errs {
+			errs[i].Field = "settings." + errs[i].Field
+		}
+		writeValidation(w, errs)
+		return
+	}
 	raw, err := s.Marshal()
 	if err != nil {
 		writeValidation(w, []policy.FieldError{{Field: "settings", Message: err.Error()}})

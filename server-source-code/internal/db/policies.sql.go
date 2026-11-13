@@ -279,6 +279,29 @@ func (q *Queries) GetDefaultPolicySettings(ctx context.Context) (GetDefaultPolic
 	return i, err
 }
 
+const getGroupWinningPolicySettings = `-- name: GetGroupWinningPolicySettings :one
+SELECT p.id, p.name, p.settings
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+WHERE pa.target_type = 'group' AND pa.target_id = $1 AND NOT p.is_default
+ORDER BY p.priority, p.created_at, p.id
+LIMIT 1
+`
+
+type GetGroupWinningPolicySettingsRow struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Settings []byte `json:"settings"`
+}
+
+// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
+func (q *Queries) GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error) {
+	row := q.db.QueryRow(ctx, getGroupWinningPolicySettings, hostGroupID)
+	var i GetGroupWinningPolicySettingsRow
+	err := row.Scan(&i.ID, &i.Name, &i.Settings)
+	return i, err
+}
+
 const getHostAgentPermissions = `-- name: GetHostAgentPermissions :one
 SELECT agent_permissions FROM hosts WHERE id = $1
 `

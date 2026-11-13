@@ -216,6 +216,21 @@ func (s Settings) Validate() []FieldError {
 	return errs
 }
 
+// ValidateOverride returns the fields a host override may not set: the batch settings belong to the
+// policy, because every host a policy patches shares one batch.
+func (s Settings) ValidateOverride() []FieldError {
+	var errs []FieldError
+	if sc := s.Schedule; sc != nil {
+		if sc.MaxConcurrent != nil {
+			errs = append(errs, FieldError{Field: "schedule.max_concurrent", Message: "is set on the policy, not per host"})
+		}
+		if sc.StaggerSeconds != nil {
+			errs = append(errs, FieldError{Field: "schedule.stagger_seconds", Message: "is set on the policy, not per host"})
+		}
+	}
+	return errs
+}
+
 // IsValidationError reports whether err came from ParseForWrite rejecting the document.
 func IsValidationError(err error) bool {
 	var v *ValidationError

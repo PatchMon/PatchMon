@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -36,7 +38,7 @@ type policiesFixture struct {
 func newPoliciesFixture(t *testing.T) *policiesFixture {
 	d := pgtest.OpenEmpty(t)
 	ctx := context.WithValue(context.Background(), middleware.UserIDKey, "")
-	f := &policiesFixture{t: t, d: d, ctx: context.WithValue(ctx, middleware.UserRoleKey, "superadmin")}
+	f := &policiesFixture{t: t, d: d, ctx: hostctx.WithDB(context.WithValue(ctx, middleware.UserRoleKey, "superadmin"), d)}
 	ps := store.NewPoliciesStore(d)
 	f.h = NewPoliciesHandler(ps, policy.NewResolver(ps), store.NewAuditLogsStore(d)).WithPermissions(store.NewPermissionsStore(d))
 	f.h.flips.SetQueue(&fakeScanQueue{f: f})
@@ -805,6 +807,24 @@ func TestPolicyWritesCheckWhatTheyLeaveHostsWith(t *testing.T) {
 		t.Errorf("a host whose groups were refused was kept: %d", n)
 	}
 	want("create with permission", as("superadmin", hh.Create, http.MethodPost, `{"friendly_name":"new-3","hostGroupIds":["g1"]}`), 201, "")
+	want("create into a group that does not exist", as("superadmin", hh.Create, http.MethodPost, `{"friendly_name":"new-4","hostGroupIds":["nope"]}`), 400, "")
+	if n := f.count(`SELECT count(*) FROM hosts WHERE friendly_name = 'new-4'`); n != 0 {
+		t.Errorf("a host with an unknown group was kept")
+	}
+
+	ah := NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(f.d), store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d), store.NewSettingsStore(f.d),
+		nil, slog.Default(), &config.Config{}).WithPolicyGuard(NewPolicyGuard(perms))
+	tokenBody := `{"token_name":"t","default_host_group_id":"g1"}`
+	want("token into a rebooting group", as("g_noreboot", ah.Create, http.MethodPost, tokenBody), 403, "reboot_permission_required")
+	want("token into a scheduled group", as("g_nopatch", ah.Create, http.MethodPost, tokenBody), 403, "patching_permission_required")
+	want("token with no group", as("g_noreboot", ah.Create, http.MethodPost, `{"token_name":"plain"}`), 201, "")
+	want("token with permission", as("superadmin", ah.Create, http.MethodPost, tokenBody), 201, "")
+	var tokenID string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT id FROM auto_enrollment_tokens WHERE token_name = 'plain'`).Scan(&tokenID); err != nil {
+		t.Fatal(err)
+	}
+	want("moving a token into a rebooting group", as("g_noreboot", ah.Update, http.MethodPatch, `{"default_host_group_id":"g1"}`, "tokenId", tokenID), 403, "reboot_permission_required")
+	want("override with batch settings", as("superadmin", f.h.PutOverride, http.MethodPut, `{"settings":{"version":1,"schedule":{"max_concurrent":3}}}`, "hostId", "h3"), 400, "settings.schedule.max_concurrent")
 
 	f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"if_required"}}}`, "policyId", "policy-default")
 	gh := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithPolicyGuard(NewPolicyGuard(perms))
