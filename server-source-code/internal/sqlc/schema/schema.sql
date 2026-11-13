@@ -1342,6 +1342,9 @@ ALTER TABLE host_pending_config ADD COLUMN IF NOT EXISTS apply_requested_at TIME
 ALTER TABLE host_pending_config ADD COLUMN IF NOT EXISTS apply_snapshot JSONB;
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS integrations_reapply_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS patch_runs_completed_recent ON patch_runs (completed_at, host_id) WHERE status = 'completed' AND NOT dry_run;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS approval_required_by_policy BOOLEAN;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_user_id_snapshot TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_username_snapshot TEXT;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,

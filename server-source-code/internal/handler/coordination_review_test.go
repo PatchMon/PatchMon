@@ -78,8 +78,12 @@ func TestAnApprovalThatCouldNotBeQueuedIsAudited(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = f.d.Exec(context.Background(), `DELETE FROM audit_logs WHERE event = 'patch_run_approved' AND details LIKE '%' || $1 || '%'`, id)
 	})
-	if err := f.d.RawQueryRow(f.ctx, `SELECT details, success FROM audit_logs WHERE event = 'patch_run_approved' AND details LIKE '%' || $1 || '%'`, id).Scan(&details, &success); err != nil {
+	if err := f.d.RawQueryRow(f.ctx, `SELECT details, success FROM audit_logs WHERE event = 'patch_run_approved' AND details LIKE '%' || $1 || '%' AND NOT success`, id).Scan(&details, &success); err != nil {
 		t.Fatal(err)
+	}
+	var committed int
+	if err := f.d.RawQueryRow(f.ctx, `SELECT count(*) FROM audit_logs WHERE event = 'patch_run_approved' AND details LIKE '%' || $1 || '%' AND success`, id).Scan(&committed); err != nil || committed != 1 {
+		t.Errorf("the approval itself is recorded with the run it created: %d %v", committed, err)
 	}
 	if success || !strings.Contains(details, "could not be queued") || !strings.Contains(details, id) || !strings.Contains(details, `"run_outcome":"cancelled"`) {
 		t.Errorf("audit %v %s", success, details)

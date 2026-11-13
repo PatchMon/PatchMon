@@ -196,3 +196,18 @@ func TestApproverMustDifferInherits(t *testing.T) {
 		t.Error("off by default")
 	}
 }
+
+func TestAnOverrideCannotLoosenFourEyes(t *testing.T) {
+	yes, no := true, false
+	strict := &policy.Settings{Version: 1, Approval: &policy.ApprovalDoc{ApproverMustDiffer: &yes}}
+	loose := &policy.Settings{Version: 1, Approval: &policy.ApprovalDoc{ApproverMustDiffer: &no}}
+	if e := policy.Combine(policy.HostLayers{Override: loose, Default: strict}); !e.Approval.ApproverMustDiffer || e.Sources["approval.approver_must_differ"].Kind != policy.SourceDefault {
+		t.Errorf("an override's false never beats an inherited true: %+v", e.Sources["approval.approver_must_differ"])
+	}
+	if e := policy.Combine(policy.HostLayers{Override: loose, Assigned: loose, Default: strict}); e.Approval.ApproverMustDiffer {
+		t.Error("the assigned policy's own false still applies")
+	}
+	if e := policy.Combine(policy.HostLayers{Override: loose}); e.Approval.ApproverMustDiffer {
+		t.Error("false over nothing stays false")
+	}
+}

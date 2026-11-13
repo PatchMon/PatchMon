@@ -87,25 +87,52 @@ const (
 	fourEyesNoRequester = "no_human_requester"
 	fourEyesPassed      = "passed"
 	fourEyesRefused     = "refused"
+	// fourEyesApprovalRequired is returned on a trigger the policy turned into a run awaiting approval.
+	fourEyesApprovalRequired = "approval_required"
 )
 
-// fourEyes checks approval.approver_must_differ for the run's host in the request's context; a run nobody
-// requested (the scheduler, a ring) can be approved by anyone allowed to approve.
-func (h *PatchingHandler) fourEyes(ctx context.Context, hostID string, requester *string, approver string) (string, error) {
+// approverMustDiffer reads approval.approver_must_differ for hostID in the request's context.
+func (h *PatchingHandler) approverMustDiffer(ctx context.Context, hostID string) (bool, error) {
 	if h.policies == nil {
-		return fourEyesNotRequired, nil
+		return false, nil
 	}
 	eff, err := h.policies.ForHost(ctx, hostID)
 	if errors.Is(err, policy.ErrHostNotFound) {
-		return fourEyesNotRequired, nil
+		return false, nil
 	}
 	if err != nil {
-		return "", err
+		return false, err
 	}
+	return eff.Approval.ApproverMustDiffer, nil
+}
+
+// runRequester is who asked for the run: the live column, else the snapshot taken when it was created.
+func runRequester(run *db.GetPatchRunByIDRow) *string {
+	if run.TriggeredByUserID != nil && *run.TriggeredByUserID != "" {
+		return run.TriggeredByUserID
+	}
+	if run.RequestedByUserIDSnapshot != nil && *run.RequestedByUserIDSnapshot != "" {
+		return run.RequestedByUserIDSnapshot
+	}
+	return nil
+}
+
+// fourEyes checks approval.approver_must_differ: pinned on the run when it was created, or set now for its
+// host in the request's context. A run nobody requested (the scheduler, a ring) can be approved by anyone.
+func (h *PatchingHandler) fourEyes(ctx context.Context, run *db.GetPatchRunByIDRow, approver string) (string, error) {
+	required := run.ApprovalRequiredByPolicy != nil && *run.ApprovalRequiredByPolicy
+	if !required {
+		now, err := h.approverMustDiffer(ctx, run.HostID)
+		if err != nil {
+			return "", err
+		}
+		required = now
+	}
+	requester := runRequester(run)
 	switch {
-	case !eff.Approval.ApproverMustDiffer:
+	case !required:
 		return fourEyesNotRequired, nil
-	case requester == nil || *requester == "":
+	case requester == nil:
 		return fourEyesNoRequester, nil
 	case *requester == approver:
 		return fourEyesRefused, nil
@@ -842,7 +869,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	approver, _ := r.Context().Value(middleware.UserIDKey).(string)
-	fourEyes, err := h.fourEyes(r.Context(), valRun.HostID, valRun.TriggeredByUserID, approver)
+	fourEyes, err := h.fourEyes(r.Context(), valRun, approver)
 	if err != nil {
 		h.log.Error("patching: could not resolve the host policy for approval", "validation_run_id", validationID, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to check who may approve this run"})
@@ -854,7 +881,8 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 			by = &approver
 		}
 		h.auditApproval(r, by, false, map[string]any{"validation_run_id": validationID, "host_id": valRun.HostID, "patch_type": valRun.PatchType,
-			"four_eyes": fourEyes, "requested_by": approver, "error": "the approver requested this run"})
+			"four_eyes": fourEyes, "requested_by": approver, "requested_by_username": valRun.RequestedByUsernameSnapshot,
+			"error": "the approver requested this run"})
 		JSON(w, http.StatusForbidden, map[string]string{
 			"error": "This host's policy needs a second person to approve: you requested this run, so someone else must approve it",
 			"code":  "approver_is_requester",
@@ -1042,6 +1070,25 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		deadline := runAt.Add(waitAfterDue)
 		approveOpts.DispatchDeadline = &deadline
 	}
+	auditMeta := map[string]any{"validation_run_id": validationID, "patch_run_id": newRunID, "host_id": valRun.HostID, "patch_type": valRun.PatchType, "four_eyes": fourEyes}
+	if req := runRequester(valRun); req != nil {
+		auditMeta["requested_by"] = *req
+		if valRun.RequestedByUsernameSnapshot != nil {
+			auditMeta["requested_by_username"] = *valRun.RequestedByUsernameSnapshot
+		}
+	}
+	if policyID != nil {
+		auditMeta["policy_id"] = *policyID
+	}
+	if policyNamePtr != nil {
+		auditMeta["policy_name"] = *policyNamePtr
+	}
+	approveOpts.ApprovalRequired = valRun.ApprovalRequiredByPolicy
+	approveOpts.Requester = runRequester(valRun)
+	if h.audit != nil {
+		entry := newAuditEntry(r, auditEventPatchRunApproved, approver, "", true, auditMeta)
+		approveOpts.Audit = &entry
+	}
 	if err := h.patchRuns.ApproveAndCreateRun(r.Context(), validationID, approvedBy, newRunID, valRun.HostID, jobID, valRun.PatchType, pkgName, pkgNames, valRun.TriggeredByUserID, schedAt, policyID, policyNamePtr, policySnap, approveOpts); err != nil {
 		switch {
 		case errors.Is(err, store.ErrValidationNotApprovable):
@@ -1058,16 +1105,6 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	enqueueOpts := []asynq.Option{}
 	if delayMs > 0 {
 		enqueueOpts = append(enqueueOpts, asynq.ProcessIn(time.Duration(delayMs)*time.Millisecond))
-	}
-	auditMeta := map[string]any{"validation_run_id": validationID, "patch_run_id": newRunID, "host_id": valRun.HostID, "patch_type": valRun.PatchType, "four_eyes": fourEyes}
-	if valRun.TriggeredByUserID != nil {
-		auditMeta["requested_by"] = *valRun.TriggeredByUserID
-	}
-	if policyID != nil {
-		auditMeta["policy_id"] = *policyID
-	}
-	if policyNamePtr != nil {
-		auditMeta["policy_name"] = *policyNamePtr
 	}
 	if _, err := h.queueClient.Enqueue(task, enqueueOpts...); err != nil {
 		h.log.Error("patching: enqueue approve error", "error", err)
@@ -1109,7 +1146,6 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.auditApproval(r, approvedBy, true, auditMeta)
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message":           msg,
 		"patch_run_id":      newRunID,
@@ -1118,7 +1154,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// auditApproval records an approval; it runs after the run was committed, so a cancelled request still records it.
+// auditApproval records an approval that never committed; ApproveAndCreateRun writes the successful one itself.
 func (h *PatchingHandler) auditApproval(r *http.Request, approvedBy *string, success bool, meta map[string]any) {
 	if h.audit == nil {
 		return
@@ -1352,14 +1388,20 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if out.PendingApproval {
-		JSON(w, http.StatusOK, map[string]interface{}{
+		resp := map[string]interface{}{
 			"message":          "Submitted for approval",
 			"patch_run_id":     out.PatchRunID,
 			"job_id":           out.JobID,
 			"run_at":           out.RunAt.UTC().Format(time.RFC3339),
 			"queued":           false,
 			"pending_approval": true,
-		})
+			"status":           out.Status,
+		}
+		if out.FourEyes != "" {
+			resp["four_eyes"] = out.FourEyes
+			resp["message"] = "This host's policy needs a second person to approve, so the run is waiting for approval"
+		}
+		JSON(w, http.StatusOK, resp)
 		return
 	}
 	msg := "Patch queued"
@@ -1467,7 +1509,11 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(e)})
 			continue
 		}
-		created = append(created, map[string]string{"host_id": id, "patch_run_id": out.PatchRunID, "status": out.Status, "run_at": out.RunAt.UTC().Format(time.RFC3339)})
+		row := map[string]string{"host_id": id, "patch_run_id": out.PatchRunID, "status": out.Status, "run_at": out.RunAt.UTC().Format(time.RFC3339)}
+		if out.FourEyes != "" {
+			row["four_eyes"] = out.FourEyes
+		}
+		created = append(created, row)
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"batch_id": batchID,
@@ -1560,6 +1606,8 @@ type triggerOutcome struct {
 	Delayed         bool
 	PendingApproval bool
 	Status          string
+	// FourEyes is "approval_required" when the host's policy turned the run into one awaiting approval.
+	FourEyes string
 }
 
 func serverRunError(msg string) *runRequestError {
@@ -1666,6 +1714,19 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		createOpts.RunOptions = origin.fixed.runOptions
 		createOpts.PackageVersions = origin.fixed.packageVersions
 	}
+	fourEyes := ""
+	if origin.by != nil && *origin.by != "" {
+		must, err := h.approverMustDiffer(ctx, host.ID)
+		if err != nil {
+			h.log.Error("patching: could not resolve the host policy for approval", "host_id", host.ID, "error", err)
+			return nil, serverRunError("Failed to check whether this run needs approval")
+		}
+		createOpts.ApprovalRequired = &must
+		if must && !body.DryRun {
+			body.PendingApproval = true
+			fourEyes = fourEyesApprovalRequired
+		}
+	}
 
 	var policy *db.PatchPolicy
 	var runAt time.Time
@@ -1753,7 +1814,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		h.log.Error("patching: create run error", "error", err)
 		return nil, serverRunError("Failed to create patch run")
 	}
-	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status}
+	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status, FourEyes: fourEyes}
 	if body.PendingApproval {
 		return out, nil
 	}

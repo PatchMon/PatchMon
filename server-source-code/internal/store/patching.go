@@ -670,6 +670,12 @@ type CreateRunOpts struct {
 	RunOptions []byte
 	// PackageVersions pins a selected-package run to these versions, name to version.
 	PackageVersions []byte
+	// ApprovalRequired pins approval.approver_must_differ as it was when the run was created.
+	ApprovalRequired *bool
+	// Requester is the requester snapshot; nil records triggeredByUserID.
+	Requester *string
+	// Audit, for ApproveAndCreateRun, is written in the same transaction as the approval.
+	Audit *AuditEntry
 }
 
 // Reasons a run's options were not sent to the agent.
@@ -869,6 +875,11 @@ func (s *PatchRunsStore) ApproveAndCreateRun(ctx context.Context, validationRunI
 	if err := insertPatchRunItems(ctx, q, params.ID, hostID, runOpts.Items); err != nil {
 		return err
 	}
+	if runOpts.Audit != nil {
+		if err := insertAuditLog(ctx, q, *runOpts.Audit); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 
@@ -902,7 +913,13 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var deadline *time.Time
 	var runOptions []byte
 	var packageVersions []byte
+	var approvalRequired *bool
+	requester := triggeredByUserID
 	if opts != nil {
+		approvalRequired = opts.ApprovalRequired
+		if opts.Requester != nil {
+			requester = opts.Requester
+		}
 		if opts.RebootPolicy != "" {
 			rebootPolicy = opts.RebootPolicy
 		}
@@ -917,30 +934,32 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		includeApps = opts.WindowsIncludeApps
 	}
 	return db.CreatePatchRunParams{
-		ID:                    id,
-		HostID:                hostID,
-		JobID:                 jobID,
-		PatchType:             patchType,
-		PackageName:           packageName,
-		PackageNames:          pkgNames,
-		Status:                status,
-		ShellOutput:           "",
-		TriggeredByUserID:     triggeredByUserID,
-		DryRun:                dryRun,
-		ScheduledAt:           pgtime.FromPtr(scheduledAt),
-		PolicyID:              policyID,
-		PolicyName:            policyName,
-		PolicySnapshot:        policySnapshot,
-		ValidationRunID:       validationRunID,
-		ApprovedByUserID:      approvedByUserID,
-		WindowsIncludeUpdates: includeUpdates,
-		WindowsIncludeApps:    includeApps,
-		MacosScope:            macOSScope,
-		RebootPolicy:          rebootPolicy,
-		BatchID:               batchID,
-		DispatchDeadline:      pgtime.FromPtr(deadline),
-		RunOptions:            runOptions,
-		PackageVersions:       packageVersions,
+		ID:                        id,
+		HostID:                    hostID,
+		JobID:                     jobID,
+		PatchType:                 patchType,
+		PackageName:               packageName,
+		PackageNames:              pkgNames,
+		Status:                    status,
+		ShellOutput:               "",
+		TriggeredByUserID:         triggeredByUserID,
+		DryRun:                    dryRun,
+		ScheduledAt:               pgtime.FromPtr(scheduledAt),
+		PolicyID:                  policyID,
+		PolicyName:                policyName,
+		PolicySnapshot:            policySnapshot,
+		ValidationRunID:           validationRunID,
+		ApprovedByUserID:          approvedByUserID,
+		WindowsIncludeUpdates:     includeUpdates,
+		WindowsIncludeApps:        includeApps,
+		MacosScope:                macOSScope,
+		RebootPolicy:              rebootPolicy,
+		BatchID:                   batchID,
+		DispatchDeadline:          pgtime.FromPtr(deadline),
+		RunOptions:                runOptions,
+		PackageVersions:           packageVersions,
+		ApprovalRequiredByPolicy:  approvalRequired,
+		RequestedByUserIDSnapshot: requester,
 	}, nil
 }
 

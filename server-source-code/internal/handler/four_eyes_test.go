@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
@@ -170,5 +171,220 @@ func TestFourEyesFollowsTheRequestsContext(t *testing.T) {
 	relaxedRun := f.run(relaxed, hostRelaxed, &alice)
 	if code, body := f.approve(relaxed, relaxedRun, alice); code != http.StatusOK {
 		t.Fatalf("another context's policy must not apply: %d %s", code, body)
+	}
+}
+
+func fourEyesCtx(d *database.DB, user string, params map[string]string) context.Context {
+	rc := chi.NewRouteContext()
+	for k, v := range params {
+		rc.URLParams.Add(k, v)
+	}
+	return context.WithValue(context.WithValue(context.WithValue(hostctx.WithDB(context.Background(), d), chi.RouteCtxKey, rc), middleware.UserRoleKey, "superadmin"), middleware.UserIDKey, user)
+}
+
+func runStatus(t *testing.T, d *database.DB, id string) (string, *bool, *string, *string) {
+	t.Helper()
+	var status string
+	var pinned *bool
+	var snapID, snapName *string
+	if err := d.RawQueryRow(context.Background(), `SELECT status, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot FROM patch_runs WHERE id = $1`, id).
+		Scan(&status, &pinned, &snapID, &snapName); err != nil {
+		t.Fatal(err)
+	}
+	return status, pinned, snapID, snapName
+}
+
+func TestAFourEyesHostNeverPatchesWithoutApproval(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, true, alice)
+	f := newFourEyesFixture(t, d)
+	trigger := func(body map[string]any) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		rec := httptest.NewRecorder()
+		f.h.Trigger(rec, httptest.NewRequest(http.MethodPost, "/patching/trigger", strings.NewReader(string(b))).WithContext(fourEyesCtx(d, alice, nil)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("trigger %v: %d %s", body, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+	for _, extra := range []map[string]any{{}, {"schedule_override": "immediate"}} {
+		body := map[string]any{"host_id": insertBulkTestHost(t, d, "apt"), "patch_type": "patch_all"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		out := trigger(body)
+		id, _ := out["patch_run_id"].(string)
+		status, pinned, snapID, snapName := runStatus(t, d, id)
+		if status != "pending_approval" || out["four_eyes"] != "approval_required" || out["status"] != "pending_approval" || out["queued"] != false {
+			t.Fatalf("%v: run %s, response %v", extra, status, out)
+		}
+		if pinned == nil || !*pinned || snapID == nil || *snapID != alice || snapName == nil || *snapName != alice {
+			t.Fatalf("the requirement and requester are pinned on the run: %v %v %v", pinned, snapID, snapName)
+		}
+		if code, _ := f.approve(d, id, alice); code != http.StatusForbidden {
+			t.Fatalf("the requester still cannot approve it: %d", code)
+		}
+	}
+	dry := trigger(map[string]any{"host_id": insertBulkTestHost(t, d, "apt"), "patch_type": "patch_package", "package_name": "openssl", "dry_run": true})
+	if dryID, _ := dry["patch_run_id"].(string); dry["four_eyes"] != nil {
+		t.Fatalf("a dry run is unchanged: %v", dry)
+	} else if status, pinned, _, _ := runStatus(t, d, dryID); status != "pending_validation" || pinned == nil || !*pinned {
+		t.Fatalf("dry run %s pinned %v", status, pinned)
+	}
+
+	hosts := []string{insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt")}
+	b, _ := json.Marshal(map[string]any{"host_ids": hosts, "patch_type": "patch_all", "schedule_override": "immediate"})
+	rec := httptest.NewRecorder()
+	f.h.TriggerBulk(rec, httptest.NewRequest(http.MethodPost, "/patching/trigger/bulk", strings.NewReader(string(b))).WithContext(fourEyesCtx(d, alice, nil)))
+	var bulk struct {
+		Created []map[string]string `json:"created"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &bulk) != nil || len(bulk.Created) != 2 {
+		t.Fatalf("bulk: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, c := range bulk.Created {
+		if status, _, _, _ := runStatus(t, d, c["patch_run_id"]); status != "pending_approval" || c["four_eyes"] != "approval_required" || c["status"] != "pending_approval" {
+			t.Errorf("bulk run %v is %s", c, status)
+		}
+	}
+
+	off := fourEyesDB(t, false, alice)
+	g := newFourEyesFixture(t, off)
+	b, _ = json.Marshal(map[string]any{"host_id": insertBulkTestHost(t, off, "apt"), "patch_type": "patch_all"})
+	rec = httptest.NewRecorder()
+	g.h.Trigger(rec, httptest.NewRequest(http.MethodPost, "/patching/trigger", strings.NewReader(string(b))).WithContext(fourEyesCtx(off, alice, nil)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"queued":true`) || strings.Contains(rec.Body.String(), "four_eyes") {
+		t.Fatalf("without four-eyes a trigger queues as before: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestLooseningFourEyesNeverReachesARunInFlight(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, true, alice)
+	f := newFourEyesFixture(t, d)
+	p := &hostctx.DBResolver{Default: d}
+	ph := NewPoliciesHandler(store.NewPoliciesStore(p), policy.NewResolver(store.NewPoliciesStore(p)), store.NewAuditLogsStore(p)).WithPermissions(store.NewPermissionsStore(p))
+	host := insertBulkTestHost(t, d, "apt")
+	b, _ := json.Marshal(map[string]any{"host_id": host, "patch_type": "patch_all"})
+	rec := httptest.NewRecorder()
+	f.h.Trigger(rec, httptest.NewRequest(http.MethodPost, "/patching/trigger", strings.NewReader(string(b))).WithContext(fourEyesCtx(d, alice, nil)))
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	run, _ := out["patch_run_id"].(string)
+
+	rec = httptest.NewRecorder()
+	ph.PutOverride(rec, httptest.NewRequest(http.MethodPut, "/hosts/"+host+"/policy-override", strings.NewReader(`{"settings":{"version":1,"approval":{"approver_must_differ":false}}}`)).
+		WithContext(fourEyesCtx(d, alice, map[string]string{"hostId": host})))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"override_cannot_loosen_approval"`) {
+		t.Fatalf("an override turning four-eyes off: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	ph.PutOverride(rec, httptest.NewRequest(http.MethodPut, "/hosts/"+host+"/policy-override", strings.NewReader(`{"settings":{"version":1,"approval":{"approver_must_differ":true}}}`)).
+		WithContext(fourEyesCtx(d, alice, map[string]string{"hostId": host})))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("an override may tighten: %d %s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := d.Exec(context.Background(), `UPDATE policies SET settings = settings || '{"approval":{"approver_must_differ":false}}'::jsonb WHERE is_default`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(context.Background(), `DELETE FROM host_policy_overrides WHERE host_id = $1`, host); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.approve(d, run, alice); code != http.StatusForbidden {
+		t.Fatalf("turning four-eyes off later must not let the requester approve a run already waiting: %d", code)
+	}
+}
+
+func TestADeletedRequesterIsStillTheRequester(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, true, alice, bob)
+	f := newFourEyesFixture(t, d)
+	run := f.run(d, insertBulkTestHost(t, d, "apt"), &alice)
+	if _, err := d.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, alice); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.approve(d, run, bob); code != http.StatusOK {
+		t.Fatalf("approve: %d %s", code, body)
+	}
+	if rows := auditRows(t, d, run); len(rows) != 1 || rows[0]["four_eyes"] != "passed" || rows[0]["requested_by"] != alice {
+		t.Fatalf("the snapshot keeps the run human-requested: %+v", rows)
+	}
+}
+
+func TestParallelApprovalsCreateOneRunApprovedByTheSecondUser(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, true, alice, bob)
+	f := newFourEyesFixture(t, d)
+	run := f.run(d, insertBulkTestHost(t, d, "apt"), &alice)
+	var wg sync.WaitGroup
+	for i := range 20 {
+		u := alice
+		if i%2 == 1 {
+			u = bob
+		}
+		wg.Go(func() { f.approve(d, run, u) })
+	}
+	wg.Wait()
+	var created int
+	var approvedBy *string
+	if err := d.RawQueryRow(context.Background(), `SELECT (SELECT count(*) FROM patch_runs WHERE validation_run_id = $1), approved_by_user_id FROM patch_runs WHERE id = $1`, run).Scan(&created, &approvedBy); err != nil {
+		t.Fatal(err)
+	}
+	if created != 1 || approvedBy == nil || *approvedBy != bob {
+		t.Fatalf("created %d, approved by %v", created, approvedBy)
+	}
+	if n := len(auditRows(t, d, run)); n < 1 {
+		t.Fatal("no audit")
+	}
+}
+
+func TestAnUnreadableOverrideFailsClosed(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, true, alice)
+	f := newFourEyesFixture(t, d)
+	host := insertBulkTestHost(t, d, "apt")
+	run := f.run(d, host, &alice)
+	if _, err := d.Exec(context.Background(), `INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, '{"version":1,"approval":{"approver_must_differ":"no"}}')`, host); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.approve(d, run, alice); code == http.StatusOK {
+		t.Fatal("an override that does not parse must not let the requester approve")
+	}
+}
+
+func TestMovingTheHostOutOfAFourEyesGroupKeepsItsRunPinned(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, false, alice)
+	f := newFourEyesFixture(t, d)
+	host := insertBulkTestHost(t, d, "apt")
+	ctx := context.Background()
+	for _, q := range []string{
+		`INSERT INTO host_groups (id, name, updated_at) VALUES ('strict', 'strict', NOW())`,
+		`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', '` + host + `', 'strict')`,
+		`INSERT INTO policies (id, name, settings) VALUES ('p-strict', 'strict', '{"version":1,"approval":{"approver_must_differ":true}}')`,
+		`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('p-strict', 'group', 'strict')`,
+	} {
+		if _, err := d.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := json.Marshal(map[string]any{"host_id": host, "patch_type": "patch_all"})
+	rec := httptest.NewRecorder()
+	f.h.Trigger(rec, httptest.NewRequest(http.MethodPost, "/patching/trigger", strings.NewReader(string(b))).WithContext(fourEyesCtx(d, alice, nil)))
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	run, _ := out["patch_run_id"].(string)
+	if out["four_eyes"] != "approval_required" {
+		t.Fatalf("trigger in the strict group: %s", rec.Body.String())
+	}
+	if _, err := d.Exec(ctx, `DELETE FROM host_group_memberships WHERE host_id = $1`, host); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.approve(d, run, alice); code != http.StatusForbidden {
+		t.Fatalf("leaving the group must not let the requester approve: %d", code)
 	}
 }

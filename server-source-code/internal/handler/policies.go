@@ -772,6 +772,21 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, errs)
 		return
 	}
+	if a := s.Approval; a != nil && a.ApproverMustDiffer != nil && !*a.ApproverMustDiffer && h.resolver != nil {
+		inherited, err := h.resolver.InheritedForHost(r.Context(), hostID)
+		if err != nil && !errors.Is(err, policy.ErrHostNotFound) {
+			h.writeStoreError(w, err)
+			return
+		}
+		if inherited != nil && inherited.Approval.ApproverMustDiffer {
+			JSON(w, http.StatusBadRequest, map[string]any{
+				"error":  "A host override can require a second approver but cannot turn it off where its policy requires one",
+				"code":   "override_cannot_loosen_approval",
+				"fields": []policy.FieldError{{Field: "settings.approval.approver_must_differ", Message: "cannot be false while the inherited policy sets it to true"}},
+			})
+			return
+		}
+	}
 	raw, err := s.Marshal()
 	if err != nil {
 		writeValidation(w, []policy.FieldError{{Field: "settings", Message: err.Error()}})

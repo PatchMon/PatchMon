@@ -140,6 +140,15 @@ func (r *Resolver) policyLayer(ctx context.Context, id string, src Source) (*lay
 // ForHost returns the effective policy for hostID. Each field comes from the first layer that
 // sets it: the host override, the winning assigned policy, the default policy, then a built-in.
 func (r *Resolver) ForHost(ctx context.Context, hostID string) (*Effective, error) {
+	return r.forHost(ctx, hostID, true)
+}
+
+// InheritedForHost resolves hostID as if it had no override: what the override would inherit.
+func (r *Resolver) InheritedForHost(ctx context.Context, hostID string) (*Effective, error) {
+	return r.forHost(ctx, hostID, false)
+}
+
+func (r *Resolver) forHost(ctx context.Context, hostID string, withOverride bool) (*Effective, error) {
 	perms, found, err := r.store.HostAgentPermissions(ctx, hostID)
 	if err != nil {
 		return nil, err
@@ -149,14 +158,18 @@ func (r *Resolver) ForHost(ctx context.Context, hostID string) (*Effective, erro
 	}
 
 	var layers []*layer
-	if ov, err := r.store.HostOverride(ctx, hostID); err != nil {
-		return nil, err
-	} else if ov != nil {
-		s, err := Parse(ov.Settings)
+	if withOverride {
+		ov, err := r.store.HostOverride(ctx, hostID)
 		if err != nil {
-			return nil, fmt.Errorf("host override: %w", err)
+			return nil, err
 		}
-		layers = append(layers, &layer{src: Source{Kind: SourceHost}, s: &s})
+		if ov != nil {
+			s, err := Parse(ov.Settings)
+			if err != nil {
+				return nil, fmt.Errorf("host override: %w", err)
+			}
+			layers = append(layers, &layer{src: Source{Kind: SourceHost}, s: &s})
+		}
 	}
 	if a, err := r.store.AssignedPolicyForHost(ctx, hostID); err != nil {
 		return nil, err
@@ -246,6 +259,12 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	opt(f, "schedule.weekday", &e.Schedule.Weekday, func(s *Settings) *int32 { return s.schedule().Weekday })
 	opt(f, "schedule.offset_days", &e.Schedule.OffsetDays, func(s *Settings) *int32 { return s.schedule().OffsetDays })
 	val(f, "approval.approver_must_differ", &e.Approval.ApproverMustDiffer, false, func(s *Settings) *bool { return s.approval().ApproverMustDiffer })
+	if !e.Approval.ApproverMustDiffer && e.Sources["approval.approver_must_differ"].Kind == SourceHost && e.Sources["approval.approver_must_differ"].PolicyID == "" && len(layers) > 1 {
+		inherited := fields{e: e, layers: layers[1:], builtin: builtin}
+		if v, src := first(inherited, func(s *Settings) *bool { return s.approval().ApproverMustDiffer }); v != nil && *v {
+			e.Approval.ApproverMustDiffer, e.Sources["approval.approver_must_differ"] = true, src
+		}
+	}
 
 	val(f, "reboot.reboot_policy", &e.Reboot.RebootPolicy, "never", func(s *Settings) *string { return s.reboot().RebootPolicy })
 	val(f, "reboot.wait_minutes", &e.Reboot.WaitMinutes, 0, func(s *Settings) *int32 { return s.reboot().WaitMinutes })
