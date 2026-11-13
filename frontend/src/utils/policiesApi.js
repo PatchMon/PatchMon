@@ -190,13 +190,18 @@ export const cyclePath = (error) => {
 	return Array.isArray(cycle) ? cycle : [];
 };
 
+const hostCount = (n) => `${n} ${n === 1 ? "host" : "hosts"}`;
+
+const alreadyNote = (n) =>
+	n > 0 ? ` ${n} ${n === 1 ? "was" : "were"} already being applied.` : "";
+
 export const applyResultMessage = (result) => {
 	const hosts = result?.hosts ?? 0;
-	const noun = hosts === 1 ? "host" : "hosts";
+	const already = result?.hosts_already_queued ?? 0;
 	if (result?.status === 207) {
 		return {
 			kind: "warning",
-			text: `Only part of the apply could be queued: ${result.hosts_enqueued ?? 0} of ${hosts} ${noun}. Apply again to retry the rest.`,
+			text: `Only part of the apply could be queued: ${result.hosts_enqueued ?? 0} of ${hostCount(hosts)}.${alreadyNote(already)} Apply again to retry the rest.`,
 		};
 	}
 	if (hosts === 0) {
@@ -205,9 +210,15 @@ export const applyResultMessage = (result) => {
 			text: "No hosts of this policy have changes waiting.",
 		};
 	}
+	if (already >= hosts) {
+		return {
+			kind: "info",
+			text: `All ${hostCount(hosts)} were already being applied.`,
+		};
+	}
 	return {
 		kind: "success",
-		text: `Applying to ${hosts} ${noun}. Connected agents get the change now; offline agents get it at their next check-in.`,
+		text: `Applying to ${hostCount(hosts - already)}. Connected agents get the change now; offline agents get it at their next check-in.${alreadyNote(already)}`,
 	};
 };
 

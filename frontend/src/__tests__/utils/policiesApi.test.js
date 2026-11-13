@@ -160,6 +160,35 @@ describe("applyResultMessage", () => {
 		});
 	});
 
+	it("says how many hosts were already being applied", () => {
+		expect(
+			applyResultMessage({ status: 202, hosts: 10, hosts_already_queued: 3 })
+				.text,
+		).toBe(
+			"Applying to 7 hosts. Connected agents get the change now; offline agents get it at their next check-in. 3 were already being applied.",
+		);
+		expect(
+			applyResultMessage({ status: 202, hosts: 1, hosts_already_queued: 0 })
+				.text,
+		).not.toMatch(/already/);
+		expect(
+			applyResultMessage({ status: 202, hosts: 4, hosts_already_queued: 4 }),
+		).toEqual({
+			kind: "info",
+			text: "All 4 hosts were already being applied.",
+		});
+		expect(
+			applyResultMessage({
+				status: 207,
+				hosts: 10,
+				hosts_enqueued: 4,
+				hosts_already_queued: 1,
+			}).text,
+		).toBe(
+			"Only part of the apply could be queued: 4 of 10 hosts. 1 was already being applied. Apply again to retry the rest.",
+		);
+	});
+
 	it("handles a policy with nothing waiting", () => {
 		expect(applyResultMessage({ status: 202, hosts: 0 }).kind).toBe("info");
 	});
