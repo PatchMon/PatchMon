@@ -97,6 +97,7 @@ export const useSectionNav = (ids) => {
 		});
 		const stop = () => {
 			observer.disconnect();
+			held.current.until = 0;
 			clearTimeout(timer);
 			for (const t of USER_INPUT) window.removeEventListener(t, stop);
 			settling.current = null;

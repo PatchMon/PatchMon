@@ -149,13 +149,27 @@ const PolicyEditor = ({ id }) => {
 	});
 	const { active, goTo } = useSectionNav(entries.map((e) => e.id));
 
+	const entryKeys = entries.map((e) => e.key).join("|");
+	// biome-ignore lint/correctness/useExhaustiveDependencies: entryKeys stands for entries
 	useEffect(() => {
 		if (!policy || jumped.current) return;
-		jumped.current = true;
-		const key = sectionFromLink(urlTab, window.location.hash, PREFIX, entries);
-		if (key)
+		const key = sectionFromLink(
+			urlTab,
+			window.location.hash,
+			PREFIX,
+			navEntries({ prefix: PREFIX, showWindow: true }),
+		);
+		if (!key) {
+			jumped.current = true;
+			return;
+		}
+		if (entries.some((e) => e.key === key)) {
+			jumped.current = true;
 			requestAnimationFrame(() => goTo(`${PREFIX}${key}`, { settle: true }));
-	}, [policy, urlTab, goTo, entries]);
+		} else if (inheritedReady) {
+			jumped.current = true;
+		}
+	}, [policy, urlTab, goTo, entryKeys, inheritedReady]);
 	const unchanged =
 		!dirty ||
 		!policy ||

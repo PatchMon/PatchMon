@@ -56,22 +56,6 @@ export const COMPLIANCE_MODE_OPTIONS = [
 	{ value: "off", label: "Off" },
 ];
 
-export const BUILT_IN = {
-	"schedule.trigger": "Manual only",
-	"schedule.scope": "All updates",
-	"schedule.approval": "Run automatically",
-	"schedule.max_concurrent": "5",
-	"schedule.stagger_seconds": "0",
-	"schedule.window_minutes": "60",
-	"schedule.timezone": "organisation time zone",
-	"reboot.reboot_policy": "Never",
-	"reboot.wait_minutes": "2 hours",
-	"run_options.autoremove": "Off",
-	"run_options.purge": "Off",
-	"run_options.clean_cache": "Off",
-	"approval.approver_must_differ": "Off",
-};
-
 export const emptySettings = () => ({ version: SETTINGS_VERSION });
 
 const isEmptyValue = (v) =>
