@@ -1,6 +1,6 @@
 import {
+	keepPreviousData,
 	useMutation,
-	useQueries,
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
@@ -10,7 +10,6 @@ import { Link } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import {
-	groupHostsAPI,
 	policiesAPI,
 	policyKeys,
 	refusalMessage,
@@ -20,6 +19,7 @@ import { invalidateHostScope } from "../../utils/queryScopes";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
+import Pager, { PAGE_SIZE } from "./Pager";
 import { TargetChip, TargetPicker, useTargetNames } from "./targets";
 
 export const refusalWithHosts = (err, hostName, fallback) => {
@@ -35,46 +35,21 @@ export const refusalWithHosts = (err, hostName, fallback) => {
 	return `${base} Hosts affected: ${names}${more}.`;
 };
 
-export const PreviewHostsModal = ({ isOpen, onClose, policy, assignments }) => {
+export const PreviewHostsModal = ({ isOpen, onClose, policy }) => {
 	const panelRef = useRef(null);
 	const titleId = useId();
-	const { hostName } = useTargetNames();
+	const [offset, setOffset] = useState(0);
 	useDialogFocus(panelRef, { isOpen, onClose });
-	const groupTargets = (assignments || []).filter(
-		(a) => a.target_type === "group",
-	);
-	const groupQueries = useQueries({
-		queries: groupTargets.map((a) => ({
-			queryKey: policyKeys.groupHosts(a.target_id),
-			queryFn: () => groupHostsAPI.list(a.target_id),
-			enabled: isOpen,
-		})),
+	const { data, isLoading, isFetching, error } = useQuery({
+		queryKey: policyKeys.hosts(policy?.id, offset),
+		queryFn: () =>
+			policiesAPI.governedHosts(policy.id, { limit: PAGE_SIZE, offset }),
+		enabled: isOpen && Boolean(policy?.id),
+		placeholderData: keepPreviousData,
 	});
 	if (!isOpen) return null;
-
-	const loading = groupQueries.some((q) => q.isLoading);
-	const hosts = new Map();
-	for (const a of assignments || []) {
-		if (a.target_type === "host") {
-			hosts.set(a.target_id, {
-				id: a.target_id,
-				name: a.target_name || hostName(a.target_id),
-				via: ["Assigned directly"],
-			});
-		}
-	}
-	groupTargets.forEach((a, i) => {
-		for (const h of groupQueries[i]?.data || []) {
-			const entry = hosts.get(h.id) || {
-				id: h.id,
-				name: h.friendly_name || h.hostname || h.id,
-				via: [],
-			};
-			entry.via.push(`Group ${a.target_name || ""}`.trim());
-			hosts.set(h.id, entry);
-		}
-	});
-	const list = [...hosts.values()].sort((a, b) => a.name.localeCompare(b.name));
+	const hosts = data?.hosts ?? [];
+	const total = data?.total ?? 0;
 
 	return (
 		<ModalPortal>
@@ -100,6 +75,9 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy, assignments }) => {
 						>
 							<Users className="h-5 w-5 text-primary-600" />
 							Affected hosts
+							{isFetching && !isLoading && (
+								<RefreshCw className="h-4 w-4 animate-spin text-secondary-400" />
+							)}
 						</h3>
 						<button
 							type="button"
@@ -111,33 +89,26 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy, assignments }) => {
 						</button>
 					</div>
 					<div className="px-6 py-4 flex-1 overflow-y-auto space-y-3">
-						{policy?.is_default ? (
-							<p className="text-sm text-secondary-700 dark:text-secondary-200">
-								The Default policy covers every host that no other policy
-								covers, and supplies any setting the winning policy leaves
-								unset.
-							</p>
-						) : (
-							<p className="text-sm text-secondary-600 dark:text-secondary-300">
-								Hosts this policy is assigned to, directly or through a group. A
-								host in several groups follows the policy with the lowest
-								priority number, so a host listed here can follow a policy
-								higher in the list instead.
-							</p>
-						)}
-						{loading && (
+						<p className="text-sm text-secondary-600 dark:text-secondary-300">
+							{policy?.is_default
+								? "Hosts no other policy covers. The Default policy also fills in what other policies leave unset."
+								: "Hosts whose policy this is, after precedence is worked out."}
+						</p>
+						{isLoading ? (
 							<div className="flex items-center justify-center h-24">
 								<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 							</div>
-						)}
-						{!loading && !policy?.is_default && list.length === 0 && (
-							<p className="text-sm text-secondary-500 dark:text-white">
-								No hosts yet. Assign a group or a host first.
+						) : error ? (
+							<p className="text-sm text-danger-600 dark:text-danger-400">
+								{refusalMessage(error, "Could not load the hosts")}
 							</p>
-						)}
-						{!loading && list.length > 0 && (
+						) : hosts.length === 0 ? (
+							<p className="text-sm text-secondary-500 dark:text-white">
+								No hosts follow this policy.
+							</p>
+						) : (
 							<ul className="divide-y divide-secondary-200 dark:divide-secondary-600 rounded-md border border-secondary-200 dark:border-secondary-600">
-								{list.map((h) => (
+								{hosts.map((h) => (
 									<li
 										key={h.id}
 										className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-3 py-2"
@@ -146,20 +117,21 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy, assignments }) => {
 											to={`/hosts/${h.id}`}
 											className="text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline"
 										>
-											{h.name}
+											{h.friendly_name || h.id}
 										</Link>
 										<span className="text-xs text-secondary-500 dark:text-secondary-300">
-											{h.via.join(", ")}
+											{viaText(h)}
 										</span>
 									</li>
 								))}
 							</ul>
 						)}
-						{!loading && list.length > 0 && (
-							<p className="text-xs text-secondary-500 dark:text-secondary-300">
-								{list.length} {list.length === 1 ? "host" : "hosts"}
-							</p>
-						)}
+						<Pager
+							offset={offset}
+							total={total}
+							onChange={setOffset}
+							noun={total === 1 ? "host" : "hosts"}
+						/>
 					</div>
 					<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end flex-shrink-0">
 						<button
@@ -174,6 +146,14 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy, assignments }) => {
 			</div>
 		</ModalPortal>
 	);
+};
+
+export const viaText = (row) => {
+	if (row?.via === "group")
+		return row.group_name ? `Group ${row.group_name}` : "Group assignment";
+	if (row?.via === "host") return "Assigned to the host";
+	if (row?.via === "default") return "Default policy";
+	return row?.reason || "";
 };
 
 const AssignmentsPanel = ({ policy, canWrite }) => {
@@ -253,7 +233,6 @@ const AssignmentsPanel = ({ policy, canWrite }) => {
 					isOpen={preview}
 					onClose={() => setPreview(false)}
 					policy={policy}
-					assignments={[]}
 				/>
 			</section>
 		);
@@ -368,7 +347,6 @@ const AssignmentsPanel = ({ policy, canWrite }) => {
 				isOpen={preview}
 				onClose={() => setPreview(false)}
 				policy={policy}
-				assignments={assignments}
 			/>
 		</section>
 	);

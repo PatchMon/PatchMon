@@ -14,7 +14,8 @@ export const policyKeys = {
 	override: (hostId) => ["policies", "override", hostId],
 	effective: (hostId) => ["policies", "effective", hostId],
 	coordination: ["coordination-rules"],
-	groupHosts: (groupId) => ["policies", "group-hosts", groupId],
+	hosts: (id, offset) => ["policies", "hosts", id, offset],
+	overrides: (offset) => ["policies", "overrides", offset],
 };
 
 export const policiesAPI = {
@@ -51,6 +52,10 @@ export const policiesAPI = {
 		api
 			.get(`/policies/${enc(id)}/rollouts`)
 			.then((res) => res.data?.rollouts ?? []),
+	governedHosts: (id, { limit = 50, offset = 0 } = {}) =>
+		api
+			.get(`/policies/${enc(id)}/hosts`, { params: { limit, offset } })
+			.then((res) => res.data),
 	applyPending: (id) =>
 		api.post(`/policies/${enc(id)}/apply-pending`).then((res) => ({
 			status: res.status,
@@ -97,6 +102,10 @@ export const policyOverridesAPI = {
 	delete: (hostId) => api.delete(`/hosts/${enc(hostId)}/policy-override`),
 	effective: (hostId) =>
 		api.get(`/hosts/${enc(hostId)}/effective-policy`).then((res) => res.data),
+	list: ({ limit = 50, offset = 0 } = {}) =>
+		api
+			.get("/policy-overrides", { params: { limit, offset } })
+			.then((res) => res.data),
 	applyPending: (hostId) =>
 		api
 			.post(`/hosts/${enc(hostId)}/integrations/apply-pending-config`)
@@ -111,11 +120,6 @@ export const coordinationAPI = {
 	update: (id, body) =>
 		api.put(`/coordination-rules/${enc(id)}`, body).then((res) => res.data),
 	delete: (id) => api.delete(`/coordination-rules/${enc(id)}`),
-};
-
-export const groupHostsAPI = {
-	list: (groupId) =>
-		api.get(`/host-groups/${enc(groupId)}/hosts`).then((res) => res.data ?? []),
 };
 
 export const apiErrorCode = (error) => error?.response?.data?.code ?? null;
@@ -205,4 +209,14 @@ export const applyResultMessage = (result) => {
 		kind: "success",
 		text: `Applying to ${hosts} ${noun}. Connected agents get the change now; offline agents get it at their next check-in.`,
 	};
+};
+
+export const pendingSummary = (p) => {
+	const pending = p?.pending_hosts ?? 0;
+	const requested = p?.pending_requested ?? 0;
+	const hosts = `${pending} ${pending === 1 ? "host has" : "hosts have"} integration changes waiting`;
+	if (requested === 0) return `${hosts}.`;
+	if (requested >= pending)
+		return `${hosts}. All are already applied and go to their agents at next check-in.`;
+	return `${hosts}. ${requested} of them ${requested === 1 ? "is" : "are"} already applied and ${requested === 1 ? "goes" : "go"} to the agent at next check-in.`;
 };

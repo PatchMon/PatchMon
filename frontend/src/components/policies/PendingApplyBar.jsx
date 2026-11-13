@@ -6,6 +6,7 @@ const PendingApplyBar = ({
 	disabled,
 	disabledReason,
 	result,
+	detail,
 	scope = "this policy's hosts",
 }) => (
 	<div
@@ -19,9 +20,9 @@ const PendingApplyBar = ({
 					Pending changes
 				</p>
 				<p className="text-sm text-secondary-600 dark:text-secondary-300">
-					Integration changes are waiting for {scope}. Apply sends them:
-					connected agents get the change now, and offline agents get it at
-					their next check-in.
+					{detail || `Integration changes are waiting for ${scope}.`} Apply
+					sends them: connected agents get the change now, and offline agents
+					get it at their next check-in.
 				</p>
 				{result && (
 					<p

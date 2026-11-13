@@ -54,7 +54,6 @@ const TABS = [
 
 const UpgradeNotes = ({ canWrite }) => {
 	const { data: notes } = useQuery(policyUpgradeNotesQuery);
-	const { hostName } = useTargetNames();
 	const toast = useToast();
 	const queryClient = useQueryClient();
 	const [open, setOpen] = useState(false);
@@ -132,7 +131,7 @@ const UpgradeNotes = ({ canWrite }) => {
 								to={`/policies?tab=overrides&host=${encodeURIComponent(note.host_id)}`}
 								className="font-medium text-primary-600 hover:underline dark:text-primary-400"
 							>
-								{hostName(note.host_id)}
+								{note.friendly_name || note.host_id}
 							</Link>
 							<span className="text-secondary-600 dark:text-secondary-300">
 								Now follows {note.policy_name || "its group policy"}

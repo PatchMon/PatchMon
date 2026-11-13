@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	keepPreviousData,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ExternalLink,
@@ -13,6 +18,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { adminHostsAPI } from "../../utils/api";
 import {
 	fieldErrors,
 	policyKeys,
@@ -22,7 +28,6 @@ import {
 import {
 	emptySettings,
 	inheritedLoaded,
-	integrationsChanged,
 	scheduleSummary,
 	setSetting,
 	settingsEqual,
@@ -30,8 +35,10 @@ import {
 } from "../../utils/policySettings";
 import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
 import { useGlassSegmented } from "../glass/useGlassSegmented";
+import TableShell from "../ui/TableShell";
 import { refusalWithHosts } from "./AssignmentsPanel";
 import InheritedNotice from "./InheritedNotice";
+import Pager, { PAGE_SIZE } from "./Pager";
 import PendingApplyBar from "./PendingApplyBar";
 import {
 	ApprovalSection,
@@ -89,8 +96,20 @@ export const inheritedSchedule = (effective) => {
 	return out;
 };
 
+export const winningText = (win) => {
+	if (!win) return "";
+	if (win.via === "group")
+		return `Follows ${win.name || "a policy"} through group ${win.group_name || "?"}`;
+	if (win.via === "host")
+		return `Follows ${win.name || "a policy"}, assigned to this host`;
+	return win.name
+		? `Follows ${win.name}, the Default policy`
+		: "Follows the built-in defaults";
+};
+
 const EffectiveSummary = ({ effective }) => {
 	if (!effective) return null;
+	const win = effective.winning_policy;
 	const src = effective.sources || {};
 	const rows = [
 		[
@@ -126,6 +145,20 @@ const EffectiveSummary = ({ effective }) => {
 			<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 				Effective policy
 			</h3>
+			{win && (
+				<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
+					{win.id ? (
+						<Link
+							to={`/policies/${encodeURIComponent(win.id)}`}
+							className="text-primary-600 hover:underline dark:text-primary-400"
+						>
+							{winningText(win)}
+						</Link>
+					) : (
+						winningText(win)
+					)}
+				</p>
+			)}
 			<dl className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
 				{rows.map(([label, value, s]) => (
 					<div key={label}>
@@ -157,7 +190,6 @@ const OverrideEditor = ({ host, onClear }) => {
 	const [section, setSection] = useState("schedule");
 	const [settings, setSettings] = useState(null);
 	const [errors, setErrors] = useState({});
-	const [pendingApply, setPendingApply] = useState(false);
 	const [applyResult, setApplyResult] = useState(null);
 
 	const override = useQuery({
@@ -168,6 +200,14 @@ const OverrideEditor = ({ host, onClear }) => {
 		queryKey: policyKeys.effective(host.id),
 		queryFn: () => policyOverridesAPI.effective(host.id),
 	});
+	const integrations = useQuery({
+		queryKey: ["host-integrations", host.id],
+		queryFn: () =>
+			adminHostsAPI.getIntegrations(host.id).then((res) => res.data),
+		staleTime: 30 * 1000,
+	});
+	const pending = integrations.data?.pending_config_exists === true;
+	const queued = integrations.data?.queued_for_next_check_in === true;
 	const seg = useGlassSegmented([section, Boolean(override.data)]);
 	const inheritedReady = inheritedLoaded(false, effective.isSuccess);
 
@@ -180,6 +220,8 @@ const OverrideEditor = ({ host, onClear }) => {
 	const invalidate = () => {
 		queryClient.invalidateQueries({ queryKey: policyKeys.override(host.id) });
 		queryClient.invalidateQueries({ queryKey: policyKeys.effective(host.id) });
+		queryClient.invalidateQueries({ queryKey: ["host-integrations", host.id] });
+		queryClient.invalidateQueries({ queryKey: ["policies", "overrides"] });
 	};
 
 	const save = useMutation({
@@ -188,11 +230,8 @@ const OverrideEditor = ({ host, onClear }) => {
 				host.id,
 				settingsForWrite(current, { override: true, inherited }),
 			),
-		onSuccess: (data) => {
-			if (integrationsChanged(stored, data.settings)) {
-				setPendingApply(true);
-				setApplyResult(null);
-			}
+		onSuccess: () => {
+			setApplyResult(null);
 			setSettings(null);
 			setErrors({});
 			toast.success(`Override saved for ${host.name}`);
@@ -210,7 +249,6 @@ const OverrideEditor = ({ host, onClear }) => {
 		mutationFn: () => policyOverridesAPI.delete(host.id),
 		onSuccess: () => {
 			setSettings(null);
-			if (stored.integrations) setPendingApply(true);
 			toast.success(`${host.name} follows its policy again`);
 		},
 		onError: (err) =>
@@ -223,12 +261,11 @@ const OverrideEditor = ({ host, onClear }) => {
 	const apply = useMutation({
 		mutationFn: () => policyOverridesAPI.applyPending(host.id),
 		onSuccess: (data) => {
-			setPendingApply(false);
+			setApplyResult(null);
 			toast.success(data?.message || "Changes applied");
 		},
 		onError: (err) => {
 			if (err?.response?.status === 400) {
-				setPendingApply(false);
 				toast.info("This host has no changes waiting.");
 				return;
 			}
@@ -237,6 +274,10 @@ const OverrideEditor = ({ host, onClear }) => {
 				text: refusalMessage(err, "Could not apply the changes"),
 			});
 		},
+		onSettled: () =>
+			queryClient.invalidateQueries({
+				queryKey: ["host-integrations", host.id],
+			}),
 	});
 
 	const askClear = async () => {
@@ -341,9 +382,14 @@ const OverrideEditor = ({ host, onClear }) => {
 				/>
 			)}
 
-			{pendingApply && (
+			{pending && (
 				<PendingApplyBar
 					scope="this host"
+					detail={
+						queued
+							? "Integration changes for this host are already applied and go to its agent at next check-in."
+							: undefined
+					}
 					onApply={() => apply.mutate()}
 					applying={apply.isPending}
 					disabled={!canManageHosts()}
@@ -399,6 +445,124 @@ const OverrideEditor = ({ host, onClear }) => {
 	);
 };
 
+const SECTION_NAMES = {
+	schedule: "Schedule",
+	reboot: "Reboots",
+	run_options: "Run options",
+	integrations: "Integrations",
+	approval: "Approval",
+};
+
+const sectionList = (sections) =>
+	(sections || []).map((x) => SECTION_NAMES[x] ?? x).join(", ") || "Nothing";
+
+const OverridesList = ({ onOpen }) => {
+	const [offset, setOffset] = useState(0);
+	const { data, isLoading, error } = useQuery({
+		queryKey: policyKeys.overrides(offset),
+		queryFn: () => policyOverridesAPI.list({ limit: PAGE_SIZE, offset }),
+		placeholderData: keepPreviousData,
+	});
+	const rows = data?.overrides ?? [];
+	const total = data?.total ?? 0;
+	const open = (row) =>
+		onOpen({ id: row.host_id, name: row.friendly_name || row.host_id });
+	return (
+		<section className="card p-4 sm:p-6 space-y-4">
+			<div>
+				<h2 className="text-lg font-medium text-secondary-900 dark:text-white">
+					Hosts with an override
+				</h2>
+				<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
+					Values set here win over the host's policy.
+				</p>
+			</div>
+			{isLoading ? (
+				<div className="flex items-center justify-center h-24">
+					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
+				</div>
+			) : error ? (
+				<p className="text-sm text-danger-600 dark:text-danger-400">
+					{refusalMessage(error, "Could not load the overrides")}
+				</p>
+			) : rows.length === 0 ? (
+				<p className="text-sm text-secondary-500 dark:text-white">
+					No host has an override. Every host follows its policy.
+				</p>
+			) : (
+				<>
+					<TableShell className="hidden md:block" unbounded>
+						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+							<thead className="bg-secondary-50 dark:bg-secondary-700">
+								<tr>
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+										Host
+									</th>
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+										Overrides
+									</th>
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
+										Last changed
+									</th>
+								</tr>
+							</thead>
+							<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
+								{rows.map((row) => (
+									<tr
+										key={row.host_id}
+										className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+									>
+										<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm">
+											<button
+												type="button"
+												onClick={() => open(row)}
+												className="font-medium text-primary-600 hover:underline dark:text-primary-400"
+											>
+												{row.friendly_name || row.host_id}
+											</button>
+										</td>
+										<td className="px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200">
+											{sectionList(row.sections)}
+										</td>
+										<td className="px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200 xl:whitespace-nowrap">
+											{row.updated_at
+												? new Date(row.updated_at).toLocaleString()
+												: ""}
+										</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</TableShell>
+					<div className="md:hidden flex flex-col gap-3" data-glass-table>
+						{rows.map((row) => (
+							<button
+								key={row.host_id}
+								type="button"
+								onClick={() => open(row)}
+								className="card p-4 text-left space-y-1 min-h-[44px]"
+							>
+								<p className="text-base font-semibold text-secondary-900 dark:text-white">
+									{row.friendly_name || row.host_id}
+								</p>
+								<p className="text-sm text-secondary-500 dark:text-secondary-300">
+									{sectionList(row.sections)}
+								</p>
+							</button>
+						))}
+					</div>
+				</>
+			)}
+			<Pager
+				offset={offset}
+				total={total}
+				onChange={setOffset}
+				noun={total === 1 ? "host" : "hosts"}
+			/>
+		</section>
+	);
+};
+
 const HostOverrides = () => {
 	const [searchParams, setSearchParams] = useSearchParams();
 	const hostParam = searchParams.get("host");
@@ -436,18 +600,21 @@ const HostOverrides = () => {
 		return <OverrideEditor key={host.id} host={host} onClear={clearHost} />;
 
 	return (
-		<section className="card p-4 sm:p-6 space-y-4">
-			<div>
-				<h2 className="text-lg font-medium text-secondary-900 dark:text-white">
-					Host overrides
-				</h2>
-				<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
-					An override sets values for one host that win over its policy. Pick a
-					host to see where its policy comes from and change it.
-				</p>
-			</div>
-			<TargetPicker allowGroups={false} onPick={choose} label="Find a host" />
-		</section>
+		<div className="flex flex-col gap-4">
+			<OverridesList onOpen={choose} />
+			<section className="card p-4 sm:p-6 space-y-4">
+				<div>
+					<h2 className="text-lg font-medium text-secondary-900 dark:text-white">
+						Find a host
+					</h2>
+					<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
+						An override sets values for one host that win over its policy. Pick
+						any host to see where its policy comes from and give it an override.
+					</p>
+				</div>
+				<TargetPicker allowGroups={false} onPick={choose} label="Find a host" />
+			</section>
+		</div>
 	);
 };
 

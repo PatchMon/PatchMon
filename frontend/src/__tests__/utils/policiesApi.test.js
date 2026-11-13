@@ -6,6 +6,7 @@ import {
 	coordinationAPI,
 	cyclePath,
 	fieldErrors,
+	pendingSummary,
 	policiesAPI,
 	policyOverridesAPI,
 	refusalMessage,
@@ -161,5 +162,31 @@ describe("applyResultMessage", () => {
 
 	it("handles a policy with nothing waiting", () => {
 		expect(applyResultMessage({ status: 202, hosts: 0 }).kind).toBe("info");
+	});
+});
+
+describe("pendingSummary", () => {
+	it("counts hosts waiting and those already applied", () => {
+		expect(pendingSummary({ pending_hosts: 3, pending_requested: 0 })).toBe(
+			"3 hosts have integration changes waiting.",
+		);
+		expect(pendingSummary({ pending_hosts: 1, pending_requested: 1 })).toMatch(
+			/1 host has .*All are already applied/,
+		);
+		expect(pendingSummary({ pending_hosts: 4, pending_requested: 1 })).toMatch(
+			/1 of them is already applied and goes to the agent/,
+		);
+	});
+});
+
+describe("paged policy reads", () => {
+	it("sends limit and offset", async () => {
+		const get = vi.spyOn(api, "get").mockResolvedValue({ data: {} });
+		await policiesAPI.governedHosts("p 1", { offset: 50 });
+		await policyOverridesAPI.list({ limit: 10 });
+		expect(get.mock.calls).toEqual([
+			["/policies/p%201/hosts", { params: { limit: 50, offset: 50 } }],
+			["/policy-overrides", { params: { limit: 10, offset: 0 } }],
+		]);
 	});
 });

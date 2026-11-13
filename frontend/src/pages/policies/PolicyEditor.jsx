@@ -52,6 +52,7 @@ import { policiesListQuery } from "../../queries/pageQueries";
 import {
 	applyResultMessage,
 	fieldErrors,
+	pendingSummary,
 	policiesAPI,
 	policyKeys,
 	refusalMessage,
@@ -59,7 +60,6 @@ import {
 import {
 	emptySettings,
 	inheritedLoaded,
-	integrationsChanged,
 	setSetting,
 	settingsEqual,
 	settingsForWrite,
@@ -153,7 +153,6 @@ const PolicyEditor = ({ id }) => {
 	const [dirty, setDirty] = useState(false);
 	const [errors, setErrors] = useState({});
 	const [saveError, setSaveError] = useState(null);
-	const [pendingApply, setPendingApply] = useState(false);
 	const [applyResult, setApplyResult] = useState(null);
 
 	useEffect(() => {
@@ -191,18 +190,14 @@ const PolicyEditor = ({ id }) => {
 				settings: settingsForWrite(form.settings, { inherited }),
 			}),
 		onSuccess: (saved) => {
-			const changedIntegrations = integrationsChanged(
-				policy?.settings,
-				saved.settings,
-			);
-			queryClient.setQueryData(policyKeys.detail(id), saved);
+			queryClient.setQueryData(policyKeys.detail(id), (old) => ({
+				...old,
+				...saved,
+			}));
 			setDirty(false);
 			setErrors({});
 			setSaveError(null);
-			if (changedIntegrations) {
-				setPendingApply(true);
-				setApplyResult(null);
-			}
+			setApplyResult(null);
 			toast.success("Policy saved");
 		},
 		onError: (err) => {
@@ -217,16 +212,24 @@ const PolicyEditor = ({ id }) => {
 		},
 	});
 
+	const refreshPending = () => {
+		queryClient.invalidateQueries({ queryKey: policyKeys.detail(id) });
+		setTimeout(
+			() => queryClient.invalidateQueries({ queryKey: policyKeys.detail(id) }),
+			5000,
+		);
+	};
+
 	const apply = useMutation({
 		mutationFn: () => policiesAPI.applyPending(id),
 		onSuccess: (result) => {
 			const msg = applyResultMessage(result);
-			setApplyResult(msg);
+			setApplyResult(msg.kind === "warning" ? msg : null);
 			if (msg.kind !== "warning") {
-				setPendingApply(false);
 				toast[msg.kind === "success" ? "success" : "info"](msg.text);
 			}
 			invalidateHostScope(queryClient);
+			refreshPending();
 		},
 		onError: (err) => {
 			setApplyResult({
@@ -424,8 +427,9 @@ const PolicyEditor = ({ id }) => {
 				</div>
 			)}
 
-			{pendingApply && (
+			{(policy.pending_hosts ?? 0) > 0 && (
 				<PendingApplyBar
+					detail={pendingSummary(policy)}
 					onApply={() => apply.mutate()}
 					applying={apply.isPending}
 					disabled={!canManageHosts()}
@@ -503,18 +507,6 @@ const PolicyEditor = ({ id }) => {
 						{...sectionProps}
 						disabled={!canWrite || !canManageHosts()}
 					/>
-					{!pendingApply && canManageHosts() && (
-						<button
-							type="button"
-							onClick={() => {
-								setPendingApply(true);
-								apply.mutate();
-							}}
-							className="btn-outline gap-2 min-h-[44px] md:min-h-0"
-						>
-							Apply integration settings to this policy's hosts
-						</button>
-					)}
 				</div>
 			)}
 			{activeTab === "approval" && (
