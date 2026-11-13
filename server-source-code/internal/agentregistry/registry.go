@@ -187,6 +187,21 @@ func (r *Registry) SendJSON(apiID string, v any) error {
 	return e.ws.WriteJSON(v)
 }
 
+// SendJSONWithTimeout is SendJSON with a write deadline, for callers that must not wait on a stalled agent.
+func (r *Registry) SendJSONWithTimeout(apiID string, v any, timeout time.Duration) error {
+	e := r.getEntry(apiID)
+	if e == nil {
+		return r.SendJSON(apiID, v)
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	if err := e.ws.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
+	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()
+	return e.ws.WriteJSON(v)
+}
+
 // SendMessage writes a raw WebSocket frame (TextMessage, BinaryMessage,
 // PingMessage, PongMessage, CloseMessage) to the named agent under the
 // per-agent write mutex.

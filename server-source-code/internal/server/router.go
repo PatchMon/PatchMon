@@ -197,7 +197,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		vulnFlips.SetQueue(queueClient)
 	}
 	vulnFlips.UseStore(store.NewPoliciesStore(dbProvider))
+	vulnFlips.UseRegistry(registry)
 	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard).WithPolicies(store.NewPoliciesStore(dbProvider)).WithAudit(store.NewAuditLogsStore(dbProvider))
+	if queueClient != nil {
+		hostsHandler.WithApplyQueue(queueClient)
+	}
 	packagesHandler := handler.NewPackagesHandler(store.NewPackagesStore(dbProvider))
 	repositoriesHandler := handler.NewRepositoriesHandler(store.NewRepositoriesStore(dbProvider))
 	dockerStore := store.NewDockerStore(dbProvider)
@@ -233,7 +237,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	policiesHandler := handler.NewPoliciesHandler(store.NewPoliciesStore(dbProvider), policyResolver, store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithPermissions(permissionsStore)
 	hostRebootsHandler := handler.NewHostRebootsHandler(store.NewHostRebootsStore(dbProvider), hostsStore, queueClient, notifyEmit, log).WithAgents(registry).
 		WithRebootsEnabled(handler.RebootsEnabledFunc(settingsStore))
-	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider))
+	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips)
 	if queueClient != nil {
 		installHandler.WithPolicyScheduler(queueClient)
 	}

@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // PendingConfigStore provides access to host pending configuration.
@@ -66,57 +69,111 @@ type AppliedIntegrations struct {
 	DockerEnabled, ComplianceEnabled, ComplianceOnDemandOnly, OpenscapEnabled, DockerBenchEnabled bool
 }
 
-// Deliver applies the host's pending config under a lock on its row: send gets the host's settings with
-// the pending config merged in and the settings before it, and on success the host takes them and the
-// pending row is deleted. With onlyRequested it delivers only a pending config whose apply was requested.
-// It returns false when there was nothing to deliver, so two callers never deliver the same change twice.
-func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyRequested bool, send func(applied, before AppliedIntegrations) error) (bool, error) {
+// Delivery is a pending config Deliver applied: the settings sent, the host's settings before, and when
+// its apply was requested (nil when it was applied at once).
+type Delivery struct {
+	Applied, Before AppliedIntegrations
+	RequestedAt     *time.Time
+}
+
+// deliveryLocked runs once Deliver holds its row locks; tests use it to interleave another writer.
+var deliveryLocked = func() {}
+
+// locksOff reports which integrations the host's policy.yaml forbids.
+func locksOff(perms []byte) (docker, compliance bool) {
+	var m map[string]any
+	if len(perms) == 0 || json.Unmarshal(perms, &m) != nil {
+		return false, false
+	}
+	off := func(key string) bool {
+		v, ok := m[key].(bool)
+		return ok && !v
+	}
+	return off("allow_docker_socket"), off("allow_compliance")
+}
+
+// Deliver locks the host row then the pending row (a policy write's order), writes the pending config,
+// minus anything policy.yaml forbids, to the host and commits; send runs after, and a failed send queues it
+// again. With onlyRequested only a requested apply is delivered; nil means there was nothing to deliver.
+func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyRequested bool, send func(Delivery) error) (*Delivery, error) {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	q := d.Queries.WithTx(tx)
-	lock, err := q.LockPendingConfig(ctx, hostID)
+	perms, err := q.LockHostForDelivery(ctx, hostID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
+	}
+	lock, err := q.LockPendingConfig(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	if onlyRequested && !lock.ApplyRequestedAt.Valid {
-		return false, nil
+		return nil, nil
 	}
+	deliveryLocked()
 	rows, err := q.ListHostIntegrationStates(ctx, []string{hostID})
 	if err != nil || len(rows) == 0 {
-		return false, err
+		return nil, err
 	}
 	st := rows[0]
-	before := AppliedIntegrations{DockerEnabled: st.DockerEnabled, ComplianceEnabled: st.ComplianceEnabled, ComplianceOnDemandOnly: st.ComplianceOnDemandOnly,
-		OpenscapEnabled: st.ComplianceOpenscapEnabled, DockerBenchEnabled: st.ComplianceDockerBenchEnabled}
-	applied := before
+	out := Delivery{Before: AppliedIntegrations{DockerEnabled: st.DockerEnabled, ComplianceEnabled: st.ComplianceEnabled, ComplianceOnDemandOnly: st.ComplianceOnDemandOnly,
+		OpenscapEnabled: st.ComplianceOpenscapEnabled, DockerBenchEnabled: st.ComplianceDockerBenchEnabled}}
+	if lock.ApplyRequestedAt.Valid {
+		t := lock.ApplyRequestedAt.Time
+		out.RequestedAt = &t
+	}
+	a := out.Before
 	pick := func(dst *bool, v *bool) {
 		if v != nil {
 			*dst = *v
 		}
 	}
-	pick(&applied.DockerEnabled, st.PendingDockerEnabled)
-	pick(&applied.ComplianceEnabled, st.PendingComplianceEnabled)
-	pick(&applied.ComplianceOnDemandOnly, st.PendingComplianceOnDemandOnly)
-	pick(&applied.OpenscapEnabled, st.PendingComplianceOpenscapEnabled)
-	pick(&applied.DockerBenchEnabled, st.PendingComplianceDockerBenchEnabled)
-	if err := send(applied, before); err != nil {
-		return false, err
+	pick(&a.DockerEnabled, st.PendingDockerEnabled)
+	pick(&a.ComplianceEnabled, st.PendingComplianceEnabled)
+	pick(&a.ComplianceOnDemandOnly, st.PendingComplianceOnDemandOnly)
+	pick(&a.OpenscapEnabled, st.PendingComplianceOpenscapEnabled)
+	pick(&a.DockerBenchEnabled, st.PendingComplianceDockerBenchEnabled)
+	dockerOff, complianceOff := locksOff(perms)
+	if dockerOff {
+		a.DockerEnabled = false
 	}
-	if err := q.ApplyHostIntegrations(ctx, db.ApplyHostIntegrationsParams{ID: hostID, DockerEnabled: applied.DockerEnabled, ComplianceEnabled: applied.ComplianceEnabled,
-		ComplianceOnDemandOnly: applied.ComplianceOnDemandOnly, ComplianceOpenscapEnabled: applied.OpenscapEnabled, ComplianceDockerBenchEnabled: applied.DockerBenchEnabled}); err != nil {
-		return false, err
+	if complianceOff {
+		a.ComplianceEnabled, a.OpenscapEnabled, a.DockerBenchEnabled = false, false, false
+	}
+	out.Applied = a
+	if err := q.ApplyHostIntegrations(ctx, db.ApplyHostIntegrationsParams{ID: hostID, DockerEnabled: a.DockerEnabled, ComplianceEnabled: a.ComplianceEnabled,
+		ComplianceOnDemandOnly: a.ComplianceOnDemandOnly, ComplianceOpenscapEnabled: a.OpenscapEnabled, ComplianceDockerBenchEnabled: a.DockerBenchEnabled}); err != nil {
+		return nil, err
 	}
 	if err := q.DeletePendingConfig(ctx, hostID); err != nil {
-		return false, err
+		return nil, err
 	}
-	return true, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	if err := send(out); err != nil {
+		requested := pgtype.Timestamptz{}
+		if out.RequestedAt != nil {
+			requested = pgtype.Timestamptz{Time: *out.RequestedAt, Valid: true}
+		}
+		if rerr := d.Queries.RequeuePendingConfig(context.WithoutCancel(ctx), db.RequeuePendingConfigParams{HostID: hostID,
+			DockerEnabled: &a.DockerEnabled, ComplianceEnabled: &a.ComplianceEnabled, ComplianceOnDemandOnly: &a.ComplianceOnDemandOnly,
+			ComplianceOpenscapEnabled: &a.OpenscapEnabled, ComplianceDockerBenchEnabled: &a.DockerBenchEnabled, ApplyRequestedAt: requested}); rerr != nil {
+			return nil, errors.Join(err, rerr)
+		}
+		return nil, err
+	}
+	return &out, nil
 }
 
 // RequestApply marks the host's pending config to be delivered when its agent next connects; false means

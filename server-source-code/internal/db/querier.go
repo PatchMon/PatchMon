@@ -709,6 +709,8 @@ type Querier interface {
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
+	// Locked before the pending row, in the same order as a policy write, which stamps hosts first.
+	LockHostForDelivery(ctx context.Context, id string) ([]byte, error)
 	LockHostForDisruption(ctx context.Context, hostID string) error
 	LockHostForPolicy(ctx context.Context, id string) (bool, error)
 	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
@@ -773,6 +775,7 @@ type Querier interface {
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
+	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
 	// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
@@ -952,6 +955,8 @@ type Querier interface {
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
 	UpsertPatchRunItemsFromAgent(ctx context.Context, arg UpsertPatchRunItemsFromAgentParams) error
 	UpsertPendingConfig(ctx context.Context, arg UpsertPendingConfigParams) error
+	// A change resets apply_requested_at, so an Apply only ever covers what was pending when it was pressed.
+	UpsertPendingConfigBatch(ctx context.Context, payload []byte) error
 	UpsertPoolUsage(ctx context.Context, arg UpsertPoolUsageParams) error
 	// Replaces the previous GetRepositoryByURLDistComponents + InsertRepository
 	// SELECT-then-INSERT pattern. Migration 000040 added a UNIQUE constraint on

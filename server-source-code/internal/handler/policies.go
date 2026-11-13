@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -52,7 +53,8 @@ type VulnScanEnqueuer interface {
 type VulnScanFlips struct {
 	resolver *policy.Resolver
 	queue    VulnScanEnqueuer
-	awaiting func(ctx context.Context, apiID string) (string, bool, error)
+	awaiting func(ctx context.Context, apiID string) (string, string, bool, error)
+	agents   func(apiID string) agentregistry.ConnectionInfo
 }
 
 // UseStore lets Reconnected read whether a host has scanned since its scanning was turned on.
@@ -62,29 +64,53 @@ func (v *VulnScanFlips) UseStore(s *store.PoliciesStore) {
 	}
 }
 
-// reconnectScanDelay lets a reconnected agent finish its startup work before it is asked to scan.
-const reconnectScanDelay = 30 * time.Second
+// UseRegistry lets Reconnected skip agents that cannot scan.
+func (v *VulnScanFlips) UseRegistry(r *agentregistry.Registry) {
+	if v != nil && r != nil {
+		v.agents = r.Get
+	}
+}
+
+// reconnectScanDelay lets a reconnected agent finish its startup work before it is asked to scan;
+// reconnectScanUnique keeps a flapping agent to one queued scan an hour.
+const (
+	reconnectScanDelay  = 30 * time.Second
+	reconnectScanUnique = time.Hour
+	vulnInventoryCap    = "vuln-inventory"
+)
+
+// vulnScanUnsupportedOS mirrors the CVE scan starter, which never scans these.
+func vulnScanUnsupportedOS(osType string) bool {
+	o := strings.ToLower(osType)
+	return strings.Contains(o, "windows") || strings.Contains(o, "freebsd")
+}
 
 // Reconnected queues a CVE scan for a host whose scanning was turned on after its last accepted inventory,
 // so an agent that was offline when it flipped, or whose last inventory was refused, scans when it
-// connects. The task re-checks the gate and skips hosts asked to scan in the last hour.
+// connects. Hosts the starter would refuse are skipped, and the task re-checks the gate and the cooldown.
 func (v *VulnScanFlips) Reconnected(ctx context.Context, apiID string) {
 	if !v.active() || v.awaiting == nil {
 		return
 	}
-	hostID, awaiting, err := v.awaiting(ctx, apiID)
-	if err != nil || !awaiting {
+	hostID, osType, awaiting, err := v.awaiting(ctx, apiID)
+	if err != nil || !awaiting || vulnScanUnsupportedOS(osType) {
+		return
+	}
+	if v.agents != nil && !v.agents(apiID).HasCapability(vulnInventoryCap) {
 		return
 	}
 	if on, err := v.resolver.VulnScanningEnabled(ctx, hostID); err != nil || !on {
 		return
 	}
-	tasks, err := queue.NewPolicyVulnScanTasks(queue.PolicyVulnScanPayload{Host: hostctx.TenantHostKey(ctx), HostIDs: []string{hostID}})
+	scope := hostctx.TenantHostKey(ctx)
+	tasks, err := queue.NewPolicyVulnScanTasks(queue.PolicyVulnScanPayload{Host: scope, HostIDs: []string{hostID}})
 	if err != nil {
 		return
 	}
 	for _, t := range tasks {
-		if _, err := v.queue.EnqueueContext(context.WithoutCancel(ctx), t, asynq.ProcessIn(reconnectScanDelay)); err != nil {
+		_, err := v.queue.EnqueueContext(context.WithoutCancel(ctx), t, asynq.ProcessIn(reconnectScanDelay),
+			asynq.TaskID("policy-vuln-reconnect:"+scope+":"+hostID), asynq.Unique(reconnectScanUnique), asynq.Retention(reconnectScanUnique))
+		if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) && !errors.Is(err, asynq.ErrDuplicateTask) {
 			slog.Warn("agent connect: could not queue a CVE scan", "host_id", hostID, "error", err)
 		}
 	}

@@ -130,6 +130,8 @@ type MuxOpts struct {
 	PolicySweep PolicySweepFunc
 	// RebootsEnabled reads REBOOTS_ENABLED for the context in ctx; nil allows reboots.
 	RebootsEnabled func(context.Context) (bool, error)
+	// PendingApply applies a chunk of a policy's bulk Apply; nil drops the tasks.
+	PendingApply PendingApplyFunc
 }
 
 // Mux returns a ServeMux with all handlers registered.
@@ -147,6 +149,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	for _, typ := range []string{TypePolicyScheduler, TypePolicySchedulerContext, TypePolicyHostCheck} {
 		mux.Handle(typ, wrap(typ, policyScheduler))
 	}
+	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.PendingApply, log)))
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeUpdateAgent, wrap(TypeUpdateAgent, NewUpdateAgentHandler(registry, db, opts.PoolCache, log)))

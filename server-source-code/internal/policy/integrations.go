@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -64,20 +65,91 @@ func SyncPendingConfig(ctx context.Context, q *db.Queries, before, after map[str
 	if err != nil {
 		return nil, err
 	}
+	type pendingRow struct {
+		HostID                       string `json:"host_id"`
+		DockerEnabled                *bool  `json:"docker_enabled"`
+		ComplianceEnabled            *bool  `json:"compliance_enabled"`
+		ComplianceOnDemandOnly       *bool  `json:"compliance_on_demand_only"`
+		ComplianceOpenscapEnabled    *bool  `json:"compliance_openscap_enabled"`
+		ComplianceDockerBenchEnabled *bool  `json:"compliance_docker_bench_enabled"`
+	}
 	var wrote []string
+	var rows []pendingRow
 	for _, st := range states {
 		p, ok := pendingFor(st, after[st.ID])
 		if !ok {
 			continue
 		}
-		p.HostID = st.ID
-		if err := q.UpsertPendingConfig(ctx, p); err != nil {
-			return nil, err
-		}
+		rows = append(rows, pendingRow{HostID: st.ID, DockerEnabled: p.DockerEnabled, ComplianceEnabled: p.ComplianceEnabled, ComplianceOnDemandOnly: p.ComplianceOnDemandOnly,
+			ComplianceOpenscapEnabled: p.ComplianceOpenscapEnabled, ComplianceDockerBenchEnabled: p.ComplianceDockerBenchEnabled})
 		wrote = append(wrote, st.ID)
 	}
-	return wrote, nil
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	payload, err := json.Marshal(rows)
+	if err != nil {
+		return nil, err
+	}
+	return wrote, q.UpsertPendingConfigBatch(ctx, payload)
 }
+
+// SyncPermissionChange writes pending config for a host whose reported policy.yaml changed from before:
+// a new lock queues off, and a lifted CVE scanning lock stamps the host. It reports whether CVE
+// scanning turned on.
+func SyncPermissionChange(ctx context.Context, d *database.DB, hostID string, before []byte) (bool, error) {
+	if d == nil {
+		return false, nil
+	}
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('policies_write'))"); err != nil {
+		return false, err
+	}
+	rows, err := q.ListPolicyScheduleLayers(ctx, []string{hostID})
+	if err != nil || len(rows) == 0 {
+		return false, err
+	}
+	def, defSrc, err := DefaultLayer(ctx, q)
+	if err != nil {
+		return false, err
+	}
+	now, _, _, err := FromScheduleLayers(rows[0], def, defSrc)
+	if err != nil {
+		return false, err
+	}
+	old := rows[0]
+	old.AgentPermissions = before
+	was, _, _, err := FromScheduleLayers(old, def, defSrc)
+	if err != nil {
+		return false, err
+	}
+	if _, err := SyncPendingConfig(ctx, q, map[string]IntegrationSettings{hostID: was.Integrations}, map[string]IntegrationSettings{hostID: now.Integrations}); err != nil {
+		return false, err
+	}
+	return isOn(now.Integrations.VulnScanningEnabled) && !isOn(was.Integrations.VulnScanningEnabled), tx.Commit(ctx)
+}
+
+// LocksDiffer reports whether two reported policy.yaml documents differ in any allow_* key.
+func LocksDiffer(a, b []byte) bool {
+	x, y := parseHostLocks(a), parseHostLocks(b)
+	if len(x) != len(y) {
+		return true
+	}
+	for k, v := range x {
+		if w, ok := y[k]; !ok || w != v {
+			return true
+		}
+	}
+	return false
+}
+
+// SameIntegrations reports whether two effective integration settings are identical.
+func SameIntegrations(a, b IntegrationSettings) bool { return sameIntegrations(a, b) }
 
 // SyncHosts writes pending config for the hosts whose effective integrations differ from what they have
 // or have pending, such as hosts just created or a host whose own override was just written.

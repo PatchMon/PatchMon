@@ -221,6 +221,9 @@ func main() {
 		}
 		return err
 	}
+	applyHosts := handler.NewHostsHandler(store.NewHostsStore(schedDB), store.NewHostGroupsStore(schedDB), store.NewSettingsStore(schedDB), queueClient, registry,
+		store.NewIntegrationStatusStore(&hostctx.RedisResolver{Default: rdb}), store.NewPendingConfigStore(schedDB), schedDB, notifyEmit).
+		WithQueueInspector(queueInspector).WithPolicies(store.NewPoliciesStore(schedDB)).WithAudit(store.NewAuditLogsStore(schedDB))
 	queueMux := queue.Mux(queue.MuxOpts{
 		Registry:                     registry,
 		DB:                           db,
@@ -238,6 +241,7 @@ func main() {
 		LicenseSweep:                 licSvc.Sweep,
 		LicenseRefresh:               licSvc.RefreshIfDue,
 		PolicySweep:                  policySweep,
+		PendingApply:                 applyHosts.RunPendingApply,
 		RebootsEnabled:               rebootsCheck,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)

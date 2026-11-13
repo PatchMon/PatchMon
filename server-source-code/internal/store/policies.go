@@ -74,14 +74,14 @@ func (s *PoliciesStore) VulnScanningEnabledFor(ctx context.Context, hostIDs []st
 	return out, nil
 }
 
-// HostAwaitsVulnScan reports, for the host with apiID, whether its CVE scanning was turned on after its
-// last accepted inventory (or it has none).
-func (s *PoliciesStore) HostAwaitsVulnScan(ctx context.Context, apiID string) (string, bool, error) {
+// HostAwaitsVulnScan reports, for the host with apiID, its ID and OS and whether its CVE scanning was turned
+// on after its last accepted inventory (or it has none).
+func (s *PoliciesStore) HostAwaitsVulnScan(ctx context.Context, apiID string) (string, string, bool, error) {
 	row, err := s.db.DB(ctx).Queries.HostAwaitsVulnScan(ctx, apiID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return "", "", false, nil
 	}
-	return row.ID, row.Awaiting, err
+	return row.ID, row.OsType, row.Awaiting, err
 }
 
 func nilIfNoRows[T any](row *T, err error) (*T, error) {

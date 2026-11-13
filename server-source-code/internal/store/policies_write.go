@@ -329,3 +329,47 @@ func (s *PoliciesStore) HostIDsForPolicies(ctx context.Context, policyIDs []stri
 func (s *PoliciesStore) HostIDsInGroup(ctx context.Context, groupID string) ([]string, error) {
 	return s.db.DB(ctx).Queries.ListHostIDsInGroup(ctx, groupID)
 }
+
+// EditHostOverride rewrites the host's override in one policy write: edit gets the current settings (nil
+// when there is none) and returns the new ones, so two edits at once never lose either.
+func (s *PoliciesStore) EditHostOverride(ctx context.Context, hostID string, edit func([]byte) ([]byte, error), check PolicyWriteCheck) error {
+	err := policyWrite(ctx, s.db.DB(ctx), check, func(tx pgx.Tx, q *db.Queries) error {
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM hosts WHERE id = $1 FOR UPDATE", hostID); err != nil {
+			return err
+		}
+		var cur []byte
+		row, err := q.GetHostPolicyOverride(ctx, hostID)
+		switch {
+		case err == nil:
+			cur = row.Settings
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+		next, err := edit(cur)
+		if err != nil {
+			return err
+		}
+		return q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: next})
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return ErrPolicyHostNotFound
+	}
+	return err
+}
+
+// WinningPolicies maps each host to the policy that applies to it, or "" when only the default does.
+func (s *PoliciesStore) WinningPolicies(ctx context.Context, hostIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(hostIDs))
+	if len(hostIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.DB(ctx).Queries.ListPolicyScheduleLayers(ctx, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.HostID] = r.PolicyID
+	}
+	return out, nil
+}

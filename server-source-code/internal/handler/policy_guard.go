@@ -34,6 +34,8 @@ var (
 		msg: "Starting patch runs automatically needs the can_manage_patching permission"}
 	errAutoRebootPermission = &policyPermissionError{code: "reboot_permission_required",
 		msg: "Patching that reboots hosts on its own needs the can_reboot_hosts permission"}
+	errIntegrationsPermission = &policyPermissionError{code: "integrations_permission_required",
+		msg: "Changing integration settings needs the can_manage_hosts permission"}
 )
 
 // writePolicyPermissionError writes a 403 for a guard refusal and reports whether err was one.
@@ -66,7 +68,8 @@ func (g *PolicyGuard) For(r *http.Request, hosts hostLister) store.PolicyWriteCh
 	}
 	return &automationCheck{hosts: hosts,
 		canPatch:  roleHasPermission(r, g.perms, "can_manage_patching"),
-		canReboot: roleHasPermission(r, g.perms, "can_reboot_hosts")}
+		canReboot: roleHasPermission(r, g.perms, "can_reboot_hosts"),
+		canHosts:  roleHasPermission(r, g.perms, "can_manage_hosts")}
 }
 
 // GroupRefusal returns the 403 error for pointing new hosts at groupID (an enrolment token's default
@@ -108,6 +111,7 @@ type automationCheck struct {
 	hosts       hostLister
 	canPatch    bool
 	canReboot   bool
+	canHosts    bool
 	ids         []string
 	before      map[string]policy.Automation
 	integBefore map[string]policy.IntegrationSettings
@@ -130,8 +134,9 @@ func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
 }
 
 // After refuses when a host goes from manual to automatic runs without can_manage_patching, or ends up
-// with automatic runs that reboot, in a form it did not have before, without can_reboot_hosts. Otherwise
-// it writes pending config for the hosts whose effective integrations changed.
+// with automatic runs that reboot, in a form it did not have before, without can_reboot_hosts, or changes
+// a host's effective integrations without can_manage_hosts. Otherwise it writes pending config for the
+// hosts whose effective integrations changed.
 func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 	after, err := policy.AutomationFor(ctx, q, c.ids)
 	if err != nil {
@@ -152,6 +157,13 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 	}
 	if c.integBefore == nil {
 		c.integBefore = map[string]policy.IntegrationSettings{}
+	}
+	if !c.canHosts {
+		for id, a := range integ {
+			if !policy.SameIntegrations(c.integBefore[id], a) {
+				return errIntegrationsPermission
+			}
+		}
 	}
 	_, err = policy.SyncPendingConfig(ctx, q, c.integBefore, integ)
 	return err

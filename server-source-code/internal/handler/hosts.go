@@ -15,6 +15,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -46,6 +47,7 @@ type HostsHandler struct {
 	policyGuard       *PolicyGuard
 	policies          *store.PoliciesStore
 	audit             *store.AuditLogsStore
+	applyQueue        PendingApplyEnqueuer
 }
 
 // WithAudit records bulk applies in the audit log.
@@ -60,39 +62,53 @@ func (h *HostsHandler) WithPolicies(p *store.PoliciesStore) *HostsHandler {
 	return h
 }
 
-// setIntegrationOverride applies edit to the integrations section of the host's policy override, then
-// writes the pending config that brings the host to its effective integrations.
+// setIntegrationOverride applies edit to the integrations section of the host's policy override in one
+// policy write, whose check queues the pending config.
 func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, edit func(*policy.IntegrationsDoc)) error {
 	if h.policies == nil {
 		return errors.New("policies store not configured")
-	}
-	s := policy.Settings{Version: policy.SettingsVersion}
-	old, err := h.policies.HostOverride(r.Context(), hostID)
-	if err != nil {
-		return err
-	}
-	if old != nil {
-		if s, err = policy.Parse(old.Settings); err != nil {
-			return err
-		}
-	}
-	if s.Integrations == nil {
-		s.Integrations = &policy.IntegrationsDoc{}
-	}
-	edit(s.Integrations)
-	raw, err := s.Marshal()
-	if err != nil {
-		return err
 	}
 	guard := h.policyGuard
 	if guard == nil {
 		guard = NewPolicyGuard(nil)
 	}
-	if err := h.policies.SetHostOverride(r.Context(), hostID, raw, guard.For(r, hostsOf(hostID))); err != nil {
-		return err
+	return h.policies.EditHostOverride(r.Context(), hostID, func(cur []byte) ([]byte, error) {
+		s := policy.Settings{Version: policy.SettingsVersion}
+		if cur != nil {
+			var err error
+			if s, err = policy.Parse(cur); err != nil {
+				return nil, err
+			}
+		}
+		if s.Integrations == nil {
+			s.Integrations = &policy.IntegrationsDoc{}
+		}
+		edit(s.Integrations)
+		return s.Marshal()
+	}, guard.For(r, hostsOf(hostID)))
+}
+
+// lockedBy is the policy.yaml key that forbids the integration on the host, or empty.
+func lockedBy(host *models.Host, integration string) string {
+	key := map[string]string{"docker": "allow_docker_socket", "compliance": "allow_compliance"}[integration]
+	var m map[string]any
+	if key == "" || len(host.AgentPermissions) == 0 || json.Unmarshal(host.AgentPermissions, &m) != nil {
+		return ""
 	}
-	_, err = policy.SyncHosts(r.Context(), h.db.DB(r.Context()), []string{hostID})
-	return err
+	if v, ok := m[key].(bool); ok && !v {
+		return key
+	}
+	return ""
+}
+
+// withLockNotice adds blocked_by_policy and a message naming the policy.yaml key when turning on an
+// integration the host forbids.
+func withLockNotice(resp map[string]interface{}, host *models.Host, integration string, on bool) map[string]interface{} {
+	if key := lockedBy(host, integration); on && key != "" {
+		resp["blocked_by_policy"] = true
+		resp["message"] = fmt.Sprintf("Saved, but this host's policy.yaml sets %s: false, so %s stays off until that is changed on the host", key, integration)
+	}
+	return resp
 }
 
 // WithPolicyGuard refuses group changes that leave a host patching or rebooting on its own without the permission.
@@ -1077,6 +1093,8 @@ func (h *HostsHandler) GetIntegrations(w http.ResponseWriter, r *http.Request) {
 		"compliance_default_profile_id":   host.ComplianceDefaultProfileID,
 		"pending_config_exists":           pending != nil,
 		"pending_config":                  pendingConfigMap,
+		"queued_for_next_check_in":        pending != nil && pending.ApplyRequestedAt.Valid,
+		"apply_requested_at":              applyRequestedAt(pending),
 		"data": map[string]interface{}{
 			"integrations": map[string]interface{}{
 				"docker":     dockerEnabled,
@@ -1095,6 +1113,14 @@ func (h *HostsHandler) GetIntegrations(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	JSON(w, http.StatusOK, resp)
+}
+
+func applyRequestedAt(p *db.HostPendingConfig) *time.Time {
+	if p == nil || !p.ApplyRequestedAt.Valid {
+		return nil
+	}
+	t := p.ApplyRequestedAt.Time.UTC()
+	return &t
 }
 
 // GetIntegrationStatus handles GET /hosts/:hostId/integrations/:integrationName/status.
@@ -1217,11 +1243,14 @@ func (h *HostsHandler) SetComplianceMode(w http.ResponseWriter, r *http.Request)
 	}
 	mode := map[string]string{"disabled": "off", "on-demand": "on_demand", "enabled": "scheduled"}[req.Mode]
 	if err := h.setIntegrationOverride(r, hostID, func(i *policy.IntegrationsDoc) { i.ComplianceMode = &mode }); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
 		slog.Error("set compliance mode: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to store pending compliance mode")
 		return
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	JSON(w, http.StatusOK, withLockNotice(map[string]interface{}{
 		"success": true,
 		"message": fmt.Sprintf("Compliance mode set to %s (pending apply)", req.Mode),
 		"data": map[string]interface{}{
@@ -1232,7 +1261,7 @@ func (h *HostsHandler) SetComplianceMode(w http.ResponseWriter, r *http.Request)
 				"apiId":        host.ApiID,
 			},
 		},
-	})
+	}, host, "compliance", req.Mode != "disabled"))
 }
 
 // SetComplianceScanners handles POST /hosts/:hostId/integrations/compliance/scanners.
@@ -1267,6 +1296,9 @@ func (h *HostsHandler) SetComplianceScanners(w http.ResponseWriter, r *http.Requ
 			i.DockerBenchEnabled = req.DockerBenchEnabled
 		}
 	}); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
 		slog.Error("set compliance scanners: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to store pending scanner settings")
 		return
@@ -1278,11 +1310,12 @@ func (h *HostsHandler) SetComplianceScanners(w http.ResponseWriter, r *http.Requ
 	if req.DockerBenchEnabled != nil {
 		resp["docker_bench_enabled"] = *req.DockerBenchEnabled
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	on := (req.OpenscapEnabled != nil && *req.OpenscapEnabled) || (req.DockerBenchEnabled != nil && *req.DockerBenchEnabled)
+	JSON(w, http.StatusOK, withLockNotice(map[string]interface{}{
 		"success": true,
 		"message": "Scanner settings updated (pending apply)",
 		"data":    resp,
-	})
+	}, existing, "compliance", on))
 }
 
 // SetComplianceDefaultProfile handles POST /hosts/:hostId/integrations/compliance/default-profile.
@@ -1354,6 +1387,9 @@ func (h *HostsHandler) ToggleIntegration(w http.ResponseWriter, r *http.Request)
 		}
 	})
 	if err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
 		slog.Error("toggle integration: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to store pending integration toggle")
 		return
@@ -1379,7 +1415,7 @@ func (h *HostsHandler) ToggleIntegration(w http.ResponseWriter, r *http.Request)
 			},
 		},
 	}
-	JSON(w, http.StatusOK, resp)
+	JSON(w, http.StatusOK, withLockNotice(resp, host, integrationName, req.Enabled))
 }
 
 // Outcomes of applying a host's pending config.
@@ -1390,6 +1426,14 @@ const (
 	applyFailed        = "failed"
 	maxBulkApplyHosts  = 1000
 	bulkApplyListLimit = 50
+	applySendTimeout   = 10 * time.Second
+)
+
+// Audit events for applying pending config.
+const (
+	auditEventPendingConfigApplied     = "pending_config_applied"
+	auditEventPendingConfigDelivered   = "pending_config_delivered"
+	auditEventPendingConfigBulkApplied = "pending_config_bulk_applied"
 )
 
 func applyConfigMessage(a store.AppliedIntegrations) map[string]interface{} {
@@ -1420,37 +1464,36 @@ func (h *HostsHandler) agentHere(ctx context.Context, host *models.Host) bool {
 	return h.registry != nil && h.registry.IsConnected(host.ApiID) && h.registry.Get(host.ApiID).Scope == hostctx.TenantHostKey(ctx)
 }
 
-// deliverPending sends the host's pending config to its connected agent and applies it to the host.
-// With onlyRequested it delivers only a config whose apply was requested while the agent was offline.
-func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, onlyRequested bool) (string, bool, error) {
-	installQueued := false
-	sent, err := h.pendingConfig.Deliver(ctx, host.ID, onlyRequested, func(applied, before store.AppliedIntegrations) error {
-		if err := h.registry.SendJSON(host.ApiID, applyConfigMessage(applied)); err != nil {
-			return err
-		}
-		prev := *host
-		prev.ComplianceEnabled, prev.ComplianceOpenscapEnabled = before.ComplianceEnabled, before.OpenscapEnabled
-		if scannerInstallNeeded(&prev, applied.ComplianceEnabled, applied.OpenscapEnabled) && openscapInstallSupported(host) &&
-			!complianceInstallInProgress(ctx, h.queueInspector, h.integrationStatus, host.ID, host.ApiID) {
-			installQueued = h.queueScannerInstall(ctx, host)
-		}
-		return nil
+// deliverPending sends the host's pending config to its connected agent; the host takes it before the send,
+// and a failed send queues it again for the next connect. With onlyRequested it delivers only a config whose
+// apply was requested while the agent was offline.
+func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, onlyRequested bool) (string, *store.Delivery, bool, error) {
+	d, err := h.pendingConfig.Deliver(ctx, host.ID, onlyRequested, func(d store.Delivery) error {
+		return h.registry.SendJSONWithTimeout(host.ApiID, applyConfigMessage(d.Applied), applySendTimeout)
 	})
 	switch {
 	case err != nil:
-		return applyFailed, false, err
-	case !sent:
-		return applyNothing, false, nil
+		return applyFailed, nil, false, err
+	case d == nil:
+		return applyNothing, nil, false, nil
+	}
+	installQueued := false
+	prev := *host
+	prev.ComplianceEnabled, prev.ComplianceOpenscapEnabled = d.Before.ComplianceEnabled, d.Before.OpenscapEnabled
+	if scannerInstallNeeded(&prev, d.Applied.ComplianceEnabled, d.Applied.OpenscapEnabled) && openscapInstallSupported(host) &&
+		!complianceInstallInProgress(ctx, h.queueInspector, h.integrationStatus, host.ID, host.ApiID) {
+		installQueued = h.queueScannerInstall(ctx, host)
 	}
 	slog.Info("apply-pending-config: sent apply_config to agent", "host_id", host.ID, "api_id", host.ApiID)
-	return applySent, installQueued, nil
+	return applySent, d, installQueued, nil
 }
 
 // applyPending sends the host's pending config now when its agent is connected here, and otherwise marks
 // it for delivery when the agent next connects.
 func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host) (string, bool, error) {
 	if h.agentHere(ctx, host) {
-		return h.deliverPending(ctx, host, false)
+		outcome, _, installQueued, err := h.deliverPending(ctx, host, false)
+		return outcome, installQueued, err
 	}
 	queued, err := h.pendingConfig.RequestApply(ctx, host.ID)
 	switch {
@@ -1462,9 +1505,18 @@ func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host) (str
 	return applyQueued, false, nil
 }
 
+func (h *HostsHandler) recordAudit(ctx context.Context, e store.AuditEntry) {
+	if h.audit == nil {
+		return
+	}
+	if err := h.audit.Record(context.WithoutCancel(ctx), e); err != nil {
+		slog.Warn("pending config: audit write failed", "event", e.Event, "error", err)
+	}
+}
+
 // DeliverOnReconnect is the agent connect callback that sends a pending config whose apply was requested
-// while the agent was offline. It runs in the connection's context, and the pending row's lock makes two
-// reconnects deliver it once; whatever is pending at that moment is what is sent.
+// while the agent was offline. It runs in the connection's context and needs the agent to belong to it;
+// the row locks make two reconnects deliver it once.
 func (h *HostsHandler) DeliverOnReconnect(ctx context.Context, apiID string) {
 	if h.pendingConfig == nil || h.registry == nil {
 		return
@@ -1473,11 +1525,19 @@ func (h *HostsHandler) DeliverOnReconnect(ctx context.Context, apiID string) {
 	if err != nil || host == nil || !h.agentHere(ctx, host) {
 		return
 	}
-	if outcome, _, err := h.deliverPending(ctx, host, true); err != nil {
+	outcome, d, _, err := h.deliverPending(ctx, host, true)
+	if err != nil {
 		slog.Warn("agent connect: could not deliver the requested pending config", "host_id", host.ID, "error", err)
-	} else if outcome == applySent {
-		slog.Info("agent connect: delivered pending config requested while offline", "host_id", host.ID)
+		return
 	}
+	if outcome != applySent {
+		return
+	}
+	meta := map[string]any{"host_id": host.ID, "context": hostctx.TenantHostKey(ctx)}
+	if d.RequestedAt != nil {
+		meta["apply_requested_at"] = d.RequestedAt.UTC().Format(time.RFC3339)
+	}
+	h.recordAudit(ctx, store.AuditEntry{Event: auditEventPendingConfigDelivered, Success: true, Metadata: meta})
 }
 
 // ApplyPendingConfig handles POST /hosts/:hostId/integrations/apply-pending-config. A connected agent gets
@@ -1491,6 +1551,10 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 	outcome, installQueued, err := h.applyPending(r.Context(), host)
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	if outcome != applyNothing {
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed, map[string]any{"host_id": host.ID, "outcome": outcome}))
+	}
 	switch outcome {
 	case applyNothing:
 		Error(w, http.StatusBadRequest, "No pending configuration changes")
@@ -1558,6 +1622,12 @@ func (h *HostsHandler) ApplyPendingFor(ctx context.Context, hostIDs []string) Bu
 	return res
 }
 
+func bulkAuditMeta(meta map[string]any, res BulkApplyResult) map[string]any {
+	meta["sent"], meta["queued_for_next_check_in"], meta["nothing_pending"], meta["failed"] = res.Sent, res.Queued, res.NothingPending, res.Failed
+	meta["host_ids"] = res.HostIDs
+	return meta
+}
+
 // BulkApplyPending handles POST /hosts/apply-pending with {"host_ids": [...]} (at most 1000).
 func (h *HostsHandler) BulkApplyPending(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -1572,28 +1642,60 @@ func (h *HostsHandler) BulkApplyPending(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	res := h.ApplyPendingFor(r.Context(), req.HostIDs)
-	h.recordBulkApply(r, map[string]any{"scope": "hosts", "requested": len(req.HostIDs)}, res)
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigBulkApplied, actor, "", res.Failed == 0,
+		bulkAuditMeta(map[string]any{"scope": "hosts", "requested": len(req.HostIDs)}, res)))
 	JSON(w, http.StatusOK, res)
 }
 
-func (h *HostsHandler) recordBulkApply(r *http.Request, meta map[string]any, res BulkApplyResult) {
-	if h.audit == nil {
-		return
-	}
-	meta["sent"], meta["queued_for_next_check_in"], meta["nothing_pending"], meta["failed"] = res.Sent, res.Queued, res.NothingPending, res.Failed
-	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	if err := h.audit.Record(r.Context(), newAuditEntry(r, auditEventPendingConfigBulkApplied, actor, "", true, meta)); err != nil {
-		slog.Warn("bulk apply: audit write failed", "error", err)
-	}
+// WithApplyQueue sends a policy's bulk apply to the queue instead of applying it in the request.
+func (h *HostsHandler) WithApplyQueue(q PendingApplyEnqueuer) *HostsHandler {
+	h.applyQueue = q
+	return h
 }
 
-const auditEventPendingConfigBulkApplied = "pending_config_bulk_applied"
+// PendingApplyEnqueuer queues tasks; *asynq.Client satisfies it.
+type PendingApplyEnqueuer interface {
+	EnqueueContext(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
 
-// PolicyApplyPending handles POST /policies/{policyId}/apply-pending: the pending config of every host the
-// policy is assigned to, directly or through a group, or of every host with pending config for the default policy.
+// policyApplyHosts lists the hosts whose winning policy is p, or for the default policy the hosts with
+// pending config and no other policy applying.
+func (h *HostsHandler) policyApplyHosts(ctx context.Context, p *db.Policy) ([]string, error) {
+	var cands []string
+	var err error
+	if p.IsDefault {
+		cands, err = h.pendingConfig.HostIDsWithPending(ctx)
+	} else {
+		cands, err = h.policies.HostIDsForPolicies(ctx, []string{p.ID})
+	}
+	if err != nil {
+		return nil, err
+	}
+	winners, err := h.policies.WinningPolicies(ctx, cands)
+	if err != nil {
+		return nil, err
+	}
+	want := p.ID
+	if p.IsDefault {
+		want = ""
+	}
+	var out []string
+	for _, id := range cands {
+		if w, ok := winners[id]; ok && w == want {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// PolicyApplyPending handles POST /policies/{policyId}/apply-pending: the pending config of every host whose
+// winning policy it is (for the default policy, every host with pending config that no other policy covers).
+// It answers 202 with a job reference and applies them in queue tasks of 500 hosts in this context, each
+// audited with its counts under the job ID.
 func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request) {
-	if h.policies == nil {
-		Error(w, http.StatusServiceUnavailable, "Policies are not available")
+	if h.policies == nil || h.applyQueue == nil {
+		Error(w, http.StatusServiceUnavailable, "Bulk apply is not available")
 		return
 	}
 	p, err := h.policies.GetPolicy(r.Context(), chi.URLParam(r, "policyId"))
@@ -1605,19 +1707,37 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Policy not found")
 		return
 	}
-	var ids []string
-	if p.IsDefault {
-		ids, err = h.pendingConfig.HostIDsWithPending(r.Context())
-	} else {
-		ids, err = h.policies.HostIDsForPolicies(r.Context(), []string{p.ID})
-	}
+	ids, err := h.policyApplyHosts(r.Context(), p)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list the policy's hosts")
 		return
 	}
-	res := h.ApplyPendingFor(r.Context(), ids)
-	h.recordBulkApply(r, map[string]any{"scope": "policy", "policy_id": p.ID, "hosts": len(ids)}, res)
-	JSON(w, http.StatusOK, res)
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	entry := newAuditEntry(r, "", actor, "", true, nil)
+	jobID := uuid.NewString()
+	tasks, err := queue.NewPendingApplyTasks(queue.PendingApplyPayload{Host: hostctx.TenantHostKey(r.Context()), JobID: jobID, PolicyID: p.ID, HostIDs: ids,
+		ActorID: entry.ActorUserID, IPAddress: entry.IPAddress, UserAgent: entry.UserAgent, RequestID: entry.RequestID})
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to queue the apply")
+		return
+	}
+	for _, t := range tasks {
+		if _, err := h.applyQueue.EnqueueContext(context.WithoutCancel(r.Context()), t); err != nil {
+			slog.Error("policy apply-pending: enqueue failed", "policy_id", p.ID, "error", err)
+			Error(w, http.StatusServiceUnavailable, "Failed to queue the apply")
+			return
+		}
+	}
+	JSON(w, http.StatusAccepted, map[string]any{"job_id": jobID, "policy_id": p.ID, "hosts": len(ids), "tasks": len(tasks)})
+}
+
+// RunPendingApply applies one queued chunk of a policy's bulk apply in the context ctx carries.
+func (h *HostsHandler) RunPendingApply(ctx context.Context, p queue.PendingApplyPayload) error {
+	res := h.ApplyPendingFor(ctx, p.HostIDs)
+	h.recordAudit(ctx, store.AuditEntry{Event: auditEventPendingConfigBulkApplied, ActorUserID: p.ActorID, IPAddress: p.IPAddress, UserAgent: p.UserAgent,
+		RequestID: p.RequestID, Success: res.Failed == 0, Metadata: bulkAuditMeta(map[string]any{"scope": "policy", "policy_id": p.PolicyID, "job_id": p.JobID,
+			"chunk": p.Chunk, "chunks": p.Chunks, "hosts": len(p.HostIDs)}, res)})
+	return nil
 }
 
 // The agent restarts after apply_config; the install command must reach it once it has reconnected.

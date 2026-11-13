@@ -17,9 +17,11 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -40,6 +42,29 @@ type InstallHandler struct {
 	postPatch  postPatchReportResolver
 	audit      *store.AuditLogsStore
 	schedQueue PolicySchedulerQueue
+	vulnFlips  *VulnScanFlips
+}
+
+// WithVulnScanFlips starts a CVE scan when a host's policy.yaml stops forbidding it.
+func (h *InstallHandler) WithVulnScanFlips(f *VulnScanFlips) *InstallHandler {
+	h.vulnFlips = f
+	return h
+}
+
+// permissionsChanged queues the pending config a changed policy.yaml calls for (off for a new lock), and
+// asks the agent to scan when CVE scanning is no longer forbidden.
+func (h *InstallHandler) permissionsChanged(r *http.Request, hostID, apiID string, before, after []byte) {
+	if after == nil || !policy.LocksDiffer(before, after) {
+		return
+	}
+	turnedOn, err := policy.SyncPermissionChange(r.Context(), hostctx.DBFromContext(r.Context()), hostID, before)
+	if err != nil {
+		slog.Warn("could not queue the integration changes a policy.yaml change calls for", "host_id", hostID, "error", err)
+		return
+	}
+	if turnedOn && apiID != "" {
+		h.vulnFlips.Reconnected(r.Context(), apiID)
+	}
 }
 
 // PolicySchedulerQueue queues the policy scheduler's per-host check; *asynq.Client satisfies it.
@@ -576,6 +601,7 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.noteWithdrawnPermissions(r, checkin.ID, checkin.FriendlyName, checkin.AgentPermissions, mp.AgentPermissions)
+		h.permissionsChanged(r, checkin.ID, r.Header.Get("X-API-ID"), checkin.AgentPermissions, mp.AgentPermissions)
 		if err := h.hosts.SetInstallWarning(r.Context(), checkin.ID, req.Metrics.InstallWarning); err != nil {
 			slog.Error("failed to update host install warning", "host_id", checkin.ID, "error", err)
 		}
@@ -1082,6 +1108,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)
 		} else {
 			h.noteWithdrawnPermissions(r, host.ID, host.FriendlyName, host.AgentPermissions, perms)
+			h.permissionsChanged(r, host.ID, host.ApiID, host.AgentPermissions, perms)
 			host.AgentPermissions = perms
 		}
 	}
