@@ -16,6 +16,7 @@ type Querier interface {
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
+	ApplyHostIntegrations(ctx context.Context, arg ApplyHostIntegrationsParams) error
 	// Bulk insert N host_packages rows in a single statement. Replaces the legacy
 	// InsertHostPackage and InsertHostPackageWithWUA per-row inserts — one path
 	// now covers Linux/FreeBSD (all wua_* columns NULL) and Windows (wua_* set).
@@ -669,6 +670,7 @@ type Querier interface {
 	ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg ListPatchRunsOrderByStartedAtAscParams) ([]ListPatchRunsOrderByStartedAtAscRow, error)
 	ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchRunsOrderByStatusParams) ([]ListPatchRunsOrderByStatusRow, error)
 	ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPatchRunsOrderByStatusDescParams) ([]ListPatchRunsOrderByStatusDescRow, error)
+	ListPendingConfigHostIDs(ctx context.Context) ([]string, error)
 	ListPendingPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
 	ListPolicies(ctx context.Context) ([]ListPoliciesRow, error)
 	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
@@ -712,6 +714,7 @@ type Querier interface {
 	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
 	LockPatchBatch(ctx context.Context, id string) (int32, error)
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
+	LockPendingConfig(ctx context.Context, hostID string) (LockPendingConfigRow, error)
 	// Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.
 	LockPolicyFireClaim(ctx context.Context, arg LockPolicyFireClaimParams) (string, error)
 	LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTriggerClaimParams) (string, error)
@@ -768,6 +771,7 @@ type Querier interface {
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
+	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)

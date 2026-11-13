@@ -41,3 +41,23 @@ UPDATE hosts SET vuln_scan_enabled_at = NOW() WHERE id = ANY(@host_ids::TEXT[]);
 SELECT h.id, (h.vuln_scan_enabled_at IS NOT NULL AND (vi.received_at IS NULL OR vi.received_at < h.vuln_scan_enabled_at))::BOOLEAN AS awaiting
 FROM hosts h LEFT JOIN vuln_inventories vi ON vi.host_id = h.id
 WHERE h.api_id = @api_id;
+
+-- name: LockPendingConfig :one
+SELECT host_id, apply_requested_at FROM host_pending_config WHERE host_id = @host_id FOR UPDATE;
+
+-- name: RequestPendingApply :execrows
+UPDATE host_pending_config SET apply_requested_at = COALESCE(apply_requested_at, NOW()), updated_at = NOW() WHERE host_id = @host_id;
+
+-- name: ListPendingConfigHostIDs :many
+SELECT host_id FROM host_pending_config ORDER BY host_id;
+
+-- name: ApplyHostIntegrations :exec
+UPDATE hosts SET
+    docker_hash = CASE WHEN @docker_enabled::BOOLEAN AND NOT docker_enabled THEN NULL ELSE docker_hash END,
+    docker_enabled = @docker_enabled::BOOLEAN,
+    compliance_enabled = @compliance_enabled::BOOLEAN,
+    compliance_on_demand_only = @compliance_on_demand_only::BOOLEAN,
+    compliance_openscap_enabled = @compliance_openscap_enabled::BOOLEAN,
+    compliance_docker_bench_enabled = @compliance_docker_bench_enabled::BOOLEAN,
+    updated_at = NOW()
+WHERE id = @id;

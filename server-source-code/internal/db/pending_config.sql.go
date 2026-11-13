@@ -7,7 +7,42 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const applyHostIntegrations = `-- name: ApplyHostIntegrations :exec
+UPDATE hosts SET
+    docker_hash = CASE WHEN $1::BOOLEAN AND NOT docker_enabled THEN NULL ELSE docker_hash END,
+    docker_enabled = $1::BOOLEAN,
+    compliance_enabled = $2::BOOLEAN,
+    compliance_on_demand_only = $3::BOOLEAN,
+    compliance_openscap_enabled = $4::BOOLEAN,
+    compliance_docker_bench_enabled = $5::BOOLEAN,
+    updated_at = NOW()
+WHERE id = $6
+`
+
+type ApplyHostIntegrationsParams struct {
+	DockerEnabled                bool   `json:"docker_enabled"`
+	ComplianceEnabled            bool   `json:"compliance_enabled"`
+	ComplianceOnDemandOnly       bool   `json:"compliance_on_demand_only"`
+	ComplianceOpenscapEnabled    bool   `json:"compliance_openscap_enabled"`
+	ComplianceDockerBenchEnabled bool   `json:"compliance_docker_bench_enabled"`
+	ID                           string `json:"id"`
+}
+
+func (q *Queries) ApplyHostIntegrations(ctx context.Context, arg ApplyHostIntegrationsParams) error {
+	_, err := q.db.Exec(ctx, applyHostIntegrations,
+		arg.DockerEnabled,
+		arg.ComplianceEnabled,
+		arg.ComplianceOnDemandOnly,
+		arg.ComplianceOpenscapEnabled,
+		arg.ComplianceDockerBenchEnabled,
+		arg.ID,
+	)
+	return err
+}
 
 const deletePendingConfig = `-- name: DeletePendingConfig :exec
 DELETE FROM host_pending_config WHERE host_id = $1
@@ -19,7 +54,7 @@ func (q *Queries) DeletePendingConfig(ctx context.Context, hostID string) error 
 }
 
 const getPendingConfig = `-- name: GetPendingConfig :one
-SELECT host_id, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, created_at, updated_at FROM host_pending_config WHERE host_id = $1
+SELECT host_id, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, created_at, updated_at, apply_requested_at FROM host_pending_config WHERE host_id = $1
 `
 
 func (q *Queries) GetPendingConfig(ctx context.Context, hostID string) (HostPendingConfig, error) {
@@ -34,6 +69,7 @@ func (q *Queries) GetPendingConfig(ctx context.Context, hostID string) (HostPend
 		&i.ComplianceDockerBenchEnabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ApplyRequestedAt,
 	)
 	return i, err
 }
@@ -112,6 +148,46 @@ func (q *Queries) ListHostIntegrationStates(ctx context.Context, hostIds []strin
 	return items, nil
 }
 
+const listPendingConfigHostIDs = `-- name: ListPendingConfigHostIDs :many
+SELECT host_id FROM host_pending_config ORDER BY host_id
+`
+
+func (q *Queries) ListPendingConfigHostIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPendingConfigHostIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host_id string
+		if err := rows.Scan(&host_id); err != nil {
+			return nil, err
+		}
+		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockPendingConfig = `-- name: LockPendingConfig :one
+SELECT host_id, apply_requested_at FROM host_pending_config WHERE host_id = $1 FOR UPDATE
+`
+
+type LockPendingConfigRow struct {
+	HostID           string             `json:"host_id"`
+	ApplyRequestedAt pgtype.Timestamptz `json:"apply_requested_at"`
+}
+
+func (q *Queries) LockPendingConfig(ctx context.Context, hostID string) (LockPendingConfigRow, error) {
+	row := q.db.QueryRow(ctx, lockPendingConfig, hostID)
+	var i LockPendingConfigRow
+	err := row.Scan(&i.HostID, &i.ApplyRequestedAt)
+	return i, err
+}
+
 const markVulnScanningTurnedOn = `-- name: MarkVulnScanningTurnedOn :exec
 UPDATE hosts SET vuln_scan_enabled_at = NOW() WHERE id = ANY($1::TEXT[])
 `
@@ -119,6 +195,18 @@ UPDATE hosts SET vuln_scan_enabled_at = NOW() WHERE id = ANY($1::TEXT[])
 func (q *Queries) MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error {
 	_, err := q.db.Exec(ctx, markVulnScanningTurnedOn, hostIds)
 	return err
+}
+
+const requestPendingApply = `-- name: RequestPendingApply :execrows
+UPDATE host_pending_config SET apply_requested_at = COALESCE(apply_requested_at, NOW()), updated_at = NOW() WHERE host_id = $1
+`
+
+func (q *Queries) RequestPendingApply(ctx context.Context, hostID string) (int64, error) {
+	result, err := q.db.Exec(ctx, requestPendingApply, hostID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertPendingConfig = `-- name: UpsertPendingConfig :exec

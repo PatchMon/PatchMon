@@ -1,0 +1,256 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
+)
+
+func connectRecordingAgent(t *testing.T, reg *agentregistry.Registry, apiID, scope string) <-chan map[string]any {
+	t.Helper()
+	got := make(chan map[string]any, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = conn.Close() }()
+			for {
+				_, data, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				m := map[string]any{}
+				_ = json.Unmarshal(data, &m)
+				got <- m
+			}
+		}()
+	}))
+	t.Cleanup(srv.Close)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	reg.Register(apiID, false, scope)
+	reg.SetConnection(apiID, conn)
+	return got
+}
+
+func received(ch <-chan map[string]any) []map[string]any {
+	var out []map[string]any
+	deadline := time.After(300 * time.Millisecond)
+	for {
+		select {
+		case m := <-ch:
+			out = append(out, m)
+		case <-deadline:
+			return out
+		}
+	}
+}
+
+type applyFixture struct {
+	t   *testing.T
+	d   *database.DB
+	h   *HostsHandler
+	reg *agentregistry.Registry
+	ctx context.Context
+}
+
+func newApplyFixture(t *testing.T, d *database.DB, dbp database.DBProvider) *applyFixture {
+	reg := agentregistry.New()
+	h := &HostsHandler{hosts: store.NewHostsStore(dbp), pendingConfig: store.NewPendingConfigStore(dbp), registry: reg, db: dbp}
+	h.WithPolicies(store.NewPoliciesStore(dbp)).WithAudit(store.NewAuditLogsStore(dbp))
+	return &applyFixture{t: t, d: d, h: h, reg: reg, ctx: hostctx.WithDB(context.Background(), d)}
+}
+
+func (f *applyFixture) host(id string) {
+	f.t.Helper()
+	if _, err := f.d.Exec(context.Background(), `INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ($1, $1, 'linux', '1', NOW(), 'api-' || $1, $1)`, id); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *applyFixture) pend(id string, fields store.PendingConfigFields) {
+	f.t.Helper()
+	if err := f.h.pendingConfig.SetPendingConfig(f.ctx, id, fields); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *applyFixture) count(sql string, args ...any) int {
+	f.t.Helper()
+	var n int
+	if err := f.d.RawQueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
+		f.t.Fatal(err)
+	}
+	return n
+}
+
+func (f *applyFixture) post(fn http.HandlerFunc, body string, params ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+	rc := chi.NewRouteContext()
+	for i := 0; i+1 < len(params); i += 2 {
+		rc.URLParams.Add(params[i], params[i+1])
+	}
+	req = req.WithContext(context.WithValue(f.ctx, chi.RouteCtxKey, rc))
+	rec := httptest.NewRecorder()
+	fn(rec, req)
+	return rec
+}
+
+func TestBulkApplySendsToConnectedAgentsAndQueuesTheRest(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	on := true
+	for _, id := range []string{"online", "offline", "clean"} {
+		f.host(id)
+	}
+	f.pend("online", store.PendingConfigFields{DockerEnabled: &on})
+	f.pend("offline", store.PendingConfigFields{DockerEnabled: &on})
+	msgs := connectRecordingAgent(t, f.reg, "api-online", "")
+	rec := f.post(f.h.BulkApplyPending, `{"host_ids":["online","offline","clean","missing"]}`)
+	var res BulkApplyResult
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &res) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if res.Sent != 1 || res.Queued != 1 || res.NothingPending != 2 || res.Failed != 0 || res.HostIDs[applyQueued][0] != "offline" {
+		t.Errorf("result %+v", res)
+	}
+	if got := received(msgs); len(got) != 1 || got[0]["type"] != "apply_config" {
+		t.Errorf("online agent got %v", got)
+	}
+	if f.count(`SELECT count(*) FROM host_pending_config WHERE host_id = 'online'`) != 0 || f.count(`SELECT count(*) FROM hosts WHERE id = 'online' AND docker_enabled`) != 1 {
+		t.Error("the sent config was not applied to the host")
+	}
+	if f.count(`SELECT count(*) FROM host_pending_config WHERE host_id = 'offline' AND apply_requested_at IS NOT NULL`) != 1 {
+		t.Error("the offline host's config was not marked for its next check-in")
+	}
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = 'pending_config_bulk_applied'`); n != 1 {
+		t.Errorf("audit rows %d", n)
+	}
+	if rec := f.post(f.h.BulkApplyPending, `{"host_ids":[]}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("empty list: %d", rec.Code)
+	}
+	big := make([]string, maxBulkApplyHosts+1)
+	for i := range big {
+		big[i] = "h"
+	}
+	b, _ := json.Marshal(map[string]any{"host_ids": big})
+	if rec := f.post(f.h.BulkApplyPending, string(b)); rec.Code != http.StatusBadRequest {
+		t.Errorf("over the cap: %d", rec.Code)
+	}
+}
+
+func TestAnOfflineHostGetsTheCurrentConfigOnceWhenItReconnects(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	f.host("h")
+	on := true
+	f.pend("h", store.PendingConfigFields{DockerEnabled: &on})
+	rec := f.post(f.h.ApplyPendingConfig, "", "hostId", "h")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delivery":"queued_for_next_check_in"`) {
+		t.Fatalf("apply for an offline host: %d %s", rec.Code, rec.Body.String())
+	}
+	f.pend("h", store.PendingConfigFields{ComplianceEnabled: &on})
+	msgs := connectRecordingAgent(t, f.reg, "api-h", "")
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() { f.h.DeliverOnReconnect(f.ctx, "api-h") })
+	}
+	wg.Wait()
+	f.h.DeliverOnReconnect(f.ctx, "api-h")
+	got := received(msgs)
+	if len(got) != 1 {
+		t.Fatalf("messages on reconnect: %v", got)
+	}
+	cfg, _ := got[0]["config"].(map[string]any)
+	comp, _ := cfg["compliance"].(map[string]any)
+	if cfg["docker"] != true || comp["enabled"] == false {
+		t.Errorf("the change written after Apply must be delivered too: %v", got[0])
+	}
+	if f.count(`SELECT count(*) FROM host_pending_config`) != 0 || f.count(`SELECT count(*) FROM hosts WHERE docker_enabled AND compliance_enabled`) != 1 {
+		t.Error("the delivered config was not applied")
+	}
+	f.pend("h", store.PendingConfigFields{DockerEnabled: new(bool)})
+	f.h.DeliverOnReconnect(f.ctx, "api-h")
+	if got := received(msgs); len(got) != 0 {
+		t.Errorf("a pending change nobody applied must wait for Apply: %v", got)
+	}
+	rec = f.post(f.h.ApplyPendingConfig, "", "hostId", "h")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delivery":"sent"`) {
+		t.Errorf("apply for a connected host: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPolicyApplyPendingCoversThePolicysHosts(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	on := true
+	for _, id := range []string{"a", "b", "other"} {
+		f.host(id)
+		f.pend(id, store.PendingConfigFields{DockerEnabled: &on})
+	}
+	if _, err := d.Exec(context.Background(), `INSERT INTO policies (id, name, priority, settings) VALUES ('p', 'P', 10, '{"version":1}');
+		INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'g', NOW());
+		INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'b', 'g');
+		INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('p', 'host', 'a'), ('p', 'group', 'g')`); err != nil {
+		t.Fatal(err)
+	}
+	var res BulkApplyResult
+	rec := f.post(f.h.PolicyApplyPending, "", "policyId", "p")
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &res) != nil || res.Queued != 2 {
+		t.Fatalf("policy apply: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = f.post(f.h.PolicyApplyPending, "", "policyId", "policy-default")
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &res) != nil || res.Queued != 3 {
+		t.Errorf("default policy apply covers every host with pending config: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.post(f.h.PolicyApplyPending, "", "policyId", "missing"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown policy: %d", rec.Code)
+	}
+}
+
+func TestReconnectDeliveryStaysInItsContext(t *testing.T) {
+	d1, d2 := pgtest.OpenEmpty(t), pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d2, &hostctx.DBResolver{Default: d1})
+	f.ctx = hostctx.WithEntry(hostctx.WithDB(context.Background(), d2), &hostctx.Entry{Host: "b.example.com"})
+	f.host("h")
+	on := true
+	f.pend("h", store.PendingConfigFields{DockerEnabled: &on})
+	if _, err := d2.Exec(context.Background(), `UPDATE host_pending_config SET apply_requested_at = NOW()`); err != nil {
+		t.Fatal(err)
+	}
+	msgs := connectRecordingAgent(t, f.reg, "api-h", "a.example.com")
+	f.h.DeliverOnReconnect(f.ctx, "api-h")
+	if got := received(msgs); len(got) != 0 {
+		t.Fatalf("an agent connected to another context got %v", got)
+	}
+	if rec := f.post(f.h.ApplyPendingConfig, "", "hostId", "h"); !strings.Contains(rec.Body.String(), `"delivery":"queued_for_next_check_in"`) {
+		t.Errorf("an agent of another context counts as offline: %s", rec.Body.String())
+	}
+	msgs = connectRecordingAgent(t, f.reg, "api-h", "b.example.com")
+	f.h.DeliverOnReconnect(f.ctx, "api-h")
+	if got := received(msgs); len(got) != 1 {
+		t.Fatalf("messages %v", got)
+	}
+	var n int
+	if err := d2.RawQueryRow(context.Background(), `SELECT count(*) FROM host_pending_config`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("pending left in the context: %d %v", n, err)
+	}
+}

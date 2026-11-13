@@ -419,14 +419,15 @@ type HostPackage struct {
 }
 
 type HostPendingConfig struct {
-	HostID                       string           `json:"host_id"`
-	DockerEnabled                *bool            `json:"docker_enabled"`
-	ComplianceEnabled            *bool            `json:"compliance_enabled"`
-	ComplianceOnDemandOnly       *bool            `json:"compliance_on_demand_only"`
-	ComplianceOpenscapEnabled    *bool            `json:"compliance_openscap_enabled"`
-	ComplianceDockerBenchEnabled *bool            `json:"compliance_docker_bench_enabled"`
-	CreatedAt                    pgtype.Timestamp `json:"created_at"`
-	UpdatedAt                    pgtype.Timestamp `json:"updated_at"`
+	HostID                       string             `json:"host_id"`
+	DockerEnabled                *bool              `json:"docker_enabled"`
+	ComplianceEnabled            *bool              `json:"compliance_enabled"`
+	ComplianceOnDemandOnly       *bool              `json:"compliance_on_demand_only"`
+	ComplianceOpenscapEnabled    *bool              `json:"compliance_openscap_enabled"`
+	ComplianceDockerBenchEnabled *bool              `json:"compliance_docker_bench_enabled"`
+	CreatedAt                    pgtype.Timestamp   `json:"created_at"`
+	UpdatedAt                    pgtype.Timestamp   `json:"updated_at"`
+	ApplyRequestedAt             pgtype.Timestamptz `json:"apply_requested_at"`
 }
 
 type HostPolicyOverride struct {

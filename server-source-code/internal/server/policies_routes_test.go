@@ -120,6 +120,10 @@ func TestPoliciesRoutesNeedTheirPermissions(t *testing.T) {
 		{manager, http.MethodPost, "/api/v1/rollouts/missing/resume", `{"from_ring":1}`, http.StatusForbidden},
 		{manager, http.MethodPost, "/api/v1/rollouts/missing/skip-host", `{"from_ring":1,"host_id":"x"}`, http.StatusForbidden},
 		{manager, http.MethodPost, "/api/v1/rollouts/missing/cancel", `{"from_ring":1}`, http.StatusForbidden},
+		{viewer, http.MethodPost, "/api/v1/hosts/apply-pending", `{"host_ids":["x"]}`, http.StatusForbidden},
+		{manager, http.MethodPost, "/api/v1/hosts/apply-pending", `{"host_ids":["x"]}`, http.StatusForbidden},
+		{viewer, http.MethodPost, "/api/v1/policies/policy-default/apply-pending", "", http.StatusForbidden},
+		{manager, http.MethodPost, "/api/v1/policies/policy-default/apply-pending", "", http.StatusForbidden},
 		{manager, http.MethodPost, "/api/v1/policies", create, http.StatusCreated},
 		{manager, http.MethodDelete, "/api/v1/policies/policy-default", "", http.StatusConflict},
 	} {
