@@ -533,6 +533,7 @@ func (q *Queries) ListHostPendingPackages(ctx context.Context, hostID string) ([
 const listHostWingetVersions = `-- name: ListHostWingetVersions :many
 SELECT hp.winget_id::TEXT AS winget_id, hp.current_version FROM host_packages hp
 WHERE hp.host_id = $1 AND hp.winget_id = ANY($2::TEXT[])
+ORDER BY hp.winget_id
 `
 
 type ListHostWingetVersionsParams struct {

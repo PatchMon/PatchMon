@@ -337,7 +337,7 @@ func (f *fixture) winget(hostID, name, wingetID, current, available string) {
 	f.t.Helper()
 	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ($1, $1, NOW()) ON CONFLICT DO NOTHING`, name)
 	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update, winget_id)
-	        VALUES ($1 || '/' || $2, $1, $2, $3, NULLIF($4, ''), $4 <> '' AND $3 <> $4, $5)`, hostID, name, current, available, wingetID)
+	        VALUES ($1 || '/' || $2, $1, $2, $3, NULLIF($4, ''), $4 <> '' AND $3 <> $4, NULLIF($5, ''))`, hostID, name, current, available, wingetID)
 }
 
 func TestWingetAppsAreVerifiedByTheirIDAndPendingWindowsUpdatesStayOut(t *testing.T) {
@@ -365,6 +365,7 @@ func TestWingetAppsAreVerifiedByTheirIDAndPendingWindowsUpdatesStayOut(t *testin
 	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ($1, $1, NOW()) ON CONFLICT DO NOTHING`, pendKB)
 	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, available_version, needs_update, wua_guid, wua_revision_number, wua_kb)
 	        VALUES ('w1/kb', 'w1', $1, 'pending', '', true, '44444444-4444-4444-4444-444444444444', 200, 'KB5131090')`, pendKB)
+	f.pkg("w1", "Half-installed app", "pending", "")
 	f.exec(`INSERT INTO packages (id, name, updated_at) VALUES ('KB5122881', 'KB5122881', NOW()) ON CONFLICT DO NOTHING`)
 	f.exec(`INSERT INTO host_packages (id, host_id, package_id, current_version, needs_update, wua_kb) VALUES ('w1/hotfix', 'w1', 'KB5122881', 'installed', false, 'KB5122881')`)
 	f.sweep(window.Add(time.Minute), "", "")
@@ -377,13 +378,18 @@ func TestWingetAppsAreVerifiedByTheirIDAndPendingWindowsUpdatesStayOut(t *testin
 		t.Fatal(err)
 	}
 	var set map[string]map[string]string
-	_ = json.Unmarshal(raw, &set)
+	if err := json.Unmarshal(raw, &set); err != nil {
+		t.Fatalf("package set %s: %v", raw, err)
+	}
+	if len(set) == 0 {
+		t.Fatalf("ring 1 recorded no package set: %s", raw)
+	}
 	for platform, pkgs := range set {
 		if pkgs["winget:"+vcID] != newVer {
 			t.Errorf("%s: the winget app is recorded by its id: %v", platform, pkgs)
 		}
 		for name, v := range pkgs {
-			if v == "pending" || v == "installed" || strings.Contains(name, "KB5131090") || name == "KB5122881" {
+			if v == "pending" || v == "installed" || strings.Contains(name, "KB5131090") || name == "KB5122881" || name == "Half-installed app" {
 				t.Errorf("%s: Windows Update inventory row %q = %q in the verified set", platform, name, v)
 			}
 		}
@@ -399,5 +405,42 @@ func TestWingetAppsAreVerifiedByTheirIDAndPendingWindowsUpdatesStayOut(t *testin
 	f.sweep(nextDay.Add(time.Minute), "", "")
 	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutCompleted {
 		t.Errorf("w2 installed the verified version under its new name: %s %q", status, reason)
+	}
+}
+
+func TestWingetAppsMatchByNameWhenOnlyOneSideHasAnID(t *testing.T) {
+	for name, ids := range map[string][2]string{
+		"ring 1 has no winget id": {"", "Git.Git"},
+		"ring 2 has no winget id": {"Git.Git", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			for i, h := range []string{"w1", "w2"} {
+				f.host(h, "")
+				f.os(h, "windows", "Windows", "Server 2022 (21H2)")
+				f.winget(h, "Git", ids[i], "2.46.0", "2.47.0")
+			}
+			f.policy("nightly", ringedNightly, "w1", "w2")
+			f.ring("nightly", 1, 0, `[{"type":"host","id":"w1"}]`)
+			f.ring("nightly", 2, 0, `[{"type":"host","id":"w2"}]`)
+			f.sweep(window, "", "")
+			f.take()
+			f.finishRuns("completed", "w1")
+			f.exec(`DELETE FROM host_packages WHERE host_id = 'w1'`)
+			f.winget("w1", "Git", ids[0], "2.47.0", "")
+			f.sweep(window.Add(time.Minute), "", "")
+			f.sweep(nextDay, "", "")
+			runs := f.take()
+			if len(runs) != 1 || runs[0].HostID != "w2" || runs[0].PackageVersions["Git"] != "2.47.0" {
+				t.Fatalf("ring 2 installs the version ring 1 verified: %+v", runs)
+			}
+			f.finishRuns("completed", "w2")
+			f.exec(`DELETE FROM host_packages WHERE host_id = 'w2'`)
+			f.winget("w2", "Git", ids[1], "2.47.0", "")
+			f.sweep(nextDay.Add(time.Minute), "", "")
+			if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutCompleted {
+				t.Errorf("w2 installed the verified version: %s %q", status, reason)
+			}
+		})
 	}
 }

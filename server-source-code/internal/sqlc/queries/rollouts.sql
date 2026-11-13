@@ -203,7 +203,8 @@ ORDER BY p.name, hp.current_version;
 
 -- name: ListHostWingetVersions :many
 SELECT hp.winget_id::TEXT AS winget_id, hp.current_version FROM host_packages hp
-WHERE hp.host_id = @host_id AND hp.winget_id = ANY(@winget_ids::TEXT[]);
+WHERE hp.host_id = @host_id AND hp.winget_id = ANY(@winget_ids::TEXT[])
+ORDER BY hp.winget_id;
 
 -- name: ListHostPackageVersions :many
 SELECT p.name, hp.current_version, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.needs_update

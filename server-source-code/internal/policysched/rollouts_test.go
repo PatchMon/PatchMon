@@ -247,6 +247,10 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 		},
 		"no report since the run": func(f *fixture) { f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP - INTERVAL '1 hour'`) },
 		"reboot":                  func(f *fixture) { f.exec(`UPDATE hosts SET patch_reboot_pending_boot_time = NOW()`) },
+		"rebooting": func(f *fixture) {
+			f.exec(`UPDATE hosts SET patch_reboot_pending_boot_time = NOW()`)
+			f.exec(`INSERT INTO host_reboots (id, host_id, status, source, created_at) VALUES ('rb2', 'a', 'rebooting', 'manual', LOCALTIMESTAMP)`)
+		},
 		"failed reboot": func(f *fixture) {
 			f.exec(`INSERT INTO host_reboots (id, host_id, status, source, created_at) VALUES ('rb1', 'a', 'failed', 'policy', LOCALTIMESTAMP)`)
 		},
@@ -277,9 +281,13 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 			sweep(window.Add(policysched.DefaultRingWait + time.Minute))
 			_, status, _, reason := f.rollout("nightly")
 			want := map[string]string{"offline": "offline", "no report": "no inventory report", "no report since the run": "no inventory report",
-				"reboot": "1 host is waiting for a restart (restart it, or skip it or override the ring); a: waiting for a restart", "failed reboot": "reboot failed"}[name]
+				"reboot": "1 host is waiting for a restart (restart it, or skip it or override the ring); a: waiting for a restart", "failed reboot": "reboot failed",
+				"rebooting": "a: a reboot is pending"}[name]
 			if status != policysched.RolloutHalted || !strings.Contains(reason, want) {
 				t.Errorf("after the ring's wait: %s %q, want %q", status, reason, want)
+			}
+			if name == "rebooting" && strings.Contains(reason, "waiting for a restart") {
+				t.Errorf("a host already rebooting is not counted as waiting for a restart: %q", reason)
 			}
 		})
 	}

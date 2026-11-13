@@ -111,9 +111,7 @@ func planFirstRing(pending []db.ListHostPendingPackagesRow, security, allowMajor
 	return p
 }
 
-// planLaterRing keeps the updates the host is offered in exactly the version ring 1 verified: a Windows
-// Update by UpdateID and revision, a macOS system update by label and version, a winget app by its id and
-// version (its display name can carry the version), anything else by name and version. A superseded Windows Update has a new UpdateID, so it is never verified by the one it replaces.
+// planLaterRing keeps the updates the host is offered in exactly the version ring 1 verified.
 func planLaterRing(pending []db.ListHostPendingPackagesRow, verified map[string]string, security, allowMajor, confirmsUpdates bool, pm *string, osVersion string) *ringPlan {
 	p := newRingPlan()
 	for _, row := range pending {
@@ -155,6 +153,9 @@ func planLaterRing(pending []db.ListHostPendingPackagesRow, verified map[string]
 		default:
 			key := packageKey(row.Name, row.WingetID)
 			v, ok := verified[key]
+			if !ok {
+				v, ok = verified[row.Name]
+			}
 			switch {
 			case store.PinsVersions(pm) && !store.ValidPinnedVersion(pm, row.AvailableVersion):
 				p.notVerified = append(p.notVerified, row.Name+" "+row.AvailableVersion+" (not a version PatchMon can pin)")

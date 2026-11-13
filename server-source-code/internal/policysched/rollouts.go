@@ -590,10 +590,10 @@ func (s *sweep) gate(h db.ListRolloutRingHostsRow, rebootPolicy string) string {
 		return "no inventory report since its patch run"
 	case h.LastRebootStatus == "failed" || h.LastRebootStatus == "timed_out":
 		return "a reboot failed"
-	case h.RebootPending:
-		return restartPendingText
 	case h.RebootActive:
 		return "a reboot is pending"
+	case h.RebootPending:
+		return restartPendingText
 	case h.NeedsReboot && rebootPolicy != "" && rebootPolicy != store.RebootPolicyNever:
 		return "a reboot is pending"
 	}
@@ -973,7 +973,10 @@ func BuildPackageSet(ctx context.Context, q *db.Queries, rows []db.ListRolloutRi
 			set[key][name] = version
 		}
 		for _, p := range installed {
-			put(packageKey(p.Name, p.WingetID), p.CurrentVersion)
+			put(p.Name, p.CurrentVersion)
+			if p.WingetID != "" {
+				put(packageKey(p.Name, p.WingetID), p.CurrentVersion)
+			}
 		}
 		if h.RunID != "" {
 			planned := map[string]string{}
