@@ -215,6 +215,20 @@ func (q *Queries) HasEnabledAfterRules(ctx context.Context) (bool, error) {
 	return exists, err
 }
 
+const hostsInAfterRules = `-- name: HostsInAfterRules :one
+SELECT EXISTS (SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+    WHERE r.enabled AND r.kind = 'after' AND (
+        (t.target_type = 'host' AND t.target_id = ANY($1::TEXT[]))
+        OR (t.target_type = 'group' AND t.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = ANY($1::TEXT[])))))
+`
+
+func (q *Queries) HostsInAfterRules(ctx context.Context, hostIds []string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostsInAfterRules, hostIds)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertCoordinationRule = `-- name: InsertCoordinationRule :exec
 INSERT INTO coordination_rules (id, name, kind, limit_count, reboots_only, wait_minutes, enabled)
 VALUES ($1, $2, $3, $4, $5, $6, $7)

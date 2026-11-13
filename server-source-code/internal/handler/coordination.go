@@ -16,7 +16,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
-	"github.com/hibiken/asynq"
 )
 
 // Limits on coordination rules.
@@ -278,28 +277,53 @@ func NewCoordinationLoopNotifier(s *store.CoordinationStore, q PendingApplyEnque
 	return &CoordinationLoopNotifier{store: s, queue: q}
 }
 
-// Recompute queues the recompute for the context ctx carries; actor is who made the change.
+// Recompute marks the context ctx carries for a loop check and queues one unless a queued check has not
+// started yet; actor is who made the change.
 func (n *CoordinationLoopNotifier) Recompute(ctx context.Context, actor string) {
 	if n == nil || n.queue == nil {
 		return
 	}
-	task, err := queue.NewCoordinationLoopsTask(queue.CoordinationLoopsPayload{Host: hostctx.TenantHostKey(ctx), ActorID: actor})
+	ctx = context.WithoutCancel(ctx)
+	host := hostctx.TenantHostKey(ctx)
+	rdb := hostctx.RedisFromContext(ctx)
+	fresh, err := queue.MarkCoordinationLoopsDirty(ctx, rdb, host)
+	if err != nil {
+		slog.Warn("coordination: could not mark the loop check", "error", err)
+		fresh = true
+	}
+	if !fresh {
+		return
+	}
+	task, err := queue.NewCoordinationLoopsTask(queue.CoordinationLoopsPayload{Host: host, ActorID: actor})
 	if err == nil {
-		_, err = n.queue.EnqueueContext(context.WithoutCancel(ctx), task)
+		_, err = n.queue.EnqueueContext(ctx, task)
 	}
-	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+	if err != nil {
 		slog.Warn("coordination: could not queue the loop check", "error", err)
+		if cerr := queue.ClearCoordinationLoopsDirty(ctx, rdb, host); cerr != nil {
+			slog.Warn("coordination: could not clear the loop check mark", "error", cerr)
+		}
 	}
+}
+
+// Touches reports whether a change to these groups or hosts could change a loop: one of them is a target
+// of an enabled after rule. Call it before a delete, while memberships still exist.
+func (n *CoordinationLoopNotifier) Touches(ctx context.Context, groupIDs, hostIDs []string) bool {
+	if n == nil || n.store == nil || n.queue == nil {
+		return false
+	}
+	ctx = context.WithoutCancel(ctx)
+	if ruled, err := n.store.GroupsInAfterRules(ctx, groupIDs); err == nil && ruled {
+		return true
+	}
+	ruled, err := n.store.HostsInAfterRules(ctx, hostIDs)
+	return err == nil && ruled
 }
 
 // Note queues the recompute when any of groupIDs, the hosts' groups before and after the write, is a target
 // of an enabled after rule: joining and leaving a group can both close a loop.
 func (n *CoordinationLoopNotifier) Note(ctx context.Context, actor string, groupIDs []string) {
-	if n == nil || n.store == nil || n.queue == nil {
-		return
+	if n.Touches(ctx, groupIDs, nil) {
+		n.Recompute(ctx, actor)
 	}
-	if ruled, err := n.store.GroupsInAfterRules(context.WithoutCancel(ctx), groupIDs); err != nil || !ruled {
-		return
-	}
-	n.Recompute(ctx, actor)
 }

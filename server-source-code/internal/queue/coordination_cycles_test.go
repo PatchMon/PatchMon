@@ -17,6 +17,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 )
 
 func (f *coordFixture) group(id string, hosts ...string) {
@@ -347,7 +348,7 @@ func TestTheLoopTaskStoresWarningsAndAuditsNewLoops(t *testing.T) {
 	f.hosts("a", "b")
 	f.rule("r1", "after", nil, false, nil, []string{"a"}, "b")
 	f.rule("r2", "after", nil, false, nil, []string{"b"}, "a")
-	h := NewCoordinationLoopsHandler(f.d, nil, nil)
+	h := NewCoordinationLoopsHandler(f.d, nil, nil, nil, nil)
 	task, err := NewCoordinationLoopsTask(CoordinationLoopsPayload{ActorID: ""})
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +365,65 @@ func TestTheLoopTaskStoresWarningsAndAuditsNewLoops(t *testing.T) {
 	if warned != 2 || audits != 1 {
 		t.Fatalf("warned %d, audited %d times", warned, audits)
 	}
-	if id := CoordinationLoopsTaskID("a.example.com"); id != "coordination-loops:a.example.com" {
-		t.Errorf("one pending check per context: %s", id)
+	if key := CoordinationLoopsDirtyKey("a.example.com"); key != "coordination-loops:dirty:a.example.com" {
+		t.Errorf("one mark per context: %s", key)
+	}
+}
+
+func TestAChangeDuringALoopRecomputeIsPickedUp(t *testing.T) {
+	f := newCoordFixture(t)
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	ctx := context.Background()
+	if fresh, err := MarkCoordinationLoopsDirty(ctx, rdb, "c1"); err != nil || !fresh {
+		t.Fatalf("the first change queues a check: %v %v", fresh, err)
+	}
+	if fresh, _ := MarkCoordinationLoopsDirty(ctx, rdb, "c1"); fresh {
+		t.Fatal("a second change before the check starts rides on it")
+	}
+	if fresh, _ := MarkCoordinationLoopsDirty(ctx, rdb, "c2"); !fresh {
+		t.Fatal("another context has its own mark")
+	}
+	h := NewCoordinationLoopsHandler(f.d, nil, rdb, nil, nil)
+	var during bool
+	coordinationLoopsStarted = func() { during, _ = MarkCoordinationLoopsDirty(ctx, rdb, "c1") }
+	t.Cleanup(func() { coordinationLoopsStarted = func() {} })
+	task, _ := NewCoordinationLoopsTask(CoordinationLoopsPayload{Host: "c1"})
+	if err := h.ProcessTask(f.ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if !during {
+		t.Fatal("a change made while the check runs must queue another check")
+	}
+	if ttl := mr.TTL(CoordinationLoopsDirtyKey("c1")); ttl <= 0 || ttl > CoordinationLoopsDirtyTTL {
+		t.Errorf("the mark expires on its own: %v", ttl)
+	}
+}
+
+func TestAFailedLoopRecomputeNeverBlocksLaterOnes(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	d.Close()
+	h := NewCoordinationLoopsHandler(d, nil, rdb, nil, nil)
+	if fresh, _ := MarkCoordinationLoopsDirty(ctx, rdb, ""); !fresh {
+		t.Fatal("mark")
+	}
+	task, _ := NewCoordinationLoopsTask(CoordinationLoopsPayload{})
+	if err := h.ProcessTask(ctx, task); err == nil {
+		t.Fatal("the check fails with its database gone")
+	}
+	if fresh, _ := MarkCoordinationLoopsDirty(ctx, rdb, ""); !fresh {
+		t.Fatal("after a failed check the next change queues a new one")
+	}
+	client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	for range 2 {
+		if _, err := client.Enqueue(task); err != nil {
+			t.Fatalf("checks carry no task ID, so an archived one never blocks: %v", err)
+		}
 	}
 }

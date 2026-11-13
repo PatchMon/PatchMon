@@ -8,12 +8,15 @@ import (
 	"strings"
 	"testing"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 )
 
 func TestCoordinationRulesRefuseLoops(t *testing.T) {
@@ -145,5 +148,38 @@ func TestCoordinationLimitsAreRefusedWithTheirCodes(t *testing.T) {
 		if rec.Code != want || !strings.Contains(rec.Body.String(), `"code":"`+code+`"`) {
 			t.Errorf("%v: %d %s", err, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestLoopChecksAreMarkedPerContextAndDeletesQueueThem(t *testing.T) {
+	f := newPoliciesFixture(t)
+	for _, h := range []string{"a", "b", "c"} {
+		f.host(h)
+	}
+	f.group("g", "c")
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	f.ctx = hostctx.WithRedis(f.ctx, rdb)
+	q := &recordingTaskQueue{}
+	cs := store.NewCoordinationStore(f.d)
+	n := NewCoordinationLoopNotifier(cs, q)
+	n.Recompute(f.ctx, "")
+	n.Recompute(f.ctx, "")
+	if len(q.tasks) != 1 {
+		t.Fatalf("a second change while a check is queued rides on it: %d", len(q.tasks))
+	}
+	mr.Del(queue.CoordinationLoopsDirtyKey(""))
+	f.exec(`INSERT INTO coordination_rules (id, name, kind) VALUES ('r', 'r', 'after');
+		INSERT INTO coordination_rule_targets (rule_id, target_type, target_id, role) VALUES ('r', 'host', 'a', 'member'), ('r', 'group', 'g', 'predecessor')`)
+	if !n.Touches(f.ctx, nil, []string{"a"}) || !n.Touches(f.ctx, nil, []string{"c"}) || n.Touches(f.ctx, nil, []string{"b"}) {
+		t.Fatal("hosts targeted directly or through a group touch the rule, others do not")
+	}
+	hgh := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithCoordinationLoops(n)
+	if rec := f.do(hgh.Delete, http.MethodDelete, "/", "", "id", "g"); rec.Code != http.StatusOK {
+		t.Fatalf("delete group: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(q.tasks) != 2 {
+		t.Fatalf("deleting a group an after rule used queues a check: %d", len(q.tasks))
 	}
 }

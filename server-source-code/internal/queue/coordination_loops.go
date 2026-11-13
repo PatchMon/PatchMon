@@ -11,6 +11,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 )
 
 // TypeCoordinationLoops recomputes a context's coordination loop warnings.
@@ -25,9 +26,12 @@ type CoordinationLoopsPayload struct {
 	ActorID string `json:"actor_id,omitempty"`
 }
 
-// CoordinationLoopsTaskID is one pending recompute per context.
-func CoordinationLoopsTaskID(host string) string {
-	return "coordination-loops:" + host
+// CoordinationLoopsDirtyTTL bounds how long a dirty mark can stand with no task behind it.
+const CoordinationLoopsDirtyTTL = 10 * time.Minute
+
+// CoordinationLoopsDirtyKey marks a context whose loop warnings need a recompute; whoever sets it queues the task.
+func CoordinationLoopsDirtyKey(host string) string {
+	return "coordination-loops:dirty:" + host
 }
 
 // NewCoordinationLoopsTask creates the debounced recompute for one context.
@@ -37,25 +41,51 @@ func NewCoordinationLoopsTask(p CoordinationLoopsPayload) (*asynq.Task, error) {
 		return nil, err
 	}
 	return asynq.NewTask(TypeCoordinationLoops, b, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3),
-		asynq.TaskID(CoordinationLoopsTaskID(p.Host)), asynq.ProcessIn(CoordinationLoopsDebounce)), nil
+		asynq.ProcessIn(CoordinationLoopsDebounce)), nil
+}
+
+// MarkCoordinationLoopsDirty sets the context's dirty mark and reports whether it was clear, in which case
+// the caller queues the task. Without Redis every caller queues one.
+func MarkCoordinationLoopsDirty(ctx context.Context, rdb *redis.Client, host string) (bool, error) {
+	if rdb == nil {
+		return true, nil
+	}
+	return rdb.SetNX(ctx, CoordinationLoopsDirtyKey(host), "1", CoordinationLoopsDirtyTTL).Result()
+}
+
+// ClearCoordinationLoopsDirty drops the mark, so a change from now on queues a new task.
+func ClearCoordinationLoopsDirty(ctx context.Context, rdb *redis.Client, host string) error {
+	if rdb == nil {
+		return nil
+	}
+	return rdb.Del(ctx, CoordinationLoopsDirtyKey(host)).Err()
 }
 
 // CoordinationLoopsHandler runs the recompute in the context each task names.
 type CoordinationLoopsHandler struct {
 	defaultDB *database.DB
 	poolCache *hostctx.PoolCache
+	rdb       *redis.Client
+	redisFor  func(ctx context.Context, host string) (*redis.Client, error)
 	log       *slog.Logger
 }
 
-// NewCoordinationLoopsHandler creates the handler.
-func NewCoordinationLoopsHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, log *slog.Logger) *CoordinationLoopsHandler {
+// NewCoordinationLoopsHandler creates the handler; each task's Redis comes from redisCache, else rdb.
+func NewCoordinationLoopsHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, rdb *redis.Client, redisCache *hostctx.RedisCache, log *slog.Logger) *CoordinationLoopsHandler {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &CoordinationLoopsHandler{defaultDB: defaultDB, poolCache: poolCache, log: log}
+	h := &CoordinationLoopsHandler{defaultDB: defaultDB, poolCache: poolCache, rdb: rdb, log: log}
+	if redisCache != nil {
+		h.redisFor = redisCache.GetOrCreate
+	}
+	return h
 }
 
 const auditEventCoordinationLoopDetected = "coordination_loop_detected"
+
+// coordinationLoopsStarted runs once a check has cleared its mark; tests use it to change things mid-check.
+var coordinationLoopsStarted = func() {}
 
 // ProcessTask implements asynq.Handler.
 func (h *CoordinationLoopsHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
@@ -63,6 +93,16 @@ func (h *CoordinationLoopsHandler) ProcessTask(ctx context.Context, t *asynq.Tas
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return fmt.Errorf("coordination loops payload: %v: %w", err, asynq.SkipRetry)
 	}
+	rdb := h.rdb
+	if h.redisFor != nil && p.Host != "" {
+		if c, err := h.redisFor(ctx, p.Host); err == nil && c != nil {
+			rdb = c
+		}
+	}
+	if err := ClearCoordinationLoopsDirty(ctx, rdb, p.Host); err != nil {
+		h.log.Warn("coordination: could not clear the loop check mark", "error", err)
+	}
+	coordinationLoopsStarted()
 	ctx, d, err := resolveDBForHost(ctx, p.Host, h.defaultDB, h.poolCache)
 	if err != nil {
 		return err

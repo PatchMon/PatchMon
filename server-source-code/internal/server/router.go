@@ -222,7 +222,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	}
 	loopNotes := handler.NewCoordinationLoopNotifier(store.NewCoordinationStore(dbProvider), loopQueue)
 	hostsHandler.WithCoordinationLoops(loopNotes)
-	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard)
+	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard).
+		WithCoordinationLoops(loopNotes)
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
 	dockerHandler := handler.NewDockerHandler(dockerStore, registry)
 	reportStore := store.NewReportStore(dbProvider)

@@ -358,3 +358,12 @@ func (s *CoordinationStore) GroupsInAfterRules(ctx context.Context, groupIDs []s
 	}
 	return s.db.DB(ctx).Queries.GroupsInAfterRules(ctx, groupIDs)
 }
+
+// HostsInAfterRules reports whether any of the hosts is a target of an enabled after rule, directly or
+// through a group.
+func (s *CoordinationStore) HostsInAfterRules(ctx context.Context, hostIDs []string) (bool, error) {
+	if len(hostIDs) == 0 {
+		return false, nil
+	}
+	return s.db.DB(ctx).Queries.HostsInAfterRules(ctx, hostIDs)
+}

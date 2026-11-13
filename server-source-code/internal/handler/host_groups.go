@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -15,6 +16,13 @@ type HostGroupsHandler struct {
 	hosts      *store.HostsStore
 	vulnFlips  *VulnScanFlips
 	guard      *PolicyGuard
+	loopNotes  *CoordinationLoopNotifier
+}
+
+// WithCoordinationLoops queues a loop check when a group an after rule uses is deleted.
+func (h *HostGroupsHandler) WithCoordinationLoops(n *CoordinationLoopNotifier) *HostGroupsHandler {
+	h.loopNotes = n
+	return h
 }
 
 // WithPolicyGuard refuses deleting a group when its members would fall back to automatic, rebooting
@@ -156,12 +164,17 @@ func (h *HostGroupsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if members, err := h.hostGroups.GetHostIDs(r.Context(), id); err == nil {
 		before = h.vulnFlips.Before(r.Context(), members)
 	}
+	ruled := h.loopNotes.Touches(r.Context(), []string{id}, nil)
 	if err := h.hostGroups.DeleteChecked(r.Context(), id, h.guard.For(r, hostsInGroup(id))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
 		Error(w, http.StatusInternalServerError, "Failed to delete host group")
 		return
+	}
+	if ruled {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		h.loopNotes.Recompute(r.Context(), actor)
 	}
 	h.vulnFlips.After(r, before)
 	JSON(w, http.StatusOK, map[string]string{"message": "Host group deleted successfully"})

@@ -923,9 +923,14 @@ func (h *HostsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ruled := h.loopNotes.Touches(r.Context(), nil, []string{hostID})
 	if err := h.hosts.Delete(r.Context(), hostID); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to delete host")
 		return
+	}
+	if ruled {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		h.loopNotes.Recompute(r.Context(), actor)
 	}
 
 	// Emit host_deleted event.
@@ -980,10 +985,15 @@ func (h *HostsHandler) BulkDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	ruled := h.loopNotes.Touches(r.Context(), nil, req.HostIds)
 	n, err := h.hosts.DeleteMany(r.Context(), req.HostIds)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to delete hosts")
 		return
+	}
+	if ruled {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		h.loopNotes.Recompute(r.Context(), actor)
 	}
 
 	JSON(w, http.StatusOK, map[string]interface{}{

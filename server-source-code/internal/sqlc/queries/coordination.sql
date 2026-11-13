@@ -151,3 +151,9 @@ SELECT pg_advisory_xact_lock(hashtextextended('patchmon.coord-writes', 0));
 -- name: GroupsInAfterRules :one
 SELECT EXISTS (SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
     WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group' AND t.target_id = ANY(@group_ids::TEXT[]));
+
+-- name: HostsInAfterRules :one
+SELECT EXISTS (SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+    WHERE r.enabled AND r.kind = 'after' AND (
+        (t.target_type = 'host' AND t.target_id = ANY(@host_ids::TEXT[]))
+        OR (t.target_type = 'group' AND t.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = ANY(@host_ids::TEXT[])))));
