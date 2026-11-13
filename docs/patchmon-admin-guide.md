@@ -2653,6 +2653,17 @@ Host Policies (PatchMon PRO) are replacing the patch policies above. A host poli
 
 `settings` is a JSON object such as `{"version": 1, "schedule": {"trigger": "manual", "patch_delay_type": "fixed_time", "fixed_time_utc": "02:00"}, "integrations": {"vuln_scanning_enabled": true}}`. A key you leave out is inherited. An unknown key or an invalid value is refused with status 400 and a `fields` list naming each problem. The Default policy cannot be deleted, assigned, reordered or made non-default; trying returns 409. Deleting a host or a host group removes its assignments automatically.
 
+**Schedules.** A policy's `schedule.trigger` decides when PatchMon patches its hosts on its own:
+
+| Trigger | What happens |
+|---|---|
+| `manual` (the default) | Nothing; you start runs yourself |
+| `recurring` | A run for each host when its window opens: `recurrence` is `daily`, `weekly` (with `weekdays`, 0 for Sunday to 6 for Saturday) or `monthly` (with `monthday`; a day the month does not have, such as 31 in February, means its last day). The window starts at `window_start` (HH:MM) in `timezone` (an IANA name such as `Europe/London`; your organisation's timezone if left out) and lasts `window_minutes` (60 if left out), so a window can run past midnight. Clock changes are handled: a start time that does not exist on the day the clocks go forward moves forward by the change |
+| `on_available` | A run as soon as the host reports updates and has no run open. After a run, the host waits for its next report and at least an hour before another |
+| `on_available_delay` | The same, with the run scheduled `delay_minutes` later |
+
+Runs are whole-host patch runs (`patch_all`) with the policy's **reboot after patching** setting (never, if the host's `policy.yaml` forbids reboots). With `approval` set to `approve_first` they wait for approval, as a run submitted for approval does. A host with a run open or a reboot pending is skipped until the next check. PatchMon checks every minute, and also right after each report for the on-available triggers. A policy with `scope` set to `security` does not start runs yet, because runs cannot be limited to security updates; policies with rollout rings are started by the rollout feature instead.
+
 When a change turns CVE scanning on for a host, including adding the host to a group, taking it out of one or deleting a group, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan. A host that was asked to scan in the last hour, by a change like this or by **Scan now**, is not asked again. Each batch is written to the audit log (`policy_vuln_scans_started`). A newly added host needs nothing extra: its agent runs its first scan 10 to 30 minutes after it starts.
 
 ---

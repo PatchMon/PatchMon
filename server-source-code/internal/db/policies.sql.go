@@ -129,6 +129,23 @@ func (q *Queries) GetDefaultPolicy(ctx context.Context) (GetDefaultPolicyRow, er
 	return i, err
 }
 
+const getDefaultPolicySettings = `-- name: GetDefaultPolicySettings :one
+SELECT id, name, settings FROM policies WHERE is_default
+`
+
+type GetDefaultPolicySettingsRow struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Settings []byte `json:"settings"`
+}
+
+func (q *Queries) GetDefaultPolicySettings(ctx context.Context) (GetDefaultPolicySettingsRow, error) {
+	row := q.db.QueryRow(ctx, getDefaultPolicySettings)
+	var i GetDefaultPolicySettingsRow
+	err := row.Scan(&i.ID, &i.Name, &i.Settings)
+	return i, err
+}
+
 const getHostAgentPermissions = `-- name: GetHostAgentPermissions :one
 SELECT agent_permissions FROM hosts WHERE id = $1
 `
@@ -153,6 +170,24 @@ func (q *Queries) GetHostPolicyOverride(ctx context.Context, hostID string) (Hos
 		&i.LegacyCopy,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const getHostUpdateCounts = `-- name: GetHostUpdateCounts :one
+SELECT COUNT(*) FILTER (WHERE needs_update)::INTEGER AS updates,
+       COUNT(*) FILTER (WHERE needs_update AND is_security_update)::INTEGER AS security_updates
+FROM host_packages WHERE host_id = $1
+`
+
+type GetHostUpdateCountsRow struct {
+	Updates         int32 `json:"updates"`
+	SecurityUpdates int32 `json:"security_updates"`
+}
+
+func (q *Queries) GetHostUpdateCounts(ctx context.Context, hostID string) (GetHostUpdateCountsRow, error) {
+	row := q.db.QueryRow(ctx, getHostUpdateCounts, hostID)
+	var i GetHostUpdateCountsRow
+	err := row.Scan(&i.Updates, &i.SecurityUpdates)
 	return i, err
 }
 
@@ -263,6 +298,40 @@ func (q *Queries) HostGroupExists(ctx context.Context, id string) (bool, error) 
 	return column_1, err
 }
 
+const hostHasOpenPatchWork = `-- name: HostHasOpenPatchWork :one
+SELECT (EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = $1::TEXT
+                AND pr.status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval'))
+        OR EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = $1::TEXT AND hr.status IN ('queued', 'sent', 'rebooting')))::BOOLEAN
+`
+
+func (q *Queries) HostHasOpenPatchWork(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostHasOpenPatchWork, hostID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hostHasRecentPolicyRun = `-- name: HostHasRecentPolicyRun :one
+SELECT EXISTS (
+    SELECT 1 FROM patch_runs r JOIN hosts h ON h.id = r.host_id
+    WHERE r.host_id = $1
+      AND r.policy_snapshot ->> 'source' = 'policy'
+      AND (r.created_at > h.last_update OR r.created_at > $2)
+)::BOOLEAN
+`
+
+type HostHasRecentPolicyRunParams struct {
+	HostID string           `json:"host_id"`
+	Since  pgtype.Timestamp `json:"since"`
+}
+
+func (q *Queries) HostHasRecentPolicyRun(ctx context.Context, arg HostHasRecentPolicyRunParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hostHasRecentPolicyRun, arg.HostID, arg.Since)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertPolicy = `-- name: InsertPolicy :exec
 INSERT INTO policies (id, name, description, priority, is_default, settings)
 VALUES ($1, $2, $3, $4, false, $5)
@@ -310,6 +379,23 @@ func (q *Queries) InsertPolicyAssignment(ctx context.Context, arg InsertPolicyAs
 	var i InsertPolicyAssignmentRow
 	err := row.Scan(&i.ID, &i.Created)
 	return i, err
+}
+
+const insertPolicyFire = `-- name: InsertPolicyFire :execrows
+INSERT INTO policy_fires (policy_id, fire_at) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type InsertPolicyFireParams struct {
+	PolicyID string           `json:"policy_id"`
+	FireAt   pgtype.Timestamp `json:"fire_at"`
+}
+
+func (q *Queries) InsertPolicyFire(ctx context.Context, arg InsertPolicyFireParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPolicyFire, arg.PolicyID, arg.FireAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listAllHostIDs = `-- name: ListAllHostIDs :many
@@ -488,6 +574,91 @@ func (q *Queries) ListPolicyAssignments(ctx context.Context, policyID string) ([
 	return items, nil
 }
 
+const listPolicyIDsWithRings = `-- name: ListPolicyIDsWithRings :many
+SELECT DISTINCT policy_id FROM rollout_rings
+`
+
+func (q *Queries) ListPolicyIDsWithRings(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPolicyIDsWithRings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var policy_id string
+		if err := rows.Scan(&policy_id); err != nil {
+			return nil, err
+		}
+		items = append(items, policy_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPolicyScheduleLayers = `-- name: ListPolicyScheduleLayers :many
+SELECT h.id AS host_id, h.agent_permissions,
+       COALESCE(o.settings, '{}'::jsonb) AS override_settings,
+       COALESCE(w.id, '')::TEXT AS policy_id, COALESCE(w.name, '')::TEXT AS policy_name,
+       COALESCE(w.settings, '{}'::jsonb) AS policy_settings, COALESCE(w.target_type, '')::TEXT AS target_type
+FROM hosts h
+LEFT JOIN host_policy_overrides o ON o.host_id = h.id
+LEFT JOIN LATERAL (
+    SELECT p.id, p.name, p.settings, pa.target_type
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE $1::TEXT IS NULL OR h.id = $1::TEXT
+ORDER BY h.id
+`
+
+type ListPolicyScheduleLayersRow struct {
+	HostID           string `json:"host_id"`
+	AgentPermissions []byte `json:"agent_permissions"`
+	OverrideSettings []byte `json:"override_settings"`
+	PolicyID         string `json:"policy_id"`
+	PolicyName       string `json:"policy_name"`
+	PolicySettings   []byte `json:"policy_settings"`
+	TargetType       string `json:"target_type"`
+}
+
+// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, onlyHost *string) ([]ListPolicyScheduleLayersRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyScheduleLayers, onlyHost)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyScheduleLayersRow
+	for rows.Next() {
+		var i ListPolicyScheduleLayersRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.AgentPermissions,
+			&i.OverrideSettings,
+			&i.PolicyID,
+			&i.PolicyName,
+			&i.PolicySettings,
+			&i.TargetType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
 SELECT id, host_id, policy_id, policy_name, legacy_timing_kept, kind, created_at, acknowledged_at FROM policy_upgrade_notes WHERE acknowledged_at IS NULL ORDER BY created_at, host_id
 `
@@ -569,6 +740,17 @@ func (q *Queries) SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const tryPolicySchedulerLock = `-- name: TryPolicySchedulerLock :one
+SELECT pg_try_advisory_xact_lock(hashtext('policy-scheduler'))
+`
+
+func (q *Queries) TryPolicySchedulerLock(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, tryPolicySchedulerLock)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
 }
 
 const updatePolicy = `-- name: UpdatePolicy :exec

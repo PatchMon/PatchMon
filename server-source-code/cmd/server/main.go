@@ -22,6 +22,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/monitor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/redis"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
@@ -199,6 +200,19 @@ func main() {
 	}
 	warnIfSSGContentUnusable(cfg.SSGContentDir, slog)
 
+	schedDB := &hostctx.DBResolver{Default: db}
+	schedPatching := handler.NewPatchingHandler(store.NewPatchRunsStore(schedDB), store.NewPatchPoliciesStore(schedDB),
+		store.NewPatchPolicyAssignmentsStore(schedDB), store.NewPatchPolicyExclusionsStore(schedDB), store.NewHostsStore(schedDB),
+		store.NewSettingsStore(schedDB), cfg, queueClient, queueInspector, notifyEmit, slog)
+	policySweep := func(ctx context.Context, d *database.DB, contextHost, onlyHost string) error {
+		res, err := policysched.Sweep(ctx, d, contextHost, onlyHost, policysched.Deps{
+			CreateRun: schedPatching.CreatePolicyRun, OrgTimezone: schedPatching.PolicySchedulerOrgTimezone, Log: slog,
+		})
+		if res.Created > 0 || res.Failures > 0 {
+			slog.Info("policy scheduler", "context", contextHost, "fired", res.Fired, "created", res.Created, "skipped", res.Skipped, "failures", res.Failures)
+		}
+		return err
+	}
 	queueMux := queue.Mux(queue.MuxOpts{
 		Registry:                     registry,
 		DB:                           db,
@@ -215,6 +229,7 @@ func main() {
 		GetAgentReportsRetentionDays: getAgentReportsRetentionDays,
 		LicenseSweep:                 licSvc.Sweep,
 		LicenseRefresh:               licSvc.RefreshIfDue,
+		PolicySweep:                  policySweep,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
 			if err != nil || h == nil {

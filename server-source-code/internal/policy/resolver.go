@@ -175,6 +175,39 @@ func (r *Resolver) ForHost(ctx context.Context, hostID string) (*Effective, erro
 		}
 	}
 
+	return combine(layers, builtin, perms), nil
+}
+
+// HostLayers are the documents that decide one host's policy, for resolving many hosts from one query.
+type HostLayers struct {
+	Perms       []byte
+	Override    *Settings
+	Assigned    *Settings
+	AssignedSrc Source
+	Default     *Settings
+	DefaultSrc  Source
+}
+
+// Combine resolves a host from its layers exactly as ForHost does.
+func Combine(l HostLayers) *Effective {
+	var layers []*layer
+	if l.Override != nil {
+		layers = append(layers, &layer{src: Source{Kind: SourceHost}, s: l.Override})
+	}
+	if l.Assigned != nil {
+		layers = append(layers, &layer{src: l.AssignedSrc, s: l.Assigned})
+	}
+	builtin := l.DefaultSrc
+	if builtin.Kind == "" {
+		builtin = Source{Kind: SourceDefault}
+	}
+	if l.Default != nil {
+		layers = append(layers, &layer{src: builtin, s: l.Default})
+	}
+	return combine(layers, builtin, l.Perms)
+}
+
+func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	e := &Effective{Sources: map[string]Source{}, HostLocks: parseHostLocks(perms)}
 	f := fields{e: e, layers: layers, builtin: builtin}
 
@@ -211,7 +244,7 @@ func (r *Resolver) ForHost(ctx context.Context, hostID string) (*Effective, erro
 	opt(f, "integrations.vuln_scanning_enabled", &e.Integrations.VulnScanningEnabled, func(s *Settings) *bool { return s.integrations().VulnScanningEnabled })
 
 	e.applyHostLocks()
-	return e, nil
+	return e
 }
 
 func (e *Effective) applyHostLocks() {

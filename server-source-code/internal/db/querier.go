@@ -310,6 +310,7 @@ type Querier interface {
 	GetDashboardLayout(ctx context.Context, userID string) (DashboardLayout, error)
 	GetDashboardStats(ctx context.Context, arg GetDashboardStatsParams) (GetDashboardStatsRow, error)
 	GetDefaultPolicy(ctx context.Context) (GetDefaultPolicyRow, error)
+	GetDefaultPolicySettings(ctx context.Context) (GetDefaultPolicySettingsRow, error)
 	// patch_policy_assignments
 	GetDirectPatchPolicyAssignment(ctx context.Context, targetID string) (PatchPolicy, error)
 	// Hosts (include hosts with containers, volumes, or networks)
@@ -394,6 +395,7 @@ type Querier interface {
 	GetHostRepositoriesByHostID(ctx context.Context, hostID string) ([]GetHostRepositoriesByHostIDRow, error)
 	GetHostRepositoriesForRepo(ctx context.Context, repositoryID string) ([]GetHostRepositoriesForRepoRow, error)
 	GetHostRepositoryCountByHostIDs(ctx context.Context, dollar_1 []string) ([]GetHostRepositoryCountByHostIDsRow, error)
+	GetHostUpdateCounts(ctx context.Context, hostID string) (GetHostUpdateCountsRow, error)
 	// Windows Update (WUA) specific queries
 	// These operate on host_packages rows where category='Windows Update' and wua_guid IS NOT NULL
 	// Returns all Windows Update entries for a host, most recently checked first.
@@ -523,7 +525,9 @@ type Querier interface {
 	HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error)
 	HostHasActiveReboot(ctx context.Context, hostID string) (bool, error)
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
+	HostHasOpenPatchWork(ctx context.Context, hostID string) (bool, error)
 	HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error)
+	HostHasRecentPolicyRun(ctx context.Context, arg HostHasRecentPolicyRunParams) (bool, error)
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	IncrementAutoEnrollmentHostsCreated(ctx context.Context, id string) error
@@ -543,6 +547,7 @@ type Querier interface {
 	InsertPatchRunItems(ctx context.Context, arg InsertPatchRunItemsParams) error
 	InsertPolicy(ctx context.Context, arg InsertPolicyParams) error
 	InsertPolicyAssignment(ctx context.Context, arg InsertPolicyAssignmentParams) (InsertPolicyAssignmentRow, error)
+	InsertPolicyFire(ctx context.Context, arg InsertPolicyFireParams) (int64, error)
 	InsertReleaseNotesAcceptance(ctx context.Context, arg InsertReleaseNotesAcceptanceParams) (string, error)
 	InsertScheduledReportRun(ctx context.Context, arg InsertScheduledReportRunParams) (ScheduledReportRun, error)
 	InsertSystemStatistics(ctx context.Context, arg InsertSystemStatisticsParams) error
@@ -631,6 +636,9 @@ type Querier interface {
 	ListPendingPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
 	ListPolicies(ctx context.Context) ([]ListPoliciesRow, error)
 	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
+	ListPolicyIDsWithRings(ctx context.Context) ([]string, error)
+	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+	ListPolicyScheduleLayers(ctx context.Context, onlyHost *string) ([]ListPolicyScheduleLayersRow, error)
 	ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error)
 	ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRunsParams) ([]ListRecentPatchRunsRow, error)
 	ListRecentVulnManualRequests(ctx context.Context, hostIds []string) ([]string, error)
@@ -740,6 +748,7 @@ type Querier interface {
 	TouchVulnScan(ctx context.Context, id string) error
 	TryLockVulnEnrich(ctx context.Context) (bool, error)
 	TryLockVulnFetch(ctx context.Context) (bool, error)
+	TryPolicySchedulerLock(ctx context.Context) (bool, error)
 	UndoPatchRunDispatch(ctx context.Context, arg UndoPatchRunDispatchParams) (int64, error)
 	UpdateAlert(ctx context.Context, id string) error
 	UpdateAlertAssignment(ctx context.Context, arg UpdateAlertAssignmentParams) error

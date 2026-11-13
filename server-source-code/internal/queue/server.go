@@ -84,6 +84,7 @@ func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *
 		QueueScheduledReports:            1,
 		QueueMetricsSend:                 1,
 		QueueLicense:                     1,
+		QueuePolicyScheduler:             1,
 	}
 	for _, t := range moduleTasks {
 		if t.Queue != "" {
@@ -124,6 +125,8 @@ type MuxOpts struct {
 	LicenseSweep                 LicenseSweepFunc
 	LicenseRefresh               LicenseRefreshFunc
 	PatchGuard                   PatchGuardFunc
+	// PolicySweep runs the host policy scheduler for one context; nil disables it.
+	PolicySweep PolicySweepFunc
 }
 
 // Mux returns a ServeMux with all handlers registered.
@@ -133,6 +136,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	registry, db, log := opts.Registry, opts.DB, opts.Log
 	wrap := func(typ string, h asynq.Handler) asynq.Handler { return loggingHandler(typ, h, log) }
 	mux.Handle(TypeReportNow, wrap(TypeReportNow, NewReportNowHandler(registry, db, opts.PoolCache, log)))
+	mux.Handle(TypePolicyScheduler, wrap(TypePolicyScheduler, NewPolicySchedulerHandler(db, opts.PoolCache, opts.PolicySweep, log)))
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeUpdateAgent, wrap(TypeUpdateAgent, NewUpdateAgentHandler(registry, db, opts.PoolCache, log)))
@@ -275,6 +279,11 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	// daily sweep left them holding the host's Run Scan button for most of a day.
 	complianceScanTask := asynq.NewTask(TypeComplianceScanCleanup, nil)
 	if _, err := scheduler.Register("0 * * * *", complianceScanTask, asynq.Queue(QueueComplianceScanCleanup), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
+
+	policySchedulerTask := asynq.NewTask(TypePolicyScheduler, nil)
+	if _, err := scheduler.Register("* * * * *", policySchedulerTask, asynq.Queue(QueuePolicyScheduler), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err
 	}
 

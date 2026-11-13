@@ -20,8 +20,10 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
+	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -37,6 +39,18 @@ type InstallHandler struct {
 	reboots    *HostRebootsHandler
 	postPatch  postPatchReportResolver
 	audit      *store.AuditLogsStore
+	schedQueue PolicySchedulerQueue
+}
+
+// PolicySchedulerQueue queues the policy scheduler's per-host check; *asynq.Client satisfies it.
+type PolicySchedulerQueue interface {
+	Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
+// WithPolicyScheduler checks a host's on-available trigger after each report it ingests.
+func (h *InstallHandler) WithPolicyScheduler(q PolicySchedulerQueue) *InstallHandler {
+	h.schedQueue = q
+	return h
 }
 
 const maxReportCollection = time.Hour
@@ -1077,6 +1091,14 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 			h.postPatch.KeepAwaitingPostPatchReport(r.Context(), host)
 		} else {
 			h.postPatch.ResolvePostPatchReport(r.Context(), r.Header.Get("X-Forwarded-Host"), host, payload.NeedsReboot, reportAge(updateStart, &payload))
+		}
+	}
+
+	if h.schedQueue != nil {
+		if t, err := queue.NewPolicySchedulerHostTask(r.Header.Get("X-Forwarded-Host"), host.ID); err == nil {
+			if _, err := h.schedQueue.Enqueue(t); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+				slog.Warn("could not queue the policy check after a report", "host_id", host.ID, "error", err)
+			}
 		}
 	}
 

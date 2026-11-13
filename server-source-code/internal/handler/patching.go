@@ -1426,10 +1426,27 @@ func serverRunError(msg string) *runRequestError {
 	return &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": msg}}
 }
 
+// runOrigin says who asked for a run and in which context. fixed, when set, replaces the legacy patch
+// policy's timing and snapshot (the policy scheduler decides both itself).
+type runOrigin struct {
+	by          *string
+	contextHost string
+	fixed       *fixedRunTiming
+}
+
+type fixedRunTiming struct {
+	delay      time.Duration
+	policyName string
+	snapshot   []byte
+}
+
 // createTriggeredRun validates body against host, creates the run and queues it.
 // extraDelay postpones dispatch on top of the host's patch policy; batchID ties the run to a bulk trigger.
 func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host, body *triggerBody, batchID *string, extraDelay time.Duration) (*triggerOutcome, *runRequestError) {
-	ctx := r.Context()
+	return h.createRun(r.Context(), host, body, batchID, extraDelay, runOrigin{by: requestUserID(r), contextHost: r.Header.Get("X-Forwarded-Host")})
+}
+
+func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body *triggerBody, batchID *string, extraDelay time.Duration, origin runOrigin) (*triggerOutcome, *runRequestError) {
 	if e := selectedPatchRefusal(host, body.PatchType); e != nil {
 		return nil, e
 	}
@@ -1498,9 +1515,15 @@ func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host,
 	createOpts.RebootPolicy = body.RebootPolicy
 	createOpts.BatchID = batchID
 
-	orgTZ := h.resolveOrgTimezone(ctx)
-	policy, _ := h.patchPolicies.ResolveEffectivePolicy(ctx, host.ID)
-	runAt, schedMeta := h.patchPolicies.ComputeRunAtWithMeta(policy, orgTZ)
+	var policy *db.PatchPolicy
+	var runAt time.Time
+	var schedMeta store.ScheduleMeta
+	if origin.fixed != nil {
+		runAt = time.Now().Add(origin.fixed.delay)
+	} else {
+		policy, _ = h.patchPolicies.ResolveEffectivePolicy(ctx, host.ID)
+		runAt, schedMeta = h.patchPolicies.ComputeRunAtWithMeta(policy, h.resolveOrgTimezone(ctx))
+	}
 	if schedMeta.Err != nil {
 		h.log.Warn("patching: fixed_time_utc parse failed - running immediately",
 			"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
@@ -1529,7 +1552,11 @@ func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host,
 	}
 	var policyID, policyNamePtr *string
 	var policySnapshot []byte
-	if policy != nil {
+	if origin.fixed != nil {
+		policySnapshot = origin.fixed.snapshot
+		n := origin.fixed.policyName
+		policyNamePtr = &n
+	} else if policy != nil {
 		policyID = &policy.ID
 		// schedule_timezone records the IANA zone used to compute run_at; see ApproveRun.
 		snap := map[string]interface{}{
@@ -1560,7 +1587,7 @@ func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host,
 	case scheduledAt != nil:
 		status = "scheduled"
 	}
-	_, err := h.patchRuns.CreateRun(ctx, patchRunID, host.ID, jobID, body.PatchType, pkgName, pkgNames, requestUserID(r), body.DryRun, scheduledAt, policyID, policyNamePtr, policySnapshot, createOpts)
+	_, err := h.patchRuns.CreateRun(ctx, patchRunID, host.ID, jobID, body.PatchType, pkgName, pkgNames, origin.by, body.DryRun, scheduledAt, policyID, policyNamePtr, policySnapshot, createOpts)
 	if errors.Is(err, store.ErrHostHasActivePatchRun) {
 		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": activePatchRunMessage}}
 	}
@@ -1575,7 +1602,7 @@ func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host,
 
 	task, err := queue.NewRunPatchTask(queue.RunPatchPayload{
 		HostID:       host.ID,
-		Host:         r.Header.Get("X-Forwarded-Host"),
+		Host:         origin.contextHost,
 		ApiID:        host.ApiID,
 		PatchRunID:   patchRunID,
 		PatchType:    body.PatchType,
