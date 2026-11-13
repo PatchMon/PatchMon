@@ -58,9 +58,27 @@ func (h *HostsHandler) WithCoordinationLoops(n *CoordinationLoopNotifier) *Hosts
 	return h
 }
 
-func (h *HostsHandler) noteLoops(r *http.Request, hostIDs, groupIDs []string) {
+func (h *HostsHandler) noteLoops(r *http.Request, groupIDs []string) {
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	h.loopNotes.Note(r.Context(), newAuditEntry(r, "", actor, "", true, nil), hostIDs, groupIDs)
+	h.loopNotes.Note(r.Context(), actor, groupIDs)
+}
+
+// groupsOf lists the groups the hosts are in now, so a membership write can include the ones they leave.
+func (h *HostsHandler) groupsOf(r *http.Request, hostIDs []string) []string {
+	if h.loopNotes == nil {
+		return nil
+	}
+	byHost, err := h.hosts.GetHostGroupsForHosts(r.Context(), hostIDs)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, gs := range byHost {
+		for _, g := range gs {
+			out = append(out, g.ID)
+		}
+	}
+	return out
 }
 
 // WithAudit records bulk applies in the audit log.
@@ -340,7 +358,7 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("create host: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
 	}
 	if len(req.HostGroupIds) > 0 {
-		h.noteLoops(r, []string{host.ID}, req.HostGroupIds)
+		h.noteLoops(r, req.HostGroupIds)
 	}
 
 	groups, _ := h.hosts.GetHostGroups(r.Context(), host.ID)
@@ -408,6 +426,7 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 	}
 
 	before := h.vulnFlips.Before(r.Context(), []string{hostID})
+	oldGroups := h.groupsOf(r, []string{hostID})
 	if err := h.hosts.SetHostGroupsChecked(r.Context(), []string{hostID}, groupIds, h.policyGuard.For(r, hostsOf(hostID))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
@@ -416,7 +435,7 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.vulnFlips.After(r, before)
-	h.noteLoops(r, []string{hostID}, groupIds)
+	h.noteLoops(r, append(oldGroups, groupIds...))
 
 	host, _ = h.hosts.GetByID(r.Context(), hostID)
 	groups, _ := h.hosts.GetHostGroups(r.Context(), hostID)
@@ -1002,6 +1021,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 	}
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
+	oldGroups := h.groupsOf(r, req.HostIds)
 	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
@@ -1010,7 +1030,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	h.vulnFlips.After(r, before)
-	h.noteLoops(r, req.HostIds, groupIds)
+	h.noteLoops(r, append(oldGroups, groupIds...))
 
 	hostsList, _ := h.hosts.GetByIDs(r.Context(), req.HostIds)
 	groupsByHost, _ := h.hosts.GetHostGroupsForHosts(r.Context(), req.HostIds)
@@ -1558,6 +1578,7 @@ func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host) (str
 		outcome, _, installQueued, err := h.deliverPending(ctx, host, false)
 		return outcome, installQueued, err
 	}
+	beforeApplyRequested()
 	queued, err := h.pendingConfig.RequestApply(ctx, host.ID)
 	switch {
 	case err != nil:
@@ -1565,8 +1586,16 @@ func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host) (str
 	case !queued:
 		return applyNothing, false, nil
 	}
+	if h.agentHere(ctx, host) {
+		if outcome, _, installQueued, err := h.deliverPending(ctx, host, true); err == nil && outcome == applySent {
+			return outcome, installQueued, nil
+		}
+	}
 	return applyQueued, false, nil
 }
+
+// beforeApplyRequested runs just before an offline Apply is recorded; tests use it to connect the agent then.
+var beforeApplyRequested = func() {}
 
 func (h *HostsHandler) recordAudit(ctx context.Context, e store.AuditEntry) {
 	if h.audit == nil {

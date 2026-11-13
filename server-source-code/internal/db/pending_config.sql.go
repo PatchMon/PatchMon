@@ -270,7 +270,7 @@ func (q *Queries) MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string
 }
 
 const requestPendingApply = `-- name: RequestPendingApply :execrows
-UPDATE host_pending_config pc SET apply_requested_at = NOW(), updated_at = NOW(),
+UPDATE host_pending_config pc SET apply_requested_at = clock_timestamp(), updated_at = NOW(),
     apply_snapshot = jsonb_build_object('docker_enabled', COALESCE(pc.docker_enabled, h.docker_enabled),
         'compliance_enabled', COALESCE(pc.compliance_enabled, h.compliance_enabled),
         'compliance_on_demand_only', COALESCE(pc.compliance_on_demand_only, h.compliance_on_demand_only),

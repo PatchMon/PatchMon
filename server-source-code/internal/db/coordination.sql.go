@@ -11,6 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAfterRuleHosts = `-- name: CountAfterRuleHosts :one
+SELECT count(*)::INTEGER FROM (
+    SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+    WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'host'
+    UNION ALL
+    SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+    JOIN host_group_memberships m ON m.host_group_id = t.target_id
+    WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group'
+    LIMIT 200001
+) capped
+`
+
+// Every enabled after rule's members and predecessors, groups expanded, by ID only, for the loop checks.
+func (q *Queries) CountAfterRuleHosts(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countAfterRuleHosts)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countCoordinationDisruptions = `-- name: CountCoordinationDisruptions :one
 WITH members AS (
     SELECT t.target_id AS host_id FROM coordination_rule_targets t WHERE t.rule_id = $5 AND t.role = 'member' AND t.target_type = 'host'
@@ -25,9 +45,10 @@ WHERE m.host_id <> $1 AND (
     OR EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = m.host_id AND pr.status = 'completed' AND NOT pr.dry_run
                AND pr.completed_at > NOW() - INTERVAL '10 minutes'
                AND (pr.reboot_policy = 'always' OR (pr.reboot_policy = 'if_required' AND pr.reboot_required IS NOT FALSE))
-               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id AND r.status <> 'queued')
-               AND NOT ($3::BOOLEAN AND EXISTS (SELECT 1 FROM host_reboots q WHERE q.patch_run_id = pr.id AND q.status = 'queued'
-                   AND (COALESCE(q.scheduled_at, q.created_at), q.host_id) > ($4::TIMESTAMP, $1::TEXT)))))
+               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id))
+    OR EXISTS (SELECT 1 FROM host_reboots q WHERE q.host_id = m.host_id AND q.status = 'queued' AND q.patch_run_id IS NOT NULL
+               AND COALESCE(q.scheduled_at, q.created_at) > NOW() - INTERVAL '24 hours'
+               AND NOT ($3::BOOLEAN AND (COALESCE(q.scheduled_at, q.created_at), q.host_id) > ($4::TIMESTAMP, $1::TEXT))))
 `
 
 type CountCoordinationDisruptionsParams struct {
@@ -38,8 +59,8 @@ type CountCoordinationDisruptionsParams struct {
 	RuleID      string           `json:"rule_id"`
 }
 
-// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, and
-// runs that just finished and are about to reboot, including while their reboot is still queued.
+// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, a run
+// that just finished and has no reboot row yet, and a queued post-patch reboot until it ends or expires (24 h).
 func (q *Queries) CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error) {
 	row := q.db.QueryRow(ctx, countCoordinationDisruptions,
 		arg.HostID,
@@ -85,6 +106,10 @@ WITH members AS (
                OR (tm.target_type = 'group' AND tm.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = p.host_id)))
           AND ((tp.target_type = 'host' AND tp.target_id = $3::TEXT)
                OR (tp.target_type = 'group' AND tp.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = $3::TEXT)))
+          AND (NOT r2.reboots_only OR $1::BOOLEAN)
+          AND NOT EXISTS (SELECT 1 FROM coordination_rule_targets sm WHERE sm.rule_id = r2.id AND sm.role = 'member'
+              AND ((sm.target_type = 'host' AND sm.target_id = $3::TEXT)
+                   OR (sm.target_type = 'group' AND sm.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = $3::TEXT))))
     ) AS mutual
     FROM raw_preds p
     WHERE p.host_id <> $3::TEXT AND p.host_id NOT IN (SELECT host_id FROM members)
@@ -240,26 +265,23 @@ func (q *Queries) InsertCoordinationRuleTarget(ctx context.Context, arg InsertCo
 }
 
 const listAfterRuleHosts = `-- name: ListAfterRuleHosts :many
-SELECT t.rule_id, r.name, t.role, t.target_id AS host_id
+SELECT t.rule_id, t.role, t.target_id AS host_id
 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
 WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'host'
-UNION
-SELECT t.rule_id, r.name, t.role, m.host_id
+UNION ALL
+SELECT t.rule_id, t.role, m.host_id
 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
 JOIN host_group_memberships m ON m.host_group_id = t.target_id
 WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group'
-ORDER BY rule_id, role, host_id
 LIMIT 200001
 `
 
 type ListAfterRuleHostsRow struct {
 	RuleID string `json:"rule_id"`
-	Name   string `json:"name"`
 	Role   string `json:"role"`
 	HostID string `json:"host_id"`
 }
 
-// Every enabled after rule's members and predecessors, groups expanded, for the write-time cycle check.
 func (q *Queries) ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error) {
 	rows, err := q.db.Query(ctx, listAfterRuleHosts)
 	if err != nil {
@@ -269,12 +291,36 @@ func (q *Queries) ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsR
 	var items []ListAfterRuleHostsRow
 	for rows.Next() {
 		var i ListAfterRuleHostsRow
-		if err := rows.Scan(
-			&i.RuleID,
-			&i.Name,
-			&i.Role,
-			&i.HostID,
-		); err != nil {
+		if err := rows.Scan(&i.RuleID, &i.Role, &i.HostID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCoordinationRuleNames = `-- name: ListCoordinationRuleNames :many
+SELECT id, name FROM coordination_rules WHERE id = ANY($1::TEXT[])
+`
+
+type ListCoordinationRuleNamesRow struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) ListCoordinationRuleNames(ctx context.Context, ids []string) ([]ListCoordinationRuleNamesRow, error) {
+	rows, err := q.db.Query(ctx, listCoordinationRuleNames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCoordinationRuleNamesRow
+	for rows.Next() {
+		var i ListCoordinationRuleNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -402,6 +448,30 @@ func (q *Queries) ListCoordinationRulesForHost(ctx context.Context, hostID strin
 	return items, nil
 }
 
+const listLoopWarnedRules = `-- name: ListLoopWarnedRules :many
+SELECT id FROM coordination_rules WHERE cycle_warning
+`
+
+func (q *Queries) ListLoopWarnedRules(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listLoopWarnedRules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockCoordinationRule = `-- name: LockCoordinationRule :exec
 SELECT pg_advisory_xact_lock(hashtextextended('patchmon.coord:' || $1::text, 0))
 `
@@ -417,6 +487,25 @@ SELECT pg_advisory_xact_lock(hashtextextended('patchmon.coord-writes', 0))
 
 func (q *Queries) LockCoordinationRuleWrites(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockCoordinationRuleWrites)
+	return err
+}
+
+const setCoordinationLoopWarnings = `-- name: SetCoordinationLoopWarnings :exec
+UPDATE coordination_rules SET cycle_warning = CASE
+        WHEN NOT $1::BOOLEAN OR NOT enabled OR kind <> 'after' THEN NULL
+        ELSE id = ANY($2::TEXT[]) END
+WHERE cycle_warning IS DISTINCT FROM CASE
+        WHEN NOT $1::BOOLEAN OR NOT enabled OR kind <> 'after' THEN NULL
+        ELSE id = ANY($2::TEXT[]) END
+`
+
+type SetCoordinationLoopWarningsParams struct {
+	Checked bool     `json:"checked"`
+	Looped  []string `json:"looped"`
+}
+
+func (q *Queries) SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error {
+	_, err := q.db.Exec(ctx, setCoordinationLoopWarnings, arg.Checked, arg.Looped)
 	return err
 }
 

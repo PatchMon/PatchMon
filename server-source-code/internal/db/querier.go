@@ -139,6 +139,8 @@ type Querier interface {
 	CountActiveRepositories(ctx context.Context) (int32, error)
 	CountActiveUsers(ctx context.Context) (int64, error)
 	CountAdmins(ctx context.Context) (int64, error)
+	// Every enabled after rule's members and predecessors, groups expanded, by ID only, for the loop checks.
+	CountAfterRuleHosts(ctx context.Context) (int32, error)
 	// Agent Activity feed. Returns the merged time-ordered stream of agent comm
 	// rows for a given host: inbound reports (update_history) AND outbound jobs
 	// (job_history). The two source tables have different shapes; this query
@@ -162,8 +164,8 @@ type Querier interface {
 	CountComplianceScansHistory(ctx context.Context, arg CountComplianceScansHistoryParams) (int64, error)
 	CountContainers(ctx context.Context, arg CountContainersParams) (int32, error)
 	CountContainersByImageID(ctx context.Context, imageID *string) (int32, error)
-	// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, and
-	// runs that just finished and are about to reboot, including while their reboot is still queued.
+	// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, a run
+	// that just finished and has no reboot row yet, and a queued post-patch reboot until it ends or expires (24 h).
 	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
 	CountCoordinationRules(ctx context.Context) (int32, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
@@ -614,7 +616,6 @@ type Querier interface {
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
 	ListActiveUsers(ctx context.Context) ([]User, error)
-	// Every enabled after rule's members and predecessors, groups expanded, for the write-time cycle check.
 	ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error)
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
@@ -629,6 +630,7 @@ type Querier interface {
 	ListComplianceScansByHost(ctx context.Context, arg ListComplianceScansByHostParams) ([]ListComplianceScansByHostRow, error)
 	ListComplianceScansHistory(ctx context.Context, arg ListComplianceScansHistoryParams) ([]ListComplianceScansHistoryRow, error)
 	ListContainers(ctx context.Context, arg ListContainersParams) ([]DockerContainer, error)
+	ListCoordinationRuleNames(ctx context.Context, ids []string) ([]ListCoordinationRuleNamesRow, error)
 	ListCoordinationRuleTargets(ctx context.Context, ruleIds []string) ([]ListCoordinationRuleTargetsRow, error)
 	ListCoordinationRules(ctx context.Context) ([]CoordinationRule, error)
 	// The rules that cover a host as a member, oldest first by ID so locks are always taken in one order.
@@ -663,6 +665,7 @@ type Querier interface {
 	ListImages(ctx context.Context, arg ListImagesParams) ([]DockerImage, error)
 	ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryByApiIDParams) ([]JobHistory, error)
 	ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
+	ListLoopWarnedRules(ctx context.Context) ([]string, error)
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
@@ -826,6 +829,7 @@ type Querier interface {
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
+	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
 	SetHostAgentPermissions(ctx context.Context, arg SetHostAgentPermissionsParams) error
 	SetHostAwaitingPostPatchReport(ctx context.Context, arg SetHostAwaitingPostPatchReportParams) error
 	SetHostExpectedPlatform(ctx context.Context, arg SetHostExpectedPlatformParams) error

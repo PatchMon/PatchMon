@@ -511,3 +511,27 @@ func TestADeliveryBlockedInOneContextNeverHoldsUpAnother(t *testing.T) {
 		t.Errorf("memory grows with hosts seen: %d entries", n)
 	}
 }
+
+func TestAnAgentThatConnectsWhileApplyIsRecordedStillGetsIt(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	f.host("h")
+	on := true
+	f.pend("h", store.PendingConfigFields{DockerEnabled: &on})
+	var msgs <-chan map[string]any
+	beforeApplyRequested = func() {
+		msgs = connectRecordingAgent(t, f.reg, "api-h", "")
+		f.h.DeliverOnReconnect(f.ctx, "api-h")
+	}
+	t.Cleanup(func() { beforeApplyRequested = func() {} })
+	rec := f.post(f.h.ApplyPendingConfig, "", "hostId", "h")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delivery":"sent"`) {
+		t.Fatalf("an agent connecting right after the Apply was recorded: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := received(msgs); len(got) != 1 {
+		t.Fatalf("the agent gets the config exactly once: %v", got)
+	}
+	if f.count(`SELECT count(*) FROM host_pending_config`) != 0 || f.count(`SELECT count(*) FROM hosts WHERE docker_enabled`) != 1 {
+		t.Error("the Apply is delivered and settled")
+	}
+}

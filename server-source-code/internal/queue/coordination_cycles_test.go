@@ -267,3 +267,104 @@ func TestQueuedRebootsInALimitOneRuleGoOneAfterTheOther(t *testing.T) {
 		t.Error("a reboots-only rule never holds a patch run")
 	}
 }
+
+func TestMutuallyExclusiveQueuedRebootsTakeTurnsWithinTheirWait(t *testing.T) {
+	f := newCoordFixture(t)
+	f.hosts("a", "b")
+	f.rule("r", "mutually_exclusive", nil, true, 5, []string{"a", "b"})
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	for _, h := range []string{"a", "b"} {
+		f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, reboot_policy, completed_at, created_at, updated_at)
+			VALUES ($1 || '-run', $1, $1 || '-run', 'patch_all', 'completed', 'always', NOW() - INTERVAL '1 minute', NOW(), NOW())`, h)
+		f.exec(`INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, created_at) VALUES ($1 || '-rb', $1, 'queued', 'patch_run', $1 || '-run', $2)`, h, due)
+	}
+	okA, _ := f.gate("a", DisruptReboot, due)
+	okB, holdB := f.gate("b", DisruptReboot, due)
+	if !okA || okB || holdB == nil {
+		t.Fatalf("exactly one queued reboot goes now: a=%v b=%v", okA, okB)
+	}
+	if time.Until(coordinationDeadline(holdB, time.Now(), nil)) < 4*time.Minute {
+		t.Fatal("b is held within the rule's 5 minute wait")
+	}
+	f.exec(`UPDATE host_reboots SET status = 'sent', sent_at = NOW() WHERE id = 'a-rb'`)
+	if ok, _ := f.gate("b", DisruptReboot, due); ok {
+		t.Fatal("b waits while a's reboot is sent")
+	}
+	f.exec(`UPDATE host_reboots SET status = 'completed', completed_at = NOW() WHERE id = 'a-rb'`)
+	if ok, hold := f.gate("b", DisruptReboot, due); !ok {
+		t.Fatalf("b goes once a is back: %+v", hold)
+	}
+}
+
+func TestAQueuedPostPatchRebootCountsUntilItEnds(t *testing.T) {
+	now := time.Now().UTC()
+	f := newCoordFixture(t)
+	f.hosts("a", "b")
+	f.rule("r", "max_concurrent", 1, false, nil, []string{"a", "b"})
+	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, reboot_policy, completed_at, created_at, updated_at)
+		VALUES ('a-run', 'a', 'a-run', 'patch_all', 'completed', 'always', NOW() - INTERVAL '3 hours', NOW() - INTERVAL '3 hours', NOW())`)
+	f.exec(`INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, created_at) VALUES ('a-rb', 'a', 'queued', 'patch_run', 'a-run', NOW() - INTERVAL '3 hours')`)
+	if ok, _ := f.gate("b", DisruptPatch, now); ok {
+		t.Fatal("an offline host's post-patch reboot still queued 3 hours later counts")
+	}
+	f.exec(`UPDATE host_reboots SET created_at = NOW() - INTERVAL '25 hours' WHERE id = 'a-rb'`)
+	if ok, hold := f.gate("b", DisruptPatch, now); !ok {
+		t.Fatalf("a reboot past its 24 hour expiry no longer counts: %+v", hold)
+	}
+	f.exec(`UPDATE host_reboots SET created_at = NOW(), status = 'failed', completed_at = NOW() WHERE id = 'a-rb'`)
+	if ok, _ := f.gate("b", DisruptPatch, now); !ok {
+		t.Fatal("a reboot that ended no longer counts")
+	}
+}
+
+func TestAPredecessorThatOnlyLooksMutualStillHoldsTheMember(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	f := newCoordFixture(t)
+	f.hosts("a", "p")
+	f.group("both", "a", "p")
+	f.rule("r1", "after", nil, false, nil, []string{"a"}, "p")
+	f.rule("r2", "after", nil, false, nil, nil)
+	f.groupTarget("r2", "both", "member")
+	f.groupTarget("r2", "both", "predecessor")
+	f.runOn("a", "queued", now)
+	f.runOn("p", "queued", now)
+	if ok, _ := f.gate("a", DisruptPatch, now); ok {
+		t.Fatal("r2 drops a as its own member's predecessor, so p does not wait on a and a must wait for p")
+	}
+	g := newCoordFixture(t)
+	g.hosts("a", "p")
+	g.rule("r1", "after", nil, false, nil, []string{"a"}, "p")
+	g.rule("r2", "after", nil, true, nil, []string{"p"}, "a")
+	g.runOn("a", "queued", now)
+	g.runOn("p", "queued", now)
+	if ok, _ := g.gate("a", DisruptPatch, now); ok {
+		t.Fatal("a reboots-only r2 never holds p's patch run, so a must wait for p")
+	}
+}
+
+func TestTheLoopTaskStoresWarningsAndAuditsNewLoops(t *testing.T) {
+	f := newCoordFixture(t)
+	f.hosts("a", "b")
+	f.rule("r1", "after", nil, false, nil, []string{"a"}, "b")
+	f.rule("r2", "after", nil, false, nil, []string{"b"}, "a")
+	h := NewCoordinationLoopsHandler(f.d, nil, nil)
+	task, err := NewCoordinationLoopsTask(CoordinationLoopsPayload{ActorID: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := h.ProcessTask(f.ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var warned, audits int
+	if err := f.d.RawQueryRow(f.ctx, `SELECT (SELECT count(*) FROM coordination_rules WHERE cycle_warning), (SELECT count(*) FROM audit_logs WHERE event = 'coordination_loop_detected')`).Scan(&warned, &audits); err != nil {
+		t.Fatal(err)
+	}
+	if warned != 2 || audits != 1 {
+		t.Fatalf("warned %d, audited %d times", warned, audits)
+	}
+	if id := CoordinationLoopsTaskID("a.example.com"); id != "coordination-loops:a.example.com" {
+		t.Errorf("one pending check per context: %s", id)
+	}
+}

@@ -37,8 +37,8 @@ ORDER BY r.id;
 -- name: LockCoordinationRule :exec
 SELECT pg_advisory_xact_lock(hashtextextended('patchmon.coord:' || @rule_id::text, 0));
 
--- Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, and
--- runs that just finished and are about to reboot, including while their reboot is still queued.
+-- Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, a run
+-- that just finished and has no reboot row yet, and a queued post-patch reboot until it ends or expires (24 h).
 -- name: CountCoordinationDisruptions :one
 WITH members AS (
     SELECT t.target_id AS host_id FROM coordination_rule_targets t WHERE t.rule_id = @rule_id AND t.role = 'member' AND t.target_type = 'host'
@@ -53,9 +53,10 @@ WHERE m.host_id <> @host_id AND (
     OR EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = m.host_id AND pr.status = 'completed' AND NOT pr.dry_run
                AND pr.completed_at > NOW() - INTERVAL '10 minutes'
                AND (pr.reboot_policy = 'always' OR (pr.reboot_policy = 'if_required' AND pr.reboot_required IS NOT FALSE))
-               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id AND r.status <> 'queued')
-               AND NOT (@is_reboot::BOOLEAN AND EXISTS (SELECT 1 FROM host_reboots q WHERE q.patch_run_id = pr.id AND q.status = 'queued'
-                   AND (COALESCE(q.scheduled_at, q.created_at), q.host_id) > (@due_at::TIMESTAMP, @host_id::TEXT)))));
+               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id))
+    OR EXISTS (SELECT 1 FROM host_reboots q WHERE q.host_id = m.host_id AND q.status = 'queued' AND q.patch_run_id IS NOT NULL
+               AND COALESCE(q.scheduled_at, q.created_at) > NOW() - INTERVAL '24 hours'
+               AND NOT (@is_reboot::BOOLEAN AND (COALESCE(q.scheduled_at, q.created_at), q.host_id) > (@due_at::TIMESTAMP, @host_id::TEXT))));
 
 -- Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
 -- see the design notes before changing it.
@@ -80,6 +81,10 @@ WITH members AS (
                OR (tm.target_type = 'group' AND tm.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = p.host_id)))
           AND ((tp.target_type = 'host' AND tp.target_id = @host_id::TEXT)
                OR (tp.target_type = 'group' AND tp.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = @host_id::TEXT)))
+          AND (NOT r2.reboots_only OR @reboots_only::BOOLEAN)
+          AND NOT EXISTS (SELECT 1 FROM coordination_rule_targets sm WHERE sm.rule_id = r2.id AND sm.role = 'member'
+              AND ((sm.target_type = 'host' AND sm.target_id = @host_id::TEXT)
+                   OR (sm.target_type = 'group' AND sm.target_id IN (SELECT host_group_id FROM host_group_memberships WHERE host_id = @host_id::TEXT))))
     ) AS mutual
     FROM raw_preds p
     WHERE p.host_id <> @host_id::TEXT AND p.host_id NOT IN (SELECT host_id FROM members)
@@ -97,18 +102,42 @@ WHERE (
              OR (r.status = 'queued' AND (COALESCE(r.scheduled_at, r.created_at) < @due_at::TIMESTAMP
                  OR (COALESCE(r.scheduled_at, r.created_at) = @due_at::TIMESTAMP AND (NOT pd.mutual OR pd.host_id < @host_id::TEXT)))))));
 
--- Every enabled after rule's members and predecessors, groups expanded, for the write-time cycle check.
+-- Every enabled after rule's members and predecessors, groups expanded, by ID only, for the loop checks.
+-- name: CountAfterRuleHosts :one
+SELECT count(*)::INTEGER FROM (
+    SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+    WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'host'
+    UNION ALL
+    SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+    JOIN host_group_memberships m ON m.host_group_id = t.target_id
+    WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group'
+    LIMIT 200001
+) capped;
+
 -- name: ListAfterRuleHosts :many
-SELECT t.rule_id, r.name, t.role, t.target_id AS host_id
+SELECT t.rule_id, t.role, t.target_id AS host_id
 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
 WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'host'
-UNION
-SELECT t.rule_id, r.name, t.role, m.host_id
+UNION ALL
+SELECT t.rule_id, t.role, m.host_id
 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
 JOIN host_group_memberships m ON m.host_group_id = t.target_id
 WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group'
-ORDER BY rule_id, role, host_id
 LIMIT 200001;
+
+-- name: ListCoordinationRuleNames :many
+SELECT id, name FROM coordination_rules WHERE id = ANY(@ids::TEXT[]);
+
+-- name: ListLoopWarnedRules :many
+SELECT id FROM coordination_rules WHERE cycle_warning;
+
+-- name: SetCoordinationLoopWarnings :exec
+UPDATE coordination_rules SET cycle_warning = CASE
+        WHEN NOT @checked::BOOLEAN OR NOT enabled OR kind <> 'after' THEN NULL
+        ELSE id = ANY(@looped::TEXT[]) END
+WHERE cycle_warning IS DISTINCT FROM CASE
+        WHEN NOT @checked::BOOLEAN OR NOT enabled OR kind <> 'after' THEN NULL
+        ELSE id = ANY(@looped::TEXT[]) END;
 
 -- name: CountCoordinationRules :one
 SELECT count(*)::INTEGER FROM coordination_rules;

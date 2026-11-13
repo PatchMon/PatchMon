@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
@@ -35,6 +37,9 @@ func TestCoordinationRulesRefuseLoops(t *testing.T) {
 		if code, body := post(bad); code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", bad, code, body)
 		}
+	}
+	if code, body := post("{\"name\":\"team \u200d ops\",\"kind\":\"mutually_exclusive\",\"targets\":[{\"type\":\"host\",\"id\":\"c\"}]}"); code != http.StatusCreated {
+		t.Fatalf("a zero-width joiner, as in emoji sequences, is allowed: %d %s", code, body)
 	}
 	if code, body := post(`{"name":"A after B","kind":"after","targets":[{"type":"host","id":"a"},{"type":"host","id":"b","role":"predecessor"}]}`); code != http.StatusCreated {
 		t.Fatalf("first rule: %d %s", code, body)
@@ -90,47 +95,54 @@ func TestAnApprovalThatCouldNotBeQueuedIsAudited(t *testing.T) {
 	}
 }
 
-func TestALoopClosedByMembershipIsWarnedAndAudited(t *testing.T) {
+type recordingTaskQueue struct{ tasks []*asynq.Task }
+
+func (q *recordingTaskQueue) EnqueueContext(_ context.Context, t *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	q.tasks = append(q.tasks, t)
+	return &asynq.TaskInfo{}, nil
+}
+
+func TestLoopChecksAreQueuedAndGetOnlyReadsTheWarning(t *testing.T) {
 	f := newPoliciesFixture(t)
-	for _, h := range []string{"a", "b", "c"} {
+	for _, h := range []string{"a", "b"} {
 		f.host(h)
 	}
 	f.group("g3")
+	q := &recordingTaskQueue{}
 	cs := store.NewCoordinationStore(f.d)
-	audit := store.NewAuditLogsStore(f.d)
-	h := NewCoordinationHandler(cs, audit, store.NewPermissionsStore(f.d))
-	for _, body := range []string{
-		`{"name":"r1","kind":"after","targets":[{"type":"host","id":"a"},{"type":"host","id":"b","role":"predecessor"}]}`,
-		`{"name":"r2","kind":"after","targets":[{"type":"host","id":"b"},{"type":"host","id":"c","role":"predecessor"}]}`,
-		`{"name":"r3","kind":"after","targets":[{"type":"group","id":"g3"},{"type":"host","id":"a","role":"predecessor"}]}`,
-	} {
-		if rec := f.do(h.Create, http.MethodPost, "/", body); rec.Code != http.StatusCreated {
-			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
-		}
+	n := NewCoordinationLoopNotifier(cs, q)
+	h := NewCoordinationHandler(cs, store.NewAuditLogsStore(f.d), store.NewPermissionsStore(f.d)).WithLoops(n)
+	rec := f.do(h.Create, http.MethodPost, "/", `{"name":"r","kind":"after","targets":[{"type":"group","id":"g3"},{"type":"host","id":"a","role":"predecessor"}]}`)
+	if rec.Code != http.StatusCreated || len(q.tasks) != 1 || q.tasks[0].Type() != queue.TypeCoordinationLoops {
+		t.Fatalf("a rule write queues the loop check: %d %v", rec.Code, q.tasks)
 	}
-	if body := f.do(h.List, http.MethodGet, "/", "").Body.String(); strings.Contains(body, `"cycle_warning":true`) {
-		t.Fatalf("no loop yet: %s", body)
+	n.Note(f.ctx, "", []string{"unruled"})
+	if len(q.tasks) != 1 {
+		t.Fatal("a group no after rule targets queues nothing")
 	}
-	f.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'c', 'g3')`)
-	n := NewCoordinationLoopNotifier(cs, audit)
-	n.Note(f.ctx, store.AuditEntry{ActorUserID: ""}, []string{"c"}, []string{"g3"})
-	if got := f.auditCount("coordination_loop_detected"); got != 1 {
-		t.Fatalf("coordination_loop_detected rows %d", got)
+	n.Note(f.ctx, "", []string{"unruled", "g3"})
+	if len(q.tasks) != 2 {
+		t.Fatal("a write touching an after rule's group, before or after, queues the check")
 	}
-	n.Note(f.ctx, store.AuditEntry{}, []string{"a"}, []string{"unruled"})
-	if got := f.auditCount("coordination_loop_detected"); got != 1 {
-		t.Fatal("a group no after rule targets never loads the graph")
+	if body := f.do(h.List, http.MethodGet, "/", "").Body.String(); !strings.Contains(body, `"cycle_warning":null`) {
+		t.Fatalf("not checked yet: %s", body)
 	}
-	if body := f.do(h.List, http.MethodGet, "/", "").Body.String(); strings.Count(body, `"cycle_warning":true`) != 3 {
-		t.Fatalf("every rule of the loop is warned: %s", body)
+	f.exec(`UPDATE coordination_rules SET cycle_warning = true`)
+	if body := f.do(h.List, http.MethodGet, "/", "").Body.String(); !strings.Contains(body, `"cycle_warning":true`) {
+		t.Fatalf("GET reads the stored warning: %s", body)
 	}
 }
 
 func TestCoordinationLimitsAreRefusedWithTheirCodes(t *testing.T) {
-	for err, code := range map[error]string{store.ErrCoordinationGraphTooLarge: "coordination_graph_too_large", store.ErrCoordinationRuleLimit: "coordination_rule_limit"} {
+	for err, code := range map[error]string{store.ErrCoordinationGraphTooLarge: "coordination_graph_too_large", store.ErrCoordinationRuleLimit: "coordination_rule_limit",
+		store.ErrCoordinationCheckBusy: "coordination_check_busy"} {
 		rec := httptest.NewRecorder()
 		(&CoordinationHandler{}).writeError(rec, err)
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"`+code+`"`) {
+		want := http.StatusBadRequest
+		if errors.Is(err, store.ErrCoordinationCheckBusy) {
+			want = http.StatusServiceUnavailable
+		}
+		if rec.Code != want || !strings.Contains(rec.Body.String(), `"code":"`+code+`"`) {
 			t.Errorf("%v: %d %s", err, rec.Code, rec.Body.String())
 		}
 	}

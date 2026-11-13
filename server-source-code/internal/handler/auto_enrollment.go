@@ -770,7 +770,7 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 
 	if defaultGroupID != nil && *defaultGroupID != "" {
 		if err := h.hosts.SetHostGroups(ctx, host.ID, []string{*defaultGroupID}); err == nil {
-			h.loopNotes.Note(ctx, store.AuditEntry{}, []string{host.ID}, []string{*defaultGroupID})
+			h.loopNotes.Note(ctx, "", []string{*defaultGroupID})
 		}
 	}
 	if _, err := policy.SyncHosts(ctx, hostctx.DBFromContext(ctx), []string{host.ID}); err != nil && h.log != nil {

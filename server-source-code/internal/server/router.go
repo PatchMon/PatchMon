@@ -216,7 +216,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		agentActivityStore,
 		queueInspector,
 	).WithConnectedAgents(registry)
-	loopNotes := handler.NewCoordinationLoopNotifier(store.NewCoordinationStore(dbProvider), store.NewAuditLogsStore(dbProvider))
+	var loopQueue handler.PendingApplyEnqueuer
+	if queueClient != nil {
+		loopQueue = queueClient
+	}
+	loopNotes := handler.NewCoordinationLoopNotifier(store.NewCoordinationStore(dbProvider), loopQueue)
 	hostsHandler.WithCoordinationLoops(loopNotes)
 	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard)
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
@@ -704,7 +708,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			// Policies + approval workflow: patching_policies module.
 			viewPolicies := middleware.RequirePermission("can_view_hosts", permissionsStore)
 			managePolicies := middleware.RequirePermission("can_manage_policies", permissionsStore)
-			coordinationHandler := handler.NewCoordinationHandler(store.NewCoordinationStore(dbProvider), store.NewAuditLogsStore(dbProvider), permissionsStore)
+			coordinationHandler := handler.NewCoordinationHandler(store.NewCoordinationStore(dbProvider), store.NewAuditLogsStore(dbProvider), permissionsStore).WithLoops(loopNotes)
 			r.With(viewPolicies).Get("/coordination-rules", coordinationHandler.List)
 			r.With(managePolicies).Post("/coordination-rules", coordinationHandler.Create)
 			r.With(viewPolicies).Get("/coordination-rules/{ruleId}", coordinationHandler.Get)

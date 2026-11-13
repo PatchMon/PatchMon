@@ -74,7 +74,7 @@ WHERE host_pending_config.apply_snapshot IS NULL OR host_pending_config.apply_re
 
 -- The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 -- name: RequestPendingApply :execrows
-UPDATE host_pending_config pc SET apply_requested_at = NOW(), updated_at = NOW(),
+UPDATE host_pending_config pc SET apply_requested_at = clock_timestamp(), updated_at = NOW(),
     apply_snapshot = jsonb_build_object('docker_enabled', COALESCE(pc.docker_enabled, h.docker_enabled),
         'compliance_enabled', COALESCE(pc.compliance_enabled, h.compliance_enabled),
         'compliance_on_demand_only', COALESCE(pc.compliance_on_demand_only, h.compliance_on_demand_only),
