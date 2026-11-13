@@ -70,7 +70,6 @@ const scrollSection = (extra = "") => `${SECTION_SCROLL_CLASS} ${extra}`.trim();
 const formFrom = (p) => ({
 	name: p?.name ?? "",
 	description: p?.description ?? "",
-	priority: p?.priority,
 	settings:
 		p?.settings && typeof p.settings === "object"
 			? p.settings
@@ -154,7 +153,8 @@ const PolicyEditor = ({ id }) => {
 		if (!policy || jumped.current) return;
 		jumped.current = true;
 		const key = sectionFromLink(urlTab, window.location.hash, PREFIX, entries);
-		if (key) requestAnimationFrame(() => goTo(`${PREFIX}${key}`));
+		if (key)
+			requestAnimationFrame(() => goTo(`${PREFIX}${key}`, { settle: true }));
 	}, [policy, urlTab, goTo, entries]);
 	const unchanged =
 		!dirty ||
@@ -406,7 +406,13 @@ const PolicyEditor = ({ id }) => {
 							onChange={(v) => setField("name", v)}
 							renderValue={(v) => (
 								<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white flex flex-wrap items-center gap-2 min-w-0">
-									<span className="break-words">{v}</span>
+									{v ? (
+										<span className="break-words">{v}</span>
+									) : (
+										<span className="text-secondary-400 dark:text-secondary-500 italic">
+											Untitled
+										</span>
+									)}
 									{policy.is_default && (
 										<span className="badge-primary">Default</span>
 									)}

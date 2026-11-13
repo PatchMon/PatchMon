@@ -384,8 +384,16 @@ describe("updateBody", () => {
 		expect(updateBody({ is_default: false, name: "Old" }, form)).toEqual({
 			name: "Renamed",
 			description: "Changed",
-			priority: 5,
 			settings: { version: 1, schedule: { trigger: "manual" } },
 		});
+	});
+
+	it("never sends a priority, so a save cannot undo a reorder made elsewhere", () => {
+		for (const policy of [
+			{ is_default: false, name: "Old", priority: 30 },
+			{ is_default: true, name: "Default", priority: 1000000 },
+		]) {
+			expect(Object.hasOwn(updateBody(policy, form), "priority")).toBe(false);
+		}
 	});
 });

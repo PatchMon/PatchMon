@@ -3,7 +3,7 @@ import { useGlassSegmented } from "../glass/useGlassSegmented";
 
 const keyOf = (v) => (v === undefined || v === null ? "" : String(v));
 
-export const nextIndex = (key, index, count) => {
+const step = (key, index, count) => {
 	switch (key) {
 		case "ArrowRight":
 		case "ArrowDown":
@@ -18,6 +18,16 @@ export const nextIndex = (key, index, count) => {
 		default:
 			return null;
 	}
+};
+
+export const nextIndex = (key, index, count, isDisabled = () => false) => {
+	let next = step(key, index, count);
+	if (next === null) return null;
+	const backwards = key === "ArrowLeft" || key === "ArrowUp" || key === "End";
+	for (let tries = 0; tries < count && isDisabled(next); tries += 1) {
+		next = backwards ? (next - 1 + count) % count : (next + 1) % count;
+	}
+	return isDisabled(next) ? null : next;
 };
 
 const SegmentedControl = ({
@@ -45,7 +55,9 @@ const SegmentedControl = ({
 	};
 
 	const onKeyDown = (event, index) => {
-		const next = nextIndex(event.key, index, options.length);
+		const next = nextIndex(event.key, index, options.length, (i) =>
+			Boolean(options[i]?.disabled),
+		);
 		if (next === null) return;
 		event.preventDefault();
 		buttons.current[next]?.focus();
@@ -90,6 +102,7 @@ const SegmentedControl = ({
 						tabIndex={index === focusable ? 0 : -1}
 						disabled={disabled || opt.disabled}
 						title={opt.title}
+						aria-label={opt.ariaLabel}
 						onClick={() => choose(index)}
 						onKeyDown={(e) => onKeyDown(e, index)}
 						className={`inline-flex items-center justify-center rounded-md px-3 py-1 text-sm font-medium transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${

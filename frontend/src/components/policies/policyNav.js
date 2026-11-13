@@ -70,6 +70,6 @@ export const sectionFromLink = (tab, hash, prefix, entries) => {
 	const fromHash = hash?.startsWith(`#${prefix}`)
 		? hash.slice(prefix.length + 1)
 		: null;
-	const keys = [LEGACY_TABS[tab] ?? tab, fromHash];
+	const keys = [fromHash, LEGACY_TABS[tab] ?? tab];
 	return keys.find((k) => k && entries.some((e) => e.key === k)) ?? null;
 };

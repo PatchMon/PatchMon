@@ -156,5 +156,8 @@ describe("navEntries", () => {
 		);
 		expect(sectionFromLink(null, "#p-reboots", "p-", entries)).toBe("reboots");
 		expect(sectionFromLink("nope", "", "p-", entries)).toBeNull();
+		expect(sectionFromLink("assignments", "#p-reboots", "p-", entries)).toBe(
+			"reboots",
+		);
 	});
 });

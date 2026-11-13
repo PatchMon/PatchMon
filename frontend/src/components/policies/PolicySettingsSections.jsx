@@ -62,6 +62,7 @@ const SHORT_WEEKDAYS = WEEKDAYS.map((d) => ({
 	value: d.value,
 	label: d.short,
 	title: d.label,
+	ariaLabel: d.label,
 }));
 
 const WeekdayPicker = ({ value, onChange, error, disabled, hint }) => {
@@ -80,6 +81,7 @@ const WeekdayPicker = ({ value, onChange, error, disabled, hint }) => {
 							key={d.value}
 							type="button"
 							aria-pressed={on}
+							aria-label={d.label}
 							title={d.label}
 							disabled={disabled}
 							onClick={() => onChange(toggleWeekday(value, d.value))}

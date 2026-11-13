@@ -198,3 +198,14 @@ describe("SegmentedField", () => {
 		);
 	});
 });
+
+describe("nextIndex with disabled options", () => {
+	it("skips disabled options in both directions and from Home and End", () => {
+		const disabled = (i) => i === 1 || i === 3;
+		expect(nextIndex("ArrowRight", 0, 4, disabled)).toBe(2);
+		expect(nextIndex("ArrowLeft", 2, 4, disabled)).toBe(0);
+		expect(nextIndex("End", 0, 4, disabled)).toBe(2);
+		expect(nextIndex("Home", 2, 4, (i) => i === 0)).toBe(1);
+		expect(nextIndex("ArrowRight", 0, 2, () => true)).toBeNull();
+	});
+});

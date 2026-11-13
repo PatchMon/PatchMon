@@ -306,7 +306,6 @@ export const updateBody = (policy, form, inherited) => {
 	return {
 		name: form.name,
 		description: form.description || undefined,
-		priority: form.priority,
 		settings,
 	};
 };

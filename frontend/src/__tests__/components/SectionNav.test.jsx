@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import SectionNav, {
 	pickActive,
 	scrollLeftFor,
+	withoutTab,
 } from "../../components/policies/SectionNav";
 import { sectionHasError } from "../../utils/policySettings";
 
@@ -77,5 +78,13 @@ describe("SectionNav", () => {
 				{ offsetLeft: 50, offsetWidth: 60 },
 			),
 		).toBe(42);
+	});
+});
+
+describe("withoutTab", () => {
+	it("drops only the tab parameter", () => {
+		expect(withoutTab("?tab=rings")).toBe("");
+		expect(withoutTab("?tab=rings&host=h1")).toBe("?host=h1");
+		expect(withoutTab("")).toBe("");
 	});
 });

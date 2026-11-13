@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useScrollEdges } from "../../hooks/useScrollEdges";
 
-const OFFSET = 140;
+const OFFSET = 220;
 
 export const pickActive = (positions, offset = OFFSET) => {
 	let active = positions[0]?.id ?? null;
@@ -15,15 +15,32 @@ const prefersReducedMotion = () =>
 	document.documentElement.dataset.reduceMotion === "true" ||
 	window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
+const HOLD_MS = 1000;
+const SETTLE_MS = 1500;
+const USER_INPUT = ["wheel", "touchstart", "keydown", "pointerdown"];
+
+export const withoutTab = (search) => {
+	const params = new URLSearchParams(search);
+	params.delete("tab");
+	const rest = params.toString();
+	return rest ? `?${rest}` : "";
+};
+
 export const useSectionNav = (ids) => {
 	const [active, setActive] = useState(ids[0] ?? null);
 	const signature = ids.join("|");
 	const frame = useRef(0);
+	const held = useRef({ id: null, until: 0 });
+	const settling = useRef(null);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: signature is the stable form of ids
 	useEffect(() => {
 		const measure = () => {
 			frame.current = 0;
+			if (held.current.id && Date.now() < held.current.until) {
+				setActive(held.current.id);
+				return;
+			}
 			const positions = ids
 				.map((id) => {
 					const el = document.getElementById(id);
@@ -51,13 +68,14 @@ export const useSectionNav = (ids) => {
 		};
 	}, [signature]);
 
-	const goTo = useCallback((id) => {
+	useEffect(() => () => settling.current?.(), []);
+
+	const goTo = useCallback((id, { settle = false } = {}) => {
 		const el = document.getElementById(id);
 		if (!el) return;
-		el.scrollIntoView({
-			behavior: prefersReducedMotion() ? "auto" : "smooth",
-			block: "start",
-		});
+		const smooth = !settle && !prefersReducedMotion();
+		el.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+		held.current = { id, until: Date.now() + HOLD_MS };
 		setActive(id);
 		const heading = el.querySelector("h2");
 		if (heading) {
@@ -68,9 +86,27 @@ export const useSectionNav = (ids) => {
 			window.history.replaceState(
 				window.history.state,
 				"",
-				`${window.location.pathname}${window.location.search}#${id}`,
+				`${window.location.pathname}${withoutTab(window.location.search)}#${id}`,
 			);
 		}
+		settling.current?.();
+		if (!settle || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(() => {
+			const target = document.getElementById(id);
+			if (target) target.scrollIntoView({ behavior: "auto", block: "start" });
+		});
+		const stop = () => {
+			observer.disconnect();
+			clearTimeout(timer);
+			for (const t of USER_INPUT) window.removeEventListener(t, stop);
+			settling.current = null;
+		};
+		const timer = setTimeout(stop, SETTLE_MS);
+		observer.observe(document.body);
+		for (const t of USER_INPUT)
+			window.addEventListener(t, stop, { passive: true, once: true });
+		held.current.until = Date.now() + SETTLE_MS;
+		settling.current = stop;
 	}, []);
 
 	return { active, goTo };
