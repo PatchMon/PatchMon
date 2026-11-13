@@ -836,3 +836,64 @@ func TestAVersionThatCannotBePinnedIsLeftOut(t *testing.T) {
 		t.Errorf("not_verified events: %d", n)
 	}
 }
+
+func TestAPatchTuesdayRingWaitsForTheNextMonthsWindow(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"canary", "web1"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.group("web", "web1")
+	f.policy("pt", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"patch_tuesday","offset_days":1,"window_start":"02:00","window_minutes":60,"timezone":"Europe/London"}}`, "canary")
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('pt', 'group', 'web')`)
+	f.ring("pt", 1, 0, `[{"type":"host","id":"canary"}]`)
+	f.ring("pt", 2, 0, `[{"type":"group","id":"web"}]`)
+
+	june := time.Date(2026, 6, 10, 1, 5, 0, 0, time.UTC)
+	f.sweep(june.Add(-24*time.Hour), "", "")
+	if runs := f.take(); len(runs) != 0 {
+		t.Fatalf("Patch Tuesday itself is not the window with offset_days 1: %+v", runs)
+	}
+	f.sweep(june, "", "")
+	runs := f.take()
+	if len(runs) != 1 || runs[0].HostID != "canary" || runs[0].Deadline == nil || !runs[0].Deadline.Equal(time.Date(2026, 6, 10, 2, 0, 0, 0, time.UTC)) {
+		t.Fatalf("ring 1 in the June window (02:00 BST): %+v", runs)
+	}
+	f.finishRuns("completed", "canary")
+	f.pkg("canary", "openssl", "2", "2")
+	f.sweep(june.Add(time.Minute), "", "")
+	f.sweep(june.Add(2*time.Minute), "", "")
+	for _, at := range []time.Time{june.Add(3 * time.Minute), june.Add(24 * time.Hour), time.Date(2026, 7, 14, 1, 5, 0, 0, time.UTC)} {
+		f.sweep(at, "", "")
+		if runs := f.take(); len(runs) != 0 {
+			t.Fatalf("ring 2 at %v must wait for the next matching window: %+v", at, runs)
+		}
+	}
+	if _, status, ring, why := f.rollout("pt"); status != policysched.RolloutRunning || ring != 2 {
+		t.Fatalf("waiting for a window never halts the ring: %s %d %s", status, ring, why)
+	}
+	july := time.Date(2026, 7, 15, 1, 5, 0, 0, time.UTC)
+	f.sweep(july, "", "")
+	runs = f.take()
+	if len(runs) != 1 || runs[0].HostID != "web1" || runs[0].Ring != 2 || runs[0].Deadline == nil || !runs[0].Deadline.Equal(time.Date(2026, 7, 15, 2, 0, 0, 0, time.UTC)) {
+		t.Fatalf("ring 2 in July's window, the day after Patch Tuesday: %+v", runs)
+	}
+}
+
+func TestAnNthWeekdayPolicyFiresOnlyOnItsDay(t *testing.T) {
+	f := newFixture(t)
+	f.host("db", "")
+	f.pkg("db", "openssl", "1", "2")
+	f.policy("third-sunday", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"monthly_nth_weekday","nth":3,"weekday":0,"window_start":"02:00","window_minutes":120,"timezone":"Europe/London"}}`, "db")
+	for _, at := range []time.Time{time.Date(2026, 6, 14, 1, 30, 0, 0, time.UTC), time.Date(2026, 6, 28, 1, 30, 0, 0, time.UTC)} {
+		f.sweep(at, "", "")
+		if runs := f.take(); len(runs) != 0 {
+			t.Fatalf("%v is not the third Sunday: %+v", at, runs)
+		}
+	}
+	f.sweep(time.Date(2026, 6, 21, 2, 30, 0, 0, time.UTC), "", "")
+	runs := f.take()
+	if len(runs) != 1 || runs[0].Deadline == nil || !runs[0].Deadline.Equal(time.Date(2026, 6, 21, 3, 0, 0, 0, time.UTC)) {
+		t.Fatalf("the third Sunday, 02:00 to 04:00 BST: %+v", runs)
+	}
+}

@@ -51,7 +51,15 @@ type ScheduleSettings struct {
 	MaxConcurrent  int32   `json:"max_concurrent"`
 	StaggerSeconds int32   `json:"stagger_seconds"`
 	// AllowMajorOSUpgrade lets rollout rings install macOS major upgrades.
-	AllowMajorOSUpgrade bool `json:"allow_major_os_upgrade"`
+	AllowMajorOSUpgrade bool   `json:"allow_major_os_upgrade"`
+	Nth                 *Nth   `json:"nth"`
+	Weekday             *int32 `json:"weekday"`
+	OffsetDays          *int32 `json:"offset_days"`
+}
+
+// ApprovalSettings is who may approve a run that waits for approval.
+type ApprovalSettings struct {
+	ApproverMustDiffer bool `json:"approver_must_differ"`
 }
 
 // RebootSettings is the effective reboot behaviour after a patch run.
@@ -83,6 +91,7 @@ type Effective struct {
 	Reboot       RebootSettings      `json:"reboot"`
 	RunOptions   RunOptions          `json:"run_options"`
 	Integrations IntegrationSettings `json:"integrations"`
+	Approval     ApprovalSettings    `json:"approval"`
 	// Sources is keyed by field path, e.g. "integrations.docker_enabled".
 	Sources map[string]Source `json:"sources"`
 	// HostLocks maps each policy.yaml allow_* key the agent reported to whether the host allows it.
@@ -233,6 +242,10 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	val(f, "schedule.max_concurrent", &e.Schedule.MaxConcurrent, DefaultMaxConcurrent, func(s *Settings) *int32 { return s.schedule().MaxConcurrent })
 	val(f, "schedule.stagger_seconds", &e.Schedule.StaggerSeconds, 0, func(s *Settings) *int32 { return s.schedule().StaggerSeconds })
 	val(f, "schedule.allow_major_os_upgrade", &e.Schedule.AllowMajorOSUpgrade, false, func(s *Settings) *bool { return s.schedule().AllowMajorOSUpgrade })
+	opt(f, "schedule.nth", &e.Schedule.Nth, func(s *Settings) *Nth { return s.schedule().Nth })
+	opt(f, "schedule.weekday", &e.Schedule.Weekday, func(s *Settings) *int32 { return s.schedule().Weekday })
+	opt(f, "schedule.offset_days", &e.Schedule.OffsetDays, func(s *Settings) *int32 { return s.schedule().OffsetDays })
+	val(f, "approval.approver_must_differ", &e.Approval.ApproverMustDiffer, false, func(s *Settings) *bool { return s.approval().ApproverMustDiffer })
 
 	val(f, "reboot.reboot_policy", &e.Reboot.RebootPolicy, "never", func(s *Settings) *string { return s.reboot().RebootPolicy })
 	val(f, "reboot.wait_minutes", &e.Reboot.WaitMinutes, 0, func(s *Settings) *int32 { return s.reboot().WaitMinutes })

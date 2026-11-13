@@ -23,6 +23,7 @@ const (
 	DefaultMaxConcurrent  = 5
 	MaxMaxConcurrent      = 50
 	MaxStaggerSeconds     = 3600
+	MaxOffsetDays         = 27
 )
 
 // Settings is the JSON document stored in policies.settings and host_policy_overrides.settings.
@@ -35,6 +36,45 @@ type Settings struct {
 	Reboot       *RebootDoc       `json:"reboot,omitempty"`
 	RunOptions   *RunOptionsDoc   `json:"run_options,omitempty"`
 	Integrations *IntegrationsDoc `json:"integrations,omitempty"`
+	Approval     *ApprovalDoc     `json:"approval,omitempty"`
+}
+
+// ApprovalDoc is the approval section of a settings document.
+type ApprovalDoc struct {
+	// ApproverMustDiffer refuses an approval by the user who requested the run.
+	ApproverMustDiffer *bool `json:"approver_must_differ,omitempty"`
+}
+
+// NthLast is the Nth value for the last occurrence of a weekday in its month.
+const NthLast Nth = -1
+
+// Nth is which occurrence of a weekday in its month a monthly_nth_weekday schedule runs on: 1 to 5, or
+// NthLast, written as "last".
+type Nth int32
+
+// MarshalJSON writes NthLast as "last" and other values as numbers.
+func (n Nth) MarshalJSON() ([]byte, error) {
+	if n == NthLast {
+		return []byte(`"last"`), nil
+	}
+	return json.Marshal(int32(n))
+}
+
+// UnmarshalJSON reads "last" or a number; any other number is kept as 0, which Validate refuses.
+func (n *Nth) UnmarshalJSON(b []byte) error {
+	if string(bytes.TrimSpace(b)) == `"last"` {
+		*n = NthLast
+		return nil
+	}
+	var v int32
+	if err := json.Unmarshal(b, &v); err != nil {
+		return errors.New(`nth must be 1 to 5 or "last"`)
+	}
+	if v < 1 || v > 5 {
+		v = 0
+	}
+	*n = Nth(v)
+	return nil
 }
 
 // ScheduleDoc is the schedule section of a settings document.
@@ -55,6 +95,10 @@ type ScheduleDoc struct {
 	StaggerSeconds *int32   `json:"stagger_seconds,omitempty"`
 	// AllowMajorOSUpgrade lets rollout rings install macOS major upgrades.
 	AllowMajorOSUpgrade *bool `json:"allow_major_os_upgrade,omitempty"`
+	// Nth and Weekday pick the day of a monthly_nth_weekday schedule; OffsetDays moves a patch_tuesday one.
+	Nth        *Nth   `json:"nth,omitempty"`
+	Weekday    *int32 `json:"weekday,omitempty"`
+	OffsetDays *int32 `json:"offset_days,omitempty"`
 }
 
 // RebootDoc is the reboot section of a settings document.
@@ -178,7 +222,37 @@ func (s Settings) Validate() []FieldError {
 	if sc := s.Schedule; sc != nil {
 		oneOf("schedule.trigger", sc.Trigger, "manual", "on_available", "on_available_delay", "recurring")
 		between("schedule.delay_minutes", sc.DelayMinutes, 0, MaxDelayMinutes)
-		oneOf("schedule.recurrence", sc.Recurrence, "daily", "weekly", "monthly")
+		oneOf("schedule.recurrence", sc.Recurrence, "daily", "weekly", "monthly", "monthly_nth_weekday", "patch_tuesday")
+		if sc.Nth != nil && *sc.Nth != NthLast && (*sc.Nth < 1 || *sc.Nth > 5) {
+			bad("schedule.nth", `must be 1 to 5 or "last"`)
+		}
+		between("schedule.weekday", sc.Weekday, 0, 6)
+		between("schedule.offset_days", sc.OffsetDays, 0, MaxOffsetDays)
+		if sc.Recurrence != nil {
+			switch *sc.Recurrence {
+			case "monthly_nth_weekday":
+				if sc.Nth == nil {
+					bad("schedule.nth", "is required with recurrence monthly_nth_weekday")
+				}
+				if sc.Weekday == nil {
+					bad("schedule.weekday", "is required with recurrence monthly_nth_weekday")
+				}
+				if sc.OffsetDays != nil {
+					bad("schedule.offset_days", "is only used with recurrence patch_tuesday")
+				}
+			case "patch_tuesday":
+				if sc.Nth != nil || sc.Weekday != nil {
+					bad("schedule.nth", "is only used with recurrence monthly_nth_weekday")
+				}
+			default:
+				if sc.Nth != nil || sc.Weekday != nil {
+					bad("schedule.nth", "is only used with recurrence monthly_nth_weekday")
+				}
+				if sc.OffsetDays != nil {
+					bad("schedule.offset_days", "is only used with recurrence patch_tuesday")
+				}
+			}
+		}
 		if sc.Weekdays != nil {
 			seen := map[int32]bool{}
 			for _, d := range *sc.Weekdays {
@@ -257,6 +331,13 @@ func (s *Settings) runOptions() *RunOptionsDoc {
 		return &RunOptionsDoc{}
 	}
 	return s.RunOptions
+}
+
+func (s *Settings) approval() *ApprovalDoc {
+	if s == nil || s.Approval == nil {
+		return &ApprovalDoc{}
+	}
+	return s.Approval
 }
 
 func (s *Settings) integrations() *IntegrationsDoc {

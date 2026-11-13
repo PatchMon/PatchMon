@@ -20,6 +20,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -67,6 +68,49 @@ type PatchingHandler struct {
 	reboots     *HostRebootsHandler
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
+	policies    effectivePolicies
+}
+
+type effectivePolicies interface {
+	ForHost(ctx context.Context, hostID string) (*policy.Effective, error)
+}
+
+// WithPolicies lets ApproveRun apply the run's host policy's approval settings.
+func (h *PatchingHandler) WithPolicies(p effectivePolicies) *PatchingHandler {
+	h.policies = p
+	return h
+}
+
+// Four-eyes outcomes recorded on patch_run_approved.
+const (
+	fourEyesNotRequired = "not_required"
+	fourEyesNoRequester = "no_human_requester"
+	fourEyesPassed      = "passed"
+	fourEyesRefused     = "refused"
+)
+
+// fourEyes checks approval.approver_must_differ for the run's host in the request's context; a run nobody
+// requested (the scheduler, a ring) can be approved by anyone allowed to approve.
+func (h *PatchingHandler) fourEyes(ctx context.Context, hostID string, requester *string, approver string) (string, error) {
+	if h.policies == nil {
+		return fourEyesNotRequired, nil
+	}
+	eff, err := h.policies.ForHost(ctx, hostID)
+	if errors.Is(err, policy.ErrHostNotFound) {
+		return fourEyesNotRequired, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case !eff.Approval.ApproverMustDiffer:
+		return fourEyesNotRequired, nil
+	case requester == nil || *requester == "":
+		return fourEyesNoRequester, nil
+	case *requester == approver:
+		return fourEyesRefused, nil
+	}
+	return fourEyesPassed, nil
 }
 
 // WithAudit records every approval in the audit log.
@@ -797,6 +841,26 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "The maintenance window for this run has closed; it will be picked up by the next window", "code": "window_closed"})
 		return
 	}
+	approver, _ := r.Context().Value(middleware.UserIDKey).(string)
+	fourEyes, err := h.fourEyes(r.Context(), valRun.HostID, valRun.TriggeredByUserID, approver)
+	if err != nil {
+		h.log.Error("patching: could not resolve the host policy for approval", "validation_run_id", validationID, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to check who may approve this run"})
+		return
+	}
+	if fourEyes == fourEyesRefused {
+		var by *string
+		if approver != "" {
+			by = &approver
+		}
+		h.auditApproval(r, by, false, map[string]any{"validation_run_id": validationID, "host_id": valRun.HostID, "patch_type": valRun.PatchType,
+			"four_eyes": fourEyes, "requested_by": approver, "error": "the approver requested this run"})
+		JSON(w, http.StatusForbidden, map[string]string{
+			"error": "This host's policy needs a second person to approve: you requested this run, so someone else must approve it",
+			"code":  "approver_is_requester",
+		})
+		return
+	}
 
 	// Parse optional body for schedule_override.
 	var body struct {
@@ -995,7 +1059,10 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if delayMs > 0 {
 		enqueueOpts = append(enqueueOpts, asynq.ProcessIn(time.Duration(delayMs)*time.Millisecond))
 	}
-	auditMeta := map[string]any{"validation_run_id": validationID, "patch_run_id": newRunID, "host_id": valRun.HostID, "patch_type": valRun.PatchType}
+	auditMeta := map[string]any{"validation_run_id": validationID, "patch_run_id": newRunID, "host_id": valRun.HostID, "patch_type": valRun.PatchType, "four_eyes": fourEyes}
+	if valRun.TriggeredByUserID != nil {
+		auditMeta["requested_by"] = *valRun.TriggeredByUserID
+	}
 	if policyID != nil {
 		auditMeta["policy_id"] = *policyID
 	}
