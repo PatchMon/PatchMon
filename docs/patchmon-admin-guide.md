@@ -2691,21 +2691,25 @@ Each host gets at most one run per window, and PatchMon only queues as many runs
 
 **How many at once.** `schedule.max_concurrent` (1 to 50, default 5) limits how many of a policy's hosts are patching or restarting at the same time, and `schedule.stagger_seconds` (0 to 3600, default 0) spaces out their start times. All runs a window starts share one patch batch; on-available runs share one batch per policy. PatchMon keeps at most twice `max_concurrent` runs of a batch open at a time, counting runs waiting for approval, so an `approve_first` policy adds runs for approval as earlier ones are approved and finish. A queued run waiting for a free slot in a policy's batch checks again after 30 seconds, then less often, up to every five minutes. Every `policy_fired` audit entry for a window also records how many of its hosts are still waiting (`left_for_next_window`). Both settings belong to the policy: a host override cannot set them.
 
-**Run options.** A policy's `run_options` tidy up after its runs. `autoremove` removes packages nothing needs any more, `purge` also removes their configuration files where the package manager keeps them apart, `clean_cache` empties the downloaded package cache, and `apt_lock_wait_seconds` (0 to 3600) makes apt wait that long for another package tool to finish instead of failing at once. They apply only to runs a policy starts, not to runs you start yourself. Cleanup runs only after a successful patch run, never after a failed one; if a cleanup step fails, the run output says so and the run still counts as successful. A dry run shows what cleanup would do. Per package manager:
+**Run options.** A policy's `run_options` tidy up after its runs. All of them are off unless the policy turns them on. `autoremove` removes packages that were installed only as dependencies and that nothing needs any more, `purge` also deletes those packages' configuration files, `clean_cache` empties the downloaded package cache, and `apt_lock_wait_seconds` (0 to 3600) makes apt wait that long for another package tool to finish instead of failing at once. They apply only to runs a policy starts, not to runs you start yourself. Cleanup runs only after a successful patch run, never after a failed one; if a cleanup step fails, the run output says so and the run still counts as successful.
+
+`autoremove` removes anything the package manager has marked as automatically installed and no longer needed, which can include a package someone installed by hand as a dependency and then came to rely on. Try it first with a policy assigned to one test host, read the cleanup lines in that run's output, and only then turn it on for a fleet.
+
+Per package manager:
 
 | Package manager | `autoremove` | `purge` | `clean_cache` | `apt_lock_wait_seconds` |
 |---|---|---|---|---|
 | apt (Debian, Ubuntu) | `apt-get autoremove` | adds `--purge` to autoremove; does nothing without it | `apt-get clean` | waits for the lock (apt 1.9.11 or later; older apt notes it in the run output) |
 | dnf, yum | `autoremove` | does nothing | `clean all` | does nothing |
-| zypper | removes what `zypper packages --unneeded` lists | does nothing | `zypper clean` | does nothing |
-| apk | does nothing | does nothing | `apk cache clean` | does nothing |
-| pacman | removes orphans (`pacman -Qdtq`) with `pacman -Rns`, which also removes their configuration files | does nothing | `pacman -Sc` | does nothing |
+| zypper | removes exactly the package versions `zypper packages --unneeded` lists | does nothing | `zypper clean` | does nothing |
+| apk | does nothing | does nothing | `apk cache clean`, skipped when no package cache is configured | does nothing |
+| pacman | removes orphans (`pacman -Qdtq`) with `pacman -Rs` | uses `pacman -Rns`, which also deletes configuration files | `pacman -Sc` | does nothing |
 | FreeBSD pkg | `pkg autoremove` | does nothing | `pkg clean` | does nothing |
 | Windows, macOS | not sent | not sent | not sent | not sent |
 
 An option that does nothing on a host is noted in the run output. Windows and macOS runs never take run options, and the run records this as `run_options_ignored: not_supported_on_platform`. An agent too old to apply them gets the run without them, recorded as `run_options_ignored: agent_too_old`.
 
-The host's `policy.yaml` decides whether cleanup may happen: `autoremove`, `purge` and `clean_cache` need `allow_package_cleanup` (on by default in `full` mode, written explicitly as `allow_package_cleanup: true` in `security-only` mode, and never in `report-only`). On an agent running as root, the rule applies when `policy.yaml` exists. A refused option is skipped with a line in the run output, and the run itself goes ahead. `apt_lock_wait_seconds` is not cleanup and is always allowed.
+The host's `policy.yaml` decides whether cleanup may happen. `autoremove` and `clean_cache` need `allow_package_cleanup` (on by default in `full` mode, written explicitly as `allow_package_cleanup: true` in `security-only` mode, and never in `report-only`). `purge` deletes configuration files, so it also needs `allow_package_purge: true` written in the file by hand on each host; it is off by default in every mode. The agent reads the file again just before cleanup starts. On an agent running as root, `allow_package_cleanup` applies when `policy.yaml` exists, and `purge` always needs the key. A refused option is skipped with a line in the run output, and the run itself goes ahead. `apt_lock_wait_seconds` is not cleanup and is always allowed. A host whose `policy.yaml` refuses purge shows it as locked in its effective policy.
 
 Every window that starts runs, and every check that starts on-available runs, is written to the audit log as `policy_fired` with the policy, the number of hosts and the batch.
 
