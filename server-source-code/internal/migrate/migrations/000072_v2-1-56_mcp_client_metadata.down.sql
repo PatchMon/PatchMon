@@ -1,3 +1,4 @@
+DROP INDEX IF EXISTS mcp_patch_requests_updated;
 DO $$ BEGIN
  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'mcp_oauth_clients' AND column_name = 'source') THEN
   DELETE FROM mcp_oauth_clients WHERE source = 'metadata_document';

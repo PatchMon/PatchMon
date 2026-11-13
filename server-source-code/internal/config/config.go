@@ -342,6 +342,10 @@ func Load() (*Config, error) {
 		GuacdAddress: getEnv("GUACD_ADDRESS", "127.0.0.1:4822"),
 	}
 
+	if _, set := os.LookupEnv("MCP_CIMD_TRUSTED_HOSTS"); set {
+		slog.Warn("MCP_CIMD_TRUSTED_HOSTS is no longer read; it was replaced by MCP_CIMD_TRUSTED_PREFIXES", "prefixes", cfg.MCPCIMDTrustedPrefixes)
+	}
+
 	// Clamp pathologically aggressive timeouts: a sub-5 minute window will
 	// kill runs that are still legitimately starting on slow hosts.
 	if cfg.PatchRunStallTimeoutMin < 5 {

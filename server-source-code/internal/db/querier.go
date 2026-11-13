@@ -427,6 +427,7 @@ type Querier interface {
 	GetMCPOAuthSessionForUpdate(ctx context.Context, arg GetMCPOAuthSessionForUpdateParams) (GetMCPOAuthSessionForUpdateRow, error)
 	GetMCPPatchRequestState(ctx context.Context, arg GetMCPPatchRequestStateParams) (GetMCPPatchRequestStateRow, error)
 	GetMCPSettings(ctx context.Context) (GetMCPSettingsRow, error)
+	GetMCPSettingsForShare(ctx context.Context) (GetMCPSettingsForShareRow, error)
 	GetMCPUpdateSummary(ctx context.Context, groupID string) (GetMCPUpdateSummaryRow, error)
 	GetNavigationStats(ctx context.Context) (GetNavigationStatsRow, error)
 	// Networks

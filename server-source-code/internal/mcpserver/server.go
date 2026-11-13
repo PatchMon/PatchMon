@@ -22,13 +22,14 @@ const Endpoint = "/mcp"
 const maxCredentialLength = 512
 
 type Server struct {
-	patching PatchExecutor
-	config   Config
-	db       database.DBProvider
-	log      *slog.Logger
-	gate     gateState
-	cimd     *cimdDialer
-	purges   purgeThrottle
+	patching  PatchExecutor
+	config    Config
+	db        database.DBProvider
+	log       *slog.Logger
+	gate      gateState
+	cimd      *cimdDialer
+	purges    purgeThrottle
+	cimdCache cimdCache
 }
 
 func New(c Config, db database.DBProvider, log *slog.Logger) (*Server, error) {
@@ -51,7 +52,7 @@ func (s *Server) storage(r *http.Request) *storage {
 }
 func (s *Server) fetchingStorage(r *http.Request) *storage {
 	st := s.storage(r)
-	st.fetch = s.fetchClientMetadata
+	st.fetch = s.cachedClientMetadata
 	return st
 }
 func (s *Server) provider(st *storage) fosite.OAuth2Provider {

@@ -337,11 +337,15 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.HandleFunc("/register", mcpserver.NotFound)
 			r.HandleFunc("/oauth/*", mcpserver.NotFound)
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.RateLimitFixed(redisResolver, "oauth", cfg.MCPOAuthRateLimitMax, time.Duration(cfg.MCPOAuthRateLimitWindowMs)*time.Millisecond))
+				r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 				r.Use(mcp.Gate)
 				r.Get("/.well-known/oauth-authorization-server", mcp.Metadata)
 				r.Get("/.well-known/oauth-protected-resource/mcp", mcp.ResourceMetadata)
 				r.Get("/.well-known/oauth-protected-resource", mcp.ResourceMetadata)
+			})
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.RateLimitFixed(redisResolver, "oauth", cfg.MCPOAuthRateLimitMax, time.Duration(cfg.MCPOAuthRateLimitWindowMs)*time.Millisecond))
+				r.Use(mcp.Gate)
 				r.Method(http.MethodGet, "/oauth/authorize", mcp.AuthorizationEntry(browserAuth))
 				r.Method(http.MethodPost, "/oauth/authorize", mcp.AuthorizationEntry(browserAuth))
 				r.Post("/oauth/token", mcp.Token)

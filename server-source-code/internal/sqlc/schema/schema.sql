@@ -1080,6 +1080,7 @@ CREATE TABLE IF NOT EXISTS mcp_patch_requests (
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS mcp_patch_requests_owner ON mcp_patch_requests(user_id,client_id,created_at);
+CREATE INDEX IF NOT EXISTS mcp_patch_requests_updated ON mcp_patch_requests(updated_at);
 CREATE TABLE IF NOT EXISTS mcp_settings (
  id SMALLINT PRIMARY KEY DEFAULT 1 CONSTRAINT mcp_settings_single_row CHECK (id = 1),
  enabled BOOLEAN NOT NULL DEFAULT false,

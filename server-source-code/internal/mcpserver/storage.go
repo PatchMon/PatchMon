@@ -97,7 +97,7 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 		if cached && isTransient(err) {
 			return Client{ID: rec.ID, Name: rec.Name, RedirectURIs: rec.RedirectURIs}, nil
 		}
-		if cached {
+		if cached && isInvalid(err) {
 			s.invalidateMetadataClient(ctx, id, err)
 		}
 		return Client{}, fosite.ErrNotFound

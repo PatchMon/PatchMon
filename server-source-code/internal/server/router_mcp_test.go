@@ -396,18 +396,27 @@ func TestOAuthRateLimitIsSeparateFromLogin(t *testing.T) {
 		m.h.ServeHTTP(out, req)
 		return out.Code
 	}
-	for i := 0; i < 3; i++ {
-		if code := send("GET", "/.well-known/oauth-authorization-server", ""); code == http.StatusTooManyRequests {
-			t.Fatalf("request %d limited early", i+1)
+	discovery := []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"}
+	for i := 0; i < 4; i++ {
+		for _, path := range discovery {
+			if code := send("GET", path, ""); code == http.StatusTooManyRequests {
+				t.Fatalf("discovery %s limited by the OAuth bucket", path)
+			}
 		}
 	}
-	for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource", "/oauth/authorize", "/oauth/token", "/oauth/revoke"} {
-		method := "GET"
-		if strings.HasPrefix(path, "/oauth/t") || strings.HasPrefix(path, "/oauth/r") {
-			method = "POST"
+	for i := 0; i < 3; i++ {
+		if code := send("POST", "/oauth/token", ""); code == http.StatusTooManyRequests {
+			t.Fatalf("token request %d limited early: discovery spent the OAuth bucket", i+1)
 		}
-		if code := send(method, path, ""); code != http.StatusTooManyRequests {
-			t.Fatalf("%s %s after the OAuth bucket was exhausted: %d", method, path, code)
+	}
+	for _, tc := range []struct{ method, path string }{{"GET", "/oauth/authorize"}, {"POST", "/oauth/authorize"}, {"POST", "/oauth/token"}, {"POST", "/oauth/revoke"}} {
+		if code := send(tc.method, tc.path, ""); code != http.StatusTooManyRequests {
+			t.Fatalf("%s %s after the OAuth bucket was exhausted: %d", tc.method, tc.path, code)
+		}
+	}
+	for _, path := range discovery {
+		if code := send("GET", path, ""); code == http.StatusTooManyRequests {
+			t.Fatalf("discovery %s limited after the OAuth bucket was exhausted", path)
 		}
 	}
 	if code := send("POST", "/api/v1/auth/login", `{"username":"nobody","password":"wrong-password"}`); code == http.StatusTooManyRequests {

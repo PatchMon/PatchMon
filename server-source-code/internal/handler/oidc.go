@@ -511,7 +511,7 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	if effectiveRole != previousRole {
-		if err := h.users.UpdateOidcProfileRevoking(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole, store.AccessRevocation{MCP: mcpRevocation(r, "role_changed")}); err != nil {
+		if err := h.users.UpdateOidcProfileRevoking(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole, store.AccessRevocation{Sessions: true, MCP: mcpRevocation(r, "role_changed")}); err != nil {
 			if h.log != nil {
 				h.log.Error("oidc role sync failed", "user_id", user.ID, "error", err)
 			}

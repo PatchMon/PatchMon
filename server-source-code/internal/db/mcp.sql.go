@@ -319,6 +319,22 @@ func (q *Queries) GetMCPPatchRequestState(ctx context.Context, arg GetMCPPatchRe
 	return i, err
 }
 
+const getMCPSettingsForShare = `-- name: GetMCPSettingsForShare :one
+SELECT enabled, patching_write_enabled FROM mcp_settings WHERE id = 1 FOR SHARE
+`
+
+type GetMCPSettingsForShareRow struct {
+	Enabled              bool `json:"enabled"`
+	PatchingWriteEnabled bool `json:"patching_write_enabled"`
+}
+
+func (q *Queries) GetMCPSettingsForShare(ctx context.Context) (GetMCPSettingsForShareRow, error) {
+	row := q.db.QueryRow(ctx, getMCPSettingsForShare)
+	var i GetMCPSettingsForShareRow
+	err := row.Scan(&i.Enabled, &i.PatchingWriteEnabled)
+	return i, err
+}
+
 const getMCPUpdateSummary = `-- name: GetMCPUpdateSummary :one
 SELECT count(DISTINCT hp.host_id) AS hosts, count(*) AS updates,
        count(*) FILTER (WHERE hp.is_security_update) AS security, max(hp.last_checked)::timestamp AS newest

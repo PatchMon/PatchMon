@@ -263,6 +263,16 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "insufficient_permissions")
 		return
 	}
+	current, err := tx.Settings(ctx)
+	if err != nil {
+		fail(w, 500, "server_error")
+		return
+	}
+	if !current.Enabled {
+		NotFound(w, r)
+		return
+	}
+	settings = ContextSettings{Enabled: current.Enabled, PatchingWrite: current.PatchingWrite}
 	allowed, _ = grantableScopes(perms, settings, allowed)
 	if !hasResourceScope(allowed) {
 		p.WriteAuthorizeError(ctx, w, ar, fosite.ErrAccessDenied.WithHint("Your PatchMon role does not allow any of the requested access."))

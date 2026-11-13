@@ -76,7 +76,7 @@ func newSSOFallbackFixture(t *testing.T, maxAttempts int) *ssoFallbackFixture {
 				t.Fatal(err)
 			}
 			codes := "[]"
-			if err := f.h.users.UpdateTfaEnabled(ctx, u.ID, &codes); err != nil {
+			if err := f.h.users.UpdateTfaEnabledRevoking(ctx, u.ID, &codes, store.AccessRevocation{}); err != nil {
 				t.Fatal(err)
 			}
 		}

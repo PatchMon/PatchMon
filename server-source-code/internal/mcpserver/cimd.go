@@ -36,26 +36,45 @@ const (
 	cimdMaxURILength = 512
 )
 
+type cimdKind int
+
+const (
+	cimdTransient cimdKind = iota
+	cimdGone
+	cimdInvalid
+)
+
 type cimdError struct {
-	transient bool
-	err       error
+	kind cimdKind
+	err  error
 }
 
 func (e *cimdError) Error() string { return e.err.Error() }
 func (e *cimdError) Unwrap() error { return e.err }
 
-func terminal(format string, a ...any) error {
-	return &cimdError{err: fmt.Errorf(format, a...)}
+func transient(err error) error { return &cimdError{kind: cimdTransient, err: err} }
+
+func transientf(format string, a ...any) error { return transient(fmt.Errorf(format, a...)) }
+
+func gone(format string, a ...any) error {
+	return &cimdError{kind: cimdGone, err: fmt.Errorf(format, a...)}
 }
 
-func transient(err error) error {
-	return &cimdError{transient: true, err: err}
+func invalid(format string, a ...any) error {
+	return &cimdError{kind: cimdInvalid, err: fmt.Errorf(format, a...)}
 }
 
-func isTransient(err error) bool {
+func cimdErrorKind(err error) cimdKind {
 	var e *cimdError
-	return errors.As(err, &e) && e.transient
+	if errors.As(err, &e) {
+		return e.kind
+	}
+	return cimdTransient
 }
+
+func isTransient(err error) bool { return err != nil && cimdErrorKind(err) == cimdTransient }
+
+func isInvalid(err error) bool { return err != nil && cimdErrorKind(err) == cimdInvalid }
 
 type cimdDialer struct {
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -194,47 +213,47 @@ func parseClientMetadata(id string, body []byte) (Client, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	var doc clientMetadataDocument
 	if err := dec.Decode(&doc); err != nil {
-		return Client{}, terminal("client metadata is not a JSON object")
+		return Client{}, transientf("client metadata is not a JSON object")
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return Client{}, terminal("client metadata has trailing content")
+		return Client{}, transientf("client metadata has trailing content")
 	}
 	if doc.ClientID != id {
-		return Client{}, terminal("client_id in the metadata document does not match its URL")
+		return Client{}, invalid("client_id in the metadata document does not match its URL")
 	}
 	if len(doc.ClientSecret) > 0 || len(doc.ClientSecretExpiresAt) > 0 {
-		return Client{}, terminal("client metadata must not contain a client secret")
+		return Client{}, invalid("client metadata must not contain a client secret")
 	}
 	if doc.TokenEndpointAuthMethod != nil && *doc.TokenEndpointAuthMethod != "none" {
-		return Client{}, terminal("only public clients (token_endpoint_auth_method none) are supported")
+		return Client{}, invalid("only public clients (token_endpoint_auth_method none) are supported")
 	}
 	for _, m := range doc.TokenEndpointAuthMeths {
 		if m != "none" {
-			return Client{}, terminal("only public clients (token_endpoint_auth_method none) are supported")
+			return Client{}, invalid("only public clients (token_endpoint_auth_method none) are supported")
 		}
 	}
 	if len(doc.GrantTypes) > 0 && !slices.Contains(doc.GrantTypes, "authorization_code") {
-		return Client{}, terminal("client metadata does not allow the authorization_code grant")
+		return Client{}, invalid("client metadata does not allow the authorization_code grant")
 	}
 	if len(doc.ResponseTypes) > 0 && !slices.Contains(doc.ResponseTypes, "code") {
-		return Client{}, terminal("client metadata does not allow the code response type")
+		return Client{}, invalid("client metadata does not allow the code response type")
 	}
 	name := strings.TrimSpace(doc.ClientName)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > cimdMaxNameRunes {
-		return Client{}, terminal("client_name is required and limited to %d characters", cimdMaxNameRunes)
+		return Client{}, invalid("client_name is required and limited to %d characters", cimdMaxNameRunes)
 	}
 	for _, r := range name {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return Client{}, terminal("client_name contains control characters")
+			return Client{}, invalid("client_name contains control characters")
 		}
 	}
 	if len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > cimdMaxRedirects {
-		return Client{}, terminal("client metadata must list 1 to %d redirect_uris", cimdMaxRedirects)
+		return Client{}, invalid("client metadata must list 1 to %d redirect_uris", cimdMaxRedirects)
 	}
 	seen := map[string]bool{}
 	for _, uri := range doc.RedirectURIs {
 		if len(uri) > cimdMaxURILength || seen[uri] || !validURL(uri, true) {
-			return Client{}, terminal("client metadata has an invalid redirect URI")
+			return Client{}, invalid("client metadata has an invalid redirect URI")
 		}
 		seen[uri] = true
 	}
@@ -263,40 +282,40 @@ func cacheTTL(header string) time.Duration {
 
 func (s *Server) fetchClientMetadata(ctx context.Context, id string) (Client, time.Duration, error) {
 	if _, ok := parseMetadataURL(id); !ok {
-		return Client{}, 0, terminal("invalid client metadata URL")
+		return Client{}, 0, gone("invalid client metadata URL")
 	}
 	ctx, cancel := context.WithTimeout(ctx, cimdTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, id, nil)
 	if err != nil {
-		return Client{}, 0, terminal("invalid client metadata URL")
+		return Client{}, 0, gone("invalid client metadata URL")
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "PatchMon-MCP")
 	resp, err := s.cimd.client().Do(req)
 	if err != nil {
 		if errors.Is(err, netguard.ErrBlockedAddress) {
-			return Client{}, 0, terminal("client metadata host is not a public address")
+			return Client{}, 0, transientf("client metadata host is not a public address")
 		}
 		return Client{}, 0, transient(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
-		return Client{}, 0, transient(fmt.Errorf("client metadata returned HTTP %d", resp.StatusCode))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return Client{}, 0, gone("client metadata returned HTTP %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Client{}, 0, terminal("client metadata returned HTTP %d", resp.StatusCode)
+		return Client{}, 0, transientf("client metadata returned HTTP %d", resp.StatusCode)
 	}
 	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || !jsonMediaType(mediaType) {
-		return Client{}, 0, terminal("client metadata is not served as JSON")
+		return Client{}, 0, transientf("client metadata is not served as JSON")
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, cimdMaxBytes+1))
 	if err != nil {
 		return Client{}, 0, transient(err)
 	}
 	if len(body) > cimdMaxBytes {
-		return Client{}, 0, terminal("client metadata exceeds %d bytes", cimdMaxBytes)
+		return Client{}, 0, transientf("client metadata exceeds %d bytes", cimdMaxBytes)
 	}
 	c, err := parseClientMetadata(id, body)
 	if err != nil {

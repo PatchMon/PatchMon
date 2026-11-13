@@ -24,6 +24,7 @@ type metadataHost struct {
 	headers  map[string]http.Header
 	statuses map[string]int
 	hits     atomic.Int64
+	block    chan struct{}
 }
 
 func newMetadataHost(t *testing.T) *metadataHost {
@@ -31,8 +32,11 @@ func newMetadataHost(t *testing.T) *metadataHost {
 	h.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.hits.Add(1)
 		h.mu.Lock()
-		doc, header, status := h.docs[r.URL.Path], h.headers[r.URL.Path], h.statuses[r.URL.Path]
+		doc, header, status, block := h.docs[r.URL.Path], h.headers[r.URL.Path], h.statuses[r.URL.Path], h.block
 		h.mu.Unlock()
+		if block != nil {
+			<-block
+		}
 		for k, v := range header {
 			w.Header()[k] = v
 		}
@@ -204,31 +208,41 @@ func TestMetadataFetchPolicy(t *testing.T) {
 	if err != nil || c.Name != "Metadata app" || ttl != 2*time.Hour {
 		t.Fatalf("fetch: %v %+v %v", err, c, ttl)
 	}
-	for name, setup := range map[string]func() string{
-		"redirect": func() string {
+	for name, tc := range map[string]struct {
+		setup func() string
+		kind  cimdKind
+	}{
+		"redirect": {func() string {
 			return h.set("/redirect", "", http.Header{"Location": {good}}, http.StatusFound)
-		},
-		"oversize": func() string {
+		}, cimdTransient},
+		"oversize": {func() string {
 			id := "https://example.com/oversize"
 			return h.set("/oversize", metadataDoc(id)[:10]+strings.Repeat(" ", cimdMaxBytes)+metadataDoc(id)[10:], nil, 0)
-		},
-		"content type": func() string {
+		}, cimdTransient},
+		"content type": {func() string {
 			id := "https://example.com/html"
 			return h.set("/html", metadataDoc(id), http.Header{"Content-Type": {"text/html"}}, 0)
-		},
-		"wrong client_id": func() string {
-			return h.set("/mismatch", metadataDoc("https://example.com/other"), nil, 0)
-		},
-		"not found": func() string { return h.set("/missing", "{}", nil, http.StatusNotFound) },
+		}, cimdTransient},
+		"not json":     {func() string { return h.set("/notjson", "<html>challenge</html>", nil, 0) }, cimdTransient},
+		"unauthorised": {func() string { return h.set("/401", "", nil, http.StatusUnauthorized) }, cimdTransient},
+		"forbidden": {func() string {
+			return h.set("/403", "<html>blocked</html>", http.Header{"Content-Type": {"text/html"}}, http.StatusForbidden)
+		}, cimdTransient},
+		"timeout":         {func() string { return h.set("/408", "", nil, http.StatusRequestTimeout) }, cimdTransient},
+		"rate limited":    {func() string { return h.set("/429", "", nil, http.StatusTooManyRequests) }, cimdTransient},
+		"unavailable":     {func() string { return h.set("/503", "", nil, http.StatusServiceUnavailable) }, cimdTransient},
+		"not found":       {func() string { return h.set("/missing", "{}", nil, http.StatusNotFound) }, cimdGone},
+		"gone":            {func() string { return h.set("/gone", "{}", nil, http.StatusGone) }, cimdGone},
+		"wrong client_id": {func() string { return h.set("/mismatch", metadataDoc("https://example.com/other"), nil, 0) }, cimdInvalid},
+		"client secret": {func() string {
+			id := "https://example.com/secret"
+			return h.set("/secret", strings.Replace(metadataDoc(id), `"client_name"`, `"client_secret":"x","client_name"`, 1), nil, 0)
+		}, cimdInvalid},
 	} {
-		id := setup()
-		if _, _, err := f.s.fetchClientMetadata(ctx, id); err == nil || isTransient(err) {
-			t.Errorf("%s: err=%v transient=%v", name, err, isTransient(err))
+		_, _, err := f.s.fetchClientMetadata(ctx, tc.setup())
+		if err == nil || cimdErrorKind(err) != tc.kind {
+			t.Errorf("%s: err=%v kind=%v, want %v", name, err, cimdErrorKind(err), tc.kind)
 		}
-	}
-	unavailable := h.set("/unavailable", "", nil, http.StatusServiceUnavailable)
-	if _, _, err := f.s.fetchClientMetadata(ctx, unavailable); !isTransient(err) {
-		t.Fatalf("5xx must be transient: %v", err)
 	}
 	before := h.hits.Load()
 	for _, addr := range []string{"127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "fd00:ec2::254", "100.64.1.1", "::ffff:192.168.1.1"} {
@@ -236,8 +250,8 @@ func TestMetadataFetchPolicy(t *testing.T) {
 		f.s.cimd.lookup = func(context.Context, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr(addr)}, nil
 		}
-		if _, _, err := f.s.fetchClientMetadata(ctx, good); err == nil || isTransient(err) {
-			t.Errorf("%s: fetched from a non-public address: %v", addr, err)
+		if _, _, err := f.s.fetchClientMetadata(ctx, good); err == nil || !isTransient(err) {
+			t.Errorf("%s: fetched from a non-public address or revocable: %v", addr, err)
 		}
 	}
 	f.s.cimd = h.dialer(false)
@@ -341,11 +355,13 @@ func TestMetadataClientRefetchAndTransientFailure(t *testing.T) {
 	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 200 {
 		t.Fatalf("transient failure discarded the cached client: %d", out.Code)
 	}
+	f.s.cimdCache.forget()
 	h.set(path, metadataDoc(id, "https://example.com/new-callback"), nil, 0)
 	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 400 {
 		t.Fatalf("refetched metadata not applied: %d", out.Code)
 	}
 	expire()
+	f.s.cimdCache.forget()
 	h.set(path, metadataDoc("https://example.com/someone-else"), nil, 0)
 	q.Set("redirect_uri", "https://example.com/new-callback")
 	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 400 {

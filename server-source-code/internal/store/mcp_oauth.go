@@ -252,6 +252,22 @@ func (m MCPOAuthQueries) Purge(ctx context.Context) error {
 	return m.q.DeleteExpiredMCPOAuthGrants(ctx)
 }
 
+// Settings returns the context's MCP settings, share-locked inside a transaction.
+func (m MCPOAuthQueries) Settings(ctx context.Context) (MCPSettings, error) {
+	if !m.inTx {
+		r, err := m.q.GetMCPSettings(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return MCPSettings{}, nil
+		}
+		return MCPSettings{Enabled: r.Enabled, PatchingWrite: r.PatchingWriteEnabled}, err
+	}
+	r, err := m.q.GetMCPSettingsForShare(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MCPSettings{}, nil
+	}
+	return MCPSettings{Enabled: r.Enabled, PatchingWrite: r.PatchingWriteEnabled}, err
+}
+
 // LockConsentSubject share-locks the user and browser session, returning pgx.ErrNoRows
 // unless the user can sign in and the session is live.
 func (m MCPOAuthQueries) LockConsentSubject(ctx context.Context, userID, sessionID string) error {

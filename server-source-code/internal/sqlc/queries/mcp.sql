@@ -89,6 +89,9 @@ WHERE id = $1 AND is_active
   AND NOT (tfa_enrolment_required AND password_hash IS NOT NULL AND oidc_sub IS NULL AND oidc_provider IS NULL)
 FOR SHARE;
 
+-- name: GetMCPSettingsForShare :one
+SELECT enabled, patching_write_enabled FROM mcp_settings WHERE id = 1 FOR SHARE;
+
 -- name: LockMCPConsentSession :one
 SELECT id FROM user_sessions WHERE id = $1 AND user_id = $2 AND NOT is_revoked AND expires_at > now() FOR SHARE;
 

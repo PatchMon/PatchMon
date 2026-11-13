@@ -12,6 +12,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -175,7 +176,7 @@ func TestTfaEnrolmentGate(t *testing.T) {
 			}
 		}
 		hash := *x.reload(ctx, u.ID).PasswordHash
-		if err := x.users.UpdatePassword(ctx, u.ID, hash); err != nil {
+		if err := x.users.UpdatePasswordRevoking(ctx, u.ID, hash, store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}
 		for _, c := range [][3]string{
@@ -190,7 +191,7 @@ func TestTfaEnrolmentGate(t *testing.T) {
 	})
 
 	js := `[]`
-	if err := x.users.UpdateTfaEnabled(ctx, target.ID, &js); err != nil {
+	if err := x.users.UpdateTfaEnabledRevoking(ctx, target.ID, &js, store.AccessRevocation{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range refused[:4] {

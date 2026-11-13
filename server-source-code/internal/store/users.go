@@ -271,12 +271,6 @@ func updateUserParams(u *models.User) db.UpdateUserParams {
 	}
 }
 
-// UpdatePassword updates a user's password hash.
-func (s *UsersStore) UpdatePassword(ctx context.Context, userID, hash string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdatePassword(ctx, db.UpdatePasswordParams{PasswordHash: &hash, ID: userID})
-}
-
 // UpgradePasswordHash replaces oldHash only if it is still the stored hash, so a
 // rehash cannot overwrite a password changed in the meantime.
 func (s *UsersStore) UpgradePasswordHash(ctx context.Context, userID, oldHash, newHash string) (bool, error) {
@@ -333,31 +327,6 @@ func (s *UsersStore) ListForAssignment(ctx context.Context) ([]models.User, erro
 func (s *UsersStore) UpdateTfaSecret(ctx context.Context, userID string, secret *string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateTfaSecret(ctx, db.UpdateTfaSecretParams{ID: userID, TfaSecret: secret})
-}
-
-// UpdateTfaEnabled enables TFA and sets backup codes.
-func (s *UsersStore) UpdateTfaEnabled(ctx context.Context, userID string, backupCodesJSON *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateTfaEnabled(ctx, db.UpdateTfaEnabledParams{
-		ID:             userID,
-		TfaEnabled:     true,
-		TfaBackupCodes: backupCodesJSON,
-	})
-}
-
-// UpdateTfaBackupCodes replaces backup codes (e.g. after regeneration or one-time use).
-func (s *UsersStore) UpdateTfaBackupCodes(ctx context.Context, userID string, backupCodesJSON *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateTfaBackupCodes(ctx, db.UpdateTfaBackupCodesParams{
-		ID:             userID,
-		TfaBackupCodes: backupCodesJSON,
-	})
-}
-
-// DisableTfa turns off TFA and clears secret and backup codes.
-func (s *UsersStore) DisableTfa(ctx context.Context, userID string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.DisableTfa(ctx, userID)
 }
 
 // GetByDiscordID returns a user by Discord ID.

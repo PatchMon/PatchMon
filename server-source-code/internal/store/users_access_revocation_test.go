@@ -133,3 +133,21 @@ func TestUpdateKeepingAdminRevokesSessionsAndGrantsWithActor(t *testing.T) {
 		t.Fatalf("role change audit actor=%q ip=%q found=%v", actor, ip, ok)
 	}
 }
+
+func TestUpdateOidcProfileRevokingSignsOutEverywhere(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.Open(t)
+	s := NewUsersStore(d)
+	a := newAccessFixture(t, d, s, "user")
+	if err := s.UpdateOidcProfileRevoking(ctx, a.user, time.Now(), nil, nil, nil, "admin", AccessRevocation{Sessions: true, MCP: MCPAuditEntry{Detail: "role_changed"}}); err != nil {
+		t.Fatal(err)
+	}
+	keep, other, trust, grant := a.state()
+	if !keep || !other || trust || !grant {
+		t.Fatalf("SSO role change state keep=%v other=%v trust=%v grant=%v", keep, other, trust, grant)
+	}
+	u, err := s.GetByID(ctx, a.user)
+	if err != nil || u.Role != "admin" {
+		t.Fatalf("role %v %v", u, err)
+	}
+}
