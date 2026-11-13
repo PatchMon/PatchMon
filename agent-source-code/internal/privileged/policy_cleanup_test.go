@@ -91,3 +91,21 @@ func TestPurgeNeedsAllowPackagePurgeWritten(t *testing.T) {
 		t.Errorf("opted in: %q %q", c, p)
 	}
 }
+
+func TestPinnedVersionsOnlyForNamedPackagesOnPinningManagers(t *testing.T) {
+	ok := Request{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "3.0.13-0ubuntu3.4"}}
+	if err := ok.Validate(); err != nil {
+		t.Errorf("apt pinned: %v", err)
+	}
+	for _, bad := range []Request{
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, Versions: map[string]string{"openssl": "1"}},
+		{Op: OpPkgPatch, Manager: "zypper", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "1"}},
+		{Op: OpPkgPatch, Manager: "apt", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"curl": "1"}},
+		{Op: OpPkgPatch, Manager: "dnf", Kind: KindNamed, Packages: []string{"openssl"}, Versions: map[string]string{"openssl": "1;rm -rf"}},
+		{Op: OpPkgRefresh, Manager: "apt", Versions: map[string]string{"openssl": "1"}},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}

@@ -14,8 +14,11 @@ import (
 	"patchmon-agent/internal/privileged"
 )
 
-// capabilityPatchRunOptions tells the server this agent applies run_options on run_patch.
-const capabilityPatchRunOptions = "patch-run-options"
+// Capabilities this agent announces: it applies run_options, and installs the exact package_versions on apt, dnf and yum.
+const (
+	capabilityPatchRunOptions = "patch-run-options"
+	capabilityPinnedVersions  = "patch-pinned-versions"
+)
 
 // minAptLockTimeout is the first apt release with DPkg::Lock::Timeout.
 const minAptLockTimeout = "1.9.11"
@@ -42,7 +45,36 @@ func (o *runOptions) apply(req *privileged.Request) {
 }
 
 func hasRunOptions(req *privileged.Request) bool {
-	return req.WantsCleanup() || req.AptLockWaitSeconds > 0
+	return req.WantsCleanup() || req.AptLockWaitSeconds > 0 || len(req.Versions) > 0
+}
+
+// pinnedVersions keeps the run_patch package_versions entries for packages in the run with a valid version.
+func pinnedVersions(names []string, versions map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, n := range names {
+		if v, ok := versions[n]; ok && privileged.PackageVersionPattern.MatchString(v) {
+			out[n] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// pinned lists the request's packages with their pinned version joined by sep (apt name=version, dnf name-version).
+func pinned(req *privileged.Request, sep string) []string {
+	if len(req.Versions) == 0 {
+		return req.Packages
+	}
+	out := make([]string, len(req.Packages))
+	for i, n := range req.Packages {
+		out[i] = n
+		if v, ok := req.Versions[n]; ok {
+			out[i] = n + sep + v
+		}
+	}
+	return out
 }
 
 // cleanupStep is one command run after a successful patch. A step with list runs first to find the
@@ -347,6 +379,7 @@ func runPatchRequest(ctx context.Context, req *privileged.Request, sink patchSin
 	sink.WriteString(runOptionsNote("the privileged helper on this host is older than the agent and does not accept run options, so the patch runs without them. Restart the PatchMon service to update the helper."))
 	req.DropCleanup()
 	req.AptLockWaitSeconds = 0
+	req.Versions = nil
 	return patchRunner().Run(ctx, req, sink, sink)
 }
 

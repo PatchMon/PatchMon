@@ -553,7 +553,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					case "darwin":
 						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.macosScope)
 					default:
-						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.runOptions)
+						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.runOptions, msg.packageVersions)
 					}
 					switch {
 					case errors.Is(err, errPatchRunStopped):
@@ -1490,6 +1490,7 @@ type wsMsg struct {
 	windowsPatch       packages.WindowsPatchRequest
 	macosScope         packages.MacOSPatchScope
 	runOptions         *runOptions
+	packageVersions    map[string]string
 	patchParseError    string
 	sshProxyData       string // SSH input data
 	rebootID           string
@@ -1878,7 +1879,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
-	caps := []string{capabilityPatchRunOptions}
+	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions}
 	vulnAnnounced := vulnCapable()
 	if vulnAnnounced {
 		caps = append(caps, "vuln-inventory")
@@ -2017,19 +2018,20 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			Rows       int    `json:"rows"`        // Terminal rows
 			Data       string `json:"data"`        // SSH input data
 			// run_patch fields
-			PatchRunID     string                        `json:"patch_run_id"`
-			PatchType      string                        `json:"patch_type"`
-			PackageName    string                        `json:"package_name"`
-			PackageNames   []string                      `json:"package_names"`
-			DryRun         bool                          `json:"dry_run"`
-			Targets        []packages.WindowsPatchTarget `json:"targets"`
-			IncludeUpdates *bool                         `json:"include_updates"`
-			MacOSScope     *packages.MacOSPatchScopeJSON `json:"macos_scope"`
-			RunOptions     *runOptions                   `json:"run_options"`
-			IncludeApps    *bool                         `json:"include_apps"`
-			RebootID       string                        `json:"reboot_id"`
-			DelaySeconds   int                           `json:"delay_seconds"`
-			Reason         string                        `json:"reason"`
+			PatchRunID      string                        `json:"patch_run_id"`
+			PatchType       string                        `json:"patch_type"`
+			PackageName     string                        `json:"package_name"`
+			PackageNames    []string                      `json:"package_names"`
+			DryRun          bool                          `json:"dry_run"`
+			Targets         []packages.WindowsPatchTarget `json:"targets"`
+			IncludeUpdates  *bool                         `json:"include_updates"`
+			MacOSScope      *packages.MacOSPatchScopeJSON `json:"macos_scope"`
+			RunOptions      *runOptions                   `json:"run_options"`
+			PackageVersions map[string]string             `json:"package_versions"`
+			IncludeApps     *bool                         `json:"include_apps"`
+			RebootID        string                        `json:"reboot_id"`
+			DelaySeconds    int                           `json:"delay_seconds"`
+			Reason          string                        `json:"reason"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
 			logger.WithError(err).WithField("message_bytes", len(data)).Warn("Failed to parse WebSocket message")
@@ -2129,13 +2131,14 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				"dry_run":       payload.DryRun,
 			})).Info("run_patch received")
 			dispatchWSMessage(out, wsMsg{
-				kind:         "run_patch",
-				patchRunID:   payload.PatchRunID,
-				patchType:    patchType,
-				packageNames: packageNames,
-				dryRun:       payload.DryRun,
-				macosScope:   payload.MacOSScope.Scope(),
-				runOptions:   payload.RunOptions,
+				kind:            "run_patch",
+				patchRunID:      payload.PatchRunID,
+				patchType:       patchType,
+				packageNames:    packageNames,
+				dryRun:          payload.DryRun,
+				macosScope:      payload.MacOSScope.Scope(),
+				runOptions:      payload.RunOptions,
+				packageVersions: pinnedVersions(packageNames, payload.PackageVersions),
 			})
 		case "compliance_scan":
 			// Validate profile ID to prevent command injection
@@ -2782,7 +2785,7 @@ func patchTypeRefusal(pkgManager, patchType string, dryRun bool) string {
 // runPatch runs package manager update and upgrade (patch_all) or install (patch_package).
 // Supports apt-get (Debian/Ubuntu), dnf, yum (RHEL-based), pkg (FreeBSD), pacman (Arch),
 // apk (Alpine) and zypper (openSUSE, SLES). When dryRun is true, simulates and sends dry_run_completed instead of completed.
-func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, opts *runOptions) error {
+func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, opts *runOptions, versions map[string]string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
@@ -2798,6 +2801,9 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	pkgManager := packageMgr.DetectPackageManager()
 	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
 	opts.apply(req)
+	if req.Kind == privileged.KindNamed && privileged.PinsVersions(pkgManager) {
+		req.Versions = versions
+	}
 	if _, failMsg, err := preparePatch(req); err != nil {
 		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", failMsg)
 		return err
@@ -3122,12 +3128,12 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 			switch pkgManager {
 			case "apt":
 				if dryRun {
-					args := aptOnlyUpgradeArgs(true, aptDisableRetries, packageNames)
+					args := aptOnlyUpgradeArgs(true, aptDisableRetries, pinned(req, "="))
 					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", args...); abort {
 						stepErr = err
 					}
 				} else {
-					args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, packageNames)...)
+					args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, pinned(req, "="))...)
 					if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
 						stepErr = err
 					}
@@ -3150,12 +3156,12 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 				// "install" on an already-installed package is a no-op on
 				// dnf/yum, unlike apt-get install which upgrades it.
 				if dryRun {
-					args := dnfUpgradeArgs(true, grant.SecurityOnly, packageNames)
+					args := dnfUpgradeArgs(true, grant.SecurityOnly, pinned(req, "-"))
 					if err, abort := runStep(true, pe.upgradeBin+" upgrade --assumeno", pe.upgradeBin+" upgrade --assumeno failed: %w", pe.upgradeBin, args...); abort {
 						stepErr = err
 					}
 				} else {
-					args := dnfUpgradeArgs(false, grant.SecurityOnly, packageNames)
+					args := dnfUpgradeArgs(false, grant.SecurityOnly, pinned(req, "-"))
 					if err, abort := runStep(false, pe.upgradeBin+" upgrade", pe.upgradeBin+" upgrade failed: %w", pe.upgradeBin, args...); abort {
 						stepErr = err
 					}

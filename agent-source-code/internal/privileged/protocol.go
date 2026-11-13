@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 
 	"patchmon-agent/internal/release"
@@ -91,6 +92,16 @@ type Request struct {
 	CleanCache bool `json:"clean_cache,omitempty"`
 	// AptLockWaitSeconds makes apt wait this long for the dpkg lock.
 	AptLockWaitSeconds int `json:"apt_lock_wait_seconds,omitempty"`
+	// Versions pins named packages to exact versions, package name to version (apt, dnf, yum).
+	Versions map[string]string `json:"versions,omitempty"`
+}
+
+// PackageVersionPattern is what a pinned package version may contain.
+var PackageVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+~:_-]{0,127}$`)
+
+// PinsVersions reports whether manager installs an exact version for a selected package.
+func PinsVersions(manager string) bool {
+	return manager == "apt" || manager == "dnf" || manager == "yum"
 }
 
 // MaxAptLockWaitSeconds caps AptLockWaitSeconds.
@@ -224,11 +235,21 @@ func (r *Request) Validate() error {
 			return badRequest("pkg.refresh: unsupported manager %q", r.Manager)
 		}
 	case OpPkgPatch:
-		for _, f := range []string{"manager", "kind", "packages", "dry_run", "apt_disable_retries", "autoremove", "purge", "clean_cache", "apt_lock_wait_seconds"} {
+		for _, f := range []string{"manager", "kind", "packages", "dry_run", "apt_disable_retries", "autoremove", "purge", "clean_cache", "apt_lock_wait_seconds", "versions"} {
 			allowed[f] = true
 		}
 		if r.AptLockWaitSeconds < 0 || r.AptLockWaitSeconds > MaxAptLockWaitSeconds {
 			return badRequest("pkg.patch: apt_lock_wait_seconds must be between 0 and %d", MaxAptLockWaitSeconds)
+		}
+		if len(r.Versions) > 0 {
+			if r.Kind != KindNamed || !PinsVersions(r.Manager) {
+				return badRequest("pkg.patch: versions need named packages on apt, dnf or yum")
+			}
+			for name, v := range r.Versions {
+				if !slices.Contains(r.Packages, name) || !PackageVersionPattern.MatchString(v) {
+					return badRequest("pkg.patch: invalid pinned version")
+				}
+			}
 		}
 		switch r.Manager {
 		case "apt", "dnf", "yum", "pacman", "apk", "zypper":
@@ -329,6 +350,7 @@ func (r *Request) rejectUnused(allowed map[string]bool) error {
 		"purge":                 r.Purge,
 		"clean_cache":           r.CleanCache,
 		"apt_lock_wait_seconds": r.AptLockWaitSeconds != 0,
+		"versions":              len(r.Versions) > 0,
 	}
 	for field, isSet := range set {
 		if isSet && !allowed[field] {

@@ -245,3 +245,31 @@ func (b *lockedBuffer) Reset() {
 	defer b.mu.Unlock()
 	b.buf.Reset()
 }
+
+func TestPinnedVersionsReachTheCommand(t *testing.T) {
+	for _, c := range []struct {
+		manager, want string
+	}{
+		{"apt", "apt-get [-o] [Dpkg::Options::=--force-confdef] [-o] [Dpkg::Options::=--force-confold] [--only-upgrade] [install] [-y] [openssl=3.0.13-1] [curl]"},
+		{"dnf", "dnf [upgrade] [-y] [openssl-1:3.0.13-1.el9] [curl]"},
+	} {
+		bin := map[string]string{"apt": "apt-get", "dnf": "dnf"}[c.manager]
+		log := stubScript(t, bin, "exit 0\n")
+		v := map[string]string{"apt": "3.0.13-1", "dnf": "1:3.0.13-1.el9"}[c.manager]
+		req := privileged.Request{Op: privileged.OpPkgPatch, Manager: c.manager, Kind: privileged.KindNamed, Packages: []string{"openssl", "curl"},
+			Versions: map[string]string{"openssl": v}}
+		if err := req.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := runPatchSteps(context.Background(), &req, privileged.Grant{PolicyPath: helperGrant}, writerSink{w: &out}); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		if got := argv(t, log); !strings.HasSuffix(got, c.want) {
+			t.Errorf("%s argv:\n%s\nwant suffix %s", c.manager, got, c.want)
+		}
+	}
+	if got := pinnedVersions([]string{"a", "b"}, map[string]string{"a": "1.0", "b": "bad version", "c": "2"}); len(got) != 1 || got["a"] != "1.0" {
+		t.Errorf("pinnedVersions = %v", got)
+	}
+}
