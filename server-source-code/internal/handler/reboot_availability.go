@@ -96,22 +96,24 @@ func (v *rebootView) annotate(m map[string]interface{}, apiID string, perms []by
 	m["host_allows_reboot"] = allows
 	code, msg, fix := "", "", ""
 	switch {
+	case !v.canReboot:
+		code, msg, fix = RebootUnavailableNoPermission, "Your role cannot reboot hosts.", "Ask an administrator to give your role the Reboot hosts permission."
 	case !v.enabled:
 		code, msg = RebootUnavailableDisabled, "Reboots are turned off on this server."
 		if v.envEnabled {
 			fix = "An administrator can turn REBOOTS_ENABLED back on in Settings > Environment."
 		} else {
-			fix = "Set REBOOTS_ENABLED=true in the server environment and restart PatchMon."
+			fix = "Reboots are turned off in this server's environment. Contact the administrator who runs your PatchMon server."
 		}
-	case !v.canReboot:
-		code, msg, fix = RebootUnavailableNoPermission, "Your role cannot reboot hosts.", "Ask an administrator to give your role the Reboot hosts permission."
 	case allows != nil && !*allows:
 		code, msg, fix = RebootUnavailablePolicyForbids, "This host's policy.yaml does not allow reboots.", policyYAMLFix(osType)
 	case len(perms) == 0:
 		code, msg, fix = RebootUnavailableAgentUpdate, "This host's agent is too old to be rebooted from PatchMon.", "Update the agent on the host."
 	case !v.connected(apiID):
-		code, msg, fix = RebootUnavailableOffline, "The agent is not connected.", "Reboots are sent over the agent's live connection. Try again once the host is back online."
+		code, msg, fix = RebootUnavailableOffline, "The agent is not connected, so the host cannot be rebooted now.",
+			"Schedule the reboot for a later time instead: it is sent when the agent is back online, up to an hour after the scheduled time."
 	}
+	m["reboot_schedulable"] = code == "" || code == RebootUnavailableOffline
 	m["reboot_available"] = code == ""
 	if code == "" {
 		m["reboot_unavailable_reason"], m["reboot_unavailable_message"], m["reboot_unavailable_fix"] = nil, nil, nil

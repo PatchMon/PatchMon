@@ -2264,7 +2264,7 @@ You can reboot a host on demand, without patching it. You need the `can_reboot_h
 
 A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host.
 
-Each reboot records a reason, shown in Agent Activity. A reboot you request can carry a reason of up to 500 characters. A reboot after a patch run records why the host needed a restart, as the agent reported it, or `policy <name>: <reboot policy>` when a host policy started the run.
+Each reboot records a reason, shown in Agent Activity. A reboot you request can carry a reason of up to 500 characters. A reboot after a patch run records why the host needed a restart, as the agent reported it, `reboot_policy: always` when the run was set to reboot always and the host did not need it, or `policy <name>: <reboot policy>` when a host policy started the run.
 
 #### Reboot statuses
 

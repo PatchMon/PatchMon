@@ -130,8 +130,9 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 	}
 	if rebootRefusedByHost(host) {
 		return nil, &runRequestError{Status: http.StatusUnprocessableEntity, Body: map[string]interface{}{
-			"error": rebootNotPermittedMessage,
-			"code":  "reboot_not_permitted",
+			"error":                     rebootNotPermittedMessage,
+			"code":                      "reboot_not_permitted",
+			"reboot_unavailable_reason": RebootUnavailablePolicyForbids,
 		}}
 	}
 	if req.source != store.RebootSourcePatchRun {
@@ -236,14 +237,21 @@ func capRebootReason(s string) *string {
 	return &s
 }
 
-// patchRunRebootReason is "policy <name>: <reboot_policy>" for a run a policy created, else the host's own reboot reason.
-func patchRunRebootReason(host *models.Host, snapshot []byte, rebootPolicy string) *string {
+// patchRunRebootReason is "policy <name>: <reboot_policy>" for a run a policy created, "reboot_policy: always"
+// when the host did not need a restart, else the host's own reboot reason.
+func patchRunRebootReason(host *models.Host, snapshot []byte, rebootPolicy string, rebootRequired bool) *string {
 	var snap struct {
 		Source string `json:"source"`
 		Name   string `json:"name"`
 	}
 	if len(snapshot) > 0 && json.Unmarshal(snapshot, &snap) == nil && snap.Source == "policy" {
+		if strings.TrimSpace(snap.Name) == "" {
+			return capRebootReason("policy: " + rebootPolicy)
+		}
 		return capRebootReason("policy " + snap.Name + ": " + rebootPolicy)
+	}
+	if rebootPolicy == store.RebootPolicyAlways && !rebootRequired {
+		return capRebootReason("reboot_policy: " + rebootPolicy)
 	}
 	if host != nil && host.RebootReason != nil {
 		return capRebootReason(*host.RebootReason)
@@ -597,7 +605,7 @@ func (h *HostRebootsHandler) AfterPatchRun(ctx context.Context, contextHost stri
 	if policy != store.RebootPolicyAlways && (policy != store.RebootPolicyIfRequired || !rebootRequired) {
 		return
 	}
-	reason := patchRunRebootReason(host, snapshot, policy)
+	reason := patchRunRebootReason(host, snapshot, policy, rebootRequired)
 	refusal := ""
 	switch {
 	case !h.rebootsEnabled(ctx):

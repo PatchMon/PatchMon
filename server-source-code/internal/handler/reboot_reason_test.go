@@ -52,20 +52,26 @@ func TestPatchRunRebootReason(t *testing.T) {
 	why := "Kernel 6.8.0-50 installed"
 	host := &models.Host{RebootReason: &why}
 	snap := []byte(`{"source":"policy","name":"Nightly","rollout_id":"r1","ring":1}`)
-	if got := patchRunRebootReason(host, snap, store.RebootPolicyIfRequired); deref(got) != "policy Nightly: if_required" {
+	if got := patchRunRebootReason(host, snap, store.RebootPolicyIfRequired, true); deref(got) != "policy Nightly: if_required" {
 		t.Fatalf("policy run: %q", deref(got))
 	}
-	if got := patchRunRebootReason(host, nil, store.RebootPolicyAlways); deref(got) != why {
+	if got := patchRunRebootReason(host, nil, store.RebootPolicyIfRequired, true); deref(got) != why {
 		t.Fatalf("manual run uses the host's reboot reason: %q", deref(got))
 	}
-	if got := patchRunRebootReason(host, []byte(`{"source":"patch_policy","name":"x"}`), store.RebootPolicyAlways); deref(got) != why {
+	if got := patchRunRebootReason(host, []byte(`{"source":"patch_policy","name":"x"}`), store.RebootPolicyAlways, true); deref(got) != why {
 		t.Fatalf("a legacy patch policy snapshot is not a host policy: %q", deref(got))
 	}
-	if got := patchRunRebootReason(&models.Host{}, nil, store.RebootPolicyAlways); got != nil {
+	if got := patchRunRebootReason(&models.Host{}, nil, store.RebootPolicyIfRequired, true); got != nil {
 		t.Fatalf("no reason known: %q", deref(got))
 	}
+	if got := patchRunRebootReason(host, nil, store.RebootPolicyAlways, false); deref(got) != "reboot_policy: always" {
+		t.Fatalf("always with no restart needed does not borrow a stale host reason: %q", deref(got))
+	}
+	if got := patchRunRebootReason(host, []byte(`{"source":"policy","name":""}`), store.RebootPolicyAlways, false); deref(got) != "policy: always" {
+		t.Fatalf("a policy with no name: %q", deref(got))
+	}
 	long := strings.Repeat("x", 900)
-	if got := patchRunRebootReason(&models.Host{RebootReason: &long}, nil, store.RebootPolicyAlways); got == nil || len(*got) != store.MaxRebootReasonRunes {
+	if got := patchRunRebootReason(&models.Host{RebootReason: &long}, nil, store.RebootPolicyAlways, true); got == nil || len(*got) != store.MaxRebootReasonRunes {
 		t.Fatalf("an agent-reported reason is capped: %d", len(deref(got)))
 	}
 }
@@ -100,8 +106,9 @@ func TestRebootAvailabilityAnnotate(t *testing.T) {
 	}{
 		{"available", base, "on", allowed, "Ubuntu", "", ""},
 		{"server off by setting", rebootView{envEnabled: true, canReboot: true, scope: "ctx-a", conn: conn}, "on", allowed, "Ubuntu", RebootUnavailableDisabled, "Settings > Environment"},
-		{"server off by env", rebootView{canReboot: true, scope: "ctx-a", conn: conn}, "on", allowed, "Ubuntu", RebootUnavailableDisabled, "server environment"},
+		{"server off by env", rebootView{canReboot: true, scope: "ctx-a", conn: conn}, "on", allowed, "Ubuntu", RebootUnavailableDisabled, "Contact the administrator"},
 		{"no permission", rebootView{enabled: true, envEnabled: true, scope: "ctx-a", conn: conn}, "on", allowed, "Ubuntu", RebootUnavailableNoPermission, "Reboot hosts permission"},
+		{"no permission comes before a server that is off", rebootView{scope: "ctx-a", conn: conn}, "on", allowed, "Ubuntu", RebootUnavailableNoPermission, "Reboot hosts permission"},
 		{"policy forbids linux", base, "on", forbidden, "Ubuntu", RebootUnavailablePolicyForbids, "PATCHMON_ALLOW_REBOOT=1"},
 		{"policy forbids windows", base, "on", forbidden, "Windows", RebootUnavailablePolicyForbids, `%ProgramData%\PatchMon\policy.yaml`},
 		{"old agent", base, "on", nil, "Ubuntu", RebootUnavailableAgentUpdate, "Update the agent"},
@@ -116,6 +123,9 @@ func TestRebootAvailabilityAnnotate(t *testing.T) {
 			v.annotate(m, tc.apiID, tc.perms, tc.os)
 			if m["reboot_available"] != (tc.reason == "") {
 				t.Fatalf("reboot_available %v: %v", m["reboot_available"], m)
+			}
+			if m["reboot_schedulable"] != (tc.reason == "" || tc.reason == RebootUnavailableOffline) {
+				t.Fatalf("reboot_schedulable %v for %q: an offline host can still take a scheduled reboot", m["reboot_schedulable"], tc.reason)
 			}
 			if tc.reason == "" {
 				if m["reboot_unavailable_reason"] != nil || m["reboot_unavailable_message"] != nil || m["reboot_unavailable_fix"] != nil {
@@ -321,5 +331,56 @@ func TestRebootReasonsAndAgentActivity(t *testing.T) {
 	}
 	if _, total := activity("type=ping"); total != 1 {
 		t.Fatalf("a report type filter leaves reboots out: %d", total)
+	}
+}
+
+func TestRebootAvailabilityOnGetHost(t *testing.T) {
+	d := pgtest.Open(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	host := newAgentHost(t, d)
+	hh := NewHostsHandler(store.NewHostsStore(d), store.NewHostGroupsStore(d), store.NewSettingsStore(d), nil, nil, nil, store.NewPendingConfigStore(d), d, nil).
+		WithRebootAvailability(NewRebootAvailability(store.NewPermissionsStore(d), func(context.Context) bool { return true }, fakeRebootPresence{}))
+	get := func(role string) map[string]interface{} {
+		t.Helper()
+		rc := chi.NewRouteContext()
+		rc.URLParams.Add("hostId", host)
+		rec := httptest.NewRecorder()
+		hh.GetByID(rec, httptest.NewRequest(http.MethodGet, "/hosts/"+host, nil).WithContext(context.WithValue(context.WithValue(ctx, chi.RouteCtxKey, rc), middleware.UserRoleKey, role)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", role, rec.Code, rec.Body.String())
+		}
+		var m map[string]interface{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := get("superadmin")
+	if m["reboot_available"] != false || m["reboot_unavailable_reason"] != RebootUnavailableOffline || m["reboot_schedulable"] != true || m["host_allows_reboot"] != true {
+		t.Fatalf("an offline host can still take a scheduled reboot: %v %v %v", m["reboot_available"], m["reboot_unavailable_reason"], m["reboot_schedulable"])
+	}
+	if m := get("readonly"); m["reboot_unavailable_reason"] != RebootUnavailableNoPermission || m["reboot_schedulable"] != false {
+		t.Fatalf("readonly: %v %v", m["reboot_unavailable_reason"], m["reboot_schedulable"])
+	}
+}
+
+func TestAPolicyYAMLRefusalNamesTheAvailabilityReason(t *testing.T) {
+	d := pgtest.Open(t)
+	mr := miniredis.RunT(t)
+	client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := hostctx.WithDB(context.Background(), d)
+	t.Setenv("REBOOTS_ENABLED", "true")
+	h := NewHostRebootsHandler(store.NewHostRebootsStore(d), store.NewHostsStore(d), client, nil, slog.Default())
+	host := newAgentHost(t, d)
+	if _, err := d.Exec(ctx, `UPDATE hosts SET agent_permissions = '{"mode":"full","allow_reboot":false}' WHERE id = $1`, host); err != nil {
+		t.Fatal(err)
+	}
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("hostId", host)
+	rec := httptest.NewRecorder()
+	h.Reboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc)))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"code":"reboot_not_permitted"`) || !strings.Contains(rec.Body.String(), `"reboot_unavailable_reason":"policy_forbids"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
