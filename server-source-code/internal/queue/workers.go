@@ -693,6 +693,22 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 	return h.cleanupReboots(ctx, d, contextHost)
 }
 
+// EmitRolloutHalted sends rollout_halted when a policy rollout stops between rings.
+func EmitRolloutHalted(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, rolloutID, policyName, reason string) {
+	if emit == nil || d == nil {
+		return
+	}
+	emit.EmitEvent(ctx, d, contextHost, notifications.Event{
+		Type:          "rollout_halted",
+		Severity:      alerts.ResolveSeverity(ctx, d, "rollout_halted", "error"),
+		Title:         "Rollout Halted - " + policyName,
+		Message:       fmt.Sprintf("The rollout of policy %s stopped: %s", policyName, reason),
+		ReferenceType: "rollout",
+		ReferenceID:   rolloutID,
+		Metadata:      map[string]interface{}{"rollout_id": rolloutID, "policy_name": policyName, "reason": reason},
+	})
+}
+
 // EmitPatchRunWindowClosed sends patch_run_failed for a run timed out because its maintenance window closed.
 func EmitPatchRunWindowClosed(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, runID, hostID, hostName, policyName string) {
 	if emit == nil || d == nil {

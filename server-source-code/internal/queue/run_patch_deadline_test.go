@@ -302,3 +302,49 @@ func TestRunOptionsGoOnlyToAgentsThatApplyThem(t *testing.T) {
 		t.Error("Windows runs never carry run_options")
 	}
 }
+
+func TestPinnedVersionsGoOnlyToAgentsThatPin(t *testing.T) {
+	f := newDeadlineFixture(t)
+	versions := []byte(`{"openssl":"3.0.2-0ubuntu1.15"}`)
+	dispatch := func(caps ...string) (string, string) {
+		hostID, runID := uuid.NewString(), uuid.NewString()
+		if _, err := f.d.Exec(f.ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at)
+			VALUES ($1, $1, 'Ubuntu', '24.04', 'active', $1, $1, NOW(), NOW())`, hostID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.runs.CreateRun(f.ctx, runID, hostID, runID, "patch_package", nil, []string{"openssl"}, nil, false, nil, nil, nil, []byte(`{"source":"policy"}`),
+			&store.CreateRunOpts{PackageVersions: versions}); err != nil {
+			t.Fatal(err)
+		}
+		got := connectAgent(t, f.reg, hostID, caps...)
+		payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_package", PackageNames: []string{"openssl"}})
+		if err := f.h.ProcessTask(f.ctx, asynq.NewTask(TypeRunPatch, payload)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case msg := <-got:
+			return runID, msg
+		case <-time.After(5 * time.Second):
+			t.Fatal("no run_patch message")
+		}
+		return runID, ""
+	}
+	marker := func(runID string) string {
+		var v *string
+		if err := f.d.RawQueryRow(f.ctx, `SELECT policy_snapshot ->> 'package_versions_ignored' FROM patch_runs WHERE id = $1`, runID).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		if v == nil {
+			return ""
+		}
+		return *v
+	}
+	old, msg := dispatch()
+	if strings.Contains(msg, "package_versions") || marker(old) != store.RunOptionsAgentTooOld {
+		t.Errorf("an agent that cannot pin: %s marker %q", msg, marker(old))
+	}
+	pinned, msg := dispatch(AgentCapabilityPinnedVersions)
+	if !strings.Contains(msg, `"package_versions":{"openssl":"3.0.2-0ubuntu1.15"}`) || marker(pinned) != "" {
+		t.Errorf("an agent that pins: %s marker %q", msg, marker(pinned))
+	}
+}

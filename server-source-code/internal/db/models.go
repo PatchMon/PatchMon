@@ -694,6 +694,7 @@ type PatchRun struct {
 	BatchID               *string          `json:"batch_id"`
 	DispatchDeadline      pgtype.Timestamp `json:"dispatch_deadline"`
 	RunOptions            []byte           `json:"run_options"`
+	PackageVersions       []byte           `json:"package_versions"`
 }
 
 type PatchRunItem struct {
@@ -834,16 +835,21 @@ type RolePermission struct {
 }
 
 type Rollout struct {
-	ID          string           `json:"id"`
-	PolicyID    *string          `json:"policy_id"`
-	PolicyName  string           `json:"policy_name"`
-	TriggerRef  *string          `json:"trigger_ref"`
-	Status      string           `json:"status"`
-	CurrentRing int32            `json:"current_ring"`
-	PackageSet  []byte           `json:"package_set"`
-	CreatedAt   pgtype.Timestamp `json:"created_at"`
-	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
-	CompletedAt pgtype.Timestamp `json:"completed_at"`
+	ID            string           `json:"id"`
+	PolicyID      *string          `json:"policy_id"`
+	PolicyName    string           `json:"policy_name"`
+	TriggerRef    *string          `json:"trigger_ref"`
+	Status        string           `json:"status"`
+	CurrentRing   int32            `json:"current_ring"`
+	PackageSet    []byte           `json:"package_set"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	CompletedAt   pgtype.Timestamp `json:"completed_at"`
+	Trigger       *string          `json:"trigger"`
+	FireAt        pgtype.Timestamp `json:"fire_at"`
+	RingStartedAt pgtype.Timestamp `json:"ring_started_at"`
+	SoakUntil     pgtype.Timestamp `json:"soak_until"`
+	HaltedReason  *string          `json:"halted_reason"`
 }
 
 type RolloutEvent struct {
@@ -877,6 +883,10 @@ type RolloutRingHost struct {
 	PatchRunID  *string          `json:"patch_run_id"`
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
 	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+	ClaimedAt   pgtype.Timestamp `json:"claimed_at"`
+	Platform    *string          `json:"platform"`
+	Planned     []byte           `json:"planned"`
+	Detail      *string          `json:"detail"`
 }
 
 type ScheduledReport struct {

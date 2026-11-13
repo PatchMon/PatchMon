@@ -1011,10 +1011,15 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return nil
 		}
 	}
+	conn := h.registry.Get(p.ApiID)
 	optionsSent := len(run.RunOptions) > 0 && !windows
-	optionsDropped := optionsSent && !h.registry.Get(p.ApiID).HasCapability(AgentCapabilityPatchRunOptions)
+	optionsDropped := optionsSent && !conn.HasCapability(AgentCapabilityPatchRunOptions)
 	if optionsDropped {
 		run.RunOptions, optionsSent = nil, false
+	}
+	versionsDropped := len(run.PackageVersions) > 0 && !windows && !conn.HasCapability(AgentCapabilityPinnedVersions)
+	if versionsDropped {
+		run.PackageVersions = nil
 	}
 	msg, err := json.Marshal(buildRunPatchMessage(p, run, windows, pending))
 	if err != nil {
@@ -1052,6 +1057,11 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 	h.log.Info("run_patch sent", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+	if versionsDropped {
+		if err := h.patchRuns.MarkPackageVersionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
+			h.log.Warn("run_patch: could not record that the package versions were not sent", "patch_run_id", p.PatchRunID, "error", err)
+		}
+	}
 	switch {
 	case optionsDropped:
 		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
@@ -1124,8 +1134,11 @@ type runPatchTarget struct {
 	ID   string `json:"id"`
 }
 
-// AgentCapabilityPatchRunOptions is what an agent announces when it applies run_options.
-const AgentCapabilityPatchRunOptions = "patch-run-options"
+// Capabilities an agent announces: it applies run_options, and installs the exact package_versions.
+const (
+	AgentCapabilityPatchRunOptions = "patch-run-options"
+	AgentCapabilityPinnedVersions  = "patch-pinned-versions"
+)
 
 func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows bool, pending []db.PatchRunItem) map[string]interface{} {
 	payload := map[string]interface{}{
@@ -1146,6 +1159,9 @@ func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows
 		}
 		if run != nil && len(run.RunOptions) > 0 {
 			payload["run_options"] = json.RawMessage(run.RunOptions)
+		}
+		if run != nil && len(run.PackageVersions) > 0 && p.PatchType == "patch_package" {
+			payload["package_versions"] = json.RawMessage(run.PackageVersions)
 		}
 		return payload
 	}

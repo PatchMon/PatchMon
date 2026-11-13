@@ -82,6 +82,13 @@ type Run struct {
 	DispatchWait time.Duration
 	// RunOptions is the policy's package manager options document, nil when all are defaults.
 	RunOptions []byte
+	// RolloutID, Ring and RolloutHostID tie the run to a rollout ring host claim.
+	RolloutID     string
+	Ring          int
+	RolloutHostID string
+	// Packages limits the run to these packages, pinned to PackageVersions where the manager can pin.
+	Packages        []string
+	PackageVersions map[string]string
 }
 
 // Snapshot is what the run records as its policy_snapshot.
@@ -100,6 +107,9 @@ func (r Run) Snapshot() []byte {
 	if r.Security {
 		m["scope"] = "security"
 	}
+	if r.RolloutID != "" {
+		m["rollout_id"], m["ring"] = r.RolloutID, r.Ring
+	}
 	if r.DispatchWait > 0 {
 		m["dispatch_wait_minutes"] = int(r.DispatchWait / time.Minute)
 	}
@@ -115,8 +125,12 @@ type Deps struct {
 	OrgTimezone func(ctx context.Context) string
 	// RebootsEnabled reads REBOOTS_ENABLED; when it says no, every run is created with reboot_policy never.
 	RebootsEnabled func(ctx context.Context) bool
-	Log            *slog.Logger
-	Now            func() time.Time
+	// HostOnline reports whether the host's agent is connected; nil counts every host as online.
+	HostOnline func(apiID string) bool
+	// RolloutHalted is told when a rollout halts, to send the rollout_halted notification.
+	RolloutHalted func(ctx context.Context, rolloutID, policyName, reason string)
+	Log           *slog.Logger
+	Now           func() time.Time
 }
 
 // Result counts what one sweep did, for logs and tests.
@@ -148,6 +162,13 @@ type target struct {
 type fireKey struct {
 	policyID string
 	at       time.Time
+}
+
+type ringPolicy struct {
+	id, name  string
+	hosts     map[string]target
+	fireAt    *time.Time
+	available []target
 }
 
 type sweep struct {
@@ -215,6 +236,8 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 	fires := map[fireKey][]target{}
 	var fireOrder []fireKey
 	var available []target
+	ringPolicies := map[string]*ringPolicy{}
+	var ringOrder []string
 	for _, row := range rows {
 		e, policyID, policyName, err := policy.FromScheduleLayers(row, def, defSrc)
 		if err != nil {
@@ -222,7 +245,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			s.res.Failures++
 			continue
 		}
-		if policyID == "" || hasRings[policyID] || row.HostStatus == "pending" {
+		if policyID == "" || row.HostStatus == "pending" && !hasRings[policyID] {
 			continue
 		}
 		t := target{row: row, eff: e, run: Run{HostID: row.HostID, ContextHost: contextHost, PolicyID: policyID, PolicyName: policyName,
@@ -230,6 +253,30 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			Security: e.Schedule.Scope == "security", RunOptions: e.RunOptions.Document()}}
 		if rebootsOff {
 			t.run.RebootPolicy = store.RebootPolicyNever
+		}
+		if hasRings[policyID] {
+			if onlyHost != "" {
+				continue
+			}
+			rp := ringPolicies[policyID]
+			if rp == nil {
+				rp = &ringPolicy{id: policyID, name: policyName, hosts: map[string]target{}}
+				ringPolicies[policyID] = rp
+				ringOrder = append(ringOrder, policyID)
+			}
+			rp.hosts[row.HostID] = t
+			if row.HostStatus == "pending" {
+				continue
+			}
+			switch e.Schedule.Trigger {
+			case "recurring":
+				if at, ok := policy.OpenWindow(e.Schedule, s.now, location(e.Schedule.Timezone, orgTZ)); ok && rp.fireAt == nil {
+					rp.fireAt = &at
+				}
+			case "on_available", "on_available_delay":
+				rp.available = append(rp.available, t)
+			}
+			continue
 		}
 		switch e.Schedule.Trigger {
 		case "recurring":
@@ -276,6 +323,11 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 	for _, t := range available {
 		counted = append(counted, t.row.HostID)
 	}
+	for _, rp := range ringPolicies {
+		for id := range rp.hosts {
+			counted = append(counted, id)
+		}
+	}
 	updates := map[string]db.ListHostUpdateFingerprintsRow{}
 	if len(counted) > 0 {
 		fps, err := s.q.ListHostUpdateFingerprints(ctx, counted)
@@ -313,6 +365,20 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 	}
 	if err := s.onAvailable(ctx, available, updates); err != nil {
 		return s.res, err
+	}
+	if onlyHost == "" {
+		for _, id := range ringOrder {
+			if ctx.Err() != nil {
+				break
+			}
+			if err := s.startRollout(ctx, ringPolicies[id], updates); err != nil {
+				s.log.Warn("policy scheduler: could not start a rollout", "policy_id", id, "error", err)
+				s.res.Failures++
+			}
+		}
+		if err := s.advanceRollouts(ctx, ringPolicies); err != nil {
+			return s.res, err
+		}
 	}
 	return s.res, ctx.Err()
 }

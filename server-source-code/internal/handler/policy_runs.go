@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,7 +32,16 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 	}
 	body := triggerBody{PatchType: "patch_all", RebootPolicy: run.RebootPolicy, PendingApproval: run.PendingApproval}
 	snapshot := run.Snapshot()
-	if run.Security {
+	var versions []byte
+	if len(run.Packages) > 0 {
+		names, err := h.patchableNames(ctx, host, run.Packages)
+		if err != nil {
+			return "", err
+		}
+		names = names[:min(len(names), maxPatchTargets)]
+		body.PatchType, body.PackageNames = "patch_package", names
+		versions = pinnedVersions(host, names, run.PackageVersions)
+	} else if run.Security {
 		names, remaining, err := h.securityTargets(ctx, host)
 		if err != nil {
 			return "", err
@@ -54,11 +65,11 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 	}
 	var claim *store.PolicyClaim
 	if run.RunID != "" {
-		claim = &store.PolicyClaim{PolicyID: run.PolicyID, FireAt: run.FireAt}
+		claim = &store.PolicyClaim{PolicyID: run.PolicyID, FireAt: run.FireAt, RolloutHostID: run.RolloutHostID}
 	}
 	out, e := h.createRun(ctx, host, &body, batchID, run.Stagger, runOrigin{contextHost: run.ContextHost,
 		fixed: &fixedRunTiming{runID: run.RunID, claim: claim, delay: run.Delay, policyName: run.PolicyName, snapshot: snapshot,
-			deadline: dispatchDeadline(run), runOptions: runOptions}})
+			deadline: dispatchDeadline(run), runOptions: runOptions, packageVersions: versions}})
 	if e != nil {
 		switch {
 		case e.Status == http.StatusConflict && e.Body["code"] == policyClaimLostCode:
@@ -102,6 +113,18 @@ func (h *PatchingHandler) securityTargets(ctx context.Context, host *models.Host
 		}
 		return nil, 0, policysched.ErrNothingToPatch
 	}
+	names, err := h.patchableNames(ctx, host, all)
+	if err != nil {
+		return nil, 0, err
+	}
+	remaining := max(len(names)-maxPatchTargets, 0)
+	return names[:min(len(names), maxPatchTargets)], remaining, nil
+}
+
+// zypperTransactional matches the OS names the agent reports for read-only-root SUSE releases, whose
+// agent refuses every patch run; the agent's own check reads the mounts instead.
+// patchableNames keeps the names the host can patch individually, through the same checks as Patch selected.
+func (h *PatchingHandler) patchableNames(ctx context.Context, host *models.Host, all []string) ([]string, error) {
 	var names []string
 	if store.IsWindowsOSType(host.OSType) {
 		var valid []string
@@ -112,7 +135,7 @@ func (h *PatchingHandler) securityTargets(ctx context.Context, host *models.Host
 		}
 		rows, err := h.patchRuns.ResolveWindowsPatchTargets(ctx, host.ID, valid)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		items, _ := classifyWindowsTargets(valid, rows, host.AgentVersion)
 		names = itemTitles(items)
@@ -125,14 +148,37 @@ func (h *PatchingHandler) securityTargets(ctx context.Context, host *models.Host
 		}
 	}
 	if len(names) == 0 {
-		return nil, 0, &policysched.RefusedError{Reason: securityNoTargetRefusal}
+		return nil, &policysched.RefusedError{Reason: securityNoTargetRefusal}
 	}
-	remaining := max(len(names)-maxPatchTargets, 0)
-	return names[:min(len(names), maxPatchTargets)], remaining, nil
+	return names, nil
 }
 
-// zypperTransactional matches the OS names the agent reports for read-only-root SUSE releases, whose
-// agent refuses every patch run; the agent's own check reads the mounts instead.
+// pinnedVersions is the name to version map for a run on a manager the agent can pin, or nil.
+func pinnedVersions(host *models.Host, names []string, versions map[string]string) []byte {
+	if len(versions) == 0 || host.PackageManager == nil || !slices.Contains(pinnableManagers, *host.PackageManager) {
+		return nil
+	}
+	out := make(map[string]string, len(names))
+	for _, n := range names {
+		if v, ok := versions[n]; ok && packageVersionPattern.MatchString(v) {
+			out[n] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// pinnableManagers are the package managers whose agents install an exact version for a selected package.
+var pinnableManagers = []string{"apt", "dnf", "yum"}
+
+var packageVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+~:_-]{0,127}$`)
+
 func zypperTransactional(host *models.Host) bool {
 	if host.PackageManager == nil || *host.PackageManager != "zypper" {
 		return false

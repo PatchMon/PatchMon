@@ -1,0 +1,138 @@
+-- name: ListPolicyRings :many
+SELECT id, policy_id, ordinal, soak_minutes, wait_minutes, targets FROM rollout_rings WHERE policy_id = @policy_id ORDER BY ordinal;
+
+-- name: DeletePolicyRings :exec
+DELETE FROM rollout_rings WHERE policy_id = @policy_id;
+
+-- name: InsertPolicyRing :exec
+INSERT INTO rollout_rings (id, policy_id, ordinal, soak_minutes, wait_minutes, targets) VALUES (@id, @policy_id, @ordinal, @soak_minutes, @wait_minutes, @targets);
+
+-- name: ListRingTargetHosts :many
+SELECT r.policy_id, r.id AS ring_id, r.ordinal, (t.value ->> 'id')::TEXT AS host_id
+FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t
+WHERE r.policy_id = ANY(@policy_ids::TEXT[]) AND t.value ->> 'type' = 'host'
+UNION ALL
+SELECT r.policy_id, r.id AS ring_id, r.ordinal, m.host_id
+FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t
+JOIN host_group_memberships m ON m.host_group_id = t.value ->> 'id'
+WHERE r.policy_id = ANY(@policy_ids::TEXT[]) AND t.value ->> 'type' = 'group'
+ORDER BY 1, 3;
+
+-- name: StartRollout :execrows
+INSERT INTO rollouts (id, policy_id, policy_name, trigger, fire_at, trigger_ref, status, current_ring, ring_started_at)
+VALUES (@id, @policy_id, @policy_name, @trigger, sqlc.narg(fire_at), @trigger_ref, 'running', 1, @now)
+ON CONFLICT (policy_id) WHERE status IN ('running', 'soaking', 'halted') DO NOTHING;
+
+-- name: GetActiveRolloutForPolicy :one
+SELECT * FROM rollouts WHERE policy_id = @policy_id AND status IN ('running', 'soaking', 'halted');
+
+-- name: GetRollout :one
+SELECT * FROM rollouts WHERE id = @id;
+
+-- name: ListRolloutsForPolicy :many
+SELECT * FROM rollouts WHERE policy_id = @policy_id ORDER BY created_at DESC LIMIT @lim;
+
+-- name: ListProgressingRollouts :many
+SELECT * FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at;
+
+-- name: SetPolicyFireRollout :exec
+UPDATE policy_fires SET rollout_id = @rollout_id WHERE policy_id = @policy_id AND fire_at = @fire_at;
+
+-- name: InsertRolloutHost :exec
+INSERT INTO rollout_ring_hosts (id, rollout_id, ring_ordinal, ring_id, host_id, status, platform, detail)
+VALUES (@id, @rollout_id, @ring_ordinal, @ring_id, @host_id, @status, @platform, sqlc.narg(detail))
+ON CONFLICT (rollout_id, host_id) DO NOTHING;
+
+-- name: ListRolloutRingHosts :many
+SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.planned, rh.detail, rh.claimed_at,
+       h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
+       (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
+       (h.awaiting_post_patch_report_run_id IS NOT NULL AND h.awaiting_post_patch_report_run_id = rh.patch_run_id)::BOOLEAN AS awaiting_report,
+       COALESCE(pr.status, '')::TEXT AS run_status, pr.started_at AS run_started_at, pr.completed_at AS run_completed_at,
+       EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = rh.host_id AND hr.status IN ('queued', 'sent', 'rebooting'))::BOOLEAN AS reboot_active,
+       EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = rh.host_id AND hr.status = 'failed'
+               AND pr.started_at IS NOT NULL AND hr.created_at >= pr.started_at)::BOOLEAN AS reboot_failed
+FROM rollout_ring_hosts rh
+JOIN hosts h ON h.id = rh.host_id
+LEFT JOIN patch_runs pr ON pr.id = rh.patch_run_id
+WHERE rh.rollout_id = @rollout_id AND (sqlc.narg(ring_ordinal)::INTEGER IS NULL OR rh.ring_ordinal = sqlc.narg(ring_ordinal)::INTEGER)
+ORDER BY rh.ring_ordinal, rh.host_id;
+
+-- name: CountRolloutRingHosts :one
+SELECT count(*)::INTEGER FROM rollout_ring_hosts WHERE rollout_id = @rollout_id AND ring_ordinal = @ring_ordinal;
+
+-- name: MaxRolloutRing :one
+SELECT COALESCE(max(ring_ordinal), 0)::INTEGER FROM rollout_ring_hosts WHERE rollout_id = @rollout_id;
+
+-- A claim older than stale_seconds whose run never appeared was left by a sweep that died.
+-- name: ClaimRolloutHost :execrows
+UPDATE rollout_ring_hosts rh
+SET status = 'running', patch_run_id = @patch_run_id, claimed_at = LOCALTIMESTAMP, planned = sqlc.narg(planned), updated_at = NOW()
+WHERE rh.id = @id
+  AND (rh.status = 'pending'
+       OR (rh.status = 'running' AND rh.claimed_at < LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
+           AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id)));
+
+-- name: LockRolloutHostClaim :one
+SELECT id FROM rollout_ring_hosts WHERE id = @id AND patch_run_id = @patch_run_id FOR UPDATE;
+
+-- name: ReleaseRolloutHost :exec
+UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, updated_at = NOW()
+WHERE id = @id AND patch_run_id = @patch_run_id;
+
+-- name: SetRolloutHostStatus :execrows
+UPDATE rollout_ring_hosts SET status = @status, detail = sqlc.narg(detail), updated_at = NOW()
+WHERE id = @id AND status = @from_status;
+
+-- name: ResetFailedRolloutHosts :execrows
+UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, detail = NULL, updated_at = NOW()
+WHERE rollout_id = @rollout_id AND ring_ordinal = @ring_ordinal AND status = 'failed';
+
+-- name: SkipRolloutHost :execrows
+UPDATE rollout_ring_hosts SET status = 'skipped', detail = @detail, updated_at = NOW()
+WHERE rollout_id = @rollout_id AND host_id = @host_id AND ring_ordinal = @ring_ordinal AND status IN ('pending', 'running', 'failed', 'succeeded');
+
+-- name: SkipOpenRolloutHosts :execrows
+UPDATE rollout_ring_hosts SET status = 'skipped', detail = @detail, updated_at = NOW()
+WHERE rollout_id = @rollout_id AND ring_ordinal = @ring_ordinal AND status IN ('pending', 'running', 'failed');
+
+-- name: HaltRollout :execrows
+UPDATE rollouts SET status = 'halted', halted_reason = @reason, updated_at = NOW()
+WHERE id = @id AND status = 'running' AND current_ring = @ring;
+
+-- name: SoakRollout :execrows
+UPDATE rollouts SET status = 'soaking', soak_until = @soak_until, package_set = COALESCE(sqlc.narg(package_set), package_set), updated_at = NOW()
+WHERE id = @id AND status = 'running' AND current_ring = @ring;
+
+-- name: AdvanceRollout :execrows
+UPDATE rollouts SET status = 'running', current_ring = current_ring + 1, ring_started_at = @now, soak_until = NULL, halted_reason = NULL,
+    package_set = COALESCE(sqlc.narg(package_set), package_set), updated_at = NOW()
+WHERE id = @id AND current_ring = @ring AND status = ANY(@from_statuses::TEXT[]);
+
+-- name: CompleteRollout :execrows
+UPDATE rollouts SET status = 'completed', completed_at = @now, soak_until = NULL, updated_at = NOW()
+WHERE id = @id AND current_ring = @ring AND status = ANY(@from_statuses::TEXT[]);
+
+-- name: ResumeRollout :execrows
+UPDATE rollouts SET status = 'running', ring_started_at = @now, halted_reason = NULL, updated_at = NOW()
+WHERE id = @id AND status = 'halted';
+
+-- name: InsertRolloutEvent :exec
+INSERT INTO rollout_events (id, rollout_id, event, host_id, user_id, detail) VALUES (@id, @rollout_id, @event, sqlc.narg(host_id), sqlc.narg(user_id), sqlc.narg(detail));
+
+-- name: HasRolloutEvent :one
+SELECT EXISTS (SELECT 1 FROM rollout_events WHERE rollout_id = @rollout_id AND event = @event)::BOOLEAN;
+
+-- name: ListRolloutEvents :many
+SELECT id, event, host_id, user_id, detail, created_at FROM rollout_events WHERE rollout_id = @rollout_id ORDER BY created_at, id;
+
+-- name: ListHostPendingPackages :many
+SELECT p.name, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.is_security_update
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = @host_id AND hp.needs_update
+ORDER BY p.name, p.id;
+
+-- name: ListHostPackageVersions :many
+SELECT p.name, hp.current_version, COALESCE(hp.available_version, '')::TEXT AS available_version, hp.needs_update
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = @host_id AND p.name = ANY(@names::TEXT[]);

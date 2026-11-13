@@ -100,7 +100,7 @@ func (f *fixture) createRun(_ context.Context, r policysched.Run) (string, error
 
 // insertRun creates the run through the store with the scheduler's claim, as CreatePolicyRun does.
 func (f *fixture) insertRun(r policysched.Run, status string) error {
-	opts := &store.CreateRunOpts{InitialStatus: status, PolicyClaim: &store.PolicyClaim{PolicyID: r.PolicyID, FireAt: r.FireAt}, DispatchDeadline: r.Deadline}
+	opts := &store.CreateRunOpts{InitialStatus: status, PolicyClaim: &store.PolicyClaim{PolicyID: r.PolicyID, FireAt: r.FireAt, RolloutHostID: r.RolloutHostID}, DispatchDeadline: r.Deadline}
 	if r.BatchID != "" {
 		opts.BatchID = &r.BatchID
 	}

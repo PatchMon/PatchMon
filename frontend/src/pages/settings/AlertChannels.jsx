@@ -62,6 +62,7 @@ const EVENT_TYPES = [
 	{ value: "patch_run_approved", label: "Patch run approved" },
 	{ value: "patch_run_cancelled", label: "Patch run cancelled" },
 	{ value: "patch_reboot_required", label: "Reboot required" },
+	{ value: "rollout_halted", label: "Policy rollout halted" },
 	{ value: "compliance_scan_completed", label: "Compliance scan completed" },
 	{ value: "compliance_scan_failed", label: "Compliance scan failed" },
 	{ value: "container_stopped", label: "Container stopped" },

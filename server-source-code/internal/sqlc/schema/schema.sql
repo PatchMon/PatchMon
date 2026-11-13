@@ -1302,7 +1302,7 @@ CREATE TABLE IF NOT EXISTS rollout_ring_hosts (
     ring_id TEXT REFERENCES rollout_rings(id) ON DELETE SET NULL,
     host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
     status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'skipped')),
-    patch_run_id TEXT REFERENCES patch_runs(id) ON DELETE SET NULL,
+    patch_run_id TEXT,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (rollout_id, host_id)
@@ -1322,6 +1322,18 @@ CREATE TABLE IF NOT EXISTS rollout_events (
 );
 
 CREATE INDEX IF NOT EXISTS rollout_events_rollout_created ON rollout_events (rollout_id, created_at);
+
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS trigger TEXT;
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS fire_at TIMESTAMP(3);
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_started_at TIMESTAMP(3);
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS soak_until TIMESTAMP(3);
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS halted_reason TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS rollouts_one_active_per_policy ON rollouts (policy_id) WHERE status IN ('running', 'soaking', 'halted');
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP(3);
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS platform TEXT;
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS planned JSONB;
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS detail TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS package_versions JSONB;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,

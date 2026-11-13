@@ -837,3 +837,70 @@ func TestPolicyWritesCheckWhatTheyLeaveHostsWith(t *testing.T) {
 	want("reorder that stops reboots", as("g_noreboot", f.h.Reorder, http.MethodPost, `{"policy_ids":["`+manual.ID+`","`+auto.ID+`"]}`), 200, "")
 	want("reorder that starts them again", as("g_noreboot", f.h.Reorder, http.MethodPost, `{"policy_ids":["`+auto.ID+`","`+manual.ID+`"]}`), 403, "reboot_permission_required")
 }
+
+func TestRingWritesCheckWhatTheyLeaveHostsWith(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	f.host("h2")
+	perms := store.NewPermissionsStore(f.d)
+	for _, r := range []models.RolePermission{
+		{ID: "r-noreboot", Role: "rg_noreboot", CanViewHosts: true, CanManagePolicies: true, CanManagePatching: true},
+		{ID: "r-nopatch", Role: "rg_nopatch", CanViewHosts: true, CanManagePolicies: true, CanRebootHosts: true},
+	} {
+		if err := perms.UpsertRole(f.ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := f.create(`{"name":"Auto","settings":{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}}`)
+	f.assign(p.ID, "host", "h1")
+	f.assign(p.ID, "host", "h2")
+	as := func(role string, fn http.HandlerFunc, method, body string, params ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		saved := f.ctx
+		f.ctx = context.WithValue(f.ctx, middleware.UserRoleKey, role)
+		defer func() { f.ctx = saved }()
+		return f.do(fn, method, "/", body, params...)
+	}
+	one := `{"rings":[{"targets":[{"type":"host","id":"h1"}],"soak_minutes":60}]}`
+	both := `{"rings":[{"targets":[{"type":"host","id":"h1"}]},{"targets":[{"type":"host","id":"h2"}],"wait_minutes":30}]}`
+	if rec := as("superadmin", f.h.PutRings, http.MethodPut, one, "policyId", p.ID); rec.Code != http.StatusOK {
+		t.Fatalf("rings: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, c := range []struct {
+		role, body string
+		status     int
+		code       string
+	}{
+		{"rg_noreboot", both, 403, "reboot_permission_required"},
+		{"rg_nopatch", both, 403, "patching_permission_required"},
+		{"superadmin", both, 200, ""},
+		{"rg_noreboot", one, 200, ""},
+		{"superadmin", `{"rings":[{"targets":[{"type":"host","id":"nope"}]}]}`, 404, ""},
+		{"superadmin", `{"rings":[{"targets":[{"type":"shelf","id":"h1"}]}]}`, 400, ""},
+		{"superadmin", `{"rings":[{"targets":[{"type":"host","id":"h1"}],"wait_minutes":0}]}`, 400, ""},
+	} {
+		rec := as(c.role, f.h.PutRings, http.MethodPut, c.body, "policyId", p.ID)
+		if rec.Code != c.status || (c.code != "" && !strings.Contains(rec.Body.String(), c.code)) {
+			t.Errorf("%s %s: %d %s", c.role, c.body, rec.Code, rec.Body.String())
+		}
+	}
+	if n := f.count(`SELECT count(*) FROM rollout_rings WHERE policy_id = $1`, p.ID); n != 1 {
+		t.Errorf("rings after the refused and accepted writes: %d", n)
+	}
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = 'policy_rings_replaced'`); n != 3 {
+		t.Errorf("ring audit rows %d", n)
+	}
+	f.exec(`INSERT INTO rollouts (id, policy_id, policy_name, status, current_ring) VALUES ('ro1', $1, 'Auto', 'halted', 1)`, p.ID)
+	if rec := as("rg_nopatch", f.h.OverrideRollout, http.MethodPost, "", "rolloutId", "ro1"); rec.Code != http.StatusForbidden {
+		t.Errorf("override without can_manage_patching: %d", rec.Code)
+	}
+	if rec := as("superadmin", f.h.OverrideRollout, http.MethodPost, "", "rolloutId", "ro1"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"completed"`) {
+		t.Errorf("override: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := as("rg_nopatch", f.h.ResumeRollout, http.MethodPost, "", "rolloutId", "ro1"); rec.Code != http.StatusConflict {
+		t.Errorf("resume of a completed rollout: %d", rec.Code)
+	}
+	if rec := as("superadmin", f.h.GetRollout, http.MethodGet, "", "rolloutId", "missing"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown rollout: %d", rec.Code)
+	}
+}

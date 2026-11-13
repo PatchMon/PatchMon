@@ -209,6 +209,10 @@ func main() {
 	policySweep := func(ctx context.Context, d *database.DB, contextHost, onlyHost string) error {
 		res, err := policysched.Sweep(ctx, d, contextHost, onlyHost, policysched.Deps{
 			CreateRun: schedPatching.CreatePolicyRun, OrgTimezone: schedPatching.PolicySchedulerOrgTimezone, RebootsEnabled: rebootsEnabled, Log: slog,
+			HostOnline: registry.IsConnected,
+			RolloutHalted: func(ctx context.Context, rolloutID, policyName, reason string) {
+				queue.EmitRolloutHalted(ctx, notifyEmit, d, contextHost, rolloutID, policyName, reason)
+			},
 		})
 		if res.Created > 0 || res.Failures > 0 {
 			slog.Info("policy scheduler", "context", contextHost, "fired", res.Fired, "created", res.Created, "skipped", res.Skipped, "failures", res.Failures)

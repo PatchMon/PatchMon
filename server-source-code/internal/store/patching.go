@@ -625,6 +625,8 @@ type CreateRunOpts struct {
 	DispatchDeadline *time.Time
 	// RunOptions is the package manager options document sent to the agent with the run.
 	RunOptions []byte
+	// PackageVersions pins a selected-package run to these versions, name to version.
+	PackageVersions []byte
 }
 
 // Reasons a run's options were not sent to the agent.
@@ -632,6 +634,11 @@ const (
 	RunOptionsAgentTooOld   = "agent_too_old"
 	RunOptionsNotOnPlatform = "not_supported_on_platform"
 )
+
+// MarkPackageVersionsIgnored records in the run's snapshot that its package versions were not sent.
+func (s *PatchRunsStore) MarkPackageVersionsIgnored(ctx context.Context, id, reason string) error {
+	return s.db.DB(ctx).Queries.MarkPackageVersionsIgnored(ctx, db.MarkPackageVersionsIgnoredParams{ID: id, Reason: reason})
+}
 
 // ClearRunOptionsIgnored removes a run_options_ignored marker once the options have been sent.
 func (s *PatchRunsStore) ClearRunOptionsIgnored(ctx context.Context, id string) error {
@@ -664,6 +671,8 @@ func (s *PatchRunsStore) CloseWindow(ctx context.Context, id string) (*db.CloseW
 type PolicyClaim struct {
 	PolicyID string
 	FireAt   *time.Time
+	// RolloutHostID names a rollout ring host claim instead.
+	RolloutHostID string
 }
 
 // ErrPolicyClaimLost is returned when the scheduler claim a run was created for no longer names it.
@@ -671,6 +680,13 @@ var ErrPolicyClaimLost = errors.New("policy scheduler claim no longer names this
 
 func lockPolicyClaim(ctx context.Context, q *db.Queries, c *PolicyClaim, hostID, runID string) error {
 	var err error
+	if c.RolloutHostID != "" {
+		_, err = q.LockRolloutHostClaim(ctx, db.LockRolloutHostClaimParams{ID: c.RolloutHostID, PatchRunID: &runID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPolicyClaimLost
+		}
+		return err
+	}
 	if c.FireAt == nil {
 		_, err = q.LockPolicyTriggerClaim(ctx, db.LockPolicyTriggerClaimParams{HostID: hostID, PatchRunID: &runID})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -717,6 +733,7 @@ var ErrValidationNotApprovable = errors.New("validation run is no longer awaitin
 const (
 	activePatchRunIndex = "patch_runs_one_active_per_host"
 	policyFireRunIndex  = "patch_runs_one_per_policy_fire"
+	rolloutRunIndex     = "patch_runs_one_per_rollout_host"
 )
 
 func mapActiveRunConflict(err error) error {
@@ -725,7 +742,7 @@ func mapActiveRunConflict(err error) error {
 		switch pgErr.ConstraintName {
 		case activePatchRunIndex:
 			return ErrHostHasActivePatchRun
-		case policyFireRunIndex:
+		case policyFireRunIndex, rolloutRunIndex:
 			return ErrPolicyClaimLost
 		}
 	}
@@ -846,6 +863,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var batchID *string
 	var deadline *time.Time
 	var runOptions []byte
+	var packageVersions []byte
 	if opts != nil {
 		if opts.RebootPolicy != "" {
 			rebootPolicy = opts.RebootPolicy
@@ -853,6 +871,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		batchID = opts.BatchID
 		deadline = opts.DispatchDeadline
 		runOptions = opts.RunOptions
+		packageVersions = opts.PackageVersions
 		macOSScope = opts.MacOSScope
 		validationRunID = opts.ValidationRunID
 		approvedByUserID = opts.ApprovedByUserID
@@ -883,6 +902,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		BatchID:               batchID,
 		DispatchDeadline:      pgtime.FromPtr(deadline),
 		RunOptions:            runOptions,
+		PackageVersions:       packageVersions,
 	}, nil
 }
 

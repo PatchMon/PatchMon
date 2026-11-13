@@ -88,13 +88,34 @@ func AutomationFor(ctx context.Context, q *db.Queries, hostIDs []string) (map[st
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]Automation, len(rows))
-	for _, row := range rows {
-		e, _, _, err := FromScheduleLayers(row, def, defSrc)
+	ringed, err := q.ListPolicyIDsWithRings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	inRing := map[string]map[string]bool{}
+	if len(ringed) > 0 {
+		members, err := q.ListRingTargetHosts(ctx, ringed)
 		if err != nil {
 			return nil, err
 		}
-		out[row.HostID] = Automation{Schedule: e.Schedule, Reboot: e.Reboot}
+		for _, p := range ringed {
+			inRing[p] = map[string]bool{}
+		}
+		for _, m := range members {
+			inRing[m.PolicyID][m.HostID] = true
+		}
+	}
+	out := make(map[string]Automation, len(rows))
+	for _, row := range rows {
+		e, policyID, _, err := FromScheduleLayers(row, def, defSrc)
+		if err != nil {
+			return nil, err
+		}
+		a := Automation{Schedule: e.Schedule, Reboot: e.Reboot}
+		if hosts, ok := inRing[policyID]; ok && !hosts[row.HostID] {
+			a.Schedule.Trigger = "manual"
+		}
+		out[row.HostID] = a
 	}
 	return out, nil
 }

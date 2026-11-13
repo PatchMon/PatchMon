@@ -108,6 +108,15 @@ func TestPoliciesRoutesNeedTheirPermissions(t *testing.T) {
 		{viewer, http.MethodGet, "/api/v1/hosts/no-such-host/effective-policy", "", http.StatusNotFound},
 		{blind, http.MethodGet, "/api/v1/policies", "", http.StatusForbidden},
 		{blind, http.MethodGet, "/api/v1/hosts/x/effective-policy", "", http.StatusForbidden},
+		{viewer, http.MethodGet, "/api/v1/policies/policy-default/rings", "", http.StatusOK},
+		{viewer, http.MethodPut, "/api/v1/policies/policy-default/rings", `{"rings":[]}`, http.StatusForbidden},
+		{viewer, http.MethodGet, "/api/v1/policies/policy-default/rollouts", "", http.StatusOK},
+		{viewer, http.MethodGet, "/api/v1/rollouts/missing", "", http.StatusNotFound},
+		{viewer, http.MethodPost, "/api/v1/rollouts/missing/resume", "", http.StatusForbidden},
+		{viewer, http.MethodPost, "/api/v1/rollouts/missing/skip-host", `{"host_id":"x"}`, http.StatusForbidden},
+		{viewer, http.MethodPost, "/api/v1/rollouts/missing/override", "", http.StatusForbidden},
+		{manager, http.MethodPost, "/api/v1/rollouts/missing/override", "", http.StatusForbidden},
+		{manager, http.MethodPost, "/api/v1/rollouts/missing/resume", "", http.StatusNotFound},
 		{manager, http.MethodPost, "/api/v1/policies", create, http.StatusCreated},
 		{manager, http.MethodDelete, "/api/v1/policies/policy-default", "", http.StatusConflict},
 	} {
@@ -120,6 +129,8 @@ func TestPoliciesRoutesNeedTheirPermissions(t *testing.T) {
 		{http.MethodPost, "/api/v1/policies"},
 		{http.MethodGet, "/api/v1/hosts/x/effective-policy"},
 		{http.MethodPut, "/api/v1/hosts/x/policy-override"},
+		{http.MethodPut, "/api/v1/policies/x/rings"},
+		{http.MethodPost, "/api/v1/rollouts/x/override"},
 	} {
 		req := httptest.NewRequest(c.method, c.path, strings.NewReader(create))
 		req.Header.Set("Content-Type", "application/json")

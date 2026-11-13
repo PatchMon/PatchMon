@@ -289,3 +289,27 @@ func TestPolicyRunsCarryTheirRunOptions(t *testing.T) {
 		t.Errorf("manual run_options %s %v", raw, err)
 	}
 }
+
+func TestRingRunsPinVersionsWhereTheManagerCan(t *testing.T) {
+	f := newPostPatchFixture(t)
+	for pm, wantPinned := range map[string]bool{"apt": true, "dnf": true, "yum": true, "zypper": false, "apk": false} {
+		host := f.securityHost("Linux", "1", pm, "2.1.55")
+		id, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: host, PolicyID: "p1", PolicyName: "Rings", Trigger: "recurring", RebootPolicy: "never",
+			Packages: []string{"openssl"}, PackageVersions: map[string]string{"openssl": "3.0.13-1", "unrelated": "1"}, RolloutID: "ro", Ring: 2})
+		if err != nil {
+			t.Fatalf("%s: %v", pm, err)
+		}
+		var raw []byte
+		if err := f.d.RawQueryRow(f.ctx, `SELECT package_versions FROM patch_runs WHERE id = $1`, id).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		pt, names, snap, _ := f.runRow(id)
+		if pt != "patch_package" || strings.Join(names, ",") != "openssl" || snap["rollout_id"] != "ro" {
+			t.Errorf("%s: %s %v %v", pm, pt, names, snap)
+		}
+		got := strings.ReplaceAll(string(raw), " ", "")
+		if wantPinned && got != `{"openssl":"3.0.13-1"}` || !wantPinned && raw != nil {
+			t.Errorf("%s: package_versions %s", pm, raw)
+		}
+	}
+}
