@@ -1540,6 +1540,7 @@ func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, on
 	switch {
 	case err != nil:
 		h.noteSendTimeout(ctx, host.ID, err)
+		h.noteAwaitingCheckIn(ctx)
 		return applyFailed, nil, false, err
 	case d == nil:
 		return applyNothing, nil, false, nil
@@ -1618,6 +1619,9 @@ func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o ap
 	}
 	beforeApplyRequested()
 	queued, err := h.pendingConfig.RequestApply(ctx, host.ID)
+	if queued {
+		h.noteAwaitingCheckIn(ctx)
+	}
 	switch {
 	case err != nil:
 		return applyFailed, false, err
@@ -1680,16 +1684,24 @@ func (h *HostsHandler) DeliverOnCheckin(ctx context.Context, hostID, apiID strin
 	if h.pendingConfig == nil || h.registry == nil || !h.registry.IsConnected(apiID) {
 		return
 	}
-	if need, err := h.pendingConfig.NeedsDelivery(ctx, hostID); err != nil || !need || h.sendBackedOff(ctx, hostID) {
+	if h.noneAwaitingCheckIn(ctx) {
+		return
+	}
+	need, err := h.pendingConfig.NeedsDelivery(ctx, hostID)
+	if err == nil && !need {
+		h.sweepAwaitingCheckIn(ctx)
+	}
+	if err != nil || !need || h.sendBackedOff(ctx, hostID) {
 		return
 	}
 	release, ok := h.tryAcquireSendSlot(ctx)
 	if !ok {
 		return
 	}
-	bg := context.WithoutCancel(ctx)
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkinDeliveryTimeout)
 	go func() {
 		defer release()
+		defer cancel()
 		defer recoverApplyPanic("check-in delivery", "api_id", apiID)
 		h.deliverRequested(bg, apiID, "check_in")
 	}()
@@ -1900,6 +1912,9 @@ func (h *HostsHandler) applyPendingFor(ctx context.Context, hostIDs []string, o 
 // already left its config waiting there.
 func (h *HostsHandler) queueForCheckIn(ctx context.Context, id string) string {
 	queued, err := h.pendingConfig.RequestApply(ctx, id)
+	if queued {
+		h.noteAwaitingCheckIn(ctx)
+	}
 	outcome := applyQueued
 	if err == nil && !queued {
 		outcome, _, err = h.awaitingCheckIn(ctx, id)

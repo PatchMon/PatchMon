@@ -592,12 +592,18 @@ func TestPingRunsTheCheckinHook(t *testing.T) {
 }
 
 func TestApplyGoroutinesRecoverFromAPanic(t *testing.T) {
-	f, _, ids := applyFixtureWithRedis(t, 3)
+	f, mr, ids := applyFixtureWithRedis(t, 3)
 	hosts := f.h.hosts
 	f.h.hosts = nil
-	res, _ := f.h.applyPendingFor(f.ctx, ids, bulkApplyOpts{})
-	if res.Failed != len(ids) || contextSendsHeld() != 0 {
-		t.Fatalf("a worker that panics fails its host and frees its slot: %+v, slots %d", res, contextSendsHeld())
+	_, _ = f.h.claimApplyMarks(f.ctx, ids)
+	res, _ := f.h.applyPendingFor(f.ctx, ids, bulkApplyOpts{budget: time.Minute, fromTask: true, workers: taskApplyWorkers})
+	if res.Failed != len(ids) || contextSendsHeld() != 0 || deliveryLocksHeld() != 0 {
+		t.Fatalf("a worker that panics fails its host and frees its slot and lock: %+v, slots %d, locks %d", res, contextSendsHeld(), deliveryLocksHeld())
+	}
+	for _, k := range mr.Keys() {
+		if strings.HasPrefix(k, "pending-apply:") {
+			t.Errorf("mark %s left behind", k)
+		}
 	}
 
 	msgs := connectRecordingAgent(t, f.reg, "api-"+ids[0], "")
@@ -609,12 +615,48 @@ func TestApplyGoroutinesRecoverFromAPanic(t *testing.T) {
 	for contextSendsHeld() != 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if contextSendsHeld() != 0 {
-		t.Fatal("a check-in delivery that panics frees its slot")
+	if contextSendsHeld() != 0 || deliveryLocksHeld() != 0 {
+		t.Fatalf("a check-in delivery that panics frees its slot and lock: %d %d", contextSendsHeld(), deliveryLocksHeld())
 	}
 	f.h.hosts = hosts
 	f.h.DeliverOnCheckin(f.ctx, ids[0], "api-"+ids[0])
 	if got := received(msgs); len(got) != 1 {
 		t.Errorf("the next check-in still delivers: %v", got)
+	}
+}
+
+func TestCheckInsSkipTheDatabaseOnlyWhileNoHostIsWaiting(t *testing.T) {
+	f, mr, ids := applyFixtureWithRedis(t, 2)
+	msgs := connectRecordingAgent(t, f.reg, "api-"+ids[0], "")
+	f.h.DeliverOnCheckin(f.ctx, ids[0], "api-"+ids[0])
+	if !mr.Exists(noneAwaitingKey(f.ctx)) {
+		t.Fatal("a check-in that finds no host waiting records it")
+	}
+	if got := f.h.queueForCheckIn(f.ctx, ids[0]); got != applyQueued {
+		t.Fatalf("queue: %s", got)
+	}
+	if mr.Exists(noneAwaitingKey(f.ctx)) {
+		t.Fatal("recording an Apply for the next check-in clears the marker")
+	}
+	f.h.DeliverOnCheckin(f.ctx, ids[0], "api-"+ids[0])
+	if got := received(msgs); len(got) != 1 {
+		t.Fatalf("the next check-in delivers: %v", got)
+	}
+
+	gen, _ := mr.Get(awaitingGenKey(f.ctx))
+	f.h.noteAwaitingCheckIn(f.ctx)
+	rdb := f.h.applyRedis(f.ctx)
+	if n, err := setNoneAwaiting.Run(f.ctx, rdb, []string{awaitingGenKey(f.ctx), noneAwaitingKey(f.ctx)}, gen, 1000).Int(); err != nil || n != 0 || mr.Exists(noneAwaitingKey(f.ctx)) {
+		t.Errorf("a sweep that raced a new Apply does not set the marker: %d %v", n, err)
+	}
+
+	if got := f.h.queueForCheckIn(f.ctx, ids[1]); got != applyQueued {
+		t.Fatalf("queue: %s", got)
+	}
+	mr.FlushAll()
+	other := connectRecordingAgent(t, f.reg, "api-"+ids[1], "")
+	f.h.DeliverOnCheckin(f.ctx, ids[1], "api-"+ids[1])
+	if got := received(other); len(got) != 1 {
+		t.Errorf("with the Redis state lost a check-in still delivers: %v", got)
 	}
 }

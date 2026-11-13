@@ -30,6 +30,13 @@ const (
 	maxApplyTaskWaits    = 40
 )
 
+// The "none awaiting" marker lets a check-in skip its database check; it only ever means no host was waiting.
+const (
+	noneAwaitingTTL        = 10 * time.Minute
+	awaitingSweepGap       = time.Minute
+	checkinDeliveryTimeout = 30 * time.Second
+)
+
 var (
 	// taskApplyBudget bounds how long one queued apply task starts sends; the rest wait for the agent's next check-in.
 	taskApplyBudget = 60 * time.Second
@@ -135,6 +142,71 @@ func (h *HostsHandler) noteSendTimeout(ctx context.Context, hostID string, err e
 	}
 	if err := rdb.Set(context.WithoutCancel(ctx), applyBackoffKey(ctx, hostID), "1", applyBackoff).Err(); err != nil {
 		slog.Warn("pending apply: could not record a send timeout", "host_id", hostID, "error", err)
+	}
+}
+
+func awaitingGenKey(ctx context.Context) string {
+	return "pending-apply-awaiting-gen:" + hostctx.TenantHostKey(ctx)
+}
+
+func noneAwaitingKey(ctx context.Context) string {
+	return "pending-apply-none-awaiting:" + hostctx.TenantHostKey(ctx)
+}
+
+func awaitingSweepKey(ctx context.Context) string {
+	return "pending-apply-awaiting-sweep:" + hostctx.TenantHostKey(ctx)
+}
+
+// noteAwaitingCheckIn runs after a host may have been left waiting for its next check-in (after the write
+// commits): it bumps the generation and drops the "none awaiting" marker.
+func (h *HostsHandler) noteAwaitingCheckIn(ctx context.Context) {
+	rdb := h.applyRedis(ctx)
+	if rdb == nil {
+		return
+	}
+	bg := context.WithoutCancel(ctx)
+	pipe := rdb.TxPipeline()
+	pipe.Incr(bg, awaitingGenKey(ctx))
+	pipe.Del(bg, noneAwaitingKey(ctx))
+	if _, err := pipe.Exec(bg); err != nil {
+		slog.Warn("pending apply: could not note a host waiting for check-in", "error", err)
+	}
+}
+
+// noneAwaitingCheckIn is true only while the marker says no host of the context is waiting for a check-in.
+func (h *HostsHandler) noneAwaitingCheckIn(ctx context.Context) bool {
+	rdb := h.applyRedis(ctx)
+	if rdb == nil {
+		return false
+	}
+	n, err := rdb.Exists(ctx, noneAwaitingKey(ctx)).Result()
+	return err == nil && n > 0
+}
+
+// setNoneAwaiting sets the marker only if no host was noted waiting since the sweep read the generation.
+var setNoneAwaiting = redis.NewScript(`
+if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[2], '1', 'PX', ARGV[2])
+return 1`)
+
+// sweepAwaitingCheckIn sets the marker, at most once a minute per context, when no host is waiting.
+func (h *HostsHandler) sweepAwaitingCheckIn(ctx context.Context) {
+	rdb := h.applyRedis(ctx)
+	if rdb == nil {
+		return
+	}
+	if ok, err := rdb.SetNX(ctx, awaitingSweepKey(ctx), "1", awaitingSweepGap).Result(); err != nil || !ok {
+		return
+	}
+	gen, err := rdb.Get(ctx, awaitingGenKey(ctx)).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return
+	}
+	if waiting, err := h.pendingConfig.AnyNeedsDelivery(ctx); err != nil || waiting {
+		return
+	}
+	if err := setNoneAwaiting.Run(ctx, rdb, []string{awaitingGenKey(ctx), noneAwaitingKey(ctx)}, gen, noneAwaitingTTL.Milliseconds()).Err(); err != nil {
+		slog.Warn("pending apply: could not record that no host is waiting", "error", err)
 	}
 }
 

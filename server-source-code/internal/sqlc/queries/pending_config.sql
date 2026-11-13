@@ -122,6 +122,10 @@ WHERE id = @id;
 -- name: GetIntegrationsReapply :one
 SELECT integrations_reapply_at FROM hosts WHERE id = @id;
 
+-- name: AnyHostNeedsDelivery :one
+SELECT (EXISTS (SELECT 1 FROM host_pending_config WHERE apply_requested_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM hosts WHERE integrations_reapply_at IS NOT NULL))::BOOLEAN AS needed;
+
 -- name: HostNeedsDelivery :one
 SELECT (EXISTS (SELECT 1 FROM host_pending_config WHERE host_id = @id AND apply_requested_at IS NOT NULL)
     OR EXISTS (SELECT 1 FROM hosts WHERE id = @id AND integrations_reapply_at IS NOT NULL))::BOOLEAN AS needed;

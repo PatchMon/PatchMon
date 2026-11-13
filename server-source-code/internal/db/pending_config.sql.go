@@ -11,6 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const anyHostNeedsDelivery = `-- name: AnyHostNeedsDelivery :one
+SELECT (EXISTS (SELECT 1 FROM host_pending_config WHERE apply_requested_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM hosts WHERE integrations_reapply_at IS NOT NULL))::BOOLEAN AS needed
+`
+
+func (q *Queries) AnyHostNeedsDelivery(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, anyHostNeedsDelivery)
+	var needed bool
+	err := row.Scan(&needed)
+	return needed, err
+}
+
 const applyHostIntegrations = `-- name: ApplyHostIntegrations :exec
 UPDATE hosts SET
     docker_hash = CASE WHEN $1::BOOLEAN AND NOT docker_enabled THEN NULL ELSE docker_hash END,
