@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -1695,33 +1696,51 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 
 // BulkApplyResult counts what a bulk apply did, with the first host IDs of each outcome.
 type BulkApplyResult struct {
-	Sent           int                 `json:"sent"`
-	Queued         int                 `json:"queued_for_next_check_in"`
-	NothingPending int                 `json:"nothing_pending"`
-	Failed         int                 `json:"failed"`
-	HostIDs        map[string][]string `json:"host_ids"`
+	Sent           int `json:"sent"`
+	Queued         int `json:"queued_for_next_check_in"`
+	NothingPending int `json:"nothing_pending"`
+	Failed         int `json:"failed"`
+	// Deferred hosts were handed to a queued task when the request's time ran out; it applies them shortly.
+	Deferred int                 `json:"deferred"`
+	HostIDs  map[string][]string `json:"host_ids"`
 }
 
-// ApplyPendingFor applies the pending config of each host, as the per-host apply does.
+// Bulk apply bounds: hosts are applied by bulkApplyWorkers at once, and a request stops starting new sends
+// after bulkApplyBudget, handing the rest to queued tasks so it answers well within proxy timeouts.
+const bulkApplyWorkers = 8
+
+var bulkApplyBudget = 15 * time.Second
+
+// applyDeferred is the outcome of a host a bulk request handed to a queued task.
+const applyDeferred = "deferred"
+
+// ApplyPendingFor applies the pending config of each host, as the per-host apply does, with no time budget.
 func (h *HostsHandler) ApplyPendingFor(ctx context.Context, hostIDs []string) BulkApplyResult {
-	res := BulkApplyResult{HostIDs: map[string][]string{applySent: {}, applyQueued: {}, applyNothing: {}, applyFailed: {}}}
+	res, _ := h.applyPendingFor(ctx, hostIDs, 0)
+	return res
+}
+
+// applyPendingFor applies hosts with a worker pool. With a budget, hosts not started when it runs out are
+// returned for the caller to queue, and counted as deferred.
+func (h *HostsHandler) applyPendingFor(ctx context.Context, hostIDs []string, budget time.Duration) (BulkApplyResult, []string) {
+	res := BulkApplyResult{HostIDs: map[string][]string{applySent: {}, applyQueued: {}, applyNothing: {}, applyFailed: {}, applyDeferred: {}}}
 	seen := map[string]bool{}
+	var unique []string
 	for _, id := range hostIDs {
-		if seen[id] {
-			continue
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
 		}
-		seen[id] = true
-		outcome := applyFailed
-		host, err := h.hosts.GetByID(ctx, id)
-		switch {
-		case err != nil:
-		case host == nil:
-			outcome = applyNothing
-		default:
-			if outcome, _, err = h.applyPending(ctx, host); err != nil {
-				slog.Warn("bulk apply: failed for a host", "host_id", id, "error", err)
-			}
-		}
+	}
+	var deadline time.Time
+	if budget > 0 {
+		deadline = time.Now().Add(budget)
+	}
+	var mu sync.Mutex
+	var deferred []string
+	record := func(id, outcome string) {
+		mu.Lock()
+		defer mu.Unlock()
 		switch outcome {
 		case applySent:
 			res.Sent++
@@ -1729,6 +1748,9 @@ func (h *HostsHandler) ApplyPendingFor(ctx context.Context, hostIDs []string) Bu
 			res.Queued++
 		case applyNothing:
 			res.NothingPending++
+		case applyDeferred:
+			res.Deferred++
+			deferred = append(deferred, id)
 		default:
 			res.Failed++
 		}
@@ -1736,11 +1758,44 @@ func (h *HostsHandler) ApplyPendingFor(ctx context.Context, hostIDs []string) Bu
 			res.HostIDs[outcome] = append(res.HostIDs[outcome], id)
 		}
 	}
-	return res
+	work := make(chan string)
+	var wg sync.WaitGroup
+	for range min(bulkApplyWorkers, max(len(unique), 1)) {
+		wg.Go(func() {
+			for id := range work {
+				if !deadline.IsZero() && time.Now().After(deadline) {
+					record(id, applyDeferred)
+					continue
+				}
+				outcome := applyFailed
+				host, err := h.hosts.GetByID(ctx, id)
+				switch {
+				case err != nil:
+				case host == nil:
+					outcome = applyNothing
+				default:
+					if outcome, _, err = h.applyPending(ctx, host); err != nil {
+						slog.Warn("bulk apply: failed for a host", "host_id", id, "error", err)
+					}
+				}
+				record(id, outcome)
+			}
+		})
+	}
+	for _, id := range unique {
+		work <- id
+	}
+	close(work)
+	wg.Wait()
+	for _, list := range res.HostIDs {
+		slices.Sort(list)
+	}
+	return res, deferred
 }
 
 func bulkAuditMeta(meta map[string]any, res BulkApplyResult) map[string]any {
 	meta["sent"], meta["queued_for_next_check_in"], meta["nothing_pending"], meta["failed"] = res.Sent, res.Queued, res.NothingPending, res.Failed
+	meta["deferred"] = res.Deferred
 	ids := make(map[string][]string, len(res.HostIDs))
 	for outcome, list := range res.HostIDs {
 		out := make([]string, len(list))
@@ -1766,10 +1821,32 @@ func (h *HostsHandler) BulkApplyPending(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusBadRequest, "host_ids must list between 1 and 1000 hosts")
 		return
 	}
-	res := h.ApplyPendingFor(r.Context(), req.HostIDs)
+	budget := time.Duration(0)
+	if h.applyQueue != nil {
+		budget = bulkApplyBudget
+	}
+	res, deferred := h.applyPendingFor(r.Context(), req.HostIDs, budget)
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigBulkApplied, actor, "", res.Failed == 0,
-		bulkAuditMeta(map[string]any{"scope": "hosts", "requested": len(req.HostIDs)}, res)))
+	meta := map[string]any{"scope": "hosts", "requested": len(req.HostIDs)}
+	if len(deferred) > 0 {
+		entry := newAuditEntry(r, "", actor, "", true, nil)
+		jobID := uuid.NewString()
+		meta["job_id"] = jobID
+		tasks, err := queue.NewPendingApplyTasks(queue.PendingApplyPayload{Host: hostctx.TenantHostKey(r.Context()), JobID: jobID, HostIDs: deferred,
+			ActorID: entry.ActorUserID, IPAddress: entry.IPAddress, UserAgent: entry.UserAgent, RequestID: entry.RequestID})
+		for _, t := range tasks {
+			if err == nil {
+				_, err = h.applyQueue.EnqueueContext(context.WithoutCancel(r.Context()), t)
+			}
+		}
+		if err != nil {
+			slog.Error("bulk apply: could not queue the hosts left over", "hosts", len(deferred), "error", err)
+			res.Failed += res.Deferred
+			res.HostIDs[applyFailed] = append(res.HostIDs[applyFailed], res.HostIDs[applyDeferred]...)
+			res.Deferred, res.HostIDs[applyDeferred] = 0, []string{}
+		}
+	}
+	h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigBulkApplied, actor, "", res.Failed == 0, bulkAuditMeta(meta, res)))
 	JSON(w, http.StatusOK, res)
 }
 
@@ -1876,9 +1953,16 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 func (h *HostsHandler) RunPendingApply(ctx context.Context, p queue.PendingApplyPayload) error {
 	res := h.ApplyPendingFor(ctx, p.HostIDs)
 	h.recordAudit(ctx, store.AuditEntry{Event: auditEventPendingConfigBulkApplied, ActorUserID: p.ActorID, IPAddress: p.IPAddress, UserAgent: p.UserAgent,
-		RequestID: p.RequestID, Success: res.Failed == 0, Metadata: bulkAuditMeta(map[string]any{"scope": "policy", "policy_id": p.PolicyID, "job_id": p.JobID,
+		RequestID: p.RequestID, Success: res.Failed == 0, Metadata: bulkAuditMeta(map[string]any{"scope": pendingApplyScope(p), "policy_id": p.PolicyID, "job_id": p.JobID,
 			"chunk": p.Chunk, "chunks": p.Chunks, "hosts": len(p.HostIDs)}, res)})
 	return nil
+}
+
+func pendingApplyScope(p queue.PendingApplyPayload) string {
+	if p.PolicyID == "" {
+		return "hosts"
+	}
+	return "policy"
 }
 
 // The agent restarts after apply_config; the install command must reach it once it has reconnected.

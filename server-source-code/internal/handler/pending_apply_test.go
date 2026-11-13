@@ -535,3 +535,51 @@ func TestAnAgentThatConnectsWhileApplyIsRecordedStillGetsIt(t *testing.T) {
 		t.Error("the Apply is delivered and settled")
 	}
 }
+
+type recordingApplyQueue struct {
+	mu    sync.Mutex
+	hosts []string
+}
+
+func (q *recordingApplyQueue) EnqueueContext(_ context.Context, t *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	var p queue.PendingApplyPayload
+	_ = json.Unmarshal(t.Payload(), &p)
+	q.mu.Lock()
+	q.hosts = append(q.hosts, p.HostIDs...)
+	q.mu.Unlock()
+	return &asynq.TaskInfo{}, nil
+}
+
+func TestABulkApplyThatRunsOutOfTimeHandsTheRestToTheQueue(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	on := true
+	var ids []string
+	for i := range 30 {
+		id := fmt.Sprintf("h%02d", i)
+		f.host(id)
+		f.pend(id, store.PendingConfigFields{DockerEnabled: &on})
+		ids = append(ids, id)
+	}
+	q := &recordingApplyQueue{}
+	f.h.WithApplyQueue(q)
+	saved := bulkApplyBudget
+	bulkApplyBudget = time.Nanosecond
+	t.Cleanup(func() { bulkApplyBudget = saved })
+	b, _ := json.Marshal(map[string]any{"host_ids": ids})
+	rec := f.post(f.h.BulkApplyPending, string(b))
+	var res BulkApplyResult
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &res) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if res.Deferred+res.Queued != 30 || res.Deferred == 0 || len(q.hosts) != res.Deferred || len(res.HostIDs[applyDeferred]) != res.Deferred {
+		t.Fatalf("hosts past the budget go to the queue: %+v, queued %d", res, len(q.hosts))
+	}
+	if !strings.Contains(rec.Body.String(), `"deferred":`) || !strings.Contains(rec.Body.String(), `"queued_for_next_check_in":`) {
+		t.Errorf("the response keeps its counts and adds deferred: %s", rec.Body.String())
+	}
+	bulkApplyBudget = saved
+	if res := f.h.ApplyPendingFor(context.Background(), q.hosts); res.Queued != len(q.hosts) || res.Deferred != 0 {
+		t.Errorf("the queued task applies them with no budget: %+v", res)
+	}
+}
