@@ -1916,7 +1916,7 @@ Open **Hosts → <a host> → SSH Terminal**. The terminal should connect and ec
 | Browser console: "CORS policy" errors | `CORS_ORIGIN` does not match the URL in the address bar | Set `CORS_ORIGIN=https://patchmon.example.com` exactly. To allow more than one origin, comma-separate with no spaces, e.g. `CORS_ORIGIN=https://patchmon.example.com,https://patchmon.internal.lan` |
 | Login works but nothing loads | API requests going to a different origin | Send all traffic (API + SPA) to the same hostname/port |
 | Sudden 413 Request Entity Too Large | Proxy body limit smaller than agent report or compliance scan result | `client_max_body_size 40m;` (Nginx) or equivalent |
-| AI assistant cannot connect; `/mcp` or `/.well-known/oauth-authorization-server` returns 404 | MCP not enabled, access switched off in Settings, or the proxy does not forward those paths | See [Enabling AI assistant access (MCP)](#enabling-ai-assistant-access-mcp) |
+| AI assistant cannot connect; `/mcp` or `/.well-known/oauth-authorization-server` returns the PatchMon web page, or a JSON 404 | Web page: `MCP_ENABLED` is not `true`, or the MCP configuration is invalid (check the server log). JSON 404: **Allow AI assistants** is off in Settings. In either case, also check that the proxy forwards those paths | See [Enabling AI assistant access (MCP)](#enabling-ai-assistant-access-mcp) |
 | Agent page shows "offline" but agent logs say connected | Reverse proxy is not sending `X-Forwarded-For`, or `TRUST_PROXY=false` was set explicitly | Ensure the reverse proxy adds `X-Forwarded-For` and leave `TRUST_PROXY` at its default of `true` |
 
 ---
@@ -2784,15 +2784,15 @@ These variables are read from the environment only. They are not shown or editab
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `MCP_ENABLED` | _(off)_ | No | Set to `true` (exactly) to serve the MCP and OAuth endpoints. Any other value leaves them off and the routes return 404. Turning this on does not let anyone connect yet: an administrator must also switch access on in **Settings → AI assistants (MCP)**. |
+| `MCP_ENABLED` | _(off)_ | No | Set to `true` (exactly) to serve the MCP and OAuth endpoints. With any other value the MCP routes are not registered at all, and those paths are answered by the web app as normal. Turning this on does not let anyone connect yet: an administrator must also switch access on in **Settings → AI assistants (MCP)**. |
 | `MCP_ISSUER_URL` | _(none)_ | When `MCP_ENABLED=true` | The public origin users reach PatchMon on, for example `https://patchmon.example.com`. It must be `https://`, with no path and no trailing slash. `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`, for local testing. It must match the address in the browser exactly, because the consent page checks the `Origin` of its form against it. |
 | `MCP_SECRET` | _(none)_ | When `MCP_ENABLED=true` | Secret used to sign MCP access and refresh tokens. At least 32 bytes. Use a new random value, separate from `JWT_SECRET`, for example `openssl rand -hex 32`. Changing it invalidates every MCP token, so every connected assistant must be approved again. |
 | `MCP_CLIENTS` | `[]` | No | JSON array of clients you register in the environment, for clients that cannot identify themselves with a client metadata document. Each entry needs `client_id`, `client_name` and at least one `redirect_uris` value. IDs must be unique and must not start with `https://`. Redirect URIs must be `https://`, or `http://` on a loopback address, with no query string, fragment or credentials. Clients can also be registered in the web UI, so most installs leave this unset. |
 | `MCP_CIMD_TRUSTED_PREFIXES` | `https://claude.ai/oauth/` | No | Comma-separated `https://` URL prefixes. A client whose client ID is a metadata document URL starting with one of them registers itself the first time it connects; Claude's starts with the default. Each prefix needs a lower-case host name with no port, user name, query or fragment, and must end in `/`. Matching is a plain prefix match, so `https://claude.ai/oauth/` does not cover `https://evil.claude.ai/` or `https://claude.ai/other/`. Set it to an empty value (`MCP_CIMD_TRUSTED_PREFIXES=`) to accept no metadata documents; then only clients registered in the environment or the web UI can connect. |
-| `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` | `600000` | No | Time window for the rate limit on `/oauth/*` and `/.well-known/oauth-*` (default: 10 minutes). This bucket is separate from the login limit (`AUTH_RATE_LIMIT_*`), so AI assistant sign-ins and token refreshes do not use up users' login allowance. |
+| `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` | `600000` | No | Time window for the rate limit on `/oauth/authorize`, `/oauth/token` and `/oauth/revoke` (default: 10 minutes). The `/.well-known/oauth-*` discovery documents use the general API limit (`RATE_LIMIT_*`) instead. This bucket is separate from the login limit (`AUTH_RATE_LIMIT_*`), so AI assistant sign-ins and token refreshes do not use up users' login allowance. |
 | `MCP_OAUTH_RATE_LIMIT_MAX` | `3000` | No | Maximum requests per client IP address per window on those endpoints. `0` turns the limit off. If Redis is unavailable these endpoints answer 503 rather than run unlimited. |
 
-If any MCP value is invalid, the server still starts, logs `MCP configuration invalid; endpoints disabled` with the reason, and serves no MCP routes. Secrets are not written to the log.
+If any MCP value is invalid, the server still starts, logs `MCP configuration invalid; endpoints disabled` with the reason, and does not register the MCP routes, so the web app answers those paths. Secrets are not written to the log.
 
 ```bash
 MCP_ENABLED=true
@@ -2802,7 +2802,7 @@ MCP_SECRET="$(openssl rand -hex 32)"
 
 #### Enabling AI assistant access (MCP) {#enabling-ai-assistant-access-mcp}
 
-1. **Set the environment variables** above and restart the server. Check the server log for `MCP configuration invalid`. Until step 2 is done, the MCP endpoints still return 404.
+1. **Set the environment variables** above and restart the server. Check the server log for `MCP configuration invalid`. Until step 2 is done, the MCP endpoints answer with a JSON 404.
 2. **Turn it on in the web UI.** Sign in as a user with `can_manage_settings` and open **Settings → AI assistants (MCP)**. The page appears in the Integrations section of the Settings menu only when `MCP_ENABLED=true` and the configuration is valid. It has two switches, both off on a new install:
    - **Allow AI assistants**: lets users connect assistants. While it is off, every MCP and OAuth endpoint returns 404 and existing connections stop working; they are not deleted, and they work again when you switch it back on.
    - **Allow patching from AI assistants**: lets connected assistants install selected updates for users whose role already allows patching. While it is off, assistants can only read.
@@ -2818,7 +2818,13 @@ MCP_SECRET="$(openssl rand -hex 32)"
 
 None of these are WebSockets. Pass the `Authorization` and `Origin` headers through unchanged, and serve the paths on the same origin as `MCP_ISSUER_URL`.
 
-**Trusted metadata document prefixes.** When a client identifies itself with an `https://` client ID, PatchMon fetches that URL to read the client's name and redirect URIs, but only if it starts with one of the prefixes in `MCP_CIMD_TRUSTED_PREFIXES`. The approval page shows users that URL. The fetch uses HTTPS, refuses private and loopback addresses, gives up after 5 seconds and reads at most 32 KiB. The document must describe a public client (no client secret). PatchMon caches it for between 5 minutes and 24 hours, following the response's `Cache-Control`, and keeps using the cached copy if the host is briefly unreachable. If a cached document later becomes invalid, PatchMon revokes that client's connections and records **Client metadata became invalid** in the audit log. The server needs outbound HTTPS to the hosts in your prefixes. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve; keep it as narrow as the client allows.
+**Trusted metadata document prefixes.** When a client identifies itself with an `https://` client ID, PatchMon fetches that URL to read the client's name and redirect URIs, but only if it starts with one of the prefixes in `MCP_CIMD_TRUSTED_PREFIXES`. The approval page shows users that URL. The fetch uses HTTPS, refuses private and loopback addresses, gives up after 5 seconds and reads at most 32 KiB. The document must describe a public client (no client secret). PatchMon caches it for between 5 minutes and 24 hours, following the response's `Cache-Control`. When the cached copy expires PatchMon fetches it again:
+
+- **The document loads but no longer validates** (for example its `client_id` changed, or it now lists a client secret): PatchMon revokes every connection to that client and records **Client metadata became invalid** in the audit log.
+- **The URL answers 404 or 410:** new connections for that client are refused until the document is back. Existing connections are not revoked.
+- **Any other failure** (a 403, a redirect, an HTML page, a 5xx, a timeout or a network error): PatchMon keeps using the cached copy.
+
+A failed fetch is remembered for 5 minutes before PatchMon tries again, and the server makes at most 30 metadata fetches a minute in total. The server needs outbound HTTPS to the hosts in your prefixes. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve; keep it as narrow as the client allows.
 
 ---
 

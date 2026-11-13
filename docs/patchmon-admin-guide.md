@@ -5951,10 +5951,10 @@ PatchMon revokes all of a user's AI assistant connections when:
 | An administrator resets the user's two-factor authentication | **Settings → Users**, **Reset 2FA** |
 | The user signs out of all other sessions | **My Profile**, **Revoke All Other Sessions** |
 
-The change and the revocation are saved together: if the connections cannot be revoked, the change itself (for example the new password, or the two-factor setting) is not saved either, and the user sees an error. Deactivation and role changes also sign the user out of every session in the same step.
+The change and the revocation are saved together: if the connections cannot be revoked, the change itself (for example the new password, or the two-factor setting) is not saved either, and the user sees an error. Deactivation and a role change made in **Settings → Users** also sign the user out of every session in the same step. A role change from SSO role sync signs the user out of their other sessions; the sign-in that changed the role stays signed in.
 
 Deleting a user deletes their connections. Each automatic revocation is recorded in the **Audit log** on the AI assistants page. Approving the assistant again creates a new connection.
 
 PatchMon also revokes a connection if the assistant presents the same refresh token twice, which is what a stolen token being reused looks like. The audit log shows **Connection revoked after token reuse**, and the user must approve the assistant again.
 
-For a client added from a metadata document, PatchMon fetches the document again when its cached copy expires. If the new copy is no longer valid (for example it was removed or now lists different rules PatchMon refuses), PatchMon revokes every connection to that client and the audit log shows **Client metadata became invalid**. A brief outage of the host serving the document does not do this; PatchMon keeps using the cached copy.
+For a client added from a metadata document, PatchMon fetches the document again when its cached copy expires. Only a document that still loads but no longer validates (for example its client ID changed) makes PatchMon revoke every connection to that client; the audit log then shows **Client metadata became invalid**. If the document's address answers 404 or 410, new connections to that client are refused until it is back, but existing connections are kept. Any other problem reaching the document, such as an error page, a redirect or an outage, leaves everything working on the cached copy.

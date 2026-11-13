@@ -5654,7 +5654,7 @@ A connection only has the scopes approved at the time. If the assistant calls a 
 ### Tokens, Refresh and Revocation {#mcp-tokens-and-refresh}
 
 - **Access tokens last one hour.** Without `offline_access`, the user approves the assistant again after that.
-- **With `offline_access`**, the client gets a refresh token and can renew its access token for up to 30 days after approval. Renewing never extends the 30 days, and cannot add scopes.
+- **With `offline_access`**, the client gets a refresh token and can renew its access token for up to 30 days after approval. Renewing never extends the 30 days and cannot change the scopes, wider or narrower: a refresh that asks for different scopes is refused, so to change permissions the user approves the assistant again.
 - **Refresh tokens are single use.** Each refresh returns a new refresh token, which the client must save. If the same refresh token is used twice, PatchMon treats it as stolen and revokes the whole connection. That includes a client sending two refresh requests at the same time with one token, so a client must refresh one request at a time.
 - **Revocation is immediate.** Users revoke connections in **My Profile → Connected applications**; administrators in **Settings → Users** or by disabling the client. Clients can also call `POST /oauth/revoke`. PatchMon revokes connections automatically when a user is deactivated, changes role, changes or resets their password, changes two-factor authentication, or signs out of all other sessions; the Admin Guide lists every case.
 
@@ -5668,9 +5668,9 @@ Host names, OS names, package names and versions, update titles and other text i
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `/mcp` returns 404 | MCP not enabled on the server, or **Allow AI assistants** is off | See [Before You Start](#mcp-before-you-start) |
+| `/mcp` returns the PatchMon web page or a 404 | MCP not enabled on the server (web page), or **Allow AI assistants** is off (JSON 404) | See [Before You Start](#mcp-before-you-start) |
 | Browser shows `invalid_client` | The client ID is not registered, the client is disabled, or its metadata document URL is not under a trusted prefix or is invalid | Register the client, enable it, or ask the operator to add a prefix to `MCP_CIMD_TRUSTED_PREFIXES` |
-| HTTP 429 from `/oauth/*` | Too many sign-in or token requests from one IP address | Wait for the `Retry-After` period, or ask the operator to raise `MCP_OAUTH_RATE_LIMIT_MAX` |
+| HTTP 429 from `/oauth/authorize`, `/oauth/token` or `/oauth/revoke` | Too many sign-in or token requests from one IP address | Wait for the `Retry-After` period, or ask the operator to raise `MCP_OAUTH_RATE_LIMIT_MAX` |
 | Browser shows `invalid_redirect_uri` | The callback address does not match the registered redirect URI | Register the exact redirect URI the client uses |
 | Browser shows `invalid_origin` after **Allow access** | The address in the browser does not match `MCP_ISSUER_URL` | Set `MCP_ISSUER_URL` to the exact public address |
 | Client reports `access_denied` with "Your PatchMon role does not allow any of the requested access" | The user's role has none of the permissions the client asked for | Give the role at least `can_view_hosts` |
