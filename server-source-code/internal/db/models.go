@@ -368,6 +368,7 @@ type Host struct {
 	AgentPermissions             []byte             `json:"agent_permissions"`
 	AgentPermissionsUpdatedAt    pgtype.Timestamptz `json:"agent_permissions_updated_at"`
 	VulnScanEnabledAt            pgtype.Timestamptz `json:"vuln_scan_enabled_at"`
+	IntegrationsReapplyAt        pgtype.Timestamptz `json:"integrations_reapply_at"`
 }
 
 type HostGroup struct {
@@ -428,6 +429,7 @@ type HostPendingConfig struct {
 	CreatedAt                    pgtype.Timestamp   `json:"created_at"`
 	UpdatedAt                    pgtype.Timestamp   `json:"updated_at"`
 	ApplyRequestedAt             pgtype.Timestamptz `json:"apply_requested_at"`
+	ApplySnapshot                []byte             `json:"apply_snapshot"`
 }
 
 type HostPolicyOverride struct {

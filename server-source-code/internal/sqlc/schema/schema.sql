@@ -1339,6 +1339,8 @@ ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS rings JSONB;
 ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_window_at TIMESTAMP(3);
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS vuln_scan_enabled_at TIMESTAMPTZ;
 ALTER TABLE host_pending_config ADD COLUMN IF NOT EXISTS apply_requested_at TIMESTAMPTZ;
+ALTER TABLE host_pending_config ADD COLUMN IF NOT EXISTS apply_snapshot JSONB;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS integrations_reapply_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,

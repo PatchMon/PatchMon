@@ -1608,7 +1608,7 @@ func (q *Queries) GetOSDistributionByTypeAndVersion(ctx context.Context) ([]GetO
 }
 
 const getRecentHosts = `-- name: GetRecentHosts :many
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at FROM hosts ORDER BY last_update DESC LIMIT $1
+SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at FROM hosts ORDER BY last_update DESC LIMIT $1
 `
 
 func (q *Queries) GetRecentHosts(ctx context.Context, limit int32) ([]Host, error) {
@@ -1689,6 +1689,7 @@ func (q *Queries) GetRecentHosts(ctx context.Context, limit int32) ([]Host, erro
 			&i.AgentPermissions,
 			&i.AgentPermissionsUpdatedAt,
 			&i.VulnScanEnabledAt,
+			&i.IntegrationsReapplyAt,
 		); err != nil {
 			return nil, err
 		}

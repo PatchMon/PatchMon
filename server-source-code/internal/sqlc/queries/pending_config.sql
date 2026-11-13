@@ -20,15 +20,8 @@ ON CONFLICT (host_id) DO UPDATE SET
     compliance_on_demand_only = COALESCE(EXCLUDED.compliance_on_demand_only, host_pending_config.compliance_on_demand_only),
     compliance_openscap_enabled = COALESCE(EXCLUDED.compliance_openscap_enabled, host_pending_config.compliance_openscap_enabled),
     compliance_docker_bench_enabled = COALESCE(EXCLUDED.compliance_docker_bench_enabled, host_pending_config.compliance_docker_bench_enabled),
-    apply_requested_at = CASE WHEN (EXCLUDED.docker_enabled IS NOT NULL AND EXCLUDED.docker_enabled IS DISTINCT FROM host_pending_config.docker_enabled)
-        OR (EXCLUDED.compliance_enabled IS NOT NULL AND EXCLUDED.compliance_enabled IS DISTINCT FROM host_pending_config.compliance_enabled)
-        OR (EXCLUDED.compliance_on_demand_only IS NOT NULL AND EXCLUDED.compliance_on_demand_only IS DISTINCT FROM host_pending_config.compliance_on_demand_only)
-        OR (EXCLUDED.compliance_openscap_enabled IS NOT NULL AND EXCLUDED.compliance_openscap_enabled IS DISTINCT FROM host_pending_config.compliance_openscap_enabled)
-        OR (EXCLUDED.compliance_docker_bench_enabled IS NOT NULL AND EXCLUDED.compliance_docker_bench_enabled IS DISTINCT FROM host_pending_config.compliance_docker_bench_enabled)
-        THEN NULL ELSE host_pending_config.apply_requested_at END,
     updated_at = NOW();
 
--- A change resets apply_requested_at, so an Apply only ever covers what was pending when it was pressed.
 -- name: UpsertPendingConfigBatch :exec
 INSERT INTO host_pending_config (host_id, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled,
     compliance_docker_bench_enabled, created_at, updated_at)
@@ -41,12 +34,6 @@ ON CONFLICT (host_id) DO UPDATE SET
     compliance_on_demand_only = COALESCE(EXCLUDED.compliance_on_demand_only, host_pending_config.compliance_on_demand_only),
     compliance_openscap_enabled = COALESCE(EXCLUDED.compliance_openscap_enabled, host_pending_config.compliance_openscap_enabled),
     compliance_docker_bench_enabled = COALESCE(EXCLUDED.compliance_docker_bench_enabled, host_pending_config.compliance_docker_bench_enabled),
-    apply_requested_at = CASE WHEN (EXCLUDED.docker_enabled IS NOT NULL AND EXCLUDED.docker_enabled IS DISTINCT FROM host_pending_config.docker_enabled)
-        OR (EXCLUDED.compliance_enabled IS NOT NULL AND EXCLUDED.compliance_enabled IS DISTINCT FROM host_pending_config.compliance_enabled)
-        OR (EXCLUDED.compliance_on_demand_only IS NOT NULL AND EXCLUDED.compliance_on_demand_only IS DISTINCT FROM host_pending_config.compliance_on_demand_only)
-        OR (EXCLUDED.compliance_openscap_enabled IS NOT NULL AND EXCLUDED.compliance_openscap_enabled IS DISTINCT FROM host_pending_config.compliance_openscap_enabled)
-        OR (EXCLUDED.compliance_docker_bench_enabled IS NOT NULL AND EXCLUDED.compliance_docker_bench_enabled IS DISTINCT FROM host_pending_config.compliance_docker_bench_enabled)
-        THEN NULL ELSE host_pending_config.apply_requested_at END,
     updated_at = NOW();
 
 -- name: DeletePendingConfig :exec
@@ -70,27 +57,49 @@ FROM hosts h LEFT JOIN vuln_inventories vi ON vi.host_id = h.id
 WHERE h.api_id = @api_id;
 
 -- name: LockPendingConfig :one
-SELECT host_id, apply_requested_at FROM host_pending_config WHERE host_id = @host_id FOR UPDATE;
+SELECT host_id, apply_requested_at, apply_snapshot FROM host_pending_config WHERE host_id = @host_id FOR UPDATE;
 
 -- Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 -- name: LockHostForDelivery :one
-SELECT agent_permissions FROM hosts WHERE id = @id FOR UPDATE;
+SELECT agent_permissions, integrations_reapply_at FROM hosts WHERE id = @id FOR UPDATE;
 
+-- A delivery whose send failed is queued again as the snapshot that was sent, without touching newer pending values.
 -- name: RequeuePendingConfig :exec
-INSERT INTO host_pending_config (host_id, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled,
-    compliance_docker_bench_enabled, apply_requested_at, created_at, updated_at)
-VALUES (@host_id, @docker_enabled, @compliance_enabled, @compliance_on_demand_only, @compliance_openscap_enabled, @compliance_docker_bench_enabled,
-    COALESCE(sqlc.narg(apply_requested_at)::TIMESTAMPTZ, NOW()), NOW(), NOW())
-ON CONFLICT (host_id) DO UPDATE SET
-    docker_enabled = COALESCE(host_pending_config.docker_enabled, EXCLUDED.docker_enabled),
-    compliance_enabled = COALESCE(host_pending_config.compliance_enabled, EXCLUDED.compliance_enabled),
-    compliance_on_demand_only = COALESCE(host_pending_config.compliance_on_demand_only, EXCLUDED.compliance_on_demand_only),
-    compliance_openscap_enabled = COALESCE(host_pending_config.compliance_openscap_enabled, EXCLUDED.compliance_openscap_enabled),
-    compliance_docker_bench_enabled = COALESCE(host_pending_config.compliance_docker_bench_enabled, EXCLUDED.compliance_docker_bench_enabled),
-    updated_at = NOW();
+INSERT INTO host_pending_config (host_id, apply_requested_at, apply_snapshot, created_at, updated_at)
+VALUES (@host_id, COALESCE(sqlc.narg(apply_requested_at)::TIMESTAMPTZ, NOW()), @apply_snapshot, NOW(), NOW())
+ON CONFLICT (host_id) DO UPDATE SET apply_requested_at = EXCLUDED.apply_requested_at, apply_snapshot = EXCLUDED.apply_snapshot, updated_at = NOW();
 
+-- The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 -- name: RequestPendingApply :execrows
-UPDATE host_pending_config SET apply_requested_at = COALESCE(apply_requested_at, NOW()), updated_at = NOW() WHERE host_id = @host_id;
+UPDATE host_pending_config pc SET apply_requested_at = NOW(), updated_at = NOW(),
+    apply_snapshot = jsonb_build_object('docker_enabled', COALESCE(pc.docker_enabled, h.docker_enabled),
+        'compliance_enabled', COALESCE(pc.compliance_enabled, h.compliance_enabled),
+        'compliance_on_demand_only', COALESCE(pc.compliance_on_demand_only, h.compliance_on_demand_only),
+        'compliance_openscap_enabled', COALESCE(pc.compliance_openscap_enabled, h.compliance_openscap_enabled),
+        'compliance_docker_bench_enabled', COALESCE(pc.compliance_docker_bench_enabled, h.compliance_docker_bench_enabled))
+FROM hosts h WHERE h.id = pc.host_id AND pc.host_id = @host_id
+  AND (pc.docker_enabled IS NOT NULL OR pc.compliance_enabled IS NOT NULL OR pc.compliance_on_demand_only IS NOT NULL
+       OR pc.compliance_openscap_enabled IS NOT NULL OR pc.compliance_docker_bench_enabled IS NOT NULL);
+
+-- After a snapshot is delivered: the request ends, and pending values the host now has are cleared.
+-- name: SettleDeliveredSnapshot :exec
+UPDATE host_pending_config SET apply_requested_at = NULL, apply_snapshot = NULL, updated_at = NOW(),
+    docker_enabled = NULLIF(docker_enabled, @docker_enabled::BOOLEAN),
+    compliance_enabled = NULLIF(compliance_enabled, @compliance_enabled::BOOLEAN),
+    compliance_on_demand_only = NULLIF(compliance_on_demand_only, @compliance_on_demand_only::BOOLEAN),
+    compliance_openscap_enabled = NULLIF(compliance_openscap_enabled, @compliance_openscap_enabled::BOOLEAN),
+    compliance_docker_bench_enabled = NULLIF(compliance_docker_bench_enabled, @compliance_docker_bench_enabled::BOOLEAN)
+WHERE host_id = @host_id;
+
+-- name: DeleteEmptyPendingConfig :exec
+DELETE FROM host_pending_config WHERE host_id = @host_id AND docker_enabled IS NULL AND compliance_enabled IS NULL
+  AND compliance_on_demand_only IS NULL AND compliance_openscap_enabled IS NULL AND compliance_docker_bench_enabled IS NULL;
+
+-- name: MarkIntegrationsReapply :exec
+UPDATE hosts SET integrations_reapply_at = NOW() WHERE id = @id;
+
+-- name: ClearIntegrationsReapply :exec
+UPDATE hosts SET integrations_reapply_at = NULL WHERE id = @id AND integrations_reapply_at IS NOT NULL;
 
 -- name: ListPendingConfigHostIDs :many
 SELECT host_id FROM host_pending_config ORDER BY host_id;
@@ -105,3 +114,6 @@ UPDATE hosts SET
     compliance_docker_bench_enabled = @compliance_docker_bench_enabled::BOOLEAN,
     updated_at = NOW()
 WHERE id = @id;
+
+-- name: GetIntegrationsReapply :one
+SELECT integrations_reapply_at FROM hosts WHERE id = @id;

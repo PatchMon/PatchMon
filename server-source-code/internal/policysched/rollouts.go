@@ -741,6 +741,9 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 		if !ok {
 			return s.finishWithout(ctx, r, h, RingHostSkipped, "host_skipped", "no host on this platform passed ring 1, so it has no verified versions", platform)
 		}
+		if hasMacOSUpdates(pending) && !s.online(h.ApiID) {
+			return ringRunWaiting, nil
+		}
 		plan = planLaterRing(pending, verified, run.Security, allowMajor, s.hasCapability(h.ApiID, CapabilityMacOSConfirmedUpdates), h.PackageManager, h.OsVersion)
 		held := plan.held
 		if len(held) > 0 {

@@ -52,6 +52,16 @@ func verifiedRunUpdates(ctx context.Context, q *db.Queries, runID string, planne
 	return out, nil
 }
 
+// hasMacOSUpdates reports whether any pending row is a macOS system update.
+func hasMacOSUpdates(pending []db.ListHostPendingPackagesRow) bool {
+	for _, row := range pending {
+		if row.MacosUpdate {
+			return true
+		}
+	}
+	return false
+}
+
 // majorOSUpgrade reports a macOS system update to a different major release than the host runs.
 func majorOSUpgrade(p db.ListHostPendingPackagesRow, osVersion string) bool {
 	if !p.MacosUpdate || !strings.HasPrefix(strings.ToLower(p.Name), "macos ") {
@@ -133,7 +143,7 @@ func planLaterRing(pending []db.ListHostPendingPackagesRow, verified map[string]
 			case !allowMajor && majorOSUpgrade(row, osVersion):
 				p.majorHeld = append(p.majorHeld, row.Name+" "+row.AvailableVersion)
 			case !confirmsUpdates:
-				p.notVerified = append(p.notVerified, row.Name+" "+row.AvailableVersion+" (the agent is too old to confirm system updates)")
+				p.notVerified = append(p.notVerified, row.Name+" "+row.AvailableVersion+" (the agent did not report it can confirm system updates (older agent))")
 			case !ok:
 				p.notVerified = append(p.notVerified, row.Name+" "+row.AvailableVersion)
 			case v != row.AvailableVersion:

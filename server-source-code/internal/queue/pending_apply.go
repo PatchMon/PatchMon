@@ -10,6 +10,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 )
 
 // TypePendingApply applies a chunk of a policy's bulk Apply of pending integration config.
@@ -55,16 +56,18 @@ func NewPendingApplyTasks(p PendingApplyPayload) ([]*asynq.Task, error) {
 type PendingApplyHandler struct {
 	defaultDB *database.DB
 	poolCache *hostctx.PoolCache
+	rdb       *redis.Client
 	apply     PendingApplyFunc
 	log       *slog.Logger
+	resolve   func(ctx context.Context, host string, defaultDB *database.DB, poolCache *hostctx.PoolCache) (context.Context, *database.DB, error)
 }
 
 // NewPendingApplyHandler creates the handler; a nil apply drops every task.
-func NewPendingApplyHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, apply PendingApplyFunc, log *slog.Logger) *PendingApplyHandler {
+func NewPendingApplyHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, rdb *redis.Client, apply PendingApplyFunc, log *slog.Logger) *PendingApplyHandler {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &PendingApplyHandler{defaultDB: defaultDB, poolCache: poolCache, apply: apply, log: log}
+	return &PendingApplyHandler{defaultDB: defaultDB, poolCache: poolCache, rdb: rdb, apply: apply, log: log, resolve: resolveDBForHost}
 }
 
 // ProcessTask implements asynq.Handler.
@@ -76,9 +79,13 @@ func (h *PendingApplyHandler) ProcessTask(ctx context.Context, t *asynq.Task) er
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return fmt.Errorf("pending apply payload: %v: %w", err, asynq.SkipRetry)
 	}
-	ctx, d, err := resolveDBForHost(ctx, p.Host, h.defaultDB, h.poolCache)
+	ctx, d, err := h.resolve(ctx, p.Host, h.defaultDB, h.poolCache)
 	if err != nil {
 		return err
 	}
-	return h.apply(hostctx.WithDB(ctx, d), p)
+	ctx = hostctx.WithDB(ctx, d)
+	if h.rdb != nil {
+		ctx = hostctx.WithRedis(ctx, h.rdb)
+	}
+	return h.apply(ctx, p)
 }

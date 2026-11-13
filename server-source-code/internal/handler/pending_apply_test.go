@@ -170,17 +170,10 @@ func TestAnOfflineHostGetsWhatWasAppliedOnceWhenItReconnects(t *testing.T) {
 		t.Fatalf("apply for an offline host: %d %s", rec.Code, rec.Body.String())
 	}
 	f.pend("h", store.PendingConfigFields{ComplianceEnabled: &on})
-	if f.count(`SELECT count(*) FROM host_pending_config WHERE apply_requested_at IS NOT NULL`) != 0 {
-		t.Fatal("a change after Apply must wait for a new Apply")
+	if f.count(`SELECT count(*) FROM host_pending_config WHERE apply_requested_at IS NOT NULL`) != 1 {
+		t.Fatal("a change after Apply must not cancel it")
 	}
 	msgs := connectRecordingAgent(t, f.reg, "api-h", "")
-	f.h.DeliverOnReconnect(f.ctx, "api-h")
-	if got := received(msgs); len(got) != 0 {
-		t.Fatalf("delivered without a current Apply: %v", got)
-	}
-	f.reg.Unregister("api-h")
-	f.post(f.h.ApplyPendingConfig, "", "hostId", "h")
-	msgs = connectRecordingAgent(t, f.reg, "api-h", "")
 	var wg sync.WaitGroup
 	for range 3 {
 		wg.Go(func() { f.h.DeliverOnReconnect(f.ctx, "api-h") })
@@ -193,21 +186,60 @@ func TestAnOfflineHostGetsWhatWasAppliedOnceWhenItReconnects(t *testing.T) {
 	}
 	cfg, _ := got[0]["config"].(map[string]any)
 	comp, _ := cfg["compliance"].(map[string]any)
-	if cfg["docker"] != true || comp["enabled"] == false {
-		t.Errorf("both applied changes: %v", got[0])
+	if cfg["docker"] != true || comp["enabled"] != false {
+		t.Errorf("exactly what was applied, not the later change: %v", got[0])
 	}
-	if f.count(`SELECT count(*) FROM host_pending_config`) != 0 || f.count(`SELECT count(*) FROM hosts WHERE docker_enabled AND compliance_enabled`) != 1 {
-		t.Error("the delivered config was not applied")
+	if f.count(`SELECT count(*) FROM hosts WHERE docker_enabled AND NOT compliance_enabled`) != 1 {
+		t.Error("the host must have what was applied")
+	}
+	if f.count(`SELECT count(*) FROM host_pending_config WHERE compliance_enabled AND docker_enabled IS NULL AND apply_requested_at IS NULL AND apply_snapshot IS NULL`) != 1 {
+		t.Error("the later change stays pending for its own Apply")
 	}
 	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = 'pending_config_delivered' AND details LIKE '%apply_requested_at%'`); n != 1 {
 		t.Errorf("reconnect delivery audit rows %d", n)
 	}
-	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = 'pending_config_applied' AND details LIKE '%queued_for_next_check_in%'`); n != 2 {
-		t.Errorf("per-host apply audit rows %d", n)
-	}
 	rec = f.post(f.h.ApplyPendingConfig, "", "hostId", "h")
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("nothing pending: %d", rec.Code)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delivery":"sent"`) {
+		t.Errorf("the later change, applied while connected: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestALostDeliveryIsMarkedAndRepairedOnReconnect(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	f.host("h")
+	on := true
+	f.pend("h", store.PendingConfigFields{DockerEnabled: &on})
+	f.reg.Register("api-h", false, "")
+	for _, sql := range []string{
+		`CREATE FUNCTION fail_requeue() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$ LANGUAGE plpgsql`,
+		`CREATE TRIGGER fail_requeue BEFORE INSERT ON host_pending_config FOR EACH ROW EXECUTE FUNCTION fail_requeue()`,
+	} {
+		if _, err := d.Exec(context.Background(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := f.post(f.h.ApplyPendingConfig, "", "hostId", "h")
+	if _, err := d.Exec(context.Background(), `DROP TRIGGER fail_requeue ON host_pending_config`); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if body := f.post(f.h.GetIntegrations, "", "hostId", "h").Body.String(); !strings.Contains(body, `"needs_reapply":true`) {
+		t.Fatalf("GET integrations: %s", body)
+	}
+	msgs := connectRecordingAgent(t, f.reg, "api-h", "")
+	f.h.DeliverOnReconnect(f.ctx, "api-h")
+	got := received(msgs)
+	if len(got) != 1 {
+		t.Fatalf("repair on reconnect: %v", got)
+	}
+	if cfg, _ := got[0]["config"].(map[string]any); cfg["docker"] != true {
+		t.Errorf("the host's settings are resent: %v", got[0])
+	}
+	if f.count(`SELECT count(*) FROM hosts WHERE integrations_reapply_at IS NOT NULL`) != 0 {
+		t.Error("the mark stays after the repair")
 	}
 }
 
@@ -249,7 +281,7 @@ func TestAFailedSendQueuesTheConfigForTheNextConnect(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("send to a connection that cannot take it: %d %s", rec.Code, rec.Body.String())
 	}
-	if f.count(`SELECT count(*) FROM host_pending_config WHERE docker_enabled AND apply_requested_at IS NOT NULL`) != 1 {
+	if f.count(`SELECT count(*) FROM host_pending_config WHERE apply_snapshot ->> 'docker_enabled' = 'true' AND apply_requested_at IS NOT NULL`) != 1 {
 		t.Fatal("the config was not queued again")
 	}
 	msgs := connectRecordingAgent(t, f.reg, "api-h", "")
@@ -378,4 +410,69 @@ func TestReconnectDeliveryStaysInItsContext(t *testing.T) {
 	if err := d2.RawQueryRow(context.Background(), `SELECT count(*) FROM host_pending_config`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("pending left in the context: %d %v", n, err)
 	}
+}
+
+func TestBulkAuditTruncatesCallerIDs(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	long := strings.Repeat("x", 100)
+	f.post(f.h.BulkApplyPending, `{"host_ids":["`+long+`"]}`)
+	var details string
+	if err := d.RawQueryRow(context.Background(), `SELECT details FROM audit_logs WHERE event = 'pending_config_bulk_applied'`).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(details, long) || !strings.Contains(details, strings.Repeat("x", 60)) {
+		t.Errorf("details %s", details)
+	}
+}
+
+type flakyQueue struct{ calls int }
+
+func (q *flakyQueue) EnqueueContext(context.Context, *asynq.Task, ...asynq.Option) (*asynq.TaskInfo, error) {
+	q.calls++
+	if q.calls%2 == 0 {
+		return nil, context.DeadlineExceeded
+	}
+	return &asynq.TaskInfo{}, nil
+}
+
+func TestAPartlyQueuedPolicyApplySays207(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	f.h.WithApplyQueue(&flakyQueue{})
+	if _, err := d.Exec(context.Background(), `INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
+		SELECT 'h' || i, 'h' || i, 'linux', '1', NOW(), 'h' || i, 'h' || i FROM generate_series(1, 600) i`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(context.Background(), `INSERT INTO host_pending_config (host_id, docker_enabled) SELECT id, true FROM hosts`); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.post(f.h.PolicyApplyPending, "", "policyId", "policy-default")
+	var resp struct {
+		Tasks    int `json:"tasks"`
+		Enqueued int `json:"tasks_enqueued"`
+		Hosts    int `json:"hosts_enqueued"`
+	}
+	if rec.Code != http.StatusMultiStatus || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp.Tasks != 2 || resp.Enqueued != 1 || resp.Hosts != 500 {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDeliveriesOfOneHostAreOrdered(t *testing.T) {
+	unlock := lockDelivery("ctx", "h")
+	other := lockDelivery("ctx", "other")
+	other()
+	done := make(chan struct{})
+	go func() {
+		release := lockDelivery("ctx", "h")
+		release()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("a second delivery of the host ran while the first held it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	<-done
 }

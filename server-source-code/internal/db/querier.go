@@ -122,6 +122,7 @@ type Querier interface {
 	// data (docker_enabled stays true) the hash is left alone.
 	ClearHostDockerHashOnEnable(ctx context.Context, arg ClearHostDockerHashOnEnableParams) error
 	ClearHostLicenseRefused(ctx context.Context, id string) error
+	ClearIntegrationsReapply(ctx context.Context, id string) error
 	ClearLicenseState(ctx context.Context, updatedByUserID *string) error
 	ClearRunOptionsIgnored(ctx context.Context, id string) error
 	ClearScheduledAt(ctx context.Context, id string) error
@@ -237,6 +238,7 @@ type Querier interface {
 	DeleteCoordinationRule(ctx context.Context, id string) (int64, error)
 	DeleteCoordinationRuleTargets(ctx context.Context, ruleID string) error
 	DeleteDashboardPreferencesByUserID(ctx context.Context, userID string) error
+	DeleteEmptyPendingConfig(ctx context.Context, hostID string) error
 	DeleteExpiredSessions(ctx context.Context) error
 	DeleteExpiredTrustedDevices(ctx context.Context) error
 	DeleteHost(ctx context.Context, id string) error
@@ -452,6 +454,7 @@ type Querier interface {
 	GetImagesByIDs(ctx context.Context, dollar_1 []string) ([]DockerImage, error)
 	GetImagesBySource(ctx context.Context) ([]GetImagesBySourceRow, error)
 	GetInstallIdentity(ctx context.Context) (GetInstallIdentityRow, error)
+	GetIntegrationsReapply(ctx context.Context, id string) (pgtype.Timestamptz, error)
 	GetLatestCompletedScans(ctx context.Context) ([]GetLatestCompletedScansRow, error)
 	GetLatestCompletedScansByHostAllTypes(ctx context.Context, hostID string) ([]GetLatestCompletedScansByHostAllTypesRow, error)
 	GetLatestCompletedScansByProfile(ctx context.Context, profileID string) ([]GetLatestCompletedScansByProfileRow, error)
@@ -728,7 +731,7 @@ type Querier interface {
 	LockAdminSet(ctx context.Context) error
 	LockCoordinationRule(ctx context.Context, ruleID string) error
 	// Locked before the pending row, in the same order as a policy write, which stamps hosts first.
-	LockHostForDelivery(ctx context.Context, id string) ([]byte, error)
+	LockHostForDelivery(ctx context.Context, id string) (LockHostForDeliveryRow, error)
 	LockHostForDisruption(ctx context.Context, hostID string) error
 	LockHostForPolicy(ctx context.Context, id string) (bool, error)
 	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
@@ -745,6 +748,7 @@ type Querier interface {
 	MarkHostRebootRebooting(ctx context.Context, arg MarkHostRebootRebootingParams) (int64, error)
 	MarkHostRebootSent(ctx context.Context, arg MarkHostRebootSentParams) (int64, error)
 	MarkHostRebootsTimedOut(ctx context.Context, arg MarkHostRebootsTimedOutParams) ([]MarkHostRebootsTimedOutRow, error)
+	MarkIntegrationsReapply(ctx context.Context, id string) error
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 	// so progress chunks the agent appended between our read and write are preserved.
 	// Same status guard as UpdatePatchRunCancelled.
@@ -791,8 +795,10 @@ type Querier interface {
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
+	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
+	// A delivery whose send failed is queued again as the snapshot that was sent, without touching newer pending values.
 	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
@@ -832,6 +838,8 @@ type Querier interface {
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error
 	SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error
 	SetVulnManualRequest(ctx context.Context, hostID string) error
+	// After a snapshot is delivered: the request ends, and pending values the host now has are cleared.
+	SettleDeliveredSnapshot(ctx context.Context, arg SettleDeliveredSnapshotParams) error
 	SetupCompleted(ctx context.Context) (*bool, error)
 	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)
 	SkipPendingRolloutHosts(ctx context.Context, arg SkipPendingRolloutHostsParams) (int64, error)
@@ -974,7 +982,6 @@ type Querier interface {
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
 	UpsertPatchRunItemsFromAgent(ctx context.Context, arg UpsertPatchRunItemsFromAgentParams) error
 	UpsertPendingConfig(ctx context.Context, arg UpsertPendingConfigParams) error
-	// A change resets apply_requested_at, so an Apply only ever covers what was pending when it was pressed.
 	UpsertPendingConfigBatch(ctx context.Context, payload []byte) error
 	UpsertPoolUsage(ctx context.Context, arg UpsertPoolUsageParams) error
 	// Replaces the previous GetRepositoryByURLDistComponents + InsertRepository

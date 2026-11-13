@@ -44,6 +44,25 @@ func (q *Queries) ApplyHostIntegrations(ctx context.Context, arg ApplyHostIntegr
 	return err
 }
 
+const clearIntegrationsReapply = `-- name: ClearIntegrationsReapply :exec
+UPDATE hosts SET integrations_reapply_at = NULL WHERE id = $1 AND integrations_reapply_at IS NOT NULL
+`
+
+func (q *Queries) ClearIntegrationsReapply(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, clearIntegrationsReapply, id)
+	return err
+}
+
+const deleteEmptyPendingConfig = `-- name: DeleteEmptyPendingConfig :exec
+DELETE FROM host_pending_config WHERE host_id = $1 AND docker_enabled IS NULL AND compliance_enabled IS NULL
+  AND compliance_on_demand_only IS NULL AND compliance_openscap_enabled IS NULL AND compliance_docker_bench_enabled IS NULL
+`
+
+func (q *Queries) DeleteEmptyPendingConfig(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, deleteEmptyPendingConfig, hostID)
+	return err
+}
+
 const deletePendingConfig = `-- name: DeletePendingConfig :exec
 DELETE FROM host_pending_config WHERE host_id = $1
 `
@@ -53,8 +72,19 @@ func (q *Queries) DeletePendingConfig(ctx context.Context, hostID string) error 
 	return err
 }
 
+const getIntegrationsReapply = `-- name: GetIntegrationsReapply :one
+SELECT integrations_reapply_at FROM hosts WHERE id = $1
+`
+
+func (q *Queries) GetIntegrationsReapply(ctx context.Context, id string) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getIntegrationsReapply, id)
+	var integrations_reapply_at pgtype.Timestamptz
+	err := row.Scan(&integrations_reapply_at)
+	return integrations_reapply_at, err
+}
+
 const getPendingConfig = `-- name: GetPendingConfig :one
-SELECT host_id, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, created_at, updated_at, apply_requested_at FROM host_pending_config WHERE host_id = $1
+SELECT host_id, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, created_at, updated_at, apply_requested_at, apply_snapshot FROM host_pending_config WHERE host_id = $1
 `
 
 func (q *Queries) GetPendingConfig(ctx context.Context, hostID string) (HostPendingConfig, error) {
@@ -70,6 +100,7 @@ func (q *Queries) GetPendingConfig(ctx context.Context, hostID string) (HostPend
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ApplyRequestedAt,
+		&i.ApplySnapshot,
 	)
 	return i, err
 }
@@ -174,31 +205,46 @@ func (q *Queries) ListPendingConfigHostIDs(ctx context.Context) ([]string, error
 }
 
 const lockHostForDelivery = `-- name: LockHostForDelivery :one
-SELECT agent_permissions FROM hosts WHERE id = $1 FOR UPDATE
+SELECT agent_permissions, integrations_reapply_at FROM hosts WHERE id = $1 FOR UPDATE
 `
 
+type LockHostForDeliveryRow struct {
+	AgentPermissions      []byte             `json:"agent_permissions"`
+	IntegrationsReapplyAt pgtype.Timestamptz `json:"integrations_reapply_at"`
+}
+
 // Locked before the pending row, in the same order as a policy write, which stamps hosts first.
-func (q *Queries) LockHostForDelivery(ctx context.Context, id string) ([]byte, error) {
+func (q *Queries) LockHostForDelivery(ctx context.Context, id string) (LockHostForDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, lockHostForDelivery, id)
-	var agent_permissions []byte
-	err := row.Scan(&agent_permissions)
-	return agent_permissions, err
+	var i LockHostForDeliveryRow
+	err := row.Scan(&i.AgentPermissions, &i.IntegrationsReapplyAt)
+	return i, err
 }
 
 const lockPendingConfig = `-- name: LockPendingConfig :one
-SELECT host_id, apply_requested_at FROM host_pending_config WHERE host_id = $1 FOR UPDATE
+SELECT host_id, apply_requested_at, apply_snapshot FROM host_pending_config WHERE host_id = $1 FOR UPDATE
 `
 
 type LockPendingConfigRow struct {
 	HostID           string             `json:"host_id"`
 	ApplyRequestedAt pgtype.Timestamptz `json:"apply_requested_at"`
+	ApplySnapshot    []byte             `json:"apply_snapshot"`
 }
 
 func (q *Queries) LockPendingConfig(ctx context.Context, hostID string) (LockPendingConfigRow, error) {
 	row := q.db.QueryRow(ctx, lockPendingConfig, hostID)
 	var i LockPendingConfigRow
-	err := row.Scan(&i.HostID, &i.ApplyRequestedAt)
+	err := row.Scan(&i.HostID, &i.ApplyRequestedAt, &i.ApplySnapshot)
 	return i, err
+}
+
+const markIntegrationsReapply = `-- name: MarkIntegrationsReapply :exec
+UPDATE hosts SET integrations_reapply_at = NOW() WHERE id = $1
+`
+
+func (q *Queries) MarkIntegrationsReapply(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, markIntegrationsReapply, id)
+	return err
 }
 
 const markVulnScanningTurnedOn = `-- name: MarkVulnScanningTurnedOn :exec
@@ -211,9 +257,18 @@ func (q *Queries) MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string
 }
 
 const requestPendingApply = `-- name: RequestPendingApply :execrows
-UPDATE host_pending_config SET apply_requested_at = COALESCE(apply_requested_at, NOW()), updated_at = NOW() WHERE host_id = $1
+UPDATE host_pending_config pc SET apply_requested_at = NOW(), updated_at = NOW(),
+    apply_snapshot = jsonb_build_object('docker_enabled', COALESCE(pc.docker_enabled, h.docker_enabled),
+        'compliance_enabled', COALESCE(pc.compliance_enabled, h.compliance_enabled),
+        'compliance_on_demand_only', COALESCE(pc.compliance_on_demand_only, h.compliance_on_demand_only),
+        'compliance_openscap_enabled', COALESCE(pc.compliance_openscap_enabled, h.compliance_openscap_enabled),
+        'compliance_docker_bench_enabled', COALESCE(pc.compliance_docker_bench_enabled, h.compliance_docker_bench_enabled))
+FROM hosts h WHERE h.id = pc.host_id AND pc.host_id = $1
+  AND (pc.docker_enabled IS NOT NULL OR pc.compliance_enabled IS NOT NULL OR pc.compliance_on_demand_only IS NOT NULL
+       OR pc.compliance_openscap_enabled IS NOT NULL OR pc.compliance_docker_bench_enabled IS NOT NULL)
 `
 
+// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 func (q *Queries) RequestPendingApply(ctx context.Context, hostID string) (int64, error) {
 	result, err := q.db.Exec(ctx, requestPendingApply, hostID)
 	if err != nil {
@@ -223,38 +278,51 @@ func (q *Queries) RequestPendingApply(ctx context.Context, hostID string) (int64
 }
 
 const requeuePendingConfig = `-- name: RequeuePendingConfig :exec
-INSERT INTO host_pending_config (host_id, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled,
-    compliance_docker_bench_enabled, apply_requested_at, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6,
-    COALESCE($7::TIMESTAMPTZ, NOW()), NOW(), NOW())
-ON CONFLICT (host_id) DO UPDATE SET
-    docker_enabled = COALESCE(host_pending_config.docker_enabled, EXCLUDED.docker_enabled),
-    compliance_enabled = COALESCE(host_pending_config.compliance_enabled, EXCLUDED.compliance_enabled),
-    compliance_on_demand_only = COALESCE(host_pending_config.compliance_on_demand_only, EXCLUDED.compliance_on_demand_only),
-    compliance_openscap_enabled = COALESCE(host_pending_config.compliance_openscap_enabled, EXCLUDED.compliance_openscap_enabled),
-    compliance_docker_bench_enabled = COALESCE(host_pending_config.compliance_docker_bench_enabled, EXCLUDED.compliance_docker_bench_enabled),
-    updated_at = NOW()
+INSERT INTO host_pending_config (host_id, apply_requested_at, apply_snapshot, created_at, updated_at)
+VALUES ($1, COALESCE($2::TIMESTAMPTZ, NOW()), $3, NOW(), NOW())
+ON CONFLICT (host_id) DO UPDATE SET apply_requested_at = EXCLUDED.apply_requested_at, apply_snapshot = EXCLUDED.apply_snapshot, updated_at = NOW()
 `
 
 type RequeuePendingConfigParams struct {
-	HostID                       string             `json:"host_id"`
-	DockerEnabled                *bool              `json:"docker_enabled"`
-	ComplianceEnabled            *bool              `json:"compliance_enabled"`
-	ComplianceOnDemandOnly       *bool              `json:"compliance_on_demand_only"`
-	ComplianceOpenscapEnabled    *bool              `json:"compliance_openscap_enabled"`
-	ComplianceDockerBenchEnabled *bool              `json:"compliance_docker_bench_enabled"`
-	ApplyRequestedAt             pgtype.Timestamptz `json:"apply_requested_at"`
+	HostID           string             `json:"host_id"`
+	ApplyRequestedAt pgtype.Timestamptz `json:"apply_requested_at"`
+	ApplySnapshot    []byte             `json:"apply_snapshot"`
 }
 
+// A delivery whose send failed is queued again as the snapshot that was sent, without touching newer pending values.
 func (q *Queries) RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error {
-	_, err := q.db.Exec(ctx, requeuePendingConfig,
-		arg.HostID,
+	_, err := q.db.Exec(ctx, requeuePendingConfig, arg.HostID, arg.ApplyRequestedAt, arg.ApplySnapshot)
+	return err
+}
+
+const settleDeliveredSnapshot = `-- name: SettleDeliveredSnapshot :exec
+UPDATE host_pending_config SET apply_requested_at = NULL, apply_snapshot = NULL, updated_at = NOW(),
+    docker_enabled = NULLIF(docker_enabled, $1::BOOLEAN),
+    compliance_enabled = NULLIF(compliance_enabled, $2::BOOLEAN),
+    compliance_on_demand_only = NULLIF(compliance_on_demand_only, $3::BOOLEAN),
+    compliance_openscap_enabled = NULLIF(compliance_openscap_enabled, $4::BOOLEAN),
+    compliance_docker_bench_enabled = NULLIF(compliance_docker_bench_enabled, $5::BOOLEAN)
+WHERE host_id = $6
+`
+
+type SettleDeliveredSnapshotParams struct {
+	DockerEnabled                bool   `json:"docker_enabled"`
+	ComplianceEnabled            bool   `json:"compliance_enabled"`
+	ComplianceOnDemandOnly       bool   `json:"compliance_on_demand_only"`
+	ComplianceOpenscapEnabled    bool   `json:"compliance_openscap_enabled"`
+	ComplianceDockerBenchEnabled bool   `json:"compliance_docker_bench_enabled"`
+	HostID                       string `json:"host_id"`
+}
+
+// After a snapshot is delivered: the request ends, and pending values the host now has are cleared.
+func (q *Queries) SettleDeliveredSnapshot(ctx context.Context, arg SettleDeliveredSnapshotParams) error {
+	_, err := q.db.Exec(ctx, settleDeliveredSnapshot,
 		arg.DockerEnabled,
 		arg.ComplianceEnabled,
 		arg.ComplianceOnDemandOnly,
 		arg.ComplianceOpenscapEnabled,
 		arg.ComplianceDockerBenchEnabled,
-		arg.ApplyRequestedAt,
+		arg.HostID,
 	)
 	return err
 }
@@ -278,12 +346,6 @@ ON CONFLICT (host_id) DO UPDATE SET
     compliance_on_demand_only = COALESCE(EXCLUDED.compliance_on_demand_only, host_pending_config.compliance_on_demand_only),
     compliance_openscap_enabled = COALESCE(EXCLUDED.compliance_openscap_enabled, host_pending_config.compliance_openscap_enabled),
     compliance_docker_bench_enabled = COALESCE(EXCLUDED.compliance_docker_bench_enabled, host_pending_config.compliance_docker_bench_enabled),
-    apply_requested_at = CASE WHEN (EXCLUDED.docker_enabled IS NOT NULL AND EXCLUDED.docker_enabled IS DISTINCT FROM host_pending_config.docker_enabled)
-        OR (EXCLUDED.compliance_enabled IS NOT NULL AND EXCLUDED.compliance_enabled IS DISTINCT FROM host_pending_config.compliance_enabled)
-        OR (EXCLUDED.compliance_on_demand_only IS NOT NULL AND EXCLUDED.compliance_on_demand_only IS DISTINCT FROM host_pending_config.compliance_on_demand_only)
-        OR (EXCLUDED.compliance_openscap_enabled IS NOT NULL AND EXCLUDED.compliance_openscap_enabled IS DISTINCT FROM host_pending_config.compliance_openscap_enabled)
-        OR (EXCLUDED.compliance_docker_bench_enabled IS NOT NULL AND EXCLUDED.compliance_docker_bench_enabled IS DISTINCT FROM host_pending_config.compliance_docker_bench_enabled)
-        THEN NULL ELSE host_pending_config.apply_requested_at END,
     updated_at = NOW()
 `
 
@@ -320,16 +382,9 @@ ON CONFLICT (host_id) DO UPDATE SET
     compliance_on_demand_only = COALESCE(EXCLUDED.compliance_on_demand_only, host_pending_config.compliance_on_demand_only),
     compliance_openscap_enabled = COALESCE(EXCLUDED.compliance_openscap_enabled, host_pending_config.compliance_openscap_enabled),
     compliance_docker_bench_enabled = COALESCE(EXCLUDED.compliance_docker_bench_enabled, host_pending_config.compliance_docker_bench_enabled),
-    apply_requested_at = CASE WHEN (EXCLUDED.docker_enabled IS NOT NULL AND EXCLUDED.docker_enabled IS DISTINCT FROM host_pending_config.docker_enabled)
-        OR (EXCLUDED.compliance_enabled IS NOT NULL AND EXCLUDED.compliance_enabled IS DISTINCT FROM host_pending_config.compliance_enabled)
-        OR (EXCLUDED.compliance_on_demand_only IS NOT NULL AND EXCLUDED.compliance_on_demand_only IS DISTINCT FROM host_pending_config.compliance_on_demand_only)
-        OR (EXCLUDED.compliance_openscap_enabled IS NOT NULL AND EXCLUDED.compliance_openscap_enabled IS DISTINCT FROM host_pending_config.compliance_openscap_enabled)
-        OR (EXCLUDED.compliance_docker_bench_enabled IS NOT NULL AND EXCLUDED.compliance_docker_bench_enabled IS DISTINCT FROM host_pending_config.compliance_docker_bench_enabled)
-        THEN NULL ELSE host_pending_config.apply_requested_at END,
     updated_at = NOW()
 `
 
-// A change resets apply_requested_at, so an Apply only ever covers what was pending when it was pressed.
 func (q *Queries) UpsertPendingConfigBatch(ctx context.Context, payload []byte) error {
 	_, err := q.db.Exec(ctx, upsertPendingConfigBatch, payload)
 	return err

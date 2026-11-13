@@ -295,3 +295,39 @@ func TestALaterRingMajorUpgradeIsRecordedOnce(t *testing.T) {
 		t.Errorf("major_upgrade_excluded %d, versions_held %d", f.events(id, "major_upgrade_excluded"), f.events(id, "versions_held"))
 	}
 }
+
+func TestAnOfflineMacInALaterRingWaitsInsteadOfLosingItsUpdates(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"m1", "m2"} {
+		f.host(h, "")
+		f.os(h, "macos", "macOS", "15.5")
+		f.macUpdate(h, clt, "26.6")
+	}
+	f.policy("nightly", ringedNightly, "m1", "m2")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"m1"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"m2"}]`)
+	online := map[string]bool{"m1": true}
+	sweep := func(at time.Time) {
+		t.Helper()
+		deps := f.deps(at)
+		deps.HostOnline = func(apiID, _ string) bool { return online[apiID] }
+		if _, err := policysched.Sweep(f.ctx, f.d, "", "", deps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep(window)
+	f.confirmed("m1", clt, "26.6")
+	f.finishRuns("completed", "m1")
+	sweep(window.Add(time.Minute))
+	f.take()
+	sweep(nextDay)
+	id, _, _, _ := f.rollout("nightly")
+	if st, _ := f.ringHost(id, "m2"); st != policysched.RingHostPending || f.events(id, "not_verified") != 0 {
+		t.Fatalf("an asleep Mac waits: %s, not_verified %d", st, f.events(id, "not_verified"))
+	}
+	online["m2"] = true
+	sweep(nextDay.Add(time.Minute))
+	if runs := f.take(); len(runs) != 1 || runs[0].HostID != "m2" || strings.Join(runs[0].Packages, "|") != clt {
+		t.Errorf("once it is back: %+v", runs)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -1037,6 +1038,7 @@ func (h *HostsHandler) GetIntegrations(w http.ResponseWriter, r *http.Request) {
 	dockerBenchEnabled := host.ComplianceDockerBenchEnabled
 
 	pending, _ := h.pendingConfig.GetPendingConfig(r.Context(), hostID)
+	reapply, _ := h.pendingConfig.ReapplyNeeded(r.Context(), hostID)
 	pendingConfigMap := make(map[string]interface{})
 	if pending != nil {
 		if pending.DockerEnabled != nil {
@@ -1094,6 +1096,8 @@ func (h *HostsHandler) GetIntegrations(w http.ResponseWriter, r *http.Request) {
 		"pending_config_exists":           pending != nil,
 		"pending_config":                  pendingConfigMap,
 		"queued_for_next_check_in":        pending != nil && pending.ApplyRequestedAt.Valid,
+		"needs_reapply":                   reapply != nil,
+		"reapply_needed_since":            reapply,
 		"apply_requested_at":              applyRequestedAt(pending),
 		"data": map[string]interface{}{
 			"integrations": map[string]interface{}{
@@ -1468,6 +1472,8 @@ func (h *HostsHandler) agentHere(ctx context.Context, host *models.Host) bool {
 // and a failed send queues it again for the next connect. With onlyRequested it delivers only a config whose
 // apply was requested while the agent was offline.
 func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, onlyRequested bool) (string, *store.Delivery, bool, error) {
+	unlock := lockDelivery(hostctx.TenantHostKey(ctx), host.ID)
+	defer unlock()
 	d, err := h.pendingConfig.Deliver(ctx, host.ID, onlyRequested, func(d store.Delivery) error {
 		return h.registry.SendJSONWithTimeout(host.ApiID, applyConfigMessage(d.Applied), applySendTimeout)
 	})
@@ -1486,6 +1492,17 @@ func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, on
 	}
 	slog.Info("apply-pending-config: sent apply_config to agent", "host_id", host.ID, "api_id", host.ApiID)
 	return applySent, d, installQueued, nil
+}
+
+// deliveryLocks orders the deliveries of one host within this process, so a newer delivery's send never
+// overtakes an older one's; keyed by context and host.
+var deliveryLocks sync.Map
+
+func lockDelivery(contextHost, hostID string) func() {
+	m, _ := deliveryLocks.LoadOrStore(contextHost+"\x00"+hostID, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // applyPending sends the host's pending config now when its agent is connected here, and otherwise marks
@@ -1624,7 +1641,15 @@ func (h *HostsHandler) ApplyPendingFor(ctx context.Context, hostIDs []string) Bu
 
 func bulkAuditMeta(meta map[string]any, res BulkApplyResult) map[string]any {
 	meta["sent"], meta["queued_for_next_check_in"], meta["nothing_pending"], meta["failed"] = res.Sent, res.Queued, res.NothingPending, res.Failed
-	meta["host_ids"] = res.HostIDs
+	ids := make(map[string][]string, len(res.HostIDs))
+	for outcome, list := range res.HostIDs {
+		out := make([]string, len(list))
+		for i, id := range list {
+			out[i] = truncateForLog(id, 64)
+		}
+		ids[outcome] = out
+	}
+	meta["host_ids"] = ids
 	return meta
 }
 
@@ -1721,14 +1746,26 @@ func (h *HostsHandler) PolicyApplyPending(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusInternalServerError, "Failed to queue the apply")
 		return
 	}
+	enqueued, queuedHosts := 0, 0
 	for _, t := range tasks {
 		if _, err := h.applyQueue.EnqueueContext(context.WithoutCancel(r.Context()), t); err != nil {
 			slog.Error("policy apply-pending: enqueue failed", "policy_id", p.ID, "error", err)
-			Error(w, http.StatusServiceUnavailable, "Failed to queue the apply")
-			return
+			continue
 		}
+		var part queue.PendingApplyPayload
+		_ = json.Unmarshal(t.Payload(), &part)
+		enqueued++
+		queuedHosts += len(part.HostIDs)
 	}
-	JSON(w, http.StatusAccepted, map[string]any{"job_id": jobID, "policy_id": p.ID, "hosts": len(ids), "tasks": len(tasks)})
+	resp := map[string]any{"job_id": jobID, "policy_id": p.ID, "hosts": len(ids), "tasks": len(tasks), "tasks_enqueued": enqueued, "hosts_enqueued": queuedHosts}
+	switch {
+	case len(tasks) > 0 && enqueued == 0:
+		Error(w, http.StatusServiceUnavailable, "Failed to queue the apply")
+	case enqueued < len(tasks):
+		JSON(w, http.StatusMultiStatus, resp)
+	default:
+		JSON(w, http.StatusAccepted, resp)
+	}
 }
 
 // RunPendingApply applies one queued chunk of a policy's bulk apply in the context ctx carries.

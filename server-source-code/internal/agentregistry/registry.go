@@ -187,15 +187,25 @@ func (r *Registry) SendJSON(apiID string, v any) error {
 	return e.ws.WriteJSON(v)
 }
 
-// SendJSONWithTimeout is SendJSON with a write deadline, for callers that must not wait on a stalled agent.
+// ErrSendTimeout is returned when another write to the agent held the connection past the timeout.
+var ErrSendTimeout = errors.New("agent connection busy past the send timeout")
+
+// SendJSONWithTimeout is SendJSON bounded by timeout, both waiting for the connection and writing, for
+// callers that must not wait on a stalled agent.
 func (r *Registry) SendJSONWithTimeout(apiID string, v any, timeout time.Duration) error {
 	e := r.getEntry(apiID)
 	if e == nil {
 		return r.SendJSON(apiID, v)
 	}
-	e.writeMu.Lock()
+	deadline := time.Now().Add(timeout)
+	for !e.writeMu.TryLock() {
+		if !time.Now().Before(deadline) {
+			return ErrSendTimeout
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	defer e.writeMu.Unlock()
-	if err := e.ws.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+	if err := e.ws.SetWriteDeadline(deadline); err != nil {
 		return err
 	}
 	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()

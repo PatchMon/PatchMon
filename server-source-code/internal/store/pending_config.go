@@ -66,7 +66,11 @@ func (s *PendingConfigStore) ClearPendingConfig(ctx context.Context, hostID stri
 
 // AppliedIntegrations is a host's integration settings with its pending config merged in.
 type AppliedIntegrations struct {
-	DockerEnabled, ComplianceEnabled, ComplianceOnDemandOnly, OpenscapEnabled, DockerBenchEnabled bool
+	DockerEnabled          bool `json:"docker_enabled"`
+	ComplianceEnabled      bool `json:"compliance_enabled"`
+	ComplianceOnDemandOnly bool `json:"compliance_on_demand_only"`
+	OpenscapEnabled        bool `json:"compliance_openscap_enabled"`
+	DockerBenchEnabled     bool `json:"compliance_docker_bench_enabled"`
 }
 
 // Delivery is a pending config Deliver applied: the settings sent, the host's settings before, and when
@@ -74,6 +78,8 @@ type AppliedIntegrations struct {
 type Delivery struct {
 	Applied, Before AppliedIntegrations
 	RequestedAt     *time.Time
+	// Repair marks a resend of the host's settings after an earlier delivery was lost.
+	Repair bool
 }
 
 // deliveryLocked runs once Deliver holds its row locks; tests use it to interleave another writer.
@@ -92,9 +98,10 @@ func locksOff(perms []byte) (docker, compliance bool) {
 	return off("allow_docker_socket"), off("allow_compliance")
 }
 
-// Deliver locks the host row then the pending row (a policy write's order), writes the pending config,
-// minus anything policy.yaml forbids, to the host and commits; send runs after, and a failed send queues it
-// again. With onlyRequested only a requested apply is delivered; nil means there was nothing to deliver.
+// Deliver locks the host row then the pending row (a policy write's order) and works out what to send: with
+// onlyRequested the snapshot an earlier Apply took, otherwise what is pending now, and in either case the
+// host's own settings when an earlier delivery was lost. It drops anything policy.yaml forbids, writes the result to the host and
+// commits; send runs after, and a failed send queues it again. nil means there was nothing to deliver.
 func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyRequested bool, send func(Delivery) error) (*Delivery, error) {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
@@ -103,7 +110,7 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	q := d.Queries.WithTx(tx)
-	perms, err := q.LockHostForDelivery(ctx, hostID)
+	host, err := q.LockHostForDelivery(ctx, hostID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -111,14 +118,9 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 		return nil, err
 	}
 	lock, err := q.LockPendingConfig(ctx, hostID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+	hasPending := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
-	}
-	if onlyRequested && !lock.ApplyRequestedAt.Valid {
-		return nil, nil
 	}
 	deliveryLocked()
 	rows, err := q.ListHostIntegrationStates(ctx, []string{hostID})
@@ -128,22 +130,30 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 	st := rows[0]
 	out := Delivery{Before: AppliedIntegrations{DockerEnabled: st.DockerEnabled, ComplianceEnabled: st.ComplianceEnabled, ComplianceOnDemandOnly: st.ComplianceOnDemandOnly,
 		OpenscapEnabled: st.ComplianceOpenscapEnabled, DockerBenchEnabled: st.ComplianceDockerBenchEnabled}}
-	if lock.ApplyRequestedAt.Valid {
+	a := out.Before
+	snapshot := false
+	switch {
+	case hasPending && onlyRequested && lock.ApplyRequestedAt.Valid && len(lock.ApplySnapshot) > 0 && json.Unmarshal(lock.ApplySnapshot, &a) == nil:
+		snapshot = true
 		t := lock.ApplyRequestedAt.Time
 		out.RequestedAt = &t
-	}
-	a := out.Before
-	pick := func(dst *bool, v *bool) {
-		if v != nil {
-			*dst = *v
+	case hasPending && !onlyRequested:
+		pick := func(dst *bool, v *bool) {
+			if v != nil {
+				*dst = *v
+			}
 		}
+		pick(&a.DockerEnabled, st.PendingDockerEnabled)
+		pick(&a.ComplianceEnabled, st.PendingComplianceEnabled)
+		pick(&a.ComplianceOnDemandOnly, st.PendingComplianceOnDemandOnly)
+		pick(&a.OpenscapEnabled, st.PendingComplianceOpenscapEnabled)
+		pick(&a.DockerBenchEnabled, st.PendingComplianceDockerBenchEnabled)
+	case host.IntegrationsReapplyAt.Valid:
+		out.Repair = true
+	default:
+		return nil, nil
 	}
-	pick(&a.DockerEnabled, st.PendingDockerEnabled)
-	pick(&a.ComplianceEnabled, st.PendingComplianceEnabled)
-	pick(&a.ComplianceOnDemandOnly, st.PendingComplianceOnDemandOnly)
-	pick(&a.OpenscapEnabled, st.PendingComplianceOpenscapEnabled)
-	pick(&a.DockerBenchEnabled, st.PendingComplianceDockerBenchEnabled)
-	dockerOff, complianceOff := locksOff(perms)
+	dockerOff, complianceOff := locksOff(host.AgentPermissions)
 	if dockerOff {
 		a.DockerEnabled = false
 	}
@@ -155,7 +165,21 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 		ComplianceOnDemandOnly: a.ComplianceOnDemandOnly, ComplianceOpenscapEnabled: a.OpenscapEnabled, ComplianceDockerBenchEnabled: a.DockerBenchEnabled}); err != nil {
 		return nil, err
 	}
-	if err := q.DeletePendingConfig(ctx, hostID); err != nil {
+	switch {
+	case snapshot:
+		if err := q.SettleDeliveredSnapshot(ctx, db.SettleDeliveredSnapshotParams{HostID: hostID, DockerEnabled: a.DockerEnabled, ComplianceEnabled: a.ComplianceEnabled,
+			ComplianceOnDemandOnly: a.ComplianceOnDemandOnly, ComplianceOpenscapEnabled: a.OpenscapEnabled, ComplianceDockerBenchEnabled: a.DockerBenchEnabled}); err != nil {
+			return nil, err
+		}
+		if err := q.DeleteEmptyPendingConfig(ctx, hostID); err != nil {
+			return nil, err
+		}
+	case hasPending && !onlyRequested:
+		if err := q.DeletePendingConfig(ctx, hostID); err != nil {
+			return nil, err
+		}
+	}
+	if err := q.ClearIntegrationsReapply(ctx, hostID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -166,9 +190,12 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 		if out.RequestedAt != nil {
 			requested = pgtype.Timestamptz{Time: *out.RequestedAt, Valid: true}
 		}
-		if rerr := d.Queries.RequeuePendingConfig(context.WithoutCancel(ctx), db.RequeuePendingConfigParams{HostID: hostID,
-			DockerEnabled: &a.DockerEnabled, ComplianceEnabled: &a.ComplianceEnabled, ComplianceOnDemandOnly: &a.ComplianceOnDemandOnly,
-			ComplianceOpenscapEnabled: &a.OpenscapEnabled, ComplianceDockerBenchEnabled: &a.DockerBenchEnabled, ApplyRequestedAt: requested}); rerr != nil {
+		snap, _ := json.Marshal(a)
+		bg := context.WithoutCancel(ctx)
+		if rerr := d.Queries.RequeuePendingConfig(bg, db.RequeuePendingConfigParams{HostID: hostID, ApplyRequestedAt: requested, ApplySnapshot: snap}); rerr != nil {
+			if merr := d.Queries.MarkIntegrationsReapply(bg, hostID); merr != nil {
+				return nil, errors.Join(err, rerr, merr)
+			}
 			return nil, errors.Join(err, rerr)
 		}
 		return nil, err
@@ -186,4 +213,17 @@ func (s *PendingConfigStore) RequestApply(ctx context.Context, hostID string) (b
 // HostIDsWithPending lists every host with pending config.
 func (s *PendingConfigStore) HostIDsWithPending(ctx context.Context) ([]string, error) {
 	return s.db.DB(ctx).Queries.ListPendingConfigHostIDs(ctx)
+}
+
+// ReapplyNeeded reports when a delivery to the host was lost and could not be queued again, or nil.
+func (s *PendingConfigStore) ReapplyNeeded(ctx context.Context, hostID string) (*time.Time, error) {
+	at, err := s.db.DB(ctx).Queries.GetIntegrationsReapply(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !at.Valid {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t := at.Time
+	return &t, nil
 }
