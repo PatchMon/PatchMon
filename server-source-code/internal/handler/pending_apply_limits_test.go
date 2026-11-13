@@ -517,3 +517,76 @@ func TestApplyLimitsUseTheServerRedisWhenTheRequestHasNone(t *testing.T) {
 		t.Errorf("and the server's pool sizes the cap: %d, want %d", got, want)
 	}
 }
+
+func TestConnectedAgentsGetARequestedApplyOnTheirNextCheckIn(t *testing.T) {
+	f, _, _ := applyFixtureWithRedis(t, 0)
+	on := true
+	var ids []string
+	chans := map[string]<-chan map[string]any{}
+	for i := range 6 {
+		id := fmt.Sprintf("ok%02d", i)
+		f.host(id)
+		f.pend(id, store.PendingConfigFields{DockerEnabled: &on})
+		chans[id] = connectRecordingAgent(t, f.reg, "api-"+id, "")
+		ids = append(ids, id)
+	}
+	var held []func()
+	for range f.h.sendCap(f.ctx) {
+		release, ok := f.h.acquireSendSlot(f.ctx, time.Time{})
+		if !ok {
+			t.Fatal("slot")
+		}
+		held = append(held, release)
+	}
+	withShortApplyTimes(t, time.Second, time.Second, time.Second)
+	res, _ := f.h.applyPendingFor(f.ctx, ids, bulkApplyOpts{budget: taskApplyBudget, fromTask: true, workers: taskApplyWorkers})
+	if res.Queued != len(ids) {
+		t.Fatalf("with every slot busy the task leaves the hosts for their next check-in: %+v", res)
+	}
+	f.h.DeliverOnCheckin(f.ctx, ids[0], "api-"+ids[0])
+	if got := received(chans[ids[0]]); len(got) != 0 {
+		t.Errorf("a check-in with no free slot waits for a later one: %v", got)
+	}
+	for _, r := range held {
+		r()
+	}
+	for _, id := range ids {
+		f.h.DeliverOnCheckin(f.ctx, id, "api-"+id)
+		got := received(chans[id])
+		if len(got) != 1 || got[0]["type"] != "apply_config" {
+			t.Errorf("%s gets its config on its next check-in: %v", id, got)
+		}
+	}
+	if n := f.count(`SELECT count(*) FROM host_pending_config WHERE apply_requested_at IS NOT NULL`); n != 0 {
+		t.Errorf("the requests are settled: %d left", n)
+	}
+	f.h.DeliverOnCheckin(f.ctx, ids[0], "api-"+ids[0])
+	if got := received(chans[ids[0]]); len(got) != 0 {
+		t.Errorf("nothing is sent again: %v", got)
+	}
+	if contextSendsHeld() != 0 {
+		t.Errorf("slots left held: %d", contextSendsHeld())
+	}
+}
+
+func TestPingRunsTheCheckinHook(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	hosts := store.NewHostsStore(d)
+	host := newTestHost(t, hosts, "active")
+	var gotHost, gotAPI string
+	h := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil).
+		WithCheckinHook(func(_ context.Context, hostID, apiID string) { gotHost, gotAPI = hostID, apiID })
+	rec := httptest.NewRecorder()
+	h.ServePing(rec, pingRequest(ctx, host))
+	if rec.Code != http.StatusOK || gotHost != host.ID || gotAPI != host.ApiID {
+		t.Errorf("ping %d ran the hook with %q %q", rec.Code, gotHost, gotAPI)
+	}
+	gotHost = ""
+	bad := pingRequest(ctx, host)
+	bad.Header.Set("X-API-KEY", "wrong")
+	h.ServePing(httptest.NewRecorder(), bad)
+	if gotHost != "" {
+		t.Error("an unauthenticated ping does not run it")
+	}
+}

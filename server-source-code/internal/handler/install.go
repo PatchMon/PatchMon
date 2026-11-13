@@ -43,6 +43,13 @@ type InstallHandler struct {
 	audit      *store.AuditLogsStore
 	schedQueue PolicySchedulerQueue
 	vulnFlips  *VulnScanFlips
+	onCheckin  func(ctx context.Context, hostID, apiID string)
+}
+
+// WithCheckinHook runs after each authenticated ping, the agent's regular check-in; it must not block.
+func (h *InstallHandler) WithCheckinHook(fn func(ctx context.Context, hostID, apiID string)) *InstallHandler {
+	h.onCheckin = fn
+	return h
 }
 
 // WithVulnScanFlips starts a CVE scan when a host's policy.yaml stops forbidding it.
@@ -617,6 +624,10 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Ping failed"})
 			return
 		}
+	}
+
+	if h.onCheckin != nil {
+		h.onCheckin(r.Context(), checkin.ID, apiID)
 	}
 
 	// Hash compare. If the agent shipped no body (legacy) we skip this and

@@ -1671,6 +1671,30 @@ func (h *HostsHandler) recordAudit(ctx context.Context, e store.AuditEntry) {
 // while the agent was offline. It runs in the connection's context and needs the agent to belong to it;
 // the row locks make two reconnects deliver it once.
 func (h *HostsHandler) DeliverOnReconnect(ctx context.Context, apiID string) {
+	h.deliverRequested(ctx, apiID, "connect")
+}
+
+// DeliverOnCheckin sends, in the background, a config waiting for the next check-in to an agent that stayed
+// connected. A host whose last send timed out, or a context with no free apply slot, waits for a later check-in.
+func (h *HostsHandler) DeliverOnCheckin(ctx context.Context, hostID, apiID string) {
+	if h.pendingConfig == nil || h.registry == nil || !h.registry.IsConnected(apiID) {
+		return
+	}
+	if need, err := h.pendingConfig.NeedsDelivery(ctx, hostID); err != nil || !need || h.sendBackedOff(ctx, hostID) {
+		return
+	}
+	release, ok := h.tryAcquireSendSlot(ctx)
+	if !ok {
+		return
+	}
+	bg := context.WithoutCancel(ctx)
+	go func() {
+		defer release()
+		h.deliverRequested(bg, apiID, "check_in")
+	}()
+}
+
+func (h *HostsHandler) deliverRequested(ctx context.Context, apiID, trigger string) {
 	if h.pendingConfig == nil || h.registry == nil {
 		return
 	}
@@ -1692,7 +1716,7 @@ func (h *HostsHandler) DeliverOnReconnect(ctx context.Context, apiID string) {
 	if outcome != applySent {
 		return
 	}
-	meta := map[string]any{"host_id": host.ID, "context": hostctx.TenantHostKey(ctx)}
+	meta := map[string]any{"host_id": host.ID, "context": hostctx.TenantHostKey(ctx), "trigger": trigger}
 	if d.RequestedAt != nil {
 		meta["apply_requested_at"] = d.RequestedAt.UTC().Format(time.RFC3339)
 	}

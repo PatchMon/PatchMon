@@ -182,27 +182,24 @@ type sendSlots struct {
 	refs int
 }
 
+// tryAcquireSendSlot takes one of the context's apply slots only if one is free now.
+func (h *HostsHandler) tryAcquireSendSlot(ctx context.Context) (func(), bool) {
+	s, drop := h.sendSlotsFor(ctx)
+	select {
+	case s.ch <- struct{}{}:
+		return func() { <-s.ch; drop() }, true
+	default:
+	}
+	drop()
+	return nil, false
+}
+
 // acquireSendSlot waits for one of the context's apply slots until ctx ends or, when set, until.
 func (h *HostsHandler) acquireSendSlot(ctx context.Context, until time.Time) (func(), bool) {
 	if !until.IsZero() && !time.Now().Before(until) {
 		return nil, false
 	}
-	key := hostctx.TenantHostKey(ctx)
-	contextSends.Lock()
-	s := contextSends.m[key]
-	if s == nil {
-		s = &sendSlots{ch: make(chan struct{}, h.sendCap(ctx))}
-		contextSends.m[key] = s
-	}
-	s.refs++
-	contextSends.Unlock()
-	drop := func() {
-		contextSends.Lock()
-		if s.refs--; s.refs == 0 {
-			delete(contextSends.m, key)
-		}
-		contextSends.Unlock()
-	}
+	s, drop := h.sendSlotsFor(ctx)
 	var expire <-chan time.Time
 	if !until.IsZero() {
 		t := time.NewTimer(time.Until(until))
@@ -217,6 +214,25 @@ func (h *HostsHandler) acquireSendSlot(ctx context.Context, until time.Time) (fu
 	}
 	drop()
 	return nil, false
+}
+
+func (h *HostsHandler) sendSlotsFor(ctx context.Context) (*sendSlots, func()) {
+	key := hostctx.TenantHostKey(ctx)
+	contextSends.Lock()
+	s := contextSends.m[key]
+	if s == nil {
+		s = &sendSlots{ch: make(chan struct{}, h.sendCap(ctx))}
+		contextSends.m[key] = s
+	}
+	s.refs++
+	contextSends.Unlock()
+	return s, func() {
+		contextSends.Lock()
+		if s.refs--; s.refs == 0 {
+			delete(contextSends.m, key)
+		}
+		contextSends.Unlock()
+	}
 }
 
 func contextSendsHeld() int {
