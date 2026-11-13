@@ -63,7 +63,6 @@ type RunOptions struct {
 	Autoremove         bool   `json:"autoremove"`
 	Purge              bool   `json:"purge"`
 	CleanCache         bool   `json:"clean_cache"`
-	Confold            bool   `json:"confold"`
 	AptLockWaitSeconds *int32 `json:"apt_lock_wait_seconds"`
 }
 
@@ -238,7 +237,6 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	val(f, "run_options.autoremove", &e.RunOptions.Autoremove, false, func(s *Settings) *bool { return s.runOptions().Autoremove })
 	val(f, "run_options.purge", &e.RunOptions.Purge, false, func(s *Settings) *bool { return s.runOptions().Purge })
 	val(f, "run_options.clean_cache", &e.RunOptions.CleanCache, false, func(s *Settings) *bool { return s.runOptions().CleanCache })
-	val(f, "run_options.confold", &e.RunOptions.Confold, false, func(s *Settings) *bool { return s.runOptions().Confold })
 	opt(f, "run_options.apt_lock_wait_seconds", &e.RunOptions.AptLockWaitSeconds, func(s *Settings) *int32 { return s.runOptions().AptLockWaitSeconds })
 
 	opt(f, "integrations.docker_enabled", &e.Integrations.DockerEnabled, func(s *Settings) *bool { return s.integrations().DockerEnabled })

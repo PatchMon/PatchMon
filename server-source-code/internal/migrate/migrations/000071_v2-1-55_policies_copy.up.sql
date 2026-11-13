@@ -40,7 +40,7 @@ SELECT 'policy-default', 'Default', 'Applies to every host that no other policy 
        '{"version": 1,
          "schedule": {"trigger": "manual", "scope": "all", "approval": "auto", "patch_delay_type": "immediate"},
          "reboot": {"reboot_policy": "never", "wait_minutes": 0},
-         "run_options": {"autoremove": false, "purge": false, "clean_cache": false, "confold": false},
+         "run_options": {"autoremove": false, "purge": false, "clean_cache": false},
          "integrations": {"vuln_scanning_enabled": false}}'::jsonb
 WHERE NOT EXISTS (SELECT 1 FROM policies WHERE is_default);
 

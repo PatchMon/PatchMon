@@ -43,6 +43,11 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 	if e := body.validate(); e != nil {
 		return "", &policysched.RefusedError{Reason: runRequestErrorMessage(e)}
 	}
+	runOptions := run.RunOptions
+	if runOptions != nil && (store.IsWindowsOSType(host.OSType) || isMacOSHost(host)) {
+		runOptions = nil
+		snapshot = withSnapshotKeys(snapshot, map[string]any{"run_options_ignored": store.RunOptionsNotOnPlatform})
+	}
 	var batchID *string
 	if run.BatchID != "" {
 		batchID = &run.BatchID
@@ -53,7 +58,7 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 	}
 	out, e := h.createRun(ctx, host, &body, batchID, run.Stagger, runOrigin{contextHost: run.ContextHost,
 		fixed: &fixedRunTiming{runID: run.RunID, claim: claim, delay: run.Delay, policyName: run.PolicyName, snapshot: snapshot,
-			deadline: dispatchDeadline(run)}})
+			deadline: dispatchDeadline(run), runOptions: runOptions}})
 	if e != nil {
 		switch {
 		case e.Status == http.StatusConflict && e.Body["code"] == policyClaimLostCode:

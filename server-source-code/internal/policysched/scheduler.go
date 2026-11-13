@@ -80,6 +80,8 @@ type Run struct {
 	Deadline *time.Time
 	// DispatchWait is how long after it is due an on-available run may still start.
 	DispatchWait time.Duration
+	// RunOptions is the policy's package manager options document, nil when all are defaults.
+	RunOptions []byte
 }
 
 // Snapshot is what the run records as its policy_snapshot.
@@ -225,7 +227,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 		}
 		t := target{row: row, eff: e, run: Run{HostID: row.HostID, ContextHost: contextHost, PolicyID: policyID, PolicyName: policyName,
 			Trigger: e.Schedule.Trigger, RebootPolicy: e.Reboot.RebootPolicy, PendingApproval: e.Schedule.Approval == "approve_first",
-			Security: e.Schedule.Scope == "security"}}
+			Security: e.Schedule.Scope == "security", RunOptions: e.RunOptions.Document()}}
 		if rebootsOff {
 			t.run.RebootPolicy = store.RebootPolicyNever
 		}

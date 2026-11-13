@@ -66,7 +66,6 @@ type RunOptionsDoc struct {
 	Autoremove         *bool  `json:"autoremove,omitempty"`
 	Purge              *bool  `json:"purge,omitempty"`
 	CleanCache         *bool  `json:"clean_cache,omitempty"`
-	Confold            *bool  `json:"confold,omitempty"`
 	AptLockWaitSeconds *int32 `json:"apt_lock_wait_seconds,omitempty"`
 }
 

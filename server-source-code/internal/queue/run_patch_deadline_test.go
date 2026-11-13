@@ -11,6 +11,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -208,5 +209,54 @@ func TestAClosedWindowNotifiesWithoutAContextHost(t *testing.T) {
 	}
 	if queued == 0 {
 		t.Error("no patch_run_failed notification was queued for a single-context install")
+	}
+}
+
+func TestRunOptionsGoOnlyToAgentsThatApplyThem(t *testing.T) {
+	f := newDeadlineFixture(t)
+	opts := []byte(`{"autoremove":true,"purge":false,"clean_cache":true,"apt_lock_wait_seconds":60}`)
+	create := func(caps ...string) (string, string) {
+		hostID, runID := uuid.NewString(), uuid.NewString()
+		if _, err := f.d.Exec(f.ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at)
+			VALUES ($1, $1, 'Ubuntu', '24.04', 'active', $1, $1, NOW(), NOW())`, hostID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.runs.CreateRun(f.ctx, runID, hostID, runID, "patch_all", nil, nil, nil, false, nil, nil, nil, []byte(`{"source":"policy"}`),
+			&store.CreateRunOpts{RunOptions: opts}); err != nil {
+			t.Fatal(err)
+		}
+		f.reg.Register(hostID, false, "", caps...)
+		payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
+		_ = f.h.ProcessTask(f.ctx, asynq.NewTask(TypeRunPatch, payload))
+		return hostID, runID
+	}
+	snapshot := func(runID string) map[string]any {
+		var raw []byte
+		if err := f.d.RawQueryRow(f.ctx, `SELECT policy_snapshot FROM patch_runs WHERE id = $1`, runID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]any{}
+		_ = json.Unmarshal(raw, &m)
+		return m
+	}
+	_, old := create()
+	if got := snapshot(old)["run_options_ignored"]; got != store.RunOptionsAgentTooOld {
+		t.Errorf("an agent without %s: run_options_ignored = %v", AgentCapabilityPatchRunOptions, got)
+	}
+	_, current := create(AgentCapabilityPatchRunOptions)
+	if got, ok := snapshot(current)["run_options_ignored"]; ok {
+		t.Errorf("a capable agent's run was marked %v", got)
+	}
+
+	run := &db.GetPatchRunByIDRow{RunOptions: opts}
+	msg := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_all"}, run, false, nil)
+	if raw, ok := msg["run_options"].(json.RawMessage); !ok || string(raw) != string(opts) {
+		t.Errorf("message run_options = %v", msg["run_options"])
+	}
+	if _, ok := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_all"}, &db.GetPatchRunByIDRow{}, false, nil)["run_options"]; ok {
+		t.Error("a run without options must not send the key")
+	}
+	if _, ok := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_all"}, run, true, nil)["run_options"]; ok {
+		t.Error("Windows runs never carry run_options")
 	}
 }

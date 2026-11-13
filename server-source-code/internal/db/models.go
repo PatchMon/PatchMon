@@ -693,6 +693,7 @@ type PatchRun struct {
 	RebootPolicy          string           `json:"reboot_policy"`
 	BatchID               *string          `json:"batch_id"`
 	DispatchDeadline      pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions            []byte           `json:"run_options"`
 }
 
 type PatchRunItem struct {

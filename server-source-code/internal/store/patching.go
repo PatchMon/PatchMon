@@ -623,6 +623,19 @@ type CreateRunOpts struct {
 	PolicyClaim *PolicyClaim
 	// DispatchDeadline, when set, is when a run that has not started is timed out instead.
 	DispatchDeadline *time.Time
+	// RunOptions is the package manager options document sent to the agent with the run.
+	RunOptions []byte
+}
+
+// Reasons a run's options were not sent to the agent.
+const (
+	RunOptionsAgentTooOld   = "agent_too_old"
+	RunOptionsNotOnPlatform = "not_supported_on_platform"
+)
+
+// MarkRunOptionsIgnored records in the run's snapshot why its options were not sent.
+func (s *PatchRunsStore) MarkRunOptionsIgnored(ctx context.Context, id, reason string) error {
+	return s.db.DB(ctx).Queries.MarkRunOptionsIgnored(ctx, db.MarkRunOptionsIgnoredParams{ID: id, Reason: reason})
 }
 
 // WindowClosedMessage is the error a run gets when its dispatch deadline passes before it starts.
@@ -827,12 +840,14 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	rebootPolicy := RebootPolicyNever
 	var batchID *string
 	var deadline *time.Time
+	var runOptions []byte
 	if opts != nil {
 		if opts.RebootPolicy != "" {
 			rebootPolicy = opts.RebootPolicy
 		}
 		batchID = opts.BatchID
 		deadline = opts.DispatchDeadline
+		runOptions = opts.RunOptions
 		macOSScope = opts.MacOSScope
 		validationRunID = opts.ValidationRunID
 		approvedByUserID = opts.ApprovedByUserID
@@ -862,6 +877,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		RebootPolicy:          rebootPolicy,
 		BatchID:               batchID,
 		DispatchDeadline:      pgtime.FromPtr(deadline),
+		RunOptions:            runOptions,
 	}, nil
 }
 

@@ -889,7 +889,8 @@ CREATE TABLE IF NOT EXISTS patch_runs (
     macos_scope JSONB,
     reboot_policy TEXT NOT NULL DEFAULT 'never' CHECK (reboot_policy IN ('never', 'if_required', 'always')),
     batch_id TEXT REFERENCES patch_batches(id) ON DELETE SET NULL,
-    dispatch_deadline TIMESTAMP(3)
+    dispatch_deadline TIMESTAMP(3),
+    run_options JSONB
 );
 
 CREATE INDEX IF NOT EXISTS patch_runs_batch_status

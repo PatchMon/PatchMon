@@ -859,3 +859,24 @@ func TestOnAvailableDispatchWaitHasAFloor(t *testing.T) {
 		t.Errorf("runs %+v, want a %v dispatch wait", runs, policysched.MinDispatchWait)
 	}
 }
+
+func TestScheduledRunsCarryThePolicysRunOptions(t *testing.T) {
+	f := newFixture(t)
+	f.host("opt", "")
+	f.host("plain", "")
+	f.policy("opt", `{"version":1,"schedule":{"trigger":"on_available"},"run_options":{"autoremove":true,"apt_lock_wait_seconds":90}}`, "opt")
+	f.policy("plain", `{"version":1,"schedule":{"trigger":"on_available"}}`, "plain")
+	f.updates("opt", 1, false)
+	f.updates("plain", 1, false)
+	f.sweep(window, "", "")
+	got := map[string]policysched.Run{}
+	for _, r := range f.take() {
+		got[r.HostID] = r
+	}
+	if !strings.Contains(string(got["opt"].RunOptions), `"autoremove":true`) || !strings.Contains(string(got["opt"].RunOptions), `"apt_lock_wait_seconds":90`) {
+		t.Errorf("run options %s", got["opt"].RunOptions)
+	}
+	if got["plain"].RunOptions != nil {
+		t.Errorf("a policy with default options sends none: %s", got["plain"].RunOptions)
+	}
+}

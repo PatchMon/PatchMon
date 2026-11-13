@@ -702,6 +702,7 @@ type Querier interface {
 	// every long run timed_out while it was still working and discard the real
 	// outcome the agent later reports.
 	MarkPatchRunsTimedOut(ctx context.Context, arg MarkPatchRunsTimedOutParams) ([]MarkPatchRunsTimedOutRow, error)
+	MarkRunOptionsIgnored(ctx context.Context, arg MarkRunOptionsIgnoredParams) error
 	MarkSetupCompleted(ctx context.Context) (int64, error)
 	// Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
 	// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,

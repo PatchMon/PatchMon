@@ -29,7 +29,7 @@ func TestParseForWriteAcceptsAFullDocument(t *testing.T) {
 	              "window_start":"02:00","window_minutes":120,"timezone":"Europe/London","scope":"security",
 	              "approval":"approve_first","patch_delay_type":"fixed_time","fixed_time_utc":"03:30"},
 	  "reboot":{"reboot_policy":"if_required","wait_minutes":10},
-	  "run_options":{"autoremove":true,"purge":false,"clean_cache":true,"confold":true,"apt_lock_wait_seconds":120},
+	  "run_options":{"autoremove":true,"purge":false,"clean_cache":true,"apt_lock_wait_seconds":120},
 	  "integrations":{"docker_enabled":true,"compliance_mode":"scheduled","openscap_enabled":true,"docker_bench_enabled":false,"vuln_scanning_enabled":true}}`
 	s, err := policy.ParseForWrite([]byte(doc))
 	if err != nil {

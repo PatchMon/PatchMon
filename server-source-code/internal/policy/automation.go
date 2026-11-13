@@ -122,3 +122,15 @@ func GroupMemberAutomation(ctx context.Context, q *db.Queries, groupID string) (
 	e := Combine(l)
 	return Automation{Schedule: e.Schedule, Reboot: e.Reboot}, nil
 }
+
+// Document is the run_options sent to the agent with a run, or nil when every option is at its default.
+func (o RunOptions) Document() []byte {
+	if !o.Autoremove && !o.Purge && !o.CleanCache && (o.AptLockWaitSeconds == nil || *o.AptLockWaitSeconds == 0) {
+		return nil
+	}
+	b, err := json.Marshal(o)
+	if err != nil {
+		return nil
+	}
+	return b
+}

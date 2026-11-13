@@ -959,6 +959,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	}
 	approveOpts.RebootPolicy = rebootPolicy
 	approveOpts.BatchID = valRun.BatchID
+	approveOpts.RunOptions = valRun.RunOptions
 	switch {
 	case valRun.DispatchDeadline.Valid:
 		deadline := valRun.DispatchDeadline.Time
@@ -1472,6 +1473,7 @@ type fixedRunTiming struct {
 	runID      string
 	claim      *store.PolicyClaim
 	deadline   *time.Time
+	runOptions []byte
 	delay      time.Duration
 	policyName string
 	snapshot   []byte
@@ -1554,6 +1556,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	if origin.fixed != nil {
 		createOpts.PolicyClaim = origin.fixed.claim
 		createOpts.DispatchDeadline = origin.fixed.deadline
+		createOpts.RunOptions = origin.fixed.runOptions
 	}
 
 	var policy *db.PatchPolicy

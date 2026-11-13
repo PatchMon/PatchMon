@@ -237,3 +237,55 @@ func TestTransactionalSUSEIsRefusedForEveryScope(t *testing.T) {
 		t.Errorf("MicroOS patch_all: %v, want a refusal", err)
 	}
 }
+
+func TestPolicyRunsCarryTheirRunOptions(t *testing.T) {
+	f := newPostPatchFixture(t)
+	opts := []byte(`{"autoremove":true,"purge":true,"clean_cache":false,"apt_lock_wait_seconds":null}`)
+	options := func(id string) (string, map[string]any) {
+		var raw, snap []byte
+		if err := f.d.RawQueryRow(f.ctx, `SELECT run_options, policy_snapshot FROM patch_runs WHERE id = $1`, id).Scan(&raw, &snap); err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]any{}
+		_ = json.Unmarshal(snap, &m)
+		return strings.ReplaceAll(string(raw), " ", ""), m
+	}
+	linux := insertBulkTestHost(t, f.d, "apt")
+	id, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: linux, PolicyID: "p1", PolicyName: "N", Trigger: "on_available", RebootPolicy: "never",
+		PendingApproval: true, RunOptions: opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := options(id); !strings.Contains(got, `"autoremove":true`) || !strings.Contains(got, `"purge":true`) {
+		t.Errorf("run_options %s", got)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/patching/runs/"+id+"/approve", nil)
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("id", id)
+	rec := httptest.NewRecorder()
+	f.h.ApproveRun(rec, r.WithContext(context.WithValue(context.WithValue(f.ctx, chi.RouteCtxKey, rc), middleware.UserRoleKey, "superadmin")))
+	var resp struct {
+		PatchRunID string `json:"patch_run_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if got, _ := options(resp.PatchRunID); rec.Code != http.StatusOK || !strings.Contains(got, `"autoremove":true`) {
+		t.Errorf("approved run: %d run_options %s", rec.Code, got)
+	}
+
+	win := f.securityHost("Windows", "Server 2022", "", "2.1.55")
+	id, err = f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: win, PolicyID: "p1", PolicyName: "N", Trigger: "on_available", RebootPolicy: "never", RunOptions: opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, snap := options(id); got != "" || snap["run_options_ignored"] != "not_supported_on_platform" {
+		t.Errorf("Windows run: run_options %q snapshot %v", got, snap)
+	}
+
+	manual := insertBulkTestHost(t, f.d, "apt")
+	trec := httptest.NewRecorder()
+	f.h.Trigger(trec, httptest.NewRequest(http.MethodPost, "/patching/trigger", strings.NewReader(`{"host_id":"`+manual+`","patch_type":"patch_all"}`)).WithContext(f.ctx))
+	var raw []byte
+	if err := f.d.RawQueryRow(f.ctx, `SELECT run_options FROM patch_runs WHERE host_id = $1`, manual).Scan(&raw); err != nil || raw != nil {
+		t.Errorf("manual run_options %s %v", raw, err)
+	}
+}

@@ -1011,6 +1011,12 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return nil
 		}
 	}
+	if len(run.RunOptions) > 0 && !h.registry.Get(p.ApiID).HasCapability(AgentCapabilityPatchRunOptions) {
+		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
+			return err
+		}
+		run.RunOptions = nil
+	}
 	msg, err := json.Marshal(buildRunPatchMessage(p, run, windows, pending))
 	if err != nil {
 		return err
@@ -1109,6 +1115,9 @@ type runPatchTarget struct {
 	ID   string `json:"id"`
 }
 
+// AgentCapabilityPatchRunOptions is what an agent announces when it applies run_options.
+const AgentCapabilityPatchRunOptions = "patch-run-options"
+
 func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows bool, pending []db.PatchRunItem) map[string]interface{} {
 	payload := map[string]interface{}{
 		"type":         "run_patch",
@@ -1125,6 +1134,9 @@ func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows
 		}
 		if p.PatchType == "patch_all" && run != nil && len(run.MacosScope) > 0 {
 			payload["macos_scope"] = json.RawMessage(run.MacosScope)
+		}
+		if run != nil && len(run.RunOptions) > 0 {
+			payload["run_options"] = json.RawMessage(run.RunOptions)
 		}
 		return payload
 	}
