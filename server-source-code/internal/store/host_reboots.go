@@ -40,6 +40,9 @@ var ErrHostHasActiveReboot = errors.New("host already has an active reboot")
 
 const activeRebootIndex = "host_reboots_one_active_per_host"
 
+// RebootsDisabledMessage explains a reboot refused because REBOOTS_ENABLED is false.
+const RebootsDisabledMessage = "Reboots are turned off on this server (REBOOTS_ENABLED is false). An administrator can turn them back on in Settings > Environment or the server environment."
+
 // HostRebootsStore records reboot requests and their outcome.
 type HostRebootsStore struct {
 	db database.DBProvider

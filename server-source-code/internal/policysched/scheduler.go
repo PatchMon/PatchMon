@@ -84,8 +84,10 @@ type Deps struct {
 	CreateRun func(ctx context.Context, run Run) (string, error)
 	// OrgTimezone is the IANA zone used when a schedule sets none.
 	OrgTimezone func(ctx context.Context) string
-	Log         *slog.Logger
-	Now         func() time.Time
+	// RebootsEnabled reads REBOOTS_ENABLED; when it says no, every run is created with reboot_policy never.
+	RebootsEnabled func(ctx context.Context) bool
+	Log            *slog.Logger
+	Now            func() time.Time
 }
 
 // Result counts what one sweep did, for logs and tests.
@@ -182,6 +184,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 	if deps.OrgTimezone != nil {
 		orgTZ = deps.OrgTimezone(ctx)
 	}
+	rebootsOff := deps.RebootsEnabled != nil && !deps.RebootsEnabled(ctx)
 
 	fires := map[fireKey][]target{}
 	var fireOrder []fireKey
@@ -198,6 +201,9 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 		}
 		t := target{row: row, eff: e, run: Run{HostID: row.HostID, ContextHost: contextHost, PolicyID: policyID, PolicyName: policyName,
 			Trigger: e.Schedule.Trigger, RebootPolicy: e.Reboot.RebootPolicy, PendingApproval: e.Schedule.Approval == "approve_first"}}
+		if rebootsOff {
+			t.run.RebootPolicy = store.RebootPolicyNever
+		}
 		switch e.Schedule.Trigger {
 		case "recurring":
 			if onlyHost != "" {

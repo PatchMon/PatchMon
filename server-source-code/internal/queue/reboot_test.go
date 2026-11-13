@@ -199,3 +199,16 @@ func TestRebootHostTaskIDsAreDistinctPerAttempt(t *testing.T) {
 		t.Fatal("each retry needs its own task ID so a running task can enqueue the next")
 	}
 }
+
+func TestRebootDispatchRefusesWhenRebootsAreTurnedOff(t *testing.T) {
+	s, host := rebootFixture(store.RebootSourcePatchRun, false)
+	agents := &fakeAgents{connected: true}
+	h := newTestRebootHandler(s, host, agents, &fakeEnqueuer{})
+	h.enabled = func(context.Context) bool { return false }
+	if err := h.dispatch(context.Background(), nil, RebootHostPayload{RebootID: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.sent || agents.sent != nil || s.endedAs != store.RebootStatusFailed || s.endedMsg != store.RebootsDisabledMessage {
+		t.Fatalf("a reboot queued before REBOOTS_ENABLED went false was sent: sent=%v ended=%q %q", s.sent, s.endedAs, s.endedMsg)
+	}
+}

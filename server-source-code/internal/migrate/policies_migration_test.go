@@ -370,12 +370,16 @@ func TestPolicyPermissionMigration(t *testing.T) {
 	if err := conn.QueryRow(ctx, `SELECT count(*) FROM policy_assignments WHERE policy_id = 'p1'`).Scan(&orphans); err != nil || orphans != 0 {
 		t.Errorf("orphaned assignments left: %d %v", orphans, err)
 	}
-	steps(t, pmmigrate.Open, dbURL, -1)
+	migrateTo(t, pmmigrate.Open, dbURL, 72)
 	var leases *string
 	if err := conn.QueryRow(ctx, `SELECT to_regclass('policy_scheduler_leases')::text`).Scan(&leases); err != nil || leases != nil {
 		t.Errorf("down of 000073 left the scheduler tables: %v %v", leases, err)
 	}
-	steps(t, pmmigrate.Open, dbURL, -1)
+	var rebootsCol *string
+	if err := conn.QueryRow(ctx, `SELECT column_name::text FROM information_schema.columns WHERE table_name = 'settings' AND column_name = 'reboots_enabled'`).Scan(&rebootsCol); err == nil {
+		t.Errorf("down of 000074 left settings.reboots_enabled")
+	}
+	migrateTo(t, pmmigrate.Open, dbURL, 71)
 	var col *string
 	if err := conn.QueryRow(ctx, `SELECT column_name::text FROM information_schema.columns WHERE table_name = 'role_permissions' AND column_name = 'can_manage_policies'`).Scan(&col); err == nil {
 		t.Errorf("down left can_manage_policies")

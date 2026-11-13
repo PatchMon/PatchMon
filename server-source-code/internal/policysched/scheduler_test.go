@@ -519,3 +519,17 @@ func TestSweepCostAtFiveThousandHosts(t *testing.T) {
 		t.Error("on-available runs share the policy's batch")
 	}
 }
+
+func TestRebootsDisabledForcesNever(t *testing.T) {
+	f := newFixture(t)
+	f.host("h1", "")
+	f.policy("reboots", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","timezone":"UTC"},"reboot":{"reboot_policy":"always"}}`, "h1")
+	deps := f.deps(window)
+	deps.RebootsEnabled = func(context.Context) bool { return false }
+	if _, err := policysched.Sweep(f.ctx, f.d, "", "", deps); err != nil {
+		t.Fatal(err)
+	}
+	if runs := f.take(); len(runs) != 1 || runs[0].RebootPolicy != "never" {
+		t.Errorf("runs %+v", runs)
+	}
+}

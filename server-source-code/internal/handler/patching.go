@@ -863,15 +863,47 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		approveOpts = &store.CreateRunOpts{MacOSScope: valRun.MacosScope}
 	}
 
-	// Compute policy and delay.
-	orgTZ := h.resolveOrgTimezone(r.Context())
-	policy, _ := h.patchPolicies.ResolveEffectivePolicy(r.Context(), valRun.HostID)
-	runAt, schedMeta := h.patchPolicies.ComputeRunAtWithMeta(policy, orgTZ)
-	if schedMeta.Err != nil {
-		h.log.Warn("patching: fixed_time_utc parse failed - running immediately",
-			"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
+	var policyID, policyNamePtr *string
+	var policySnap []byte
+	var runAt time.Time
+	var delayMs int64
+	if own, ok := policyRunTiming(valRun.PolicySnapshot); ok {
+		// A run a host policy queued keeps that policy's snapshot and delay, counted from approval.
+		policySnap, policyNamePtr = valRun.PolicySnapshot, valRun.PolicyName
+		runAt = time.Now().Add(own)
+		delayMs = own.Milliseconds()
+	} else {
+		orgTZ := h.resolveOrgTimezone(r.Context())
+		policy, _ := h.patchPolicies.ResolveEffectivePolicy(r.Context(), valRun.HostID)
+		var schedMeta store.ScheduleMeta
+		runAt, schedMeta = h.patchPolicies.ComputeRunAtWithMeta(policy, orgTZ)
+		if schedMeta.Err != nil {
+			h.log.Warn("patching: fixed_time_utc parse failed - running immediately",
+				"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
+		}
+		delayMs = time.Until(runAt).Milliseconds()
+		if policy != nil {
+			policyID = &policy.ID
+			n := policy.Name
+			policyNamePtr = &n
+			// schedule_timezone records the IANA zone actually used to compute run_at, for fixed-time schedules only.
+			snap := map[string]interface{}{
+				"name":             policy.Name,
+				"patch_delay_type": policy.PatchDelayType,
+				"delay_minutes":    policy.DelayMinutes,
+				"fixed_time_utc":   policy.FixedTimeUtc,
+				"timezone":         policy.Timezone,
+			}
+			if policy.PatchDelayType == "fixed_time" {
+				snap["schedule_timezone"] = schedMeta.Timezone
+			}
+			policySnap, _ = json.Marshal(snap)
+		} else {
+			policySnap, _ = json.Marshal(map[string]interface{}{
+				"patch_delay_type": "immediate",
+			})
+		}
 	}
-	delayMs := time.Until(runAt).Milliseconds()
 	if delayMs < 0 {
 		delayMs = 0
 	}
@@ -881,35 +913,6 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if delayMs == 0 {
 		runAt = time.Now()
-	}
-
-	var policyID, policyNamePtr *string
-	var policySnap []byte
-	if policy != nil {
-		policyID = &policy.ID
-		n := policy.Name
-		policyNamePtr = &n
-		// schedule_timezone records the IANA zone actually used to compute
-		// run_at; this is what audit views should display, not the legacy
-		// per-policy timezone column (which is no longer read by the
-		// scheduler and may drift if edited later). Only set for fixed-time
-		// schedules — immediate/delayed runs don't depend on timezone, and
-		// recording "UTC" there would be misleading in audit views.
-		snap := map[string]interface{}{
-			"name":             policy.Name,
-			"patch_delay_type": policy.PatchDelayType,
-			"delay_minutes":    policy.DelayMinutes,
-			"fixed_time_utc":   policy.FixedTimeUtc,
-			"timezone":         policy.Timezone,
-		}
-		if policy.PatchDelayType == "fixed_time" {
-			snap["schedule_timezone"] = schedMeta.Timezone
-		}
-		policySnap, _ = json.Marshal(snap)
-	} else {
-		policySnap, _ = json.Marshal(map[string]interface{}{
-			"patch_delay_type": "immediate",
-		})
 	}
 
 	// Create the new patch run ID and job ID up-front so the task can reference it.
@@ -1006,6 +1009,18 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		"validation_run_id": validationID,
 		"run_at":            runAt.UTC().Format(time.RFC3339),
 	})
+}
+
+// policyRunTiming returns the delay a host policy recorded on its run, and whether the run came from one.
+func policyRunTiming(snapshot []byte) (time.Duration, bool) {
+	var snap struct {
+		Source       string `json:"source"`
+		DelayMinutes int    `json:"delay_minutes"`
+	}
+	if len(snapshot) == 0 || json.Unmarshal(snapshot, &snap) != nil || snap.Source != "policy" {
+		return 0, false
+	}
+	return time.Duration(max(snap.DelayMinutes, 0)) * time.Minute, true
 }
 
 // cancelOrphanedRun terminates a committed run whose task never reached the

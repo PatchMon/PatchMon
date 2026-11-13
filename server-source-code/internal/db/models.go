@@ -979,6 +979,7 @@ type Setting struct {
 	PasswordRequireNumber           *bool            `json:"password_require_number"`
 	PasswordRequireSpecial          *bool            `json:"password_require_special"`
 	EnableHsts                      *bool            `json:"enable_hsts"`
+	RebootsEnabled                  *bool            `json:"reboots_enabled"`
 	JsonBodyLimit                   *string          `json:"json_body_limit"`
 	AgentUpdateBodyLimit            *string          `json:"agent_update_body_limit"`
 	ComplianceBodyLimit             *string          `json:"compliance_body_limit"`

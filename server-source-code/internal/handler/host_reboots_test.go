@@ -457,3 +457,106 @@ func TestTriggerBulkAppendsToBatch(t *testing.T) {
 		t.Fatalf("appending to a finished batch: %d", rec.Code)
 	}
 }
+
+func TestRebootsDisabledBlocksEveryPath(t *testing.T) {
+	d := pgtest.Open(t)
+	mr := miniredis.RunT(t)
+	client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := hostctx.WithDB(context.Background(), d)
+	reboots := store.NewHostRebootsStore(d)
+	settings := store.NewSettingsStore(d)
+	h := NewHostRebootsHandler(reboots, store.NewHostsStore(d), client, nil, slog.Default()).
+		WithAgents(&fakeRebootAgents{connected: true}).WithRebootsEnabled(RebootsEnabledFunc(settings))
+	s, err := settings.GetFirst(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(context.Background(), `UPDATE settings SET reboots_enabled = NULL`) })
+	set := func(v any) {
+		t.Helper()
+		if _, err := d.Exec(ctx, `UPDATE settings SET reboots_enabled = $1 WHERE id = $2`, v, s.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post := func(hostID string) *httptest.ResponseRecorder {
+		rc := chi.NewRouteContext()
+		rc.URLParams.Add("hostId", hostID)
+		r := httptest.NewRequest(http.MethodPost, "/hosts/"+hostID+"/reboot", bytes.NewReader([]byte(`{}`))).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc))
+		rec := httptest.NewRecorder()
+		h.Reboot(rec, r)
+		return rec
+	}
+
+	set(false)
+	host := newAgentHost(t, d)
+	if rec := post(host); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"reboots_disabled"`) {
+		t.Fatalf("manual reboot with REBOOTS_ENABLED false: %d %s", rec.Code, rec.Body.String())
+	}
+	runID := uuid.NewString()
+	if _, err := store.NewPatchRunsStore(d).CreateRun(ctx, runID, host, runID, "patch_all", nil, nil, nil, false, nil, nil, nil, nil, &store.CreateRunOpts{InitialStatus: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	h.AfterPatchRun(ctx, "", mustHost(t, d, host), runID, store.RebootPolicyAlways, true)
+	rows, err := reboots.ListForHost(ctx, host, 5)
+	if err != nil || len(rows) != 1 || rows[0].Status != store.RebootStatusRefused || rows[0].ErrorMessage == nil || *rows[0].ErrorMessage != store.RebootsDisabledMessage {
+		t.Fatalf("post-patch reboot with REBOOTS_ENABLED false: %+v %v", rows, err)
+	}
+
+	set(true)
+	t.Setenv("REBOOTS_ENABLED", "false")
+	if rec := post(newAgentHost(t, d)); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("the environment blocks even when the setting allows: %d", rec.Code)
+	}
+	t.Setenv("REBOOTS_ENABLED", "true")
+	set(false)
+	if RebootsEnabledFunc(settings)(ctx) {
+		t.Fatal("true in the environment must not override false in the context's setting")
+	}
+	set(nil)
+	if rec := post(newAgentHost(t, d)); rec.Code != http.StatusAccepted {
+		t.Fatalf("default allows reboots: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestApprovingAPolicyRunKeepsItsOwnTiming(t *testing.T) {
+	d := pgtest.Open(t)
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client := asynq.NewClient(opt)
+	inspector := asynq.NewInspector(opt)
+	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close() })
+	runs := store.NewPatchRunsStore(d)
+	h := NewPatchingHandler(runs, store.NewPatchPoliciesStore(d), store.NewPatchPolicyAssignmentsStore(d), store.NewPatchPolicyExclusionsStore(d),
+		store.NewHostsStore(d), store.NewSettingsStore(d), &config.Config{}, client, inspector, nil, slog.Default()).WithPermissions(store.NewPermissionsStore(d))
+	ctx := hostctx.WithDB(context.Background(), d)
+	hostID, valID := insertBulkTestHost(t, d, "apt"), uuid.NewString()
+	snap := []byte(`{"source":"policy","policy_id":"p1","name":"Nightly","trigger":"on_available_delay","patch_delay_type":"delayed","delay_minutes":30}`)
+	name := "Nightly"
+	if _, err := runs.CreateRun(ctx, valID, hostID, valID, "patch_all", nil, nil, nil, false, nil, nil, &name, snap,
+		&store.CreateRunOpts{InitialStatus: "pending_approval"}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/patching/runs/"+valID+"/approve", nil)
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("id", valID)
+	rec := httptest.NewRecorder()
+	h.ApproveRun(rec, r.WithContext(context.WithValue(context.WithValue(ctx, chi.RouteCtxKey, rc), middleware.UserRoleKey, "superadmin")))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		PatchRunID string `json:"patch_run_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	run, err := runs.GetByID(ctx, resp.PatchRunID)
+	if err != nil || run == nil {
+		t.Fatal(err)
+	}
+	if run.PolicyID != nil || run.PolicyName == nil || *run.PolicyName != "Nightly" || !strings.Contains(strings.ReplaceAll(string(run.PolicySnapshot), " ", ""), `"source":"policy"`) {
+		t.Errorf("approved run lost the policy snapshot: id=%v name=%v snap=%s", run.PolicyID, run.PolicyName, run.PolicySnapshot)
+	}
+	if wait := time.Until(run.ScheduledAt.Time); !run.ScheduledAt.Valid || wait < 29*time.Minute || wait > 31*time.Minute {
+		t.Errorf("the policy's 30 minute delay must count from approval: %v", run.ScheduledAt)
+	}
+}

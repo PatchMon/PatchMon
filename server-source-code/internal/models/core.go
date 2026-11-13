@@ -191,6 +191,7 @@ type Settings struct {
 	PasswordRequireNumber           *bool      `db:"password_require_number"`
 	PasswordRequireSpecial          *bool      `db:"password_require_special"`
 	EnableHSTS                      *bool      `db:"enable_hsts"`
+	RebootsEnabled                  *bool      `db:"reboots_enabled"`
 	JSONBodyLimit                   *string    `db:"json_body_limit"`
 	AgentUpdateBodyLimit            *string    `db:"agent_update_body_limit"`
 	ComplianceBodyLimit             *string    `db:"compliance_body_limit"`

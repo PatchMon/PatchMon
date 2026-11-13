@@ -204,9 +204,10 @@ func main() {
 	schedPatching := handler.NewPatchingHandler(store.NewPatchRunsStore(schedDB), store.NewPatchPoliciesStore(schedDB),
 		store.NewPatchPolicyAssignmentsStore(schedDB), store.NewPatchPolicyExclusionsStore(schedDB), store.NewHostsStore(schedDB),
 		store.NewSettingsStore(schedDB), cfg, queueClient, queueInspector, notifyEmit, slog)
+	rebootsEnabled := handler.RebootsEnabledFunc(store.NewSettingsStore(schedDB))
 	policySweep := func(ctx context.Context, d *database.DB, contextHost, onlyHost string) error {
 		res, err := policysched.Sweep(ctx, d, contextHost, onlyHost, policysched.Deps{
-			CreateRun: schedPatching.CreatePolicyRun, OrgTimezone: schedPatching.PolicySchedulerOrgTimezone, Log: slog,
+			CreateRun: schedPatching.CreatePolicyRun, OrgTimezone: schedPatching.PolicySchedulerOrgTimezone, RebootsEnabled: rebootsEnabled, Log: slog,
 		})
 		if res.Created > 0 || res.Failures > 0 {
 			slog.Info("policy scheduler", "context", contextHost, "fired", res.Fired, "created", res.Created, "skipped", res.Skipped, "failures", res.Failures)
@@ -230,6 +231,7 @@ func main() {
 		LicenseSweep:                 licSvc.Sweep,
 		LicenseRefresh:               licSvc.RefreshIfDue,
 		PolicySweep:                  policySweep,
+		RebootsEnabled:               rebootsEnabled,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
 			if err != nil || h == nil {

@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS settings (
     password_require_number BOOLEAN,
     password_require_special BOOLEAN,
     enable_hsts BOOLEAN,
+    reboots_enabled BOOLEAN,
     json_body_limit TEXT,
     agent_update_body_limit TEXT,
     compliance_body_limit TEXT,

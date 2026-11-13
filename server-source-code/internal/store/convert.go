@@ -120,6 +120,7 @@ func dbSettingToModel(s db.Setting) models.Settings {
 		PasswordRequireNumber:           s.PasswordRequireNumber,
 		PasswordRequireSpecial:          s.PasswordRequireSpecial,
 		EnableHSTS:                      s.EnableHsts,
+		RebootsEnabled:                  s.RebootsEnabled,
 		JSONBodyLimit:                   s.JsonBodyLimit,
 		AgentUpdateBodyLimit:            s.AgentUpdateBodyLimit,
 		ComplianceBodyLimit:             s.ComplianceBodyLimit,

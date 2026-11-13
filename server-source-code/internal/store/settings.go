@@ -141,6 +141,12 @@ func (s *SettingsStore) UpdateConfigKey(ctx context.Context, settingsID, key str
 			return fmt.Errorf("%s requires a true/false value", key)
 		}
 		arg.EnableHsts = &v
+	case "REBOOTS_ENABLED":
+		v, ok := toBool(value)
+		if !ok {
+			return fmt.Errorf("%s requires a true/false value", key)
+		}
+		arg.RebootsEnabled = &v
 	case "JSON_BODY_LIMIT":
 		v, ok := toStr(value)
 		if !ok {

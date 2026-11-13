@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -51,6 +52,17 @@ type HostRebootsHandler struct {
 	agents  rebootAgentSender
 	notify  *notifications.Emitter
 	log     *slog.Logger
+	enabled func(context.Context) bool
+}
+
+// WithRebootsEnabled makes every reboot path honour REBOOTS_ENABLED for the request's context.
+func (h *HostRebootsHandler) WithRebootsEnabled(f func(context.Context) bool) *HostRebootsHandler {
+	h.enabled = f
+	return h
+}
+
+func (h *HostRebootsHandler) rebootsEnabled(ctx context.Context) bool {
+	return h.enabled == nil || h.enabled(ctx)
 }
 
 // WithAgents lets Cancel reach an agent that is counting down a sent reboot.
@@ -101,6 +113,12 @@ func rebootConflict(msg string) *runRequestError {
 
 // schedule records a reboot for host and queues its dispatch.
 func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, req rebootRequest) (*db.HostReboot, *runRequestError) {
+	if !h.rebootsEnabled(ctx) {
+		return nil, &runRequestError{Status: http.StatusUnprocessableEntity, Body: map[string]interface{}{
+			"error": store.RebootsDisabledMessage,
+			"code":  "reboots_disabled",
+		}}
+	}
 	if len(host.AgentPermissions) == 0 {
 		return nil, &runRequestError{Status: http.StatusUnprocessableEntity, Body: map[string]interface{}{
 			"error": agentUpdateRequiredMsg,
@@ -473,6 +491,24 @@ func (h *HostRebootsHandler) ObserveBoot(ctx context.Context, host *models.Host,
 	}
 }
 
+// RebootsEnabledFunc reads REBOOTS_ENABLED for the context whose database ctx carries. The environment
+// can only block; the context's own setting can block on top of it.
+func RebootsEnabledFunc(settings *store.SettingsStore) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		if !config.EnvRebootsEnabled() {
+			return false
+		}
+		if settings == nil {
+			return true
+		}
+		s, err := settings.GetFirst(ctx)
+		if err != nil || s == nil {
+			return true
+		}
+		return s.RebootsEnabled == nil || *s.RebootsEnabled
+	}
+}
+
 // AfterPatchRun queues the reboot a successful run's reboot_policy asks for.
 func (h *HostRebootsHandler) AfterPatchRun(ctx context.Context, contextHost string, host *models.Host, runID, policy string, rebootRequired bool) {
 	if h == nil || host == nil {
@@ -483,6 +519,8 @@ func (h *HostRebootsHandler) AfterPatchRun(ctx context.Context, contextHost stri
 	}
 	refusal := ""
 	switch {
+	case !h.rebootsEnabled(ctx):
+		refusal = store.RebootsDisabledMessage
 	case len(host.AgentPermissions) == 0:
 		refusal = agentUpdateRequiredMsg
 	case rebootRefusedByHost(host):

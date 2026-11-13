@@ -110,6 +110,7 @@ type RebootHostHandler struct {
 	queue     taskEnqueuer
 	emit      *notifications.Emitter
 	log       *slog.Logger
+	enabled   func(context.Context) bool
 }
 
 // NewRebootHostHandler creates a reboot_host handler.
@@ -164,6 +165,9 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	if host == nil {
 		_, err := h.reboots.End(ctx, r.ID, r.HostID, store.RebootStatusFailed, "Host not found")
 		return err
+	}
+	if h.enabled != nil && !h.enabled(ctx) {
+		return h.fail(ctx, d, p, r, host, store.RebootsDisabledMessage)
 	}
 	if h.registry == nil || !h.registry.IsConnected(host.ApiID) {
 		if r.Source == store.RebootSourceManual && !r.ScheduledAt.Valid {
