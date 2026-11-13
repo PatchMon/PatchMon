@@ -1,6 +1,9 @@
 -- name: GetUserByID :one
 SELECT * FROM users WHERE id = $1;
 
+-- name: GetUserByIDForUpdate :one
+SELECT * FROM users WHERE id = $1 FOR UPDATE;
+
 -- name: GetUserByUsername :one
 SELECT * FROM users WHERE LOWER(username) = LOWER($1);
 
@@ -99,6 +102,18 @@ UPDATE users SET
     updated_at = $5, first_name = $6, last_name = $7,
     theme_preference = $8, color_theme = $9
 WHERE id = $10;
+
+-- name: UpdateUserAdminFields :one
+UPDATE users SET
+    username = COALESCE(sqlc.narg('username')::text, username),
+    email = COALESCE(sqlc.narg('email')::text, email),
+    first_name = COALESCE(sqlc.narg('first_name')::text, first_name),
+    last_name = COALESCE(sqlc.narg('last_name')::text, last_name),
+    role = COALESCE(sqlc.narg('role')::text, role),
+    is_active = COALESCE(sqlc.narg('is_active')::boolean, is_active),
+    updated_at = NOW()
+WHERE id = sqlc.arg('id')
+RETURNING *;
 
 -- name: UpdateUserOidcLink :exec
 UPDATE users SET

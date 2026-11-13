@@ -5728,6 +5728,10 @@ Before a role can be deleted, reassign every user who holds it. Use **Settings â
 
 At least one `superadmin` must always exist. If there are no superadmins at all, at least one `admin` must exist. Create a replacement first (and sign in as them to confirm the login works) before deleting the final one. The same rule applies to deactivating or demoting the last one. If administrator access has been lost entirely, see the operator guide's *Recovering administrator access* section.
 
+#### "User was changed by someone else; reload and try again"
+
+Another administrator changed this user's role or active status while you were editing. Reload the user and make your change again. Changes to other fields made by different administrators are all kept.
+
 #### User's old role is still in effect after I changed it
 
 Changing a role revokes all existing sessions, but the user's browser may still hold an old JWT cookie that hasn't been rejected yet. Ask them to refresh the page or sign out and back in; the server will reject the stale token and redirect them to login.

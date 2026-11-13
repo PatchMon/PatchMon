@@ -549,6 +549,7 @@ type Querier interface {
 	GetUserByDiscordIDOrEmail(ctx context.Context, arg GetUserByDiscordIDOrEmailParams) (User, error)
 	GetUserByEmail(ctx context.Context, lower string) (User, error)
 	GetUserByID(ctx context.Context, id string) (User, error)
+	GetUserByIDForUpdate(ctx context.Context, id string) (User, error)
 	GetUserByOidcSub(ctx context.Context, oidcSub *string) (User, error)
 	// The "$2 != ''" guard mirrors GetUserByDiscordIDOrEmail. Without it an IdP
 	// asserting an empty email participates in the email branch, which is junk
@@ -984,6 +985,7 @@ type Querier interface {
 	UpdateTfaEnabled(ctx context.Context, arg UpdateTfaEnabledParams) error
 	UpdateTfaSecret(ctx context.Context, arg UpdateTfaSecretParams) error
 	UpdateUser(ctx context.Context, arg UpdateUserParams) error
+	UpdateUserAdminFields(ctx context.Context, arg UpdateUserAdminFieldsParams) (User, error)
 	UpdateUserDiscordLink(ctx context.Context, arg UpdateUserDiscordLinkParams) error
 	UpdateUserDiscordProfile(ctx context.Context, arg UpdateUserDiscordProfileParams) error
 	UpdateUserDiscordUnlink(ctx context.Context, id string) error

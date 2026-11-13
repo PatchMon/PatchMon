@@ -426,6 +426,47 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (User, error) {
 	return i, err
 }
 
+const getUserByIDForUpdate = `-- name: GetUserByIDForUpdate :one
+SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetUserByIDForUpdate(ctx context.Context, id string) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByIDForUpdate, id)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.IsActive,
+		&i.LastLogin,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TfaBackupCodes,
+		&i.TfaEnabled,
+		&i.TfaSecret,
+		&i.FirstName,
+		&i.LastName,
+		&i.ThemePreference,
+		&i.ColorTheme,
+		&i.UiPreferences,
+		&i.OidcSub,
+		&i.OidcProvider,
+		&i.AvatarUrl,
+		&i.DiscordID,
+		&i.DiscordUsername,
+		&i.DiscordAvatar,
+		&i.DiscordLinkedAt,
+		&i.NewsletterSubscribed,
+		&i.NewsletterSubscribedAt,
+		&i.TfaEnrolmentRequired,
+		&i.PasswordChangeRequired,
+		&i.PreviousPasswordHash,
+	)
+	return i, err
+}
+
 const getUserByOidcSub = `-- name: GetUserByOidcSub :one
 SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE oidc_sub = $1
 `
@@ -861,6 +902,74 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) error {
 		arg.ID,
 	)
 	return err
+}
+
+const updateUserAdminFields = `-- name: UpdateUserAdminFields :one
+UPDATE users SET
+    username = COALESCE($1::text, username),
+    email = COALESCE($2::text, email),
+    first_name = COALESCE($3::text, first_name),
+    last_name = COALESCE($4::text, last_name),
+    role = COALESCE($5::text, role),
+    is_active = COALESCE($6::boolean, is_active),
+    updated_at = NOW()
+WHERE id = $7
+RETURNING id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash
+`
+
+type UpdateUserAdminFieldsParams struct {
+	Username  *string `json:"username"`
+	Email     *string `json:"email"`
+	FirstName *string `json:"first_name"`
+	LastName  *string `json:"last_name"`
+	Role      *string `json:"role"`
+	IsActive  *bool   `json:"is_active"`
+	ID        string  `json:"id"`
+}
+
+func (q *Queries) UpdateUserAdminFields(ctx context.Context, arg UpdateUserAdminFieldsParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserAdminFields,
+		arg.Username,
+		arg.Email,
+		arg.FirstName,
+		arg.LastName,
+		arg.Role,
+		arg.IsActive,
+		arg.ID,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Email,
+		&i.PasswordHash,
+		&i.Role,
+		&i.IsActive,
+		&i.LastLogin,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TfaBackupCodes,
+		&i.TfaEnabled,
+		&i.TfaSecret,
+		&i.FirstName,
+		&i.LastName,
+		&i.ThemePreference,
+		&i.ColorTheme,
+		&i.UiPreferences,
+		&i.OidcSub,
+		&i.OidcProvider,
+		&i.AvatarUrl,
+		&i.DiscordID,
+		&i.DiscordUsername,
+		&i.DiscordAvatar,
+		&i.DiscordLinkedAt,
+		&i.NewsletterSubscribed,
+		&i.NewsletterSubscribedAt,
+		&i.TfaEnrolmentRequired,
+		&i.PasswordChangeRequired,
+		&i.PreviousPasswordHash,
+	)
+	return i, err
 }
 
 const updateUserDiscordLink = `-- name: UpdateUserDiscordLink :exec

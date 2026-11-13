@@ -297,20 +297,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build update
-	u := *existing
-	if req.Username != nil {
-		u.Username = *req.Username
-	}
-	if req.Email != nil {
-		u.Email = *req.Email
-	}
-	if req.FirstName != nil {
-		u.FirstName = req.FirstName
-	}
-	if req.LastName != nil {
-		u.LastName = req.LastName
-	}
+	ch := store.AdminUserChanges{Username: req.Username, Email: req.Email, FirstName: req.FirstName, LastName: req.LastName}
 	if req.Role != nil {
 		trimmed := strings.TrimSpace(*req.Role)
 		req.Role = &trimmed
@@ -334,7 +321,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusForbidden, "Cannot change the role of a user whose role is equal to or above yours")
 			return
 		}
-		u.Role = *req.Role
+		ch.Role = req.Role
 	}
 	if req.IsActive != nil {
 		currentUserID, _ := r.Context().Value(middleware.UserIDKey).(string)
@@ -342,12 +329,12 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "Cannot deactivate your own account")
 			return
 		}
-		u.IsActive = *req.IsActive
+		ch.IsActive = req.IsActive
 	}
 
 	// Check duplicates
-	username := u.Username
-	email := u.Email
+	username := existing.Username
+	email := existing.Email
 	if req.Username != nil {
 		username = *req.Username
 	}
@@ -360,8 +347,13 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.users.UpdateKeepingAdmin(r.Context(), &u); err != nil {
+	before, after, err := h.users.ApplyAdminEdit(r.Context(), userID, store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive}, ch)
+	if err != nil {
 		switch {
+		case errors.Is(err, store.ErrUserChanged):
+			Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
+		case errors.Is(err, store.ErrUsernameOrEmailTaken):
+			Error(w, http.StatusConflict, "Username or email already exists")
 		case errors.Is(err, store.ErrLastSuperadmin):
 			Error(w, http.StatusBadRequest, "Cannot deactivate or demote the last active superadmin")
 		case errors.Is(err, store.ErrLastAdmin):
@@ -375,7 +367,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Emit user_role_changed event when role actually changed.
-	roleChanged := req.Role != nil && *req.Role != existing.Role
+	roleChanged := before.Role != after.Role
 	if roleChanged {
 		if h.notify != nil {
 			if d := h.db.DB(r.Context()); d != nil {
@@ -384,14 +376,14 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 					Type:          "user_role_changed",
 					Severity:      "warning",
 					Title:         "User Role Changed",
-					Message:       "User " + u.Username + " role changed from " + existing.Role + " to " + *req.Role + ".",
+					Message:       "User " + after.Username + " role changed from " + before.Role + " to " + after.Role + ".",
 					ReferenceType: "user",
-					ReferenceID:   u.ID,
+					ReferenceID:   after.ID,
 					Metadata: map[string]interface{}{
-						"user_id":    u.ID,
-						"username":   u.Username,
-						"old_role":   existing.Role,
-						"new_role":   *req.Role,
+						"user_id":    after.ID,
+						"username":   after.Username,
+						"old_role":   before.Role,
+						"new_role":   after.Role,
 						"changed_by": changedBy,
 					},
 				})
@@ -403,7 +395,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// so the old JWT privileges are immediately invalidated.
 	// Deactivation also revokes MFA trust so that re-activation can't bypass MFA
 	// using a trust row that predates the deactivation window.
-	deactivated := req.IsActive != nil && !*req.IsActive && existing.IsActive
+	deactivated := before.IsActive && !after.IsActive
 	if roleChanged || deactivated {
 		if err := h.sessions.RevokeAllForUser(r.Context(), userID, ""); err != nil && h.log != nil {
 			h.log.Error("failed to revoke sessions after user update", "user_id", userID, "error", err)
@@ -417,7 +409,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "User updated successfully",
-		"user":    userToAdminResponse(&u),
+		"user":    userToAdminResponse(after),
 	})
 }
 

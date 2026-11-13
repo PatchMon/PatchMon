@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
@@ -15,6 +17,10 @@ var (
 	ErrLastSuperadmin = errors.New("change would leave no active superadmin")
 	// ErrLastAdmin means the change would leave no active admin or superadmin.
 	ErrLastAdmin = errors.New("change would leave no active admin")
+	// ErrUserChanged means the user's role or activation changed after the edit was authorised.
+	ErrUserChanged = errors.New("user was changed concurrently")
+	// ErrUsernameOrEmailTaken means another user already has the username or email.
+	ErrUsernameOrEmailTaken = errors.New("username or email already exists")
 )
 
 // SetupCompleted reports whether first-run setup has finished: the install
@@ -69,18 +75,53 @@ func (s *UsersStore) createFirst(ctx context.Context, u *models.User, audit Audi
 	})
 }
 
-// UpdateKeepingAdmin applies Update, refusing with ErrLastSuperadmin or
-// ErrLastAdmin if it removes the install's last active administrator.
-func (s *UsersStore) UpdateKeepingAdmin(ctx context.Context, u *models.User) error {
-	return s.inAdminTx(ctx, func(q *db.Queries) error {
-		before, err := q.GetUserByID(ctx, u.ID)
+// AdminEditExpect is the target's role and activation that an admin edit was authorised against.
+type AdminEditExpect struct {
+	Role     string
+	IsActive bool
+}
+
+// AdminUserChanges holds the columns an admin edit sets; nil fields are left as stored.
+type AdminUserChanges struct {
+	Username  *string
+	Email     *string
+	FirstName *string
+	LastName  *string
+	Role      *string
+	IsActive  *bool
+}
+
+// ApplyAdminEdit writes only the columns in ch to a locked row, returning
+// ErrUserChanged if its role or activation no longer match expect, and
+// ErrLastSuperadmin or ErrLastAdmin if it removes the last active administrator.
+func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect AdminEditExpect, ch AdminUserChanges) (before, after *models.User, err error) {
+	var b, a db.User
+	err = s.inAdminTx(ctx, func(q *db.Queries) error {
+		var err error
+		b, err = q.GetUserByIDForUpdate(ctx, id)
 		if err != nil {
 			return err
 		}
-		if err := q.UpdateUser(ctx, updateUserParams(u)); err != nil {
+		if b.Role != expect.Role || b.IsActive != expect.IsActive {
+			return ErrUserChanged
+		}
+		a, err = q.UpdateUserAdminFields(ctx, db.UpdateUserAdminFieldsParams{
+			Username:  ch.Username,
+			Email:     ch.Email,
+			FirstName: ch.FirstName,
+			LastName:  ch.LastName,
+			Role:      ch.Role,
+			IsActive:  ch.IsActive,
+			ID:        id,
+		})
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return ErrUsernameOrEmailTaken
+			}
 			return err
 		}
-		if before.IsActive && before.Role == "superadmin" && (!u.IsActive || u.Role != "superadmin") {
+		if b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin") {
 			n, err := q.CountSuperadmins(ctx)
 			if err != nil {
 				return err
@@ -89,7 +130,7 @@ func (s *UsersStore) UpdateKeepingAdmin(ctx context.Context, u *models.User) err
 				return ErrLastSuperadmin
 			}
 		}
-		if before.IsActive && isAdminRole(before.Role) && (!u.IsActive || !isAdminRole(u.Role)) {
+		if b.IsActive && isAdminRole(b.Role) && (!a.IsActive || !isAdminRole(a.Role)) {
 			n, err := q.CountAdmins(ctx)
 			if err != nil {
 				return err
@@ -100,10 +141,15 @@ func (s *UsersStore) UpdateKeepingAdmin(ctx context.Context, u *models.User) err
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	bm, am := dbUserToModel(b), dbUserToModel(a)
+	return &bm, &am, nil
 }
 
 // DeleteKeepingAdmin deletes a user, refusing with ErrLastSuperadmin or
-// ErrLastAdmin under the same lock as UpdateKeepingAdmin.
+// ErrLastAdmin under the same lock as ApplyAdminEdit.
 func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string) error {
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
 		target, err := q.GetUserByID(ctx, id)
