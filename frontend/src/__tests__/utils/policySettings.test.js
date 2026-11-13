@@ -368,6 +368,18 @@ describe("updateBody", () => {
 		});
 	});
 
+	it("sends the Default policy's stored description as it is, empty or null", () => {
+		for (const description of ["", null]) {
+			expect(
+				updateBody({ is_default: true, name: "Default", description }, form)
+					.description,
+			).toBe(description);
+		}
+		expect(
+			updateBody({ is_default: true, name: "Default" }, form).description,
+		).toBeNull();
+	});
+
 	it("sends the form for any other policy", () => {
 		expect(updateBody({ is_default: false, name: "Old" }, form)).toEqual({
 			name: "Renamed",

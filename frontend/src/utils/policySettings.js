@@ -299,7 +299,7 @@ export const updateBody = (policy, form, inherited) => {
 	if (policy?.is_default) {
 		return {
 			name: policy.name,
-			description: policy.description || undefined,
+			description: policy.description ?? null,
 			settings,
 		};
 	}
