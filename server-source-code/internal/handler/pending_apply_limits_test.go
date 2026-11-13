@@ -1,0 +1,385 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/gorilla/websocket"
+	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
+)
+
+type stallConn struct {
+	net.Conn
+	writes *stallStats
+	mu     sync.Mutex
+	dl     time.Time
+	done   chan struct{}
+	ready  atomic.Bool
+}
+
+type stallStats struct {
+	inFlight, peak, total atomic.Int64
+}
+
+func (c *stallConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.dl = t
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *stallConn) Write(b []byte) (int, error) {
+	if !c.ready.Load() {
+		return c.Conn.Write(b)
+	}
+	n := c.writes.inFlight.Add(1)
+	defer c.writes.inFlight.Add(-1)
+	c.writes.total.Add(1)
+	for p := c.writes.peak.Load(); n > p && !c.writes.peak.CompareAndSwap(p, n); p = c.writes.peak.Load() {
+	}
+	c.mu.Lock()
+	dl := c.dl
+	c.mu.Unlock()
+	wait := time.After(time.Until(dl))
+	if dl.IsZero() {
+		wait = nil
+	}
+	select {
+	case <-wait:
+	case <-c.done:
+	}
+	return 0, os.ErrDeadlineExceeded
+}
+
+func stalledAgents(t *testing.T, f *applyFixture, ids []string) *stallStats {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil); err == nil {
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}))
+	t.Cleanup(srv.Close)
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	stats := &stallStats{}
+	for _, id := range ids {
+		var sc *stallConn
+		d := websocket.Dialer{NetDialContext: func(ctx context.Context, n, a string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, n, a)
+			if err != nil {
+				return nil, err
+			}
+			sc = &stallConn{Conn: c, writes: stats, done: done}
+			return sc, nil
+		}}
+		conn, _, err := d.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc.ready.Store(true)
+		f.reg.Register("api-"+id, false, "")
+		f.reg.SetConnection("api-"+id, conn)
+	}
+	return stats
+}
+
+func withShortApplyTimes(t *testing.T, send, bulk, task time.Duration) {
+	t.Helper()
+	s, b, k := applySendTimeout, bulkApplyBudget, taskApplyBudget
+	applySendTimeout, bulkApplyBudget, taskApplyBudget = send, bulk, task
+	t.Cleanup(func() { applySendTimeout, bulkApplyBudget, taskApplyBudget = s, b, k })
+}
+
+func applyFixtureWithRedis(t *testing.T, n int) (*applyFixture, *miniredis.Miniredis, []string) {
+	t.Helper()
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	f.ctx = hostctx.WithRedis(f.ctx, rdb)
+	on := true
+	var ids []string
+	for i := range n {
+		id := fmt.Sprintf("s%03d", i)
+		f.host(id)
+		f.pend(id, store.PendingConfigFields{DockerEnabled: &on})
+		ids = append(ids, id)
+	}
+	return f, mr, ids
+}
+
+func TestBulkApplyWithStalledAgentsQueuesEachHostOnceAndCapsSends(t *testing.T) {
+	withShortApplyTimes(t, 200*time.Millisecond, 500*time.Millisecond, time.Second)
+	f, mr, ids := applyFixtureWithRedis(t, 60)
+	stats := stalledAgents(t, f, ids)
+	q := &recordingApplyQueue{}
+	f.h.WithApplyQueue(q)
+	b, _ := json.Marshal(map[string]any{"host_ids": ids})
+
+	var wg sync.WaitGroup
+	results := make([]BulkApplyResult, 10)
+	for i := range results {
+		wg.Go(func() {
+			rec := f.post(f.h.BulkApplyPending, string(b))
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &results[i]) != nil {
+				t.Errorf("request %d: %d %s", i, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	wg.Wait()
+	if p := stats.peak.Load(); p > maxContextSends {
+		t.Errorf("at most %d sends at once in a context, saw %d", maxContextSends, p)
+	}
+	seen := map[string]int{}
+	for _, id := range q.hosts {
+		if seen[id]++; seen[id] > 1 {
+			t.Errorf("host %s handed to the queue %d times", id, seen[id])
+		}
+	}
+	if len(q.hosts) == 0 {
+		t.Fatal("hosts past the budget go to the queue")
+	}
+	for _, r := range results {
+		if r.Sent+r.Queued+r.Failed+r.Deferred+r.NothingPending != len(ids) {
+			t.Errorf("every host is accounted for: %+v", r)
+		}
+	}
+	for _, id := range q.hosts {
+		if !mr.Exists(applyMarkKey(f.ctx, id)) {
+			t.Errorf("queued host %s carries its mark", id)
+		}
+	}
+
+	timedOut := 0
+	for _, id := range ids {
+		if mr.Exists(applyBackoffKey(f.ctx, id)) {
+			timedOut++
+		}
+	}
+	if timedOut == 0 || int64(timedOut) > stats.total.Load() {
+		t.Errorf("every timed-out send backs its host off: %d marked, %d sends", timedOut, stats.total.Load())
+	}
+	before := stats.total.Load()
+	f.h.WithApplyQueue(nil)
+	res, _ := f.h.applyPendingFor(f.ctx, ids, bulkApplyOpts{budget: 0})
+	if stats.total.Load()-before > int64(len(ids)-timedOut) {
+		t.Errorf("backed-off hosts are not sent to again: %d new sends", stats.total.Load()-before)
+	}
+	if res.Queued < timedOut {
+		t.Errorf("backed-off hosts wait for their next check-in: %+v", res)
+	}
+}
+
+func TestQueuedApplyTaskStopsSendingAtItsBudget(t *testing.T) {
+	withShortApplyTimes(t, 300*time.Millisecond, time.Second, 700*time.Millisecond)
+	f, mr, ids := applyFixtureWithRedis(t, 80)
+	stats := stalledAgents(t, f, ids)
+	claimed, already := claimApplyMarks(f.ctx, ids)
+	if len(claimed) != len(ids) || already != 0 {
+		t.Fatalf("claim %d %d", len(claimed), already)
+	}
+	start := time.Now()
+	if err := f.h.RunPendingApply(f.ctx, queue.PendingApplyPayload{HostIDs: ids, JobID: "j"}); err != nil {
+		t.Fatal(err)
+	}
+	if el := time.Since(start); el > taskApplyBudget+applySendTimeout+500*time.Millisecond {
+		t.Errorf("the task took %v, past its budget", el)
+	}
+	if stats.total.Load() >= int64(len(ids)) {
+		t.Errorf("hosts past the budget are not sent to: %d sends", stats.total.Load())
+	}
+	requested := f.count(`SELECT count(*) FROM host_pending_config WHERE apply_requested_at IS NOT NULL`)
+	if requested != len(ids) {
+		t.Errorf("every host not delivered waits for its next check-in: %d of %d", requested, len(ids))
+	}
+	for _, id := range ids {
+		if mr.Exists(applyMarkKey(f.ctx, id)) {
+			t.Fatalf("the task clears host %s's queued mark", id)
+		}
+	}
+	if contextSendsHeld() != 0 {
+		t.Errorf("send slots left held: %d", contextSendsHeld())
+	}
+}
+
+func TestPolicyApplyDoesNotQueueAHostTwice(t *testing.T) {
+	f, mr, ids := applyFixtureWithRedis(t, 3)
+	q := &recordingApplyQueue{}
+	f.h.WithApplyQueue(q)
+	var resp struct {
+		Hosts         int `json:"hosts"`
+		HostsEnqueued int `json:"hosts_enqueued"`
+		Already       int `json:"hosts_already_queued"`
+	}
+	rec := f.post(f.h.PolicyApplyPending, "", "policyId", "policy-default")
+	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp.HostsEnqueued != 3 || resp.Already != 0 {
+		t.Fatalf("first apply: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = f.post(f.h.PolicyApplyPending, "", "policyId", "policy-default")
+	if json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp.Hosts != 3 || resp.HostsEnqueued != 0 || resp.Already != 3 || len(q.hosts) != 3 {
+		t.Fatalf("a second apply leaves queued hosts alone: %d %s, queued %v", rec.Code, rec.Body.String(), q.hosts)
+	}
+	mr.Del(applyMarkKey(f.ctx, ids[0]))
+	rec = f.post(f.h.PolicyApplyPending, "", "policyId", "policy-default")
+	if json.Unmarshal(rec.Body.Bytes(), &resp) != nil || resp.HostsEnqueued != 1 || resp.Already != 2 {
+		t.Errorf("a host whose task took it is queued again: %s", rec.Body.String())
+	}
+}
+
+func TestSendSlotsBoundPerContext(t *testing.T) {
+	a := hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: "a.example"})
+	b := hostctx.WithEntry(context.Background(), &hostctx.Entry{Host: "b.example"})
+	var held []func()
+	for range maxContextSends {
+		release, ok := acquireSendSlot(a, time.Time{})
+		if !ok {
+			t.Fatal("slot refused under the cap")
+		}
+		held = append(held, release)
+	}
+	if _, ok := acquireSendSlot(a, time.Now().Add(50*time.Millisecond)); ok {
+		t.Error("a ninth send in one context waits")
+	}
+	if release, ok := acquireSendSlot(b, time.Now().Add(50*time.Millisecond)); !ok {
+		t.Error("another context has its own slots")
+	} else {
+		release()
+	}
+	for _, r := range held {
+		r()
+	}
+	if contextSendsHeld() != 0 {
+		t.Errorf("entries left: %d", contextSendsHeld())
+	}
+}
+
+func TestBulkScheduledRebootStaggersEachHostWithinThirtyDays(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	mr := miniredis.RunT(t)
+	client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := hostctx.WithDB(context.Background(), d)
+	t.Setenv("REBOOTS_ENABLED", "true")
+	h := NewHostRebootsHandler(store.NewHostRebootsStore(d), store.NewHostsStore(d), client, nil, slog.Default()).WithAgents(&fakeRebootAgents{connected: true})
+	var ids []string
+	for range 3 {
+		ids = append(ids, `"`+newAgentHost(t, d)+`"`)
+	}
+	post := func(at time.Time, stagger int) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"host_ids":[%s],"scheduled_at":"%s","stagger_seconds":%d}`, strings.Join(ids, ","), at.UTC().Format(time.RFC3339), stagger)
+		h.BulkReboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx))
+		return rec
+	}
+	if rec := post(time.Now().Add(30*24*time.Hour-time.Hour), 3600); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "scheduled_at_too_far") {
+		t.Fatalf("the last staggered reboot past 30 days is refused: %d %s", rec.Code, rec.Body.String())
+	}
+	at := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	if rec := post(at, 600); rec.Code != http.StatusOK || strings.Count(rec.Body.String(), "reboot_id") != 3 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	rows, err := d.Raw(context.Background(), `SELECT scheduled_at FROM host_reboots ORDER BY scheduled_at`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []time.Time
+	for rows.Next() {
+		var ts time.Time
+		if err := rows.Scan(&ts); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, ts)
+	}
+	if len(got) != 3 {
+		t.Fatalf("rows %v", got)
+	}
+	for i, ts := range got {
+		if want := at.Add(time.Duration(i*600) * time.Second); !ts.Equal(want) {
+			t.Errorf("reboot %d scheduled_at %s, want %s", i, ts.UTC(), want.UTC())
+		}
+	}
+}
+
+type failingChunkQueue struct {
+	mu    sync.Mutex
+	calls int
+	hosts []string
+}
+
+func (q *failingChunkQueue) EnqueueContext(_ context.Context, t *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.calls++; q.calls > 1 {
+		return nil, fmt.Errorf("queue down")
+	}
+	var p queue.PendingApplyPayload
+	_ = json.Unmarshal(t.Payload(), &p)
+	q.hosts = append(q.hosts, p.HostIDs...)
+	return &asynq.TaskInfo{}, nil
+}
+
+func TestBulkApplyCountsOnlyTheUnqueuedChunkAsFailed(t *testing.T) {
+	withShortApplyTimes(t, time.Second, time.Nanosecond, time.Second)
+	f, mr, _ := applyFixtureWithRedis(t, 0)
+	n := queue.PendingApplyChunk + 20
+	if _, err := f.d.Exec(context.Background(), `INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
+		SELECT 'b'||lpad(i::TEXT, 4, '0'), 'b'||i, 'linux', '1', NOW(), 'api-b'||i, 'k'||i FROM generate_series(1,$1::INT) i`, n); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i := 1; i <= n; i++ {
+		ids = append(ids, fmt.Sprintf("b%04d", i))
+	}
+	q := &failingChunkQueue{}
+	f.h.WithApplyQueue(q)
+	b, _ := json.Marshal(map[string]any{"host_ids": ids})
+	rec := f.post(f.h.BulkApplyPending, string(b))
+	var res BulkApplyResult
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &res) != nil {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if len(q.hosts) != queue.PendingApplyChunk || res.Deferred != queue.PendingApplyChunk || res.Failed != n-queue.PendingApplyChunk {
+		t.Fatalf("only the chunk that failed to queue counts as failed: queued %d, %+v", len(q.hosts), res)
+	}
+	if len(res.HostIDs[applyFailed]) > bulkApplyListLimit || len(res.HostIDs[applyDeferred]) > bulkApplyListLimit {
+		t.Errorf("host lists stay capped: %d failed, %d deferred", len(res.HostIDs[applyFailed]), len(res.HostIDs[applyDeferred]))
+	}
+	for _, id := range q.hosts[:3] {
+		if !mr.Exists(applyMarkKey(f.ctx, id)) {
+			t.Errorf("queued host %s keeps its mark", id)
+		}
+	}
+	if mr.Exists(applyMarkKey(f.ctx, ids[n-1])) {
+		t.Error("a host whose chunk was not queued loses its mark")
+	}
+}
+
+func TestContextSendCapLeavesPoolConnections(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	want := max(1, min(maxContextSends, d.MaxConns()-2))
+	if got := contextSendCap(ctx); got != want {
+		t.Errorf("cap %d for a pool of %d, want %d", got, d.MaxConns(), want)
+	}
+	if got := contextSendCap(context.Background()); got != maxContextSends {
+		t.Errorf("no database: %d", got)
+	}
+}

@@ -168,10 +168,13 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 		return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Failed to record the reboot"}}
 	}
 	wait := req.processIn
+	var dueAt time.Time
 	if req.scheduledAt != nil {
 		wait += time.Until(*req.scheduledAt)
+	} else if wait > 0 {
+		dueAt = row.CreatedAt.Time.Add(wait)
 	}
-	if err := h.enqueue(row, host, req.contextHost, wait); err != nil {
+	if err := h.enqueue(row, host, req.contextHost, wait, dueAt); err != nil {
 		h.log.Error("reboot: enqueue failed", "reboot_id", row.ID, "error", err)
 		if _, endErr := h.reboots.End(ctx, row.ID, host.ID, store.RebootStatusFailed, "The reboot could not be queued"); endErr != nil {
 			h.log.Error("reboot: failed to mark unqueued reboot failed", "reboot_id", row.ID, "error", endErr)
@@ -181,11 +184,15 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 	return row, nil
 }
 
-func (h *HostRebootsHandler) enqueue(row *db.HostReboot, host *models.Host, contextHost string, wait time.Duration) error {
+func (h *HostRebootsHandler) enqueue(row *db.HostReboot, host *models.Host, contextHost string, wait time.Duration, dueAt time.Time) error {
 	if h.queue == nil {
 		return errors.New("queue client not configured")
 	}
-	task, err := queue.NewRebootHostTask(queue.RebootHostPayload{Host: contextHost, HostID: host.ID, ApiID: host.ApiID, RebootID: row.ID})
+	p := queue.RebootHostPayload{Host: contextHost, HostID: host.ID, ApiID: host.ApiID, RebootID: row.ID}
+	if !dueAt.IsZero() {
+		p.DueAt = dueAt.Unix()
+	}
+	task, err := queue.NewRebootHostTask(p)
 	if err != nil {
 		return err
 	}
@@ -374,6 +381,10 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if scheduledAt != nil && scheduledAt.Add(time.Duration((len(ids)-1)*stagger)*time.Second).After(time.Now().Add(maxRebootScheduleAhead)) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "scheduled_at plus the stagger for every host must be within 30 days", "code": "scheduled_at_too_far"})
+		return
+	}
 	hosts, err := h.hosts.GetByIDs(r.Context(), ids)
 	if err != nil {
 		h.log.Error("bulk reboot: host lookup failed", "error", err)
@@ -394,17 +405,15 @@ func (h *HostRebootsHandler) BulkReboot(w http.ResponseWriter, r *http.Request) 
 			skipped = append(skipped, map[string]string{"host_id": id, "reason": "Host not found"})
 			continue
 		}
-		row, reqErr := h.schedule(r.Context(), host, rebootRequest{
-			contextHost: contextHost,
-			source:      store.RebootSourceManual,
-			requestedBy: userID,
-			delay:       delay,
-			processIn:   time.Duration(len(created)*stagger) * time.Second,
-			reason:      reason,
-			scheduledAt: scheduledAt,
-		})
+		offset := time.Duration(len(created)*stagger) * time.Second
+		req := rebootRequest{contextHost: contextHost, source: store.RebootSourceManual, requestedBy: userID, delay: delay, processIn: offset, reason: reason}
+		if scheduledAt != nil {
+			at := scheduledAt.Add(offset)
+			req.scheduledAt, req.processIn = &at, 0
+		}
+		row, reqErr := h.schedule(r.Context(), host, req)
 		if reqErr != nil {
-			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(reqErr)})
+			skipped = append(skipped, rebootSkip(id, reqErr))
 			continue
 		}
 		created = append(created, map[string]string{"host_id": id, "reboot_id": row.ID})
@@ -515,6 +524,8 @@ func (h *HostRebootsHandler) requestAgentCancel(w http.ResponseWriter, r *http.R
 	}
 	if err := h.reboots.MarkCancelRequested(r.Context(), row.ID); err != nil {
 		h.log.Warn("reboot: could not record the cancel request", "reboot_id", row.ID, "error", err)
+	} else if fresh, err := h.reboots.Get(r.Context(), row.ID); err == nil && fresh != nil {
+		row = fresh
 	}
 	JSON(w, http.StatusAccepted, map[string]interface{}{"reboot": rebootToResponse(row), "cancel_requested": true})
 }
@@ -668,6 +679,17 @@ func truncateRebootError(s string) string {
 	return s
 }
 
+// rebootSkip is a bulk reboot's skipped entry, with the refusal's code, reason and fix when it has them.
+func rebootSkip(hostID string, e *runRequestError) map[string]string {
+	out := map[string]string{"host_id": hostID, "reason": runRequestErrorMessage(e)}
+	for _, k := range []string{"code", "reboot_unavailable_reason", "reboot_unavailable_fix"} {
+		if v, ok := e.Body[k].(string); ok && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func runRequestErrorMessage(e *runRequestError) string {
 	if e == nil {
 		return ""
@@ -715,7 +737,7 @@ func rebootToResponse(r *db.HostReboot) map[string]interface{} {
 		"boot_time_after":  pgtime.PtrTz(r.BootTimeAfter),
 		"error_message":    r.ErrorMessage,
 		"reason":           r.Reason,
-		"cancel_requested": r.CancelRequestedAt.Valid,
+		"cancel_requested": r.CancelRequestedAt.Valid && (r.Status == store.RebootStatusSent || r.Status == store.RebootStatusRebooting),
 		"created_at":       pgTimeToISOPtr(r.CreatedAt),
 		"updated_at":       pgTimeToISOPtr(r.UpdatedAt),
 	}

@@ -13,14 +13,17 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func TestParseRebootReason(t *testing.T) {
@@ -435,8 +438,8 @@ func TestBulkRebootsCanBeScheduledAndCancelsAreRemembered(t *testing.T) {
 		t.Fatalf("a scheduled bulk reboot: %d %s", code, body)
 	}
 	rows, err := reboots.ListForHost(ctx, b, 1)
-	if err != nil || len(rows) != 1 || !rows[0].ScheduledAt.Valid || !rows[0].ScheduledAt.Time.Equal(at) {
-		t.Fatalf("each host gets the scheduled time: %+v %v", rows, err)
+	if err != nil || len(rows) != 1 || !rows[0].ScheduledAt.Valid || !rows[0].ScheduledAt.Time.Equal(at.Add(time.Minute)) {
+		t.Fatalf("each host gets its own staggered time: %+v %v", rows, err)
 	}
 
 	c := newAgentHost(t, d)
@@ -457,5 +460,63 @@ func TestBulkRebootsCanBeScheduledAndCancelsAreRemembered(t *testing.T) {
 	items, _, err := store.NewAgentActivityStore(d).List(ctx, store.ListAgentActivityParams{HostID: c, Types: []string{"reboot"}})
 	if err != nil || len(items) != 1 || items[0].Reboot == nil || !items[0].Reboot.CancelRequested {
 		t.Fatalf("Agent Activity remembers the cancel request: %+v %v", items, err)
+	}
+}
+
+func TestRebootResponseShowsCancelRequestedOnlyWhileCancellable(t *testing.T) {
+	at := pgtype.Timestamptz{Time: time.Now(), Valid: true}
+	for status, want := range map[string]bool{store.RebootStatusSent: true, store.RebootStatusRebooting: true, store.RebootStatusQueued: false, "completed": false, "cancelled": false} {
+		if got := rebootToResponse(&db.HostReboot{Status: status, CancelRequestedAt: at})["cancel_requested"]; got != want {
+			t.Errorf("%s: cancel_requested %v", status, got)
+		}
+	}
+}
+
+func TestBulkRebootSkipsCarryTheRefusalAndStaggerSetsDueAt(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client := asynq.NewClient(opt)
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := hostctx.WithDB(context.Background(), d)
+	t.Setenv("REBOOTS_ENABLED", "true")
+	h := NewHostRebootsHandler(store.NewHostRebootsStore(d), store.NewHostsStore(d), client, nil, slog.Default()).WithAgents(&fakeRebootAgents{connected: true})
+	a, b := newAgentHost(t, d), newAgentHost(t, d)
+	if _, err := d.Exec(context.Background(), `UPDATE hosts SET agent_permissions = '{"mode":"full","allow_reboot":false}' WHERE id = $1`, b); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.BulkReboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"host_ids":["`+a+`","`+b+`"],"stagger_seconds":600}`)).WithContext(ctx))
+	var resp struct {
+		Created []map[string]string `json:"created"`
+		Skipped []map[string]string `json:"skipped"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || len(resp.Created) != 1 || len(resp.Skipped) != 1 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if s := resp.Skipped[0]; s["code"] != "reboot_not_permitted" || s["reboot_unavailable_reason"] != RebootUnavailablePolicyForbids || s["reboot_unavailable_fix"] == "" {
+		t.Errorf("a skipped host carries the refusal: %v", s)
+	}
+
+	c0, c := newAgentHost(t, d), newAgentHost(t, d)
+	rec = httptest.NewRecorder()
+	h.BulkReboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"host_ids":["`+c0+`","`+c+`"],"stagger_seconds":600}`)).WithContext(ctx))
+	tasks, err := asynq.NewInspector(opt).ListScheduledTasks(queue.QueuePatching, asynq.PageSize(50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ti := range tasks {
+		var p queue.RebootHostPayload
+		_ = json.Unmarshal(ti.Payload, &p)
+		if p.HostID == c {
+			found = true
+			if due := time.Unix(p.DueAt, 0); time.Until(due) < 590*time.Second || time.Until(due) > 610*time.Second {
+				t.Errorf("a staggered reboot is due at its own time: %v", due)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("the staggered reboot is scheduled: %d tasks", len(tasks))
 	}
 }

@@ -168,6 +168,7 @@ type Querier interface {
 	// that just finished and has no reboot row yet, and a queued post-patch reboot until it ends or expires (24 h).
 	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
 	CountCoordinationRules(ctx context.Context) (int32, error)
+	CountDefaultPolicyGovernedHosts(ctx context.Context) (CountDefaultPolicyGovernedHostsRow, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
 	CountDockerHosts(ctx context.Context) (int32, error)
@@ -190,7 +191,7 @@ type Querier interface {
 	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
 	// see the design notes before changing it.
 	CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error)
-	CountPolicyGovernedHosts(ctx context.Context, arg CountPolicyGovernedHostsParams) (CountPolicyGovernedHostsRow, error)
+	CountPolicyGovernedHosts(ctx context.Context, policyID string) (CountPolicyGovernedHostsRow, error)
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
 	CountRolloutEvents(ctx context.Context, rolloutID string) (int32, error)
@@ -640,6 +641,8 @@ type Querier interface {
 	ListCoordinationRulesForHost(ctx context.Context, hostID string) ([]ListCoordinationRulesForHostRow, error)
 	ListCveAffected(ctx context.Context, cveID string) ([]ListCveAffectedRow, error)
 	ListDashboardPreferencesByUserID(ctx context.Context, userID string) ([]DashboardPreference, error)
+	// The hosts no non-default policy reaches, which the default policy governs.
+	ListDefaultPolicyGovernedHosts(ctx context.Context, arg ListDefaultPolicyGovernedHostsParams) ([]ListDefaultPolicyGovernedHostsRow, error)
 	ListDockerHostAPIIDs(ctx context.Context) ([]ListDockerHostAPIIDsRow, error)
 	ListDockerHostsPaginated(ctx context.Context, arg ListDockerHostsPaginatedParams) ([]ListDockerHostsPaginatedRow, error)
 	ListDockerImageChecksByHost(ctx context.Context, hostID string) ([]ListDockerImageChecksByHostRow, error)
@@ -707,7 +710,7 @@ type Querier interface {
 	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
 	// A claim older than stale_seconds (by the DB clock) whose run was never created was left by a sweep that died.
 	ListPolicyFireCoveredHosts(ctx context.Context, arg ListPolicyFireCoveredHostsParams) ([]string, error)
-	// The hosts a policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+	// The hosts a non-default policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 	ListPolicyGovernedHosts(ctx context.Context, arg ListPolicyGovernedHostsParams) ([]ListPolicyGovernedHostsRow, error)
 	ListPolicyIDsWithRings(ctx context.Context) ([]string, error)
 	ListPolicyRings(ctx context.Context, policyID string) ([]ListPolicyRingsRow, error)

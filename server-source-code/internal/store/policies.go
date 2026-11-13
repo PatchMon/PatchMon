@@ -109,13 +109,32 @@ type GovernedHosts struct {
 // policy wins) and how many of them have pending config, and how many of those an Apply already covers.
 func (s *PoliciesStore) PolicyGovernedHosts(ctx context.Context, p *db.Policy, limit, offset int32) (*GovernedHosts, error) {
 	q := s.db.DB(ctx).Queries
-	counts, err := q.CountPolicyGovernedHosts(ctx, db.CountPolicyGovernedHostsParams{IsDefault: p.IsDefault, PolicyID: p.ID})
+	out := &GovernedHosts{}
+	if p.IsDefault {
+		counts, err := q.CountDefaultPolicyGovernedHosts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out.Total, out.Pending, out.Requested = counts.Hosts, counts.Pending, counts.Requested
+		if limit > 0 {
+			rows, err := q.ListDefaultPolicyGovernedHosts(ctx, db.ListDefaultPolicyGovernedHostsParams{Lim: limit, Off: offset})
+			if err != nil {
+				return nil, err
+			}
+			out.Hosts = make([]db.ListPolicyGovernedHostsRow, len(rows))
+			for i, r := range rows {
+				out.Hosts[i] = db.ListPolicyGovernedHostsRow{ID: r.ID, FriendlyName: r.FriendlyName}
+			}
+		}
+		return out, nil
+	}
+	counts, err := q.CountPolicyGovernedHosts(ctx, p.ID)
 	if err != nil {
 		return nil, err
 	}
-	out := &GovernedHosts{Total: counts.Hosts, Pending: counts.Pending, Requested: counts.Requested}
+	out.Total, out.Pending, out.Requested = counts.Hosts, counts.Pending, counts.Requested
 	if limit > 0 {
-		if out.Hosts, err = q.ListPolicyGovernedHosts(ctx, db.ListPolicyGovernedHostsParams{IsDefault: p.IsDefault, PolicyID: p.ID, Lim: limit, Off: offset}); err != nil {
+		if out.Hosts, err = q.ListPolicyGovernedHosts(ctx, db.ListPolicyGovernedHostsParams{PolicyID: p.ID, Lim: limit, Off: offset}); err != nil {
 			return nil, err
 		}
 	}

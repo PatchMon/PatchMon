@@ -579,7 +579,7 @@ func TestABulkApplyThatRunsOutOfTimeHandsTheRestToTheQueue(t *testing.T) {
 		t.Errorf("the response keeps its counts and adds deferred: %s", rec.Body.String())
 	}
 	bulkApplyBudget = saved
-	if res := f.h.ApplyPendingFor(context.Background(), q.hosts); res.Queued != len(q.hosts) || res.Deferred != 0 {
+	if res, _ := f.h.applyPendingFor(context.Background(), q.hosts, bulkApplyOpts{fromTask: true}); res.Queued != len(q.hosts) || res.Deferred != 0 {
 		t.Errorf("the queued task applies them with no budget: %+v", res)
 	}
 }

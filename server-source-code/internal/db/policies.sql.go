@@ -115,6 +115,37 @@ func (q *Queries) ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicy
 	return holder, err
 }
 
+const countDefaultPolicyGovernedHosts = `-- name: CountDefaultPolicyGovernedHosts :one
+WITH governed AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE NOT EXISTS (
+        SELECT 1 FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+        WHERE pa.target_type = 'host' AND pa.target_id = h.id AND NOT p.is_default)
+    AND NOT EXISTS (
+        SELECT 1 FROM host_group_memberships m
+        JOIN policy_assignments pa ON pa.target_type = 'group' AND pa.target_id = m.host_group_id
+        JOIN policies p ON p.id = pa.policy_id
+        WHERE m.host_id = h.id AND NOT p.is_default)
+)
+SELECT count(*)::INTEGER AS hosts,
+       count(pc.host_id)::INTEGER AS pending,
+       count(pc.apply_requested_at)::INTEGER AS requested
+FROM governed LEFT JOIN host_pending_config pc ON pc.host_id = governed.id
+`
+
+type CountDefaultPolicyGovernedHostsRow struct {
+	Hosts     int32 `json:"hosts"`
+	Pending   int32 `json:"pending"`
+	Requested int32 `json:"requested"`
+}
+
+func (q *Queries) CountDefaultPolicyGovernedHosts(ctx context.Context) (CountDefaultPolicyGovernedHostsRow, error) {
+	row := q.db.QueryRow(ctx, countDefaultPolicyGovernedHosts)
+	var i CountDefaultPolicyGovernedHostsRow
+	err := row.Scan(&i.Hosts, &i.Pending, &i.Requested)
+	return i, err
+}
+
 const countHostPolicyOverrides = `-- name: CountHostPolicyOverrides :one
 SELECT count(*)::INTEGER FROM host_policy_overrides
 `
@@ -141,37 +172,37 @@ func (q *Queries) CountOpenBatchRuns(ctx context.Context, batchID *string) (int3
 const countPolicyGovernedHosts = `-- name: CountPolicyGovernedHosts :one
 WITH cand AS (
     SELECT h.id, h.friendly_name FROM hosts h
-    WHERE $1::BOOLEAN OR h.id IN (
-        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = $2::TEXT
+    WHERE h.id IN (
+        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = $1::TEXT
         UNION ALL
         SELECT m.host_id FROM policy_assignments pa JOIN host_group_memberships m ON m.host_group_id = pa.target_id
-        WHERE pa.target_type = 'group' AND pa.policy_id = $2::TEXT)
+        WHERE pa.target_type = 'group' AND pa.policy_id = $1::TEXT)
 ), won AS (
     SELECT c.id, c.friendly_name, w.policy_id, w.target_type, w.group_name
     FROM cand c
     LEFT JOIN LATERAL (
-        SELECT p.id AS policy_id, pa.target_type, COALESCE(g.name, '') AS group_name
-        FROM policy_assignments pa
-        JOIN policies p ON p.id = pa.policy_id
-        LEFT JOIN host_group_memberships m ON pa.target_type = 'group' AND m.host_group_id = pa.target_id AND m.host_id = c.id
-        LEFT JOIN host_groups g ON g.id = m.host_group_id
-        WHERE NOT p.is_default AND ((pa.target_type = 'host' AND pa.target_id = c.id) OR m.host_id IS NOT NULL)
-        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id, g.created_at, g.id
+        SELECT x.policy_id, x.target_type, x.group_name FROM (
+            SELECT p.id AS policy_id, 'host'::TEXT AS target_type, ''::TEXT AS group_name, 0 AS kind,
+                   p.priority, p.created_at AS p_created, NULL::TIMESTAMP(3) AS g_created, NULL::TEXT AS g_id
+            FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+            WHERE pa.target_type = 'host' AND pa.target_id = c.id AND NOT p.is_default
+            UNION ALL
+            SELECT p.id, 'group', g.name, 1, p.priority, p.created_at, g.created_at, g.id
+            FROM host_group_memberships m
+            JOIN policy_assignments pa ON pa.target_type = 'group' AND pa.target_id = m.host_group_id
+            JOIN policies p ON p.id = pa.policy_id
+            JOIN host_groups g ON g.id = m.host_group_id
+            WHERE m.host_id = c.id AND NOT p.is_default
+        ) x
+        ORDER BY x.kind, x.priority, x.p_created, x.policy_id, x.g_created, x.g_id
         LIMIT 1
     ) w ON true
-), governed AS (
-    SELECT id, friendly_name, policy_id, target_type, group_name FROM won WHERE ($1::BOOLEAN AND policy_id IS NULL) OR policy_id = $2::TEXT
-)
+), governed AS (SELECT id FROM won WHERE policy_id = $1::TEXT)
 SELECT count(*)::INTEGER AS hosts,
-       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM host_pending_config pc WHERE pc.host_id = governed.id))::INTEGER AS pending,
-       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM host_pending_config pc WHERE pc.host_id = governed.id AND pc.apply_requested_at IS NOT NULL))::INTEGER AS requested
-FROM governed
+       count(pc.host_id)::INTEGER AS pending,
+       count(pc.apply_requested_at)::INTEGER AS requested
+FROM governed LEFT JOIN host_pending_config pc ON pc.host_id = governed.id
 `
-
-type CountPolicyGovernedHostsParams struct {
-	IsDefault bool   `json:"is_default"`
-	PolicyID  string `json:"policy_id"`
-}
 
 type CountPolicyGovernedHostsRow struct {
 	Hosts     int32 `json:"hosts"`
@@ -179,8 +210,8 @@ type CountPolicyGovernedHostsRow struct {
 	Requested int32 `json:"requested"`
 }
 
-func (q *Queries) CountPolicyGovernedHosts(ctx context.Context, arg CountPolicyGovernedHostsParams) (CountPolicyGovernedHostsRow, error) {
-	row := q.db.QueryRow(ctx, countPolicyGovernedHosts, arg.IsDefault, arg.PolicyID)
+func (q *Queries) CountPolicyGovernedHosts(ctx context.Context, policyID string) (CountPolicyGovernedHostsRow, error) {
+	row := q.db.QueryRow(ctx, countPolicyGovernedHosts, policyID)
 	var i CountPolicyGovernedHostsRow
 	err := row.Scan(&i.Hosts, &i.Pending, &i.Requested)
 	return i, err
@@ -586,6 +617,52 @@ func (q *Queries) ListAllHostIDs(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const listDefaultPolicyGovernedHosts = `-- name: ListDefaultPolicyGovernedHosts :many
+WITH governed AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE NOT EXISTS (
+        SELECT 1 FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+        WHERE pa.target_type = 'host' AND pa.target_id = h.id AND NOT p.is_default)
+    AND NOT EXISTS (
+        SELECT 1 FROM host_group_memberships m
+        JOIN policy_assignments pa ON pa.target_type = 'group' AND pa.target_id = m.host_group_id
+        JOIN policies p ON p.id = pa.policy_id
+        WHERE m.host_id = h.id AND NOT p.is_default)
+)
+SELECT id, friendly_name FROM governed ORDER BY friendly_name, id LIMIT $2 OFFSET $1
+`
+
+type ListDefaultPolicyGovernedHostsParams struct {
+	Off int32 `json:"off"`
+	Lim int32 `json:"lim"`
+}
+
+type ListDefaultPolicyGovernedHostsRow struct {
+	ID           string `json:"id"`
+	FriendlyName string `json:"friendly_name"`
+}
+
+// The hosts no non-default policy reaches, which the default policy governs.
+func (q *Queries) ListDefaultPolicyGovernedHosts(ctx context.Context, arg ListDefaultPolicyGovernedHostsParams) ([]ListDefaultPolicyGovernedHostsRow, error) {
+	rows, err := q.db.Query(ctx, listDefaultPolicyGovernedHosts, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDefaultPolicyGovernedHostsRow
+	for rows.Next() {
+		var i ListDefaultPolicyGovernedHostsRow
+		if err := rows.Scan(&i.ID, &i.FriendlyName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostIDsForPolicies = `-- name: ListHostIDsForPolicies :many
 SELECT h.id FROM hosts h
 WHERE h.id IN (
@@ -889,36 +966,40 @@ func (q *Queries) ListPolicyFireCoveredHosts(ctx context.Context, arg ListPolicy
 const listPolicyGovernedHosts = `-- name: ListPolicyGovernedHosts :many
 WITH cand AS (
     SELECT h.id, h.friendly_name FROM hosts h
-    WHERE $3::BOOLEAN OR h.id IN (
-        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = $4::TEXT
+    WHERE h.id IN (
+        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = $1::TEXT
         UNION ALL
         SELECT m.host_id FROM policy_assignments pa JOIN host_group_memberships m ON m.host_group_id = pa.target_id
-        WHERE pa.target_type = 'group' AND pa.policy_id = $4::TEXT)
+        WHERE pa.target_type = 'group' AND pa.policy_id = $1::TEXT)
 ), won AS (
     SELECT c.id, c.friendly_name, w.policy_id, w.target_type, w.group_name
     FROM cand c
     LEFT JOIN LATERAL (
-        SELECT p.id AS policy_id, pa.target_type, COALESCE(g.name, '') AS group_name
-        FROM policy_assignments pa
-        JOIN policies p ON p.id = pa.policy_id
-        LEFT JOIN host_group_memberships m ON pa.target_type = 'group' AND m.host_group_id = pa.target_id AND m.host_id = c.id
-        LEFT JOIN host_groups g ON g.id = m.host_group_id
-        WHERE NOT p.is_default AND ((pa.target_type = 'host' AND pa.target_id = c.id) OR m.host_id IS NOT NULL)
-        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id, g.created_at, g.id
+        SELECT x.policy_id, x.target_type, x.group_name FROM (
+            SELECT p.id AS policy_id, 'host'::TEXT AS target_type, ''::TEXT AS group_name, 0 AS kind,
+                   p.priority, p.created_at AS p_created, NULL::TIMESTAMP(3) AS g_created, NULL::TEXT AS g_id
+            FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+            WHERE pa.target_type = 'host' AND pa.target_id = c.id AND NOT p.is_default
+            UNION ALL
+            SELECT p.id, 'group', g.name, 1, p.priority, p.created_at, g.created_at, g.id
+            FROM host_group_memberships m
+            JOIN policy_assignments pa ON pa.target_type = 'group' AND pa.target_id = m.host_group_id
+            JOIN policies p ON p.id = pa.policy_id
+            JOIN host_groups g ON g.id = m.host_group_id
+            WHERE m.host_id = c.id AND NOT p.is_default
+        ) x
+        ORDER BY x.kind, x.priority, x.p_created, x.policy_id, x.g_created, x.g_id
         LIMIT 1
     ) w ON true
-), governed AS (
-    SELECT id, friendly_name, policy_id, target_type, group_name FROM won WHERE ($3::BOOLEAN AND policy_id IS NULL) OR policy_id = $4::TEXT
 )
 SELECT id, friendly_name, COALESCE(target_type, '')::TEXT AS via, COALESCE(group_name, '')::TEXT AS group_name
-FROM governed ORDER BY friendly_name, id LIMIT $2 OFFSET $1
+FROM won WHERE policy_id = $1::TEXT ORDER BY friendly_name, id LIMIT $3 OFFSET $2
 `
 
 type ListPolicyGovernedHostsParams struct {
-	Off       int32  `json:"off"`
-	Lim       int32  `json:"lim"`
-	IsDefault bool   `json:"is_default"`
-	PolicyID  string `json:"policy_id"`
+	PolicyID string `json:"policy_id"`
+	Off      int32  `json:"off"`
+	Lim      int32  `json:"lim"`
 }
 
 type ListPolicyGovernedHostsRow struct {
@@ -928,14 +1009,9 @@ type ListPolicyGovernedHostsRow struct {
 	GroupName    string `json:"group_name"`
 }
 
-// The hosts a policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+// The hosts a non-default policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 func (q *Queries) ListPolicyGovernedHosts(ctx context.Context, arg ListPolicyGovernedHostsParams) ([]ListPolicyGovernedHostsRow, error) {
-	rows, err := q.db.Query(ctx, listPolicyGovernedHosts,
-		arg.Off,
-		arg.Lim,
-		arg.IsDefault,
-		arg.PolicyID,
-	)
+	rows, err := q.db.Query(ctx, listPolicyGovernedHosts, arg.PolicyID, arg.Off, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

@@ -43,6 +43,8 @@ type RebootHostPayload struct {
 	CoordSince int64 `json:"coord_since,omitempty"`
 	// CoordHolds counts coordination holds, for their back-off.
 	CoordHolds int `json:"coord_holds,omitempty"`
+	// DueAt (Unix seconds) is a staggered reboot's own due time when it has no scheduled_at.
+	DueAt int64 `json:"due_at,omitempty"`
 }
 
 // RebootHostTaskID is the asynq task ID for a reboot's dispatch attempt.
@@ -189,8 +191,11 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	var hold *store.CoordinationHold
 	sent := false
 	due := r.CreatedAt.Time
-	if r.ScheduledAt.Valid {
+	switch {
+	case r.ScheduledAt.Valid:
 		due = r.ScheduledAt.Time
+	case p.DueAt > 0:
+		due = time.Unix(p.DueAt, 0)
 	}
 	err = h.gate.Disrupt(ctx, host.ID, func(tx store.DisruptionTx) error {
 		ok, why, coord, err := canDisrupt(ctx, tx, disruption{hostID: host.ID, kind: DisruptReboot, dueAt: due})
