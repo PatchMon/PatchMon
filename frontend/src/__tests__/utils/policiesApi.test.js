@@ -106,6 +106,7 @@ describe("error helpers", () => {
 			"coordination_rule_limit",
 			"coordination_check_busy",
 			"integrations_permission_required",
+			"legacy_patch_policies_read_only",
 		]) {
 			const e = err(400, { code, error: "raw" });
 			expect(apiErrorCode(e)).toBe(code);

@@ -163,6 +163,8 @@ const REFUSALS = {
 		'Changing integration settings needs the "Manage Hosts" permission.',
 	reboot_permission_required:
 		'Rebooting hosts after patching needs the "Reboot Hosts" permission.',
+	legacy_patch_policies_read_only:
+		"The old patch policies are read-only. Change patch schedules in Host Policies.",
 	patching_permission_required:
 		'Starting patch runs automatically needs the "Manage Patching" permission.',
 };
