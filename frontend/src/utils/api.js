@@ -8,6 +8,8 @@ import { consumeInteraction } from "./userActivity";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
+export const LARGE_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
 // Create axios instance with default config
 // Uses httpOnly cookies for authentication (credentials: include)
 const api = axios.create({
@@ -365,9 +367,16 @@ export const userPreferencesAPI = {
 // Agent File Management API
 export const agentFileAPI = {
 	getInfo: () => api.get("/hosts/agent/info"),
-	download: () => api.get("/hosts/agent/download", { responseType: "blob" }),
+	download: () =>
+		api.get("/hosts/agent/download", {
+			responseType: "blob",
+			timeout: LARGE_DOWNLOAD_TIMEOUT_MS,
+		}),
 	downloadMacOSPackage: () =>
-		api.get("/agent/macos-pkg", { responseType: "blob" }),
+		api.get("/agent/macos-pkg", {
+			responseType: "blob",
+			timeout: LARGE_DOWNLOAD_TIMEOUT_MS,
+		}),
 };
 
 export const autoEnrollmentAPI = {
@@ -676,7 +685,11 @@ export const agentVersionAPI = {
 	checkUpdates: () => api.post("/agent/version/check"),
 	refresh: () => api.post("/agent/version/refresh"),
 	download: (arch, os) =>
-		api.get("/agent/download", { params: { arch, os }, responseType: "blob" }),
+		api.get("/agent/download", {
+			params: { arch, os },
+			responseType: "blob",
+			timeout: LARGE_DOWNLOAD_TIMEOUT_MS,
+		}),
 };
 
 // RDP API (in-browser RDP for Windows hosts via guacd)

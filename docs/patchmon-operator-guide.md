@@ -2759,6 +2759,17 @@ services:
 
 To replace the licence, replace the file; the server picks it up within 15 minutes.
 
+#### CVE scanning
+
+The CVE scanning module (`pmvas`) sends each host's package and software inventory to the PatchMon CVE service to find known vulnerabilities. Results are stored in your database and reused: a package version is looked up again after 24 hours at the earliest, and CVE details after 7 days. With an online licence that includes CVE scanning the server authenticates with the licence itself and needs no extra configuration. An offline or air-gapped server needs an API key.
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `CVEAPI_URL` | `https://api.cve.ms` | No | Base URL of the CVE service. Point it at your own CVE service container on an air-gapped network. |
+| `CVEAPI_API_KEY` | _(none)_ | Only without an online licence | API key for the CVE service, used when the licence is an offline licence. Not used on multi-context servers, where each context needs an online licence. Without a key or an online licence, scans are collected but cannot be matched, and the scan history shows the error. |
+
+The server needs outbound HTTPS to `CVEAPI_URL`. Agents send their inventory to the PatchMon server only, never to the CVE service. The inventory contains package names and versions, running unmanaged programs, listening ports, firewall state, local account names with derived states (for example "empty password" or "never logged in") and web server virtual hosts with certificate expiry dates. It never contains password hashes, keys or file contents.
+
 ---
 
 ### Complete Minimal Configuration
@@ -4524,6 +4535,7 @@ mode: full                  # full | security-only | report-only
 run_as_root: false          # true keeps the agent running as root
 allow_compliance: true      # OpenSCAP install, scans and content updates; Docker Bench
 allow_remediation: true     # OpenSCAP remediation
+allow_vuln_inventory: true  # CVE scanning inventory (PatchMon PRO)
 allow_docker_socket: false  # add patchmon to the docker group
 allow_remote_scap_fetch: false  # let OpenSCAP fetch remote resources during a scan
 revocation_url: ""              # optional HTTPS URL for signing key revocations
@@ -4534,6 +4546,7 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 | `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work |
 | `run_as_root` | `false` | `true` skips conversion, so the agent keeps running as root |
 | `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work through the helper. In `security-only` mode, OpenSCAP installs, content updates and Docker Bench need it written explicitly |
+| `allow_vuln_inventory` | `true` | Allows the helper to collect the CVE scanning inventory as root (installed packages, running programs, listening ports, firewall state, local account states, web server virtual hosts). It changes nothing on the host. In `security-only` and `report-only` mode it must be written as `true` to collect; set it to `false` to stop collection on this host. An agent that runs as root applies the same rule |
 | `allow_remediation` | `true` | Allows OpenSCAP remediation with trusted content (see [Signed SCAP content](#agent-privilege-separation)) |
 | `allow_docker_socket` | `false` | Adds `patchmon` to the `docker` group. Membership of that group is equivalent to root. On an upgraded host it is set to `true` when the Docker integration was already enabled. Group membership is applied when the agent starts, so after setting it to `true` restart the agent (`systemctl restart patchmon-agent`) with the Docker integration enabled. Setting it back to `false` does not remove the membership: run `sudo gpasswd -d patchmon docker` (`sudo delgroup patchmon docker` on Alpine) and restart the agent |
 | `allow_remote_scap_fetch` | `false` | Lets OpenSCAP fetch remote resources that the content references during a scan. Off by default, so a scan uses only local content |

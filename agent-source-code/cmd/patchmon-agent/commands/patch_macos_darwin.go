@@ -101,7 +101,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 		select {
 		case err := <-reportDone:
 			if err != nil {
-				logger.WithError(err).Warn("Post-patch report failed")
+				warnUnlessStopping(err, "Post-patch report failed")
 			}
 		case <-time.After(2 * time.Minute):
 			logger.Warn("Post-patch report timed out after 2 minutes; will retry on next scheduled report")
@@ -131,7 +131,8 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 		for _, a := range actions {
 			args = append(args, a.Name)
 		}
-		cmd, err := homebrew.Command(ctx, args...)
+		cmd, release, err := homebrew.Command(ctx, args...)
+		defer release()
 		if err != nil {
 			failures = append(failures, err.Error())
 			for _, a := range actions {

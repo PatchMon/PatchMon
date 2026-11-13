@@ -62,32 +62,38 @@ func retryDelay(n int, err error, t *asynq.Task) time.Duration {
 
 // NewServer creates an Asynq server with registered handlers.
 func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *database.DB, log *slog.Logger) *asynq.Server {
+	queues := map[string]int{
+		QueueAgentCommands:               3,
+		QueueHostStatus:                  3,
+		QueueAlertCleanup:                1,
+		QueueSessionCleanup:              1,
+		QueueOrphanedRepoCleanup:         1,
+		QueueOrphanedPkgCleanup:          1,
+		QueueDockerInvCleanup:            1,
+		QueueSystemStatistics:            1,
+		QueueVersionUpdateCheck:          1,
+		QueueComplianceScanCleanup:       1,
+		QueuePatchRunCleanup:             1,
+		QueueAgentReportsCleanup:         1,
+		QueuePackageStatsRefresh:         1,
+		QueueSSGUpdateCheck:              1,
+		QueueUpdateThresholdMonitor:      1,
+		QueueCompliance:                  2,
+		QueuePatching:                    2,
+		notifications.QueueNotifications: 2,
+		QueueScheduledReports:            1,
+		QueueMetricsSend:                 1,
+		QueueLicense:                     1,
+	}
+	for _, t := range moduleTasks {
+		if t.Queue != "" {
+			queues[t.Queue] = max(t.Weight, 1)
+		}
+	}
 	srv := asynq.NewServer(opts, asynq.Config{
 		Concurrency:    10,
 		RetryDelayFunc: retryDelay,
-		Queues: map[string]int{
-			QueueAgentCommands:               3,
-			QueueHostStatus:                  3,
-			QueueAlertCleanup:                1,
-			QueueSessionCleanup:              1,
-			QueueOrphanedRepoCleanup:         1,
-			QueueOrphanedPkgCleanup:          1,
-			QueueDockerInvCleanup:            1,
-			QueueSystemStatistics:            1,
-			QueueVersionUpdateCheck:          1,
-			QueueComplianceScanCleanup:       1,
-			QueuePatchRunCleanup:             1,
-			QueueAgentReportsCleanup:         1,
-			QueuePackageStatsRefresh:         1,
-			QueueSSGUpdateCheck:              1,
-			QueueUpdateThresholdMonitor:      1,
-			QueueCompliance:                  2,
-			QueuePatching:                    2,
-			notifications.QueueNotifications: 2,
-			QueueScheduledReports:            1,
-			QueueMetricsSend:                 1,
-			QueueLicense:                     1,
-		},
+		Queues:         queues,
 	})
 
 	return srv
@@ -161,6 +167,9 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeLicenseSweep, wrap(TypeLicenseSweep, NewLicenseSweepHandler(db, opts.PoolCache, opts.LicenseSweep, opts.QueueClient, log)))
 	mux.Handle(TypeLicenseRefresh, wrap(TypeLicenseRefresh, NewLicenseRefreshHandler(db, opts.PoolCache, opts.LicenseRefresh)))
 	mux.Handle(TypeMetricsSend, wrap(TypeMetricsSend, NewMetricsSendHandler(db, opts.PoolCache, opts.ServerVersion, log)))
+	for _, t := range moduleTasks {
+		mux.Handle(t.Type, wrap(t.Type, t.Handler(opts)))
+	}
 	return mux
 }
 

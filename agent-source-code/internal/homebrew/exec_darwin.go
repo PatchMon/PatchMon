@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"patchmon-agent/internal/procgroup"
 )
 
 const killDelay = 10 * time.Second
@@ -119,27 +121,37 @@ func (r *brewRunner) env() []string {
 	}
 }
 
-func (r *brewRunner) command(ctx context.Context, args ...string) *exec.Cmd {
+func (r *brewRunner) command(ctx context.Context, args ...string) (*exec.Cmd, func()) {
+	ctx, release := live.Track(ctx)
 	cmd := exec.CommandContext(ctx, r.path, args...)
 	cmd.Env = r.env()
 	cmd.Dir = r.home
 	cmd.WaitDelay = killDelay
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if r.asRoot {
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			Credential: &syscall.Credential{Uid: r.uid, Gid: r.gid, Groups: r.groups},
-		}
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: r.uid, Gid: r.gid, Groups: r.groups}
 	}
-	return cmd
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return cmd, release
 }
 
+var live = procgroup.Default
+
 // Command builds a brew invocation that runs as the Homebrew prefix owner
-// with a clean environment. The caller owns ctx, stdout and stderr.
-func Command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+// with a clean environment. The caller owns ctx, stdout and stderr, and calls
+// release once the command has been waited on.
+func Command(ctx context.Context, args ...string) (cmd *exec.Cmd, release func(), err error) {
 	r, err := locateBrew()
 	if err != nil {
-		return nil, err
+		return nil, func() {}, err
 	}
-	return r.command(ctx, args...), nil
+	cmd, release = r.command(ctx, args...)
+	return cmd, release, nil
 }
 
 // Status returns nil when a usable Homebrew install exists, or why not.
@@ -152,7 +164,8 @@ func Status() error {
 func Run(timeout time.Duration, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd, err := Command(ctx, args...)
+	cmd, release, err := Command(ctx, args...)
+	defer release()
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/integrations/compliance/mscp"
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/pkg/models"
 
@@ -158,7 +159,11 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 
 	// Run OpenSCAP scan if available, enabled via per-host toggle, and not a Docker Bench only request
 	if mscpAvailable && openscapScanEnabled && !isDockerBenchOnly {
-		complianceData.Scans = append(complianceData.Scans, c.runMSCP(ctx, profileID, options, startTime))
+		scan, err := c.runMSCP(ctx, profileID, options, startTime)
+		if err != nil {
+			return nil, err
+		}
+		complianceData.Scans = append(complianceData.Scans, scan)
 	}
 
 	if !mscpAvailable && c.openscap.IsAvailable() && openscapScanEnabled && !isDockerBenchOnly {
@@ -247,7 +252,7 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 	}, nil
 }
 
-func (c *Integration) runMSCP(ctx context.Context, profileID string, options *models.ComplianceScanOptions, startTime time.Time) models.ComplianceScan {
+func (c *Integration) runMSCP(ctx context.Context, profileID string, options *models.ComplianceScanOptions, startTime time.Time) (models.ComplianceScan, error) {
 	if options != nil && options.EnableRemediation {
 		c.logger.Warn("Remediation is not supported for macOS in this release; running the scan without it")
 	}
@@ -256,6 +261,10 @@ func (c *Integration) runMSCP(ctx context.Context, profileID string, options *mo
 	}
 	c.logger.WithField("profile", profileID).Info("Running NIST mSCP benchmark scan...")
 	scan, err := c.mscp.Run(ctx, profileID)
+	if errors.Is(err, procgroup.ErrStopping) {
+		c.logger.Info("mSCP scan abandoned: the agent is stopping")
+		return models.ComplianceScan{}, err
+	}
 	if err != nil {
 		c.logger.WithError(err).Warn("mSCP scan failed")
 		now := time.Now()
@@ -266,7 +275,7 @@ func (c *Integration) runMSCP(ctx context.Context, profileID string, options *mo
 			StartedAt:   startTime,
 			CompletedAt: &now,
 			Error:       err.Error(),
-		}
+		}, nil
 	}
 	c.logger.WithFields(logrus.Fields{
 		"profile":  scan.ProfileName,
@@ -275,7 +284,7 @@ func (c *Integration) runMSCP(ctx context.Context, profileID string, options *mo
 		"failed":   scan.Failed,
 		"warnings": scan.Warnings,
 	}).Info("mSCP scan completed")
-	return *scan
+	return *scan, nil
 }
 
 // UpgradeSSGContentFromServer downloads SSG content from the PatchMon server,

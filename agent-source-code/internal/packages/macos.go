@@ -13,6 +13,7 @@ import (
 
 	"patchmon-agent/internal/homebrew"
 	"patchmon-agent/internal/macos"
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -58,6 +59,12 @@ type AppStoreEntry struct {
 	Update macos.AppStoreUpdate
 }
 
+var (
+	agentStopping = procgroup.Stopping
+	brewStatus    = homebrew.Status
+	brewRun       = homebrew.Run
+)
+
 // MacOSManager collects Homebrew, Apple software update and App Store inventory.
 type MacOSManager struct {
 	logger         *logrus.Logger
@@ -90,17 +97,20 @@ func (m *MacOSManager) Inventory(refresh bool) (MacOSInventory, error) {
 	}
 
 	var brewErr error
-	if err := homebrew.Status(); err == nil {
+	if err := brewStatus(); err == nil {
 		inv.BrewAvailable = true
 		if refresh {
 			m.maybeBrewUpdate()
 		}
 		inv.Brew, brewErr = m.brewInventory()
-		if brewErr != nil {
+		if brewErr != nil && !agentStopping() {
 			m.logger.WithError(brewErr).Warn("Failed to collect Homebrew packages")
 		}
 	} else if !errors.Is(err, homebrew.ErrNotInstalled) {
 		m.logger.WithError(err).Warn("Homebrew found but not usable")
+	}
+	if agentStopping() {
+		return inv, procgroup.ErrStopping
 	}
 
 	updates, suErr := macos.ListSoftwareUpdates()
@@ -118,7 +128,7 @@ func (m *MacOSManager) Inventory(refresh bool) (MacOSInventory, error) {
 }
 
 func (m *MacOSManager) brewInventory() (BrewInventory, error) {
-	out, err := homebrew.Run(brewQueryTimeout, "info", "--json=v2", "--installed")
+	out, err := brewRun(brewQueryTimeout, "info", "--json=v2", "--installed")
 	if err != nil {
 		return BrewInventory{Items: map[string]BrewItem{}}, err
 	}
@@ -126,7 +136,7 @@ func (m *MacOSManager) brewInventory() (BrewInventory, error) {
 	if err != nil {
 		return BrewInventory{Items: map[string]BrewItem{}}, err
 	}
-	outdated, err := homebrew.Run(brewQueryTimeout, "outdated", "--json=v2")
+	outdated, err := brewRun(brewQueryTimeout, "outdated", "--json=v2")
 	if err != nil {
 		m.logger.WithError(err).Warn("brew outdated failed, using brew info outdated flags")
 		return inv, nil
@@ -195,7 +205,7 @@ func (m *MacOSManager) maybeBrewUpdate() {
 	if info, err := os.Stat(brewUpdateStampPath); err == nil && time.Since(info.ModTime()) < brewUpdateInterval {
 		return
 	}
-	if _, err := homebrew.Run(networkCollectorTimeout, "update", "--quiet"); err != nil {
+	if _, err := brewRun(networkCollectorTimeout, "update", "--quiet"); err != nil {
 		m.logger.WithError(err).Warn("brew update failed")
 	}
 	if err := touchStamp(brewUpdateStampPath); err != nil {

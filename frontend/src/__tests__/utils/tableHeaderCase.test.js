@@ -36,6 +36,9 @@ const ACRONYMS = new Set([
 	"MTU",
 	"SQL",
 	"TTL",
+	"CVSS",
+	"EPSS",
+	"KEV",
 ]);
 
 const PENDING_FILES = [];

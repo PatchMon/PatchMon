@@ -22,10 +22,11 @@ import (
 
 const (
 	dockerHubConfigKey = "https://index.docker.io/v1/"
-	helperTimeout      = 10 * time.Second
 	maxConfigSize      = 4 << 20
 	maxHelperOutput    = 64 << 10
 )
+
+var helperTimeout = 10 * time.Second
 
 var helperNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 

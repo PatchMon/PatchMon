@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS vuln_risk_history;
+DROP TABLE IF EXISTS vuln_host_state;
+DROP TABLE IF EXISTS host_security_findings;
+DROP TABLE IF EXISTS host_vulnerabilities;
+DROP TABLE IF EXISTS vuln_cves;
+DROP TABLE IF EXISTS vuln_match_cache;
+DROP TABLE IF EXISTS vuln_scan_requests;
+DROP TABLE IF EXISTS vuln_scans;
+DROP TABLE IF EXISTS vuln_inventories;

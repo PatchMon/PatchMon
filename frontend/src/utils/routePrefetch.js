@@ -4,7 +4,10 @@ import {
 	hostFilterOptionsQuery,
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
+	vulnActionsQuery,
+	vulnSummaryQuery,
 } from "../queries/pageQueries";
+import { moduleStatePresent } from "./license";
 
 export const pageLoaders = {
 	HostDetail: () => import("../pages/HostDetail"),
@@ -31,7 +34,13 @@ export const pageLoaders = {
 	OidcSettings: () => import("../pages/settings/OidcSettings"),
 	Billing: () => import("../pages/Billing"),
 	SettingsLicence: () => import("../pages/settings/SettingsLicence"),
+	Vulnerabilities: () => import("../pages/Vulnerabilities"),
 };
+
+const hasCachedModule = (qc, key) =>
+	moduleStatePresent(
+		qc.getQueryData(licenseEntitlementsQuery.queryKey)?.modules?.[key],
+	);
 
 const pagePrefetchers = {
 	"/": (qc) => [qc.prefetchQuery(dashboardStatsQuery)],
@@ -39,6 +48,10 @@ const pagePrefetchers = {
 		qc.prefetchQuery(hostCountsQuery),
 		qc.prefetchQuery(hostFilterOptionsQuery),
 	],
+	"/vulnerabilities": (qc) =>
+		hasCachedModule(qc, "pmvas")
+			? [qc.prefetchQuery(vulnSummaryQuery), qc.prefetchQuery(vulnActionsQuery)]
+			: [],
 	"/settings/licence": (qc) => [
 		qc.prefetchQuery(licenseStatusQuery),
 		qc.prefetchQuery(licenseEntitlementsQuery),

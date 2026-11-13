@@ -217,7 +217,7 @@ func TestLicensingMigrationDownUpKeepsInstallID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"000065_v2-2-0_licensing.down.sql", "000065_v2-2-0_licensing.up.sql", "000065_v2-2-0_licensing.up.sql"} {
+	for _, f := range []string{"000065_v2-1-53_licensing.down.sql", "000065_v2-1-53_licensing.up.sql", "000065_v2-1-53_licensing.up.sql"} {
 		b, err := os.ReadFile("../migrate/migrations/" + f)
 		if err != nil {
 			t.Fatal(err)

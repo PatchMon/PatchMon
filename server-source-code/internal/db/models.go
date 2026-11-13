@@ -413,6 +413,33 @@ type HostRepository struct {
 	LastChecked  pgtype.Timestamp `json:"last_checked"`
 }
 
+type HostSecurityFinding struct {
+	HostID    string             `json:"host_id"`
+	Kind      string             `json:"kind"`
+	Ref       string             `json:"ref"`
+	Severity  string             `json:"severity"`
+	Title     string             `json:"title"`
+	Detail    string             `json:"detail"`
+	Data      []byte             `json:"data"`
+	FirstSeen pgtype.Timestamptz `json:"first_seen"`
+	LastSeen  pgtype.Timestamptz `json:"last_seen"`
+}
+
+type HostVulnerability struct {
+	HostID           string             `json:"host_id"`
+	CveID            string             `json:"cve_id"`
+	PackageName      string             `json:"package_name"`
+	SourcePackage    string             `json:"source_package"`
+	InstalledVersion string             `json:"installed_version"`
+	FixedVersion     *string            `json:"fixed_version"`
+	CandidateVersion *string            `json:"candidate_version"`
+	Source           string             `json:"source"`
+	Status           string             `json:"status"`
+	Exposed          bool               `json:"exposed"`
+	FirstSeen        pgtype.Timestamptz `json:"first_seen"`
+	LastSeen         pgtype.Timestamptz `json:"last_seen"`
+}
+
 type InstallIdentity struct {
 	ID          int32            `json:"id"`
 	InstallID   pgtype.UUID      `json:"install_id"`
@@ -492,6 +519,22 @@ type LicenseState struct {
 	TrialEmail            *string          `json:"trial_email"`
 	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
 	UpdatedByUserID       *string          `json:"updated_by_user_id"`
+}
+
+type McpPatchRequest struct {
+	ID           string             `json:"id"`
+	UserID       string             `json:"user_id"`
+	ClientID     string             `json:"client_id"`
+	GrantID      string             `json:"grant_id"`
+	HostID       string             `json:"host_id"`
+	PackageNames []byte             `json:"package_names"`
+	Snapshot     []byte             `json:"snapshot"`
+	RunID        string             `json:"run_id"`
+	State        string             `json:"state"`
+	Result       []byte             `json:"result"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 type MvPackageStat struct {
@@ -896,4 +939,108 @@ type UserTrustedDevice struct {
 	LastUsedAt pgtype.Timestamp `json:"last_used_at"`
 	ExpiresAt  pgtype.Timestamp `json:"expires_at"`
 	IsRevoked  bool             `json:"is_revoked"`
+}
+
+type VulnCfe struct {
+	ID             string             `json:"id"`
+	Severity       string             `json:"severity"`
+	Cvss           *float32           `json:"cvss"`
+	CvssVector     *string            `json:"cvss_vector"`
+	Epss           *float32           `json:"epss"`
+	EpssPercentile *float32           `json:"epss_percentile"`
+	Kev            bool               `json:"kev"`
+	KevRansomware  bool               `json:"kev_ransomware"`
+	HasExploit     bool               `json:"has_exploit"`
+	Remote         bool               `json:"remote"`
+	Published      pgtype.Timestamptz `json:"published"`
+	Summary        *string            `json:"summary"`
+	Doc            []byte             `json:"doc"`
+	FullDoc        []byte             `json:"full_doc"`
+	FullFetchedAt  pgtype.Timestamptz `json:"full_fetched_at"`
+	FetchedAt      pgtype.Timestamptz `json:"fetched_at"`
+}
+
+type VulnHostState struct {
+	HostID              string             `json:"host_id"`
+	Risk                float32            `json:"risk"`
+	Cves                int32              `json:"cves"`
+	Critical            int32              `json:"critical"`
+	High                int32              `json:"high"`
+	Medium              int32              `json:"medium"`
+	Low                 int32              `json:"low"`
+	Kev                 int32              `json:"kev"`
+	Fixable             int32              `json:"fixable"`
+	NoFix               int32              `json:"no_fix"`
+	Reboot              int32              `json:"reboot"`
+	Exposed             bool               `json:"exposed"`
+	FirewallBackend     string             `json:"firewall_backend"`
+	FirewallActive      bool               `json:"firewall_active"`
+	RebootRequired      bool               `json:"reboot_required"`
+	Findings            int32              `json:"findings"`
+	KernelRunning       string             `json:"kernel_running"`
+	KernelCandidate     string             `json:"kernel_candidate"`
+	KernelCvesRunning   int32              `json:"kernel_cves_running"`
+	KernelCvesCandidate int32              `json:"kernel_cves_candidate"`
+	LastScanAt          pgtype.Timestamptz `json:"last_scan_at"`
+	Unconfirmed         int32              `json:"unconfirmed"`
+	MatchedAt           pgtype.Timestamptz `json:"matched_at"`
+}
+
+type VulnInventory struct {
+	HostID       string             `json:"host_id"`
+	CollectedAt  pgtype.Timestamptz `json:"collected_at"`
+	ReceivedAt   pgtype.Timestamptz `json:"received_at"`
+	AgentVersion string             `json:"agent_version"`
+	Inventory    []byte             `json:"inventory"`
+}
+
+type VulnLookupLog struct {
+	ID        int64              `json:"id"`
+	CveID     string             `json:"cve_id"`
+	FetchedAt pgtype.Timestamptz `json:"fetched_at"`
+}
+
+type VulnManualRequest struct {
+	HostID      string             `json:"host_id"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+}
+
+type VulnMatchCache struct {
+	ItemKey   string             `json:"item_key"`
+	Kind      string             `json:"kind"`
+	Status    string             `json:"status"`
+	Hits      []byte             `json:"hits"`
+	Total     int32              `json:"total"`
+	FetchedAt pgtype.Timestamptz `json:"fetched_at"`
+	Truncated bool               `json:"truncated"`
+}
+
+type VulnRiskHistory struct {
+	Day      pgtype.Date `json:"day"`
+	HostID   string      `json:"host_id"`
+	Risk     float32     `json:"risk"`
+	Critical int32       `json:"critical"`
+	High     int32       `json:"high"`
+}
+
+type VulnScan struct {
+	ID              string             `json:"id"`
+	HostID          string             `json:"host_id"`
+	Trigger         string             `json:"trigger"`
+	Status          string             `json:"status"`
+	StartedAt       pgtype.Timestamptz `json:"started_at"`
+	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
+	ItemsTotal      int32              `json:"items_total"`
+	ItemsSent       int32              `json:"items_sent"`
+	CacheHits       int32              `json:"cache_hits"`
+	CvesFound       int32              `json:"cves_found"`
+	Error           *string            `json:"error"`
+	ItemsUnanswered int32              `json:"items_unanswered"`
+	TouchedAt       pgtype.Timestamptz `json:"touched_at"`
+}
+
+type VulnScanRequest struct {
+	HostID string      `json:"host_id"`
+	Day    pgtype.Date `json:"day"`
+	Count  int32       `json:"count"`
 }

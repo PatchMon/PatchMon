@@ -31,6 +31,7 @@ import (
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/internal/winsec"
@@ -417,7 +418,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	go func() {
 		logger.Info("Sending initial report on startup (background)...")
 		if err := sendReport(false); err != nil {
-			logger.WithError(err).Warn("initial report failed")
+			warnUnlessStopping(err, "initial report failed")
 		} else {
 			logger.Info("Initial report sent successfully")
 		}
@@ -454,6 +455,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	if effectiveStopCh == nil {
 		effectiveStopCh = make(chan struct{}) // never closed
 	}
+	startVulnScheduler(effectiveStopCh, apiID)
 
 	for {
 		select {
@@ -480,7 +482,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			if offsetPassed {
 				tickCount++
 				if err := runCheckIn(ctx, shouldForceFullReport(tickCount)); err != nil {
-					logger.WithError(err).Warn("periodic check-in failed")
+					warnUnlessStopping(err, "periodic check-in failed")
 				}
 			}
 		case m := <-messages:
@@ -542,7 +544,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				applyAptDisableRetries(m.aptDisableRetries)
 			case "report_now":
 				if err := sendReport(false); err != nil {
-					logger.WithError(err).Warn("report_now failed")
+					warnUnlessStopping(err, "report_now failed")
 				}
 			case "update_agent":
 				if _, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
@@ -556,6 +558,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			case "docker_inventory_refresh":
 				logger.Info("Refreshing Docker inventory on server request...")
 				go refreshDockerInventory(ctx)
+			case "vuln_scan":
+				logger.Info("Running vulnerability inventory scan on server request...")
+				go runVulnScan("server request", false)
 			case "docker_image_check":
 				logger.Info("Running Docker image update check on server request...")
 				go triggerDockerImageCheck(ctx)
@@ -1899,6 +1904,10 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
+	vulnAnnounced := vulnCapable()
+	if vulnAnnounced {
+		header.Set("X-Agent-Capabilities", "vuln-inventory")
+	}
 
 	skipSSLVerify := cfgManager.GetConfig().SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
 	if skipSSLVerify {
@@ -1921,12 +1930,15 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	done := make(chan struct{})
 	defer func() {
 		close(done) // Signal all goroutines to stop
-		if err := conn.Close(); err != nil {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			logger.WithError(err).Warn("Failed to close WebSocket connection")
 		}
 	}()
 
 	go runWSPingLoop(conn, wsPingPeriod, done)
+	if vulnSupported() {
+		go watchVulnCapability(vulnAnnounced, time.Minute, vulnCapable, func() { _ = conn.Close() }, done)
+	}
 
 	configureWSDeadlines(conn)
 
@@ -2060,6 +2072,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		case "docker_inventory_refresh":
 			logger.Info("docker_inventory_refresh received")
 			dispatchWSMessage(out, wsMsg{kind: "docker_inventory_refresh"})
+		case "vuln_scan":
+			logger.Info("vuln_scan received")
+			dispatchWSMessage(out, wsMsg{kind: "vuln_scan"})
 		case "docker_image_check":
 			logger.Info("docker_image_check received")
 			dispatchWSMessage(out, wsMsg{kind: "docker_image_check"})
@@ -2602,9 +2617,14 @@ func runStreamingPatchStep(ctx context.Context, sink patchSink, env []string, na
 // runStreamingPatchCmd is runStreamingPatchStep for a command the caller has
 // already built with exec.CommandContext, environment and credentials set.
 func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
+	var cancelled atomic.Bool
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
+		}
+		cancelled.Store(true)
+		if inOwnProcessGroup(cmd) {
+			return signalProcessGroup(cmd, procgroup.Stopping())
 		}
 		// SIGINT on Unix. Windows rejects any signal but Kill, so there the
 		// process dies when WaitDelay elapses instead.
@@ -2622,6 +2642,9 @@ func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
 	}
 
 	waitErr := cmd.Wait()
+	if cancelled.Load() && inOwnProcessGroup(cmd) {
+		_ = signalProcessGroup(cmd, true)
+	}
 	// The command exited cleanly and only its pipes outlived it, so this is not a
 	// step failure. The tail of the output is lost though, and a caller may be
 	// parsing it, so say so where an operator will see it. The notice goes to the
@@ -2834,7 +2857,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 		select {
 		case err := <-reportDone:
 			if err != nil {
-				logger.WithError(err).Warn("Post-patch report failed")
+				warnUnlessStopping(err, "Post-patch report failed")
 			} else {
 				logger.Info("Post-patch report sent successfully")
 			}
@@ -3203,7 +3226,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 		select {
 		case err := <-reportDone:
 			if err != nil {
-				logger.WithError(err).Warn("Post-patch report failed")
+				warnUnlessStopping(err, "Post-patch report failed")
 			} else {
 				logger.Info("Post-patch report sent successfully")
 			}
@@ -3373,6 +3396,9 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	defer timeoutCancel()
 
 	integrationData, err := complianceInteg.CollectWithOptions(scanCtx, options)
+	if errors.Is(err, procgroup.ErrStopping) {
+		return err
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			sendComplianceProgress("cancelled", profileName, "Scan cancelled", 0, "")
@@ -3444,6 +3470,9 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	defer sendCancel()
 
 	response, err := httpClient.SendComplianceData(sendCtx, payload)
+	if errors.Is(err, procgroup.ErrStopping) {
+		return err
+	}
 	if err != nil {
 		sendComplianceProgress("failed", profileName, "Failed to send results", 0, err.Error())
 		return fmt.Errorf("failed to send compliance data: %w", err)

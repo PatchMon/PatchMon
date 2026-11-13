@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -52,6 +53,7 @@ type Scanner struct {
 	reason      string
 	summaryPath string
 	now         func() time.Time
+	stopping    func() bool
 }
 
 type profileMeta struct {
@@ -83,6 +85,7 @@ func newScanner(logger *logrus.Logger, b *Bundle, host Host, exec Executor) *Sca
 		concurrency: defaultConcurrency,
 		summaryPath: summaryFile,
 		now:         time.Now,
+		stopping:    agentStopping,
 	}
 }
 
@@ -201,6 +204,9 @@ func (s *Scanner) Run(ctx context.Context, profileID string) (*models.Compliance
 	sem := make(chan struct{}, max(1, s.concurrency))
 	var wg sync.WaitGroup
 	for i, r := range rules {
+		if s.stopping() {
+			break
+		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
@@ -215,6 +221,9 @@ func (s *Scanner) Run(ctx context.Context, profileID string) (*models.Compliance
 		}(i, r)
 	}
 	wg.Wait()
+	if s.stopping() {
+		return nil, procgroup.ErrStopping
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

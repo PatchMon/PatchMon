@@ -977,6 +977,30 @@ Appears when the compliance integration has been set up and at least one scan ha
 
 On a Mac the tab shows NIST mSCP results. There is no scanner to install, the profile picker lists the mSCP baselines (CIS Level 1 and 2 via the NIST mSCP mapping, NIST 800-53r5, NIST 800-171, CMMC, DISA STIG), and results are report-only.
 
+### Vulnerabilities (PatchMon PRO)
+
+Appears on Linux and macOS hosts when the licence includes CVE scanning. Shows the host's CVEs with the package or program each one is in, the fixed version and whether this host can install it, plus the host's findings: firewall state, open ports, local accounts (empty passwords, unused administrators, accounts that never logged in), expiring certificates and running programs that no package manager updates.
+
+The fleet view is the **Vulnerabilities** page in the sidebar, next to Compliance. Its **Actions** tab is the recommended order of work: which package upgrades, reboots and settings changes close the most CVEs, starting with known exploited and exposed ones. Upgrade actions on installable packages can be sent straight to patching.
+
+Each CVE on a host has one status:
+
+- **Fix available**: the update is in this host's repositories, confirmed by the update's changelog or by a fixed version at or below the available one.
+- **Reboot to apply**: the fix is installed (usually a newer kernel) but not running yet.
+- **No fix yet**: a fix exists upstream but not in this host's repositories, or no fixed release exists.
+- **Awaiting distro fix**: the distribution lists the package as affected but has not published a fix or a decision. These are shown separately and do not count towards the risk score or the CVE totals.
+
+On a Mac the scan covers macOS itself, applications in `/Applications`, and Homebrew formulae, matched against the NVD by product name and version. Coverage is narrower than on Linux:
+
+- Only a curated list of common applications and formulae is matched: browsers, Apple's own apps, Teams, OneDrive, Zoom, Docker Desktop, 1Password, VS Code, JetBrains IDEs, VLC and similar, plus formulae such as OpenSSL and curl. Other applications are listed in the inventory but never get CVEs.
+- Microsoft Office is not matched, because the NVD does not record Office for Mac versions in a form that can be compared.
+- CVEs that the NVD lists only for Windows, Linux or mobile versions of an application are left out.
+- Application CVEs are fixed by updating the application itself (its own updater, the App Store, Homebrew or Software Update), so their actions cannot be sent to patching. Homebrew formula upgrades can.
+- There is no check for running programs outside a package manager, and no web server certificate check.
+- Findings cover the macOS application firewall (or pf), open ports, administrators and local accounts. Password states come from Directory Services and never from password hashes.
+
+The agent collects its inventory once a day and when you click **Scan now**. Hosts whose agent is too old to collect an inventory are skipped with the message "Please update agent first"; update the agent and the host can be scanned once it reconnects. A skipped host does not use any of the licence's host or daily scan allowance. Viewing the page needs **View hosts**; starting a scan needs **Manage hosts**. Opening a CVE's full record uses one CVE lookup from the licence's monthly allowance, once per CVE.
+
 ### Terminal
 
 Browser-based SSH session to the host, proxied through the agent. No inbound port is needed on the host; the connection is routed over the existing agent WebSocket. Typical workflow:

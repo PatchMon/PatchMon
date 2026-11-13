@@ -2,11 +2,13 @@ package macos
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +17,16 @@ import (
 // ReadPlist converts any plist format to XML with plutil and decodes it. JSON is
 // not used because plutil cannot express <date> or <data> values in JSON.
 func ReadPlist(path string) (any, error) {
-	out, err := runOutput(quickTimeout, PlutilPath, "-convert", "xml1", "-o", "-", "--", path)
+	ctx, cancel := context.WithTimeout(context.Background(), quickTimeout)
+	defer cancel()
+	return ReadPlistContext(ctx, path)
+}
+
+// ReadPlistContext is ReadPlist bounded by the caller's context.
+func ReadPlistContext(ctx context.Context, path string) (any, error) {
+	cmd := exec.CommandContext(ctx, PlutilPath, "-convert", "xml1", "-o", "-", "--", path)
+	cmd.WaitDelay = killDelay
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("plutil %s: %w", path, err)
 	}

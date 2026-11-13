@@ -9,8 +9,8 @@ import (
 )
 
 // Command is only supported on macOS.
-func Command(_ context.Context, _ ...string) (*exec.Cmd, error) {
-	return nil, ErrNotInstalled
+func Command(_ context.Context, _ ...string) (*exec.Cmd, func(), error) {
+	return nil, func() {}, ErrNotInstalled
 }
 
 // Status always reports Homebrew as absent off macOS.

@@ -11,11 +11,14 @@ import (
 	"time"
 
 	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/pkg/models"
 
 	"github.com/go-resty/resty/v2"
 	"github.com/sirupsen/logrus"
 )
+
+var agentStopping = procgroup.Stopping
 
 // Client handles HTTP communications with the PatchMon server
 type Client struct {
@@ -119,6 +122,9 @@ func (c *Client) Ping(ctx context.Context, req *models.PingRequest) (*models.Pin
 
 // SendUpdate sends package update information to the server
 func (c *Client) SendUpdate(ctx context.Context, payload *models.ReportPayload) (*models.UpdateResponse, error) {
+	if agentStopping() {
+		return nil, procgroup.ErrStopping
+	}
 	url := fmt.Sprintf("%s/api/%s/hosts/update", c.config.PatchmonServer, c.config.APIVersion)
 
 	c.logger.WithFields(logrus.Fields{
@@ -324,6 +330,9 @@ func (c *Client) SendDockerStatusEvent(event *models.DockerStatusEvent) error {
 
 // SendComplianceData sends compliance scan data to the server
 func (c *Client) SendComplianceData(ctx context.Context, payload *models.CompliancePayload) (*models.ComplianceResponse, error) {
+	if agentStopping() {
+		return nil, procgroup.ErrStopping
+	}
 	url := fmt.Sprintf("%s/api/%s/compliance/scans", c.config.PatchmonServer, c.config.APIVersion)
 
 	c.logger.WithFields(logrus.Fields{
