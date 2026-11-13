@@ -113,14 +113,14 @@ func TestFourEyesApproval(t *testing.T) {
 		t.Fatalf("the requester approving their own run: %d %s", code, body)
 	}
 	if rows := auditRows(t, on, same); len(rows) != 1 || rows[0]["success"] != false || rows[0]["four_eyes"] != "refused" ||
-		rows[0]["policy_id"] != "policy-default" || rows[0]["four_eyes_policy_id"] != "policy-default" || rows[0]["four_eyes_policy_name"] != "Default" {
+		rows[0]["policy_id"] != nil || rows[0]["four_eyes_policy_id"] != "policy-default" || rows[0]["four_eyes_policy_name"] != "Default" {
 		t.Fatalf("the refusal is audited: %+v", rows)
 	}
 	if code, body := f.approve(on, same, bob); code != http.StatusOK || !strings.Contains(body, `"four_eyes":"passed"`) {
 		t.Fatalf("someone else approving: %d %s", code, body)
 	}
 	if rows := auditRows(t, on, same); len(rows) != 2 || rows[1]["success"] != true || rows[1]["four_eyes"] != "passed" || rows[1]["requested_by"] != alice ||
-		rows[1]["policy_id"] != "policy-default" || rows[1]["four_eyes_policy_id"] != "policy-default" {
+		rows[1]["policy_id"] != nil || rows[1]["four_eyes_policy_id"] != "policy-default" {
 		t.Fatalf("the approval records the check: %+v", rows)
 	}
 

@@ -512,7 +512,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 		return s.ringPassed(ctx, r)
 	case tm.halts && !s.now.Before(tm.haltAt) && forWindow == 0:
 		sort.Strings(waiting)
-		return s.halt(ctx, r, fmt.Sprintf("ring %d did not pass within %s: %s", ring, tm.wait, strings.Join(waiting, "; ")))
+		return s.halt(ctx, r, store.RingTimeoutHaltReason(ring, tm.wait.String(), strings.Join(waiting, "; ")))
 	}
 	return nil
 }

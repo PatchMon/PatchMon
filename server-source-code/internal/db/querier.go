@@ -204,6 +204,7 @@ type Querier interface {
 	CountSuperadmins(ctx context.Context) (int64, error)
 	CountTfaRememberSessionsByUser(ctx context.Context, userID string) (int64, error)
 	CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (int64, error)
+	CountUnfinishedRolloutRingHosts(ctx context.Context, arg CountUnfinishedRolloutRingHostsParams) (int32, error)
 	CountUnscannedHosts(ctx context.Context, hostIds []string) (int64, error)
 	CountUpdateHistory(ctx context.Context, hostID string) (int32, error)
 	CountUsers(ctx context.Context) (int64, error)

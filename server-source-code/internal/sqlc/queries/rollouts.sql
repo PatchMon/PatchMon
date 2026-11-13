@@ -120,6 +120,10 @@ WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
   AND (rh.status = 'failed'
        OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped'))));
 
+-- name: CountUnfinishedRolloutRingHosts :one
+SELECT count(*)::INTEGER FROM rollout_ring_hosts
+WHERE rollout_id = @rollout_id AND ring_ordinal = @ring_ordinal AND status IN ('pending', 'running', 'failed');
+
 -- name: SkipOpenRolloutHosts :execrows
 UPDATE rollout_ring_hosts SET status = 'skipped', detail = @detail, updated_at = NOW()
 WHERE rollout_id = @rollout_id AND ring_ordinal = @ring_ordinal AND status IN ('pending', 'running', 'failed');

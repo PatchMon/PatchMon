@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
@@ -194,8 +196,16 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 	})
 }
 
+const ringTimeoutHalt = " did not pass within "
+
+// RingTimeoutHaltReason is the halt reason for a ring that did not pass within its wait.
+func RingTimeoutHaltReason(ring int32, wait, waiting string) string {
+	return fmt.Sprintf("ring %d%s%s: %s", ring, ringTimeoutHalt, wait, waiting)
+}
+
 // SkipRolloutHost takes a host out of the rollout's current ring, so the ring no longer waits for it. A halted
-// rollout with no failed host left in the ring runs again, its ring's wait starting afresh.
+// rollout runs again, its ring's wait starting afresh, once nothing in the ring blocks it: no failed host, and
+// after a timeout halt no host that has not passed either.
 func (s *PoliciesStore) SkipRolloutHost(ctx context.Context, id, hostID string, fromRing int32, userID *string, check RolloutCheck) error {
 	return s.rolloutAction(ctx, id, fromRing, check, func(q *db.Queries, r *db.Rollout) error {
 		if r.Status != "running" && r.Status != "halted" {
@@ -211,11 +221,14 @@ func (s *PoliciesStore) SkipRolloutHost(ctx context.Context, id, hostID string, 
 		}
 		detailMap := map[string]any{"ring": r.CurrentRing, "by": "administrator"}
 		if r.Status == "halted" {
-			failed, err := q.CountFailedRolloutRingHosts(ctx, db.CountFailedRolloutRingHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing})
+			blocking, err := q.CountFailedRolloutRingHosts(ctx, db.CountFailedRolloutRingHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing})
+			if err == nil && r.HaltedReason != nil && strings.Contains(*r.HaltedReason, ringTimeoutHalt) {
+				blocking, err = q.CountUnfinishedRolloutRingHosts(ctx, db.CountUnfinishedRolloutRingHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing})
+			}
 			if err != nil {
 				return err
 			}
-			if failed == 0 {
+			if blocking == 0 {
 				if _, err := q.ResumeRollout(ctx, db.ResumeRolloutParams{ID: id, RequestedBy: userID}); err != nil {
 					return err
 				}

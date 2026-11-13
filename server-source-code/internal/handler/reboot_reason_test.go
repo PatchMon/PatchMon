@@ -586,8 +586,15 @@ func TestCancellingAQueuedRebootRemovesItsTask(t *testing.T) {
 	if _, err := client.Enqueue(retry, asynq.ProcessIn(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if code := cancel(h, held); code != http.StatusOK || len(scheduled(held)) != 0 {
-		t.Errorf("a held-back task is removed too: %d %v", code, scheduled(held))
+	if code := cancel(h, held); code != http.StatusOK {
+		t.Fatalf("cancel: %d", code)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(scheduled(held)) != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := scheduled(held); len(got) != 0 {
+		t.Errorf("a held-back task is removed too, in the background: %v", got)
 	}
 
 	third := schedule()

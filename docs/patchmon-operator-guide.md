@@ -300,7 +300,7 @@ Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) 
 
 One of its database migrations adds a unique index to the `patch_runs` table, and the index is not built `CONCURRENTLY`. While it is being built, new patch runs and patch run output cannot be written, so the server finishes starting only once it is done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
 
-The same release copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override (PatchMon PRO), so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Policies > Host overrides**, the integration settings of the host's policies do not apply to it. See Host Policies in the admin guide.
+The same release copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override (PatchMon PRO), so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. See Host Policies in the admin guide.
 
 #### Upgrading to 2.1.4: guacd compose change for in-browser RDP {#upgrading-to-2-1-4-guacd}
 

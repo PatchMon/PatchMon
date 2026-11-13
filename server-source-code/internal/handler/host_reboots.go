@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -74,10 +75,12 @@ func (h *HostRebootsHandler) WithTaskInspector(i rebootTaskRemover) *HostReboots
 const (
 	rebootTaskScanPages    = 10
 	rebootTaskScanPageSize = 500
+	rebootTaskScanTimeout  = 30 * time.Second
 )
 
 // removeQueuedTasks deletes a cancelled reboot's waiting task, best effort: the worker ignores it anyway.
-func (h *HostRebootsHandler) removeQueuedTasks(rebootID string) {
+// A held or retried task is looked for in the background.
+func (h *HostRebootsHandler) removeQueuedTasks(ctx context.Context, rebootID string) {
 	if h.tasks == nil {
 		return
 	}
@@ -89,15 +92,28 @@ func (h *HostRebootsHandler) removeQueuedTasks(rebootID string) {
 	if !errors.Is(err, asynq.ErrTaskNotFound) {
 		h.log.Warn("reboot: could not delete the cancelled reboot's task", "reboot_id", rebootID, "error", err)
 	}
+	scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rebootTaskScanTimeout)
+	go func() {
+		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				h.log.Error("reboot: recovered from a panic removing a cancelled reboot's task", "reboot_id", rebootID, "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		h.scanQueuedTasks(scanCtx, rebootID, first+"-")
+	}()
+}
+
+func (h *HostRebootsHandler) scanQueuedTasks(ctx context.Context, rebootID, prefix string) {
 	for _, list := range []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){h.tasks.ListScheduledTasks, h.tasks.ListRetryTasks} {
-		for page := 1; page <= rebootTaskScanPages; page++ {
+		for page := 1; page <= rebootTaskScanPages && ctx.Err() == nil; page++ {
 			infos, err := list(queue.QueuePatching, asynq.Page(page), asynq.PageSize(rebootTaskScanPageSize))
 			if err != nil {
 				h.log.Warn("reboot: could not list tasks to remove a cancelled reboot", "reboot_id", rebootID, "error", err)
 				break
 			}
 			for _, t := range infos {
-				if strings.HasPrefix(t.ID, first+"-") {
+				if strings.HasPrefix(t.ID, prefix) {
 					if err := h.tasks.DeleteTask(queue.QueuePatching, t.ID); err != nil && !errors.Is(err, asynq.ErrTaskNotFound) {
 						h.log.Warn("reboot: could not delete the cancelled reboot's task", "reboot_id", rebootID, "task_id", t.ID, "error", err)
 					}
@@ -536,7 +552,7 @@ func (h *HostRebootsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if cancelled {
-			h.removeQueuedTasks(id)
+			h.removeQueuedTasks(r.Context(), id)
 			row.Status = store.RebootStatusCancelled
 			JSON(w, http.StatusOK, map[string]interface{}{"reboot": rebootToResponse(row)})
 			return

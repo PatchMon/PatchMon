@@ -1003,3 +1003,53 @@ func TestOverrideRecordsTheNextRingStarting(t *testing.T) {
 		t.Errorf("override records ring 2 starting: %d", n)
 	}
 }
+
+func TestSkipLiftsATimeoutHaltOnlyOnceNoHostIsStuck(t *testing.T) {
+	setup := func(t *testing.T, stuck ...string) (*fixture, string) {
+		f := newFixture(t)
+		hosts := append([]string{"ok"}, stuck...)
+		targets := []string{}
+		for _, h := range hosts {
+			f.host(h, "")
+			f.pkg(h, "openssl", "1", "2")
+			targets = append(targets, `{"type":"host","id":"`+h+`"}`)
+		}
+		f.policy("nightly", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","max_concurrent":5}}`, hosts...)
+		f.ring("nightly", 1, 0, "["+strings.Join(targets, ",")+"]")
+		f.sweep(window, "", "")
+		f.take()
+		f.finishRuns("completed", "ok")
+		f.pkg("ok", "openssl", "2", "2")
+		f.sweep(window.Add(policysched.DefaultRingWait+time.Minute), "", "")
+		id, status, _, reason := f.rollout("nightly")
+		if status != policysched.RolloutHalted || !strings.Contains(reason, "did not pass") {
+			t.Fatalf("timeout halt: %s %q", status, reason)
+		}
+		return f, id
+	}
+	t.Run("two stuck hosts", func(t *testing.T) {
+		f, id := setup(t, "a", "b")
+		ps := store.NewPoliciesStore(f.d)
+		if err := ps.SkipRolloutHost(f.ctx, id, "a", 1, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutHalted {
+			t.Fatalf("b is still stuck, so the rollout stays halted: %s", status)
+		}
+		if err := ps.SkipRolloutHost(f.ctx, id, "b", 1, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutRunning {
+			t.Fatalf("with no stuck host left it runs: %s", status)
+		}
+	})
+	t.Run("one stuck host", func(t *testing.T) {
+		f, id := setup(t, "a")
+		if err := store.NewPoliciesStore(f.d).SkipRolloutHost(f.ctx, id, "a", 1, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutRunning {
+			t.Fatalf("skipping the only stuck host lifts the halt: %s", status)
+		}
+	})
+}

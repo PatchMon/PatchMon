@@ -122,7 +122,7 @@ func (h *PatchingHandler) fourEyesPolicy(ctx context.Context, hostID string) (*s
 	return &src.PolicyID, &src.PolicyName
 }
 
-// withFourEyesPolicy records which policy asked for four-eyes, and uses it as the policy when the run has none.
+// withFourEyesPolicy records which policy asks for four-eyes at approval time.
 func (h *PatchingHandler) withFourEyesPolicy(ctx context.Context, hostID, outcome string, meta map[string]any) {
 	if outcome == fourEyesNotRequired {
 		return
@@ -132,17 +132,6 @@ func (h *PatchingHandler) withFourEyesPolicy(ctx context.Context, hostID, outcom
 		return
 	}
 	meta["four_eyes_policy_id"], meta["four_eyes_policy_name"] = *id, *name
-	switch p := meta["policy_id"].(type) {
-	case string:
-		if p != "" {
-			return
-		}
-	case *string:
-		if p != nil {
-			return
-		}
-	}
-	meta["policy_id"] = *id
 }
 
 // runPolicyID is the host policy that queued the run, else its legacy patch policy, or nil.

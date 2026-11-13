@@ -165,6 +165,23 @@ func (q *Queries) CountRolloutRingHosts(ctx context.Context, arg CountRolloutRin
 	return column_1, err
 }
 
+const countUnfinishedRolloutRingHosts = `-- name: CountUnfinishedRolloutRingHosts :one
+SELECT count(*)::INTEGER FROM rollout_ring_hosts
+WHERE rollout_id = $1 AND ring_ordinal = $2 AND status IN ('pending', 'running', 'failed')
+`
+
+type CountUnfinishedRolloutRingHostsParams struct {
+	RolloutID   string `json:"rollout_id"`
+	RingOrdinal int32  `json:"ring_ordinal"`
+}
+
+func (q *Queries) CountUnfinishedRolloutRingHosts(ctx context.Context, arg CountUnfinishedRolloutRingHostsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countUnfinishedRolloutRingHosts, arg.RolloutID, arg.RingOrdinal)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deletePolicyRings = `-- name: DeletePolicyRings :exec
 DELETE FROM rollout_rings WHERE policy_id = $1
 `
