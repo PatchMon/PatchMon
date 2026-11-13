@@ -9,6 +9,7 @@ import {
 	EyeOff,
 	Info,
 	Key,
+	Link2,
 	RefreshCw,
 	Search,
 	Shield,
@@ -27,6 +28,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
 	adminUsersAPI,
 	formatDateOnly,
@@ -34,6 +36,7 @@ import {
 	settingsAPI,
 } from "../../utils/api";
 import { isRenderableAvatarSrc } from "../../utils/avatar";
+import UserMcpConnectionsModal from "../mcp/UserMcpConnectionsModal";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import Toggle from "../ui/Toggle";
@@ -375,8 +378,15 @@ const UsersTab = () => {
 	const [editingUser, setEditingUser] = useState(null);
 	const [resetPasswordUser, setResetPasswordUser] = useState(null);
 	const [resetTfaUser, setResetTfaUser] = useState(null);
+	const [mcpUser, setMcpUser] = useState(null);
 	const queryClient = useQueryClient();
-	const { user: currentUser } = useAuth();
+	const { user: currentUser, canManageUsers } = useAuth();
+	const mayManageUsers = canManageUsers?.() === true;
+	const { data: mcpStatus } = useQuery({
+		...mcpStatusQuery,
+		enabled: mayManageUsers,
+	});
+	const showMcp = mayManageUsers && mcpStatus?.configured === true;
 	const { settings: publicSettings } = useSettings();
 	const isAdminMode = publicSettings?.admin_mode;
 	const defaultRoleId = useId();
@@ -758,6 +768,17 @@ const UsersTab = () => {
 														2FA
 													</button>
 												)}
+											{showMcp && (
+												<button
+													type="button"
+													onClick={() => setMcpUser(user)}
+													aria-label={`AI assistant connections for ${user.username}`}
+													className={`${MOBILE_ACTION} ${ACTION_TONES.neutral}`}
+												>
+													<Link2 className="h-4 w-4" />
+													AI apps
+												</button>
+											)}
 											<button
 												type="button"
 												onClick={() => handleDeleteUser(user.id, user.username)}
@@ -888,6 +909,14 @@ const UsersTab = () => {
 																	tone="warning"
 																/>
 															)}
+														{showMcp && (
+															<RowAction
+																icon={Link2}
+																label={`AI assistant connections for ${user.username}`}
+																onClick={() => setMcpUser(user)}
+																tone="neutral"
+															/>
+														)}
 														<RowAction
 															icon={Trash2}
 															label={`Delete ${user.username}`}
@@ -966,6 +995,13 @@ const UsersTab = () => {
 					onClose={() => setResetPasswordUser(null)}
 					onPasswordReset={resetPasswordMutation.mutateAsync}
 					isLoading={resetPasswordMutation.isPending}
+				/>
+			)}
+
+			{mcpUser && showMcp && (
+				<UserMcpConnectionsModal
+					user={mcpUser}
+					onClose={() => setMcpUser(null)}
 				/>
 			)}
 

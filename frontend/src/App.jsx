@@ -53,6 +53,7 @@ const SettingsServerConfig = lazy(pageLoaders.SettingsServerConfig);
 const SettingsMetrics = lazy(pageLoaders.SettingsMetrics);
 const EnvironmentSettings = lazy(pageLoaders.EnvironmentSettings);
 const AiSettings = lazy(pageLoaders.AiSettings);
+const McpSettings = lazy(pageLoaders.McpSettings);
 const DiscordSettings = lazy(pageLoaders.DiscordSettings);
 const OidcSettings = lazy(pageLoaders.OidcSettings);
 const Billing = lazy(pageLoaders.Billing);
@@ -477,6 +478,14 @@ function AppRoutes() {
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
 									<AiSettings />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="mcp"
+							element={
+								<ProtectedRoute requirePermission="can_manage_settings">
+									<McpSettings />
 								</ProtectedRoute>
 							}
 						/>

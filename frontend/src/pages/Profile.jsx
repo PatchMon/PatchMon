@@ -17,6 +17,7 @@ import {
 	Monitor,
 	Moon,
 	PanelsTopLeft,
+	Plug,
 	RefreshCw,
 	Save,
 	Shield,
@@ -34,7 +35,7 @@ import { useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
 import { FORM_INPUT_CLASS } from "../components/FormInput";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
-import McpConnectionsLink from "../components/McpConnectionsLink";
+import MyMcpConnections from "../components/mcp/MyMcpConnections";
 import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
 import { THEME_PRESETS, useColorTheme } from "../contexts/ColorThemeContext";
@@ -42,6 +43,7 @@ import { useConfirm } from "../contexts/ConfirmContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
+import { mcpStatusQuery } from "../queries/pageQueries";
 import {
 	authAPI,
 	discordAPI,
@@ -147,6 +149,9 @@ const Profile = () => {
 	const [isLoading, setIsLoading] = useState(false);
 	const [message, setMessage] = useState({ type: "", text: "" });
 	const [newsletterLoading, setNewsletterLoading] = useState(false);
+	const { data: mcpStatus, isPending: mcpStatusPending } =
+		useQuery(mcpStatusQuery);
+	const mcpConfigured = mcpStatus?.configured === true;
 
 	// Self-hosted only — hidden under SaaS/managed (admin_mode === true)
 	const showNewsletterSection = !publicSettings?.admin_mode;
@@ -364,12 +369,23 @@ const Profile = () => {
 			short: "Connected accounts",
 			icon: Link2,
 		},
+		...(mcpConfigured
+			? [
+					{
+						id: "applications",
+						name: "Connected applications",
+						short: "Connected applications",
+						icon: Plug,
+					},
+				]
+			: []),
 	];
 
 	const tabIds = tabs.map((t) => t.id).join(",");
 	useEffect(() => {
+		if (mcpStatusPending && activeTab === "applications") return;
 		if (!tabIds.split(",").includes(activeTab)) setActiveTab("profile");
-	}, [tabIds, activeTab]);
+	}, [tabIds, activeTab, mcpStatusPending]);
 
 	const handleTabChange = (id) => {
 		setActiveTab(id);
@@ -1012,6 +1028,10 @@ const Profile = () => {
 					{/* Trusted Devices Tab */}
 					{activeTab === "trusted-devices" && <TrustedDevicesTab />}
 
+					{activeTab === "applications" && mcpConfigured && (
+						<MyMcpConnections />
+					)}
+
 					{/* Connected Accounts Tab */}
 					{activeTab === "connections" && (
 						<div className="space-y-6">
@@ -1023,8 +1043,6 @@ const Profile = () => {
 									Manage your linked external accounts
 								</p>
 							</div>
-
-							<McpConnectionsLink />
 
 							{/* Discord Connection */}
 							<div className="border border-secondary-200 dark:border-secondary-700 rounded-lg p-4">

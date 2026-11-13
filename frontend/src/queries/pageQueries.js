@@ -1,4 +1,5 @@
 import { dashboardAPI, licenseAPI } from "../utils/api";
+import { fetchMcpStatus, mcpAPI, mcpKeys } from "../utils/mcpApi";
 import { vulnAPI, vulnKeys } from "../utils/vulnApi";
 
 export const licenseEntitlementsQuery = {
@@ -90,4 +91,32 @@ export const vulnActionsQuery = {
 	queryKey: vulnKeys.actions,
 	queryFn: vulnAPI.getActions,
 	staleTime: 30 * 1000,
+};
+
+export const mcpStatusQuery = {
+	queryKey: mcpKeys.status,
+	queryFn: fetchMcpStatus,
+	staleTime: 60 * 1000,
+	retry: false,
+};
+
+export const mcpSettingsQuery = {
+	queryKey: mcpKeys.settings,
+	queryFn: () => mcpAPI.getSettings().then((res) => res.data),
+};
+
+export const mcpClientsQuery = {
+	queryKey: mcpKeys.clients,
+	queryFn: () => mcpAPI.listClients().then((res) => res.data ?? []),
+};
+
+export const mcpActivityQuery = {
+	queryKey: mcpKeys.activity,
+	queryFn: () => mcpAPI.getActivity().then((res) => res.data),
+	staleTime: 15 * 1000,
+};
+
+export const mcpConnectionsQuery = {
+	queryKey: mcpKeys.connections,
+	queryFn: () => mcpAPI.listConnections().then((res) => res.data ?? []),
 };

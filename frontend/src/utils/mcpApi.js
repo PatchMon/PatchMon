@@ -1,0 +1,85 @@
+import api from "./api";
+
+const enc = encodeURIComponent;
+
+export const mcpAPI = {
+	getStatus: () => api.get("/mcp/status"),
+	listConnections: () => api.get("/mcp/connections"),
+	revokeConnection: (id) => api.delete(`/mcp/connections/${enc(id)}`),
+	getSettings: () => api.get("/mcp/settings"),
+	updateSettings: (body) => api.put("/mcp/settings", body),
+	listClients: () => api.get("/mcp/clients"),
+	createClient: (body) => api.post("/mcp/clients", body),
+	setClientEnabled: (id, enabled) =>
+		api.patch(`/mcp/clients/${enc(id)}`, { enabled }),
+	getActivity: () => api.get("/mcp/activity"),
+	listUserConnections: (userId) =>
+		api.get(`/mcp/users/${enc(userId)}/connections`),
+	revokeUserConnection: (userId, id) =>
+		api.delete(`/mcp/users/${enc(userId)}/connections/${enc(id)}`),
+	revokeAllUserConnections: (userId) =>
+		api.delete(`/mcp/users/${enc(userId)}/connections`),
+};
+
+export const mcpKeys = {
+	all: ["mcp"],
+	status: ["mcp", "status"],
+	connections: ["mcp", "connections"],
+	settings: ["mcp", "settings"],
+	clients: ["mcp", "clients"],
+	activity: ["mcp", "activity"],
+	userConnections: (userId) => ["mcp", "users", userId, "connections"],
+};
+
+export const MCP_NOT_CONFIGURED = {
+	configured: false,
+	licensed: false,
+	enabled: false,
+	patching_write_enabled: false,
+	mcp_url: "",
+};
+
+export const fetchMcpStatus = () =>
+	mcpAPI
+		.getStatus()
+		.then((res) => res.data)
+		.catch((err) => {
+			if (err?.response?.status === 404) return MCP_NOT_CONFIGURED;
+			throw err;
+		});
+
+const SCOPE_LABELS = {
+	"hosts:read": "View hosts",
+	"hosts:write": "Change hosts",
+	"packages:read": "View packages",
+	"repositories:read": "View repositories",
+	"patching:read": "View patching",
+	"patching:write": "Run patches",
+};
+
+export const describeScope = (scope) => SCOPE_LABELS[scope] ?? scope;
+
+const AUDIT_LABELS = {
+	grant_created: "Connection approved",
+	grant_refreshed: "Connection refreshed",
+	grant_revoked: "Connection revoked",
+	grant_replay_revoked: "Connection revoked after token reuse",
+	client_created: "Client registered",
+	client_disabled: "Client disabled",
+	client_enabled: "Client enabled",
+	settings_changed: "Settings changed",
+	user_connections_revoked: "User's connections revoked",
+};
+
+export const describeAuditEvent = (event) => AUDIT_LABELS[event] ?? event;
+
+const SOURCE_LABELS = {
+	environment: "Environment",
+	database: "Registered",
+	metadata_document: "Metadata document",
+};
+
+export const describeClientSource = (source) => SOURCE_LABELS[source] ?? source;
+
+export const apiErrorMessage = (err, fallback) =>
+	err?.response?.data?.error || fallback;
