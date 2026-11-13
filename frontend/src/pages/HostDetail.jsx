@@ -52,6 +52,7 @@ import UpdateStatusBadge from "../components/docker/UpdateStatusBadge";
 import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import HostStatusPills from "../components/HostStatusPills";
+import ApplyPendingModal from "../components/host/ApplyPendingModal";
 import {
 	AgentVersionIndicators,
 	ConfigVersionValue,
@@ -109,7 +110,6 @@ import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
 	APPLY_DELIVERY,
 	applyDeliveryToast,
-	CONNECTED_AGENTS_NOTE,
 	pendingApplyState,
 	pendingConfigAPI,
 } from "../utils/pendingConfig";
@@ -200,8 +200,13 @@ const HostDetail = () => {
 	const location = useLocation();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts, canRebootHosts, canUseRemoteAccess, hasModule } =
-		useAuth();
+	const {
+		canManageHosts,
+		canManagePolicies,
+		canRebootHosts,
+		canUseRemoteAccess,
+		hasModule,
+	} = useAuth();
 	const [showCredentialsModal, setShowCredentialsModal] = useState(false);
 	const [showRebootModal, setShowRebootModal] = useState(false);
 
@@ -1179,6 +1184,7 @@ const HostDetail = () => {
 			wsConnected={Boolean(wsStatus?.connected)}
 			editHref={`/policies?tab=overrides&host=${encodeURIComponent(hostId)}`}
 			canManageHosts={canManageHosts()}
+			canEditPolicies={canManagePolicies()}
 			onApply={() => setShowApplyConfigModal(true)}
 			onRefreshStatus={() => refreshIntegrationStatusMutation.mutate()}
 			refreshing={refreshIntegrationStatusMutation.isPending}
@@ -5151,149 +5157,22 @@ const HostDetail = () => {
 				connected={wsStatus ? Boolean(wsStatus.connected) : undefined}
 			/>
 
-			{/* Apply Pending Config Modal */}
-			{showApplyConfigModal && integrationsData?.pending_config_exists && (
-				<ModalPortal>
-					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden">
-							<div className="p-6">
-								<div className="flex items-start gap-4">
-									<div className="flex-shrink-0 w-10 h-10 rounded-full bg-warning-100 dark:bg-warning-900/30 flex items-center justify-center">
-										<Send className="h-5 w-5 text-warning-600 dark:text-warning-400" />
-									</div>
-									<div className="flex-1 min-w-0">
-										<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
-											Apply Pending Configuration
-										</h3>
-										<p className="mt-2 text-sm text-secondary-600 dark:text-white">
-											The following changes will be applied to the agent on{" "}
-											<strong>{host?.friendly_name || host?.hostname}</strong>:
-										</p>
-										<ul className="mt-3 space-y-1.5 text-sm text-secondary-700 dark:text-secondary-300">
-											{(() => {
-												const pending = integrationsData?.pending_config || {};
-												const hasComplianceMode = "compliance_mode" in pending;
-												// Order: Docker, Compliance, Compliance mode, OpenSCAP, Docker Bench
-												const order = [
-													"docker_enabled",
-													"compliance_enabled",
-													"compliance_mode",
-													"compliance_on_demand_only",
-													"compliance_openscap_enabled",
-													"compliance_docker_bench_enabled",
-												];
-												const entries = order
-													.filter((key) => {
-														if (!(key in pending)) return false;
-														// Skip redundant: compliance_enabled/compliance_on_demand_only when compliance_mode present
-														if (
-															hasComplianceMode &&
-															(key === "compliance_enabled" ||
-																key === "compliance_on_demand_only")
-														)
-															return false;
-														return true;
-													})
-													.map((key) => {
-														const val = pending[key];
-														const label =
-															key === "docker_enabled"
-																? "Docker monitoring"
-																: key === "compliance_enabled"
-																	? "Compliance scanning"
-																	: key === "compliance_mode"
-																		? "Compliance mode"
-																		: key === "compliance_on_demand_only"
-																			? "Compliance schedule"
-																			: key === "compliance_openscap_enabled"
-																				? "OpenSCAP"
-																				: key ===
-																						"compliance_docker_bench_enabled"
-																					? "Docker Bench"
-																					: key;
-														let displayVal;
-														if (key === "compliance_mode") {
-															displayVal =
-																val === "disabled"
-																	? "Disabled"
-																	: val === "on-demand"
-																		? "On-demand"
-																		: val === "enabled"
-																			? "Scheduled"
-																			: String(val);
-														} else if (key === "compliance_on_demand_only") {
-															displayVal = val ? "On-demand only" : "Scheduled";
-														} else if (typeof val === "boolean") {
-															displayVal = val ? "Enabled" : "Disabled";
-														} else {
-															displayVal = String(val);
-														}
-														return { key, label, displayVal };
-													});
-												return entries.map(({ key, label, displayVal }) => (
-													<li key={key} className="flex items-center gap-2">
-														<CheckCircle className="h-4 w-4 text-warning-500 flex-shrink-0" />
-														<span>
-															{label}: <strong>{displayVal}</strong>
-														</span>
-													</li>
-												));
-											})()}
-										</ul>
-										<p className="mt-4 text-sm text-secondary-600 dark:text-white border-t border-secondary-200 dark:border-secondary-600 pt-4">
-											When applied, the agent&apos;s <strong>config.yml</strong>{" "}
-											will be updated and the{" "}
-											<strong>service will restart</strong> on the host.
-										</p>
-										<p className="mt-2 text-sm text-secondary-600 dark:text-white">
-											{wsStatus?.connected
-												? CONNECTED_AGENTS_NOTE
-												: "The agent is offline, so the changes are queued and applied when it next checks in."}
-										</p>
-										{applyState.queued && (
-											<p className="mt-2 text-xs text-secondary-500 dark:text-secondary-400">
-												An Apply is already waiting for this host&apos;s agent
-												to check in.
-											</p>
-										)}
-									</div>
-								</div>
-							</div>
-							<div className="bg-secondary-50 dark:bg-secondary-700/50 px-6 py-4 flex flex-col sm:flex-row gap-3 sm:justify-end">
-								<button
-									type="button"
-									onClick={() => setShowApplyConfigModal(false)}
-									className="btn-outline"
-								>
-									Cancel
-								</button>
-								<button
-									type="button"
-									onClick={() => {
-										applyPendingConfigMutation.mutate(undefined, {
-											onSuccess: () => setShowApplyConfigModal(false),
-										});
-									}}
-									disabled={applyPendingConfigMutation.isPending}
-									className="btn-warning gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									{applyPendingConfigMutation.isPending ? (
-										<>
-											<Loader2 className="h-4 w-4 animate-spin" />
-											Applying...
-										</>
-									) : (
-										<>
-											<Send className="h-4 w-4" />
-											Apply
-										</>
-									)}
-								</button>
-							</div>
-						</div>
-					</div>
-				</ModalPortal>
-			)}
+			<ApplyPendingModal
+				isOpen={
+					showApplyConfigModal && !!integrationsData?.pending_config_exists
+				}
+				onClose={() => setShowApplyConfigModal(false)}
+				hostName={host?.friendly_name || host?.hostname}
+				pendingConfig={integrationsData?.pending_config}
+				connected={Boolean(wsStatus?.connected)}
+				queued={applyState.queued}
+				isApplying={applyPendingConfigMutation.isPending}
+				onApply={() =>
+					applyPendingConfigMutation.mutate(undefined, {
+						onSuccess: () => setShowApplyConfigModal(false),
+					})
+				}
+			/>
 
 			{/* Auto-Update Confirmation Dialog */}
 			{autoUpdateDialog && (

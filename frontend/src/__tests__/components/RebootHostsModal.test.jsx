@@ -131,6 +131,29 @@ describe("RebootHostsModal, one host", () => {
 		).toBeInTheDocument();
 	});
 
+	it("keeps a picked time when the agent reconnects", () => {
+		const offline = {
+			id: "h1",
+			reboot_available: false,
+			reboot_schedulable: true,
+			reboot_unavailable_reason: "offline",
+		};
+		const queryClient = new QueryClient();
+		const view = (host) => (
+			<QueryClientProvider client={queryClient}>
+				<RebootHostsModal isOpen hosts={[host]} onClose={vi.fn()} />
+			</QueryClientProvider>
+		);
+		const { rerender } = render(view(offline));
+		rerender(view({ id: "h1", ...online }));
+		expect(screen.getByLabelText("At a scheduled time")).toBeChecked();
+		expect(screen.getByLabelText("Now")).not.toBeDisabled();
+		expect(
+			screen.getByRole("button", { name: "Schedule reboot" }),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Reboot now" })).toBeNull();
+	});
+
 	it("shows the reason and fix with no action button when reboots are not allowed", () => {
 		renderModal([
 			{

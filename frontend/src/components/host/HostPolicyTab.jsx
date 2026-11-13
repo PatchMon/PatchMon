@@ -89,6 +89,7 @@ const HostPolicyTab = ({
 	integrationsData,
 	wsConnected,
 	editHref = "/policies",
+	canEditPolicies = false,
 	canManageHosts = false,
 	onApply,
 	onRefreshStatus,
@@ -146,7 +147,7 @@ const HostPolicyTab = ({
 						to={editHref}
 						className="btn-primary flex items-center gap-1.5 px-3 min-h-[44px] md:min-h-0 text-sm"
 					>
-						Edit in Policies
+						{canEditPolicies ? "Edit in Policies" : "View in Policies"}
 						<ExternalLink className="h-4 w-4" />
 					</Link>
 				</div>

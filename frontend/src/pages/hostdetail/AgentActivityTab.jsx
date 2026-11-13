@@ -113,6 +113,8 @@ export const markRebootCancelled = (data, rebootId) => {
 
 const DEFAULT_TIME_RANGE = "7d";
 
+const LOCAL_CANCEL_TTL_MS = 2 * 60 * 1000;
+
 // Convert a UI keyword time-range to an RFC3339 timestamp for the server's
 // `since` query param. Server-side parser only accepts RFC3339 — sending
 // "7d" was previously a silent no-op and the user got every row.
@@ -258,7 +260,7 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 		});
 
 	const [showFilters, setShowFilters] = useState(false);
-	const [cancelRequested, setCancelRequested] = useState(() => new Set());
+	const [cancelRequested, setCancelRequested] = useState(() => new Map());
 
 	// The query key carries the time-range KEYWORD, never a resolved timestamp:
 	// a timestamp in the key would mint a new key on every render. The absolute
@@ -308,10 +310,14 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 	const items = useMemo(() => {
 		const list = Array.isArray(data.items) ? data.items : [];
 		if (cancelRequested.size === 0) return list;
-		return list.map((item) =>
-			item.kind === "reboot" &&
-			cancelRequested.has(item.id) &&
-			(item.status === "sent" || item.status === "rebooting")
+		const now = Date.now();
+		return list.map((item) => {
+			const at = cancelRequested.get(item.id);
+			return item.kind === "reboot" &&
+				at &&
+				now - at < LOCAL_CANCEL_TTL_MS &&
+				item.reboot?.cancel_requested === undefined &&
+				(item.status === "sent" || item.status === "rebooting")
 				? {
 						...item,
 						reboot: {
@@ -320,8 +326,8 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 							cancel_requested: true,
 						},
 					}
-				: item,
-		);
+				: item;
+		});
 	}, [data.items, cancelRequested]);
 	const total = typeof data.total === "number" ? data.total : items.length;
 	const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -367,7 +373,7 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 		},
 		onSuccess: (data, item) => {
 			if (data?.cancel_requested) {
-				setCancelRequested((prev) => new Set(prev).add(item.id));
+				setCancelRequested((prev) => new Map(prev).set(item.id, Date.now()));
 			}
 			toast.success(
 				data?.cancel_requested

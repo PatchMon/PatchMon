@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { installPolicyEnv } from "../../components/AddHostWizard";
+import {
+	installPolicyEnv,
+	installShellCommand,
+} from "../../components/AddHostWizard";
 import { markRebootCancelled } from "../../pages/hostdetail/AgentActivityTab";
 import {
 	blockingLock,
@@ -14,6 +17,7 @@ import {
 	applyDeliveryToast,
 	bulkApplySummary,
 	pendingApplyState,
+	pendingChangeRows,
 } from "../../utils/pendingConfig";
 import { runItemSourceLabel, runItemStatus } from "../../utils/windowsPatching";
 
@@ -164,6 +168,21 @@ describe("pending config", () => {
 	});
 });
 
+describe("pendingChangeRows", () => {
+	it("lists pending changes in order and hides values the mode covers", () => {
+		expect(
+			pendingChangeRows({
+				compliance_enabled: true,
+				docker_enabled: false,
+				compliance_mode: "on-demand",
+			}),
+		).toEqual([
+			{ key: "docker_enabled", label: "Docker monitoring", value: "Disabled" },
+			{ key: "compliance_mode", label: "Compliance mode", value: "On-demand" },
+		]);
+	});
+});
+
 describe("patchRunsToast", () => {
 	it("never calls a run that waits for a second approver queued", () => {
 		expect(patchRunsToast([{ awaitingApproval: true }])).toMatchObject({
@@ -180,26 +199,36 @@ describe("patchRunsToast", () => {
 	});
 });
 
-describe("installPolicyEnv", () => {
-	it("adds the install flags except on Windows", () => {
-		expect(
-			installPolicyEnv({
-				platform: "linux",
-				allowReboot: true,
-				allowDocker: true,
-			}),
-		).toEqual(["PATCHMON_ALLOW_REBOOT=1", "PATCHMON_ALLOW_DOCKER=1"]);
-		expect(
-			installPolicyEnv({
-				platform: "freebsd",
-				allowReboot: false,
-				allowDocker: true,
-			}),
-		).toEqual(["PATCHMON_ALLOW_DOCKER=1"]);
+describe("install command", () => {
+	it.each([
+		["linux", true, false, "sudo env PATCHMON_ALLOW_REBOOT=1 sh"],
+		["linux", false, false, "sudo env PATCHMON_ALLOW_REBOOT=0 sh"],
+		[
+			"linux",
+			true,
+			true,
+			"sudo env PATCHMON_ALLOW_REBOOT=1 PATCHMON_ALLOW_DOCKER=1 sh",
+		],
+		["freebsd", true, false, "env PATCHMON_ALLOW_REBOOT=1 sh"],
+		[
+			"freebsd",
+			false,
+			true,
+			"env PATCHMON_ALLOW_REBOOT=0 PATCHMON_ALLOW_DOCKER=1 sh",
+		],
+		["macos", true, false, "sudo env PATCHMON_ALLOW_REBOOT=1 sh"],
+		["macos", false, false, "sudo env PATCHMON_ALLOW_REBOOT=0 sh"],
+	])("%s reboot=%s docker=%s", (platform, allowReboot, allowDocker, cmd) => {
+		expect(installShellCommand({ platform, allowReboot, allowDocker })).toBe(
+			cmd,
+		);
+	});
+
+	it("adds no flags on Windows", () => {
 		expect(
 			installPolicyEnv({
 				platform: "windows",
-				allowReboot: true,
+				allowReboot: false,
 				allowDocker: true,
 			}),
 		).toEqual([]);

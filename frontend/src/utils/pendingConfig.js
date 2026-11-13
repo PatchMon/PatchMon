@@ -85,3 +85,49 @@ export const pendingConfigAPI = {
 			})
 			.then((res) => res.data),
 };
+
+const PENDING_ORDER = [
+	"docker_enabled",
+	"compliance_enabled",
+	"compliance_mode",
+	"compliance_on_demand_only",
+	"compliance_openscap_enabled",
+	"compliance_docker_bench_enabled",
+];
+
+const PENDING_LABELS = {
+	docker_enabled: "Docker monitoring",
+	compliance_enabled: "Compliance scanning",
+	compliance_mode: "Compliance mode",
+	compliance_on_demand_only: "Compliance schedule",
+	compliance_openscap_enabled: "OpenSCAP",
+	compliance_docker_bench_enabled: "Docker Bench",
+};
+
+const COMPLIANCE_MODE_LABELS = {
+	disabled: "Disabled",
+	"on-demand": "On-demand",
+	enabled: "Scheduled",
+};
+
+export const pendingChangeRows = (pending = {}) => {
+	const hasMode = "compliance_mode" in pending;
+	return PENDING_ORDER.filter(
+		(key) =>
+			key in pending &&
+			!(
+				hasMode &&
+				(key === "compliance_enabled" || key === "compliance_on_demand_only")
+			),
+	).map((key) => {
+		const val = pending[key];
+		let value;
+		if (key === "compliance_mode")
+			value = COMPLIANCE_MODE_LABELS[val] || String(val);
+		else if (key === "compliance_on_demand_only")
+			value = val ? "On-demand only" : "Scheduled";
+		else if (typeof val === "boolean") value = val ? "Enabled" : "Disabled";
+		else value = String(val);
+		return { key, label: PENDING_LABELS[key], value };
+	});
+};

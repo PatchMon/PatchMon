@@ -64,9 +64,21 @@ const hasInitialReport = (hostData) => {
 export const installPolicyEnv = ({ platform, allowReboot, allowDocker }) => {
 	if (platform === "windows") return [];
 	return [
-		allowReboot && "PATCHMON_ALLOW_REBOOT=1",
+		allowReboot ? "PATCHMON_ALLOW_REBOOT=1" : "PATCHMON_ALLOW_REBOOT=0",
 		allowDocker && "PATCHMON_ALLOW_DOCKER=1",
 	].filter(Boolean);
+};
+
+export const installShellCommand = ({
+	platform,
+	allowReboot,
+	allowDocker,
+	force = false,
+}) => {
+	const env = installPolicyEnv({ platform, allowReboot, allowDocker });
+	const sh = env.length > 0 ? `env ${env.join(" ")} sh` : "sh";
+	const base = platform === "freebsd" ? sh : `sudo ${sh}`;
+	return force ? `${base} -s -- --force` : base;
 };
 
 const InstallPolicyToggles = ({
@@ -97,14 +109,22 @@ const InstallPolicyToggles = ({
 			checked={allowReboot}
 			onChange={setAllowReboot}
 			label="Allow reboot"
-			description="Lets PatchMon reboot this host (PATCHMON_ALLOW_REBOOT=1)"
+			description={
+				allowReboot
+					? "On: PatchMon can reboot this host (PATCHMON_ALLOW_REBOOT=1)"
+					: "Off: PatchMon cannot reboot this host (PATCHMON_ALLOW_REBOOT=0)"
+			}
 		/>
 		<Toggle
 			size="sm"
 			checked={allowDocker}
 			onChange={setAllowDocker}
 			label="Allow Docker socket"
-			description="Lets the agent read Docker for the Docker integration (PATCHMON_ALLOW_DOCKER=1)"
+			description={
+				allowDocker
+					? "On: the agent can read Docker for the Docker integration (PATCHMON_ALLOW_DOCKER=1)"
+					: "Off: no flag is added, so the host keeps its existing or default setting"
+			}
 		/>
 	</section>
 );
@@ -129,7 +149,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
 	const [macTools, setMacTools] = useState(true);
-	const [allowReboot, setAllowReboot] = useState(false);
+	const [allowReboot, setAllowReboot] = useState(true);
 	const [allowDockerChoice, setAllowDocker] = useState(null);
 	const allowDocker = allowDockerChoice ?? Boolean(formData.docker_enabled);
 	const transitionTimeoutRef = useRef(null);
@@ -201,13 +221,8 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		return `${sslBlock}Invoke-WebRequest -Uri "${installUrl}" -Headers @{"X-API-ID"="${createdHost?.api_id}"; "X-API-KEY"="${plaintextApiKey}"} -UseBasicParsing -OutFile "$env:TEMP\\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1"`;
 	};
 
-	const getShellCommand = (force) => {
-		const use_sudo = platform !== "freebsd";
-		const env = installPolicyEnv({ platform, allowReboot, allowDocker });
-		const sh = env.length > 0 ? `env ${env.join(" ")} sh` : "sh";
-		const base = use_sudo ? `sudo ${sh}` : sh;
-		return force ? `${base} -s -- --force` : base;
-	};
+	const getShellCommand = (force) =>
+		installShellCommand({ platform, allowReboot, allowDocker, force });
 
 	const policyToggles = (
 		<InstallPolicyToggles
@@ -407,7 +422,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		setWindowsIgnoreSsl(false);
 		setWindowsUseCurl(false);
 		setMacTools(true);
-		setAllowReboot(false);
+		setAllowReboot(true);
 		setAllowDocker(null);
 		setError("");
 		setLicenceLimitHit(false);

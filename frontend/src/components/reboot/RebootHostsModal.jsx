@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Info, RefreshCw, RotateCcw, X } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
 import {
 	clampSeconds,
@@ -136,6 +136,9 @@ const RebootHostsModal = ({
 
 	const onlySchedule =
 		!isBulk && singleState && !singleState.available && singleState.schedulable;
+	useEffect(() => {
+		if (onlySchedule && when !== "scheduled") setWhen("scheduled");
+	}, [onlySchedule, when]);
 	const effectiveWhen = onlySchedule ? "scheduled" : when || "now";
 
 	const close = () => {
@@ -254,7 +257,9 @@ const RebootHostsModal = ({
 				? "Reboot after delay"
 				: "Reboot now";
 	const now = new Date();
-	const minLocal = toLocalInputValue(new Date(now.getTime() + 60 * 1000));
+	const minLocal = toLocalInputValue(
+		new Date(Math.ceil((now.getTime() + 60 * 1000) / 60000) * 60000),
+	);
 	const maxLocal = toLocalInputValue(
 		new Date(now.getTime() + MAX_REBOOT_SCHEDULE_DAYS * DAY_MS),
 	);

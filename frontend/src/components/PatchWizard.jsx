@@ -2821,7 +2821,7 @@ export default function PatchWizard({
 											)}
 											{submitResult?.status === "success" &&
 												(submitResult.awaitingApproval ? (
-													<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200">
+													<span className="badge-warning gap-1">
 														<Clock className="h-3 w-3" />
 														{FOUR_EYES_WAITING_LABEL}
 													</span>
