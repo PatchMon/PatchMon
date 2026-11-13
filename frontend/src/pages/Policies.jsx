@@ -348,7 +348,18 @@ const PoliciesTab = ({ canWrite }) => {
 				A host takes its policy from its own override, then a policy assigned to
 				the host, then the highest policy in this list among its groups, then
 				the Default policy. Settings are never mixed between two group policies.
-				{canWrite && " Drag a row, or use the arrows, to change the order."}
+				{canWrite && (
+					<>
+						<span className="hidden md:inline">
+							{" "}
+							Drag a row, or use the arrows, to change the order.
+						</span>
+						<span className="md:hidden">
+							{" "}
+							Use the arrows to change the order.
+						</span>
+					</>
+				)}
 			</p>
 			<PolicyList
 				policies={policies}

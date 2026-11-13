@@ -125,7 +125,7 @@ export const PERMISSION_GROUPS = [
 			},
 			{
 				key: "can_manage_approval_rules",
-				label: "Manage approval rules",
+				label: "Manage Approval Rules",
 				description:
 					"Turn off four-eyes approval (a second approver) on hosts that have it",
 				icon: UserCheck,

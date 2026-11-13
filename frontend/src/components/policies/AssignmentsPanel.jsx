@@ -26,7 +26,11 @@ export const refusalWithHosts = (err, hostName, fallback) => {
 	const base = refusalMessage(err, fallback);
 	const ids = refusedHostIds(err);
 	if (ids.length === 0) return base;
-	const names = ids.slice(0, 5).map(hostName).join(", ");
+	const label = (id) => {
+		const name = hostName(id);
+		return !name || name === "Unknown host" ? id : name;
+	};
+	const names = ids.slice(0, 5).map(label).join(", ");
 	const more = ids.length > 5 ? ` and ${ids.length - 5} more` : "";
 	return `${base} Hosts affected: ${names}${more}.`;
 };

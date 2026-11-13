@@ -75,6 +75,28 @@ describe("error helpers", () => {
 		expect(fieldErrors(new Error("x"))).toEqual({});
 	});
 
+	it("names schedules instead of their identifiers", () => {
+		expect(
+			fieldErrors(
+				err(400, {
+					fields: [
+						{
+							field: "settings.schedule.nth",
+							message: "is required with recurrence monthly_nth_weekday",
+						},
+						{
+							field: "settings.schedule.offset_days",
+							message: "is only used with recurrence patch_tuesday",
+						},
+					],
+				}),
+			),
+		).toEqual({
+			"schedule.nth": 'is required with the "Monthly, on a weekday" schedule',
+			"schedule.offset_days": "is only used with the Patch Tuesday schedule",
+		});
+	});
+
 	it("explains each refusal code", () => {
 		for (const code of [
 			"approval_rules_permission_required",
@@ -91,7 +113,7 @@ describe("error helpers", () => {
 		}
 		expect(
 			refusalMessage(err(403, { code: "approval_rules_permission_required" })),
-		).toContain("Manage approval rules");
+		).toContain("Manage Approval Rules");
 		expect(
 			refusalMessage(err(503, { code: "coordination_check_busy" })),
 		).toMatch(/Try again/);

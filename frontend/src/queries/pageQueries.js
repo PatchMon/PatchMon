@@ -116,10 +116,10 @@ export const hostGroupsQuery = {
 export const HOST_NAME_LIMIT = 5000;
 
 export const hostNamesQuery = {
-	queryKey: ["hostOptions", "names"],
+	queryKey: ["hostOptions"],
 	queryFn: () =>
 		dashboardAPI
 			.getHostOptions({ limit: HOST_NAME_LIMIT })
-			.then((res) => res.data ?? []),
+			.then((res) => res.data),
 	staleTime: 5 * 60 * 1000,
 };

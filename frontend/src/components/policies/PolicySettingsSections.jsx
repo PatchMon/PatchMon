@@ -6,6 +6,7 @@ import {
 	NTH_OPTIONS,
 	RECURRENCE_OPTIONS,
 	SCOPE_OPTIONS,
+	scheduleScope,
 	TRIGGER_OPTIONS,
 	toggleWeekday,
 	WEEKDAYS,
@@ -83,6 +84,7 @@ export const ScheduleSection = ({
 	errors,
 	mode,
 	disabled,
+	inherited,
 }) => {
 	const { values: sc, bind } = useSection(
 		settings,
@@ -91,9 +93,21 @@ export const ScheduleSection = ({
 		errors,
 		mode,
 	);
-	const showWindow =
-		sc.trigger === "recurring" ||
-		(sc.trigger === undefined && mode !== "default");
+	const scope = scheduleScope(sc, {
+		inherited,
+		override: mode === "override",
+	});
+	const showWindow = scope.trigger === "recurring";
+	const dayLabel = (key) =>
+		mode === "override" ? inheritText(mode, `schedule.${key}`) : null;
+	const recurrence = bind("recurrence");
+	const onRecurrence = (v) => {
+		recurrence.onChange(v);
+		if (v === "monthly_nth_weekday" && mode !== "override") {
+			if (sc.nth === undefined) onChange("schedule", "nth", 1);
+			if (sc.weekday === undefined) onChange("schedule", "weekday", 1);
+		}
+	};
 	return (
 		<div className="space-y-6">
 			<SectionCard
@@ -107,7 +121,7 @@ export const ScheduleSection = ({
 					{...bind("trigger")}
 					help="Anything other than manual needs the Manage Patching permission."
 				/>
-				{sc.trigger === "on_available_delay" && (
+				{scope.trigger === "on_available_delay" && (
 					<NumberField
 						label="Delay"
 						min={0}
@@ -139,16 +153,17 @@ export const ScheduleSection = ({
 					description={
 						sc.trigger === "recurring"
 							? "Runs start when the window opens and must start before it closes."
-							: "Used when the trigger is a recurring window."
+							: "The inherited trigger is a recurring window."
 					}
 				>
 					<SelectField
 						label="Repeats"
 						options={RECURRENCE_OPTIONS}
 						disabled={disabled}
-						{...bind("recurrence")}
+						{...recurrence}
+						onChange={onRecurrence}
 					/>
-					{sc.recurrence === "weekly" && (
+					{scope.recurrence === "weekly" && (
 						<WeekdayPicker
 							value={sc.weekdays}
 							disabled={disabled}
@@ -156,7 +171,7 @@ export const ScheduleSection = ({
 							onChange={(v) => onChange("schedule", "weekdays", v)}
 						/>
 					)}
-					{sc.recurrence === "monthly" && (
+					{scope.recurrence === "monthly" && (
 						<NumberField
 							label="Day of the month"
 							min={1}
@@ -167,13 +182,14 @@ export const ScheduleSection = ({
 							{...bind("monthday")}
 						/>
 					)}
-					{sc.recurrence === "monthly_nth_weekday" && (
+					{scope.dayRecurrence === "monthly_nth_weekday" && (
 						<>
 							<SelectField
 								label="Which one"
 								options={NTH_OPTIONS}
 								disabled={disabled}
 								{...bind("nth")}
+								inheritLabel={dayLabel("nth")}
 								help="A fifth weekday the month does not have is skipped that month."
 							/>
 							<SelectField
@@ -184,10 +200,11 @@ export const ScheduleSection = ({
 								}))}
 								disabled={disabled}
 								{...bind("weekday")}
+								inheritLabel={dayLabel("weekday")}
 							/>
 						</>
 					)}
-					{sc.recurrence === "patch_tuesday" && (
+					{scope.dayRecurrence === "patch_tuesday" && (
 						<NumberField
 							label="Days after Patch Tuesday"
 							min={0}
@@ -404,8 +421,8 @@ export const ApprovalSection = ({
 				)}
 				{!canManageApprovalRules && (
 					<p className="mt-2 text-xs text-warning-700 dark:text-warning-300">
-						Turning this off for hosts that have it needs the "Manage approval
-						rules" permission.
+						Turning this off for hosts that have it needs the "Manage Approval
+						Rules" permission.
 					</p>
 				)}
 			</div>

@@ -68,6 +68,24 @@ export const sourceText = (src) => {
 	return SOURCE_LABEL[src.kind] ?? src.kind;
 };
 
+const isOverrideOwn = (src) => src?.kind === "host" && !src?.policy_id;
+
+export const inheritedSchedule = (effective) => {
+	const out = {};
+	if (!effective?.schedule) return out;
+	for (const key of ["trigger", "recurrence"]) {
+		const value = effective.schedule[key];
+		if (
+			value !== null &&
+			value !== undefined &&
+			!isOverrideOwn(effective.sources?.[`schedule.${key}`])
+		) {
+			out[key] = value;
+		}
+	}
+	return out;
+};
+
 const EffectiveSummary = ({ effective }) => {
 	if (!effective) return null;
 	const src = effective.sources || {};
@@ -149,6 +167,7 @@ const OverrideEditor = ({ host, onClear }) => {
 	});
 
 	const stored = override.data?.settings ?? emptySettings();
+	const inherited = inheritedSchedule(effective.data);
 	const current = settings ?? stored;
 	const hasOverride = Boolean(override.data?.updated_at);
 	const dirty = settings !== null && !settingsEqual(settings, stored);
@@ -162,7 +181,7 @@ const OverrideEditor = ({ host, onClear }) => {
 		mutationFn: () =>
 			policyOverridesAPI.put(
 				host.id,
-				settingsForWrite(current, { override: true }),
+				settingsForWrite(current, { override: true, inherited }),
 			),
 		onSuccess: (data) => {
 			if (integrationsChanged(stored, data.settings)) {
@@ -322,13 +341,12 @@ const OverrideEditor = ({ host, onClear }) => {
 
 			<EffectiveSummary effective={effective.data} />
 
-			<fieldset
+			<div
 				ref={seg.ref}
 				className="flex flex-wrap gap-1 glass-segmented"
 				data-track
 				data-tone="soft"
 			>
-				<legend className="sr-only">Override sections</legend>
 				{seg.indicator}
 				{SECTIONS.map((s) => (
 					<button
@@ -345,9 +363,11 @@ const OverrideEditor = ({ host, onClear }) => {
 						{s.label}
 					</button>
 				))}
-			</fieldset>
+			</div>
 
-			{section === "schedule" && <ScheduleSection {...sectionProps} />}
+			{section === "schedule" && (
+				<ScheduleSection {...sectionProps} inherited={inherited} />
+			)}
 			{section === "reboots" && <RebootSection {...sectionProps} />}
 			{section === "run-options" && <RunOptionsSection {...sectionProps} />}
 			{section === "integrations" && (

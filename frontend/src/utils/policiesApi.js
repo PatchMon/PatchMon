@@ -120,6 +120,20 @@ export const groupHostsAPI = {
 
 export const apiErrorCode = (error) => error?.response?.data?.code ?? null;
 
+const RECURRENCE_NAMES = [
+	["monthly_nth_weekday", '"Monthly, on a weekday"'],
+	["patch_tuesday", "Patch Tuesday"],
+];
+
+export const humaniseFieldMessage = (message) => {
+	let out = String(message);
+	for (const [id, name] of RECURRENCE_NAMES) {
+		out = out.replaceAll(`recurrence ${id}`, `the ${name} schedule`);
+		out = out.replaceAll(id, name);
+	}
+	return out.replace("; a weekly schedule lists its days in weekdays", "");
+};
+
 export const fieldErrors = (error) => {
 	const fields = error?.response?.data?.fields;
 	if (!Array.isArray(fields)) return {};
@@ -127,14 +141,14 @@ export const fieldErrors = (error) => {
 	for (const f of fields) {
 		const key =
 			String(f?.field ?? "").replace(/^settings\.?/, "") || "settings";
-		if (!out[key]) out[key] = f?.message ?? "is invalid";
+		if (!out[key]) out[key] = humaniseFieldMessage(f?.message ?? "is invalid");
 	}
 	return out;
 };
 
 const REFUSALS = {
 	approval_rules_permission_required:
-		'Removing four-eyes approval from hosts needs the "Manage approval rules" permission. Ask someone who has it to make this change.',
+		'Removing four-eyes approval from hosts needs the "Manage Approval Rules" permission. Ask someone who has it to make this change.',
 	override_cannot_loosen_approval:
 		"A host override can require a second approver, but it cannot turn that off where the host's policy requires one.",
 	coordination_cycle:

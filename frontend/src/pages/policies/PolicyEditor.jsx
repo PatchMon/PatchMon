@@ -41,10 +41,12 @@ import {
 } from "../../components/policies/PolicySettingsSections";
 import RingsPanel from "../../components/policies/RingsPanel";
 import { useTargetNames } from "../../components/policies/targets";
+import { useUnsavedChangesGuard } from "../../components/policies/useUnsavedChangesGuard";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useTabParam } from "../../hooks/useTabParam";
+import { policiesListQuery } from "../../queries/pageQueries";
 import {
 	applyResultMessage,
 	fieldErrors,
@@ -103,8 +105,12 @@ const PolicyEditor = () => {
 	const toast = useToast();
 	const confirm = useConfirm();
 	const { hostName } = useTargetNames();
-	const { canManagePolicies, canManageHosts, canManageApprovalRules } =
-		useAuth();
+	const {
+		canManagePolicies,
+		canManageHosts,
+		canManageApprovalRules,
+		canManagePatching,
+	} = useAuth();
 	const canWrite = canManagePolicies();
 	const nameId = useId();
 	const descId = useId();
@@ -118,6 +124,13 @@ const PolicyEditor = () => {
 		queryKey: policyKeys.detail(id),
 		queryFn: () => policiesAPI.get(id),
 	});
+	const { data: allPolicies } = useQuery({
+		...policiesListQuery,
+		enabled: Boolean(policy) && !policy?.is_default,
+	});
+	const inherited = policy?.is_default
+		? undefined
+		: allPolicies?.find((p) => p.is_default)?.settings?.schedule;
 	const { data: assignments } = useQuery({
 		queryKey: policyKeys.assignments(id),
 		queryFn: () => policiesAPI.listAssignments(id),
@@ -136,6 +149,7 @@ const PolicyEditor = () => {
 	}, [policy, dirty]);
 
 	const mode = policy?.is_default ? "default" : "policy";
+	useUnsavedChangesGuard(dirty && canWrite);
 
 	const onSettingChange = (section, key, value) => {
 		setForm((f) => ({
@@ -155,7 +169,7 @@ const PolicyEditor = () => {
 				name: form.name,
 				description: form.description || undefined,
 				priority: form.priority,
-				settings: settingsForWrite(form.settings),
+				settings: settingsForWrite(form.settings, { inherited }),
 			}),
 		onSuccess: (saved) => {
 			const changedIntegrations = integrationsChanged(
@@ -308,7 +322,6 @@ const PolicyEditor = () => {
 	return (
 		<div className="space-y-6">
 			<PageHeader
-				title={policy.name}
 				tabs={
 					<HeaderTabs
 						tabs={TABS.map((t) => ({ ...t, badge: tabBadge(t.id) }))}
@@ -321,11 +334,7 @@ const PolicyEditor = () => {
 					canWrite && (
 						<>
 							{!unchanged && (
-								<button
-									type="button"
-									onClick={discard}
-									className="btn-outline hidden md:inline-flex"
-								>
+								<button type="button" onClick={discard} className="btn-outline">
 									Discard
 								</button>
 							)}
@@ -458,7 +467,9 @@ const PolicyEditor = () => {
 				</div>
 			</section>
 
-			{activeTab === "schedule" && <ScheduleSection {...sectionProps} />}
+			{activeTab === "schedule" && (
+				<ScheduleSection {...sectionProps} inherited={inherited} />
+			)}
 			{activeTab === "reboots" && <RebootSection {...sectionProps} />}
 			{activeTab === "run-options" && <RunOptionsSection {...sectionProps} />}
 			{activeTab === "integrations" && (
@@ -494,6 +505,12 @@ const PolicyEditor = () => {
 			)}
 			{activeTab === "coordination" && (
 				<section className="space-y-4">
+					{canWrite && !canManagePatching() && (
+						<p className="text-sm text-warning-700 dark:text-warning-300">
+							Changing coordination rules also needs the "Manage Patching"
+							permission.
+						</p>
+					)}
 					{policy.is_default ? (
 						<>
 							<p className="text-sm text-secondary-600 dark:text-secondary-300">

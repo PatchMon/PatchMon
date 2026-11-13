@@ -60,7 +60,7 @@ import { hasExtraDependencies } from "../utils/patchRun";
 const PATCHING_TABS = [
 	{ id: "overview", label: "Overview", icon: LayoutDashboard },
 	{ id: "runs", label: "Runs & History", icon: History },
-	{ id: "policies", label: "Policies", icon: Shield },
+	{ id: "policies", label: "Legacy patch policies", icon: Shield },
 ];
 
 const ValidatedBadge = () => (
@@ -406,12 +406,12 @@ const Patching = () => {
 				<StatPill
 					icon={Shield}
 					iconClass="text-secondary-600"
-					label="Patch policies"
+					label="Host Policies"
 					short="Policies"
 					value={<ChevronRight className="h-5 w-5" />}
 					valueClass="text-primary-600 dark:text-primary-400"
-					onClick={() => setActiveTab("policies")}
-					title="Manage policies"
+					onClick={() => navigate("/policies")}
+					title="Open Host Policies"
 				/>
 			</PageStats>
 
@@ -1369,6 +1369,21 @@ function PoliciesTab() {
 
 	return (
 		<div className="mt-4 space-y-4">
+			<div className="card p-4 border-l-4 border-l-primary-500">
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					These are the patch policies from before Host Policies. They were
+					copied into Host Policies on upgrade and are kept read-only for one
+					release so past runs keep their policy names. Manage patch schedules
+					in{" "}
+					<Link
+						to="/policies"
+						className="font-medium text-primary-600 hover:underline dark:text-primary-400"
+					>
+						Host Policies
+					</Link>
+					.
+				</p>
+			</div>
 			<div className="flex items-center justify-between">
 				<p className="text-sm text-secondary-600 dark:text-secondary-400">
 					Patch policies control when patches run. Assign policies to hosts or

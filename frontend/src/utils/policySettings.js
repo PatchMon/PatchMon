@@ -87,22 +87,32 @@ export const setSetting = (settings, section, key, value) => {
 	return next;
 };
 
-export const cleanSchedule = (schedule) => {
+export const scheduleScope = (
+	schedule,
+	{ inherited, override = false } = {},
+) => {
+	const own = schedule || {};
+	const inh = inherited || {};
+	const recurrence = own.recurrence ?? inh.recurrence;
+	return {
+		trigger: own.trigger ?? inh.trigger,
+		recurrence,
+		dayRecurrence: override ? recurrence : own.recurrence,
+	};
+};
+
+export const cleanSchedule = (schedule, options = {}) => {
 	if (!schedule) return schedule;
 	const sc = { ...schedule };
-	const rec = sc.recurrence;
-	if (rec !== undefined) {
-		if (rec !== "monthly_nth_weekday") {
-			delete sc.nth;
-			delete sc.weekday;
-		}
-		if (rec !== "patch_tuesday") delete sc.offset_days;
-		if (rec !== "weekly") delete sc.weekdays;
-		if (rec !== "monthly") delete sc.monthday;
+	const { trigger, recurrence, dayRecurrence } = scheduleScope(sc, options);
+	if (dayRecurrence !== "monthly_nth_weekday") {
+		delete sc.nth;
+		delete sc.weekday;
 	}
-	if (sc.trigger !== undefined && sc.trigger !== "on_available_delay") {
-		delete sc.delay_minutes;
-	}
+	if (dayRecurrence !== "patch_tuesday") delete sc.offset_days;
+	if (recurrence !== "weekly") delete sc.weekdays;
+	if (recurrence !== "monthly") delete sc.monthday;
+	if (trigger !== "on_available_delay") delete sc.delay_minutes;
 	if (Array.isArray(sc.weekdays) && sc.weekdays.length === 0) {
 		delete sc.weekdays;
 	}
@@ -111,13 +121,18 @@ export const cleanSchedule = (schedule) => {
 
 export const OVERRIDE_FORBIDDEN = ["max_concurrent", "stagger_seconds"];
 
-export const settingsForWrite = (settings, { override = false } = {}) => {
+export const settingsForWrite = (
+	settings,
+	{ override = false, inherited } = {},
+) => {
 	const out = { version: SETTINGS_VERSION };
 	for (const [section, value] of Object.entries(settings || {})) {
 		if (section === "version" || !value || typeof value !== "object") continue;
-		let sec = section === "schedule" ? cleanSchedule(value) : { ...value };
+		const sec =
+			section === "schedule"
+				? cleanSchedule(value, { override, inherited })
+				: { ...value };
 		if (override && section === "schedule") {
-			sec = { ...sec };
 			for (const k of OVERRIDE_FORBIDDEN) delete sec[k];
 		}
 		if (Object.keys(sec).length > 0) out[section] = sec;
@@ -137,9 +152,18 @@ const sortKeys = (v) => {
 	return v;
 };
 
+const normalise = (settings) => {
+	const out = {};
+	for (const [section, value] of Object.entries(settings || {})) {
+		if (section === "version" || !value || typeof value !== "object") continue;
+		if (Object.keys(value).length > 0) out[section] = value;
+	}
+	return out;
+};
+
 export const settingsEqual = (a, b) =>
-	JSON.stringify(sortKeys(settingsForWrite(a))) ===
-	JSON.stringify(sortKeys(settingsForWrite(b)));
+	JSON.stringify(sortKeys(normalise(a))) ===
+	JSON.stringify(sortKeys(normalise(b)));
 
 export const integrationsChanged = (before, after) =>
 	JSON.stringify(sortKeys(before?.integrations || {})) !==

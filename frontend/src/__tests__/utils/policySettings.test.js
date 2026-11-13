@@ -78,11 +78,52 @@ describe("cleanSchedule", () => {
 		).toEqual({ recurrence: "monthly", monthday: 31 });
 	});
 
-	it("leaves sub-fields alone when the recurrence is inherited", () => {
-		expect(cleanSchedule({ nth: 2, weekday: 3 })).toEqual({
-			nth: 2,
-			weekday: 3,
-		});
+	it("drops day fields a policy sets without its own recurrence", () => {
+		expect(cleanSchedule({ nth: 2, weekday: 3, offset_days: 4 })).toEqual({});
+		expect(
+			cleanSchedule(
+				{ nth: 2, weekday: 3 },
+				{ inherited: { recurrence: "monthly_nth_weekday" } },
+			),
+		).toEqual({});
+	});
+
+	it("keeps an override's day fields when the inherited recurrence uses them", () => {
+		expect(
+			cleanSchedule(
+				{ nth: 2, weekday: 3, offset_days: 4 },
+				{ override: true, inherited: { recurrence: "monthly_nth_weekday" } },
+			),
+		).toEqual({ nth: 2, weekday: 3 });
+		expect(
+			cleanSchedule(
+				{ offset_days: 4 },
+				{ override: true, inherited: { recurrence: "patch_tuesday" } },
+			),
+		).toEqual({ offset_days: 4 });
+		expect(
+			cleanSchedule(
+				{ recurrence: "daily", nth: 2 },
+				{ override: true, inherited: { recurrence: "monthly_nth_weekday" } },
+			),
+		).toEqual({ recurrence: "daily" });
+	});
+
+	it("keeps weekdays and monthday that match an inherited recurrence", () => {
+		expect(
+			cleanSchedule({ weekdays: [1] }, { inherited: { recurrence: "weekly" } }),
+		).toEqual({ weekdays: [1] });
+		expect(cleanSchedule({ weekdays: [1], monthday: 3 })).toEqual({});
+	});
+
+	it("keeps the delay when the trigger is inherited as on_available_delay", () => {
+		expect(
+			cleanSchedule(
+				{ delay_minutes: 30 },
+				{ inherited: { trigger: "on_available_delay" } },
+			),
+		).toEqual({ delay_minutes: 30 });
+		expect(cleanSchedule({ delay_minutes: 30 })).toEqual({});
 	});
 
 	it("drops the delay unless the trigger waits", () => {
@@ -164,6 +205,10 @@ describe("settingsForWrite", () => {
 });
 
 describe("settingsEqual and integrationsChanged", () => {
+	it("notices a change to a field the write would drop", () => {
+		expect(settingsEqual({ schedule: { nth: 1 } }, {})).toBe(false);
+	});
+
 	it("ignores key order and empty sections", () => {
 		expect(
 			settingsEqual(

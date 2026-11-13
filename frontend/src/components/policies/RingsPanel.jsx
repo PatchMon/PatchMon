@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import {
@@ -377,6 +378,8 @@ const RolloutModal = ({ rolloutId, onClose, canWrite }) => {
 };
 
 const RolloutsList = ({ policyId, canWrite }) => {
+	const { canManagePatching } = useAuth();
+	const canAct = canWrite && canManagePatching();
 	const [open, setOpen] = useState(null);
 	const { data: rollouts, isLoading } = useQuery({
 		queryKey: policyKeys.rollouts(policyId),
@@ -497,7 +500,7 @@ const RolloutsList = ({ policyId, canWrite }) => {
 			{open && (
 				<RolloutModal
 					rolloutId={open}
-					canWrite={canWrite}
+					canWrite={canAct}
 					onClose={() => setOpen(null)}
 				/>
 			)}

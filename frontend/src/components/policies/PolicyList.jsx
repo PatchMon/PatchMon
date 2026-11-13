@@ -32,12 +32,13 @@ const assignmentText = (p) => {
 	return `${n} ${n === 1 ? "assignment" : "assignments"}`;
 };
 
-const MoveButtons = ({ policy, index, count, onMove, disabled }) => (
+const MoveButtons = ({ policy, index, count, onMove, busy }) => (
 	<div className="flex items-center">
 		<button
 			type="button"
 			onClick={() => onMove(index, index - 1)}
-			disabled={disabled || index === 0}
+			disabled={index === 0}
+			aria-disabled={busy || undefined}
 			aria-label={`Move ${policy.name} up`}
 			className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-500 dark:text-secondary-300 disabled:opacity-30 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center"
 		>
@@ -46,7 +47,8 @@ const MoveButtons = ({ policy, index, count, onMove, disabled }) => (
 		<button
 			type="button"
 			onClick={() => onMove(index, index + 1)}
-			disabled={disabled || index === count - 1}
+			disabled={index === count - 1}
+			aria-disabled={busy || undefined}
 			aria-label={`Move ${policy.name} down`}
 			className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-500 dark:text-secondary-300 disabled:opacity-30 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center"
 		>
@@ -68,7 +70,7 @@ const NameCell = ({ policy }) => (
 	</div>
 );
 
-const SortableRow = ({ policy, index, count, onMove, canWrite }) => {
+const SortableRow = ({ policy, index, count, onMove, canWrite, busy }) => {
 	const {
 		attributes,
 		listeners,
@@ -77,7 +79,7 @@ const SortableRow = ({ policy, index, count, onMove, canWrite }) => {
 		transform,
 		transition,
 		isDragging,
-	} = useSortable({ id: policy.id, disabled: !canWrite });
+	} = useSortable({ id: policy.id, disabled: !canWrite || busy });
 	const style = {
 		transform: CSS.Translate.toString(transform),
 		transition,
@@ -111,6 +113,7 @@ const SortableRow = ({ policy, index, count, onMove, canWrite }) => {
 							index={index}
 							count={count}
 							onMove={onMove}
+							busy={busy}
 						/>
 					)}
 				</div>
@@ -192,12 +195,35 @@ const PolicyList = ({ policies, canWrite, onReorder, busy }) => {
 		if (from >= 0 && to >= 0) onMove(from, to);
 	};
 
+	const nameOf = (id) => ordered.find((p) => p.id === id)?.name ?? "policy";
+	const positionOf = (id) => ordered.findIndex((p) => p.id === id) + 1;
+	const announcements = {
+		onDragStart: ({ active }) =>
+			`Picked up ${nameOf(active.id)}, position ${positionOf(active.id)} of ${ordered.length}.`,
+		onDragOver: ({ active, over }) =>
+			over
+				? `${nameOf(active.id)} is over position ${positionOf(over.id)} of ${ordered.length}.`
+				: `${nameOf(active.id)} is not over a position.`,
+		onDragEnd: ({ active, over }) =>
+			over
+				? `${nameOf(active.id)} dropped at position ${positionOf(over.id)} of ${ordered.length}.`
+				: `${nameOf(active.id)} dropped.`,
+		onDragCancel: ({ active }) => `Moving ${nameOf(active.id)} was cancelled.`,
+	};
+
 	return (
 		<>
 			<DndContext
 				sensors={sensors}
 				collisionDetection={closestCenter}
 				onDragEnd={onDragEnd}
+				accessibility={{
+					announcements,
+					screenReaderInstructions: {
+						draggable:
+							"To reorder a policy, press Space or Enter to pick it up, use the arrow keys to move it, then press Space or Enter to drop it, or Escape to cancel.",
+					},
+				}}
 			>
 				<TableShell className="hidden md:block card">
 					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
@@ -235,7 +261,8 @@ const PolicyList = ({ policies, canWrite, onReorder, busy }) => {
 										index={i}
 										count={ordered.length}
 										onMove={onMove}
-										canWrite={canWrite && !busy}
+										canWrite={canWrite}
+										busy={busy}
 									/>
 								))}
 								{defaults.map((p) => (
@@ -279,7 +306,7 @@ const PolicyList = ({ policies, canWrite, onReorder, busy }) => {
 									index={i}
 									count={ordered.length}
 									onMove={onMove}
-									disabled={busy}
+									busy={busy}
 								/>
 							)}
 						</div>
