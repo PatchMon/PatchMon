@@ -782,6 +782,9 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if valRun.DispatchDeadline.Valid && time.Now().After(valRun.DispatchDeadline.Time) {
+		if _, err := h.patchRuns.CloseWindow(r.Context(), validationID); err != nil {
+			h.log.Warn("patching: could not time out a run whose window closed", "patch_run_id", validationID, "error", err)
+		}
 		JSON(w, http.StatusConflict, map[string]string{"error": "The maintenance window for this run has closed; it will be picked up by the next window", "code": "window_closed"})
 		return
 	}

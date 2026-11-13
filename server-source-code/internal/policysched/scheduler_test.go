@@ -100,7 +100,7 @@ func (f *fixture) createRun(_ context.Context, r policysched.Run) (string, error
 
 // insertRun creates the run through the store with the scheduler's claim, as CreatePolicyRun does.
 func (f *fixture) insertRun(r policysched.Run, status string) error {
-	opts := &store.CreateRunOpts{InitialStatus: status, PolicyClaim: &store.PolicyClaim{PolicyID: r.PolicyID, FireAt: r.FireAt}}
+	opts := &store.CreateRunOpts{InitialStatus: status, PolicyClaim: &store.PolicyClaim{PolicyID: r.PolicyID, FireAt: r.FireAt}, DispatchDeadline: r.Deadline}
 	if r.BatchID != "" {
 		opts.BatchID = &r.BatchID
 	}
@@ -788,5 +788,74 @@ func TestSecurityScopeRunsOnlyForSecurityUpdates(t *testing.T) {
 	}
 	if after != fp {
 		t.Errorf("a non-security update changed the security fingerprint: %s -> %s", fp, after)
+	}
+}
+
+func TestARecurringRunAwaitingApprovalPastItsWindowFreesTheHost(t *testing.T) {
+	f := newFixture(t)
+	f.host("h1", "")
+	f.policy("approve", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","approval":"approve_first"}}`, "h1")
+	pending := f.deps(window)
+	pending.CreateRun = func(_ context.Context, r policysched.Run) (string, error) {
+		return r.RunID, f.insertRun(r, "pending_approval")
+	}
+	if _, err := policysched.Sweep(f.ctx, f.d, "", "", pending); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.sweep(window.Add(24*time.Hour), "", ""); res.Created != 0 {
+		t.Fatalf("a run awaiting approval keeps the host busy until its window closes: %+v", res)
+	}
+	msg := store.WindowClosedMessage
+	closed, err := f.d.Queries.CloseWindowForPatchRuns(f.ctx, &msg)
+	if err != nil || len(closed) != 1 {
+		t.Fatalf("closing the window: %v %v", closed, err)
+	}
+	if n := f.count(`SELECT count(*) FROM patch_runs WHERE status = 'timed_out' AND error_message = $1`, msg); n != 1 {
+		t.Errorf("timed out runs: %d", n)
+	}
+	if res := f.sweep(window.Add(24*time.Hour), "", ""); res.Created != 1 {
+		t.Errorf("the next window picks the host up again: %+v", res)
+	}
+}
+
+func TestStaggerNeverRunsPastTheWindow(t *testing.T) {
+	f := newFixture(t)
+	var ids []string
+	for i := range 10 {
+		id := "s" + string(rune('a'+i))
+		f.host(id, "")
+		ids = append(ids, id)
+	}
+	f.policy("staggered", `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC","max_concurrent":50,"stagger_seconds":600}}`, ids...)
+	f.sweep(time.Date(2026, 6, 1, 2, 10, 0, 0, time.UTC), "", "")
+	runs := f.take()
+	if len(runs) != 5 || runs[4].Stagger != 40*time.Minute {
+		t.Fatalf("runs due before 03:00: %d %+v", len(runs), runs)
+	}
+	for _, r := range runs {
+		if r.Deadline == nil || !r.Deadline.Equal(time.Date(2026, 6, 1, 3, 0, 0, 0, time.UTC)) {
+			t.Errorf("deadline %v", r.Deadline)
+		}
+	}
+	if n := f.count(`SELECT (details::jsonb ->> 'left_for_next_window')::int FROM audit_logs WHERE event = 'policy_fired'`); n != 5 {
+		t.Errorf("left_for_next_window = %d, want 5", n)
+	}
+	f.sweep(time.Date(2026, 6, 1, 2, 55, 0, 0, time.UTC), "", "")
+	if late := f.take(); len(late) != 1 || late[0].Stagger != 0 {
+		t.Errorf("a late check queues only what can start before the window closes: %+v", late)
+	}
+	if res := f.sweep(time.Date(2026, 6, 1, 2, 59, 59, 0, time.UTC), "", ""); res.Created != 1 {
+		t.Errorf("one second before the end: %+v", res)
+	}
+}
+
+func TestOnAvailableDispatchWaitHasAFloor(t *testing.T) {
+	f := newFixture(t)
+	f.host("short", "")
+	f.policy("short", `{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"wait_minutes":5}}`, "short")
+	f.updates("short", 1, false)
+	f.sweep(window, "", "")
+	if runs := f.take(); len(runs) != 1 || runs[0].DispatchWait != policysched.MinDispatchWait {
+		t.Errorf("runs %+v, want a %v dispatch wait", runs, policysched.MinDispatchWait)
 	}
 }

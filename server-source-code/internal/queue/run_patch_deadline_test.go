@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/alicebob/miniredis/v2"
@@ -155,5 +157,56 @@ func TestTheCleanupSweepClosesWindowsItMisses(t *testing.T) {
 		if st, _ := f.status(id); st != want {
 			t.Errorf("run %s: %s, want %s", id, st, want)
 		}
+	}
+}
+
+func TestAClosedWindowNotifiesWithoutAContextHost(t *testing.T) {
+	d := pgtest.Open(t)
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client := asynq.NewClient(opt)
+	inspector := asynq.NewInspector(opt)
+	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close() })
+	ctx := context.Background()
+	dest := uuid.NewString()
+	if _, err := d.Exec(ctx, `INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ($1, 'webhook', 'test')`, dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `INSERT INTO notification_routes (destination_id, event_types) VALUES ($1, '["patch_run_failed"]')`, dest); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(context.Background(), `DELETE FROM notification_destinations WHERE id = $1`, dest)
+	})
+	runs := store.NewPatchRunsStore(&hostctx.DBResolver{Default: d})
+	hostID, runID := uuid.NewString(), uuid.NewString()
+	if _, err := d.Exec(ctx, `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at)
+		VALUES ($1, $1, 'Ubuntu', '24.04', 'active', $1, $1, NOW(), NOW())`, hostID); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	if _, err := runs.CreateRun(hostctx.WithDB(ctx, d), runID, hostID, runID, "patch_all", nil, nil, nil, false, nil, nil, nil, nil,
+		&store.CreateRunOpts{DispatchDeadline: &past}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewRunPatchHandler(agentregistry.New(), runs, nil, client, slog.Default()).
+		WithEmitter(notifications.NewEmitter(client, nil, slog.Default())).WithDefaultDB(d)
+	payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
+	if err := h.ProcessTask(ctx, asynq.NewTask(TypeRunPatch, payload)); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := runs.GetByID(hostctx.WithDB(ctx, d), runID); err != nil || run.Status != "timed_out" {
+		t.Fatalf("run %+v %v", run, err)
+	}
+	queued := 0
+	for _, list := range []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){inspector.ListPendingTasks, inspector.ListScheduledTasks} {
+		tasks, err := list(notifications.QueueNotifications)
+		if err != nil && !errors.Is(err, asynq.ErrQueueNotFound) {
+			t.Fatal(err)
+		}
+		queued += len(tasks)
+	}
+	if queued == 0 {
+		t.Error("no patch_run_failed notification was queued for a single-context install")
 	}
 }

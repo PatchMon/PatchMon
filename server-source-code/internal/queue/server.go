@@ -177,7 +177,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeRunScan, wrap(TypeRunScan, NewRunScanHandler(registry, db, opts.PoolCache, complianceStore, integrationStatusStore, log)))
 	mux.Handle(TypeInstallComplianceTools, wrap(TypeInstallComplianceTools, NewInstallComplianceToolsHandler(registry, db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
 	patchRunsStore := store.NewPatchRunsStore(&hostctx.DBResolver{Default: db})
-	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard).WithEmitter(opts.Emit)))
+	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard).WithEmitter(opts.Emit).WithDefaultDB(db)))
 	rebootHost := NewRebootHostHandler(registry, db, opts.PoolCache, opts.QueueClient, opts.Emit, log)
 	rebootHost.enabled = opts.RebootsEnabled
 	mux.Handle(TypeRebootHost, wrap(TypeRebootHost, rebootHost))

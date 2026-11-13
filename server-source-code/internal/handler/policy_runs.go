@@ -25,6 +25,9 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 	if host == nil {
 		return "", &policysched.RefusedError{Reason: "host not found"}
 	}
+	if zypperTransactional(host) {
+		return "", &policysched.RefusedError{Reason: transactionalRefusal}
+	}
 	body := triggerBody{PatchType: "patch_all", RebootPolicy: run.RebootPolicy, PendingApproval: run.PendingApproval}
 	snapshot := run.Snapshot()
 	if run.Security {
@@ -72,6 +75,7 @@ const (
 	securityRollingRefusal  = "Rolling openSUSE releases (Tumbleweed, Slowroll) are only updated with zypper dist-upgrade, so PatchMon cannot patch only their security updates. Use a policy with scope all."
 	securityMacOSRefusal    = "None of this macOS host's pending updates are flagged as security updates."
 	securityNoTargetRefusal = "None of this host's security updates can be patched individually."
+	transactionalRefusal    = "This host is updated with transactional-update (MicroOS, Leap Micro, SUSE Linux Micro), which PatchMon does not run yet."
 )
 
 // securityTargets returns the first maxPatchTargets security updates by name that the host can patch
@@ -120,6 +124,15 @@ func (h *PatchingHandler) securityTargets(ctx context.Context, host *models.Host
 	}
 	remaining := max(len(names)-maxPatchTargets, 0)
 	return names[:min(len(names), maxPatchTargets)], remaining, nil
+}
+
+// zypperTransactional matches the OS names the agent reports for read-only-root SUSE releases, whose
+// agent refuses every patch run; the agent's own check reads the mounts instead.
+func zypperTransactional(host *models.Host) bool {
+	if host.PackageManager == nil || *host.PackageManager != "zypper" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(host.OSType), "micro")
 }
 
 func zypperRolling(host *models.Host) bool {

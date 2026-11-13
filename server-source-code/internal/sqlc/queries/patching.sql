@@ -409,7 +409,7 @@ RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname,
 -- Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
 UPDATE patch_runs
 SET status = 'timed_out', error_message = sqlc.arg('error_message'), completed_at = NOW(), updated_at = NOW()
-WHERE patch_runs.id = sqlc.arg('id') AND patch_runs.status IN ('queued', 'scheduled', 'pending_validation')
+WHERE patch_runs.id = sqlc.arg('id') AND patch_runs.status IN ('queued', 'scheduled', 'pending_validation', 'pending_approval')
   AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
 RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
           (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
@@ -417,7 +417,7 @@ RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
 -- name: CloseWindowForPatchRuns :many
 UPDATE patch_runs
 SET status = 'timed_out', error_message = sqlc.arg('error_message'), completed_at = NOW(), updated_at = NOW()
-WHERE patch_runs.status IN ('queued', 'scheduled', 'pending_validation')
+WHERE patch_runs.status IN ('queued', 'scheduled', 'pending_validation', 'pending_approval')
   AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
 RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
           (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;

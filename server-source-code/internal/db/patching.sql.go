@@ -36,7 +36,7 @@ func (q *Queries) ClearScheduledAt(ctx context.Context, id string) error {
 const closeWindowForPatchRun = `-- name: CloseWindowForPatchRun :one
 UPDATE patch_runs
 SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW()
-WHERE patch_runs.id = $2 AND patch_runs.status IN ('queued', 'scheduled', 'pending_validation')
+WHERE patch_runs.id = $2 AND patch_runs.status IN ('queued', 'scheduled', 'pending_validation', 'pending_approval')
   AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
 RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
           (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name
@@ -70,7 +70,7 @@ func (q *Queries) CloseWindowForPatchRun(ctx context.Context, arg CloseWindowFor
 const closeWindowForPatchRuns = `-- name: CloseWindowForPatchRuns :many
 UPDATE patch_runs
 SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW()
-WHERE patch_runs.status IN ('queued', 'scheduled', 'pending_validation')
+WHERE patch_runs.status IN ('queued', 'scheduled', 'pending_validation', 'pending_approval')
   AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
 RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
           (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name

@@ -31,8 +31,9 @@ const (
 	// LeaseTTL bounds how long a dead sweep keeps others out of its context or host.
 	LeaseTTL = 90 * time.Second
 	// DefaultDispatchWait is how long after it is due an on-available run may still start when the
-	// policy's reboot wait_minutes is not set.
+	// policy's reboot wait_minutes is not set; MinDispatchWait is the least it can be set to.
 	DefaultDispatchWait = 2 * time.Hour
+	MinDispatchWait     = 30 * time.Minute
 	// MinInterval is the least time between two on-available attempts for one host under one policy,
 	// however often its pending updates change.
 	MinInterval = time.Hour
@@ -256,7 +257,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			}
 			t.run.DispatchWait = DefaultDispatchWait
 			if e.Reboot.WaitMinutes > 0 {
-				t.run.DispatchWait = time.Duration(e.Reboot.WaitMinutes) * time.Minute
+				t.run.DispatchWait = max(time.Duration(e.Reboot.WaitMinutes)*time.Minute, MinDispatchWait)
 			}
 			available = append(available, t)
 		}
@@ -429,6 +430,9 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 		run := t.run
 		run.RunID, run.FireAt, run.BatchID = uuid.NewString(), &k.at, batch
 		run.Stagger = time.Duration(made) * stagger
+		if due := s.now.Add(run.Stagger); run.Deadline != nil && !due.Before(*run.Deadline) {
+			break
+		}
 		fireAt := pgtime.From(k.at)
 		claimed, err := s.q.ClaimPolicyFireHost(ctx, db.ClaimPolicyFireHostParams{PolicyID: k.policyID, FireAt: fireAt, HostID: t.row.HostID,
 			PatchRunID: &run.RunID, StaleSeconds: ClaimStale.Seconds()})

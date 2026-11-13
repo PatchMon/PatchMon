@@ -92,6 +92,9 @@ func TestSecurityScopePerPlatform(t *testing.T) {
 	tw := f.securityHost("openSUSE Tumbleweed", "20261101", "zypper", "2.1.55")
 	f.pending(tw, "openssl", true, "")
 	refused["zypper rolling"] = tw
+	micro := f.securityHost("openSUSE Leap Micro", "6.1", "zypper", "2.1.55")
+	f.pending(micro, "openssl", true, "")
+	refused["Leap Micro"] = micro
 	mac := f.securityHost("macOS", "15.1", "macos", "2.1.55")
 	f.pending(mac, "git", false, "")
 	refused["macOS with nothing flagged"] = mac
@@ -211,6 +214,10 @@ func TestPolicyRunsGetADispatchDeadline(t *testing.T) {
 	if rec := approve(id); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "window_closed") {
 		t.Errorf("approval after the window closed: %d %s", rec.Code, rec.Body.String())
 	}
+	var status string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT status FROM patch_runs WHERE id = $1`, id).Scan(&status); err != nil || status != "timed_out" {
+		t.Errorf("the refused run must be timed out so the host is free for the next window: %s %v", status, err)
+	}
 
 	manual := insertBulkTestHost(t, f.d, "apt")
 	body := strings.NewReader(`{"host_id":"` + manual + `","patch_type":"patch_all"}`)
@@ -219,5 +226,14 @@ func TestPolicyRunsGetADispatchDeadline(t *testing.T) {
 	var deadline *time.Time
 	if err := f.d.RawQueryRow(f.ctx, `SELECT dispatch_deadline FROM patch_runs WHERE host_id = $1`, manual).Scan(&deadline); err != nil || deadline != nil {
 		t.Errorf("manual run: %d %s deadline %v %v", trec.Code, trec.Body.String(), deadline, err)
+	}
+}
+
+func TestTransactionalSUSEIsRefusedForEveryScope(t *testing.T) {
+	f := newPostPatchFixture(t)
+	host := f.securityHost("openSUSE MicroOS", "20261101", "zypper", "2.1.55")
+	var r *policysched.RefusedError
+	if _, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{HostID: host, PolicyID: "p1", PolicyName: "All", Trigger: "on_available", RebootPolicy: "never"}); !errors.As(err, &r) {
+		t.Errorf("MicroOS patch_all: %v, want a refusal", err)
 	}
 }

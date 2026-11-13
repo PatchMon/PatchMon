@@ -801,6 +801,13 @@ type RunPatchHandler struct {
 	log         *slog.Logger
 	guard       PatchGuardFunc
 	emit        *notifications.Emitter
+	defaultDB   *database.DB
+}
+
+// WithDefaultDB is the database a task without a context host belongs to, for its notifications.
+func (h *RunPatchHandler) WithDefaultDB(d *database.DB) *RunPatchHandler {
+	h.defaultDB = d
+	return h
 }
 
 // WithEmitter sends patch_run_failed for runs whose maintenance window closes before they start.
@@ -820,7 +827,11 @@ func (h *RunPatchHandler) windowClosed(ctx context.Context, p RunPatchPayload) (
 		return false, err
 	}
 	h.log.Info("run_patch: maintenance window closed before the run started", "patch_run_id", p.PatchRunID, "host_id", row.HostID)
-	EmitPatchRunWindowClosed(ctx, h.emit, hostctx.DBFromContext(ctx), p.Host, row.ID, row.HostID, row.HostName, row.PolicyName)
+	d := hostctx.DBFromContext(ctx)
+	if d == nil {
+		d = h.defaultDB
+	}
+	EmitPatchRunWindowClosed(ctx, h.emit, d, p.Host, row.ID, row.HostID, row.HostName, row.PolicyName)
 	return true, nil
 }
 
