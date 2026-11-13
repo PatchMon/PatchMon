@@ -209,6 +209,9 @@ CREATE TABLE IF NOT EXISTS users (
     previous_password_hash TEXT
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_key ON users (LOWER(username));
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_lower_key ON users (LOWER(email));
+
 -- hosts
 CREATE TABLE IF NOT EXISTS hosts (
     id TEXT PRIMARY KEY,

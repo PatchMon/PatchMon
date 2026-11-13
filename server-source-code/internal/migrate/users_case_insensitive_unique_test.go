@@ -1,0 +1,157 @@
+package migrate_test
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+)
+
+func freshDatabase(t *testing.T) string {
+	t.Helper()
+	shared := pgtest.URL(t)
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	name := "patchmon_test_ci_" + hex.EncodeToString(b[:])
+	admin := func(sql string) {
+		t.Helper()
+		ctx := context.Background()
+		conn, err := pgx.Connect(ctx, shared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	admin("CREATE DATABASE " + pgx.Identifier{name}.Sanitize())
+	t.Cleanup(func() { admin("DROP DATABASE IF EXISTS " + pgx.Identifier{name}.Sanitize() + " WITH (FORCE)") })
+	u, _ := url.Parse(shared)
+	u.Path = "/" + name
+	return u.String()
+}
+
+func TestUsersCaseInsensitiveUniquePreflight(t *testing.T) {
+	ctx := context.Background()
+	dbURL := freshDatabase(t)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := migrate.Run(dbURL, quiet); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := filepath.Glob("migrations/*_users_case_insensitive_unique.up.sql")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("migration file: %v %v", files, err)
+	}
+	v, err := strconv.Atoi(strings.SplitN(filepath.Base(files[0]), "_", 2)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := iofs.New(os.DirFS("migrations"), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev, err := src.Prev(uint(v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := migrate.Open(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Migrate(prev); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = m.Close()
+
+	conn, err := pgx.Connect(ctx, migrate.EnsureSSLMode(dbURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	indexes := func() int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRow(ctx, `SELECT COUNT(*) FROM pg_indexes WHERE indexname IN ('users_username_lower_key', 'users_email_lower_key')`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := indexes(); n != 0 {
+		t.Fatalf("indexes before up = %d, want 0", n)
+	}
+	var legacy int
+	if err := conn.QueryRow(ctx, `SELECT COUNT(*) FROM pg_indexes WHERE indexname IN ('idx_users_username_lower', 'idx_users_email_lower')`).Scan(&legacy); err != nil || legacy != 2 {
+		t.Fatalf("down removed the non-unique lower() indexes from 000001: count=%d err=%v", legacy, err)
+	}
+
+	exec(`INSERT INTO users (id, username, email, role, updated_at) VALUES
+		('u1', 'Bob', 'bob1@example.com', 'user', NOW()),
+		('u2', 'bob', 'bob2@example.com', 'user', NOW()),
+		('u3', 'BOB', 'bob3@example.com', 'user', NOW()),
+		('u4', 'carol', 'Carol@Example.com', 'user', NOW()),
+		('u5', 'carol2', 'carol@example.com', 'user', NOW()),
+		('u6', 'dave', 'dave@example.com', 'user', NOW())`)
+
+	err = migrate.Run(dbURL, quiet)
+	if err == nil {
+		t.Fatal("migration applied over case-variant duplicates")
+	}
+	t.Logf("refusal: %v", err)
+	for _, want := range []string{
+		"users.username: bob (3 rows: 'BOB', 'Bob', 'bob')",
+		"users.email: carol@example.com (2 rows: 'Carol@Example.com', 'carol@example.com')",
+		`"Fix: Duplicate Usernames or Emails Block Startup"`,
+		"No changes were made",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q", want)
+		}
+	}
+	if strings.Contains(err.Error(), "dave") {
+		t.Error("error names a user with no duplicate")
+	}
+	if n := indexes(); n != 0 {
+		t.Fatalf("indexes after refusal = %d, want 0", n)
+	}
+	var version int
+	var dirty bool
+	if err := conn.QueryRow(ctx, `SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil {
+		t.Fatal(err)
+	}
+	if version != v || !dirty {
+		t.Fatalf("schema_migrations = %d dirty=%v, want %d dirty", version, dirty, v)
+	}
+
+	exec(`UPDATE users SET username = 'bob_' || id WHERE id IN ('u2', 'u3')`)
+	exec(`UPDATE users SET email = 'carol2@example.com' WHERE id = 'u5'`)
+	exec(`UPDATE schema_migrations SET version = ` + strconv.Itoa(int(prev)) + `, dirty = false`)
+	if err := migrate.Run(dbURL, quiet); err != nil {
+		t.Fatalf("after fix-up: %v", err)
+	}
+	if n := indexes(); n != 2 {
+		t.Fatalf("indexes after fix-up = %d, want 2", n)
+	}
+}

@@ -7219,6 +7219,66 @@ Then restart. Migration 42 re-runs and succeeds.
 
 > **Only mark a migration clean** after you've verified the schema is actually consistent. Forcing onto an inconsistent schema hides the problem until the next migration.
 
+#### Fix: Duplicate Usernames or Emails Block Startup {#fix-duplicate-usernames-or-emails}
+
+Usernames and email addresses are unique regardless of letter case, so `Bob` and `bob` cannot both exist. The database enforces this with two unique indexes, `users_username_lower_key` and `users_email_lower_key`. Older versions only enforced exact matches, so an install can already hold accounts that differ only by case. If it does, the migration that adds the indexes refuses to run, changes nothing, and the server stops with:
+
+```
+[fatal] migrations failed: migration up (core): migration failed: PatchMon cannot make usernames and emails case-insensitively unique because the users table already holds values that differ only by letter case. users.username: bob (2 rows: 'Bob', 'bob'). ...
+```
+
+The message lists up to 20 colliding values for each column; the query in step 1 lists them all. The migration is left marked dirty, so the next start prints the `[migrate]` dirty-marker block described above instead of this list. Do not clear the marker until the duplicates are resolved, or the migration fails again.
+
+##### 1. List the duplicates
+
+Connect to the database as in step 1 of "Fix: Stuck on Dirty" above, then run:
+
+```sql
+SELECT LOWER(username) AS duplicate, id, username, email, role, is_active,
+       oidc_sub IS NOT NULL AS sso_linked, discord_id IS NOT NULL AS discord_linked,
+       last_login, created_at
+FROM users
+WHERE LOWER(username) IN (SELECT LOWER(username) FROM users GROUP BY 1 HAVING COUNT(*) > 1)
+ORDER BY 1, last_login DESC NULLS LAST;
+
+SELECT LOWER(email) AS duplicate, id, username, email, role, is_active,
+       oidc_sub IS NOT NULL AS sso_linked, discord_id IS NOT NULL AS discord_linked,
+       last_login, created_at
+FROM users
+WHERE LOWER(email) IN (SELECT LOWER(email) FROM users GROUP BY 1 HAVING COUNT(*) > 1)
+ORDER BY 1, last_login DESC NULLS LAST;
+```
+
+##### 2. Decide which account keeps the name
+
+In each group, keep the account the person actually uses: normally the one with the most recent `last_login`, or the one that is SSO or Discord linked, since sign-in through those providers matches on email. Check the role too, so you do not leave an administrator signing in to a lesser account.
+
+##### 3. Rename or deactivate the others
+
+Give every other account in the group a name or address that no longer collides. Renaming keeps the account's history, so prefer it to deleting:
+
+```sql
+-- Username collision: append a suffix to the account you are not keeping
+UPDATE users SET username = username || '_dup_' || LEFT(id, 8), updated_at = NOW()
+WHERE id = '<id of the account to rename>';
+
+-- Email collision: give the account a different address, and deactivate it if nobody uses it
+UPDATE users SET email = '<new unique address>', is_active = false, updated_at = NOW()
+WHERE id = '<id of the account to change>';
+```
+
+Run both queries from step 1 again. They must return no rows.
+
+##### 4. Clear the marker and restart
+
+Clear the marker so the migration runs again:
+
+```sql
+UPDATE schema_migrations SET version = 86, dirty = false;
+```
+
+This is the same statement the `[migrate]` block prints on the next start. Then restart PatchMon as in step 4 of "Fix: Stuck on Dirty". The migration runs again, creates both indexes and the server starts. Tell the affected people about any username or email you changed: they sign in with the new one from then on.
+
 #### Fix: Run Migrations Manually
 
 The server runs migrations automatically at startup, so you normally never need to run them by hand.
