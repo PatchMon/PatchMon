@@ -1071,8 +1071,10 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := h.queueClient.Enqueue(task, enqueueOpts...); err != nil {
 		h.log.Error("patching: enqueue approve error", "error", err)
-		h.cancelOrphanedRun(r.Context(), newRunID)
-		auditMeta["error"] = "the approved run could not be queued and was cancelled"
+		auditMeta["error"], auditMeta["run_outcome"] = "the approved run could not be queued and was cancelled", "cancelled"
+		if cerr := h.cancelOrphanedRun(r.Context(), newRunID); cerr != nil {
+			auditMeta["error"], auditMeta["run_outcome"] = "the approved run could not be queued, and cancelling it failed: it is left queued", "orphaned"
+		}
 		h.auditApproval(r, approvedBy, false, auditMeta)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to queue approved patch"})
 		return
@@ -1146,10 +1148,12 @@ func policyRunTiming(snapshot []byte) (time.Duration, time.Duration, bool) {
 
 // cancelOrphanedRun terminates a committed run whose task never reached the
 // queue; left queued it would block every later run on the host.
-func (h *PatchingHandler) cancelOrphanedRun(ctx context.Context, runID string) {
-	if _, err := h.patchRuns.Cancel(context.WithoutCancel(ctx), runID, "Failed to queue patch run"); err != nil {
+func (h *PatchingHandler) cancelOrphanedRun(ctx context.Context, runID string) error {
+	_, err := h.patchRuns.Cancel(context.WithoutCancel(ctx), runID, "Failed to queue patch run")
+	if err != nil {
 		h.log.Error("patching: failed to cancel orphaned run after enqueue error", "run_id", runID, "error", err)
 	}
+	return err
 }
 
 // RetryValidation handles POST /patching/runs/:id/retry-validation.
@@ -1767,7 +1771,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	})
 	if err != nil {
 		h.log.Error("patching: create task error", "error", err)
-		h.cancelOrphanedRun(ctx, patchRunID)
+		_ = h.cancelOrphanedRun(ctx, patchRunID)
 		return nil, serverRunError("Patch queue is not available")
 	}
 	opts := []asynq.Option{}
@@ -1776,7 +1780,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	if _, err := h.queueClient.Enqueue(task, opts...); err != nil {
 		h.log.Error("patching: enqueue error", "error", err)
-		h.cancelOrphanedRun(ctx, patchRunID)
+		_ = h.cancelOrphanedRun(ctx, patchRunID)
 		return nil, serverRunError("Failed to queue patch")
 	}
 	return out, nil

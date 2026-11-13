@@ -54,6 +54,13 @@ type AutoEnrollmentHandler struct {
 	log        *slog.Logger
 	cfg        *config.Config
 	guard      *PolicyGuard
+	loopNotes  *CoordinationLoopNotifier
+}
+
+// WithCoordinationLoops records when enrolment into a default group puts a host in a loop of after rules.
+func (h *AutoEnrollmentHandler) WithCoordinationLoops(n *CoordinationLoopNotifier) *AutoEnrollmentHandler {
+	h.loopNotes = n
+	return h
 }
 
 // WithPolicyGuard refuses a token default group whose policy the caller could not set up for a host.
@@ -762,7 +769,9 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 	}
 
 	if defaultGroupID != nil && *defaultGroupID != "" {
-		_ = h.hosts.SetHostGroups(ctx, host.ID, []string{*defaultGroupID})
+		if err := h.hosts.SetHostGroups(ctx, host.ID, []string{*defaultGroupID}); err == nil {
+			h.loopNotes.Note(ctx, store.AuditEntry{}, []string{host.ID}, []string{*defaultGroupID})
+		}
 	}
 	if _, err := policy.SyncHosts(ctx, hostctx.DBFromContext(ctx), []string{host.ID}); err != nil && h.log != nil {
 		h.log.Warn("auto-enrollment: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)

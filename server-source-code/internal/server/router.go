@@ -216,6 +216,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		agentActivityStore,
 		queueInspector,
 	).WithConnectedAgents(registry)
+	loopNotes := handler.NewCoordinationLoopNotifier(store.NewCoordinationStore(dbProvider), store.NewAuditLogsStore(dbProvider))
+	hostsHandler.WithCoordinationLoops(loopNotes)
 	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard)
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
 	dockerHandler := handler.NewDockerHandler(dockerStore, registry)
@@ -224,7 +226,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	complianceStore := store.NewComplianceStore(dbProvider)
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
-	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard)
+	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard).
+		WithCoordinationLoops(loopNotes)
 
 	var bootstrapStore *store.BootstrapStore
 	var sshTicketStore *store.SshTicketStore

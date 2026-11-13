@@ -211,6 +211,11 @@ func (s *PendingConfigStore) Deliver(ctx context.Context, hostID string, onlyReq
 	return &out, nil
 }
 
+// NeedsDelivery reports whether the host has a requested Apply or a lost delivery waiting for its agent.
+func (s *PendingConfigStore) NeedsDelivery(ctx context.Context, hostID string) (bool, error) {
+	return s.db.DB(ctx).Queries.HostNeedsDelivery(ctx, hostID)
+}
+
 // RequestApply marks the host's pending config to be delivered when its agent next connects; false means
 // the host has no pending config.
 func (s *PendingConfigStore) RequestApply(ctx context.Context, hostID string) (bool, error) {

@@ -86,3 +86,26 @@ func TestARequestWithoutASnapshotDeliversWhatIsPending(t *testing.T) {
 		t.Fatal("the delivered pending row is removed")
 	}
 }
+
+func TestNeedsDelivery(t *testing.T) {
+	ctx := context.Background()
+	d, s := pendingFixture(t, "", dockerOnSnapshot)
+	if need, err := s.NeedsDelivery(ctx, "h"); err != nil || !need {
+		t.Fatalf("a requested Apply: %v %v", need, err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE host_pending_config SET apply_requested_at = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if need, err := s.NeedsDelivery(ctx, "h"); err != nil || need {
+		t.Fatalf("pending values nobody applied are not delivered on connect: %v %v", need, err)
+	}
+	if _, err := d.Exec(ctx, `DELETE FROM host_pending_config; UPDATE hosts SET integrations_reapply_at = NOW()`); err != nil {
+		t.Fatal(err)
+	}
+	if need, err := s.NeedsDelivery(ctx, "h"); err != nil || !need {
+		t.Fatalf("a lost delivery: %v %v", need, err)
+	}
+	if need, err := s.NeedsDelivery(ctx, "nope"); err != nil || need {
+		t.Fatalf("an unknown host: %v %v", need, err)
+	}
+}

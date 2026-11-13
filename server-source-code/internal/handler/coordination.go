@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -135,6 +136,10 @@ func (h *CoordinationHandler) writeError(w http.ResponseWriter, err error) {
 		Error(w, http.StatusNotFound, "Coordination rule not found")
 	case errors.Is(err, store.ErrPolicyTargetNotFound):
 		Error(w, http.StatusNotFound, "Host or host group not found")
+	case errors.Is(err, store.ErrCoordinationGraphTooLarge):
+		JSON(w, http.StatusBadRequest, map[string]any{"error": "The after rules cover too many host links to check for loops; narrow the groups they use", "code": "coordination_graph_too_large"})
+	case errors.Is(err, store.ErrCoordinationRuleLimit):
+		JSON(w, http.StatusBadRequest, map[string]any{"error": "A context can have at most " + strconv.Itoa(store.MaxCoordinationRules) + " coordination rules", "code": "coordination_rule_limit"})
 	case errors.As(err, &cycle):
 		JSON(w, http.StatusBadRequest, map[string]any{"error": "These after rules would make hosts wait on each other in a loop", "code": "coordination_cycle", "cycle": cycle.Cycle})
 	default:
@@ -162,6 +167,27 @@ func (h *CoordinationHandler) canWrite(w http.ResponseWriter, r *http.Request) b
 	return true
 }
 
+// withLoopWarning adds cycle_warning: whether the rule is in a loop that group memberships closed after it was
+// saved, or null when the rules are too large to check.
+func withLoopWarning(m map[string]any, r *store.CoordinationRule, loops *store.CoordinationLoops) map[string]any {
+	m["cycle_warning"] = nil
+	if loops != nil {
+		m["cycle_warning"] = loops.Rules[r.ID]
+	}
+	return m
+}
+
+func (h *CoordinationHandler) loops(r *http.Request) *store.CoordinationLoops {
+	l, err := h.store.Loops(r.Context())
+	if err != nil {
+		if !errors.Is(err, store.ErrCoordinationGraphTooLarge) {
+			slog.Warn("coordination: loop check failed", "error", err)
+		}
+		return nil
+	}
+	return l
+}
+
 // List handles GET /coordination-rules.
 func (h *CoordinationHandler) List(w http.ResponseWriter, r *http.Request) {
 	rules, err := h.store.List(r.Context())
@@ -169,9 +195,10 @@ func (h *CoordinationHandler) List(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
+	loops := h.loops(r)
 	out := make([]map[string]any, 0, len(rules))
 	for i := range rules {
-		out = append(out, coordinationJSON(&rules[i]))
+		out = append(out, withLoopWarning(coordinationJSON(&rules[i]), &rules[i], loops))
 	}
 	JSON(w, http.StatusOK, map[string]any{"rules": out})
 }
@@ -183,7 +210,7 @@ func (h *CoordinationHandler) Get(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	JSON(w, http.StatusOK, coordinationJSON(rule))
+	JSON(w, http.StatusOK, withLoopWarning(coordinationJSON(rule), rule, h.loops(r)))
 }
 
 func (h *CoordinationHandler) decode(w http.ResponseWriter, r *http.Request) (store.CoordinationRuleInput, bool) {
@@ -247,4 +274,71 @@ func (h *CoordinationHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	h.record(r, auditEventCoordinationRuleDeleted, map[string]any{"rule": coordinationJSON(before)})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+const auditEventCoordinationLoopDetected = "coordination_loop_detected"
+
+// CoordinationLoopNotifier records a coordination_loop_detected audit row when a group membership write puts
+// one of its hosts in a loop of after rules. The write itself is never refused.
+type CoordinationLoopNotifier struct {
+	store *store.CoordinationStore
+	audit *store.AuditLogsStore
+}
+
+// NewCoordinationLoopNotifier creates the notifier.
+func NewCoordinationLoopNotifier(s *store.CoordinationStore, audit *store.AuditLogsStore) *CoordinationLoopNotifier {
+	return &CoordinationLoopNotifier{store: s, audit: audit}
+}
+
+// Note checks the hosts that just joined groupIDs; e carries who made the change, if anyone. Only a group an
+// enabled after rule targets can close a loop, so nothing else is loaded.
+func (n *CoordinationLoopNotifier) Note(ctx context.Context, e store.AuditEntry, hostIDs, groupIDs []string) {
+	if n == nil || n.store == nil || n.audit == nil || len(hostIDs) == 0 {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	if ruled, err := n.store.GroupsInAfterRules(ctx, groupIDs); err != nil || !ruled {
+		return
+	}
+	loops, err := n.store.Loops(ctx)
+	if err != nil {
+		if !errors.Is(err, store.ErrCoordinationGraphTooLarge) {
+			slog.Warn("coordination: loop check after a membership change failed", "error", err)
+		}
+		return
+	}
+	var hosts []string
+	rules := map[string]bool{}
+	for _, id := range hostIDs {
+		if rs, ok := loops.Hosts[id]; ok {
+			hosts = append(hosts, id)
+			for _, r := range rs {
+				rules[r] = true
+			}
+		}
+	}
+	if len(hosts) == 0 {
+		return
+	}
+	names := make([]string, 0, len(rules))
+	for r := range rules {
+		names = append(names, r)
+	}
+	slices.Sort(names)
+	e.Event, e.Success = auditEventCoordinationLoopDetected, true
+	e.Metadata = map[string]any{"host_ids": capIDs(hosts), "rules": names}
+	if err := n.audit.Record(ctx, e); err != nil {
+		slog.Warn("coordination: loop audit write failed", "error", err)
+	}
+}
+
+func capIDs(ids []string) []string {
+	if len(ids) > bulkApplyListLimit {
+		ids = ids[:bulkApplyListLimit]
+	}
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = truncateForLog(id, 64)
+	}
+	return out
 }

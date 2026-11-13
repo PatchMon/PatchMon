@@ -165,6 +165,7 @@ type Querier interface {
 	// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, and
 	// runs that just finished and are about to reboot, including while their reboot is still queued.
 	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
+	CountCoordinationRules(ctx context.Context) (int32, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
 	CountDockerHosts(ctx context.Context) (int32, error)
@@ -556,7 +557,9 @@ type Querier interface {
 	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
+	GroupsInAfterRules(ctx context.Context, groupIds []string) (bool, error)
 	HaltRollout(ctx context.Context, arg HaltRolloutParams) (int64, error)
+	HasEnabledAfterRules(ctx context.Context) (bool, error)
 	HasRolloutEvent(ctx context.Context, arg HasRolloutEventParams) (bool, error)
 	HasRolloutHostEvent(ctx context.Context, arg HasRolloutHostEventParams) (bool, error)
 	// An accepted CVE inventory older than the moment scanning was turned on means the agent has not scanned since.
@@ -568,6 +571,7 @@ type Querier interface {
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
 	HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error)
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
+	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	IncrementAutoEnrollmentHostsCreated(ctx context.Context, id string) error
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)

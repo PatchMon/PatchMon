@@ -234,3 +234,36 @@ func TestACoordinationTimeoutNotifies(t *testing.T) {
 		t.Error("no patch_run_failed notification was queued for a run a coordination rule timed out")
 	}
 }
+
+func TestQueuedRebootsInALimitOneRuleGoOneAfterTheOther(t *testing.T) {
+	f := newCoordFixture(t)
+	f.hosts("a", "b")
+	f.rule("r", "max_concurrent", 1, true, nil, []string{"a", "b"})
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	for _, h := range []string{"a", "b"} {
+		f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, reboot_policy, completed_at, created_at, updated_at)
+			VALUES ($1 || '-run', $1, $1 || '-run', 'patch_all', 'completed', 'always', NOW() - INTERVAL '1 minute', NOW(), NOW())`, h)
+		f.exec(`INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, created_at) VALUES ($1 || '-rb', $1, 'queued', 'patch_run', $1 || '-run', $2)`, h, due)
+	}
+	okA, _ := f.gate("a", DisruptReboot, due)
+	okB, _ := f.gate("b", DisruptReboot, due)
+	if !okA || okB {
+		t.Fatalf("two queued reboots due together: the lower host goes first, got a=%v b=%v", okA, okB)
+	}
+	f.exec(`UPDATE host_reboots SET status = 'sent', sent_at = NOW() WHERE id = 'a-rb'`)
+	if ok, _ := f.gate("b", DisruptReboot, due); ok {
+		t.Fatal("b waits while a restarts")
+	}
+	f.exec(`UPDATE host_reboots SET status = 'completed', completed_at = NOW() WHERE id = 'a-rb'`)
+	if ok, hold := f.gate("b", DisruptReboot, due); !ok {
+		t.Fatalf("b goes once a is back: %+v", hold)
+	}
+	f.exec(`UPDATE host_reboots SET created_at = $1 WHERE id = 'b-rb'`, due.Add(-time.Minute))
+	f.exec(`UPDATE host_reboots SET status = 'queued', completed_at = NULL WHERE id = 'a-rb'`)
+	if ok, _ := f.gate("a", DisruptReboot, due); ok {
+		t.Fatal("an earlier queued reboot goes before a later one whatever the host IDs")
+	}
+	if ok, _ := f.gate("b", DisruptPatch, due); !ok {
+		t.Error("a reboots-only rule never holds a patch run")
+	}
+}

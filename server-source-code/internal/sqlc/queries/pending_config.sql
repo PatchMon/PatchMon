@@ -61,7 +61,7 @@ SELECT host_id, apply_requested_at, apply_snapshot FROM host_pending_config WHER
 
 -- Locked before the pending row, in the same order as a policy write, which stamps hosts first.
 -- name: LockHostForDelivery :one
-SELECT agent_permissions, integrations_reapply_at, NOW()::TIMESTAMPTZ AS locked_at FROM hosts WHERE id = @id FOR UPDATE;
+SELECT agent_permissions, integrations_reapply_at, clock_timestamp()::TIMESTAMPTZ AS locked_at FROM hosts WHERE id = @id FOR UPDATE;
 
 -- A delivery whose send failed is queued again as the snapshot that was sent, without touching newer pending values.
 -- An Apply requested after the delivery started keeps its own snapshot, which already has the delivered values.
@@ -121,3 +121,7 @@ WHERE id = @id;
 
 -- name: GetIntegrationsReapply :one
 SELECT integrations_reapply_at FROM hosts WHERE id = @id;
+
+-- name: HostNeedsDelivery :one
+SELECT (EXISTS (SELECT 1 FROM host_pending_config WHERE host_id = @id AND apply_requested_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM hosts WHERE id = @id AND integrations_reapply_at IS NOT NULL))::BOOLEAN AS needed;

@@ -468,12 +468,8 @@ func TestAPartlyQueuedPolicyApplySays207(t *testing.T) {
 }
 
 func TestDeliveriesOfOneHostAreOrdered(t *testing.T) {
-	otherHost := "other"
-	for i := 0; deliveryStripe("ctx", otherHost) == deliveryStripe("ctx", "h"); i++ {
-		otherHost = fmt.Sprintf("other-%d", i)
-	}
 	unlock := lockDelivery("ctx", "h")
-	other := lockDelivery("ctx", otherHost)
+	other := lockDelivery("ctx", "other")
 	other()
 	done := make(chan struct{})
 	go func() {
@@ -490,15 +486,28 @@ func TestDeliveriesOfOneHostAreOrdered(t *testing.T) {
 	<-done
 }
 
-func TestDeliveryLocksAreStriped(t *testing.T) {
-	for i := range 10000 {
-		s := deliveryStripe("ctx", fmt.Sprintf("host-%d", i))
-		if s < 0 || s >= len(deliveryLocks) {
-			t.Fatalf("stripe %d out of range", s)
+func TestADeliveryBlockedInOneContextNeverHoldsUpAnother(t *testing.T) {
+	unlock := lockDelivery("a.example.com", "h")
+	for _, k := range [][2]string{{"b.example.com", "h"}, {"a.example.com\x00h", ""}, {"a.example.com", "h2"}} {
+		done := make(chan struct{})
+		go func() {
+			lockDelivery(k[0], k[1])()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("a delivery for %q/%q waited on another context's host", k[0], k[1])
 		}
+	}
+	unlock()
+	if n := deliveryLocksHeld(); n != 0 {
+		t.Errorf("%d delivery locks left after every holder released", n)
+	}
+	for i := range 10000 {
 		lockDelivery("ctx", fmt.Sprintf("host-%d", i))()
 	}
-	if deliveryStripe("a", "bc") == deliveryStripe("ab", "c") && deliveryStripe("a", "bd") == deliveryStripe("ab", "d") {
-		t.Error("the context and host must be separated in the stripe key")
+	if n := deliveryLocksHeld(); n != 0 {
+		t.Errorf("memory grows with hosts seen: %d entries", n)
 	}
 }

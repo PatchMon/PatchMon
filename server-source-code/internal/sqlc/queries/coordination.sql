@@ -53,7 +53,9 @@ WHERE m.host_id <> @host_id AND (
     OR EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = m.host_id AND pr.status = 'completed' AND NOT pr.dry_run
                AND pr.completed_at > NOW() - INTERVAL '10 minutes'
                AND (pr.reboot_policy = 'always' OR (pr.reboot_policy = 'if_required' AND pr.reboot_required IS NOT FALSE))
-               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id AND r.status <> 'queued')));
+               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id AND r.status <> 'queued')
+               AND NOT (@is_reboot::BOOLEAN AND EXISTS (SELECT 1 FROM host_reboots q WHERE q.patch_run_id = pr.id AND q.status = 'queued'
+                   AND (COALESCE(q.scheduled_at, q.created_at), q.host_id) > (@due_at::TIMESTAMP, @host_id::TEXT)))));
 
 -- Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
 -- see the design notes before changing it.
@@ -105,7 +107,18 @@ SELECT t.rule_id, r.name, t.role, m.host_id
 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
 JOIN host_group_memberships m ON m.host_group_id = t.target_id
 WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group'
-ORDER BY rule_id, role, host_id;
+ORDER BY rule_id, role, host_id
+LIMIT 200001;
+
+-- name: CountCoordinationRules :one
+SELECT count(*)::INTEGER FROM coordination_rules;
+
+-- name: HasEnabledAfterRules :one
+SELECT EXISTS (SELECT 1 FROM coordination_rules WHERE enabled AND kind = 'after');
 
 -- name: LockCoordinationRuleWrites :exec
 SELECT pg_advisory_xact_lock(hashtextextended('patchmon.coord-writes', 0));
+
+-- name: GroupsInAfterRules :one
+SELECT EXISTS (SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+    WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group' AND t.target_id = ANY(@group_ids::TEXT[]));

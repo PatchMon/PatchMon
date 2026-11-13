@@ -1278,7 +1278,8 @@ func (t disruptionTx) CoordinationHold(ctx context.Context, hostID string, reboo
 		var why string
 		switch r.Kind {
 		case "max_concurrent", "mutually_exclusive":
-			n, err := t.q.CountCoordinationDisruptions(ctx, db.CountCoordinationDisruptionsParams{HostID: hostID, RebootsOnly: r.RebootsOnly, RuleID: r.ID})
+			n, err := t.q.CountCoordinationDisruptions(ctx, db.CountCoordinationDisruptionsParams{HostID: hostID, RebootsOnly: r.RebootsOnly, RuleID: r.ID,
+				IsReboot: reboot, DueAt: pgtime.From(dueAt)})
 			if err != nil {
 				return nil, err
 			}

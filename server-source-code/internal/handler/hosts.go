@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"log/slog"
 	"net"
 	"net/http"
@@ -50,6 +49,18 @@ type HostsHandler struct {
 	policies          *store.PoliciesStore
 	audit             *store.AuditLogsStore
 	applyQueue        PendingApplyEnqueuer
+	loopNotes         *CoordinationLoopNotifier
+}
+
+// WithCoordinationLoops records when a group membership change puts hosts in a loop of after rules.
+func (h *HostsHandler) WithCoordinationLoops(n *CoordinationLoopNotifier) *HostsHandler {
+	h.loopNotes = n
+	return h
+}
+
+func (h *HostsHandler) noteLoops(r *http.Request, hostIDs, groupIDs []string) {
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	h.loopNotes.Note(r.Context(), newAuditEntry(r, "", actor, "", true, nil), hostIDs, groupIDs)
 }
 
 // WithAudit records bulk applies in the audit log.
@@ -328,6 +339,9 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if _, err := policy.SyncHosts(r.Context(), h.db.DB(r.Context()), []string{host.ID}); err != nil {
 		slog.Warn("create host: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
 	}
+	if len(req.HostGroupIds) > 0 {
+		h.noteLoops(r, []string{host.ID}, req.HostGroupIds)
+	}
 
 	groups, _ := h.hosts.GetHostGroups(r.Context(), host.ID)
 	hostGroupsResp := make([]map[string]interface{}, len(groups))
@@ -402,6 +416,7 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.vulnFlips.After(r, before)
+	h.noteLoops(r, []string{hostID}, groupIds)
 
 	host, _ = h.hosts.GetByID(r.Context(), hostID)
 	groups, _ := h.hosts.GetHostGroups(r.Context(), hostID)
@@ -995,6 +1010,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	h.vulnFlips.After(r, before)
+	h.noteLoops(r, req.HostIds, groupIds)
 
 	hostsList, _ := h.hosts.GetByIDs(r.Context(), req.HostIds)
 	groupsByHost, _ := h.hosts.GetHostGroupsForHosts(r.Context(), req.HostIds)
@@ -1496,22 +1512,43 @@ func (h *HostsHandler) deliverPending(ctx context.Context, host *models.Host, on
 	return applySent, d, installQueued, nil
 }
 
-// deliveryLocks orders the deliveries of one host within this process only, so a newer delivery's send never
-// overtakes an older one's there. Hosts share stripes, so never hold two at once.
-var deliveryLocks [256]sync.Mutex
+// deliveryLocks orders the deliveries of one (context, host) within this process only, so a newer send never
+// overtakes an older one there. An entry lives only while someone holds or waits for it.
+var deliveryLocks = struct {
+	sync.Mutex
+	m map[string]*deliveryLock
+}{m: map[string]*deliveryLock{}}
 
-func deliveryStripe(contextHost, hostID string) int {
-	f := fnv.New32a()
-	_, _ = f.Write([]byte(contextHost))
-	_, _ = f.Write([]byte{0})
-	_, _ = f.Write([]byte(hostID))
-	return int(f.Sum32() % uint32(len(deliveryLocks)))
+type deliveryLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 func lockDelivery(contextHost, hostID string) func() {
-	mu := &deliveryLocks[deliveryStripe(contextHost, hostID)]
-	mu.Lock()
-	return mu.Unlock
+	key := contextHost + "\x00" + hostID
+	deliveryLocks.Lock()
+	l := deliveryLocks.m[key]
+	if l == nil {
+		l = &deliveryLock{}
+		deliveryLocks.m[key] = l
+	}
+	l.refs++
+	deliveryLocks.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		deliveryLocks.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(deliveryLocks.m, key)
+		}
+		deliveryLocks.Unlock()
+	}
+}
+
+func deliveryLocksHeld() int {
+	deliveryLocks.Lock()
+	defer deliveryLocks.Unlock()
+	return len(deliveryLocks.m)
 }
 
 // applyPending sends the host's pending config now when its agent is connected here, and otherwise marks
@@ -1549,6 +1586,12 @@ func (h *HostsHandler) DeliverOnReconnect(ctx context.Context, apiID string) {
 	}
 	host, err := h.hosts.GetByApiID(ctx, apiID)
 	if err != nil || host == nil || !h.agentHere(ctx, host) {
+		return
+	}
+	if need, err := h.pendingConfig.NeedsDelivery(ctx, host.ID); err != nil || !need {
+		if err != nil {
+			slog.Warn("agent connect: could not check for a requested pending config", "host_id", host.ID, "error", err)
+		}
 		return
 	}
 	outcome, d, _, err := h.deliverPending(ctx, host, true)

@@ -13,10 +13,10 @@ import (
 
 const countCoordinationDisruptions = `-- name: CountCoordinationDisruptions :one
 WITH members AS (
-    SELECT t.target_id AS host_id FROM coordination_rule_targets t WHERE t.rule_id = $3 AND t.role = 'member' AND t.target_type = 'host'
+    SELECT t.target_id AS host_id FROM coordination_rule_targets t WHERE t.rule_id = $5 AND t.role = 'member' AND t.target_type = 'host'
     UNION
     SELECT m.host_id FROM coordination_rule_targets t JOIN host_group_memberships m ON m.host_group_id = t.target_id
-    WHERE t.rule_id = $3 AND t.role = 'member' AND t.target_type = 'group'
+    WHERE t.rule_id = $5 AND t.role = 'member' AND t.target_type = 'group'
 )
 SELECT count(*)::INTEGER FROM members m
 WHERE m.host_id <> $1 AND (
@@ -25,19 +25,40 @@ WHERE m.host_id <> $1 AND (
     OR EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = m.host_id AND pr.status = 'completed' AND NOT pr.dry_run
                AND pr.completed_at > NOW() - INTERVAL '10 minutes'
                AND (pr.reboot_policy = 'always' OR (pr.reboot_policy = 'if_required' AND pr.reboot_required IS NOT FALSE))
-               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id AND r.status <> 'queued')))
+               AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id AND r.status <> 'queued')
+               AND NOT ($3::BOOLEAN AND EXISTS (SELECT 1 FROM host_reboots q WHERE q.patch_run_id = pr.id AND q.status = 'queued'
+                   AND (COALESCE(q.scheduled_at, q.created_at), q.host_id) > ($4::TIMESTAMP, $1::TEXT)))))
 `
 
 type CountCoordinationDisruptionsParams struct {
-	HostID      string `json:"host_id"`
-	RebootsOnly bool   `json:"reboots_only"`
-	RuleID      string `json:"rule_id"`
+	HostID      string           `json:"host_id"`
+	RebootsOnly bool             `json:"reboots_only"`
+	IsReboot    bool             `json:"is_reboot"`
+	DueAt       pgtype.Timestamp `json:"due_at"`
+	RuleID      string           `json:"rule_id"`
 }
 
 // Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, and
 // runs that just finished and are about to reboot, including while their reboot is still queued.
 func (q *Queries) CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countCoordinationDisruptions, arg.HostID, arg.RebootsOnly, arg.RuleID)
+	row := q.db.QueryRow(ctx, countCoordinationDisruptions,
+		arg.HostID,
+		arg.RebootsOnly,
+		arg.IsReboot,
+		arg.DueAt,
+		arg.RuleID,
+	)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countCoordinationRules = `-- name: CountCoordinationRules :one
+SELECT count(*)::INTEGER FROM coordination_rules
+`
+
+func (q *Queries) CountCoordinationRules(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countCoordinationRules)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -145,6 +166,29 @@ func (q *Queries) GetCoordinationRule(ctx context.Context, id string) (Coordinat
 	return i, err
 }
 
+const groupsInAfterRules = `-- name: GroupsInAfterRules :one
+SELECT EXISTS (SELECT 1 FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
+    WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group' AND t.target_id = ANY($1::TEXT[]))
+`
+
+func (q *Queries) GroupsInAfterRules(ctx context.Context, groupIds []string) (bool, error) {
+	row := q.db.QueryRow(ctx, groupsInAfterRules, groupIds)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hasEnabledAfterRules = `-- name: HasEnabledAfterRules :one
+SELECT EXISTS (SELECT 1 FROM coordination_rules WHERE enabled AND kind = 'after')
+`
+
+func (q *Queries) HasEnabledAfterRules(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, hasEnabledAfterRules)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertCoordinationRule = `-- name: InsertCoordinationRule :exec
 INSERT INTO coordination_rules (id, name, kind, limit_count, reboots_only, wait_minutes, enabled)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -204,6 +248,7 @@ FROM coordination_rule_targets t JOIN coordination_rules r ON r.id = t.rule_id
 JOIN host_group_memberships m ON m.host_group_id = t.target_id
 WHERE r.enabled AND r.kind = 'after' AND t.target_type = 'group'
 ORDER BY rule_id, role, host_id
+LIMIT 200001
 `
 
 type ListAfterRuleHostsRow struct {

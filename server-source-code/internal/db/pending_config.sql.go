@@ -125,6 +125,18 @@ func (q *Queries) HostAwaitsVulnScan(ctx context.Context, apiID string) (HostAwa
 	return i, err
 }
 
+const hostNeedsDelivery = `-- name: HostNeedsDelivery :one
+SELECT (EXISTS (SELECT 1 FROM host_pending_config WHERE host_id = $1 AND apply_requested_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM hosts WHERE id = $1 AND integrations_reapply_at IS NOT NULL))::BOOLEAN AS needed
+`
+
+func (q *Queries) HostNeedsDelivery(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostNeedsDelivery, id)
+	var needed bool
+	err := row.Scan(&needed)
+	return needed, err
+}
+
 const listHostIntegrationStates = `-- name: ListHostIntegrationStates :many
 SELECT h.id, h.docker_enabled, h.compliance_enabled, h.compliance_on_demand_only, h.compliance_openscap_enabled, h.compliance_docker_bench_enabled,
        pc.docker_enabled AS pending_docker_enabled, pc.compliance_enabled AS pending_compliance_enabled,
@@ -205,7 +217,7 @@ func (q *Queries) ListPendingConfigHostIDs(ctx context.Context) ([]string, error
 }
 
 const lockHostForDelivery = `-- name: LockHostForDelivery :one
-SELECT agent_permissions, integrations_reapply_at, NOW()::TIMESTAMPTZ AS locked_at FROM hosts WHERE id = $1 FOR UPDATE
+SELECT agent_permissions, integrations_reapply_at, clock_timestamp()::TIMESTAMPTZ AS locked_at FROM hosts WHERE id = $1 FOR UPDATE
 `
 
 type LockHostForDeliveryRow struct {

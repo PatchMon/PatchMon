@@ -81,7 +81,53 @@ func TestAnApprovalThatCouldNotBeQueuedIsAudited(t *testing.T) {
 	if err := f.d.RawQueryRow(f.ctx, `SELECT details, success FROM audit_logs WHERE event = 'patch_run_approved' AND details LIKE '%' || $1 || '%'`, id).Scan(&details, &success); err != nil {
 		t.Fatal(err)
 	}
-	if success || !strings.Contains(details, "could not be queued") || !strings.Contains(details, id) {
+	if success || !strings.Contains(details, "could not be queued") || !strings.Contains(details, id) || !strings.Contains(details, `"run_outcome":"cancelled"`) {
 		t.Errorf("audit %v %s", success, details)
+	}
+}
+
+func TestALoopClosedByMembershipIsWarnedAndAudited(t *testing.T) {
+	f := newPoliciesFixture(t)
+	for _, h := range []string{"a", "b", "c"} {
+		f.host(h)
+	}
+	f.group("g3")
+	cs := store.NewCoordinationStore(f.d)
+	audit := store.NewAuditLogsStore(f.d)
+	h := NewCoordinationHandler(cs, audit, store.NewPermissionsStore(f.d))
+	for _, body := range []string{
+		`{"name":"r1","kind":"after","targets":[{"type":"host","id":"a"},{"type":"host","id":"b","role":"predecessor"}]}`,
+		`{"name":"r2","kind":"after","targets":[{"type":"host","id":"b"},{"type":"host","id":"c","role":"predecessor"}]}`,
+		`{"name":"r3","kind":"after","targets":[{"type":"group","id":"g3"},{"type":"host","id":"a","role":"predecessor"}]}`,
+	} {
+		if rec := f.do(h.Create, http.MethodPost, "/", body); rec.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if body := f.do(h.List, http.MethodGet, "/", "").Body.String(); strings.Contains(body, `"cycle_warning":true`) {
+		t.Fatalf("no loop yet: %s", body)
+	}
+	f.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'c', 'g3')`)
+	n := NewCoordinationLoopNotifier(cs, audit)
+	n.Note(f.ctx, store.AuditEntry{ActorUserID: ""}, []string{"c"}, []string{"g3"})
+	if got := f.auditCount("coordination_loop_detected"); got != 1 {
+		t.Fatalf("coordination_loop_detected rows %d", got)
+	}
+	n.Note(f.ctx, store.AuditEntry{}, []string{"a"}, []string{"unruled"})
+	if got := f.auditCount("coordination_loop_detected"); got != 1 {
+		t.Fatal("a group no after rule targets never loads the graph")
+	}
+	if body := f.do(h.List, http.MethodGet, "/", "").Body.String(); strings.Count(body, `"cycle_warning":true`) != 3 {
+		t.Fatalf("every rule of the loop is warned: %s", body)
+	}
+}
+
+func TestCoordinationLimitsAreRefusedWithTheirCodes(t *testing.T) {
+	for err, code := range map[error]string{store.ErrCoordinationGraphTooLarge: "coordination_graph_too_large", store.ErrCoordinationRuleLimit: "coordination_rule_limit"} {
+		rec := httptest.NewRecorder()
+		(&CoordinationHandler{}).writeError(rec, err)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"`+code+`"`) {
+			t.Errorf("%v: %d %s", err, rec.Code, rec.Body.String())
+		}
 	}
 }
