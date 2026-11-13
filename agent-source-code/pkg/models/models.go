@@ -159,6 +159,7 @@ type HostPermissions struct {
 	Privsep             bool   `json:"privsep"`
 	AllowReboot         bool   `json:"allow_reboot"`
 	AllowPackageCleanup bool   `json:"allow_package_cleanup"`
+	AllowPackagePurge   bool   `json:"allow_package_purge"`
 	AllowHooks          bool   `json:"allow_hooks"`
 	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
 	Forced              bool   `json:"forced"`

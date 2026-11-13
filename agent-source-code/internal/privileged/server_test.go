@@ -260,13 +260,13 @@ func TestHelperPassesTheCleanupVerdict(t *testing.T) {
 		got = g
 		return nil, nil
 	}
-	req := &Request{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, DryRun: true, CleanCache: true}
+	req := &Request{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, DryRun: true, CleanCache: true, Autoremove: true, Purge: true}
 	th := startHelper(t, "", 4242, h)
 	if _, err := (Client{Path: th.path}).Run(context.Background(), req, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got.CleanupRefusal != "" {
-		t.Errorf("no policy.yaml allows cleanup, got %q", got.CleanupRefusal)
+	if got.CleanupRefusal != "" || !strings.Contains(got.PurgeRefusal, "allow_package_purge") {
+		t.Errorf("no policy.yaml allows cleanup but not purge, got %q %q", got.CleanupRefusal, got.PurgeRefusal)
 	}
 	th = startHelper(t, "mode: report-only\n", 4242, h)
 	if _, err := (Client{Path: th.path}).Run(context.Background(), req, nil, nil); err != nil {

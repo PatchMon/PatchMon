@@ -2615,6 +2615,19 @@ func runStreamingPatchStep(ctx context.Context, sink patchSink, env []string, na
 // runStreamingPatchCmd is runStreamingPatchStep for a command the caller has
 // already built with exec.CommandContext, environment and credentials set.
 func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
+	stdout, stderr, err := runStreamingPatchCmdStreams(sink, cmd)
+	return stdout + "\n" + stderr, err
+}
+
+// runStreamingPatchStepStdout is runStreamingPatchStep returning only what the command wrote to stdout.
+func runStreamingPatchStepStdout(ctx context.Context, sink patchSink, env []string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = env
+	stdout, _, err := runStreamingPatchCmdStreams(sink, cmd)
+	return stdout, err
+}
+
+func runStreamingPatchCmdStreams(sink patchSink, cmd *exec.Cmd) (string, string, error) {
 	var cancelled atomic.Bool
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -2636,7 +2649,7 @@ func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
 	cmd.Stdout = outStream
 	cmd.Stderr = errStream
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("start: %w", err)
+		return "", "", fmt.Errorf("start: %w", err)
 	}
 
 	waitErr := cmd.Wait()
@@ -2652,7 +2665,7 @@ func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
 		waitErr = nil
 	}
 	sink.Flush()
-	return outStream.captured() + "\n" + errStream.captured(), waitErr
+	return outStream.captured(), errStream.captured(), waitErr
 }
 
 // stepStream tees one of a command's output streams into the shared sink and
@@ -2798,7 +2811,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	fullOutput.Grow(8192)
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
 
-	_, stepErr := privRunner().Run(ctx, req, sink, sink)
+	_, stepErr := runPatchRequest(ctx, req, sink)
 	if stepErr != nil && stepErr.Error() == packageNamesRequired && !ownPatchRunner(pkgManager) {
 		sink.Flush()
 		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", fullOutput.String(), packageNamesRequired)
@@ -2991,10 +3004,7 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 
 	var stepErr error
 
-	if refusal := cleanupRefusal(req, grant); refusal != "" {
-		sink.WriteString(runOptionsNote("package cleanup skipped: " + refusal))
-		req.DropCleanup()
-	}
+	applyCleanupVerdict(req, grant, false, sink)
 	var lockArgs []string
 	if pkgManager == "apt" && req.AptLockWaitSeconds > 0 {
 		var note string
@@ -3154,13 +3164,16 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 		}
 	}
 
-	if stepErr == nil && req.WantsCleanup() || req.AptLockWaitSeconds > 0 && pkgManager != "apt" {
+	if stepErr == nil && req.WantsCleanup() {
+		applyCleanupVerdict(req, grant, true, sink)
+	}
+	if (stepErr == nil && req.WantsCleanup()) || (req.AptLockWaitSeconds > 0 && pkgManager != "apt") {
 		steps, notes := cleanupPlan(pkgManager, pe.upgradeBin, req, lockArgs)
 		for _, n := range notes {
 			sink.WriteString(runOptionsNote(n))
 		}
 		if stepErr == nil {
-			runCleanup(ctx, sink, pe.env, steps)
+			runCleanup(ctx, sink, pe.env, pkgManager, steps)
 		}
 	}
 

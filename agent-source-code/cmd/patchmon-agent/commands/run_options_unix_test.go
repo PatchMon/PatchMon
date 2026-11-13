@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"patchmon-agent/internal/privileged"
@@ -42,7 +43,8 @@ exit 0
 `)
 	req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll, Autoremove: true, Purge: true, CleanCache: true, AptLockWaitSeconds: 120}
 	var out bytes.Buffer
-	if err := runPatchSteps(context.Background(), &req, privileged.Grant{PolicyPath: helperGrant}, writerSink{w: &out}); err != nil {
+	withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: true, AllowPackagePurge: true, PackagePurgeSet: true})
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	want := strings.Join([]string{
@@ -107,7 +109,7 @@ exit 0
 	if err := runPatchSteps(context.Background(), &req, privileged.Grant{PolicyPath: helperGrant}, writerSink{w: &out}); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	if got := argv(t, log); !strings.HasSuffix(got, "pacman [-Qdtq]\npacman [-Rns] [--noconfirm] [orphan-a] [orphan-b]") {
+	if got := argv(t, log); !strings.HasSuffix(got, "pacman [-Qdtq]\npacman [-Rs] [--noconfirm] [--] [orphan-a] [orphan-b]") {
 		t.Errorf("argv:\n%s", got)
 	}
 
@@ -136,4 +138,110 @@ func TestDryRunCleanupSimulatesOrAnnounces(t *testing.T) {
 	if !strings.Contains(out.String(), "dry run: would run dnf clean all") {
 		t.Errorf("output:\n%s", out.String())
 	}
+}
+
+func TestAFailedListStepIsReportedNotTakenAsNothingToRemove(t *testing.T) {
+	log := stubScript(t, "pacman", `[ "$1" = "-Qdtq" ] && { echo "error: could not open database" >&2; exit 2; }
+exit 0
+`)
+	req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "pacman", Kind: privileged.KindAll, Autoremove: true}
+	out := &lockedBuffer{}
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{PolicyPath: helperGrant}, writerSink{w: out}); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if got := argv(t, log); strings.Contains(got, "-Rs") || !strings.Contains(out.String(), "pacman -Qdtq failed") || strings.Contains(out.String(), "no unused packages") {
+		t.Errorf("argv:\n%s\noutput:\n%s", got, out.String())
+	}
+
+	log = stubScript(t, "pacman", `[ "$1" = "-Qdtq" ] && { echo "warning: something" >&2; echo kept; exit 0; }
+exit 0
+`)
+	out.Reset()
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{PolicyPath: helperGrant}, writerSink{w: out}); err != nil {
+		t.Fatal(err)
+	}
+	if got := argv(t, log); !strings.HasSuffix(got, "pacman [-Rs] [--noconfirm] [--] [kept]") {
+		t.Errorf("stderr must not be parsed as package names:\n%s", got)
+	}
+}
+
+func TestApkCacheCleanNeedsAConfiguredCache(t *testing.T) {
+	saved := apkCacheDir
+	t.Cleanup(func() { apkCacheDir = saved })
+	apkCacheDir = filepath.Join(t.TempDir(), "missing")
+	log := stubScript(t, "apk", "echo \"OK: 10 MiB in 20 packages\"\nexit 0\n")
+	req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apk", Kind: privileged.KindAll, CleanCache: true}
+	var out bytes.Buffer
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{PolicyPath: helperGrant}, writerSink{w: &out}); err != nil {
+		t.Fatal(err)
+	}
+	if got := argv(t, log); strings.Contains(got, "[cache]") || !strings.Contains(out.String(), "no package cache configured") {
+		t.Errorf("argv:\n%s\noutput:\n%s", got, out.String())
+	}
+	apkCacheDir = t.TempDir()
+	out.Reset()
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{PolicyPath: helperGrant}, writerSink{w: &out}); err != nil {
+		t.Fatal(err)
+	}
+	if got := argv(t, log); !strings.HasSuffix(got, "apk [cache] [clean]") {
+		t.Errorf("with a cache: %s", got)
+	}
+}
+
+func TestCleanupPolicyIsReadAgainBeforeCleanup(t *testing.T) {
+	calls := 0
+	saved := loadHostPolicy
+	t.Cleanup(func() { loadHostPolicy = saved })
+	loadHostPolicy = func() (privileged.Policy, []string) {
+		calls++
+		if calls == 1 {
+			return privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: true}, nil
+		}
+		return privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: false, PackageCleanupSet: true}, nil
+	}
+	log := stubScript(t, "dnf", "exit 0\n")
+	req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "dnf", Kind: privileged.KindAll, Autoremove: true}
+	var out bytes.Buffer
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err != nil {
+		t.Fatal(err)
+	}
+	if got := argv(t, log); strings.Contains(got, "autoremove") || calls < 2 || !strings.Contains(out.String(), "package cleanup skipped") {
+		t.Errorf("a policy change during the run must stop the cleanup (calls %d):\n%s\n%s", calls, got, out.String())
+	}
+}
+
+func TestPurgeNeedsTheNewKey(t *testing.T) {
+	log := stubScript(t, "apt-get", "exit 0\n")
+	withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: true})
+	req := privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll, Autoremove: true, Purge: true}
+	var out bytes.Buffer
+	if err := runPatchSteps(context.Background(), &req, privileged.Grant{}, writerSink{w: &out}); err != nil {
+		t.Fatal(err)
+	}
+	if got := argv(t, log); !strings.HasSuffix(got, "apt-get [autoremove] [-y]") || !strings.Contains(out.String(), "purge skipped") {
+		t.Errorf("autoremove runs without --purge:\n%s\n%s", got, out.String())
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
 }

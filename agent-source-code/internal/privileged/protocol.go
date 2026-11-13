@@ -101,6 +101,27 @@ func (r *Request) WantsCleanup() bool {
 	return r.Autoremove || r.Purge || r.CleanCache
 }
 
+// CleanupVerdict is why policy refuses req's cleanup options and its purge option, empty when allowed.
+// enforceCleanup is false for an agent without the helper and without a policy.yaml; purge is always enforced.
+func CleanupVerdict(policy Policy, req *Request, enforceCleanup bool) (string, string) {
+	var cleanup, purge string
+	if req.WantsCleanup() && enforceCleanup {
+		if err := policy.CheckCleanup(); err != nil {
+			cleanup = err.Error()
+		}
+	}
+	if req.Purge && cleanup == "" {
+		err := policy.CheckPurge()
+		if !enforceCleanup && policy.PackagePurgeSet && policy.AllowPackagePurge {
+			err = nil
+		}
+		if err != nil {
+			purge = err.Error()
+		}
+	}
+	return cleanup, purge
+}
+
 // DropCleanup clears the cleanup options.
 func (r *Request) DropCleanup() {
 	r.Autoremove, r.Purge, r.CleanCache = false, false, false

@@ -35,9 +35,9 @@ func TestCleanupPlanPerManager(t *testing.T) {
 		{"apt", "apt-get", true, []string{"apt-get -o DPkg::Lock::Timeout=60 -s autoremove --purge", "would run: apt-get -o DPkg::Lock::Timeout=60 clean"}, 0},
 		{"dnf", "dnf", false, []string{"dnf autoremove -y", "dnf clean all"}, 1},
 		{"yum", "yum", true, []string{"yum autoremove --assumeno", "would run: yum clean all"}, 1},
-		{"zypper", "", false, []string{"list: zypper --non-interactive --no-refresh packages --unneeded -> --non-interactive --no-refresh remove a b", "zypper --non-interactive clean"}, 1},
+		{"zypper", "", false, []string{"list: zypper --non-interactive --no-refresh packages --unneeded -> --non-interactive --no-refresh remove -- a b", "zypper --non-interactive clean"}, 1},
 		{"apk", "", false, []string{"apk cache clean"}, 2},
-		{"pacman", "pacman", false, []string{"list: pacman -Qdtq -> -Rns --noconfirm a b", "pacman -Sc --noconfirm"}, 1},
+		{"pacman", "pacman", false, []string{"list: pacman -Qdtq -> -Rns --noconfirm -- a b", "pacman -Sc --noconfirm"}, 0},
 		{"pkg", "/usr/sbin/pkg", false, []string{"/usr/sbin/pkg autoremove -y", "/usr/sbin/pkg clean -y"}, 1},
 		{"pkg", "/usr/sbin/pkg", true, []string{"/usr/sbin/pkg autoremove -n", "/usr/sbin/pkg clean -n"}, 1},
 	}
@@ -60,6 +60,9 @@ func TestCleanupPlanPerManager(t *testing.T) {
 	if len(steps) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "autoremove is off") {
 		t.Errorf("purge alone on apt: %v %v", planStrings(steps), notes)
 	}
+	if steps, _ := cleanupPlan("pacman", "pacman", &privileged.Request{Autoremove: true}, nil); len(steps) != 1 || !strings.Contains(planStrings(steps)[0], "-> -Rs --noconfirm -- a b") {
+		t.Errorf("pacman autoremove without purge: %v", planStrings(steps))
+	}
 	if _, notes := cleanupPlan("dnf", "dnf", &privileged.Request{AptLockWaitSeconds: 30}, nil); len(notes) != 1 || !strings.Contains(notes[0], "only to apt") {
 		t.Errorf("lock wait on dnf: %v", notes)
 	}
@@ -68,18 +71,24 @@ func TestCleanupPlanPerManager(t *testing.T) {
 func TestRunOptionParsers(t *testing.T) {
 	zypper := `Loading repository data...
 Reading installed packages...
-S  | Repository | Name           | Version | Arch
----+------------+----------------+---------+-------
-i  | @System    | libfoo1        | 1.0-1   | x86_64
-i  | @System    | python3-unused | 3.1-2   | noarch
+S  | Repository      | Name            | Version                 | Arch
+---+-----------------+-----------------+-------------------------+--------
+i  | Main Repository | perl            | 5.26.1-150300.17.20.1   | aarch64
+i  | Main Repository | kernel-default  | 6.4.0-150600.23.25.1    | x86_64
+i  | Main Repository | libfoo1         | 1.0-1                   | x86_64
+i  | Main Repository | libfoo1         | 1.0-1                   | i586
+i  | Main Repository | libfoo1         | 1.0-1                   | x86_64
+i  | Main Repository | bad;name        | 1.0-1                   | x86_64
+i  | Main Repository | evil            | 1.0 -1                  | x86_64
 `
-	if got := parseZypperUnneeded(zypper); strings.Join(got, ",") != "libfoo1,python3-unused" {
+	want := "perl.aarch64=5.26.1-150300.17.20.1,kernel-default.x86_64=6.4.0-150600.23.25.1,libfoo1.x86_64=1.0-1,libfoo1.i586=1.0-1"
+	if got := parseZypperUnneeded(zypper); strings.Join(got, ",") != want {
 		t.Errorf("zypper unneeded = %v", got)
 	}
 	if got := parseZypperUnneeded("No packages found.\n"); len(got) != 0 {
 		t.Errorf("zypper none = %v", got)
 	}
-	if got := parseLines("orphan1\norphan2\n\n"); strings.Join(got, ",") != "orphan1,orphan2" {
+	if got := validNames("pacman", parseLines("orphan1\norphan2\n-Rf\n\n")); strings.Join(got, ",") != "orphan1,orphan2" {
 		t.Errorf("pacman orphans = %v", got)
 	}
 	if got := parseAptVersion("apt 2.4.11 (amd64)\nSupported modules:\n"); got != "2.4.11" {
@@ -110,23 +119,24 @@ i  | @System    | python3-unused | 3.1-2   | noarch
 	none.apply(req)
 }
 
-func TestCleanupRefusalHelperAndLocal(t *testing.T) {
-	req := &privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll, CleanCache: true}
-	if got := cleanupRefusal(req, privileged.Grant{PolicyPath: "/etc/patchmon/policy.yaml", CleanupRefusal: "no"}); got != "no" {
-		t.Errorf("helper refusal = %q", got)
+func TestCleanupVerdictHelperAndLocal(t *testing.T) {
+	req := &privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindAll, Autoremove: true, Purge: true}
+	if c, p := cleanupVerdict(req, privileged.Grant{PolicyPath: "/etc/patchmon/policy.yaml", CleanupRefusal: "no", PurgeRefusal: "nope"}, false); c != "no" || p != "nope" {
+		t.Errorf("helper verdict = %q %q", c, p)
 	}
-	if got := cleanupRefusal(req, privileged.Grant{PolicyPath: "/etc/patchmon/policy.yaml"}); got != "" {
-		t.Errorf("helper allows = %q", got)
+	withHostPolicy(t, privileged.DefaultPolicy())
+	if c, p := cleanupVerdict(req, privileged.Grant{}, false); c != "" || !strings.Contains(p, "allow_package_purge: true") {
+		t.Errorf("local with no policy.yaml: cleanup allowed, purge refused; got %q %q", c, p)
 	}
-	withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull})
-	if got := cleanupRefusal(req, privileged.Grant{}); got != "" {
-		t.Errorf("local with no policy.yaml = %q", got)
+	withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: true, AllowPackagePurge: true, PackagePurgeSet: true})
+	if c, p := cleanupVerdict(req, privileged.Grant{}, false); c != "" || p != "" {
+		t.Errorf("local opted in: %q %q", c, p)
 	}
 	withHostPolicy(t, privileged.Policy{Mode: privileged.ModeFull, FromFile: true, AllowPackageCleanup: false, PackageCleanupSet: true})
-	if got := cleanupRefusal(req, privileged.Grant{}); !strings.Contains(got, "allow_package_cleanup: false") {
-		t.Errorf("local refused = %q", got)
+	if c, _ := cleanupVerdict(req, privileged.Grant{}, false); !strings.Contains(c, "allow_package_cleanup: false") {
+		t.Errorf("local refused = %q", c)
 	}
-	if got := cleanupRefusal(&privileged.Request{Op: privileged.OpPkgPatch}, privileged.Grant{}); got != "" {
-		t.Errorf("no cleanup asked = %q", got)
+	if c, p := cleanupVerdict(&privileged.Request{Op: privileged.OpPkgPatch}, privileged.Grant{}, false); c != "" || p != "" {
+		t.Errorf("no cleanup asked = %q %q", c, p)
 	}
 }

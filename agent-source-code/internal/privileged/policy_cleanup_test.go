@@ -55,3 +55,39 @@ func TestRunOptionFieldsOnlyForPkgPatch(t *testing.T) {
 		}
 	}
 }
+
+func TestPurgeNeedsAllowPackagePurgeWritten(t *testing.T) {
+	if p := DefaultPolicy(); p.AllowPackagePurge || p.CheckPurge() == nil || p.Effective(true).AllowPackagePurge {
+		t.Errorf("default policy must not allow purge: %+v", p)
+	}
+	if !strings.Contains(string(DefaultPolicyYAML(false, false)), "allow_package_purge: false\n") {
+		t.Error("DefaultPolicyYAML must write allow_package_purge: false")
+	}
+	for _, c := range []struct {
+		yaml string
+		ok   bool
+	}{
+		{"mode: full\n", false},
+		{"mode: full\nallow_package_purge: true\n", true},
+		{"mode: full\nallow_package_purge: true\nallow_package_cleanup: false\n", false},
+		{"mode: security-only\nallow_package_purge: true\n", false},
+		{"mode: security-only\nallow_package_cleanup: true\nallow_package_purge: true\n", true},
+		{"mode: report-only\nallow_package_cleanup: true\nallow_package_purge: true\n", false},
+	} {
+		p, w := ParsePolicy([]byte(c.yaml))
+		if len(w) != 0 {
+			t.Errorf("%q: warnings %v", c.yaml, w)
+		}
+		if got := p.CheckPurge() == nil; got != c.ok || p.Effective(true).AllowPackagePurge != c.ok {
+			t.Errorf("%q: purge allowed %v, want %v", c.yaml, got, c.ok)
+		}
+	}
+	req := &Request{Op: OpPkgPatch, Manager: "apt", Kind: KindAll, Autoremove: true, Purge: true}
+	if c, p := CleanupVerdict(DefaultPolicy(), req, false); c != "" || p == "" {
+		t.Errorf("no policy.yaml: cleanup %q purge %q", c, p)
+	}
+	opted, _ := ParsePolicy([]byte("allow_package_purge: true\n"))
+	if c, p := CleanupVerdict(opted, req, true); c != "" || p != "" {
+		t.Errorf("opted in: %q %q", c, p)
+	}
+}

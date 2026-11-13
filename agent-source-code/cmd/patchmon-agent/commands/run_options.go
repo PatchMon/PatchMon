@@ -2,8 +2,12 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +19,9 @@ const capabilityPatchRunOptions = "patch-run-options"
 
 // minAptLockTimeout is the first apt release with DPkg::Lock::Timeout.
 const minAptLockTimeout = "1.9.11"
+
+// apkCacheDir is where apk keeps downloaded packages when a cache is configured.
+var apkCacheDir = "/etc/apk/cache"
 
 // runOptions are the package manager options a host policy sends with a patch run.
 type runOptions struct {
@@ -34,6 +41,10 @@ func (o *runOptions) apply(req *privileged.Request) {
 	}
 }
 
+func hasRunOptions(req *privileged.Request) bool {
+	return req.WantsCleanup() || req.AptLockWaitSeconds > 0
+}
+
 // cleanupStep is one command run after a successful patch. A step with list runs first to find the
 // packages to remove, and remove builds the removal from them.
 type cleanupStep struct {
@@ -42,10 +53,14 @@ type cleanupStep struct {
 	args     []string
 	simulate bool
 	announce bool
-	list     func(output string) []string
-	remove   func(names []string) []string
+	list     func(stdout string) []string
+	remove   func(entries []string) []string
 	// dryRemove prints the removal a list step found instead of running it.
 	dryRemove bool
+	// noneExit1 means exit status 1 with nothing on stdout is "nothing to remove" (pacman -Qdtq).
+	noneExit1 bool
+	// needsDir skips the step with a note when this directory does not exist.
+	needsDir, missingDir string
 }
 
 func runOptionsNote(msg string) string {
@@ -59,6 +74,11 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 	dry := req.DryRun
 	noop := func(option, why string) {
 		notes = append(notes, fmt.Sprintf("%s does nothing on %s: %s.", option, manager, why))
+	}
+	purgeAlone := func() {
+		if req.Purge && !req.Autoremove {
+			noop("purge", "it only applies to packages autoremove removes, and autoremove is off")
+		}
 	}
 	if req.AptLockWaitSeconds > 0 && manager != "apt" {
 		noop("apt_lock_wait_seconds", "it applies only to apt")
@@ -74,9 +94,8 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 				args = append(args, "--purge")
 			}
 			steps = append(steps, cleanupStep{label: "apt-get autoremove", bin: "apt-get", args: append(append([]string{}, lockArgs...), args...)})
-		} else if req.Purge {
-			noop("purge", "it only applies to packages autoremove removes, and autoremove is off")
 		}
+		purgeAlone()
 		if req.CleanCache {
 			steps = append(steps, cleanupStep{label: "apt-get clean", bin: "apt-get", args: append(append([]string{}, lockArgs...), "clean"), announce: dry})
 		}
@@ -97,8 +116,8 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 	case "zypper":
 		if req.Autoremove {
 			steps = append(steps, cleanupStep{label: "zypper packages --unneeded", bin: "zypper", args: []string{"--non-interactive", "--no-refresh", "packages", "--unneeded"},
-				list: parseZypperUnneeded, dryRemove: dry, remove: func(names []string) []string {
-					return append([]string{"--non-interactive", "--no-refresh", "remove"}, names...)
+				list: parseZypperUnneeded, dryRemove: dry, remove: func(entries []string) []string {
+					return append([]string{"--non-interactive", "--no-refresh", "remove", "--"}, entries...)
 				}})
 		}
 		if req.Purge {
@@ -115,18 +134,22 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 			noop("purge", "apk has no separate purge")
 		}
 		if req.CleanCache {
-			steps = append(steps, cleanupStep{label: "apk cache clean", bin: "apk", args: []string{"cache", "clean"}, announce: dry})
+			steps = append(steps, cleanupStep{label: "apk cache clean", bin: "apk", args: []string{"cache", "clean"}, announce: dry,
+				needsDir: apkCacheDir, missingDir: "no package cache configured, so there is nothing to clean"})
 		}
 	case "pacman":
 		if req.Autoremove {
+			flag := "-Rs"
+			if req.Purge {
+				flag = "-Rns"
+			}
 			steps = append(steps, cleanupStep{label: "pacman -Qdtq", bin: "pacman", args: []string{"-Qdtq"},
-				list: parseLines, dryRemove: dry, remove: func(names []string) []string {
-					return append([]string{"-Rns", "--noconfirm"}, names...)
+				list: func(out string) []string { return validNames("pacman", parseLines(out)) }, dryRemove: dry, noneExit1: true,
+				remove: func(names []string) []string {
+					return append([]string{flag, "--noconfirm", "--"}, names...)
 				}})
 		}
-		if req.Purge {
-			noop("purge", "pacman -Rns already removes the packages' configuration files")
-		}
+		purgeAlone()
 		if req.CleanCache {
 			steps = append(steps, cleanupStep{label: "pacman -Sc", bin: "pacman", args: []string{"-Sc", "--noconfirm"}, announce: dry})
 		}
@@ -156,6 +179,16 @@ func cleanupPlan(manager, bin string, req *privileged.Request, lockArgs []string
 	return steps, notes
 }
 
+func validNames(manager string, names []string) []string {
+	var out []string
+	for _, n := range names {
+		if privileged.ValidPackageName(manager, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 func parseLines(output string) []string {
 	var out []string
 	for line := range strings.Lines(output) {
@@ -166,10 +199,17 @@ func parseLines(output string) []string {
 	return out
 }
 
-// parseZypperUnneeded reads the Name column of zypper packages --unneeded.
+var (
+	zypperVersionPattern = regexp.MustCompile(`^[A-Za-z0-9._+~^]+(-[A-Za-z0-9._+~^]+)?$`)
+	zypperArchPattern    = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+)
+
+// parseZypperUnneeded turns the rows of zypper packages --unneeded into name.arch=version entries, so a
+// removal takes exactly the listed version of a multiversion package or one architecture of a library.
 func parseZypperUnneeded(output string) []string {
 	var out []string
-	nameCol := -1
+	seen := map[string]bool{}
+	nameCol, verCol, archCol := -1, -1, -1
 	for line := range strings.Lines(output) {
 		cols := strings.Split(line, "|")
 		if len(cols) < 3 {
@@ -180,44 +220,82 @@ func parseZypperUnneeded(output string) []string {
 		}
 		if nameCol < 0 {
 			for i, c := range cols {
-				if c == "Name" {
+				switch c {
+				case "Name":
 					nameCol = i
+				case "Version":
+					verCol = i
+				case "Arch":
+					archCol = i
 				}
+			}
+			if verCol < 0 || archCol < 0 {
+				nameCol = -1
 			}
 			continue
 		}
-		if nameCol < len(cols) && cols[nameCol] != "" && !strings.ContainsAny(cols[nameCol], " \t") && !strings.HasPrefix(cols[nameCol], "-") {
-			out = append(out, cols[nameCol])
+		if max(nameCol, verCol, archCol) >= len(cols) {
+			continue
+		}
+		name, ver, arch := cols[nameCol], cols[verCol], cols[archCol]
+		if !privileged.ValidPackageName("zypper", name) || !zypperVersionPattern.MatchString(ver) || !zypperArchPattern.MatchString(arch) {
+			continue
+		}
+		entry := name + "." + arch + "=" + ver
+		if !seen[entry] {
+			seen[entry] = true
+			out = append(out, entry)
 		}
 	}
 	return out
 }
 
-// cleanupRefusal is why the host policy refuses req's cleanup options, or empty. The helper decides
-// for its requests; an agent running a request itself enforces policy.yaml only when the file exists.
-func cleanupRefusal(req *privileged.Request, grant privileged.Grant) string {
+// cleanupVerdict is why the host policy refuses req's cleanup options and its purge option, empty when
+// allowed. The helper's verdict is in grant; fresh re-reads the policy the helper used. An agent running
+// a request itself enforces cleanup only when policy.yaml exists, and purge always.
+func cleanupVerdict(req *privileged.Request, grant privileged.Grant, fresh bool) (string, string) {
 	if !req.WantsCleanup() {
-		return ""
+		return "", ""
 	}
 	if grant.PolicyPath != "" {
-		return grant.CleanupRefusal
+		if !fresh {
+			return grant.CleanupRefusal, grant.PurgeRefusal
+		}
+		pol, _ := privileged.LoadPolicy(grant.PolicyPath)
+		return privileged.CleanupVerdict(pol, req, true)
 	}
 	pol, _ := loadHostPolicy()
-	if !pol.FromFile {
-		return ""
+	return privileged.CleanupVerdict(pol, req, pol.FromFile)
+}
+
+// applyCleanupVerdict drops the options the host policy refuses, with a note in the run output.
+func applyCleanupVerdict(req *privileged.Request, grant privileged.Grant, fresh bool, sink patchSink) {
+	cleanup, purge := cleanupVerdict(req, grant, fresh)
+	switch {
+	case cleanup != "":
+		sink.WriteString(runOptionsNote("package cleanup skipped: " + cleanup))
+		req.DropCleanup()
+	case purge != "":
+		sink.WriteString(runOptionsNote("purge skipped: " + purge))
+		req.Purge = false
 	}
-	if err := pol.CheckCleanup(); err != nil {
-		return err.Error()
-	}
-	return ""
 }
 
 // runCleanup runs the cleanup steps after a successful patch. A failed step is reported and does not
 // fail the run, whose packages are already updated.
-func runCleanup(ctx context.Context, sink patchSink, env []string, steps []cleanupStep) {
+func runCleanup(ctx context.Context, sink patchSink, env []string, manager string, steps []cleanupStep) {
+	failed := func(what string, err error) {
+		sink.WriteString(runOptionsNote(fmt.Sprintf("%s failed: %v. The patch run itself succeeded.", what, err)))
+	}
 	for _, st := range steps {
 		if ctx.Err() != nil {
 			return
+		}
+		if st.needsDir != "" {
+			if fi, err := os.Stat(st.needsDir); err != nil || !fi.IsDir() {
+				sink.WriteString(runOptionsNote(st.label + " skipped: " + st.missingDir))
+				continue
+			}
 		}
 		if st.announce {
 			sink.WriteString(runOptionsNote("dry run: would run " + strings.TrimSpace(strings.TrimPrefix(formatCmd(st.bin, st.args...), "$ "))))
@@ -225,23 +303,27 @@ func runCleanup(ctx context.Context, sink patchSink, env []string, steps []clean
 		}
 		sink.WriteString(formatCmd(st.bin, st.args...))
 		sink.Flush()
-		out, err := runStreamingPatchStep(ctx, sink, env, st.bin, st.args...)
 		if st.list == nil {
+			out, err := runStreamingPatchStep(ctx, sink, env, st.bin, st.args...)
 			if err != nil && (!st.simulate || !isDryRunExit1Success(err, out)) {
-				sink.WriteString(runOptionsNote(fmt.Sprintf("%s failed: %v. The patch run itself succeeded.", st.label, err)))
+				failed(st.label, err)
 			}
 			continue
 		}
-		names := st.list(out)
-		if err != nil && len(names) > 0 {
-			sink.WriteString(runOptionsNote(fmt.Sprintf("%s failed: %v. The patch run itself succeeded.", st.label, err)))
-			continue
+		stdout, err := runStreamingPatchStepStdout(ctx, sink, env, st.bin, st.args...)
+		if err != nil {
+			var exitErr *exec.ExitError
+			if !st.noneExit1 || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || strings.TrimSpace(stdout) != "" {
+				failed(st.label, err)
+				continue
+			}
 		}
-		if len(names) == 0 {
+		entries := st.list(stdout)
+		if len(entries) == 0 {
 			sink.WriteString(runOptionsNote("no unused packages to remove"))
 			continue
 		}
-		args := st.remove(names)
+		args := st.remove(entries)
 		if st.dryRemove {
 			sink.WriteString(runOptionsNote("dry run: would run " + strings.TrimSpace(strings.TrimPrefix(formatCmd(st.bin, args...), "$ "))))
 			continue
@@ -249,10 +331,26 @@ func runCleanup(ctx context.Context, sink patchSink, env []string, steps []clean
 		sink.WriteString(formatCmd(st.bin, args...))
 		sink.Flush()
 		if _, err := runStreamingPatchStep(ctx, sink, env, st.bin, args...); err != nil {
-			sink.WriteString(runOptionsNote(fmt.Sprintf("removing unused packages failed: %v. The patch run itself succeeded.", err)))
+			failed("removing unused "+manager+" packages", err)
 		}
 	}
 }
+
+// runPatchRequest sends the patch to the helper or runs it here. A helper that predates run options
+// refuses the request as malformed; the patch is then retried once without them.
+func runPatchRequest(ctx context.Context, req *privileged.Request, sink patchSink) (json.RawMessage, error) {
+	res, err := patchRunner().Run(ctx, req, sink, sink)
+	var remote *privileged.RemoteError
+	if err == nil || !hasRunOptions(req) || !errors.As(err, &remote) || remote.Code != privileged.ExitBadRequest || !strings.Contains(remote.Msg, "unknown field") {
+		return res, err
+	}
+	sink.WriteString(runOptionsNote("the privileged helper on this host is older than the agent and does not accept run options, so the patch runs without them. Restart the PatchMon service to update the helper."))
+	req.DropCleanup()
+	req.AptLockWaitSeconds = 0
+	return patchRunner().Run(ctx, req, sink, sink)
+}
+
+var patchRunner = privRunner
 
 // aptLockArgs returns the option that makes apt wait for the dpkg lock, or a note when this apt is too old.
 func aptLockArgs(seconds int, aptVersion string) ([]string, string) {

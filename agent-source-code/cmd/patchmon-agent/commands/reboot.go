@@ -66,6 +66,7 @@ func hostPermissions() *models.HostPermissions {
 		Privsep:             p.Privsep,
 		AllowReboot:         p.AllowReboot,
 		AllowPackageCleanup: p.AllowPackageCleanup,
+		AllowPackagePurge:   p.AllowPackagePurge,
 		AllowHooks:          p.AllowHooks,
 		HooksRemoteManaged:  p.HooksRemoteManaged,
 		Forced:              p.Forced,

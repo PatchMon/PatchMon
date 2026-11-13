@@ -39,6 +39,8 @@ type Policy struct {
 	AllowReboot bool
 	// AllowPackageCleanup lets the server remove unused packages and clean the package cache.
 	AllowPackageCleanup bool
+	// AllowPackagePurge lets that removal also delete the packages' configuration files; it must be written as true.
+	AllowPackagePurge bool
 	// AllowHooks lets patch runs execute the root-owned hook scripts.
 	AllowHooks bool
 	// HooksRemoteManaged lets the server change AllowHooks remotely.
@@ -50,7 +52,7 @@ type Policy struct {
 	// FromFile is set when a policy.yaml exists on the host, whether or not it could be trusted.
 	FromFile bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
-	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet bool
+	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet, PackagePurgeSet bool
 }
 
 // DefaultPolicy applies when policy.yaml is missing.
@@ -76,6 +78,7 @@ allow_docker_socket: %t
 allow_remote_scap_fetch: false
 allow_reboot: true
 allow_package_cleanup: true
+allow_package_purge: false
 allow_hooks: false
 hooks_remote_managed: false
 `, runAsRoot, allowDockerSocket)
@@ -171,7 +174,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 			}
 			p.RevocationURL = u
 		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "macos_appstore_install", "allow_vuln_inventory",
-			"allow_reboot", "allow_package_cleanup", "allow_hooks", "hooks_remote_managed":
+			"allow_reboot", "allow_package_cleanup", "allow_package_purge", "allow_hooks", "hooks_remote_managed":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -197,6 +200,8 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.AllowReboot, p.RebootSet = b, true
 			case "allow_package_cleanup":
 				p.AllowPackageCleanup, p.PackageCleanupSet = b, true
+			case "allow_package_purge":
+				p.AllowPackagePurge, p.PackagePurgeSet = b, true
 			case "allow_hooks":
 				p.AllowHooks = b
 			case "hooks_remote_managed":
@@ -231,6 +236,18 @@ func (p Policy) CheckCleanup() error {
 	}
 	if !p.AllowPackageCleanup {
 		return fmt.Errorf("host policy sets allow_package_cleanup: false in %s, so package cleanup was refused", PolicyPath)
+	}
+	return nil
+}
+
+// CheckPurge returns why the policy refuses deleting removed packages' configuration files, or nil.
+// Purge needs allow_package_purge: true written in the file in every mode, and package cleanup allowed.
+func (p Policy) CheckPurge() error {
+	if err := p.CheckCleanup(); err != nil {
+		return err
+	}
+	if !p.PackagePurgeSet || !p.AllowPackagePurge {
+		return fmt.Errorf("purge deletes configuration files, so it needs allow_package_purge: true written in %s", PolicyPath)
 	}
 	return nil
 }
@@ -308,6 +325,7 @@ type Permissions struct {
 	Privsep             bool   `json:"privsep"`
 	AllowReboot         bool   `json:"allow_reboot"`
 	AllowPackageCleanup bool   `json:"allow_package_cleanup"`
+	AllowPackagePurge   bool   `json:"allow_package_purge"`
 	AllowHooks          bool   `json:"allow_hooks"`
 	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
 	Forced              bool   `json:"forced"`
@@ -327,6 +345,7 @@ func (p Policy) Effective(privsep bool) Permissions {
 		Privsep:             privsep,
 		AllowReboot:         p.Check(&Request{Op: OpSystemReboot}) == nil,
 		AllowPackageCleanup: cleanup,
+		AllowPackagePurge:   p.CheckPurge() == nil,
 		AllowHooks:          p.Mode != ModeReportOnly && p.AllowHooks,
 		HooksRemoteManaged:  p.HooksRemoteManaged,
 		Forced:              p.Forced,
