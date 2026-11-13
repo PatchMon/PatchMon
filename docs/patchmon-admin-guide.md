@@ -5959,7 +5959,7 @@ PatchMon also revokes a connection if the assistant presents the same refresh to
 
 For a client added from a metadata document, PatchMon fetches the document again when its cached copy expires:
 
-- If the document now describes a confidential client (it lists a client secret, or a token authentication method other than `none`), PatchMon revokes every connection to that client, and the audit log shows **Client metadata became invalid**.
-- If the document breaks another rule, for example a redirect URI PatchMon refuses, a bad name, or no `authorization_code` grant, new connections to that client are refused and existing ones are kept. The audit log shows **Client metadata rejected** with the reason, at most once a day per client.
+- If the document now describes a confidential client (it lists a non-empty client secret, or a secret-based token authentication method: `client_secret_basic`, `client_secret_post` or `client_secret_jwt`), PatchMon revokes every connection to that client, and the audit log shows **Client metadata became invalid**.
+- If the document breaks another rule, for example a redirect URI PatchMon refuses, a bad name, no `authorization_code` grant, another token authentication method such as `private_key_jwt` or an empty one, or an empty client secret field, new connections to that client are refused and existing ones are kept. The audit log shows **Client metadata rejected** with the reason, at most once a day per client.
 - If the document's address answers 404 or 410, new connections to that client are refused until it is back, and existing connections are kept.
 - Any other problem, such as an error page, a redirect, an outage, or a response that is not this client's document, leaves everything working on the cached copy for up to 7 days past its expiry. After that, new connections are refused until the document can be fetched again; existing connections are kept.
