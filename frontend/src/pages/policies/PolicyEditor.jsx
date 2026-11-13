@@ -62,7 +62,7 @@ import {
 	inheritedLoaded,
 	setSetting,
 	settingsEqual,
-	settingsForWrite,
+	updateBody,
 } from "../../utils/policySettings";
 import { invalidateHostScope } from "../../utils/queryScopes";
 
@@ -183,12 +183,7 @@ const PolicyEditor = ({ id }) => {
 
 	const save = useMutation({
 		mutationFn: () =>
-			policiesAPI.update(id, {
-				name: form.name,
-				description: form.description || undefined,
-				priority: form.priority,
-				settings: settingsForWrite(form.settings, { inherited }),
-			}),
+			policiesAPI.update(id, updateBody(policy, form, inherited)),
 		onSuccess: (saved) => {
 			queryClient.setQueryData(policyKeys.detail(id), (old) => ({
 				...old,
@@ -324,6 +319,7 @@ const PolicyEditor = ({ id }) => {
 	const policyTargets = (assignments || []).map((a) => ({
 		type: a.target_type,
 		id: a.target_id,
+		name: a.target_name || a.target_id,
 	}));
 
 	const tabBadge = (tabId) => {
@@ -438,58 +434,85 @@ const PolicyEditor = ({ id }) => {
 				/>
 			)}
 
-			<section className="card p-4 sm:p-6">
-				<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-					<div>
-						<label
-							htmlFor={nameId}
-							className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
-						>
-							Name <span className="text-danger-500 ml-0.5">*</span>
-						</label>
-						<input
-							id={nameId}
-							type="text"
-							maxLength={100}
-							value={form.name}
-							disabled={!canWrite}
-							onChange={(e) => setField("name", e.target.value)}
-							className={controlClass(errors.name)}
-						/>
-						<FieldError error={errors.name} />
+			{policy.is_default ? (
+				<section className="card p-4 sm:p-6">
+					<dl className="grid grid-cols-1 md:grid-cols-2 gap-4">
+						<div>
+							<dt className="text-sm font-medium text-secondary-700 dark:text-white">
+								Name
+							</dt>
+							<dd className="mt-1 text-sm text-secondary-900 dark:text-white">
+								{policy.name}
+							</dd>
+						</div>
+						<div className="md:col-span-2">
+							<dt className="text-sm font-medium text-secondary-700 dark:text-white">
+								Description
+							</dt>
+							<dd className="mt-1 text-sm text-secondary-900 dark:text-white">
+								{policy.description || "None"}
+							</dd>
+						</div>
+					</dl>
+					<p className="mt-3 text-xs text-secondary-500 dark:text-secondary-300">
+						The Default policy's name and description are fixed. Its settings
+						below can still be changed.
+					</p>
+				</section>
+			) : (
+				<section className="card p-4 sm:p-6">
+					<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+						<div>
+							<label
+								htmlFor={nameId}
+								className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
+							>
+								Name <span className="text-danger-500 ml-0.5">*</span>
+							</label>
+							<input
+								id={nameId}
+								type="text"
+								maxLength={100}
+								value={form.name}
+								disabled={!canWrite}
+								onChange={(e) => setField("name", e.target.value)}
+								className={controlClass(errors.name)}
+							/>
+							<FieldError error={errors.name} />
+						</div>
+						{!policy.is_default && (
+							<NumberField
+								label="Priority"
+								min={0}
+								max={1000000}
+								value={form.priority}
+								disabled={!canWrite}
+								error={errors.priority}
+								onChange={(v) => setField("priority", v)}
+								help="Lower numbers win. Reordering the list renumbers them."
+							/>
+						)}
+						<div className="md:col-span-2">
+							<label
+								htmlFor={descId}
+								className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
+							>
+								Description
+							</label>
+							<textarea
+								id={descId}
+								rows={2}
+								maxLength={1000}
+								value={form.description}
+								disabled={!canWrite}
+								onChange={(e) => setField("description", e.target.value)}
+								className={controlClass(errors.description)}
+							/>
+							<FieldError error={errors.description} />
+						</div>
 					</div>
-					{!policy.is_default && (
-						<NumberField
-							label="Priority"
-							min={0}
-							max={1000000}
-							value={form.priority}
-							disabled={!canWrite}
-							error={errors.priority}
-							onChange={(v) => setField("priority", v)}
-							help="Lower numbers win. Reordering the list renumbers them."
-						/>
-					)}
-					<div className="md:col-span-2">
-						<label
-							htmlFor={descId}
-							className="block text-sm font-medium text-secondary-700 dark:text-white mb-1"
-						>
-							Description
-						</label>
-						<textarea
-							id={descId}
-							rows={2}
-							maxLength={1000}
-							value={form.description}
-							disabled={!canWrite}
-							onChange={(e) => setField("description", e.target.value)}
-							className={controlClass(errors.description)}
-						/>
-						<FieldError error={errors.description} />
-					</div>
-				</div>
-			</section>
+				</section>
+			)}
 
 			{activeTab === "schedule" && (
 				<ScheduleSection {...sectionProps} inherited={inherited} />
@@ -541,7 +564,8 @@ const PolicyEditor = ({ id }) => {
 											kind: "max_concurrent",
 											limit_count: 1,
 											targets: policyTargets.map((t) => ({
-												...t,
+												type: t.type,
+												id: t.id,
 												role: "member",
 											})),
 										}

@@ -9,6 +9,7 @@ import {
 	X,
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
@@ -25,7 +26,12 @@ import TableShell from "../ui/TableShell";
 import Toggle from "../ui/Toggle";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import { controlClass, FieldError, NumberField } from "./PolicyFields";
-import { TargetChip, TargetPicker, useTargetNames } from "./targets";
+import {
+	FixedTargetPicker,
+	TargetChip,
+	TargetPicker,
+	useTargetNames,
+} from "./targets";
 import { useSingleFlight } from "./useSingleFlight";
 
 export const KIND_LABELS = {
@@ -101,7 +107,7 @@ const RuleTargets = ({ rule, nameOf }) => {
 	);
 };
 
-export const RuleModal = ({ isOpen, initial, onClose }) => {
+export const RuleModal = ({ isOpen, initial, onClose, allowedTargets }) => {
 	const panelRef = useRef(null);
 	const titleId = useId();
 	const nameId = useId();
@@ -325,7 +331,16 @@ export const RuleModal = ({ isOpen, initial, onClose }) => {
 									/>
 								))}
 							</div>
-							<TargetPicker picked={members} onPick={addTarget("member")} />
+							{allowedTargets ? (
+								<FixedTargetPicker
+									options={allowedTargets}
+									picked={members}
+									onPick={addTarget("member")}
+									label="This policy's groups and hosts"
+								/>
+							) : (
+								<TargetPicker picked={members} onPick={addTarget("member")} />
+							)}
 						</div>
 						{form.kind === "after" && (
 							<div>
@@ -348,13 +363,36 @@ export const RuleModal = ({ isOpen, initial, onClose }) => {
 										/>
 									))}
 								</div>
-								<TargetPicker
-									picked={preds}
-									onPick={addTarget("predecessor")}
-								/>
+								{allowedTargets ? (
+									<FixedTargetPicker
+										options={allowedTargets}
+										picked={preds}
+										onPick={addTarget("predecessor")}
+										label="This policy's groups and hosts"
+									/>
+								) : (
+									<TargetPicker
+										picked={preds}
+										onPick={addTarget("predecessor")}
+									/>
+								)}
 							</div>
 						)}
 						<FieldError error={targetError} />
+						{allowedTargets && (
+							<p className="text-xs text-secondary-500 dark:text-secondary-300">
+								A rule made from a policy names only that policy's groups and
+								hosts, so it always shows on the policy. To name other groups or
+								hosts, use{" "}
+								<Link
+									to="/policies?tab=coordination"
+									className="text-primary-600 hover:underline dark:text-primary-400"
+								>
+									Host Policies, Coordination
+								</Link>
+								.
+							</p>
+						)}
 					</div>
 					<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 flex-shrink-0">
 						<button
@@ -385,6 +423,7 @@ const matchesAny = (rule, targets) =>
 	);
 
 const CoordinationRules = ({ filterTargets, shortcut }) => {
+	const allowedTargets = filterTargets ?? null;
 	const {
 		data: allRules,
 		isLoading,
@@ -505,7 +544,7 @@ const CoordinationRules = ({ filterTargets, shortcut }) => {
 						? "Rules that name this policy's groups or hosts. Every rule a host is in applies, whichever policy started the work."
 						: "Rules limit how many hosts are disrupted at once, whichever policy, ring or person started the work."}
 				</p>
-				{canWrite && (
+				{canWrite && (!allowedTargets || allowedTargets.length > 0) && (
 					<button
 						type="button"
 						onClick={openNew}
@@ -518,13 +557,17 @@ const CoordinationRules = ({ filterTargets, shortcut }) => {
 			</div>
 
 			{rules.length === 0 ? (
-				<div className="card text-center py-8">
+				<div className="card text-center py-8 px-4">
 					<GitMerge className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 					<p className="text-secondary-500 dark:text-white">
-						No coordination rules yet
+						{allowedTargets
+							? "No coordination rules name this policy's groups or hosts"
+							: "No coordination rules yet"}
 					</p>
 					<p className="text-sm text-secondary-400 dark:text-white mt-2">
-						Without a rule, each policy's own batch limit is the only limit.
+						{allowedTargets && allowedTargets.length === 0
+							? "Assign groups or hosts to this policy first, then make a rule for them here."
+							: "Without a rule, each policy's own batch limit is the only limit."}
 					</p>
 				</div>
 			) : (
@@ -636,10 +679,25 @@ const CoordinationRules = ({ filterTargets, shortcut }) => {
 				</>
 			)}
 
+			{allowedTargets && (
+				<p className="text-sm text-secondary-600 dark:text-secondary-300">
+					A rule can also cover these hosts through another group or host. See
+					every rule in{" "}
+					<Link
+						to="/policies?tab=coordination"
+						className="text-primary-600 hover:underline dark:text-primary-400"
+					>
+						Host Policies, Coordination
+					</Link>
+					.
+				</p>
+			)}
+
 			{editing && (
 				<RuleModal
 					isOpen
 					initial={editing.isNew ? { ...editing, id: undefined } : editing}
+					allowedTargets={allowedTargets ?? undefined}
 					onClose={() => setEditing(null)}
 				/>
 			)}

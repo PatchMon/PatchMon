@@ -54,6 +54,52 @@ export const TargetChip = ({ type, name, onRemove, removeLabel, tone }) => {
 const isPicked = (picked, type, id) =>
 	(picked || []).some((t) => t.type === type && t.id === id);
 
+export const FixedTargetPicker = ({
+	options,
+	picked,
+	onPick,
+	disabled,
+	label,
+}) => (
+	<ul
+		aria-label={label}
+		data-glass-table
+		className="max-h-56 overflow-y-auto rounded-md border border-secondary-200 dark:border-secondary-600 divide-y divide-secondary-200 dark:divide-secondary-600"
+	>
+		{options.length === 0 && (
+			<li className="px-3 py-2 text-sm text-secondary-500 dark:text-secondary-300">
+				This policy has no groups or hosts assigned.
+			</li>
+		)}
+		{options.map((o) => {
+			const already = isPicked(picked, o.type, o.id);
+			const Icon = o.type === "group" ? FolderOpen : Server;
+			return (
+				<li key={`${o.type}:${o.id}`}>
+					<button
+						type="button"
+						disabled={disabled || already}
+						onClick={() => onPick(o)}
+						className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-secondary-900 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+					>
+						<span className="flex items-center gap-2 min-w-0">
+							<Icon className="h-4 w-4 flex-shrink-0 text-secondary-400" />
+							<span className="truncate">{o.name}</span>
+						</span>
+						<span className="flex-shrink-0 text-xs text-secondary-500 dark:text-secondary-300">
+							{already ? (
+								"Added"
+							) : (
+								<Plus className="h-4 w-4" aria-hidden="true" />
+							)}
+						</span>
+					</button>
+				</li>
+			);
+		})}
+	</ul>
+);
+
 export const TargetPicker = ({
 	onPick,
 	picked,

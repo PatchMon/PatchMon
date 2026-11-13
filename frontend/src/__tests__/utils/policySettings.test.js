@@ -13,6 +13,7 @@ import {
 	settingsForWrite,
 	sortPolicies,
 	toggleWeekday,
+	updateBody,
 	withNewPriorities,
 } from "../../utils/policySettings";
 
@@ -342,6 +343,37 @@ describe("saving waits for inherited settings", () => {
 	it("would drop the delay with no inherited source, which is why saving waits", () => {
 		expect(settingsForWrite(doc, { inherited: undefined })).toEqual({
 			version: 1,
+		});
+	});
+});
+
+describe("updateBody", () => {
+	const form = {
+		name: "Renamed",
+		description: "Changed",
+		priority: 5,
+		settings: { schedule: { trigger: "manual" } },
+	};
+
+	it("keeps the Default policy's stored name and description", () => {
+		expect(
+			updateBody(
+				{ is_default: true, name: "Default", description: "Fallback" },
+				form,
+			),
+		).toEqual({
+			name: "Default",
+			description: "Fallback",
+			settings: { version: 1, schedule: { trigger: "manual" } },
+		});
+	});
+
+	it("sends the form for any other policy", () => {
+		expect(updateBody({ is_default: false, name: "Old" }, form)).toEqual({
+			name: "Renamed",
+			description: "Changed",
+			priority: 5,
+			settings: { version: 1, schedule: { trigger: "manual" } },
 		});
 	});
 });

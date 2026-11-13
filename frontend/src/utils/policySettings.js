@@ -290,3 +290,20 @@ export const withNewPriorities = (ordered) => {
 
 export const inheritedLoaded = (isDefault, loaded) =>
 	Boolean(isDefault) || Boolean(loaded);
+
+export const updateBody = (policy, form, inherited) => {
+	const settings = settingsForWrite(form.settings, { inherited });
+	if (policy?.is_default) {
+		return {
+			name: policy.name,
+			description: policy.description || undefined,
+			settings,
+		};
+	}
+	return {
+		name: form.name,
+		description: form.description || undefined,
+		priority: form.priority,
+		settings,
+	};
+};
