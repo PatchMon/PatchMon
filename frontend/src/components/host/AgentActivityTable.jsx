@@ -12,12 +12,7 @@ import SectionChips from "./SectionChips";
 
 const PLACEHOLDER = "-";
 
-const REBOOT_ENDED_WITHOUT_BOOT = new Set([
-	"cancelled",
-	"refused",
-	"failed",
-	"timed_out",
-]);
+const REBOOT_ENDED_WITHOUT_BOOT = new Set(["cancelled", "refused", "failed"]);
 
 const STATUS_STYLE = {
 	success:

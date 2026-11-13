@@ -45,6 +45,16 @@ describe("Agent Activity reboot rows", () => {
 		expect(screen.getAllByText(/Boot time:/).length).toBeGreaterThan(0);
 	});
 
+	it("still waits for a boot on a timed-out reboot", () => {
+		renderTable(
+			row(
+				{ cancellable: false, boot_time_before: "2026-11-01T10:00:00Z" },
+				"timed_out",
+			),
+		);
+		expect(screen.getAllByText(/not back yet/).length).toBeGreaterThan(0);
+	});
+
 	it("still waits for a boot on a reboot in progress", () => {
 		renderTable(
 			row(

@@ -4,8 +4,7 @@ import StatPill, { statPillGridClass } from "../ui/StatPill";
 const QueueStatCards = ({ stats }) => (
 	<div className="mb-6">
 		<p className="text-xs text-secondary-500 dark:text-secondary-400 mb-2">
-			Jobs in the server's queue for this host. A cancelled reboot can stay
-			delayed here until its time passes; it is not sent.
+			Jobs in the server's queue for this host.
 		</p>
 		<div className={statPillGridClass(4)}>
 			<StatPill
