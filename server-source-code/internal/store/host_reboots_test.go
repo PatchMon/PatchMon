@@ -250,7 +250,7 @@ func TestUndispatchedBatchRunsWaitWhileTheBatchProgresses(t *testing.T) {
 	sweep := func() []string {
 		msg := "expired"
 		rows, err := d.Queries.MarkUndispatchedPatchRunsTimedOut(ctx, db.MarkUndispatchedPatchRunsTimedOutParams{
-			DueBefore: pgtime.From(time.Now().Add(-24 * time.Hour)), ErrorMessage: &msg,
+			DueBefore: pgtime.From(time.Now().Add(-24 * time.Hour)), BatchDueBefore: pgtime.From(time.Now().Add(-72 * time.Hour)), ErrorMessage: &msg,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -269,6 +269,21 @@ func TestUndispatchedBatchRunsWaitWhileTheBatchProgresses(t *testing.T) {
 	}
 	if got := sweep(); len(got) != 1 || got[0] != runIDs[1] {
 		t.Fatalf("a stalled batch must still expire: %v", got)
+	}
+	if _, err := d.Exec(ctx, `UPDATE patch_runs SET status = 'running', started_at = NOW(), completed_at = NULL WHERE id = $1`, runIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `UPDATE patch_runs SET status = 'queued', completed_at = NULL, created_at = NOW() - INTERVAL '50 hours' WHERE id = $1`, runIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got := sweep(); len(got) != 0 {
+		t.Fatalf("a batch run younger than the batch limit waits while a sibling runs: %v", got)
+	}
+	if _, err := d.Exec(ctx, `UPDATE patch_runs SET created_at = NOW() - INTERVAL '80 hours' WHERE id = $1`, runIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got := sweep(); len(got) != 1 || got[0] != runIDs[1] {
+		t.Fatalf("a batch run older than the batch limit must expire however busy its siblings are: %v", got)
 	}
 }
 

@@ -619,6 +619,31 @@ type CreateRunOpts struct {
 	MacOSScope            []byte
 	RebootPolicy          string
 	BatchID               *string
+	// PolicyClaim makes the insert conditional on the scheduler's claim still naming this run.
+	PolicyClaim *PolicyClaim
+}
+
+// PolicyClaim names the policy scheduler claim a run belongs to: a recurring fire when FireAt is set,
+// otherwise the host's on-available trigger row.
+type PolicyClaim struct {
+	PolicyID string
+	FireAt   *time.Time
+}
+
+// ErrPolicyClaimLost is returned when the scheduler claim a run was created for no longer names it.
+var ErrPolicyClaimLost = errors.New("policy scheduler claim no longer names this run")
+
+func lockPolicyClaim(ctx context.Context, q *db.Queries, c *PolicyClaim, hostID, runID string) error {
+	var err error
+	if c.FireAt != nil {
+		_, err = q.LockPolicyFireClaim(ctx, db.LockPolicyFireClaimParams{PolicyID: c.PolicyID, FireAt: pgtime.From(*c.FireAt), HostID: hostID, PatchRunID: &runID})
+	} else {
+		_, err = q.LockPolicyTriggerClaim(ctx, db.LockPolicyTriggerClaimParams{HostID: hostID, PatchRunID: &runID})
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPolicyClaimLost
+	}
+	return err
 }
 
 // Reboot policies a patch run can carry.
@@ -664,7 +689,7 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		return "", err
 	}
 	d := s.db.DB(ctx)
-	if opts == nil || len(opts.Items) == 0 {
+	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil) {
 		if err := d.Queries.CreatePatchRun(ctx, params); err != nil {
 			return params.ID, mapActiveRunConflict(err)
 		}
@@ -678,6 +703,11 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 	}()
 	q := d.Queries.WithTx(tx)
+	if opts.PolicyClaim != nil {
+		if err := lockPolicyClaim(ctx, q, opts.PolicyClaim, hostID, params.ID); err != nil {
+			return params.ID, err
+		}
+	}
 	if err := q.CreatePatchRun(ctx, params); err != nil {
 		return params.ID, mapActiveRunConflict(err)
 	}

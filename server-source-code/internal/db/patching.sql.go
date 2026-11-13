@@ -2099,16 +2099,17 @@ UPDATE patch_runs
 SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW()
 WHERE patch_runs.status IN ('scheduled', 'queued', 'pending_validation')
   AND COALESCE(patch_runs.scheduled_at, patch_runs.created_at) < $2
-  AND NOT EXISTS (
+  AND (COALESCE(patch_runs.scheduled_at, patch_runs.created_at) < $3 OR NOT EXISTS (
       SELECT 1 FROM patch_runs sib
       WHERE patch_runs.batch_id IS NOT NULL AND sib.batch_id = patch_runs.batch_id AND sib.id <> patch_runs.id
-        AND ((sib.started_at IS NOT NULL AND sib.completed_at IS NULL) OR sib.completed_at >= $2))
+        AND ((sib.started_at IS NOT NULL AND sib.completed_at IS NULL) OR sib.completed_at >= $2)))
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name
 `
 
 type MarkUndispatchedPatchRunsTimedOutParams struct {
-	ErrorMessage *string          `json:"error_message"`
-	DueBefore    pgtype.Timestamp `json:"due_before"`
+	ErrorMessage   *string          `json:"error_message"`
+	DueBefore      pgtype.Timestamp `json:"due_before"`
+	BatchDueBefore pgtype.Timestamp `json:"batch_due_before"`
 }
 
 type MarkUndispatchedPatchRunsTimedOutRow struct {
@@ -2118,9 +2119,10 @@ type MarkUndispatchedPatchRunsTimedOutRow struct {
 }
 
 // Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
-// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently.
+// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,
+// but only until it is older than batch_due_before, so a run for a host that never comes back still ends.
 func (q *Queries) MarkUndispatchedPatchRunsTimedOut(ctx context.Context, arg MarkUndispatchedPatchRunsTimedOutParams) ([]MarkUndispatchedPatchRunsTimedOutRow, error) {
-	rows, err := q.db.Query(ctx, markUndispatchedPatchRunsTimedOut, arg.ErrorMessage, arg.DueBefore)
+	rows, err := q.db.Query(ctx, markUndispatchedPatchRunsTimedOut, arg.ErrorMessage, arg.DueBefore, arg.BatchDueBefore)
 	if err != nil {
 		return nil, err
 	}

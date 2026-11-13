@@ -26,20 +26,19 @@ func (q *Queries) AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []strin
 
 const claimPolicyFireHost = `-- name: ClaimPolicyFireHost :execrows
 INSERT INTO policy_fire_hosts AS c (policy_id, fire_at, host_id, patch_run_id, claimed_at)
-VALUES ($1, $2, $3, $4, $5)
+VALUES ($1, $2, $3, $4, LOCALTIMESTAMP)
 ON CONFLICT (policy_id, fire_at, host_id) DO UPDATE
 SET patch_run_id = EXCLUDED.patch_run_id, claimed_at = EXCLUDED.claimed_at, refusal = NULL
-WHERE c.refusal IS NULL AND c.claimed_at < $6
+WHERE c.refusal IS NULL AND c.claimed_at < LOCALTIMESTAMP - make_interval(secs => $5::FLOAT8)
   AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id)
 `
 
 type ClaimPolicyFireHostParams struct {
-	PolicyID    string           `json:"policy_id"`
-	FireAt      pgtype.Timestamp `json:"fire_at"`
-	HostID      string           `json:"host_id"`
-	PatchRunID  *string          `json:"patch_run_id"`
-	Now         pgtype.Timestamp `json:"now"`
-	StaleBefore pgtype.Timestamp `json:"stale_before"`
+	PolicyID     string           `json:"policy_id"`
+	FireAt       pgtype.Timestamp `json:"fire_at"`
+	HostID       string           `json:"host_id"`
+	PatchRunID   *string          `json:"patch_run_id"`
+	StaleSeconds float64          `json:"stale_seconds"`
 }
 
 func (q *Queries) ClaimPolicyFireHost(ctx context.Context, arg ClaimPolicyFireHostParams) (int64, error) {
@@ -48,8 +47,7 @@ func (q *Queries) ClaimPolicyFireHost(ctx context.Context, arg ClaimPolicyFireHo
 		arg.FireAt,
 		arg.HostID,
 		arg.PatchRunID,
-		arg.Now,
-		arg.StaleBefore,
+		arg.StaleSeconds,
 	)
 	if err != nil {
 		return 0, err
@@ -62,7 +60,7 @@ INSERT INTO policy_host_triggers AS t (host_id, policy_id, fingerprint, attempts
 VALUES ($1, $2, $3, 1, $4, $5)
 ON CONFLICT (host_id) DO UPDATE
 SET policy_id = EXCLUDED.policy_id,
-    attempts = CASE WHEN t.fingerprint = EXCLUDED.fingerprint THEN t.attempts + 1 ELSE 1 END,
+    attempts = CASE WHEN t.fingerprint = EXCLUDED.fingerprint AND t.policy_id = EXCLUDED.policy_id THEN t.attempts + 1 ELSE 1 END,
     fingerprint = EXCLUDED.fingerprint, attempted_at = EXCLUDED.attempted_at,
     patch_run_id = EXCLUDED.patch_run_id, refusal = NULL
 WHERE t.fingerprint IS NOT DISTINCT FROM $6::TEXT
@@ -115,6 +113,18 @@ func (q *Queries) ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicy
 	var holder string
 	err := row.Scan(&holder)
 	return holder, err
+}
+
+const countOpenBatchRuns = `-- name: CountOpenBatchRuns :one
+SELECT count(*)::INTEGER FROM patch_runs
+WHERE batch_id = $1 AND status IN ('queued', 'scheduled', 'pending_validation', 'running')
+`
+
+func (q *Queries) CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error) {
+	row := q.db.QueryRow(ctx, countOpenBatchRuns, batchID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const countUnacknowledgedPolicyUpgradeNotes = `-- name: CountUnacknowledgedPolicyUpgradeNotes :one
@@ -691,19 +701,19 @@ func (q *Queries) ListPolicyAssignments(ctx context.Context, policyID string) ([
 const listPolicyFireCoveredHosts = `-- name: ListPolicyFireCoveredHosts :many
 SELECT c.host_id FROM policy_fire_hosts c
 WHERE c.policy_id = $1 AND c.fire_at = $2
-  AND (c.refusal IS NOT NULL OR c.claimed_at >= $3
+  AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => $3::FLOAT8)
        OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id))
 `
 
 type ListPolicyFireCoveredHostsParams struct {
-	PolicyID    string           `json:"policy_id"`
-	FireAt      pgtype.Timestamp `json:"fire_at"`
-	StaleBefore pgtype.Timestamp `json:"stale_before"`
+	PolicyID     string           `json:"policy_id"`
+	FireAt       pgtype.Timestamp `json:"fire_at"`
+	StaleSeconds float64          `json:"stale_seconds"`
 }
 
-// A claim older than stale_before whose run was never created was left by a sweep that died.
+// A claim older than stale_seconds (by the DB clock) whose run was never created was left by a sweep that died.
 func (q *Queries) ListPolicyFireCoveredHosts(ctx context.Context, arg ListPolicyFireCoveredHostsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listPolicyFireCoveredHosts, arg.PolicyID, arg.FireAt, arg.StaleBefore)
+	rows, err := q.db.Query(ctx, listPolicyFireCoveredHosts, arg.PolicyID, arg.FireAt, arg.StaleSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -754,7 +764,8 @@ SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status,
        (EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = h.id
                 AND pr.status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval'))
         OR EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = h.id AND hr.status IN ('queued', 'sent', 'rebooting')))::BOOLEAN AS busy,
-       t.fingerprint AS trigger_fingerprint, t.attempts AS trigger_attempts, t.attempted_at AS trigger_attempted_at
+       t.fingerprint AS trigger_fingerprint, t.attempts AS trigger_attempts, t.attempted_at AS trigger_attempted_at,
+       t.policy_id AS trigger_policy_id
 FROM hosts h
 LEFT JOIN host_policy_overrides o ON o.host_id = h.id
 LEFT JOIN policy_host_triggers t ON t.host_id = h.id
@@ -786,6 +797,7 @@ type ListPolicyScheduleLayersRow struct {
 	TriggerFingerprint *string          `json:"trigger_fingerprint"`
 	TriggerAttempts    *int32           `json:"trigger_attempts"`
 	TriggerAttemptedAt pgtype.Timestamp `json:"trigger_attempted_at"`
+	TriggerPolicyID    *string          `json:"trigger_policy_id"`
 }
 
 // Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
@@ -811,6 +823,7 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 			&i.TriggerFingerprint,
 			&i.TriggerAttempts,
 			&i.TriggerAttemptedAt,
+			&i.TriggerPolicyID,
 		); err != nil {
 			return nil, err
 		}
@@ -875,6 +888,48 @@ func (q *Queries) LockHostGroupForPolicy(ctx context.Context, id string) (bool, 
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const lockPolicyFireClaim = `-- name: LockPolicyFireClaim :one
+SELECT host_id FROM policy_fire_hosts
+WHERE policy_id = $1 AND fire_at = $2 AND host_id = $3 AND patch_run_id = $4
+FOR UPDATE
+`
+
+type LockPolicyFireClaimParams struct {
+	PolicyID   string           `json:"policy_id"`
+	FireAt     pgtype.Timestamp `json:"fire_at"`
+	HostID     string           `json:"host_id"`
+	PatchRunID *string          `json:"patch_run_id"`
+}
+
+// Held FOR UPDATE while the run is inserted, so a stale re-take of the claim cannot also create one.
+func (q *Queries) LockPolicyFireClaim(ctx context.Context, arg LockPolicyFireClaimParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockPolicyFireClaim,
+		arg.PolicyID,
+		arg.FireAt,
+		arg.HostID,
+		arg.PatchRunID,
+	)
+	var host_id string
+	err := row.Scan(&host_id)
+	return host_id, err
+}
+
+const lockPolicyTriggerClaim = `-- name: LockPolicyTriggerClaim :one
+SELECT host_id FROM policy_host_triggers WHERE host_id = $1 AND patch_run_id = $2 FOR UPDATE
+`
+
+type LockPolicyTriggerClaimParams struct {
+	HostID     string  `json:"host_id"`
+	PatchRunID *string `json:"patch_run_id"`
+}
+
+func (q *Queries) LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTriggerClaimParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockPolicyTriggerClaim, arg.HostID, arg.PatchRunID)
+	var host_id string
+	err := row.Scan(&host_id)
+	return host_id, err
 }
 
 const nextPolicyPriority = `-- name: NextPolicyPriority :one
@@ -966,11 +1021,12 @@ func (q *Queries) ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePo
 
 const restorePolicyHostTrigger = `-- name: RestorePolicyHostTrigger :exec
 UPDATE policy_host_triggers
-SET fingerprint = $1, attempts = $2, attempted_at = $3, patch_run_id = NULL, refusal = NULL
-WHERE host_id = $4 AND patch_run_id = $5
+SET policy_id = $1, fingerprint = $2, attempts = $3, attempted_at = $4, patch_run_id = NULL, refusal = NULL
+WHERE host_id = $5 AND patch_run_id = $6
 `
 
 type RestorePolicyHostTriggerParams struct {
+	PolicyID     string           `json:"policy_id"`
 	Fingerprint  string           `json:"fingerprint"`
 	Attempts     int32            `json:"attempts"`
 	AttemptedAt  pgtype.Timestamp `json:"attempted_at"`
@@ -980,6 +1036,7 @@ type RestorePolicyHostTriggerParams struct {
 
 func (q *Queries) RestorePolicyHostTrigger(ctx context.Context, arg RestorePolicyHostTriggerParams) error {
 	_, err := q.db.Exec(ctx, restorePolicyHostTrigger,
+		arg.PolicyID,
 		arg.Fingerprint,
 		arg.Attempts,
 		arg.AttemptedAt,

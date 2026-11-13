@@ -571,6 +571,9 @@ func (h *ComplianceScanCleanupHandler) cleanupDB(ctx context.Context, d *databas
 
 const undispatchedPatchRunExpiry = 24 * time.Hour
 
+// undispatchedBatchRunExpiry ends a batch run however busy its siblings are.
+const undispatchedBatchRunExpiry = 72 * time.Hour
+
 var undispatchedPatchRunExpiredMsg = "Marked as timed_out: the run was not dispatched to the agent within 24 hours of becoming due"
 
 // PatchRunCleanupHandler handles patch-run-cleanup jobs.
@@ -653,8 +656,9 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 		h.logTimedOut(contextHost, "stalled", r.ID, r.HostID, r.HostName, stallMin)
 	}
 	undispatched, err := d.Queries.MarkUndispatchedPatchRunsTimedOut(ctx, db.MarkUndispatchedPatchRunsTimedOutParams{
-		DueBefore:    pgtime.From(time.Now().Add(-undispatchedPatchRunExpiry)),
-		ErrorMessage: &undispatchedPatchRunExpiredMsg,
+		DueBefore:      pgtime.From(time.Now().Add(-undispatchedPatchRunExpiry)),
+		BatchDueBefore: pgtime.From(time.Now().Add(-undispatchedBatchRunExpiry)),
+		ErrorMessage:   &undispatchedPatchRunExpiredMsg,
 	})
 	if err != nil {
 		return err

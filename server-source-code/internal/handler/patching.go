@@ -1451,6 +1451,7 @@ type runOrigin struct {
 
 type fixedRunTiming struct {
 	runID      string
+	claim      *store.PolicyClaim
 	delay      time.Duration
 	policyName string
 	snapshot   []byte
@@ -1530,6 +1531,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	createOpts.RebootPolicy = body.RebootPolicy
 	createOpts.BatchID = batchID
+	if origin.fixed != nil {
+		createOpts.PolicyClaim = origin.fixed.claim
+	}
 
 	var policy *db.PatchPolicy
 	var runAt time.Time
@@ -1609,6 +1613,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	_, err := h.patchRuns.CreateRun(ctx, patchRunID, host.ID, jobID, body.PatchType, pkgName, pkgNames, origin.by, body.DryRun, scheduledAt, policyID, policyNamePtr, policySnapshot, createOpts)
 	if errors.Is(err, store.ErrHostHasActivePatchRun) {
 		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": activePatchRunMessage}}
+	}
+	if errors.Is(err, store.ErrPolicyClaimLost) {
+		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": err.Error(), "code": policyClaimLostCode}}
 	}
 	if err != nil {
 		h.log.Error("patching: create run error", "error", err)

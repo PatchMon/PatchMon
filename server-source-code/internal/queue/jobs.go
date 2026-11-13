@@ -171,6 +171,8 @@ type RunPatchPayload struct {
 	PackageName  *string  `json:"package_name,omitempty"`
 	PackageNames []string `json:"package_names,omitempty"`
 	DryRun       bool     `json:"dry_run,omitempty"`
+	// BatchHolds counts how often the run has waited for a slot in its batch, for the back-off.
+	BatchHolds int `json:"batch_holds,omitempty"`
 }
 
 // NewRunPatchTask creates a run_patch task.
@@ -980,7 +982,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		}
 		claimed, err = tx.ClaimRun(ctx, p.PatchRunID, run.BatchID)
 		if err == nil && !claimed && run.BatchID != nil {
-			held = "the batch is at its concurrency limit"
+			held = batchFullReason
 		}
 		return err
 	})
@@ -1007,18 +1009,23 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 
 func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, reason string) error {
 	currentTaskID, _ := asynq.GetTaskID(ctx)
+	wait := DisruptionWait
+	if reason == batchFullReason {
+		wait = batchHoldDelay(p.BatchHolds)
+		p.BatchHolds++
+	}
 	task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
 	if err != nil {
 		return err
 	}
-	_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(DisruptionWait))
+	_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(wait))
 	switch {
 	case errors.Is(err, asynq.ErrTaskIDConflict):
 		h.log.Debug("run_patch: held-back retry already pending", "patch_run_id", p.PatchRunID)
 	case err != nil:
 		return err
 	default:
-		h.log.Info("run_patch: held back, retrying in 30s", "patch_run_id", p.PatchRunID, "reason", reason)
+		h.log.Info("run_patch: held back", "patch_run_id", p.PatchRunID, "retry_in", wait, "reason", reason)
 	}
 	return nil
 }

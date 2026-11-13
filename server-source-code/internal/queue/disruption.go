@@ -14,6 +14,16 @@ const (
 // DisruptionWait is how long a task the gate holds back waits before asking again.
 const DisruptionWait = 30 * time.Second
 
+// batchHoldMax caps the back-off of a run waiting for a free slot in its batch.
+const batchHoldMax = 5 * time.Minute
+
+const batchFullReason = "the batch is at its concurrency limit"
+
+// batchHoldDelay doubles DisruptionWait with each hold of a batch run, up to batchHoldMax.
+func batchHoldDelay(holds int) time.Duration {
+	return min(DisruptionWait<<min(max(holds, 0), 4), batchHoldMax)
+}
+
 type disruptionStore interface {
 	HostHasActiveRun(ctx context.Context, hostID string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
@@ -38,7 +48,7 @@ func canDisrupt(ctx context.Context, s disruptionStore, hostID, kind string, bat
 				return false, "", err
 			}
 			if full {
-				return false, "the batch is at its concurrency limit", nil
+				return false, batchFullReason, nil
 			}
 		}
 	case DisruptReboot:

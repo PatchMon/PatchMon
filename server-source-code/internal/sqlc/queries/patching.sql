@@ -393,15 +393,16 @@ DELETE FROM patch_policy_exclusions WHERE patch_policy_id = $1 AND host_id = $2;
 
 -- name: MarkUndispatchedPatchRunsTimedOut :many
 -- Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
--- A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently.
+-- A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,
+-- but only until it is older than batch_due_before, so a run for a host that never comes back still ends.
 UPDATE patch_runs
 SET status = 'timed_out', error_message = sqlc.narg('error_message'), completed_at = NOW(), updated_at = NOW()
 WHERE patch_runs.status IN ('scheduled', 'queued', 'pending_validation')
   AND COALESCE(patch_runs.scheduled_at, patch_runs.created_at) < sqlc.arg('due_before')
-  AND NOT EXISTS (
+  AND (COALESCE(patch_runs.scheduled_at, patch_runs.created_at) < sqlc.arg('batch_due_before') OR NOT EXISTS (
       SELECT 1 FROM patch_runs sib
       WHERE patch_runs.batch_id IS NOT NULL AND sib.batch_id = patch_runs.batch_id AND sib.id <> patch_runs.id
-        AND ((sib.started_at IS NOT NULL AND sib.completed_at IS NULL) OR sib.completed_at >= sqlc.arg('due_before')))
+        AND ((sib.started_at IS NOT NULL AND sib.completed_at IS NULL) OR sib.completed_at >= sqlc.arg('due_before'))))
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
 
 -- name: MarkPatchRunsTimedOut :many

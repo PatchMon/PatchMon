@@ -161,7 +161,8 @@ SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status,
        (EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = h.id
                 AND pr.status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval'))
         OR EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = h.id AND hr.status IN ('queued', 'sent', 'rebooting')))::BOOLEAN AS busy,
-       t.fingerprint AS trigger_fingerprint, t.attempts AS trigger_attempts, t.attempted_at AS trigger_attempted_at
+       t.fingerprint AS trigger_fingerprint, t.attempts AS trigger_attempts, t.attempted_at AS trigger_attempted_at,
+       t.policy_id AS trigger_policy_id
 FROM hosts h
 LEFT JOIN host_policy_overrides o ON o.host_id = h.id
 LEFT JOIN policy_host_triggers t ON t.host_id = h.id
@@ -211,20 +212,33 @@ ON CONFLICT (id) DO UPDATE SET max_concurrent = EXCLUDED.max_concurrent, stagger
 -- name: InsertPolicyFire :execrows
 INSERT INTO policy_fires (policy_id, fire_at, batch_id) VALUES (@policy_id, @fire_at, @batch_id) ON CONFLICT DO NOTHING;
 
--- A claim older than stale_before whose run was never created was left by a sweep that died.
+-- A claim older than stale_seconds (by the DB clock) whose run was never created was left by a sweep that died.
 -- name: ListPolicyFireCoveredHosts :many
 SELECT c.host_id FROM policy_fire_hosts c
 WHERE c.policy_id = @policy_id AND c.fire_at = @fire_at
-  AND (c.refusal IS NOT NULL OR c.claimed_at >= @stale_before
+  AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
        OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id));
 
 -- name: ClaimPolicyFireHost :execrows
 INSERT INTO policy_fire_hosts AS c (policy_id, fire_at, host_id, patch_run_id, claimed_at)
-VALUES (@policy_id, @fire_at, @host_id, @patch_run_id, @now)
+VALUES (@policy_id, @fire_at, @host_id, @patch_run_id, LOCALTIMESTAMP)
 ON CONFLICT (policy_id, fire_at, host_id) DO UPDATE
 SET patch_run_id = EXCLUDED.patch_run_id, claimed_at = EXCLUDED.claimed_at, refusal = NULL
-WHERE c.refusal IS NULL AND c.claimed_at < @stale_before
+WHERE c.refusal IS NULL AND c.claimed_at < LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
   AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id);
+
+-- Held FOR UPDATE while the run is inserted, so a stale re-take of the claim cannot also create one.
+-- name: LockPolicyFireClaim :one
+SELECT host_id FROM policy_fire_hosts
+WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND patch_run_id = @patch_run_id
+FOR UPDATE;
+
+-- name: LockPolicyTriggerClaim :one
+SELECT host_id FROM policy_host_triggers WHERE host_id = @host_id AND patch_run_id = @patch_run_id FOR UPDATE;
+
+-- name: CountOpenBatchRuns :one
+SELECT count(*)::INTEGER FROM patch_runs
+WHERE batch_id = @batch_id AND status IN ('queued', 'scheduled', 'pending_validation', 'running');
 
 -- name: ReleasePolicyFireHost :exec
 DELETE FROM policy_fire_hosts
@@ -240,7 +254,7 @@ INSERT INTO policy_host_triggers AS t (host_id, policy_id, fingerprint, attempts
 VALUES (@host_id, @policy_id, @fingerprint, 1, @now, @patch_run_id)
 ON CONFLICT (host_id) DO UPDATE
 SET policy_id = EXCLUDED.policy_id,
-    attempts = CASE WHEN t.fingerprint = EXCLUDED.fingerprint THEN t.attempts + 1 ELSE 1 END,
+    attempts = CASE WHEN t.fingerprint = EXCLUDED.fingerprint AND t.policy_id = EXCLUDED.policy_id THEN t.attempts + 1 ELSE 1 END,
     fingerprint = EXCLUDED.fingerprint, attempted_at = EXCLUDED.attempted_at,
     patch_run_id = EXCLUDED.patch_run_id, refusal = NULL
 WHERE t.fingerprint IS NOT DISTINCT FROM sqlc.narg(seen_fingerprint)::TEXT
@@ -248,7 +262,7 @@ WHERE t.fingerprint IS NOT DISTINCT FROM sqlc.narg(seen_fingerprint)::TEXT
 
 -- name: RestorePolicyHostTrigger :exec
 UPDATE policy_host_triggers
-SET fingerprint = @fingerprint, attempts = @attempts, attempted_at = @attempted_at, patch_run_id = NULL, refusal = NULL
+SET policy_id = @policy_id, fingerprint = @fingerprint, attempts = @attempts, attempted_at = @attempted_at, patch_run_id = NULL, refusal = NULL
 WHERE host_id = @host_id AND patch_run_id = @claimed_run_id;
 
 -- name: DeletePolicyHostTrigger :exec

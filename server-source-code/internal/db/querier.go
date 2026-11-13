@@ -166,6 +166,7 @@ type Querier interface {
 	CountLicenseSeats(ctx context.Context) (int64, error)
 	CountNetworks(ctx context.Context, arg CountNetworksParams) (int32, error)
 	CountNetworksByHostID(ctx context.Context, hostID string) (int32, error)
+	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)
 	CountPatchRuns(ctx context.Context, arg CountPatchRunsParams) (int64, error)
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
 	CountRepositories(ctx context.Context) (int32, error)
@@ -640,7 +641,7 @@ type Querier interface {
 	ListPendingPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
 	ListPolicies(ctx context.Context) ([]ListPoliciesRow, error)
 	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
-	// A claim older than stale_before whose run was never created was left by a sweep that died.
+	// A claim older than stale_seconds (by the DB clock) whose run was never created was left by a sweep that died.
 	ListPolicyFireCoveredHosts(ctx context.Context, arg ListPolicyFireCoveredHostsParams) ([]string, error)
 	ListPolicyIDsWithRings(ctx context.Context) ([]string, error)
 	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
@@ -672,6 +673,9 @@ type Querier interface {
 	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
 	LockPatchBatch(ctx context.Context, id string) (int32, error)
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
+	// Held FOR UPDATE while the run is inserted, so a stale re-take of the claim cannot also create one.
+	LockPolicyFireClaim(ctx context.Context, arg LockPolicyFireClaimParams) (string, error)
+	LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTriggerClaimParams) (string, error)
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
 	LockVulnLookups(ctx context.Context) error
@@ -694,7 +698,8 @@ type Querier interface {
 	MarkPatchRunsTimedOut(ctx context.Context, arg MarkPatchRunsTimedOutParams) ([]MarkPatchRunsTimedOutRow, error)
 	MarkSetupCompleted(ctx context.Context) (int64, error)
 	// Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
-	// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently.
+	// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,
+	// but only until it is older than batch_due_before, so a run for a host that never comes back still ends.
 	MarkUndispatchedPatchRunsTimedOut(ctx context.Context, arg MarkUndispatchedPatchRunsTimedOutParams) ([]MarkUndispatchedPatchRunsTimedOutRow, error)
 	// Declared :execrows, not :exec, because the status guard IS the concurrency
 	// control. Two approvals racing both pass the handler's Go-side status check;

@@ -14,7 +14,7 @@ import (
 )
 
 // The minute tick (TypePolicyScheduler, empty payload) queues one TypePolicySchedulerContext task per
-// context, so a slow context never delays another. TypePolicyHostCheck is the report hook for one host.
+// context, each with its own timeout; they share the server's worker pool. TypePolicyHostCheck is the report hook.
 const (
 	TypePolicyScheduler        = "policy-scheduler"
 	TypePolicySchedulerContext = "policy-scheduler-context"

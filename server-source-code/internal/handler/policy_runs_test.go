@@ -58,12 +58,27 @@ func TestCreatePolicyRunUsesTheTriggerPath(t *testing.T) {
 	}
 
 	batched := insertBulkTestHost(t, f.d, "apt")
-	if _, err := f.d.Exec(f.ctx, `INSERT INTO patch_batches (id, max_concurrent, stagger_seconds) VALUES ('b-policy', 2, 60)`); err != nil {
+	const runID = "0b6c3a4e-1d7f-4e55-9a51-2f7f0e4c9d10"
+	for _, q := range []string{
+		`INSERT INTO patch_batches (id, max_concurrent, stagger_seconds) VALUES ('b-policy', 2, 60)`,
+		`INSERT INTO policies (id, name, priority) VALUES ('p1', 'Nightly', 10) ON CONFLICT DO NOTHING`,
+		`INSERT INTO policy_fires (policy_id, fire_at) VALUES ('p1', '2026-06-01 02:00:00') ON CONFLICT DO NOTHING`,
+	} {
+		if _, err := f.d.Exec(f.ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batchedRun := policysched.Run{RunID: runID, HostID: batched, PolicyID: "p1", PolicyName: "Nightly",
+		Trigger: "recurring", FireAt: &fire, RebootPolicy: "never", BatchID: "b-policy", Stagger: 2 * time.Minute}
+	if _, err := f.h.CreatePolicyRun(f.ctx, batchedRun); !errors.Is(err, policysched.ErrClaimLost) {
+		t.Fatalf("a run whose claim does not name it must not be created: %v", err)
+	}
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO policy_fire_hosts (policy_id, fire_at, host_id, patch_run_id, claimed_at)
+	    VALUES ('p1', '2026-06-01 02:00:00', $1, $2, LOCALTIMESTAMP)`, batched, runID); err != nil {
 		t.Fatal(err)
 	}
-	id, err := f.h.CreatePolicyRun(f.ctx, policysched.Run{RunID: "0b6c3a4e-1d7f-4e55-9a51-2f7f0e4c9d10", HostID: batched, PolicyID: "p1", PolicyName: "Nightly",
-		Trigger: "recurring", FireAt: &fire, RebootPolicy: "never", BatchID: "b-policy", Stagger: 2 * time.Minute})
-	if err != nil || id != "0b6c3a4e-1d7f-4e55-9a51-2f7f0e4c9d10" {
+	id, err := f.h.CreatePolicyRun(f.ctx, batchedRun)
+	if err != nil || id != runID {
 		t.Fatalf("batched run: %s %v", id, err)
 	}
 	var batch string

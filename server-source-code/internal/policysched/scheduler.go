@@ -14,7 +14,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -31,12 +30,21 @@ const (
 	ClaimStale = 2 * time.Minute
 	// LeaseTTL bounds how long a dead sweep keeps others out of its context or host.
 	LeaseTTL = 90 * time.Second
+	// MinInterval is the least time between two on-available attempts for one host under one policy,
+	// however often its pending updates change.
+	MinInterval = time.Hour
+	// openRunsPerSlot caps a batch's open runs at this many times its max_concurrent; the rest of the
+	// hosts are left for later sweeps.
+	openRunsPerSlot = 2
 
 	auditEventPolicyFired = "policy_fired"
 )
 
 // ErrOpenRun is returned by CreateRun when the host already has an open patch run.
 var ErrOpenRun = errors.New("host already has an open patch run")
+
+// ErrClaimLost is returned by CreateRun when another sweep has taken the host's claim since this one made it.
+var ErrClaimLost = errors.New("policy scheduler claim was taken by another sweep")
 
 // RefusedError is returned by CreateRun when the run was refused for a reason that retrying in a
 // minute will not fix (licence, agent version, an OS the run type does not support).
@@ -131,11 +139,8 @@ type sweep struct {
 	res         Result
 }
 
-// Sweep evaluates every host's schedule in one context (only onlyHost when set, for the report hook,
-// which checks on-available triggers only); d is that context's database. A lease row keeps a second
-// process out of the same context, or the same host, without holding a connection, and every run is
-// claimed per host in its own committed statement before it is created, so a sweep that dies or is
-// cancelled half way leaves nothing a later sweep would run twice.
+// Sweep evaluates the schedules of every host in the context whose database is d, or of onlyHost's
+// on-available trigger. Each run is claimed per host before it is created, so a repeat never runs twice.
 func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, deps Deps) (Result, error) {
 	ctx = hostctx.WithDB(ctx, d)
 	s := &sweep{q: d.Queries, d: d, deps: deps, log: deps.Log, now: time.Now().UTC(), contextHost: contextHost}
@@ -271,17 +276,62 @@ func batchID(kind, policyID string, at time.Time) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("patchmon-policy-batch|"+key)).String()
 }
 
-func (s *sweep) ensureBatch(ctx context.Context, id string, sc policy.ScheduleSettings) error {
-	return s.q.EnsurePolicyPatchBatch(ctx, db.EnsurePolicyPatchBatchParams{ID: id, MaxConcurrent: sc.MaxConcurrent, StaggerSeconds: sc.StaggerSeconds})
+// budget prepares a batch and returns how many more runs it may take this sweep.
+func (s *sweep) budget(ctx context.Context, id string, sc policy.ScheduleSettings) (int, error) {
+	if err := s.q.EnsurePolicyPatchBatch(ctx, db.EnsurePolicyPatchBatchParams{ID: id, MaxConcurrent: sc.MaxConcurrent, StaggerSeconds: sc.StaggerSeconds}); err != nil {
+		return 0, err
+	}
+	open, err := s.q.CountOpenBatchRuns(ctx, &id)
+	if err != nil {
+		return 0, err
+	}
+	return max(int(sc.MaxConcurrent)*openRunsPerSlot-int(open), 0), nil
 }
 
-// fire runs one recurring window: one batch per policy and fire time, one claim per host. A host that
-// was busy, or whose run could not be created, stays unclaimed and is tried again while the window is open.
+type outcome int
+
+const (
+	created outcome = iota
+	refused
+	released
+	lost
+)
+
+// create runs CreateRun for a claimed host and sorts the result; release undoes the claim.
+func (s *sweep) create(ctx context.Context, run Run, release func(context.Context), refuse func(context.Context, string)) outcome {
+	_, err := s.deps.CreateRun(ctx, run)
+	bg := context.WithoutCancel(ctx)
+	var r *RefusedError
+	switch {
+	case err == nil:
+		s.res.Created++
+		return created
+	case errors.Is(err, ErrClaimLost):
+		s.res.Skipped++
+		return lost
+	case errors.As(err, &r):
+		s.res.Skipped++
+		s.log.Info("policy scheduler: run refused", "host_id", run.HostID, "policy_id", run.PolicyID, "trigger", run.Trigger, "reason", r.Reason)
+		refuse(bg, r.Reason)
+		return refused
+	case errors.Is(err, ErrOpenRun):
+		s.res.Skipped++
+	default:
+		s.res.Failures++
+		s.log.Warn("policy scheduler: could not create a run; trying again later", "host_id", run.HostID, "policy_id", run.PolicyID, "error", err)
+	}
+	release(bg)
+	return released
+}
+
+// fire runs one recurring window: one batch per policy and fire time, one claim per host, and no more
+// runs than the batch can use soon. Hosts left over, busy or failed are tried again while the window is open.
 func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 	sort.Slice(hosts, func(i, j int) bool { return hosts[i].row.HostID < hosts[j].row.HostID })
 	sc := hosts[0].eff.Schedule
 	batch := batchID("fire", k.policyID, k.at)
-	if err := s.ensureBatch(ctx, batch, sc); err != nil {
+	room, err := s.budget(ctx, batch, sc)
+	if err != nil {
 		return err
 	}
 	n, err := s.q.InsertPolicyFire(ctx, db.InsertPolicyFireParams{PolicyID: k.policyID, FireAt: pgtime.From(k.at), BatchID: &batch})
@@ -292,7 +342,7 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 		s.res.Fired++
 	}
 	covered, err := s.q.ListPolicyFireCoveredHosts(ctx, db.ListPolicyFireCoveredHostsParams{PolicyID: k.policyID, FireAt: pgtime.From(k.at),
-		StaleBefore: pgtime.From(s.now.Add(-ClaimStale))})
+		StaleSeconds: ClaimStale.Seconds()})
 	if err != nil {
 		return err
 	}
@@ -300,31 +350,21 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 	for _, h := range covered {
 		done[h] = true
 	}
-	var todo []target
-	for _, t := range hosts {
-		if !done[t.row.HostID] {
-			todo = append(todo, t)
-		}
-	}
-	if len(todo) == 0 {
-		return nil
-	}
-	offset, err := s.q.ReservePatchBatchSlots(ctx, db.ReservePatchBatchSlotsParams{ID: batch, Count: safeconv.ClampToInt32(len(todo))})
-	if err != nil {
-		return err
-	}
 	stagger := time.Duration(sc.StaggerSeconds) * time.Second
-	created := 0
-	for i, t := range todo {
-		if ctx.Err() != nil {
+	made := 0
+	for _, t := range hosts {
+		if made >= room || ctx.Err() != nil {
 			break
+		}
+		if done[t.row.HostID] {
+			continue
 		}
 		run := t.run
 		run.RunID, run.FireAt, run.BatchID = uuid.NewString(), &k.at, batch
-		run.Stagger = time.Duration(int(offset)+i) * stagger
-		key := db.ClaimPolicyFireHostParams{PolicyID: k.policyID, FireAt: pgtime.From(k.at), HostID: t.row.HostID, PatchRunID: &run.RunID,
-			Now: pgtime.From(s.now), StaleBefore: pgtime.From(s.now.Add(-ClaimStale))}
-		claimed, err := s.q.ClaimPolicyFireHost(ctx, key)
+		run.Stagger = time.Duration(made) * stagger
+		fireAt := pgtime.From(k.at)
+		claimed, err := s.q.ClaimPolicyFireHost(ctx, db.ClaimPolicyFireHostParams{PolicyID: k.policyID, FireAt: fireAt, HostID: t.row.HostID,
+			PatchRunID: &run.RunID, StaleSeconds: ClaimStale.Seconds()})
 		if err != nil {
 			s.log.Warn("policy scheduler: could not claim a host for a window", "host_id", t.row.HostID, "policy_id", k.policyID, "error", err)
 			s.res.Failures++
@@ -333,42 +373,28 @@ func (s *sweep) fire(ctx context.Context, k fireKey, hosts []target) error {
 		if claimed == 0 {
 			continue
 		}
-		bg := context.WithoutCancel(ctx)
-		_, err = s.deps.CreateRun(ctx, run)
-		var refused *RefusedError
-		switch {
-		case err == nil:
-			created++
-			s.res.Created++
-		case errors.As(err, &refused):
-			s.res.Skipped++
-			s.log.Info("policy scheduler: run refused for this window", "host_id", t.row.HostID, "policy_id", k.policyID, "reason", refused.Reason)
-			if err := s.q.RefusePolicyFireHost(bg, db.RefusePolicyFireHostParams{Refusal: &refused.Reason, PolicyID: k.policyID,
-				FireAt: key.FireAt, HostID: t.row.HostID, PatchRunID: &run.RunID}); err != nil {
-				s.log.Warn("policy scheduler: could not record a refusal", "host_id", t.row.HostID, "error", err)
+		hostID := t.row.HostID
+		if s.create(ctx, run, func(c context.Context) {
+			if err := s.q.ReleasePolicyFireHost(c, db.ReleasePolicyFireHostParams{PolicyID: k.policyID, FireAt: fireAt, HostID: hostID, PatchRunID: &run.RunID}); err != nil {
+				s.log.Warn("policy scheduler: could not release a claim; it goes stale on its own", "host_id", hostID, "error", err)
 			}
-		default:
-			if errors.Is(err, ErrOpenRun) {
-				s.res.Skipped++
-			} else {
-				s.res.Failures++
-				s.log.Warn("policy scheduler: could not create a run; trying again while the window is open", "host_id", t.row.HostID, "policy_id", k.policyID, "error", err)
+		}, func(c context.Context, reason string) {
+			if err := s.q.RefusePolicyFireHost(c, db.RefusePolicyFireHostParams{Refusal: &reason, PolicyID: k.policyID, FireAt: fireAt, HostID: hostID, PatchRunID: &run.RunID}); err != nil {
+				s.log.Warn("policy scheduler: could not record a refusal", "host_id", hostID, "error", err)
 			}
-			if err := s.q.ReleasePolicyFireHost(bg, db.ReleasePolicyFireHostParams{PolicyID: k.policyID, FireAt: key.FireAt,
-				HostID: t.row.HostID, PatchRunID: &run.RunID}); err != nil {
-				s.log.Warn("policy scheduler: could not release a claim; it goes stale on its own", "host_id", t.row.HostID, "error", err)
-			}
+		}) == created {
+			made++
 		}
 	}
-	if created > 0 {
+	if made > 0 {
 		s.audit(ctx, map[string]any{"policy_id": k.policyID, "trigger": "recurring", "fire_at": k.at.UTC().Format(time.RFC3339),
-			"host_count": created, "batch_id": batch, "first_for_window": n > 0})
+			"host_count": made, "batch_id": batch, "first_for_window": n > 0})
 	}
 	return nil
 }
 
-// onAvailable queues hosts whose pending updates changed since their last policy attempt, or whose
-// back-off for the same updates has run out. Each policy shares one rolling batch for its concurrency limit.
+// onAvailable queues hosts whose pending updates changed since their last attempt under the same policy,
+// or whose back-off has run out, at most once per MinInterval and within each policy's rolling batch budget.
 func (s *sweep) onAvailable(ctx context.Context, cands []target) error {
 	if len(cands) == 0 {
 		return nil
@@ -389,8 +415,9 @@ func (s *sweep) onAvailable(ctx context.Context, cands []target) error {
 	}
 	type perPolicy struct {
 		batch   string
-		next    int
-		created int
+		room    int
+		made    int
+		skipped bool
 	}
 	policies := map[string]*perPolicy{}
 	for _, t := range cands {
@@ -398,22 +425,25 @@ func (s *sweep) onAvailable(ctx context.Context, cands []target) error {
 			return ctx.Err()
 		}
 		fp, ok := byHost[t.row.HostID]
-		if !ok || !s.due(t.row, fp) {
+		if !ok || !s.due(t.row, t.run.PolicyID, fp) {
 			continue
 		}
 		pp := policies[t.run.PolicyID]
 		if pp == nil {
 			pp = &perPolicy{batch: batchID("available", t.run.PolicyID, time.Time{})}
-			if err := s.ensureBatch(ctx, pp.batch, t.eff.Schedule); err != nil {
+			policies[t.run.PolicyID] = pp
+			if pp.room, err = s.budget(ctx, pp.batch, t.eff.Schedule); err != nil {
 				s.log.Warn("policy scheduler: could not prepare the policy's batch", "policy_id", t.run.PolicyID, "error", err)
 				s.res.Failures++
-				continue
+				pp.skipped = true
 			}
-			policies[t.run.PolicyID] = pp
+		}
+		if pp.skipped || pp.made >= pp.room {
+			continue
 		}
 		run := t.run
 		run.RunID, run.BatchID, run.Fingerprint = uuid.NewString(), pp.batch, fp
-		run.Stagger = time.Duration(pp.next) * time.Duration(t.eff.Schedule.StaggerSeconds) * time.Second
+		run.Stagger = time.Duration(pp.made) * time.Duration(t.eff.Schedule.StaggerSeconds) * time.Second
 		claimed, err := s.q.ClaimPolicyHostTrigger(ctx, db.ClaimPolicyHostTriggerParams{HostID: t.row.HostID, PolicyID: run.PolicyID,
 			Fingerprint: fp, Now: pgtime.From(s.now), PatchRunID: &run.RunID,
 			SeenFingerprint: t.row.TriggerFingerprint, SeenAttemptedAt: t.row.TriggerAttemptedAt})
@@ -425,51 +455,43 @@ func (s *sweep) onAvailable(ctx context.Context, cands []target) error {
 		if claimed == 0 {
 			continue
 		}
-		pp.next++
-		bg := context.WithoutCancel(ctx)
-		_, err = s.deps.CreateRun(ctx, run)
-		var refused *RefusedError
-		switch {
-		case err == nil:
-			pp.created++
-			s.res.Created++
-		case errors.As(err, &refused):
-			s.res.Skipped++
-			s.log.Info("policy scheduler: run refused; backing off for these updates", "host_id", t.row.HostID, "policy_id", run.PolicyID, "reason", refused.Reason)
-			if err := s.q.RefusePolicyHostTrigger(bg, db.RefusePolicyHostTriggerParams{Refusal: &refused.Reason, HostID: t.row.HostID, PatchRunID: &run.RunID}); err != nil {
-				s.log.Warn("policy scheduler: could not record a refusal", "host_id", t.row.HostID, "error", err)
+		row := t.row
+		if s.create(ctx, run, func(c context.Context) { s.unclaim(c, row, run.RunID) }, func(c context.Context, reason string) {
+			if err := s.q.RefusePolicyHostTrigger(c, db.RefusePolicyHostTriggerParams{Refusal: &reason, HostID: row.HostID, PatchRunID: &run.RunID}); err != nil {
+				s.log.Warn("policy scheduler: could not record a refusal", "host_id", row.HostID, "error", err)
 			}
-		default:
-			if errors.Is(err, ErrOpenRun) {
-				s.res.Skipped++
-			} else {
-				s.res.Failures++
-				s.log.Warn("policy scheduler: could not create a run", "host_id", t.row.HostID, "policy_id", run.PolicyID, "error", err)
-			}
-			s.unclaim(bg, t.row, run.RunID)
+		}) == created {
+			pp.made++
 		}
 	}
 	for id, pp := range policies {
-		if pp.created > 0 {
-			s.audit(ctx, map[string]any{"policy_id": id, "trigger": "on_available", "host_count": pp.created, "batch_id": pp.batch})
+		if pp.made > 0 {
+			s.audit(ctx, map[string]any{"policy_id": id, "trigger": "on_available", "host_count": pp.made, "batch_id": pp.batch})
 		}
 	}
 	return nil
 }
 
-func (s *sweep) due(row db.ListPolicyScheduleLayersRow, fp string) bool {
-	if row.TriggerFingerprint == nil || *row.TriggerFingerprint != fp || row.TriggerAttempts == nil || !row.TriggerAttemptedAt.Valid {
+// due: a host with no attempt under this policy is due at once; otherwise it waits MinInterval after its
+// last attempt, and RetryAfter when its pending updates have not changed.
+func (s *sweep) due(row db.ListPolicyScheduleLayersRow, policyID, fp string) bool {
+	if row.TriggerFingerprint == nil || row.TriggerAttempts == nil || !row.TriggerAttemptedAt.Valid ||
+		row.TriggerPolicyID == nil || *row.TriggerPolicyID != policyID {
 		return true
 	}
-	return !s.now.Before(row.TriggerAttemptedAt.Time.Add(RetryAfter(*row.TriggerAttempts)))
+	wait := MinInterval
+	if *row.TriggerFingerprint == fp {
+		wait = max(wait, RetryAfter(*row.TriggerAttempts))
+	}
+	return !s.now.Before(row.TriggerAttemptedAt.Time.Add(wait))
 }
 
 func (s *sweep) unclaim(ctx context.Context, row db.ListPolicyScheduleLayersRow, runID string) {
 	var err error
-	if row.TriggerFingerprint == nil || row.TriggerAttempts == nil {
+	if row.TriggerFingerprint == nil || row.TriggerAttempts == nil || row.TriggerPolicyID == nil {
 		err = s.q.DeletePolicyHostTrigger(ctx, db.DeletePolicyHostTriggerParams{HostID: row.HostID, ClaimedRunID: &runID})
 	} else {
-		err = s.q.RestorePolicyHostTrigger(ctx, db.RestorePolicyHostTriggerParams{Fingerprint: *row.TriggerFingerprint, Attempts: *row.TriggerAttempts,
+		err = s.q.RestorePolicyHostTrigger(ctx, db.RestorePolicyHostTriggerParams{PolicyID: *row.TriggerPolicyID, Fingerprint: *row.TriggerFingerprint, Attempts: *row.TriggerAttempts,
 			AttemptedAt: row.TriggerAttemptedAt, HostID: row.HostID, ClaimedRunID: &runID})
 	}
 	if err != nil {
