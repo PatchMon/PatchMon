@@ -220,6 +220,9 @@ export const rebootErrorMessage = (err) => {
 	const data = err?.response?.data;
 	const refusal = rebootRefusal(err);
 	if (refusal) return refusal.message;
+	if (data?.code === "scheduled_at_too_far") {
+		return "The last host would reboot more than 30 days from now; pick an earlier time or a shorter gap.";
+	}
 	if (data?.code === "scheduled_at_in_past") {
 		return "That time has already passed. Choose a time at least a minute from now.";
 	}

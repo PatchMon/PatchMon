@@ -220,6 +220,7 @@ const RebootHostsModal = ({
 				...bulkBlocked.map((a) => ({
 					host_id: a.host.id,
 					reason: a.state.message,
+					reboot_unavailable_fix: a.state.fix || undefined,
 				})),
 				...result.skipped,
 			];
@@ -548,6 +549,12 @@ const RebootHostsModal = ({
 										<p className="text-secondary-600 dark:text-secondary-300">
 											{row.reason || "Skipped"}
 										</p>
+										{row.reboot_unavailable_fix && (
+											<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-400">
+												<span className="font-medium">How to fix: </span>
+												{row.reboot_unavailable_fix}
+											</p>
+										)}
 									</li>
 								))}
 							</ul>

@@ -171,6 +171,16 @@ describe("rebootErrorMessage", () => {
 		expect(rebootErrorMessage(err(409, {}))).toMatch(/in progress/);
 	});
 
+	it("explains a staggered schedule that runs past 30 days", () => {
+		expect(
+			rebootErrorMessage(
+				err(400, { code: "scheduled_at_too_far", error: "x" }),
+			),
+		).toMatch(
+			/more than 30 days from now; pick an earlier time or a shorter gap/,
+		);
+	});
+
 	it("explains a scheduled time that has passed", () => {
 		expect(
 			rebootErrorMessage(

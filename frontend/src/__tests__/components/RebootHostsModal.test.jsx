@@ -235,7 +235,13 @@ describe("RebootHostsModal, several hosts", () => {
 		expect(await screen.findByText("Agent offline.")).toBeInTheDocument();
 		expect(onDone).toHaveBeenCalledWith({
 			created: [{ host_id: "h1", reboot_id: "r1" }],
-			skipped: [{ host_id: "h2", reason: "Agent offline." }],
+			skipped: [
+				{
+					host_id: "h2",
+					reason: "Agent offline.",
+					reboot_unavailable_fix: expect.stringMatching(/Schedule the reboot/),
+				},
+			],
 		});
 	});
 
@@ -307,7 +313,15 @@ describe("RebootHostsModal, several hosts", () => {
 	it("lists skipped hosts the server refused", async () => {
 		rebootAPI.bulkReboot.mockResolvedValue({
 			created: [{ host_id: "h1", reboot_id: "r1" }],
-			skipped: [{ host_id: "h2", reason: "A patch run is active" }],
+			skipped: [
+				{
+					host_id: "h2",
+					reason: "A patch run is active",
+					code: "reboot_not_permitted",
+					reboot_unavailable_reason: "policy_forbids",
+					reboot_unavailable_fix: "Set allow_reboot: true.",
+				},
+			],
 		});
 		const { onClose } = renderModal([
 			{ id: "h1", friendly_name: "alpha", ...online },
@@ -318,6 +332,7 @@ describe("RebootHostsModal, several hosts", () => {
 			await screen.findByText("A patch run is active"),
 		).toBeInTheDocument();
 		expect(toast.warning).toHaveBeenCalled();
+		expect(screen.getByText("Set allow_reboot: true.")).toBeInTheDocument();
 		await click(screen.getByRole("button", { name: "Done" }));
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
