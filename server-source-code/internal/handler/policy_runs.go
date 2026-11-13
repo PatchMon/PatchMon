@@ -77,7 +77,7 @@ func (h *PatchingHandler) CreatePolicyRun(ctx context.Context, run policysched.R
 	if run.RunID != "" {
 		claim = &store.PolicyClaim{PolicyID: run.PolicyID, FireAt: run.FireAt, RolloutHostID: run.RolloutHostID}
 	}
-	out, e := h.createRun(ctx, host, &body, batchID, run.Stagger, runOrigin{contextHost: run.ContextHost,
+	out, e := h.createRun(ctx, host, &body, batchID, run.Stagger, runOrigin{by: run.RequestedBy, contextHost: run.ContextHost,
 		fixed: &fixedRunTiming{runID: run.RunID, claim: claim, delay: run.Delay, policyName: run.PolicyName, snapshot: snapshot,
 			deadline: dispatchDeadline(run), runOptions: runOptions, packageVersions: versions}})
 	if e != nil {

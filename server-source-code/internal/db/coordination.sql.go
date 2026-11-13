@@ -146,7 +146,7 @@ func (q *Queries) DeleteCoordinationRuleTargets(ctx context.Context, ruleID stri
 }
 
 const getCoordinationRule = `-- name: GetCoordinationRule :one
-SELECT id, name, kind, limit_count, reboots_only, wait_minutes, enabled, created_at, updated_at FROM coordination_rules WHERE id = $1
+SELECT id, name, kind, limit_count, reboots_only, wait_minutes, enabled, created_at, updated_at, cycle_warning FROM coordination_rules WHERE id = $1
 `
 
 func (q *Queries) GetCoordinationRule(ctx context.Context, id string) (CoordinationRule, error) {
@@ -162,6 +162,7 @@ func (q *Queries) GetCoordinationRule(ctx context.Context, id string) (Coordinat
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CycleWarning,
 	)
 	return i, err
 }
@@ -321,7 +322,7 @@ func (q *Queries) ListCoordinationRuleTargets(ctx context.Context, ruleIds []str
 }
 
 const listCoordinationRules = `-- name: ListCoordinationRules :many
-SELECT id, name, kind, limit_count, reboots_only, wait_minutes, enabled, created_at, updated_at FROM coordination_rules ORDER BY name, id
+SELECT id, name, kind, limit_count, reboots_only, wait_minutes, enabled, created_at, updated_at, cycle_warning FROM coordination_rules ORDER BY name, id
 `
 
 func (q *Queries) ListCoordinationRules(ctx context.Context) ([]CoordinationRule, error) {
@@ -343,6 +344,7 @@ func (q *Queries) ListCoordinationRules(ctx context.Context) ([]CoordinationRule
 			&i.Enabled,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CycleWarning,
 		); err != nil {
 			return nil, err
 		}

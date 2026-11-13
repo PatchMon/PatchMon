@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -60,7 +61,10 @@ func (n Nth) MarshalJSON() ([]byte, error) {
 	return json.Marshal(int32(n))
 }
 
-// UnmarshalJSON reads "last" or a number; any other number is kept as 0, which Validate refuses.
+// nthNumericMinusOne keeps a numeric -1, which is not "last", invalid for Validate.
+const nthNumericMinusOne Nth = math.MinInt32
+
+// UnmarshalJSON reads "last" or a number; Validate refuses a number outside 1 to 5.
 func (n *Nth) UnmarshalJSON(b []byte) error {
 	if string(bytes.TrimSpace(b)) == `"last"` {
 		*n = NthLast
@@ -68,13 +72,76 @@ func (n *Nth) UnmarshalJSON(b []byte) error {
 	}
 	var v int32
 	if err := json.Unmarshal(b, &v); err != nil {
-		return errors.New(`nth must be 1 to 5 or "last"`)
-	}
-	if v < 1 || v > 5 {
-		v = 0
+		return fmt.Errorf(`nth must be 1 to 5 or "last", not %s`, bytes.TrimSpace(b))
 	}
 	*n = Nth(v)
+	if v == -1 {
+		*n = nthNumericMinusOne
+	}
 	return nil
+}
+
+func (n Nth) raw() string {
+	if n == nthNumericMinusOne {
+		return "-1"
+	}
+	return fmt.Sprint(int32(n))
+}
+
+// CheckSchedule checks the schedule fields that depend on each other, as the layers combine: the first layer
+// that sets a field wins, as in the resolver. layers[0] is the document being written; a field it sets that
+// the combined recurrence does not use is refused, while one it inherits is ignored.
+func CheckSchedule(layers ...*Settings) []FieldError {
+	var rec *string
+	var nth *Nth
+	var weekday *int32
+	for _, l := range layers {
+		if l == nil || l.Schedule == nil {
+			continue
+		}
+		sc := l.Schedule
+		if rec == nil {
+			rec = sc.Recurrence
+		}
+		if nth == nil {
+			nth = sc.Nth
+		}
+		if weekday == nil {
+			weekday = sc.Weekday
+		}
+	}
+	var errs []FieldError
+	bad := func(field, msg string) { errs = append(errs, FieldError{Field: field, Message: msg}) }
+	own := func(set func(*ScheduleDoc) bool) bool {
+		return len(layers) > 0 && layers[0] != nil && layers[0].Schedule != nil && set(layers[0].Schedule)
+	}
+	r := ""
+	if rec != nil {
+		r = *rec
+	}
+	if r == "monthly_nth_weekday" {
+		if nth == nil {
+			bad("schedule.nth", "is required with recurrence monthly_nth_weekday")
+		}
+		if weekday == nil {
+			bad("schedule.weekday", "is required with recurrence monthly_nth_weekday")
+		}
+	} else {
+		if own(func(sc *ScheduleDoc) bool { return sc.Nth != nil }) {
+			bad("schedule.nth", "is only used with recurrence monthly_nth_weekday")
+		}
+		if own(func(sc *ScheduleDoc) bool { return sc.Weekday != nil }) {
+			msg := "is only used with recurrence monthly_nth_weekday"
+			if r == "weekly" {
+				msg += "; a weekly schedule lists its days in weekdays"
+			}
+			bad("schedule.weekday", msg)
+		}
+	}
+	if r != "patch_tuesday" && own(func(sc *ScheduleDoc) bool { return sc.OffsetDays != nil }) {
+		bad("schedule.offset_days", "is only used with recurrence patch_tuesday")
+	}
+	return errs
 }
 
 // ScheduleDoc is the schedule section of a settings document.
@@ -224,35 +291,10 @@ func (s Settings) Validate() []FieldError {
 		between("schedule.delay_minutes", sc.DelayMinutes, 0, MaxDelayMinutes)
 		oneOf("schedule.recurrence", sc.Recurrence, "daily", "weekly", "monthly", "monthly_nth_weekday", "patch_tuesday")
 		if sc.Nth != nil && *sc.Nth != NthLast && (*sc.Nth < 1 || *sc.Nth > 5) {
-			bad("schedule.nth", `must be 1 to 5 or "last"`)
+			bad("schedule.nth", fmt.Sprintf(`must be 1 to 5 or "last", not %s`, sc.Nth.raw()))
 		}
 		between("schedule.weekday", sc.Weekday, 0, 6)
 		between("schedule.offset_days", sc.OffsetDays, 0, MaxOffsetDays)
-		if sc.Recurrence != nil {
-			switch *sc.Recurrence {
-			case "monthly_nth_weekday":
-				if sc.Nth == nil {
-					bad("schedule.nth", "is required with recurrence monthly_nth_weekday")
-				}
-				if sc.Weekday == nil {
-					bad("schedule.weekday", "is required with recurrence monthly_nth_weekday")
-				}
-				if sc.OffsetDays != nil {
-					bad("schedule.offset_days", "is only used with recurrence patch_tuesday")
-				}
-			case "patch_tuesday":
-				if sc.Nth != nil || sc.Weekday != nil {
-					bad("schedule.nth", "is only used with recurrence monthly_nth_weekday")
-				}
-			default:
-				if sc.Nth != nil || sc.Weekday != nil {
-					bad("schedule.nth", "is only used with recurrence monthly_nth_weekday")
-				}
-				if sc.OffsetDays != nil {
-					bad("schedule.offset_days", "is only used with recurrence patch_tuesday")
-				}
-			}
-		}
 		if sc.Weekdays != nil {
 			seen := map[int32]bool{}
 			for _, d := range *sc.Weekdays {

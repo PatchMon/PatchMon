@@ -702,6 +702,7 @@ func (s *sweep) ringRun(ctx context.Context, r db.Rollout, h db.ListRolloutRingH
 	platform := Platform(h.PackageManager, h.OsType, h.OsVersion)
 	run := t.run
 	run.RunID, run.RolloutID, run.Ring, run.RolloutHostID, run.BatchID = uuid.NewString(), r.ID, int(r.CurrentRing), h.ID, batch
+	run.RequestedBy = r.RingRequestedBy
 	run.Stagger = time.Duration(offset) * time.Duration(t.eff.Schedule.StaggerSeconds) * time.Second
 	if deadline != nil {
 		if !s.now.Add(run.Stagger).Before(*deadline) {

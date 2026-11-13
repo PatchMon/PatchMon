@@ -1345,6 +1345,8 @@ CREATE INDEX IF NOT EXISTS patch_runs_completed_recent ON patch_runs (completed_
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS approval_required_by_policy BOOLEAN;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_user_id_snapshot TEXT;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_username_snapshot TEXT;
+ALTER TABLE coordination_rules ADD COLUMN IF NOT EXISTS cycle_warning BOOLEAN;
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_requested_by TEXT REFERENCES users(id) ON DELETE SET NULL;
 
 CREATE TABLE IF NOT EXISTS policy_fires (
     policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,

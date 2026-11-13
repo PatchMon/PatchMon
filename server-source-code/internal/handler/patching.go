@@ -106,6 +106,18 @@ func (h *PatchingHandler) approverMustDiffer(ctx context.Context, hostID string)
 	return eff.Approval.ApproverMustDiffer, nil
 }
 
+// runPolicyID is the host policy that queued the run, else its legacy patch policy, or nil.
+func runPolicyID(run *db.GetPatchRunByIDRow) *string {
+	var snap struct {
+		Source   string `json:"source"`
+		PolicyID string `json:"policy_id"`
+	}
+	if len(run.PolicySnapshot) > 0 && json.Unmarshal(run.PolicySnapshot, &snap) == nil && snap.Source == "policy" && snap.PolicyID != "" {
+		return &snap.PolicyID
+	}
+	return run.PolicyID
+}
+
 // runRequester is who asked for the run: the live column, else the snapshot taken when it was created.
 func runRequester(run *db.GetPatchRunByIDRow) *string {
 	if run.TriggeredByUserID != nil && *run.TriggeredByUserID != "" {
@@ -882,7 +894,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		}
 		h.auditApproval(r, by, false, map[string]any{"validation_run_id": validationID, "host_id": valRun.HostID, "patch_type": valRun.PatchType,
 			"four_eyes": fourEyes, "requested_by": approver, "requested_by_username": valRun.RequestedByUsernameSnapshot,
-			"error": "the approver requested this run"})
+			"policy_id": runPolicyID(valRun), "error": "the approver requested this run"})
 		JSON(w, http.StatusForbidden, map[string]string{
 			"error": "This host's policy needs a second person to approve: you requested this run, so someone else must approve it",
 			"code":  "approver_is_requester",

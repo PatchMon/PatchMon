@@ -159,23 +159,66 @@ func TestNthWeekdaySettings(t *testing.T) {
 		`{"approval":{"someone_else":true}}`:                                                    "",
 	}
 	for raw, field := range bad {
-		_, err := policy.ParseForWrite([]byte(raw))
-		var ve *policy.ValidationError
-		if err == nil || !policy.IsValidationError(err) {
+		doc, err := policy.ParseForWrite([]byte(raw))
+		var fields []policy.FieldError
+		if err != nil {
+			ve, ok := err.(*policy.ValidationError)
+			if !ok {
+				t.Errorf("%s: %v", raw, err)
+				continue
+			}
+			fields = ve.Fields
+		} else {
+			fields = policy.CheckSchedule(&doc)
+		}
+		if len(fields) == 0 {
 			t.Errorf("%s: accepted", raw)
 			continue
 		}
 		if field == "" {
 			continue
 		}
-		ve, _ = err.(*policy.ValidationError)
 		found := false
-		for _, f := range ve.Fields {
+		for _, f := range fields {
 			found = found || f.Field == field
 		}
 		if !found {
-			t.Errorf("%s: %v, want an error on %s", raw, ve.Fields, field)
+			t.Errorf("%s: %v, want an error on %s", raw, fields, field)
 		}
+	}
+	if _, err := policy.ParseForWrite([]byte(`{"schedule":{"recurrence":"monthly_nth_weekday","nth":9,"weekday":0}}`)); err == nil || !strings.Contains(err.Error(), "not 9") {
+		t.Errorf("the bad nth is echoed: %v", err)
+	}
+	if _, err := policy.ParseForWrite([]byte(`{"schedule":{"recurrence":"monthly_nth_weekday","nth":-1,"weekday":0}}`)); err == nil || !strings.Contains(err.Error(), "not -1") {
+		t.Errorf("a numeric -1 is not last and is echoed: %v", err)
+	}
+	weekly, _ := policy.ParseForWrite([]byte(`{"schedule":{"recurrence":"weekly","weekdays":[1],"weekday":1}}`))
+	if f := policy.CheckSchedule(&weekly); len(f) != 1 || f[0].Field != "schedule.weekday" || !strings.Contains(f[0].Message, "weekdays") {
+		t.Errorf("weekday on a weekly schedule points at weekdays: %+v", f)
+	}
+}
+
+func TestOverrideSchedulesAreCheckedWithWhatTheyInherit(t *testing.T) {
+	parse := func(raw string) *policy.Settings {
+		t.Helper()
+		s, err := policy.ParseForWrite([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		return &s
+	}
+	group := parse(`{"schedule":{"trigger":"recurring","recurrence":"monthly_nth_weekday","nth":2,"weekday":3}}`)
+	if f := policy.CheckSchedule(parse(`{"schedule":{"nth":"last"}}`), group); len(f) != 0 {
+		t.Errorf("an override changing only nth: %+v", f)
+	}
+	if f := policy.CheckSchedule(parse(`{"schedule":{"recurrence":"monthly_nth_weekday"}}`), parse(`{"schedule":{"nth":1,"weekday":0}}`)); len(f) != 0 {
+		t.Errorf("an override setting the recurrence where the policy supplies nth and weekday: %+v", f)
+	}
+	if f := policy.CheckSchedule(parse(`{"schedule":{"offset_days":3}}`), group); len(f) != 1 || f[0].Field != "schedule.offset_days" {
+		t.Errorf("offset_days without patch_tuesday after combining: %+v", f)
+	}
+	if f := policy.CheckSchedule(parse(`{"schedule":{"recurrence":"patch_tuesday","offset_days":3}}`), group); len(f) != 0 {
+		t.Errorf("an override can switch to patch_tuesday; the policy's nth and weekday are then unused: %+v", f)
 	}
 }
 

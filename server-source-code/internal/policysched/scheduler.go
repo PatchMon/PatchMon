@@ -78,6 +78,8 @@ type Run struct {
 	RebootPolicy    string
 	PendingApproval bool
 	Fingerprint     string
+	// RequestedBy is the user whose rollout resume or override led to this run, nil for the schedule.
+	RequestedBy *string
 	// Security limits the run to the host's pending security updates.
 	Security bool
 	// Deadline is when a recurring window closes; a run that has not started by then is timed out.

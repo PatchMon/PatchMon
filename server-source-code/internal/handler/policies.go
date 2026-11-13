@@ -385,6 +385,10 @@ func policyInput(b policyBody) (store.PolicyInput, []policy.FieldError) {
 	case err != nil:
 		errs = append(errs, policy.FieldError{Field: "settings", Message: err.Error()})
 	default:
+		for _, f := range policy.CheckSchedule(&s) {
+			f.Field = "settings." + f.Field
+			errs = append(errs, f)
+		}
 		if in.Settings, err = s.Marshal(); err != nil {
 			errs = append(errs, policy.FieldError{Field: "settings", Message: err.Error()})
 		}
@@ -771,6 +775,20 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 		}
 		writeValidation(w, errs)
 		return
+	}
+	if h.resolver != nil {
+		inherited, err := h.resolver.InheritedLayers(r.Context(), hostID)
+		if err != nil {
+			h.writeStoreError(w, err)
+			return
+		}
+		if errs := policy.CheckSchedule(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
+			for i := range errs {
+				errs[i].Field = "settings." + errs[i].Field
+			}
+			writeValidation(w, errs)
+			return
+		}
 	}
 	if a := s.Approval; a != nil && a.ApproverMustDiffer != nil && !*a.ApproverMustDiffer && h.resolver != nil {
 		inherited, err := h.resolver.InheritedForHost(r.Context(), hostID)

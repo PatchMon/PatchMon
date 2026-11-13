@@ -13,6 +13,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -111,7 +112,7 @@ func TestFourEyesApproval(t *testing.T) {
 	if code, body := f.approve(on, same, alice); code != http.StatusForbidden || !strings.Contains(body, `"code":"approver_is_requester"`) {
 		t.Fatalf("the requester approving their own run: %d %s", code, body)
 	}
-	if rows := auditRows(t, on, same); len(rows) != 1 || rows[0]["success"] != false || rows[0]["four_eyes"] != "refused" {
+	if rows := auditRows(t, on, same); len(rows) != 1 || rows[0]["success"] != false || rows[0]["four_eyes"] != "refused" || rows[0]["policy_id"] != nil {
 		t.Fatalf("the refusal is audited: %+v", rows)
 	}
 	if code, body := f.approve(on, same, bob); code != http.StatusOK {
@@ -386,5 +387,18 @@ func TestMovingTheHostOutOfAFourEyesGroupKeepsItsRunPinned(t *testing.T) {
 	}
 	if code, _ := f.approve(d, run, alice); code != http.StatusForbidden {
 		t.Fatalf("leaving the group must not let the requester approve: %d", code)
+	}
+}
+
+func TestRunPolicyID(t *testing.T) {
+	legacy := "legacy"
+	if got := runPolicyID(&db.GetPatchRunByIDRow{PolicySnapshot: []byte(`{"source":"policy","policy_id":"p1"}`), PolicyID: &legacy}); got == nil || *got != "p1" {
+		t.Errorf("a host policy run: %v", got)
+	}
+	if got := runPolicyID(&db.GetPatchRunByIDRow{PolicySnapshot: []byte(`{"name":"x"}`), PolicyID: &legacy}); got == nil || *got != "legacy" {
+		t.Errorf("a legacy patch policy run: %v", got)
+	}
+	if got := runPolicyID(&db.GetPatchRunByIDRow{}); got != nil {
+		t.Errorf("no policy: %v", *got)
 	}
 }

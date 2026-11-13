@@ -13,12 +13,14 @@ import (
 
 const advanceRollout = `-- name: AdvanceRollout :execrows
 UPDATE rollouts SET status = 'running', current_ring = current_ring + 1, ring_started_at = $1, ring_window_at = NULL, soak_until = NULL, halted_reason = NULL,
-    package_set = COALESCE($2, package_set), updated_at = NOW()
-WHERE id = $3 AND current_ring = $4 AND status = ANY($5::TEXT[])
+    ring_requested_by = $2,
+    package_set = COALESCE($3, package_set), updated_at = NOW()
+WHERE id = $4 AND current_ring = $5 AND status = ANY($6::TEXT[])
 `
 
 type AdvanceRolloutParams struct {
 	Now          pgtype.Timestamp `json:"now"`
+	RequestedBy  *string          `json:"requested_by"`
 	PackageSet   []byte           `json:"package_set"`
 	ID           string           `json:"id"`
 	Ring         int32            `json:"ring"`
@@ -28,6 +30,7 @@ type AdvanceRolloutParams struct {
 func (q *Queries) AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error) {
 	result, err := q.db.Exec(ctx, advanceRollout,
 		arg.Now,
+		arg.RequestedBy,
 		arg.PackageSet,
 		arg.ID,
 		arg.Ring,
@@ -152,7 +155,7 @@ func (q *Queries) DeletePolicyRings(ctx context.Context, policyID string) error 
 }
 
 const getActiveRolloutForPolicy = `-- name: GetActiveRolloutForPolicy :one
-SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE policy_id = $1 AND status IN ('running', 'soaking', 'halted')
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE policy_id = $1 AND status IN ('running', 'soaking', 'halted')
 `
 
 func (q *Queries) GetActiveRolloutForPolicy(ctx context.Context, policyID *string) (Rollout, error) {
@@ -176,12 +179,13 @@ func (q *Queries) GetActiveRolloutForPolicy(ctx context.Context, policyID *strin
 		&i.HaltedReason,
 		&i.Rings,
 		&i.RingWindowAt,
+		&i.RingRequestedBy,
 	)
 	return i, err
 }
 
 const getRollout = `-- name: GetRollout :one
-SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE id = $1
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE id = $1
 `
 
 func (q *Queries) GetRollout(ctx context.Context, id string) (Rollout, error) {
@@ -205,6 +209,7 @@ func (q *Queries) GetRollout(ctx context.Context, id string) (Rollout, error) {
 		&i.HaltedReason,
 		&i.Rings,
 		&i.RingWindowAt,
+		&i.RingRequestedBy,
 	)
 	return i, err
 }
@@ -523,26 +528,27 @@ func (q *Queries) ListPolicyRings(ctx context.Context, policyID string) ([]ListP
 }
 
 const listProgressingRollouts = `-- name: ListProgressingRollouts :many
-SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at
 `
 
 type ListProgressingRolloutsRow struct {
-	ID            string           `json:"id"`
-	PolicyID      *string          `json:"policy_id"`
-	PolicyName    string           `json:"policy_name"`
-	TriggerRef    *string          `json:"trigger_ref"`
-	Status        string           `json:"status"`
-	CurrentRing   int32            `json:"current_ring"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Trigger       *string          `json:"trigger"`
-	FireAt        pgtype.Timestamp `json:"fire_at"`
-	RingStartedAt pgtype.Timestamp `json:"ring_started_at"`
-	SoakUntil     pgtype.Timestamp `json:"soak_until"`
-	HaltedReason  *string          `json:"halted_reason"`
-	Rings         []byte           `json:"rings"`
-	RingWindowAt  pgtype.Timestamp `json:"ring_window_at"`
+	ID              string           `json:"id"`
+	PolicyID        *string          `json:"policy_id"`
+	PolicyName      string           `json:"policy_name"`
+	TriggerRef      *string          `json:"trigger_ref"`
+	Status          string           `json:"status"`
+	CurrentRing     int32            `json:"current_ring"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
+	Trigger         *string          `json:"trigger"`
+	FireAt          pgtype.Timestamp `json:"fire_at"`
+	RingStartedAt   pgtype.Timestamp `json:"ring_started_at"`
+	SoakUntil       pgtype.Timestamp `json:"soak_until"`
+	HaltedReason    *string          `json:"halted_reason"`
+	Rings           []byte           `json:"rings"`
+	RingWindowAt    pgtype.Timestamp `json:"ring_window_at"`
+	RingRequestedBy *string          `json:"ring_requested_by"`
 }
 
 func (q *Queries) ListProgressingRollouts(ctx context.Context) ([]ListProgressingRolloutsRow, error) {
@@ -571,6 +577,7 @@ func (q *Queries) ListProgressingRollouts(ctx context.Context) ([]ListProgressin
 			&i.HaltedReason,
 			&i.Rings,
 			&i.RingWindowAt,
+			&i.RingRequestedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -800,7 +807,7 @@ func (q *Queries) ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingH
 }
 
 const listRolloutsForPolicy = `-- name: ListRolloutsForPolicy :many
-SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE policy_id = $1 ORDER BY created_at DESC LIMIT $2
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE policy_id = $1 ORDER BY created_at DESC LIMIT $2
 `
 
 type ListRolloutsForPolicyParams struct {
@@ -809,22 +816,23 @@ type ListRolloutsForPolicyParams struct {
 }
 
 type ListRolloutsForPolicyRow struct {
-	ID            string           `json:"id"`
-	PolicyID      *string          `json:"policy_id"`
-	PolicyName    string           `json:"policy_name"`
-	TriggerRef    *string          `json:"trigger_ref"`
-	Status        string           `json:"status"`
-	CurrentRing   int32            `json:"current_ring"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Trigger       *string          `json:"trigger"`
-	FireAt        pgtype.Timestamp `json:"fire_at"`
-	RingStartedAt pgtype.Timestamp `json:"ring_started_at"`
-	SoakUntil     pgtype.Timestamp `json:"soak_until"`
-	HaltedReason  *string          `json:"halted_reason"`
-	Rings         []byte           `json:"rings"`
-	RingWindowAt  pgtype.Timestamp `json:"ring_window_at"`
+	ID              string           `json:"id"`
+	PolicyID        *string          `json:"policy_id"`
+	PolicyName      string           `json:"policy_name"`
+	TriggerRef      *string          `json:"trigger_ref"`
+	Status          string           `json:"status"`
+	CurrentRing     int32            `json:"current_ring"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
+	Trigger         *string          `json:"trigger"`
+	FireAt          pgtype.Timestamp `json:"fire_at"`
+	RingStartedAt   pgtype.Timestamp `json:"ring_started_at"`
+	SoakUntil       pgtype.Timestamp `json:"soak_until"`
+	HaltedReason    *string          `json:"halted_reason"`
+	Rings           []byte           `json:"rings"`
+	RingWindowAt    pgtype.Timestamp `json:"ring_window_at"`
+	RingRequestedBy *string          `json:"ring_requested_by"`
 }
 
 func (q *Queries) ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]ListRolloutsForPolicyRow, error) {
@@ -853,6 +861,7 @@ func (q *Queries) ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsFor
 			&i.HaltedReason,
 			&i.Rings,
 			&i.RingWindowAt,
+			&i.RingRequestedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1008,12 +1017,17 @@ func (q *Queries) ResetFailedRolloutHosts(ctx context.Context, arg ResetFailedRo
 }
 
 const resumeRollout = `-- name: ResumeRollout :execrows
-UPDATE rollouts SET status = 'running', ring_started_at = NULL, halted_reason = NULL, updated_at = NOW()
-WHERE id = $1 AND status = 'halted'
+UPDATE rollouts SET status = 'running', ring_started_at = NULL, halted_reason = NULL, ring_requested_by = $1, updated_at = NOW()
+WHERE id = $2 AND status = 'halted'
 `
 
-func (q *Queries) ResumeRollout(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.Exec(ctx, resumeRollout, id)
+type ResumeRolloutParams struct {
+	RequestedBy *string `json:"requested_by"`
+	ID          string  `json:"id"`
+}
+
+func (q *Queries) ResumeRollout(ctx context.Context, arg ResumeRolloutParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resumeRollout, arg.RequestedBy, arg.ID)
 	if err != nil {
 		return 0, err
 	}

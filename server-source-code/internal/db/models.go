@@ -156,15 +156,16 @@ type ComplianceScan struct {
 }
 
 type CoordinationRule struct {
-	ID          string           `json:"id"`
-	Name        string           `json:"name"`
-	Kind        string           `json:"kind"`
-	LimitCount  *int32           `json:"limit_count"`
-	RebootsOnly bool             `json:"reboots_only"`
-	WaitMinutes *int32           `json:"wait_minutes"`
-	Enabled     bool             `json:"enabled"`
-	CreatedAt   pgtype.Timestamp `json:"created_at"`
-	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	LimitCount   *int32           `json:"limit_count"`
+	RebootsOnly  bool             `json:"reboots_only"`
+	WaitMinutes  *int32           `json:"wait_minutes"`
+	Enabled      bool             `json:"enabled"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+	UpdatedAt    pgtype.Timestamp `json:"updated_at"`
+	CycleWarning *bool            `json:"cycle_warning"`
 }
 
 type CoordinationRuleTarget struct {
@@ -843,23 +844,24 @@ type RolePermission struct {
 }
 
 type Rollout struct {
-	ID            string           `json:"id"`
-	PolicyID      *string          `json:"policy_id"`
-	PolicyName    string           `json:"policy_name"`
-	TriggerRef    *string          `json:"trigger_ref"`
-	Status        string           `json:"status"`
-	CurrentRing   int32            `json:"current_ring"`
-	PackageSet    []byte           `json:"package_set"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Trigger       *string          `json:"trigger"`
-	FireAt        pgtype.Timestamp `json:"fire_at"`
-	RingStartedAt pgtype.Timestamp `json:"ring_started_at"`
-	SoakUntil     pgtype.Timestamp `json:"soak_until"`
-	HaltedReason  *string          `json:"halted_reason"`
-	Rings         []byte           `json:"rings"`
-	RingWindowAt  pgtype.Timestamp `json:"ring_window_at"`
+	ID              string           `json:"id"`
+	PolicyID        *string          `json:"policy_id"`
+	PolicyName      string           `json:"policy_name"`
+	TriggerRef      *string          `json:"trigger_ref"`
+	Status          string           `json:"status"`
+	CurrentRing     int32            `json:"current_ring"`
+	PackageSet      []byte           `json:"package_set"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
+	Trigger         *string          `json:"trigger"`
+	FireAt          pgtype.Timestamp `json:"fire_at"`
+	RingStartedAt   pgtype.Timestamp `json:"ring_started_at"`
+	SoakUntil       pgtype.Timestamp `json:"soak_until"`
+	HaltedReason    *string          `json:"halted_reason"`
+	Rings           []byte           `json:"rings"`
+	RingWindowAt    pgtype.Timestamp `json:"ring_window_at"`
+	RingRequestedBy *string          `json:"ring_requested_by"`
 }
 
 type RolloutEvent struct {

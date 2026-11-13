@@ -30,10 +30,10 @@ SELECT * FROM rollouts WHERE policy_id = @policy_id AND status IN ('running', 's
 SELECT * FROM rollouts WHERE id = @id;
 
 -- name: ListRolloutsForPolicy :many
-SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE policy_id = @policy_id ORDER BY created_at DESC LIMIT @lim;
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE policy_id = @policy_id ORDER BY created_at DESC LIMIT @lim;
 
 -- name: ListProgressingRollouts :many
-SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at;
+SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at;
 
 -- name: GetRolloutPackageSet :one
 SELECT package_set FROM rollouts WHERE id = @id;
@@ -127,6 +127,7 @@ WHERE id = @id AND status = 'running' AND current_ring = @ring;
 
 -- name: AdvanceRollout :execrows
 UPDATE rollouts SET status = 'running', current_ring = current_ring + 1, ring_started_at = sqlc.narg(now), ring_window_at = NULL, soak_until = NULL, halted_reason = NULL,
+    ring_requested_by = sqlc.narg(requested_by),
     package_set = COALESCE(sqlc.narg(package_set), package_set), updated_at = NOW()
 WHERE id = @id AND current_ring = @ring AND status = ANY(@from_statuses::TEXT[]);
 
@@ -135,7 +136,7 @@ UPDATE rollouts SET status = 'completed', completed_at = @now, soak_until = NULL
 WHERE id = @id AND current_ring = @ring AND status = ANY(@from_statuses::TEXT[]);
 
 -- name: ResumeRollout :execrows
-UPDATE rollouts SET status = 'running', ring_started_at = NULL, halted_reason = NULL, updated_at = NOW()
+UPDATE rollouts SET status = 'running', ring_started_at = NULL, halted_reason = NULL, ring_requested_by = sqlc.narg(requested_by), updated_at = NOW()
 WHERE id = @id AND status = 'halted';
 
 -- A ring started by an administrator gets its start time from the next sweep's clock.

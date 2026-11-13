@@ -143,6 +143,35 @@ func (r *Resolver) ForHost(ctx context.Context, hostID string) (*Effective, erro
 	return r.forHost(ctx, hostID, true)
 }
 
+// InheritedLayers returns the documents a host override sits on, highest first: the winning assigned policy,
+// then the default policy.
+func (r *Resolver) InheritedLayers(ctx context.Context, hostID string) ([]*Settings, error) {
+	var out []*Settings
+	if a, err := r.store.AssignedPolicyForHost(ctx, hostID); err != nil {
+		return nil, err
+	} else if a != nil {
+		l, err := r.policyLayer(ctx, a.ID, Source{})
+		if err != nil {
+			return nil, err
+		}
+		if l != nil {
+			out = append(out, l.s)
+		}
+	}
+	if d, err := r.store.DefaultPolicy(ctx); err != nil {
+		return nil, err
+	} else if d != nil {
+		l, err := r.policyLayer(ctx, d.ID, Source{})
+		if err != nil {
+			return nil, err
+		}
+		if l != nil {
+			out = append(out, l.s)
+		}
+	}
+	return out, nil
+}
+
 // InheritedForHost resolves hostID as if it had no override: what the override would inherit.
 func (r *Resolver) InheritedForHost(ctx context.Context, hostID string) (*Effective, error) {
 	return r.forHost(ctx, hostID, false)

@@ -897,3 +897,51 @@ func TestAnNthWeekdayPolicyFiresOnlyOnItsDay(t *testing.T) {
 		t.Fatalf("the third Sunday, 02:00 to 04:00 BST: %+v", runs)
 	}
 }
+
+func TestRunsAfterAResumeOrOverrideNameWhoAskedForThem(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "b", "c"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.exec(`INSERT INTO users (id, username, email, role, updated_at) VALUES ('alice', 'alice', 'alice@example.test', 'admin', NOW()), ('bob', 'bob', 'bob@example.test', 'admin', NOW())`)
+	f.policy("nightly", ringedNightly, "a", "b", "c")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"b"}]`)
+	f.ring("nightly", 3, 0, `[{"type":"host","id":"c"}]`)
+	f.sweep(window, "", "")
+	if runs := f.take(); len(runs) != 1 || runs[0].RequestedBy != nil {
+		t.Fatalf("a scheduled ring run has no requester: %+v", runs)
+	}
+	f.finishRuns("failed", "a")
+	f.sweep(window.Add(time.Minute), "", "")
+	id, _, _, _ := f.rollout("nightly")
+	ps := store.NewPoliciesStore(f.d)
+	alice, bob := "alice", "bob"
+	if err := ps.ResumeRollout(f.ctx, id, 1, &alice, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(window.Add(2*time.Minute), "", "")
+	if runs := f.take(); len(runs) != 1 || runs[0].RequestedBy == nil || *runs[0].RequestedBy != alice {
+		t.Fatalf("the resumed host's run names alice: %+v", runs)
+	}
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	day := func(n int) time.Time { return window.Add(time.Duration(n) * 24 * time.Hour) }
+	f.sweep(window.Add(3*time.Minute), "", "")
+	f.sweep(day(1), "", "")
+	if runs := f.take(); len(runs) != 1 || runs[0].HostID != "b" || runs[0].RequestedBy != nil {
+		t.Fatalf("a ring that started on its own has no requester: %+v", runs)
+	}
+	f.finishRuns("failed", "b")
+	f.sweep(day(1).Add(time.Minute), "", "")
+	if err := ps.OverrideRollout(f.ctx, id, 2, &bob, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.sweep(day(2), "", "")
+	f.sweep(day(3), "", "")
+	if runs := f.take(); len(runs) != 1 || runs[0].HostID != "c" || runs[0].RequestedBy == nil || *runs[0].RequestedBy != bob {
+		_, st, ring, why := f.rollout("nightly")
+		t.Fatalf("the ring bob's override started names bob: %+v (%s %d %s)", runs, st, ring, why)
+	}
+}

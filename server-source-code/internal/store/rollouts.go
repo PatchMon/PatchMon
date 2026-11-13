@@ -109,7 +109,7 @@ func (s *PoliciesStore) RolloutsForPolicy(ctx context.Context, policyID string, 
 func RolloutWithoutSet(r db.ListRolloutsForPolicyRow) db.Rollout {
 	return db.Rollout{ID: r.ID, PolicyID: r.PolicyID, PolicyName: r.PolicyName, TriggerRef: r.TriggerRef, Status: r.Status, CurrentRing: r.CurrentRing,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, CompletedAt: r.CompletedAt, Trigger: r.Trigger, FireAt: r.FireAt, RingStartedAt: r.RingStartedAt,
-		SoakUntil: r.SoakUntil, HaltedReason: r.HaltedReason, Rings: r.Rings, RingWindowAt: r.RingWindowAt}
+		SoakUntil: r.SoakUntil, HaltedReason: r.HaltedReason, Rings: r.Rings, RingWindowAt: r.RingWindowAt, RingRequestedBy: r.RingRequestedBy}
 }
 
 // RolloutDetail is a rollout with its hosts and one page of its events.
@@ -187,7 +187,7 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 		if err != nil {
 			return err
 		}
-		if _, err := q.ResumeRollout(ctx, id); err != nil {
+		if _, err := q.ResumeRollout(ctx, db.ResumeRolloutParams{ID: id, RequestedBy: userID}); err != nil {
 			return err
 		}
 		return rolloutEvent(ctx, q, id, "resumed", nil, userID, map[string]any{"ring": r.CurrentRing, "hosts_retried": reset})
@@ -248,7 +248,7 @@ func (s *PoliciesStore) OverrideRollout(ctx context.Context, id string, fromRing
 			if err := rolloutEvent(ctx, q, id, "completed", nil, userID, map[string]any{"by": "override"}); err != nil {
 				return err
 			}
-		} else if _, err := q.AdvanceRollout(ctx, db.AdvanceRolloutParams{ID: id, Ring: r.CurrentRing, FromStatuses: from, PackageSet: set}); err != nil {
+		} else if _, err := q.AdvanceRollout(ctx, db.AdvanceRolloutParams{ID: id, Ring: r.CurrentRing, FromStatuses: from, PackageSet: set, RequestedBy: userID}); err != nil {
 			return err
 		}
 		return rolloutEvent(ctx, q, id, "override", nil, userID, map[string]any{"from_ring": r.CurrentRing, "hosts_skipped": skipped})
