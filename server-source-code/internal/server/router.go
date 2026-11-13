@@ -252,6 +252,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	policiesHandler := handler.NewPoliciesHandler(store.NewPoliciesStore(dbProvider), policyResolver, store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithPermissions(permissionsStore)
 	hostRebootsHandler := handler.NewHostRebootsHandler(store.NewHostRebootsStore(dbProvider), hostsStore, queueClient, notifyEmit, log).WithAgents(registry).
 		WithRebootsEnabled(handler.RebootsEnabledFunc(settingsStore))
+	if queueInspector != nil {
+		hostRebootsHandler.WithTaskInspector(queueInspector)
+	}
 	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin)
 	if queueClient != nil {
 		installHandler.WithPolicyScheduler(queueClient)

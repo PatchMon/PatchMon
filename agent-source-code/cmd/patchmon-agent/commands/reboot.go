@@ -60,7 +60,7 @@ func loadWindowsPolicy(read func() ([]byte, error), labelled func() (bool, error
 
 func hostPermissions() *models.HostPermissions {
 	pol, _ := loadHostPolicy()
-	p := pol.Effective(useHelper())
+	p := pol.Effective(reportedPrivsep(pol))
 	return &models.HostPermissions{
 		Mode:                p.Mode,
 		Privsep:             p.Privsep,

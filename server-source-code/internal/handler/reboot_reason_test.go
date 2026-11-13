@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -518,5 +519,79 @@ func TestBulkRebootSkipsCarryTheRefusalAndStaggerSetsDueAt(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the staggered reboot is scheduled: %d tasks", len(tasks))
+	}
+}
+
+type failingTaskRemover struct{ *asynq.Inspector }
+
+func (failingTaskRemover) DeleteTask(string, string) error { return errors.New("redis down") }
+
+func TestCancellingAQueuedRebootRemovesItsTask(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client := asynq.NewClient(opt)
+	insp := asynq.NewInspector(opt)
+	t.Cleanup(func() { _ = client.Close(); _ = insp.Close() })
+	ctx := hostctx.WithDB(context.Background(), d)
+	t.Setenv("REBOOTS_ENABLED", "true")
+	h := NewHostRebootsHandler(store.NewHostRebootsStore(d), store.NewHostsStore(d), client, nil, slog.Default()).WithAgents(&fakeRebootAgents{connected: true}).WithTaskInspector(insp)
+	at := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	schedule := func() string {
+		host := newAgentHost(t, d)
+		rec := httptest.NewRecorder()
+		h.BulkReboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"host_ids":["`+host+`"],"scheduled_at":"`+at+`"}`)).WithContext(ctx))
+		var resp struct {
+			Created []map[string]string `json:"created"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || len(resp.Created) != 1 {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		return resp.Created[0]["reboot_id"]
+	}
+	cancel := func(h *HostRebootsHandler, id string) int {
+		rc := chi.NewRouteContext()
+		rc.URLParams.Add("rebootId", id)
+		rec := httptest.NewRecorder()
+		h.Cancel(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc)))
+		return rec.Code
+	}
+	scheduled := func(id string) []string {
+		tasks, err := insp.ListScheduledTasks(queue.QueuePatching, asynq.PageSize(100))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, ti := range tasks {
+			if strings.HasPrefix(ti.ID, queue.RebootHostTaskID(id, 0, 0)) {
+				out = append(out, ti.ID)
+			}
+		}
+		return out
+	}
+
+	first := schedule()
+	if got := scheduled(first); len(got) != 1 {
+		t.Fatalf("the reboot is scheduled: %v", got)
+	}
+	if code := cancel(h, first); code != http.StatusOK || len(scheduled(first)) != 0 {
+		t.Errorf("cancelling removes the scheduled task: %d %v", code, scheduled(first))
+	}
+
+	held := schedule()
+	if err := insp.DeleteTask(queue.QueuePatching, queue.RebootHostTaskID(held, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	retry, _ := queue.NewRebootHostTask(queue.RebootHostPayload{RebootID: held, Wait: 2})
+	if _, err := client.Enqueue(retry, asynq.ProcessIn(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if code := cancel(h, held); code != http.StatusOK || len(scheduled(held)) != 0 {
+		t.Errorf("a held-back task is removed too: %d %v", code, scheduled(held))
+	}
+
+	third := schedule()
+	if code := cancel(NewHostRebootsHandler(store.NewHostRebootsStore(d), store.NewHostsStore(d), client, nil, slog.Default()).WithTaskInspector(failingTaskRemover{insp}), third); code != http.StatusOK {
+		t.Errorf("a failed task delete never fails the cancel: %d", code)
 	}
 }

@@ -55,6 +55,59 @@ type HostRebootsHandler struct {
 	notify  *notifications.Emitter
 	log     *slog.Logger
 	enabled func(context.Context) bool
+	tasks   rebootTaskRemover
+}
+
+// rebootTaskRemover finds and deletes queued reboot tasks; *asynq.Inspector satisfies it.
+type rebootTaskRemover interface {
+	DeleteTask(queue, id string) error
+	ListScheduledTasks(queue string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+	ListRetryTasks(queue string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+}
+
+// WithTaskInspector lets a cancelled queued reboot remove its scheduled task.
+func (h *HostRebootsHandler) WithTaskInspector(i rebootTaskRemover) *HostRebootsHandler {
+	h.tasks = i
+	return h
+}
+
+const (
+	rebootTaskScanPages    = 10
+	rebootTaskScanPageSize = 500
+)
+
+// removeQueuedTasks deletes a cancelled reboot's waiting task, best effort: the worker ignores it anyway.
+func (h *HostRebootsHandler) removeQueuedTasks(rebootID string) {
+	if h.tasks == nil {
+		return
+	}
+	first := queue.RebootHostTaskID(rebootID, 0, 0)
+	err := h.tasks.DeleteTask(queue.QueuePatching, first)
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, asynq.ErrTaskNotFound) {
+		h.log.Warn("reboot: could not delete the cancelled reboot's task", "reboot_id", rebootID, "error", err)
+	}
+	for _, list := range []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){h.tasks.ListScheduledTasks, h.tasks.ListRetryTasks} {
+		for page := 1; page <= rebootTaskScanPages; page++ {
+			infos, err := list(queue.QueuePatching, asynq.Page(page), asynq.PageSize(rebootTaskScanPageSize))
+			if err != nil {
+				h.log.Warn("reboot: could not list tasks to remove a cancelled reboot", "reboot_id", rebootID, "error", err)
+				break
+			}
+			for _, t := range infos {
+				if strings.HasPrefix(t.ID, first+"-") {
+					if err := h.tasks.DeleteTask(queue.QueuePatching, t.ID); err != nil && !errors.Is(err, asynq.ErrTaskNotFound) {
+						h.log.Warn("reboot: could not delete the cancelled reboot's task", "reboot_id", rebootID, "task_id", t.ID, "error", err)
+					}
+				}
+			}
+			if len(infos) < rebootTaskScanPageSize {
+				break
+			}
+		}
+	}
 }
 
 // WithRebootsEnabled makes every reboot path honour REBOOTS_ENABLED for the request's context.
@@ -483,6 +536,7 @@ func (h *HostRebootsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if cancelled {
+			h.removeQueuedTasks(id)
 			row.Status = store.RebootStatusCancelled
 			JSON(w, http.StatusOK, map[string]interface{}{"reboot": rebootToResponse(row)})
 			return

@@ -61,6 +61,14 @@ func convertedOnStart() (bool, error) {
 	return true, nil
 }
 
+var privsepMarked = func() bool { return harden.Marked(hardenOptions(true)) }
+
+// reportedPrivsep is whether the host runs the agent as the patchmon user, so a root run by hand reports
+// what the service does.
+func reportedPrivsep(pol privileged.Policy) bool {
+	return useHelper() || (privsepMarked() && !pol.RunAsRoot)
+}
+
 func refusedRootError(err error) error {
 	return &exitError{code: ExitRefusedRoot, err: err}
 }
