@@ -435,7 +435,7 @@ const OverrideEditor = ({ host }) => {
 			<EffectiveSummary effective={effective.data} />
 
 			<div className="lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-6 space-y-6 lg:space-y-0">
-				<aside className="sticky top-[calc(var(--app-header-h,3.5rem)+0.25rem)] z-20 lg:self-start lg:top-[calc(var(--app-header-h,3.5rem)+1rem)] lg:z-auto">
+				<aside className="sticky top-[var(--app-header-h,3.5rem)] z-20 -mx-4 px-4 py-2 sm:-mx-6 sm:px-6 bg-white/70 dark:bg-black/50 backdrop-blur-md lg:mx-0 lg:px-0 lg:py-0 lg:bg-transparent lg:dark:bg-transparent lg:backdrop-blur-none lg:self-start lg:top-[calc(var(--app-header-h,3.5rem)+1rem)] lg:z-auto">
 					<SectionNav
 						sections={entries}
 						active={active}

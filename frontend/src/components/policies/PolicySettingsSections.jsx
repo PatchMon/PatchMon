@@ -87,7 +87,7 @@ const WeekdayPicker = ({ value, onChange, error, disabled, hint }) => {
 							onClick={() => onChange(toggleWeekday(value, d.value))}
 							className={`inline-flex items-center justify-center gap-1 rounded-md px-3 text-sm font-medium transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${
 								on
-									? "bg-white text-primary-900 shadow-sm dark:bg-primary-600 dark:text-white"
+									? "bg-primary-100 text-primary-900 ring-1 ring-primary-300 shadow-sm dark:bg-primary-600 dark:text-white dark:ring-primary-500"
 									: "text-secondary-600 hover:text-secondary-900 hover:bg-white/60 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
 							}`}
 						>
@@ -406,12 +406,8 @@ export const ApprovalSection = (props) => {
 					label="Four-eyes approval"
 					disabled={disabled}
 					{...bind("approver_must_differ")}
-					help="When on, a different person must approve runs that someone requested."
+					help="When on, the person who asked for a run cannot approve it. Runs PatchMon starts itself have no requester."
 				/>
-				<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-300">
-					Runs PatchMon starts itself, from a window, an on-available trigger or
-					a rollout ring, can be approved by anyone allowed to approve.
-				</p>
 				{mode === "override" && (
 					<p className="mt-1 text-xs text-secondary-500 dark:text-secondary-300">
 						An override can turn this on, but cannot turn it off where the

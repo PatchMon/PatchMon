@@ -719,7 +719,7 @@ const RingsPanel = ({ policy, canWrite, idPrefix = "" }) => {
 										min={1}
 										max={10080}
 										suffix="minutes"
-										placeholder="120"
+										inheritHint="Built-in: 120 minutes."
 										disabled={!canWrite}
 										value={ring.wait_minutes}
 										error={errors[`rings[${i}].wait_minutes`]}

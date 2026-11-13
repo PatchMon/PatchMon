@@ -47,6 +47,7 @@ export const BUILT_IN_VALUES = {
 };
 
 const BUILT_IN_TEXT = {
+	"run_options.apt_lock_wait_seconds": "agent default",
 	"reboot.wait_minutes": "2 hours",
 	"schedule.timezone": "the organisation time zone",
 };
@@ -71,6 +72,11 @@ export const formatValue = (path, value) => {
 	if (UNITS[path]) return `${value} ${UNITS[path]}`;
 	return String(value);
 };
+
+const builtInPhrase = (path, built) =>
+	path === "run_options.apt_lock_wait_seconds"
+		? "the agent default"
+		: `the built-in ${built}`;
 
 const builtInText = (path) => {
 	if (BUILT_IN_TEXT[path]) return BUILT_IN_TEXT[path];
@@ -100,7 +106,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 				return "Inherits nothing, so hosts are left as they are.";
 			const built = builtInText(path);
 			return built
-				? `Inherits the built-in ${built}.`
+				? `Inherits ${builtInPhrase(path, built)}.`
 				: "Inherits from the Default policy.";
 		}
 		const src = effective?.sources?.[path];
@@ -114,7 +120,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 				return "Inherits nothing, so the host is left as it is.";
 			const built = builtInText(path);
 			return built
-				? `Inherits the built-in ${built}.`
+				? `Inherits ${builtInPhrase(path, built)}.`
 				: "Inherits from the host's policy.";
 		}
 		if (src?.policy_name) {

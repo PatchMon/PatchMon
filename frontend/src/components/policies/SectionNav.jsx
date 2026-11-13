@@ -149,7 +149,7 @@ const SectionNav = ({ sections, active, onSelect, label = "Sections" }) => {
 	}, [active]);
 
 	return (
-		<nav aria-label={label} className="-mx-4 px-4 sm:mx-0 sm:px-0">
+		<nav aria-label={label} className="min-w-0">
 			<ul
 				ref={strip}
 				style={fade(edges.start, edges.end)}

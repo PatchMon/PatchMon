@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { SegmentedField } from "../../components/policies/PolicyFields";
 import SegmentedControl, {
 	nextIndex,
+	shouldStack,
+	stackSpans,
 } from "../../components/ui/SegmentedControl";
 
 vi.mock("../../contexts/ThemeContext", () => ({
@@ -207,5 +209,49 @@ describe("nextIndex with disabled options", () => {
 		expect(nextIndex("End", 0, 4, disabled)).toBe(2);
 		expect(nextIndex("Home", 2, 4, (i) => i === 0)).toBe(1);
 		expect(nextIndex("ArrowRight", 0, 2, () => true)).toBeNull();
+	});
+});
+
+describe("phone stacking rules", () => {
+	it("stacks three options when their labels are long", () => {
+		expect(
+			shouldStack([
+				{ label: "Inherit" },
+				{ label: "Run automatically" },
+				{ label: "Wait for approval" },
+			]),
+		).toBe(true);
+		expect(
+			shouldStack([{ label: "Inherit" }, { label: "On" }, { label: "Off" }]),
+		).toBe(false);
+	});
+
+	it("gives long labels a full row and never leaves a gap", () => {
+		const labels = [
+			"Inherit",
+			"Manual",
+			"When updates are available",
+			"After a delay",
+			"Recurring window",
+		];
+		expect(stackSpans(labels.map((label) => ({ label })))).toEqual([
+			false,
+			false,
+			true,
+			false,
+			false,
+		]);
+		expect(
+			stackSpans(
+				["Inherit", "Never", "If required"].map((label) => ({ label })),
+			),
+		).toEqual([false, false, true]);
+		expect(
+			stackSpans(
+				["Inherit", "When updates are available", "Manual"].map((label) => ({
+					label,
+				})),
+			),
+		).toEqual([true, true, true]);
 	});
 });

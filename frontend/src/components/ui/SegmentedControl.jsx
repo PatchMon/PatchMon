@@ -30,6 +30,30 @@ export const nextIndex = (key, index, count, isDisabled = () => false) => {
 	return isDisabled(next) ? null : next;
 };
 
+const WIDE_LABEL = 20;
+const LONG_GROUP = 34;
+
+const labelLength = (opt) => String(opt.label ?? "").length;
+
+export const shouldStack = (options) =>
+	options.length >= 4 ||
+	options.reduce((n, o) => n + labelLength(o), 0) > LONG_GROUP;
+
+export const stackSpans = (options) => {
+	const spans = options.map((o) => labelLength(o) > WIDE_LABEL);
+	let col = 0;
+	for (let i = 0; i < spans.length; i += 1) {
+		if (spans[i]) {
+			if (col === 1) spans[i - 1] = true;
+			col = 0;
+		} else {
+			col = (col + 1) % 2;
+		}
+	}
+	if (col === 1) spans[spans.length - 1] = true;
+	return spans;
+};
+
 const SegmentedControl = ({
 	value,
 	options,
@@ -45,7 +69,8 @@ const SegmentedControl = ({
 	const buttons = useRef([]);
 	const selected = options.findIndex((o) => keyOf(o.value) === keyOf(value));
 	const focusable = Math.max(selected, 0);
-	const stack = options.length >= 4;
+	const stack = shouldStack(options);
+	const spans = stack ? stackSpans(options) : [];
 	const neutralSelected = Boolean(options[selected]?.neutral);
 
 	const choose = (index) => {
@@ -86,8 +111,7 @@ const SegmentedControl = ({
 			{seg.indicator}
 			{options.map((opt, index) => {
 				const checked = index === selected;
-				const spanLast =
-					stack && index === options.length - 1 && options.length % 2 === 1;
+				const spanLast = stack && spans[index];
 				return (
 					// biome-ignore lint/a11y/useSemanticElements: buttons keep the glass indicator and focus ring a native radio cannot
 					<button
@@ -107,7 +131,7 @@ const SegmentedControl = ({
 						onKeyDown={(e) => onKeyDown(e, index)}
 						className={`inline-flex items-center justify-center rounded-md px-3 py-1 text-sm font-medium transition-colors min-h-[44px] md:min-h-[34px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50 ${
 							stack
-								? "w-full text-center sm:w-auto sm:whitespace-nowrap"
+								? "w-full text-center whitespace-nowrap sm:w-auto"
 								: "whitespace-nowrap"
 						} ${spanLast ? "col-span-2 sm:col-span-1" : ""} ${
 							checked

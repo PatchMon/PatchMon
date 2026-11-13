@@ -19,6 +19,9 @@ describe("inheritance hints name the inherited value", () => {
 		expect(inh.hint("integrations.docker_enabled")).toBe(
 			"Not set leaves hosts as they are.",
 		);
+		expect(inh.hint("run_options.apt_lock_wait_seconds")).toBe(
+			"Built-in: agent default.",
+		);
 	});
 
 	it("reads the Default policy's value for a normal policy", () => {
@@ -41,6 +44,9 @@ describe("inheritance hints name the inherited value", () => {
 		);
 		expect(inh.hint("reboot.reboot_policy")).toBe(
 			"Inherits the built-in Never.",
+		);
+		expect(inh.hint("run_options.apt_lock_wait_seconds")).toBe(
+			"Inherits the agent default.",
 		);
 		expect(inh.hint("integrations.vuln_scanning_enabled")).toBe(
 			"Inherits nothing, so hosts are left as they are.",
