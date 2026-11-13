@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -258,13 +259,13 @@ func TestMCPPatchAuditPageAndRollback(t *testing.T) {
 	id := f.preview()
 	data := patchData(t, f.submit(id))
 	runID := data["run_id"].(string)
-	events, err := store.NewMCPPatchRequestsStore(f.db).Recent(context.Background())
+	events, err := store.NewMCPAdminStore(f.db).PatchRequests(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	found := false
 	for _, e := range events {
-		if e.RunID == runID && e.State == "submitted" && strings.Contains(e.Packages, f.names) {
+		if e.RunID == runID && e.State == "submitted" && slices.Contains(e.Packages, f.names) {
 			found = true
 		}
 	}

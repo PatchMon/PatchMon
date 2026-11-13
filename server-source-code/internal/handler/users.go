@@ -360,7 +360,8 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.users.UpdateKeepingAdmin(r.Context(), &u); err != nil {
+	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+	if err := h.users.UpdateKeepingAdmin(r.Context(), &u, actor, requestClientIP(r)); err != nil {
 		switch {
 		case errors.Is(err, store.ErrLastSuperadmin):
 			Error(w, http.StatusBadRequest, "Cannot deactivate or demote the last active superadmin")
@@ -396,22 +397,6 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 					},
 				})
 			}
-		}
-	}
-
-	// Revoke all sessions when role changes or account is deactivated,
-	// so the old JWT privileges are immediately invalidated.
-	// Deactivation also revokes MFA trust so that re-activation can't bypass MFA
-	// using a trust row that predates the deactivation window.
-	deactivated := req.IsActive != nil && !*req.IsActive && existing.IsActive
-	if roleChanged || deactivated {
-		if err := h.sessions.RevokeAllForUser(r.Context(), userID, ""); err != nil && h.log != nil {
-			h.log.Error("failed to revoke sessions after user update", "user_id", userID, "error", err)
-		}
-	}
-	if deactivated && h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("failed to revoke trusted devices after deactivation", "user_id", userID, "error", err)
 		}
 	}
 
@@ -602,23 +587,14 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.users.UpdatePassword(r.Context(), userID, string(hash)); err != nil {
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "password_reset")}
+	if err := h.users.UpdatePasswordRevoking(r.Context(), userID, string(hash), revoke); err != nil {
+		if h.log != nil {
+			h.log.Error("password reset failed", "user_id", userID, "error", err)
+		}
 		Error(w, http.StatusInternalServerError, "Failed to reset password")
 		return
 	}
-
-	// Revoke all sessions and trusted devices for the target user after password
-	// reset. An admin reset is the canonical post-compromise action; leaving
-	// either surface alive would let an attacker retain access despite the reset.
-	if err := h.sessions.RevokeAllForUser(r.Context(), userID, ""); err != nil && h.log != nil {
-		h.log.Error("failed to revoke sessions after password reset", "user_id", userID, "error", err)
-	}
-	if h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("failed to revoke trusted devices after password reset", "user_id", userID, "error", err)
-		}
-	}
-	revokeMCPGrants(r, h.db, h.log, userID, "password_reset")
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Password reset successfully",

@@ -50,11 +50,11 @@ export const fetchMcpStatus = () =>
 
 const SCOPE_LABELS = {
 	"hosts:read": "View hosts",
-	"hosts:write": "Change hosts",
 	"packages:read": "View packages",
 	"repositories:read": "View repositories",
 	"patching:read": "View patching",
 	"patching:write": "Run patches",
+	offline_access: "Stay connected",
 };
 
 export const describeScope = (scope) => SCOPE_LABELS[scope] ?? scope;
@@ -69,6 +69,7 @@ const AUDIT_LABELS = {
 	client_enabled: "Client enabled",
 	settings_changed: "Settings changed",
 	user_connections_revoked: "User's connections revoked",
+	client_metadata_invalid: "Client metadata became invalid",
 };
 
 export const describeAuditEvent = (event) => AUDIT_LABELS[event] ?? event;

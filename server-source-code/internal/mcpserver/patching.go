@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -122,7 +121,7 @@ func (s *Server) addPatchTools(server *mcp.Server, check func(context.Context, s
 			if i >= 100 {
 				break
 			}
-			outcomes = append(outcomes, map[string]any{"kind": clean(it.Kind, capOS), "status": clean(it.Status, capOS), "result_code": it.ResultCode, "hresult": cleanPtr(it.Hresult, capOS), "exit_code": it.ExitCode, "reboot_required": it.RebootRequired, "untrusted": map[string]any{"title": clean(it.Title, capTitle)}})
+			outcomes = append(outcomes, map[string]any{"result_code": it.ResultCode, "exit_code": it.ExitCode, "reboot_required": it.RebootRequired, "untrusted": map[string]any{"kind": clean(it.Kind, capOS), "status": clean(it.Status, capOS), "hresult": cleanPtr(it.Hresult, capOS), "title": clean(it.Title, capTitle)}})
 		}
 		return nil, withNotice(map[string]any{"run_id": run.ID, "host_id": run.HostID, "status": run.Status, "scheduled_at": run.ScheduledAt, "started_at": run.StartedAt, "completed_at": run.CompletedAt, "reboot_required": run.RebootRequired, "items": outcomes, "items_truncated": len(items) > 100}), nil
 	})
@@ -136,7 +135,8 @@ func failedSubmission(result []byte) error {
 	if out.Error == "" {
 		out.Error = "the submission did not complete"
 	}
-	return errors.New("patch submission failed and no job was created: " + strings.TrimSuffix(clean(out.Error, capTitle), ".") + ". Review the host and create a new preview if you still want to install these updates.")
+	detail, _ := json.Marshal(map[string]any{"untrusted": map[string]string{"error": clean(out.Error, capTitle)}})
+	return errors.New("patch submission failed and no job was created. Review the host and create a new preview if you still want to install these updates. Detail (" + untrustedNotice + "): " + string(detail))
 }
 
 func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchRequestsStore, id string, prior store.MCPPatchRequestState) (any, error) {

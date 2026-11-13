@@ -78,10 +78,12 @@ func metadataDoc(id string, redirects ...string) string {
 }
 
 func TestMetadataURLPolicy(t *testing.T) {
-	c := Config{CIMDTrustedHosts: []string{"claude.ai"}}
+	c := Config{CIMDTrustedPrefixes: []string{"https://claude.ai/oauth/"}}
 	for raw, want := range map[string]bool{
 		"https://claude.ai/oauth/claude-code-client-metadata": true,
 		"https://claude.ai/oauth/mcp-oauth-client-metadata":   true,
+		"https://claude.ai/api/organizations/x/metadata":      false,
+		"https://claude.ai/oauthx/metadata":                   false,
 		"http://claude.ai/oauth/metadata":                     false,
 		"https://user@claude.ai/oauth/metadata":               false,
 		"https://claude.ai:443/oauth/metadata":                false,
@@ -108,13 +110,13 @@ func TestMetadataURLPolicy(t *testing.T) {
 	if _, err := ParseConfig("https://patchmon.example", strings.Repeat("s", 32), "", ""); err != nil {
 		t.Fatal(err)
 	}
-	c, err := ParseConfig("https://patchmon.example", strings.Repeat("s", 32), "", " claude.ai, Example.COM ")
-	if err != nil || strings.Join(c.CIMDTrustedHosts, ",") != "claude.ai,example.com" {
-		t.Fatalf("trusted hosts %v %v", c.CIMDTrustedHosts, err)
+	c, err := ParseConfig("https://patchmon.example", strings.Repeat("s", 32), "", " https://claude.ai/oauth/, https://example.com/clients/ ")
+	if err != nil || strings.Join(c.CIMDTrustedPrefixes, ",") != "https://claude.ai/oauth/,https://example.com/clients/" {
+		t.Fatalf("trusted prefixes %v %v", c.CIMDTrustedPrefixes, err)
 	}
-	for _, bad := range []string{"https://claude.ai", "claude.ai/x", "claude.ai:443", "127.0.0.1", "*.claude.ai"} {
+	for _, bad := range []string{"claude.ai", "https://claude.ai", "https://claude.ai/oauth", "http://claude.ai/oauth/", "https://CLAUDE.ai/oauth/", "https://claude.ai:443/oauth/", "https://user@claude.ai/oauth/", "https://claude.ai/oauth/?x=1/", "https://claude.ai/a/../oauth/", "https://claude.ai/%2e/", "https://127.0.0.1/oauth/", "https://*.claude.ai/oauth/"} {
 		if _, err := ParseConfig("https://patchmon.example", strings.Repeat("s", 32), "", bad); err == nil {
-			t.Errorf("accepted trusted host %q", bad)
+			t.Errorf("accepted trusted prefix %q", bad)
 		}
 	}
 	if _, err := ParseConfig("https://patchmon.example", strings.Repeat("s", 32), `[{"client_id":"https://claude.ai/x","client_name":"x","redirect_uris":["https://claude.ai/cb"]}]`, ""); err == nil {
@@ -270,7 +272,7 @@ func TestMetadataClientAuthorizationFlow(t *testing.T) {
 	q := f.metadataQuery(id, "http://localhost:43123/callback")
 	out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil)
 	body := out.Body.String()
-	if out.Code != 200 || !strings.Contains(body, "Metadata app") || !strings.Contains(body, "published by <strong>example.com</strong>") || !strings.Contains(body, "Warning:") || !strings.Contains(body, "localhost:3000") {
+	if out.Code != 200 || !strings.Contains(body, "Metadata app") || !strings.Contains(body, "<code>"+id+"</code>") || strings.Contains(body, "published by") || !strings.Contains(body, "Warning:") || !strings.Contains(body, "localhost:3000") {
 		t.Fatalf("consent: %d %s", out.Code, body)
 	}
 	var source string
@@ -380,12 +382,12 @@ func TestMetadataClientTrustPolicy(t *testing.T) {
 	path := "/" + uuid.NewString() + "/client"
 	id := h.set(path, "", nil, 0)
 	h.set(path, metadataDoc(id), nil, 0)
-	f.s.config.CIMDTrustedHosts = []string{"claude.ai"}
+	f.s.config.CIMDTrustedPrefixes = []string{"https://claude.ai/oauth/"}
 	q := f.metadataQuery(id, "http://127.0.0.1:43123/callback")
 	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 400 || h.hits.Load() != 0 {
 		t.Fatalf("untrusted metadata host: %d hits=%d", out.Code, h.hits.Load())
 	}
-	f.s.config.CIMDTrustedHosts = nil
+	f.s.config.CIMDTrustedPrefixes = nil
 	if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != 400 || h.hits.Load() != 0 {
 		t.Fatalf("metadata documents not disabled: %d", out.Code)
 	}
@@ -394,7 +396,7 @@ func TestMetadataClientTrustPolicy(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"client_id_metadata_document_supported":false`) {
 		t.Fatal(rec.Body.String())
 	}
-	f.s.config.CIMDTrustedHosts = []string{"example.com"}
+	f.s.config.CIMDTrustedPrefixes = []string{"https://example.com/"}
 	registered := "https://example.com/" + uuid.NewString()
 	if _, err := f.db.Exec(context.Background(), `INSERT INTO mcp_oauth_clients (id, name, redirect_uris) VALUES ($1, 'Registered app', '["http://127.0.0.1/callback"]')`, registered); err != nil {
 		t.Fatal(err)

@@ -71,7 +71,7 @@ func (s *UsersStore) createFirst(ctx context.Context, u *models.User, audit Audi
 
 // UpdateKeepingAdmin applies Update, refusing with ErrLastSuperadmin or
 // ErrLastAdmin if it removes the install's last active administrator.
-func (s *UsersStore) UpdateKeepingAdmin(ctx context.Context, u *models.User) error {
+func (s *UsersStore) UpdateKeepingAdmin(ctx context.Context, u *models.User, actorID, ip string) error {
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
 		before, err := q.GetUserByID(ctx, u.ID)
 		if err != nil {
@@ -80,12 +80,19 @@ func (s *UsersStore) UpdateKeepingAdmin(ctx context.Context, u *models.User) err
 		if err := q.UpdateUser(ctx, updateUserParams(u)); err != nil {
 			return err
 		}
-		if before.Role != u.Role || (before.IsActive && !u.IsActive) {
+		deactivated := before.IsActive && !u.IsActive
+		if before.Role != u.Role || deactivated {
 			reason := "role_changed"
-			if before.IsActive && !u.IsActive {
+			if deactivated {
 				reason = "deactivated"
+				if err := q.RevokeAllTrustedDevicesForUser(ctx, u.ID); err != nil {
+					return err
+				}
 			}
-			if _, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: u.ID, Detail: reason}); err != nil {
+			if err := q.RevokeAllSessionsForUser(ctx, u.ID); err != nil {
+				return err
+			}
+			if _, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: u.ID, ActorID: actorID, Detail: reason, IP: ip}); err != nil {
 				return err
 			}
 		}

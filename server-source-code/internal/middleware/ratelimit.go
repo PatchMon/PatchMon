@@ -160,6 +160,40 @@ func RateLimit(rdb *hostctx.RedisResolver, cfgResolver *hostctx.ConfigResolver, 
 	}
 }
 
+// RateLimitFixed caps requests per client IP per context with a fixed limit and fails closed without Redis.
+func RateLimitFixed(rdb *hostctx.RedisResolver, name string, max int, window time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if max <= 0 || window <= 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if rdb == nil || rdb.RDB(r.Context()) == nil {
+				rateLimitUnavailable(w, r, RateLimitPassword)
+				return
+			}
+			key := hostctx.TenantKey(r.Context(), "ratelimit:"+name+":"+rateLimitClientIP(r))
+			count, ttl, err := rateLimitHit(r.Context(), rdb.RDB(r.Context()), key, int(window.Milliseconds()))
+			if err != nil {
+				rateLimitUnavailable(w, r, RateLimitPassword)
+				return
+			}
+			if count > int64(max) {
+				remainingSec := int(ttl.Seconds())
+				if remainingSec <= 0 {
+					remainingSec = int(window.Seconds())
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(remainingSec))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"message":"Too many requests. Try again later."}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RateLimitAgentByAPIID returns middleware for agent routes that uses API ID as key.
 func RateLimitAgentByAPIID(rdb *hostctx.RedisResolver, cfgResolver *hostctx.ConfigResolver, getAPIID func(*http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {

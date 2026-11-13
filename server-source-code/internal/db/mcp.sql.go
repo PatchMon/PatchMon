@@ -124,6 +124,16 @@ func (q *Queries) DeleteOldMCPOAuthActivity(ctx context.Context) error {
 	return err
 }
 
+const deleteOldMCPPatchRequests = `-- name: DeleteOldMCPPatchRequests :exec
+DELETE FROM mcp_patch_requests
+WHERE updated_at < now() - interval '30 days' AND (state IN ('submitted', 'failed') OR (state = 'preview' AND expires_at < now()))
+`
+
+func (q *Queries) DeleteOldMCPPatchRequests(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteOldMCPPatchRequests)
+	return err
+}
+
 const finishMCPPatchRequest = `-- name: FinishMCPPatchRequest :exec
 UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now() WHERE id = $1 AND state = 'submitting'
 `
@@ -354,24 +364,6 @@ func (q *Queries) InsertMCPOAuthActivity(ctx context.Context, arg InsertMCPOAuth
 		arg.Allowed,
 	)
 	return err
-}
-
-const insertMCPOAuthClient = `-- name: InsertMCPOAuthClient :execrows
-INSERT INTO mcp_oauth_clients (id, name, redirect_uris) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
-`
-
-type InsertMCPOAuthClientParams struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	RedirectUris []byte `json:"redirect_uris"`
-}
-
-func (q *Queries) InsertMCPOAuthClient(ctx context.Context, arg InsertMCPOAuthClientParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertMCPOAuthClient, arg.ID, arg.Name, arg.RedirectUris)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const insertMCPOAuthConsent = `-- name: InsertMCPOAuthConsent :exec
@@ -691,169 +683,6 @@ func (q *Queries) ListMCPHosts(ctx context.Context, arg ListMCPHostsParams) ([]L
 	return items, nil
 }
 
-const listMCPOAuthActivity = `-- name: ListMCPOAuthActivity :many
-SELECT user_id, client_id, tool, allowed, created_at FROM mcp_oauth_activity
-WHERE created_at > now() - interval '30 days' ORDER BY id DESC LIMIT 200
-`
-
-type ListMCPOAuthActivityRow struct {
-	UserID    string             `json:"user_id"`
-	ClientID  string             `json:"client_id"`
-	Tool      string             `json:"tool"`
-	Allowed   bool               `json:"allowed"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-}
-
-func (q *Queries) ListMCPOAuthActivity(ctx context.Context) ([]ListMCPOAuthActivityRow, error) {
-	rows, err := q.db.Query(ctx, listMCPOAuthActivity)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMCPOAuthActivityRow
-	for rows.Next() {
-		var i ListMCPOAuthActivityRow
-		if err := rows.Scan(
-			&i.UserID,
-			&i.ClientID,
-			&i.Tool,
-			&i.Allowed,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMCPOAuthClients = `-- name: ListMCPOAuthClients :many
-SELECT id, name, redirect_uris, enabled FROM mcp_oauth_clients ORDER BY name, id LIMIT 500
-`
-
-type ListMCPOAuthClientsRow struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	RedirectUris []byte `json:"redirect_uris"`
-	Enabled      bool   `json:"enabled"`
-}
-
-func (q *Queries) ListMCPOAuthClients(ctx context.Context) ([]ListMCPOAuthClientsRow, error) {
-	rows, err := q.db.Query(ctx, listMCPOAuthClients)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMCPOAuthClientsRow
-	for rows.Next() {
-		var i ListMCPOAuthClientsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.RedirectUris,
-			&i.Enabled,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMCPOAuthUserGrants = `-- name: ListMCPOAuthUserGrants :many
-SELECT id, client_id, scopes, created_at, expires_at, last_used_at FROM mcp_oauth_grants
-WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now() ORDER BY created_at DESC LIMIT 100
-`
-
-type ListMCPOAuthUserGrantsRow struct {
-	ID         string             `json:"id"`
-	ClientID   string             `json:"client_id"`
-	Scopes     []byte             `json:"scopes"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
-	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
-	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
-}
-
-func (q *Queries) ListMCPOAuthUserGrants(ctx context.Context, userID string) ([]ListMCPOAuthUserGrantsRow, error) {
-	rows, err := q.db.Query(ctx, listMCPOAuthUserGrants, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMCPOAuthUserGrantsRow
-	for rows.Next() {
-		var i ListMCPOAuthUserGrantsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ClientID,
-			&i.Scopes,
-			&i.CreatedAt,
-			&i.ExpiresAt,
-			&i.LastUsedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMCPPatchRequestActivity = `-- name: ListMCPPatchRequestActivity :many
-SELECT p.created_at, p.user_id, p.client_id, p.host_id, p.package_names::text AS package_names, p.state,
-       COALESCE(r.status, 'not created')::text AS run_status, p.run_id
-FROM mcp_patch_requests p LEFT JOIN patch_runs r ON r.id = p.run_id
-ORDER BY p.created_at DESC LIMIT 200
-`
-
-type ListMCPPatchRequestActivityRow struct {
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UserID       string             `json:"user_id"`
-	ClientID     string             `json:"client_id"`
-	HostID       string             `json:"host_id"`
-	PackageNames string             `json:"package_names"`
-	State        string             `json:"state"`
-	RunStatus    string             `json:"run_status"`
-	RunID        string             `json:"run_id"`
-}
-
-func (q *Queries) ListMCPPatchRequestActivity(ctx context.Context) ([]ListMCPPatchRequestActivityRow, error) {
-	rows, err := q.db.Query(ctx, listMCPPatchRequestActivity)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListMCPPatchRequestActivityRow
-	for rows.Next() {
-		var i ListMCPPatchRequestActivityRow
-		if err := rows.Scan(
-			&i.CreatedAt,
-			&i.UserID,
-			&i.ClientID,
-			&i.HostID,
-			&i.PackageNames,
-			&i.State,
-			&i.RunStatus,
-			&i.RunID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSelectedHostUpdates = `-- name: ListSelectedHostUpdates :many
 SELECT p.name, hp.current_version, hp.available_version, hp.needs_update
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
@@ -897,6 +726,36 @@ func (q *Queries) ListSelectedHostUpdates(ctx context.Context, arg ListSelectedH
 	return items, nil
 }
 
+const lockMCPConsentSession = `-- name: LockMCPConsentSession :one
+SELECT id FROM user_sessions WHERE id = $1 AND user_id = $2 AND NOT is_revoked AND expires_at > now() FOR SHARE
+`
+
+type LockMCPConsentSessionParams struct {
+	ID     string `json:"id"`
+	UserID string `json:"user_id"`
+}
+
+func (q *Queries) LockMCPConsentSession(ctx context.Context, arg LockMCPConsentSessionParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockMCPConsentSession, arg.ID, arg.UserID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockMCPConsentUser = `-- name: LockMCPConsentUser :one
+SELECT id FROM users
+WHERE id = $1 AND is_active
+  AND NOT (password_change_required AND password_hash IS NOT NULL)
+  AND NOT (tfa_enrolment_required AND password_hash IS NOT NULL AND oidc_sub IS NULL AND oidc_provider IS NULL)
+FOR SHARE
+`
+
+func (q *Queries) LockMCPConsentUser(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, lockMCPConsentUser, id)
+	err := row.Scan(&id)
+	return id, err
+}
+
 const mCPHostExists = `-- name: MCPHostExists :one
 SELECT EXISTS (SELECT 1 FROM hosts WHERE id = $1)
 `
@@ -917,32 +776,6 @@ func (q *Queries) RevokeMCPOAuthGrant(ctx context.Context, id string) error {
 	return err
 }
 
-const revokeMCPOAuthGrantsForClient = `-- name: RevokeMCPOAuthGrantsForClient :exec
-UPDATE mcp_oauth_grants SET revoked_at = COALESCE(revoked_at, now()) WHERE client_id = $1
-`
-
-func (q *Queries) RevokeMCPOAuthGrantsForClient(ctx context.Context, clientID string) error {
-	_, err := q.db.Exec(ctx, revokeMCPOAuthGrantsForClient, clientID)
-	return err
-}
-
-const revokeMCPOAuthUserGrant = `-- name: RevokeMCPOAuthUserGrant :execrows
-UPDATE mcp_oauth_grants SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-`
-
-type RevokeMCPOAuthUserGrantParams struct {
-	ID     string `json:"id"`
-	UserID string `json:"user_id"`
-}
-
-func (q *Queries) RevokeMCPOAuthUserGrant(ctx context.Context, arg RevokeMCPOAuthUserGrantParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeMCPOAuthUserGrant, arg.ID, arg.UserID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const rotateMCPOAuthRefresh = `-- name: RotateMCPOAuthRefresh :execrows
 UPDATE mcp_oauth_sessions SET active = false WHERE kind = 'refresh' AND signature = $1 AND grant_id = $2 AND active
 `
@@ -954,23 +787,6 @@ type RotateMCPOAuthRefreshParams struct {
 
 func (q *Queries) RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error) {
 	result, err := q.db.Exec(ctx, rotateMCPOAuthRefresh, arg.Signature, arg.GrantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const setMCPOAuthClientEnabled = `-- name: SetMCPOAuthClientEnabled :execrows
-UPDATE mcp_oauth_clients SET enabled = $2 WHERE id = $1
-`
-
-type SetMCPOAuthClientEnabledParams struct {
-	ID      string `json:"id"`
-	Enabled bool   `json:"enabled"`
-}
-
-func (q *Queries) SetMCPOAuthClientEnabled(ctx context.Context, arg SetMCPOAuthClientEnabledParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setMCPOAuthClientEnabled, arg.ID, arg.Enabled)
 	if err != nil {
 		return 0, err
 	}

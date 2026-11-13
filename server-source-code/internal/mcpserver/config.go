@@ -18,10 +18,10 @@ type Client struct {
 }
 
 type Config struct {
-	Issuer           string
-	Secret           []byte
-	Clients          []Client
-	CIMDTrustedHosts []string
+	Issuer              string
+	Secret              []byte
+	Clients             []Client
+	CIMDTrustedPrefixes []string
 }
 
 func (c Config) validate() error {
@@ -46,9 +46,9 @@ func (c Config) validate() error {
 			}
 		}
 	}
-	for _, host := range c.CIMDTrustedHosts {
-		if !validHostname(host) {
-			return errors.New("MCP_CIMD_TRUSTED_HOSTS must be a comma-separated list of lower-case host names")
+	for _, prefix := range c.CIMDTrustedPrefixes {
+		if !validMetadataPrefix(prefix) {
+			return errors.New("MCP_CIMD_TRUSTED_PREFIXES must be a comma-separated list of https:// URL prefixes with a lower-case host and a path ending in /")
 		}
 	}
 	return nil
@@ -102,11 +102,11 @@ func isLoopbackRedirect(raw string) bool {
 	return err == nil && u.Scheme == "http" && isLoopbackHost(u.Hostname())
 }
 
-func ParseConfig(issuer, secret, clients, cimdTrustedHosts string) (Config, error) {
+func ParseConfig(issuer, secret, clients, cimdTrustedPrefixes string) (Config, error) {
 	c := Config{Issuer: issuer, Secret: []byte(secret)}
-	for _, host := range strings.Split(cimdTrustedHosts, ",") {
-		if host = strings.TrimSpace(host); host != "" {
-			c.CIMDTrustedHosts = append(c.CIMDTrustedHosts, strings.ToLower(host))
+	for _, prefix := range strings.Split(cimdTrustedPrefixes, ",") {
+		if prefix = strings.TrimSpace(prefix); prefix != "" {
+			c.CIMDTrustedPrefixes = append(c.CIMDTrustedPrefixes, prefix)
 		}
 	}
 	if clients == "" {

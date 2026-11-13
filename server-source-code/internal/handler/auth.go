@@ -1602,28 +1602,15 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to hash password")
 		return
 	}
-	if err := h.users.UpdatePassword(r.Context(), userID, string(newHash)); err != nil {
+	currentSessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: currentSessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_changed")}
+	if err := h.users.UpdatePasswordRevoking(r.Context(), userID, string(newHash), revoke); err != nil {
+		if h.log != nil {
+			h.log.Error("change password failed", "user_id", userID, "error", err)
+		}
 		Error(w, http.StatusInternalServerError, "Failed to change password")
 		return
 	}
-	// Security baseline: invalidate everything that grants access without
-	// re-entering the new password on another browser.
-	//   * Trusted-device rows → attacker with a trust cookie cannot skip MFA.
-	//   * Other sessions     → attacker with a refresh_token cannot keep a live session.
-	// We keep the caller's own session alive so the UI doesn't log them out
-	// mid-action after a successful password change.
-	if h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("change password revoke trusted devices failed", "user_id", userID, "error", err)
-		}
-	}
-	currentSessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
-	if h.sessions != nil {
-		if err := h.sessions.RevokeAllForUser(r.Context(), userID, currentSessionID); err != nil && h.log != nil {
-			h.log.Error("change password revoke sessions failed", "user_id", userID, "error", err)
-		}
-	}
-	revokeMCPGrants(r, h.db, h.log, userID, "password_changed")
 	clearDeviceTrustCookie(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Password changed successfully"})
 }
@@ -1879,14 +1866,14 @@ func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	if err := h.sessions.RevokeAllForUser(r.Context(), userID, currentSessionID); err != nil {
+	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: currentSessionID, MCP: mcpRevocation(r, "sessions_revoked")}
+	if err := h.users.RevokeAccess(r.Context(), userID, revoke); err != nil {
 		if h.log != nil {
 			h.log.Error("revoke all sessions failed", "user_id", userID, "error", err)
 		}
 		Error(w, http.StatusInternalServerError, "Failed to revoke sessions")
 		return
 	}
-	revokeMCPGrants(r, h.db, h.log, userID, "sessions_revoked")
 	JSON(w, http.StatusOK, map[string]string{"message": "All other sessions revoked successfully"})
 }
 

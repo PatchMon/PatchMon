@@ -383,3 +383,34 @@ func TestMCPGrantsRevokedOnAccountSecurityEvents(t *testing.T) {
 		}
 	})
 }
+
+func TestOAuthRateLimitIsSeparateFromLogin(t *testing.T) {
+	m := newMCPRouter(t, true, "MCP_OAUTH_RATE_LIMIT_MAX", "3", "AUTH_RATE_LIMIT_MAX", "5")
+	send := func(method, path, body string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.RemoteAddr = "198.51.100.7:4000"
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		out := httptest.NewRecorder()
+		m.h.ServeHTTP(out, req)
+		return out.Code
+	}
+	for i := 0; i < 3; i++ {
+		if code := send("GET", "/.well-known/oauth-authorization-server", ""); code == http.StatusTooManyRequests {
+			t.Fatalf("request %d limited early", i+1)
+		}
+	}
+	for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource", "/oauth/authorize", "/oauth/token", "/oauth/revoke"} {
+		method := "GET"
+		if strings.HasPrefix(path, "/oauth/t") || strings.HasPrefix(path, "/oauth/r") {
+			method = "POST"
+		}
+		if code := send(method, path, ""); code != http.StatusTooManyRequests {
+			t.Fatalf("%s %s after the OAuth bucket was exhausted: %d", method, path, code)
+		}
+	}
+	if code := send("POST", "/api/v1/auth/login", `{"username":"nobody","password":"wrong-password"}`); code == http.StatusTooManyRequests {
+		t.Fatal("exhausting the OAuth bucket limited password login")
+	}
+}

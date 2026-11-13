@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/ory/fosite"
@@ -96,6 +97,9 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 		if cached && isTransient(err) {
 			return Client{ID: rec.ID, Name: rec.Name, RedirectURIs: rec.RedirectURIs}, nil
 		}
+		if cached {
+			s.invalidateMetadataClient(ctx, id, err)
+		}
 		return Client{}, fosite.ErrNotFound
 	}
 	enabled, err := s.q(ctx).UpsertMetadataClient(ctx, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
@@ -113,6 +117,19 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 		return Client{}, fosite.ErrNotFound
 	}
 	return c, nil
+}
+func (s *storage) invalidateMetadataClient(ctx context.Context, id string, cause error) {
+	ip, _ := ctx.Value(requestIPKey{}).(string)
+	actor, _ := ctx.Value(middleware.UserIDKey).(string)
+	e := store.MCPAuditEntry{ActorID: actor, ClientID: id, Event: store.MCPEventClientMetadataInvalid, Detail: cause.Error(), IP: ip}
+	n, err := store.NewMCPAdminStore(s.db).RevokeClientGrants(ctx, e)
+	if err != nil {
+		s.log.Error("MCP grant revocation for an invalid client metadata document failed", "client_id", id, "error", err)
+		return
+	}
+	if n > 0 {
+		s.log.Warn("MCP client metadata document became invalid; grants revoked", "client_id", id, "revoked", n)
+	}
 }
 func (s *storage) ClientAssertionJWTValid(context.Context, string) error {
 	return fosite.ErrRequestUnauthorized

@@ -51,18 +51,6 @@ type MCPPatchRequestState struct {
 	UpdatedAt time.Time
 }
 
-// MCPPatchRequestEvent is one intent in the activity log.
-type MCPPatchRequestEvent struct {
-	CreatedAt time.Time
-	UserID    string
-	ClientID  string
-	HostID    string
-	Packages  string
-	State     string
-	RunStatus string
-	RunID     string
-}
-
 // Create stores a preview intent and returns its expiry.
 func (s *MCPPatchRequestsStore) Create(ctx context.Context, r MCPPatchRequest) (time.Time, error) {
 	t, err := s.db.DB(ctx).Queries.InsertMCPPatchRequest(ctx, db.InsertMCPPatchRequestParams{
@@ -87,17 +75,4 @@ func (s *MCPPatchRequestsStore) State(ctx context.Context, id string, o MCPPatch
 // Finish records the outcome of a submitting intent.
 func (s *MCPPatchRequestsStore) Finish(ctx context.Context, id, state string, result []byte) error {
 	return s.db.DB(ctx).Queries.FinishMCPPatchRequest(ctx, db.FinishMCPPatchRequestParams{ID: id, State: state, Result: result})
-}
-
-// Recent lists the 200 newest intents with their run status.
-func (s *MCPPatchRequestsStore) Recent(ctx context.Context) ([]MCPPatchRequestEvent, error) {
-	rows, err := s.db.DB(ctx).Queries.ListMCPPatchRequestActivity(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]MCPPatchRequestEvent, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, MCPPatchRequestEvent{CreatedAt: r.CreatedAt.Time, UserID: r.UserID, ClientID: r.ClientID, HostID: r.HostID, Packages: r.PackageNames, State: r.State, RunStatus: r.RunStatus, RunID: r.RunID})
-	}
-	return out, nil
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -49,25 +50,6 @@ type MCPGrant struct {
 	Resource  string
 	Scopes    []byte
 	ExpiresAt time.Time
-}
-
-// MCPUserGrant is an active MCP OAuth grant owned by a user.
-type MCPUserGrant struct {
-	ID         string
-	ClientID   string
-	Scopes     []byte
-	CreatedAt  time.Time
-	ExpiresAt  time.Time
-	LastUsedAt *time.Time
-}
-
-// MCPActivity is one recorded MCP tool authorisation decision.
-type MCPActivity struct {
-	UserID    string
-	ClientID  string
-	Tool      string
-	Allowed   bool
-	CreatedAt time.Time
 }
 
 // Conn returns queries on the context database's pool.
@@ -159,43 +141,6 @@ func (m MCPOAuthQueries) UpsertMetadataClient(ctx context.Context, id, name stri
 	return m.q.UpsertMCPOAuthMetadataClient(ctx, db.UpsertMCPOAuthMetadataClientParams{ID: id, Name: name, RedirectUris: raw, MetadataExpiresAt: tstz(expires)})
 }
 
-// Clients lists registered clients by name.
-func (m MCPOAuthQueries) Clients(ctx context.Context) ([]MCPClient, error) {
-	rows, err := m.q.ListMCPOAuthClients(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]MCPClient, 0, len(rows))
-	for _, r := range rows {
-		c := MCPClient{ID: r.ID, Name: r.Name, Enabled: r.Enabled}
-		if err := json.Unmarshal(r.RedirectUris, &c.RedirectURIs); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, nil
-}
-
-// CreateClient registers a client and reports whether it was new.
-func (m MCPOAuthQueries) CreateClient(ctx context.Context, id, name string, redirectURIs []string) (bool, error) {
-	raw, err := json.Marshal(redirectURIs)
-	if err != nil {
-		return false, err
-	}
-	n, err := m.q.InsertMCPOAuthClient(ctx, db.InsertMCPOAuthClientParams{ID: id, Name: name, RedirectUris: raw})
-	return n == 1, err
-}
-
-// SetClientEnabled enables or disables a registered client and returns the rows changed.
-func (m MCPOAuthQueries) SetClientEnabled(ctx context.Context, id string, enabled bool) (int64, error) {
-	return m.q.SetMCPOAuthClientEnabled(ctx, db.SetMCPOAuthClientEnabledParams{ID: id, Enabled: enabled})
-}
-
-// RevokeClientGrants revokes every grant issued to a client.
-func (m MCPOAuthQueries) RevokeClientGrants(ctx context.Context, clientID string) error {
-	return m.q.RevokeMCPOAuthGrantsForClient(ctx, clientID)
-}
-
 // PutSession stores a fosite request under a token signature.
 func (m MCPOAuthQueries) PutSession(ctx context.Context, kind, signature, grantID string, request []byte, expires time.Time) error {
 	return m.q.InsertMCPOAuthSession(ctx, db.InsertMCPOAuthSessionParams{Kind: kind, Signature: signature, GrantID: grantID, Request: request, ExpiresAt: tstz(expires)})
@@ -252,11 +197,6 @@ func (m MCPOAuthQueries) RevokeGrant(ctx context.Context, id string) error {
 	return m.q.RevokeMCPOAuthGrant(ctx, id)
 }
 
-// RevokeUserGrant revokes a user's unrevoked grant and returns the rows changed.
-func (m MCPOAuthQueries) RevokeUserGrant(ctx context.Context, id, userID string) (int64, error) {
-	return m.q.RevokeMCPOAuthUserGrant(ctx, db.RevokeMCPOAuthUserGrantParams{ID: id, UserID: userID})
-}
-
 // GrantExpiry returns a grant's expiry.
 func (m MCPOAuthQueries) GrantExpiry(ctx context.Context, id string) (time.Time, error) {
 	t, err := m.q.GetMCPOAuthGrantExpiry(ctx, id)
@@ -276,19 +216,6 @@ func (m MCPOAuthQueries) TouchGrant(ctx context.Context, id string) error {
 // DeleteExpiredGrants deletes expired grants.
 func (m MCPOAuthQueries) DeleteExpiredGrants(ctx context.Context) error {
 	return m.q.DeleteExpiredMCPOAuthGrants(ctx)
-}
-
-// UserGrants lists a user's 100 newest active grants.
-func (m MCPOAuthQueries) UserGrants(ctx context.Context, userID string) ([]MCPUserGrant, error) {
-	rows, err := m.q.ListMCPOAuthUserGrants(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]MCPUserGrant, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, MCPUserGrant{ID: r.ID, ClientID: r.ClientID, Scopes: r.Scopes, CreatedAt: r.CreatedAt.Time, ExpiresAt: r.ExpiresAt.Time, LastUsedAt: tstzPtr(r.LastUsedAt)})
-	}
-	return out, nil
 }
 
 // CreateConsent stores a pending consent intent.
@@ -311,20 +238,29 @@ func (m MCPOAuthQueries) RecordActivity(ctx context.Context, userID, clientID, t
 	return m.q.InsertMCPOAuthActivity(ctx, db.InsertMCPOAuthActivityParams{UserID: userID, ClientID: clientID, Tool: tool, Allowed: allowed})
 }
 
-// PurgeActivity deletes activity older than 30 days.
-func (m MCPOAuthQueries) PurgeActivity(ctx context.Context) error {
-	return m.q.DeleteOldMCPOAuthActivity(ctx)
+// Purge deletes activity and finished patch requests older than 30 days, and expired consents and grants.
+func (m MCPOAuthQueries) Purge(ctx context.Context) error {
+	if err := m.q.DeleteOldMCPOAuthActivity(ctx); err != nil {
+		return err
+	}
+	if err := m.q.DeleteOldMCPPatchRequests(ctx); err != nil {
+		return err
+	}
+	if err := m.q.DeleteExpiredMCPOAuthConsents(ctx); err != nil {
+		return err
+	}
+	return m.q.DeleteExpiredMCPOAuthGrants(ctx)
 }
 
-// Activity lists the 200 newest decisions of the last 30 days.
-func (m MCPOAuthQueries) Activity(ctx context.Context) ([]MCPActivity, error) {
-	rows, err := m.q.ListMCPOAuthActivity(ctx)
-	if err != nil {
-		return nil, err
+// LockConsentSubject share-locks the user and browser session, returning pgx.ErrNoRows
+// unless the user can sign in and the session is live.
+func (m MCPOAuthQueries) LockConsentSubject(ctx context.Context, userID, sessionID string) error {
+	if !m.inTx {
+		return errors.New("LockConsentSubject requires a transaction")
 	}
-	out := make([]MCPActivity, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, MCPActivity{UserID: r.UserID, ClientID: r.ClientID, Tool: r.Tool, Allowed: r.Allowed, CreatedAt: r.CreatedAt.Time})
+	if _, err := m.q.LockMCPConsentUser(ctx, userID); err != nil {
+		return err
 	}
-	return out, nil
+	_, err := m.q.LockMCPConsentSession(ctx, db.LockMCPConsentSessionParams{ID: sessionID, UserID: userID})
+	return err
 }

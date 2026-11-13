@@ -187,10 +187,7 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 		s.insufficientScope(w, r, needed)
 		return
 	}
-	if err := st.q(r.Context()).PurgeActivity(r.Context()); err != nil {
-		fail(w, 500, "server_error")
-		return
-	}
+	s.purge(r.Context())
 	server := mcp.NewServer(&mcp.Implementation{Name: "patchmon", Version: "0.1.0"}, nil)
 	check := func(ctx context.Context, tool string) error {
 		required, ok := toolScopes[tool]

@@ -313,7 +313,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 
 	var mcp *mcpserver.Server
 	if cfg.MCPEnabled {
-		mc, err := mcpserver.ParseConfig(cfg.MCPIssuerURL, cfg.MCPSecret, cfg.MCPClients, cfg.MCPCIMDTrustedHosts)
+		mc, err := mcpserver.ParseConfig(cfg.MCPIssuerURL, cfg.MCPSecret, cfg.MCPClients, cfg.MCPCIMDTrustedPrefixes)
 		if err != nil {
 			log.Error("MCP configuration invalid; endpoints disabled", "error", err)
 		} else if mcp, err = mcpserver.New(mc, dbProvider, log); err != nil {
@@ -337,7 +337,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.HandleFunc("/register", mcpserver.NotFound)
 			r.HandleFunc("/oauth/*", mcpserver.NotFound)
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth))
+				r.Use(middleware.RateLimitFixed(redisResolver, "oauth", cfg.MCPOAuthRateLimitMax, time.Duration(cfg.MCPOAuthRateLimitWindowMs)*time.Millisecond))
 				r.Use(mcp.Gate)
 				r.Get("/.well-known/oauth-authorization-server", mcp.Metadata)
 				r.Get("/.well-known/oauth-protected-resource/mcp", mcp.ResourceMetadata)

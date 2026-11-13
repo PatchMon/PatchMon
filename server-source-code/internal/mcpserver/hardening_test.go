@@ -186,7 +186,7 @@ func TestSignInRedirectReturnsToAuthorize(t *testing.T) {
 	accept := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := context.WithValue(r.Context(), middleware.UserIDKey, f.user)
-			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, middleware.SessionIDKey, "test-session")))
+			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, middleware.SessionIDKey, f.session)))
 		})
 	}
 	rec := authEntry(f, reject, httptest.NewRequest("GET", target, nil))

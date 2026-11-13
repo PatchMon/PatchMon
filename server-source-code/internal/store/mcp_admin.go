@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -90,6 +91,7 @@ const (
 	MCPEventSettingsChanged        = "settings_changed"
 	MCPEventUserConnectionsRevoked = "user_connections_revoked"
 	MCPEventGrantRevoked           = "grant_revoked"
+	MCPEventClientMetadataInvalid  = "client_metadata_invalid"
 )
 
 func optString(s string) *string {
@@ -309,6 +311,22 @@ func (s *MCPAdminStore) RevokeConnection(ctx context.Context, id, userID, actorI
 		return insertMCPAudit(ctx, q, MCPAuditEntry{UserID: userID, ActorID: actorID, Event: MCPEventGrantRevoked, Detail: "grant=" + id, IP: ip})
 	})
 	return revoked && err == nil, err
+}
+
+func (s *MCPAdminStore) RevokeClientGrants(ctx context.Context, e MCPAuditEntry) (int64, error) {
+	var n int64
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		var err error
+		if n, err = q.RevokeMCPOAuthClientGrants(ctx, e.ClientID); err != nil || n == 0 {
+			return err
+		}
+		e.Detail = strings.TrimSpace(e.Detail + " revoked=" + strconv.FormatInt(n, 10))
+		return insertMCPAudit(ctx, q, e)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (s *MCPAdminStore) RevokeUserGrants(ctx context.Context, e MCPAuditEntry) (int64, error) {

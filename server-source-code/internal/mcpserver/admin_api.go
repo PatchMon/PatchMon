@@ -66,7 +66,7 @@ func (s *Server) APIRoutes(r chi.Router, manageSettings, manageUsers func(http.H
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(manageUsers)
-		r.Get("/users/{userId}/connections", s.UserConnections)
+		r.With(guardTarget(guard)).Get("/users/{userId}/connections", s.UserConnections)
 		r.With(guardTarget(guard)).Delete("/users/{userId}/connections", s.RevokeUserConnections)
 		r.With(guardTarget(guard)).Delete("/users/{userId}/connections/{id}", s.RevokeUserConnection)
 	})

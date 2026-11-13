@@ -510,8 +510,16 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now()
-	if err := h.users.UpdateOidcProfile(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole); err == nil && effectiveRole != previousRole && h.auth != nil {
-		revokeMCPGrants(r, h.auth.db, h.log, user.ID, "role_changed")
+	if effectiveRole != previousRole {
+		if err := h.users.UpdateOidcProfileRevoking(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole, store.AccessRevocation{MCP: mcpRevocation(r, "role_changed")}); err != nil {
+			if h.log != nil {
+				h.log.Error("oidc role sync failed", "user_id", user.ID, "error", err)
+			}
+			http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
+			return
+		}
+	} else {
+		_ = h.users.UpdateOidcProfile(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole)
 	}
 	user.LastLogin = &now
 	user.AvatarURL = strPtr(userInfo.Picture)

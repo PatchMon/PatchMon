@@ -130,11 +130,34 @@ func (d *cimdDialer) client() *http.Client {
 func isMetadataClientID(id string) bool { return strings.HasPrefix(id, "https://") }
 
 func (c Config) trustsMetadataURL(raw string) bool {
-	u, ok := parseMetadataURL(raw)
-	return ok && slices.Contains(c.CIMDTrustedHosts, u.Host)
+	if _, ok := parseMetadataURL(raw); !ok {
+		return false
+	}
+	for _, prefix := range c.CIMDTrustedPrefixes {
+		if strings.HasPrefix(raw, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func validMetadataPrefix(prefix string) bool {
+	if !strings.HasSuffix(prefix, "/") {
+		return false
+	}
+	u, ok := parseURLParts(prefix)
+	return ok && strings.HasPrefix(u.Path, "/")
 }
 
 func parseMetadataURL(raw string) (*url.URL, bool) {
+	u, ok := parseURLParts(raw)
+	if !ok || u.Path == "" || u.Path == "/" || !strings.HasPrefix(u.Path, "/") {
+		return nil, false
+	}
+	return u, true
+}
+
+func parseURLParts(raw string) (*url.URL, bool) {
 	if len(raw) > cimdMaxIDLen || !strings.HasPrefix(raw, "https://") || strings.ContainsAny(raw, "#?%\\") {
 		return nil, false
 	}
@@ -147,10 +170,7 @@ func parseMetadataURL(raw string) (*url.URL, bool) {
 	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Port() != "" || strings.Contains(u.Host, ":") || !validHostname(u.Host) {
 		return nil, false
 	}
-	if u.Path == "" || u.Path == "/" || !strings.HasPrefix(u.Path, "/") {
-		return nil, false
-	}
-	for _, segment := range strings.Split(u.Path[1:], "/") {
+	for _, segment := range strings.Split(strings.TrimPrefix(u.Path, "/"), "/") {
 		if segment == "." || segment == ".." {
 			return nil, false
 		}

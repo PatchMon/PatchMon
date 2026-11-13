@@ -109,12 +109,12 @@ func TestUpdateKeepingAdminRefusesLastActiveAdministrator(t *testing.T) {
 
 	demoted := *super
 	demoted.Role = "admin"
-	if err := s.UpdateKeepingAdmin(ctx, &demoted); !errors.Is(err, ErrLastSuperadmin) {
+	if err := s.UpdateKeepingAdmin(ctx, &demoted, "", ""); !errors.Is(err, ErrLastSuperadmin) {
 		t.Fatalf("demote last superadmin: err = %v, want ErrLastSuperadmin", err)
 	}
 	off := *super
 	off.IsActive = false
-	if err := s.UpdateKeepingAdmin(ctx, &off); !errors.Is(err, ErrLastSuperadmin) {
+	if err := s.UpdateKeepingAdmin(ctx, &off, "", ""); !errors.Is(err, ErrLastSuperadmin) {
 		t.Fatalf("deactivate last superadmin: err = %v, want ErrLastSuperadmin", err)
 	}
 	got, err := s.GetByID(ctx, super.ID)
@@ -124,7 +124,7 @@ func TestUpdateKeepingAdminRefusesLastActiveAdministrator(t *testing.T) {
 
 	adminOff := *admin
 	adminOff.IsActive = false
-	if err := s.UpdateKeepingAdmin(ctx, &adminOff); err != nil {
+	if err := s.UpdateKeepingAdmin(ctx, &adminOff, "", ""); err != nil {
 		t.Fatalf("deactivate admin while a superadmin remains: %v", err)
 	}
 }
@@ -136,7 +136,7 @@ func TestUpdateKeepingAdminRefusesLastAdminWithoutSuperadmin(t *testing.T) {
 	admin := seedUser(t, s, "admin", true)
 	demoted := *admin
 	demoted.Role = "user"
-	if err := s.UpdateKeepingAdmin(ctx, &demoted); !errors.Is(err, ErrLastAdmin) {
+	if err := s.UpdateKeepingAdmin(ctx, &demoted, "", ""); !errors.Is(err, ErrLastAdmin) {
 		t.Fatalf("err = %v, want ErrLastAdmin", err)
 	}
 }
@@ -151,22 +151,22 @@ func TestUpdateKeepingAdminAllowsUpdatesThatRemoveNoAdministrator(t *testing.T) 
 
 	renamed := *member
 	renamed.Username = "renamed" + uuid.New().String()[:8]
-	if err := s.UpdateKeepingAdmin(ctx, &renamed); err != nil {
+	if err := s.UpdateKeepingAdmin(ctx, &renamed, "", ""); err != nil {
 		t.Fatalf("rename with no administrators: %v", err)
 	}
 	off := *other
 	off.IsActive = false
-	if err := s.UpdateKeepingAdmin(ctx, &off); err != nil {
+	if err := s.UpdateKeepingAdmin(ctx, &off, "", ""); err != nil {
 		t.Fatalf("deactivate ordinary user with no administrators: %v", err)
 	}
 	dormantRenamed := *dormant
 	dormantRenamed.Username = "dormant" + uuid.New().String()[:8]
-	if err := s.UpdateKeepingAdmin(ctx, &dormantRenamed); err != nil {
+	if err := s.UpdateKeepingAdmin(ctx, &dormantRenamed, "", ""); err != nil {
 		t.Fatalf("rename inactive superadmin: %v", err)
 	}
 	dormantDemoted := dormantRenamed
 	dormantDemoted.Role = "user"
-	if err := s.UpdateKeepingAdmin(ctx, &dormantDemoted); err != nil {
+	if err := s.UpdateKeepingAdmin(ctx, &dormantDemoted, "", ""); err != nil {
 		t.Fatalf("demote inactive superadmin: %v", err)
 	}
 }
@@ -175,7 +175,7 @@ func TestUpdateKeepingAdminMissingUser(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	s := NewUsersStore(d)
 	ghost := &models.User{ID: uuid.New().String(), Username: "ghost", Email: "ghost@example.com", Role: "user", IsActive: true}
-	if err := s.UpdateKeepingAdmin(context.Background(), ghost); !errors.Is(err, pgx.ErrNoRows) {
+	if err := s.UpdateKeepingAdmin(context.Background(), ghost, "", ""); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("err = %v, want pgx.ErrNoRows", err)
 	}
 }
@@ -220,7 +220,7 @@ func TestConcurrentDeactivationKeepsOneSuperadmin(t *testing.T) {
 		go func(i int, u models.User) {
 			defer wg.Done()
 			u.IsActive = false
-			errs[i] = s.UpdateKeepingAdmin(ctx, &u)
+			errs[i] = s.UpdateKeepingAdmin(ctx, &u, "", "")
 		}(i, *u)
 	}
 	wg.Wait()

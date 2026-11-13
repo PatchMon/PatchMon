@@ -177,7 +177,14 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 		return nil, false
 	}
 	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
-	if err != nil || run == nil {
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("agent patch run lookup failed", "patch_run_id", patchRunID, "error", err)
+		}
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
+		return nil, false
+	}
+	if run == nil {
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Patch run not found"})
 		return nil, false
 	}

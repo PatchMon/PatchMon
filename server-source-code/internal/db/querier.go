@@ -224,6 +224,7 @@ type Querier interface {
 	DeleteNotificationDestination(ctx context.Context, id string) error
 	DeleteNotificationRoute(ctx context.Context, id string) error
 	DeleteOldMCPOAuthActivity(ctx context.Context) error
+	DeleteOldMCPPatchRequests(ctx context.Context) error
 	// Retention sweep target, deliberately batched. Steady state deletes a day's
 	// worth of rows, but the FIRST sweep after upgrading an existing install has
 	// to clear the entire pre-2.0.3 update_history backlog, which was never pruned
@@ -532,7 +533,6 @@ type Querier interface {
 	InsertMCPAdminClient(ctx context.Context, arg InsertMCPAdminClientParams) (int64, error)
 	InsertMCPOAuthActivity(ctx context.Context, arg InsertMCPOAuthActivityParams) error
 	InsertMCPOAuthAudit(ctx context.Context, arg InsertMCPOAuthAuditParams) error
-	InsertMCPOAuthClient(ctx context.Context, arg InsertMCPOAuthClientParams) (int64, error)
 	InsertMCPOAuthConsent(ctx context.Context, arg InsertMCPOAuthConsentParams) error
 	InsertMCPOAuthGrant(ctx context.Context, arg InsertMCPOAuthGrantParams) error
 	InsertMCPOAuthSession(ctx context.Context, arg InsertMCPOAuthSessionParams) error
@@ -594,12 +594,8 @@ type Querier interface {
 	ListMCPHostPackages(ctx context.Context, arg ListMCPHostPackagesParams) ([]ListMCPHostPackagesRow, error)
 	ListMCPHostRepositories(ctx context.Context, arg ListMCPHostRepositoriesParams) ([]ListMCPHostRepositoriesRow, error)
 	ListMCPHosts(ctx context.Context, arg ListMCPHostsParams) ([]ListMCPHostsRow, error)
-	ListMCPOAuthActivity(ctx context.Context) ([]ListMCPOAuthActivityRow, error)
 	ListMCPOAuthActivityNamed(ctx context.Context) ([]ListMCPOAuthActivityNamedRow, error)
 	ListMCPOAuthAudit(ctx context.Context) ([]ListMCPOAuthAuditRow, error)
-	ListMCPOAuthClients(ctx context.Context) ([]ListMCPOAuthClientsRow, error)
-	ListMCPOAuthUserGrants(ctx context.Context, userID string) ([]ListMCPOAuthUserGrantsRow, error)
-	ListMCPPatchRequestActivity(ctx context.Context) ([]ListMCPPatchRequestActivityRow, error)
 	ListMCPPatchRequestsNamed(ctx context.Context) ([]ListMCPPatchRequestsNamedRow, error)
 	ListMCPUserConnections(ctx context.Context, userID string) ([]ListMCPUserConnectionsRow, error)
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
@@ -655,6 +651,8 @@ type Querier interface {
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
+	LockMCPConsentSession(ctx context.Context, arg LockMCPConsentSessionParams) (string, error)
+	LockMCPConsentUser(ctx context.Context, id string) (string, error)
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
@@ -703,9 +701,7 @@ type Querier interface {
 	RevokeMCPOAuthClientGrants(ctx context.Context, clientID string) (int64, error)
 	RevokeMCPOAuthGrant(ctx context.Context, id string) error
 	RevokeMCPOAuthGrantForUser(ctx context.Context, arg RevokeMCPOAuthGrantForUserParams) (int64, error)
-	RevokeMCPOAuthGrantsForClient(ctx context.Context, clientID string) error
 	RevokeMCPOAuthGrantsForUser(ctx context.Context, userID string) (int64, error)
-	RevokeMCPOAuthUserGrant(ctx context.Context, arg RevokeMCPOAuthUserGrantParams) (int64, error)
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
@@ -716,7 +712,6 @@ type Querier interface {
 	SetHostLicenseRefused(ctx context.Context, arg SetHostLicenseRefusedParams) error
 	SetHostPatchRebootPending(ctx context.Context, arg SetHostPatchRebootPendingParams) error
 	SetMCPAdminClientEnabled(ctx context.Context, arg SetMCPAdminClientEnabledParams) (int64, error)
-	SetMCPOAuthClientEnabled(ctx context.Context, arg SetMCPOAuthClientEnabledParams) (int64, error)
 	SetMCPOAuthGrantAccessExpiry(ctx context.Context, arg SetMCPOAuthGrantAccessExpiryParams) error
 	SetNewsletterSubscribed(ctx context.Context, id string) error
 	SetPatchRunPolicySnapshot(ctx context.Context, arg SetPatchRunPolicySnapshotParams) error

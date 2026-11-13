@@ -28,6 +28,7 @@ type Server struct {
 	log      *slog.Logger
 	gate     gateState
 	cimd     *cimdDialer
+	purges   purgeThrottle
 }
 
 func New(c Config, db database.DBProvider, log *slog.Logger) (*Server, error) {
@@ -68,7 +69,7 @@ func fail(w http.ResponseWriter, status int, message string) {
 }
 func (s *Server) Metadata(w http.ResponseWriter, r *http.Request) {
 	issuer := s.issuer(r.Context())
-	writeJSON(w, 200, map[string]any{"issuer": issuer, "authorization_response_iss_parameter_supported": true, "authorization_endpoint": issuer + "/oauth/authorize", "token_endpoint": issuer + "/oauth/token", "revocation_endpoint": issuer + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": scopes, "client_id_metadata_document_supported": len(s.config.CIMDTrustedHosts) > 0})
+	writeJSON(w, 200, map[string]any{"issuer": issuer, "authorization_response_iss_parameter_supported": true, "authorization_endpoint": issuer + "/oauth/authorize", "token_endpoint": issuer + "/oauth/token", "revocation_endpoint": issuer + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": scopes, "client_id_metadata_document_supported": len(s.config.CIMDTrustedPrefixes) > 0})
 }
 func (s *Server) ResourceMetadata(w http.ResponseWriter, r *http.Request) {
 	issuer := s.issuer(r.Context())

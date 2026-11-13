@@ -1,0 +1,92 @@
+package store
+
+import (
+	"context"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+)
+
+// AccessRevocation lists what a security change revokes in its own transaction.
+type AccessRevocation struct {
+	Sessions       bool
+	KeepSessionID  string
+	TrustedDevices bool
+	MCP            MCPAuditEntry
+}
+
+func (s *UsersStore) revoking(ctx context.Context, userID string, a AccessRevocation, change func(*db.Queries) error) error {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := d.Queries.WithTx(tx)
+	if change != nil {
+		if err := change(q); err != nil {
+			return err
+		}
+	}
+	if a.TrustedDevices {
+		if err := q.RevokeAllTrustedDevicesForUser(ctx, userID); err != nil {
+			return err
+		}
+	}
+	if a.Sessions {
+		if a.KeepSessionID != "" {
+			err = q.RevokeAllSessionsForUserExcept(ctx, db.RevokeAllSessionsForUserExceptParams{UserID: userID, ID: a.KeepSessionID})
+		} else {
+			err = q.RevokeAllSessionsForUser(ctx, userID)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	a.MCP.UserID = userID
+	if _, err := revokeUserMCPGrantsTx(ctx, q, a.MCP); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// RevokeAccess applies a revocation on its own.
+func (s *UsersStore) RevokeAccess(ctx context.Context, userID string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, nil)
+}
+
+// UpdatePasswordRevoking is UpdatePassword plus a revocation in one transaction.
+func (s *UsersStore) UpdatePasswordRevoking(ctx context.Context, userID, hash string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		return q.UpdatePassword(ctx, db.UpdatePasswordParams{PasswordHash: &hash, ID: userID})
+	})
+}
+
+// UpdateTfaEnabledRevoking is UpdateTfaEnabled plus a revocation in one transaction.
+func (s *UsersStore) UpdateTfaEnabledRevoking(ctx context.Context, userID string, backupCodesJSON *string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		return q.UpdateTfaEnabled(ctx, db.UpdateTfaEnabledParams{ID: userID, TfaEnabled: true, TfaBackupCodes: backupCodesJSON})
+	})
+}
+
+// UpdateTfaBackupCodesRevoking is UpdateTfaBackupCodes plus a revocation in one transaction.
+func (s *UsersStore) UpdateTfaBackupCodesRevoking(ctx context.Context, userID string, backupCodesJSON *string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		return q.UpdateTfaBackupCodes(ctx, db.UpdateTfaBackupCodesParams{ID: userID, TfaBackupCodes: backupCodesJSON})
+	})
+}
+
+// DisableTfaRevoking is DisableTfa plus a revocation in one transaction.
+func (s *UsersStore) DisableTfaRevoking(ctx context.Context, userID string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		return q.DisableTfa(ctx, userID)
+	})
+}
+
+// UpdateOidcProfileRevoking is UpdateOidcProfile plus a revocation in one transaction.
+func (s *UsersStore) UpdateOidcProfileRevoking(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string, role string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		return q.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{ID: userID, LastLogin: pgtime.From(lastLogin), AvatarUrl: avatarURL, FirstName: firstName, LastName: lastName, Role: role})
+	})
+}

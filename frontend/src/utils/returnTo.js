@@ -1,7 +1,9 @@
 const PREFIX = "/oauth/authorize?";
+const MAX_LENGTH = 4096;
 
 export const safeReturnTo = (value) => {
 	if (typeof value !== "string" || !value.startsWith(PREFIX)) return null;
+	if (value.length > MAX_LENGTH) return null;
 	if (value.includes("\\")) return null;
 	for (let i = 0; i < value.length; i++) {
 		const code = value.charCodeAt(i);

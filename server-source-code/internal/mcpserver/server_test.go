@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -32,10 +33,11 @@ import (
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 type fixture struct {
-	t    *testing.T
-	s    *Server
-	db   *database.DB
-	user string
+	t       *testing.T
+	s       *Server
+	db      *database.DB
+	user    string
+	session string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -45,12 +47,20 @@ func newFixture(t *testing.T) *fixture {
 	if err := store.NewUsersStore(d).Create(context.Background(), u); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Issuer: "http://localhost:3000", Secret: []byte(strings.Repeat("s", 32)), Clients: []Client{{ID: "test", Name: "Test app", RedirectURIs: []string{"http://127.0.0.1:8089/callback"}}}, CIMDTrustedHosts: []string{"example.com"}}, d, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := New(Config{Issuer: "http://localhost:3000", Secret: []byte(strings.Repeat("s", 32)), Clients: []Client{{ID: "test", Name: "Test app", RedirectURIs: []string{"http://127.0.0.1:8089/callback"}}}, CIMDTrustedPrefixes: []string{"https://example.com/"}}, d, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	setSettings(t, d, true, true)
-	return &fixture{t, s, d, u.ID}
+	return &fixture{t: t, s: s, db: d, user: u.ID, session: newSession(t, d, u.ID)}
+}
+func newSession(t *testing.T, d *database.DB, userID string) string {
+	t.Helper()
+	sess, err := store.NewSessionsStore(d).Create(context.Background(), userID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess.ID
 }
 func setSettings(t *testing.T, d *database.DB, enabled, patchingWrite bool) {
 	t.Helper()
@@ -68,7 +78,7 @@ func (f *fixture) browser(method, path string, form url.Values) *httptest.Respon
 	req.Header.Set("Origin", f.s.config.Issuer)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	ctx := context.WithValue(req.Context(), middleware.UserIDKey, f.user)
-	ctx = context.WithValue(ctx, middleware.SessionIDKey, "test-session")
+	ctx = context.WithValue(ctx, middleware.SessionIDKey, f.session)
 	out := httptest.NewRecorder()
 	f.s.Authorize(out, req.WithContext(ctx))
 	return out
@@ -288,7 +298,7 @@ func TestConsentBindingAndDenial(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", "https://other.invalid")
 	ctx := context.WithValue(req.Context(), middleware.UserIDKey, f.user)
-	ctx = context.WithValue(ctx, middleware.SessionIDKey, "test-session")
+	ctx = context.WithValue(ctx, middleware.SessionIDKey, f.session)
 	out = httptest.NewRecorder()
 	f.s.Authorize(out, req.WithContext(ctx))
 	if out.Code != 403 {
@@ -443,7 +453,7 @@ func TestBrowserConsentOriginPolicy(t *testing.T) {
 	req.Header.Set("Origin", "null")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	ctx := context.WithValue(req.Context(), middleware.UserIDKey, f.user)
-	ctx = context.WithValue(ctx, middleware.SessionIDKey, "test-session")
+	ctx = context.WithValue(ctx, middleware.SessionIDKey, f.session)
 	out = httptest.NewRecorder()
 	f.s.Authorize(out, req.WithContext(ctx))
 	if out.Code != 403 {
