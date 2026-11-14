@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -308,20 +309,25 @@ func TestSSOFallbackLoginRaisesEvent(t *testing.T) {
 	}
 }
 
+// fillSlots takes every free slot of s for host and returns a func that gives them back.
+func fillSlots(s *eventSlots, host string) func() {
+	n := 0
+	for s.acquire(host) {
+		n++
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for i := 0; i < n; i++ {
+				s.release(host)
+			}
+		})
+	}
+}
+
 func TestEmitEventAsyncDropsWhenFull(t *testing.T) {
 	f := newSSOFallbackFixture(t, 1000)
-	for i := 0; i < cap(pendingAuthEvents); i++ {
-		pendingAuthEvents <- struct{}{}
-	}
-	drained := false
-	drain := func() {
-		if !drained {
-			for i := 0; i < cap(pendingAuthEvents); i++ {
-				<-pendingAuthEvents
-			}
-			drained = true
-		}
-	}
+	drain := fillSlots(pendingAuthEvents, "")
 	t.Cleanup(drain)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
@@ -341,24 +347,17 @@ func TestEmitEventAsyncDropsWhenFull(t *testing.T) {
 		t.Fatalf("got %q once slots were free", ev.Type)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for len(pendingAuthEvents) != 0 && time.Now().Before(deadline) {
+	for pendingAuthEvents.pending("") != 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if n := len(pendingAuthEvents); n != 0 {
+	if n := pendingAuthEvents.pending(""); n != 0 {
 		t.Fatalf("%d event slots were never released", n)
 	}
 }
 
 func TestSSOFallbackEventsSurviveAFullEventPool(t *testing.T) {
 	f := newSSOFallbackFixture(t, 1000)
-	for i := 0; i < cap(pendingAuthEvents); i++ {
-		pendingAuthEvents <- struct{}{}
-	}
-	t.Cleanup(func() {
-		for i := 0; i < cap(pendingAuthEvents); i++ {
-			<-pendingAuthEvents
-		}
-	})
+	t.Cleanup(fillSlots(pendingAuthEvents, ""))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
 	for _, typ := range []string{"sso_fallback_login", "sso_fallback_refused"} {
@@ -369,6 +368,66 @@ func TestSSOFallbackEventsSurviveAFullEventPool(t *testing.T) {
 	}
 	if strings.Contains(f.logs.String(), "notification event dropped") {
 		t.Fatalf("a fallback event was dropped:\n%s", f.logs.String())
+	}
+}
+
+func TestEventSlotsAreSharedOutPerContext(t *testing.T) {
+	f := newSSOFallbackFixture(t, 1000)
+	hang := make(chan struct{})
+	var stuck sync.WaitGroup
+	f.h.emitEvent = func(_ context.Context, _ *database.DB, host string, ev notifications.Event) {
+		if host == "stuck.example.com" {
+			defer stuck.Done()
+			<-hang
+			return
+		}
+		f.events <- ev
+	}
+	t.Cleanup(func() { close(hang); stuck.Wait() })
+	from := func(host string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+		return req.WithContext(hostctx.WithEntry(req.Context(), &hostctx.Entry{ID: host, Host: host}))
+	}
+	types := []string{"user_login_failed", "sso_fallback_login", auditEventOidcRoleSyncRefused}
+	for _, typ := range types {
+		for i := 0; i < 2000; i++ {
+			stuck.Add(1)
+			before := strings.Count(f.logs.String(), "notification event dropped")
+			f.h.emitEventAsync(from("stuck.example.com"), notifications.Event{Type: typ})
+			if strings.Count(f.logs.String(), "notification event dropped") > before {
+				stuck.Done()
+				break
+			}
+		}
+	}
+	for _, typ := range types {
+		f.h.emitEventAsync(from("healthy.example.com"), notifications.Event{Type: typ})
+		if ev := f.nextEvent(t); ev.Type != typ {
+			t.Fatalf("got %q while another context's webhook hung, want %q", ev.Type, typ)
+		}
+	}
+}
+
+func TestEventSlotsCeiling(t *testing.T) {
+	t.Parallel()
+	s := newEventSlots(2, 3)
+	for i, want := range []bool{true, true, false} {
+		if got := s.acquire("a"); got != want {
+			t.Fatalf("acquire %d for one context: %v, want %v", i+1, got, want)
+		}
+	}
+	if !s.acquire("b") || s.acquire("c") {
+		t.Fatal("process-wide ceiling of 3 not applied")
+	}
+	s.release("a")
+	if !s.acquire("c") {
+		t.Fatal("released slot not reusable")
+	}
+	s.release("a")
+	s.release("b")
+	s.release("c")
+	if s.n != 0 || len(s.used) != 0 {
+		t.Fatalf("slots leaked: n=%d used=%v", s.n, s.used)
 	}
 }
 

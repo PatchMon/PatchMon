@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"log/slog"
@@ -941,15 +942,15 @@ func truncateForLog(s string, max int) string {
 
 // pendingAuthEvents bounds the background goroutines sign-in events can hold,
 // so a spray of failures cannot pile them up behind a slow database.
-var pendingAuthEvents = make(chan struct{}, 64)
+var pendingAuthEvents = newEventSlots(64, 1024)
 
 // pendingSSOFallbackEvents is reserved so a spray of failed logins cannot crowd
 // out the outage-fallback alerts.
-var pendingSSOFallbackEvents = make(chan struct{}, 8)
+var pendingSSOFallbackEvents = newEventSlots(8, 128)
 
-var pendingRoleSyncEvents = make(chan struct{}, 8)
+var pendingRoleSyncEvents = newEventSlots(8, 128)
 
-func eventSlots(eventType string) chan struct{} {
+func slotsFor(eventType string) *eventSlots {
 	if strings.HasPrefix(eventType, "sso_fallback_") {
 		return pendingSSOFallbackEvents
 	}
@@ -957,6 +958,46 @@ func eventSlots(eventType string) chan struct{} {
 		return pendingRoleSyncEvents
 	}
 	return pendingAuthEvents
+}
+
+// eventSlots caps pending events per context host, so a context whose webhook never answers
+// cannot take another context's share, under a process-wide ceiling.
+type eventSlots struct {
+	mu      sync.Mutex
+	perHost int
+	total   int
+	n       int
+	used    map[string]int
+}
+
+func newEventSlots(perHost, total int) *eventSlots {
+	return &eventSlots{perHost: perHost, total: total, used: map[string]int{}}
+}
+
+func (s *eventSlots) acquire(host string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n >= s.total || s.used[host] >= s.perHost {
+		return false
+	}
+	s.n++
+	s.used[host]++
+	return true
+}
+
+func (s *eventSlots) release(host string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n--
+	if s.used[host]--; s.used[host] <= 0 {
+		delete(s.used, host)
+	}
+}
+
+func (s *eventSlots) pending(host string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.used[host]
 }
 
 // emitEventAsync sends a notification event without making the caller wait on
@@ -973,19 +1014,17 @@ func (h *AuthHandler) emitEventAsync(r *http.Request, ev notifications.Event) {
 	if d == nil {
 		return
 	}
-	slots := eventSlots(ev.Type)
-	select {
-	case slots <- struct{}{}:
-	default:
+	slots := slotsFor(ev.Type)
+	host := hostctx.TenantHostKey(r.Context())
+	if !slots.acquire(host) {
 		if h.log != nil {
-			h.log.Warn("notification event dropped: too many pending", "event_type", ev.Type)
+			h.log.Warn("notification event dropped: too many pending", "event_type", ev.Type, "host", host)
 		}
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	host := hostctx.TenantHostKey(r.Context())
 	go func() {
-		defer func() { <-slots }()
+		defer slots.release(host)
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		emit(ctx, d, host, ev)
