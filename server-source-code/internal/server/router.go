@@ -425,7 +425,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/refresh", authHandler.Refresh)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/setup-admin", authHandler.SetupAdmin)
 		// Reachable with an expired access token: Logout falls back to the refresh_token cookie.
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral), middleware.OptionalAuth(cfg)).Post("/auth/logout", authHandler.Logout)
+		r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral), middleware.OptionalAuth(cfg)).Post("/auth/logout", authHandler.Logout)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/signup", authHandler.Signup)
 		if oidcHandler != nil {
 			r.Get("/auth/oidc/config", oidcHandler.Config)

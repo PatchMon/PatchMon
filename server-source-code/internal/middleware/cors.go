@@ -114,6 +114,16 @@ func CORSAllowsHost(r *http.Request, hostPort string) bool {
 	return set.allowsDirect(hostPort)
 }
 
+// corsListsOrigin reports whether origin is listed by name in the CORS origins the request was checked against.
+func corsListsOrigin(r *http.Request, origin string) bool {
+	set, ok := r.Context().Value(corsOriginSetKey{}).(originSet)
+	if !ok {
+		return false
+	}
+	o := ParseOrigins(origin)
+	return len(o) == 1 && o[0] != "*" && slices.Contains(set.origins, o[0])
+}
+
 func rejectHost(w http.ResponseWriter, reflectOrigin, msg, code string) {
 	if reflectOrigin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", reflectOrigin)
