@@ -411,7 +411,7 @@ Opt-in anonymous telemetry. PatchMon sends a small heartbeat (server version, nu
 
 Shows which edition this server runs, the licence status, its limits and usage, and which modules are on. From here you add, renew or remove a PatchMon PRO licence.
 
-**What Community includes.** Without a licence PatchMon runs as **Community**: monitoring, patching and patch policies, compliance scanning, Docker, the SSH terminal and AI assist, alerts and notifications, custom roles, branding, SSO, reports, the API and integrations. Community has no host limit.
+**What Community includes.** Without a licence PatchMon runs as **Community**: monitoring, patching and patch policies, compliance scanning, Docker, the SSH terminal and AI assist, AI assistant access (MCP), alerts and notifications, custom roles, branding, SSO, reports, the API and integrations. Community has no host limit.
 
 **PRO modules.** The **macOS agent**, **CVE scanning** and **MSP mode** come only from a licence that includes them. Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it. PatchMon does not start patch runs, including queued and scheduled ones, on a host whose last report or check-in the licence refused.
 
