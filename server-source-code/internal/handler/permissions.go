@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -164,29 +165,30 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanRebootHosts:          boolVal(req.CanRebootHosts),
 		CanManagePolicies:       boolVal(req.CanManagePolicies),
 	}
-	if req.CanManageApprovalRules != nil {
-		p.CanManageApprovalRules = *req.CanManageApprovalRules
-	} else if cur, err := h.permissions.GetByRole(r.Context(), role); err == nil && cur != nil {
-		p.CanManageApprovalRules = cur.CanManageApprovalRules
-	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if !roleCovers(r.Context(), h.permissions, callerRole, role) {
-		Error(w, http.StatusForbidden, "Cannot modify a role that holds permissions you do not have")
-		return
-	}
-	if callerRole != "superadmin" {
-		caller, err := h.permissions.GetByRole(r.Context(), callerRole)
-		if err != nil || caller == nil {
-			Error(w, http.StatusForbidden, "Insufficient permissions")
-			return
+	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	err := h.permissions.UpsertRoleChecked(r.Context(), store.CallerExpect{ID: callerID, Role: callerRole}, p, func(rc store.RoleEditCheck) error {
+		if req.CanManageApprovalRules != nil {
+			p.CanManageApprovalRules = *req.CanManageApprovalRules
+		} else if rc.Current != nil {
+			p.CanManageApprovalRules = rc.Current.CanManageApprovalRules
 		}
-		if missing := missingPermissions(caller, p); len(missing) > 0 {
-			Error(w, http.StatusForbidden, "You cannot grant permissions you do not hold: "+strings.Join(missing, ", "))
-			return
+		if rc.Caller == nil {
+			return nil
 		}
-	}
-	if err := h.permissions.UpsertRole(r.Context(), p); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update role permissions")
+		if !rc.Caller.CanManageSettings {
+			return roleRefusal("Insufficient permissions")
+		}
+		if rc.Current != nil && len(missingPermissions(rc.Caller, rc.Current)) > 0 {
+			return roleRefusal("Cannot modify a role that holds permissions you do not have")
+		}
+		if missing := missingPermissions(rc.Caller, p); len(missing) > 0 {
+			return roleRefusal("You cannot grant permissions you do not hold: " + strings.Join(missing, ", "))
+		}
+		return nil
+	})
+	if err != nil {
+		h.writeRoleError(w, err, "Failed to update role permissions")
 		return
 	}
 	if !p.CanUseRemoteAccess {
@@ -238,20 +240,47 @@ func (h *PermissionsHandler) DeleteRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if !roleCovers(r.Context(), h.permissions, callerRole, role) {
-		Error(w, http.StatusForbidden, "Cannot delete a role that holds permissions you do not have")
-		return
-	}
-	count, _ := h.permissions.CountUsersByRole(r.Context(), role)
-	if count > 0 {
+	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	err := h.permissions.DeleteRoleChecked(r.Context(), store.CallerExpect{ID: callerID, Role: callerRole}, role, func(rc store.RoleEditCheck) error {
+		if rc.Caller == nil {
+			return nil
+		}
+		if !rc.Caller.CanManageSettings {
+			return roleRefusal("Insufficient permissions")
+		}
+		if rc.Current != nil && len(missingPermissions(rc.Caller, rc.Current)) > 0 {
+			return roleRefusal("Cannot delete a role that holds permissions you do not have")
+		}
+		return nil
+	})
+	if errors.Is(err, store.ErrRoleInUse) {
 		Error(w, http.StatusBadRequest, "Cannot delete role: users are assigned to it")
 		return
 	}
-	if err := h.permissions.DeleteRole(r.Context(), role); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to delete role")
+	if err != nil {
+		h.writeRoleError(w, err, "Failed to delete role")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]string{"message": "Role deleted successfully"})
+}
+
+type roleRefusal string
+
+func (e roleRefusal) Error() string { return string(e) }
+
+func (h *PermissionsHandler) writeRoleError(w http.ResponseWriter, err error, msg string) {
+	var refusal roleRefusal
+	switch {
+	case errors.As(err, &refusal):
+		Error(w, http.StatusForbidden, string(refusal))
+	case errors.Is(err, store.ErrCallerChanged):
+		Error(w, http.StatusConflict, "Your role or permissions changed; reload and try again")
+	default:
+		if h.log != nil {
+			h.log.Error("role write failed", "error", err)
+		}
+		Error(w, http.StatusInternalServerError, msg)
+	}
 }
 
 func roleToResponse(p *models.RolePermission) map[string]interface{} {

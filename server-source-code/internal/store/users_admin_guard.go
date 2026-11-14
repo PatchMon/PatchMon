@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
@@ -417,7 +418,11 @@ func isAdminRole(role string) bool {
 }
 
 func (s *UsersStore) inAdminTx(ctx context.Context, fn func(*db.Queries) error) error {
-	d := s.db.DB(ctx)
+	return adminTx(ctx, s.db, fn)
+}
+
+func adminTx(ctx context.Context, p database.DBProvider, fn func(*db.Queries) error) error {
+	d := p.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
 		return err

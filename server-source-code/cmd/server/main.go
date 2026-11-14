@@ -201,9 +201,7 @@ func main() {
 	warnIfSSGContentUnusable(cfg.SSGContentDir, slog)
 
 	schedDB := &hostctx.DBResolver{Default: db}
-	schedPatching := handler.NewPatchingHandler(store.NewPatchRunsStore(schedDB), store.NewPatchPoliciesStore(schedDB),
-		store.NewPatchPolicyAssignmentsStore(schedDB), store.NewPatchPolicyExclusionsStore(schedDB), store.NewHostsStore(schedDB),
-		store.NewSettingsStore(schedDB), cfg, queueClient, queueInspector, notifyEmit, slog)
+	schedPatching := handler.NewSchedulerPatchingHandler(schedDB, cfg, queueClient, queueInspector, notifyEmit, slog)
 	rebootsCheck := handler.RebootsEnabledCheck(store.NewSettingsStore(schedDB))
 	rebootsEnabled := handler.RebootsEnabledFunc(store.NewSettingsStore(schedDB))
 	policySweep := func(ctx context.Context, d *database.DB, contextHost, onlyHost string) error {

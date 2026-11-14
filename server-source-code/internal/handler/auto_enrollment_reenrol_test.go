@@ -375,7 +375,7 @@ func TestEnroll_ReissueKeepsHostGroups(t *testing.T) {
 		t.Fatalf("first enrol: %d %v", code, out)
 	}
 	hostID := hostField(out, "id")
-	if err := f.hosts.SetHostGroups(ctx, hostID, []string{groupB}); err != nil {
+	if err := f.hosts.SetHostGroupsChecked(ctx, []string{hostID}, []string{groupB}, nil); err != nil {
 		t.Fatal(err)
 	}
 

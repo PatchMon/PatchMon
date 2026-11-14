@@ -266,7 +266,7 @@ func TestRemovingRemoteAccessFromARoleClosesItsUsersTerminals(t *testing.T) {
 
 	update := func(body string) {
 		t.Helper()
-		req := roleRequest(http.MethodPut, role, "superadmin", body)
+		req := roleCallerRequest(t, d, http.MethodPut, role, "superadmin", body)
 		w := httptest.NewRecorder()
 		ph.UpdateRole(w, req.WithContext(hostctx.WithEntry(req.Context(), &hostctx.Entry{ID: "ctx-a", Host: "a.example"})))
 		if w.Code != http.StatusOK {

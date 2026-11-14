@@ -676,6 +676,22 @@ type CreateRunOpts struct {
 	Requester *string
 	// Audit, for ApproveAndCreateRun, is written in the same transaction as the approval.
 	Audit *AuditEntry
+	// ApprovalRecheck runs in the insert's transaction while policy writes are held off, and refuses
+	// the run (normally with ErrApprovalRuleChanged) if the approval rule it was decided on has changed.
+	ApprovalRecheck func(ctx context.Context, q *db.Queries) error
+}
+
+// ErrApprovalRuleChanged means the host's approval rule changed while the run was being created or approved.
+var ErrApprovalRuleChanged = errors.New("host approval rule changed")
+
+func recheckApproval(ctx context.Context, tx pgx.Tx, q *db.Queries, opts *CreateRunOpts) error {
+	if opts == nil || opts.ApprovalRecheck == nil {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtext('policies_write'))"); err != nil {
+		return err
+	}
+	return opts.ApprovalRecheck(ctx, q)
 }
 
 // Reasons a run's options were not sent to the agent.
@@ -806,7 +822,7 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		return "", err
 	}
 	d := s.db.DB(ctx)
-	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil) {
+	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil) {
 		if err := d.Queries.CreatePatchRun(ctx, params); err != nil {
 			return params.ID, mapActiveRunConflict(err)
 		}
@@ -820,6 +836,9 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 	}()
 	q := d.Queries.WithTx(tx)
+	if err := recheckApproval(ctx, tx, q, opts); err != nil {
+		return params.ID, err
+	}
 	if opts.PolicyClaim != nil {
 		if err := lockPolicyClaim(ctx, q, opts.PolicyClaim, hostID, params.ID); err != nil {
 			return params.ID, err
@@ -859,6 +878,9 @@ func (s *PatchRunsStore) ApproveAndCreateRun(ctx context.Context, validationRunI
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 	}()
 	q := d.Queries.WithTx(tx)
+	if err := recheckApproval(ctx, tx, q, &runOpts); err != nil {
+		return err
+	}
 	n, err := q.MarkValidationApproved(ctx, db.MarkValidationApprovedParams{
 		ID:               validationRunID,
 		ApprovedByUserID: approvedByUserID,

@@ -184,12 +184,6 @@ func (s *UsersStore) UpdateOidcProvider(ctx context.Context, userID, oidcProvide
 	return d.Queries.UpdateUserOidcProvider(ctx, db.UpdateUserOidcProviderParams{ID: userID, OidcProvider: &oidcProvider})
 }
 
-// ClearOidcLink removes a user's OIDC subject binding.
-func (s *UsersStore) ClearOidcLink(ctx context.Context, userID string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.ClearUserOidcLink(ctx, userID)
-}
-
 // List returns all users (for admin).
 func (s *UsersStore) List(ctx context.Context, limit, offset int) ([]models.User, error) {
 	d := s.db.DB(ctx)
@@ -251,12 +245,6 @@ func userParams(u *models.User) db.CreateUserParams {
 		ThemePreference: u.ThemePreference,
 		ColorTheme:      u.ColorTheme,
 	}
-}
-
-// UpdatePassword updates a user's password hash.
-func (s *UsersStore) UpdatePassword(ctx context.Context, userID, hash string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdatePassword(ctx, db.UpdatePasswordParams{PasswordHash: &hash, ID: userID})
 }
 
 // UpgradePasswordHash replaces oldHash only if it is still the stored hash, so a

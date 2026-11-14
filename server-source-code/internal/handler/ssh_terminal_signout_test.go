@@ -114,7 +114,7 @@ func TestEndingASessionClosesTheTerminalsItOpened(t *testing.T) {
 	newUser := func() string {
 		t.Helper()
 		u := seedEditUser(t, users, "admin")
-		if err := users.UpdatePassword(ctx, u.ID, string(hash)); err != nil {
+		if err := users.UpdatePasswordRevoking(ctx, u.ID, string(hash), store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}
 		return u.ID

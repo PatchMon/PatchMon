@@ -48,7 +48,7 @@ func TestHandleGlobalSearch(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = perms.DeleteRole(ctx, role) })
+		t.Cleanup(func() { _, _ = d.Exec(ctx, `DELETE FROM role_permissions WHERE role = $1`, role) })
 		return role
 	}
 	full := mkRole(true, true)

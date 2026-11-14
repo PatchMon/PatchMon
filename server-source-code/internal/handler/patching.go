@@ -89,6 +89,9 @@ const (
 	fourEyesRefused     = "refused"
 	// fourEyesApprovalRequired is returned on a trigger the policy turned into a run awaiting approval.
 	fourEyesApprovalRequired = "approval_required"
+
+	approvalRuleChangedCode    = "approval_rule_changed"
+	approvalRuleChangedMessage = "The host's approval policy changed while this was being processed; try again"
 )
 
 // approverMustDiffer reads approval.approver_must_differ for hostID in the request's context.
@@ -97,6 +100,25 @@ func (h *PatchingHandler) approverMustDiffer(ctx context.Context, hostID string)
 		return false, nil
 	}
 	eff, err := h.policies.ForHost(ctx, hostID)
+	if errors.Is(err, policy.ErrHostNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return eff.Approval.ApproverMustDiffer, nil
+}
+
+// approverMustDifferOn is approverMustDiffer read through q, the transaction a run is being written in.
+func (h *PatchingHandler) approverMustDifferOn(ctx context.Context, q *db.Queries, hostID string) (bool, error) {
+	if h.policies == nil {
+		return false, nil
+	}
+	p := h.policies
+	if _, ok := p.(*policy.Resolver); ok {
+		p = policy.NewResolver(store.PoliciesStoreOn(q))
+	}
+	eff, err := p.ForHost(ctx, hostID)
 	if errors.Is(err, policy.ErrHostNotFound) {
 		return false, nil
 	}
@@ -160,9 +182,13 @@ func runRequester(run *db.GetPatchRunByIDRow) *string {
 // fourEyes checks approval.approver_must_differ: pinned on the run when it was created, or set now for its
 // host in the request's context. A run nobody requested (the scheduler, a ring) can be approved by anyone.
 func (h *PatchingHandler) fourEyes(ctx context.Context, run *db.GetPatchRunByIDRow, approver string) (string, error) {
+	return h.fourEyesWith(ctx, run, approver, h.approverMustDiffer)
+}
+
+func (h *PatchingHandler) fourEyesWith(ctx context.Context, run *db.GetPatchRunByIDRow, approver string, mustNow func(context.Context, string) (bool, error)) (string, error) {
 	required := run.ApprovalRequiredByPolicy != nil && *run.ApprovalRequiredByPolicy
 	if !required {
-		now, err := h.approverMustDiffer(ctx, run.HostID)
+		now, err := mustNow(ctx, run.HostID)
 		if err != nil {
 			return "", err
 		}
@@ -1146,6 +1172,18 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	h.withFourEyesPolicy(r.Context(), valRun.HostID, fourEyes, auditMeta)
 	approveOpts.ApprovalRequired = valRun.ApprovalRequiredByPolicy
 	approveOpts.Requester = runRequester(valRun)
+	approveOpts.ApprovalRecheck = func(ctx context.Context, q *db.Queries) error {
+		now, err := h.fourEyesWith(ctx, valRun, approver, func(ctx context.Context, hostID string) (bool, error) {
+			return h.approverMustDifferOn(ctx, q, hostID)
+		})
+		if err != nil {
+			return err
+		}
+		if now != fourEyes {
+			return store.ErrApprovalRuleChanged
+		}
+		return nil
+	}
 	if h.audit != nil {
 		entry := newAuditEntry(r, auditEventPatchRunApproved, approver, "", true, auditMeta)
 		approveOpts.Audit = &entry
@@ -1156,6 +1194,8 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusConflict, map[string]string{"error": "This run has already been approved or is no longer awaiting approval"})
 		case errors.Is(err, store.ErrHostHasActivePatchRun):
 			JSON(w, http.StatusConflict, map[string]string{"error": activePatchRunMessage})
+		case errors.Is(err, store.ErrApprovalRuleChanged):
+			JSON(w, http.StatusConflict, map[string]string{"error": approvalRuleChangedMessage, "code": approvalRuleChangedCode})
 		default:
 			h.log.Error("patching: approve and create run error", "error", err)
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create patch run"})
@@ -1804,6 +1844,16 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 			return nil, serverRunError("Failed to check whether this run needs approval")
 		}
 		createOpts.ApprovalRequired = &must
+		createOpts.ApprovalRecheck = func(ctx context.Context, q *db.Queries) error {
+			now, err := h.approverMustDifferOn(ctx, q, host.ID)
+			if err != nil {
+				return err
+			}
+			if now != must {
+				return store.ErrApprovalRuleChanged
+			}
+			return nil
+		}
 		if must && !body.DryRun {
 			body.PendingApproval = true
 			fourEyes = fourEyesApprovalRequired
@@ -1899,6 +1949,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	if errors.Is(err, store.ErrPolicyClaimLost) {
 		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": err.Error(), "code": policyClaimLostCode}}
+	}
+	if errors.Is(err, store.ErrApprovalRuleChanged) {
+		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": approvalRuleChangedMessage, "code": approvalRuleChangedCode}}
 	}
 	if err != nil {
 		h.log.Error("patching: create run error", "error", err)
