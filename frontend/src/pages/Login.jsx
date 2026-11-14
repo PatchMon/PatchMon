@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { LoginCommunityLinks } from "../components/CommunityLinks";
 import DiscordIcon from "../components/DiscordIcon";
 import AmbientBackground from "../components/glass/AmbientBackground";
@@ -20,6 +20,7 @@ import { useTheme } from "../contexts/ThemeContext";
 import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
 import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
+import { leaveForReturnTo, safeReturnTo } from "../utils/returnTo";
 import { prefetchRoute } from "../utils/routePrefetch";
 import { compareVersions, isUpdateAvailable } from "../utils/version";
 
@@ -77,6 +78,8 @@ const Login = () => {
 	const [oidcProcessed, setOidcProcessed] = useState(false); // Track if OIDC callback was processed
 
 	const navigate = useNavigate();
+	const [searchParams] = useSearchParams();
+	const returnTo = safeReturnTo(searchParams.get("return_to"));
 
 	// Logo/favicon settings from login-settings (public, no auth needed)
 	const [settings, setSettings] = useState(null);
@@ -299,6 +302,11 @@ const Login = () => {
 	}, [showGithubVersionOnLogin]); // Run once on mount
 
 	const finishLogin = () => {
+		if (returnTo) {
+			setLeaving(true);
+			leaveForReturnTo(returnTo);
+			return;
+		}
 		prefetchRoute("/");
 		markShellEntrance();
 		if (!motionAllowed) {
@@ -932,7 +940,7 @@ const Login = () => {
 									<button
 										onClick={() => {
 											sessionStorage.removeItem("explicit_logout");
-											window.location.href = "/api/v1/auth/oidc/login";
+											window.location.href = `/api/v1/auth/oidc/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
 										}}
 										className={`btn-outline w-full ${oidcConfig.disableLocalAuth ? "" : "mt-4"}`}
 										type="button"
@@ -947,7 +955,7 @@ const Login = () => {
 									<button
 										onClick={() => {
 											sessionStorage.removeItem("explicit_logout");
-											window.location.href = "/api/v1/auth/discord/login";
+											window.location.href = `/api/v1/auth/discord/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
 										}}
 										className="w-full flex items-center justify-center gap-2 py-2 px-4 rounded-md shadow-sm text-sm font-medium text-white hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#5865F2]"
 										style={{ backgroundColor: "#5865F2" }}

@@ -28,6 +28,11 @@ var DefaultVersion = "0.0.0"
 // Config holds application configuration loaded from environment.
 // Uses same variable names as PatchMon/server for compatibility.
 type Config struct {
+	MCPEnabled             bool
+	MCPIssuerURL           string
+	MCPSecret              string
+	MCPClients             string
+	MCPCIMDTrustedPrefixes string
 	// Database
 	DatabaseURL          string
 	DBConnMaxAttempts    int
@@ -107,6 +112,8 @@ type Config struct {
 	RateLimitMax              int
 	AuthRateLimitWindowMs     int
 	AuthRateLimitMax          int
+	MCPOAuthRateLimitWindowMs int
+	MCPOAuthRateLimitMax      int
 	AgentRateLimitWindowMs    int
 	AgentRateLimitMax         int
 	PasswordRateLimitWindowMs int
@@ -213,9 +220,14 @@ func Load() (*Config, error) {
 		DBTransactionMaxWait: getEnvInt("DB_TRANSACTION_MAX_WAIT", 10000),
 		DBTransactionTimeout: getEnvInt("DB_TRANSACTION_TIMEOUT", 30000),
 
-		Port:    getEnvInt("PORT", 3000),
-		Env:     getEnvEnv(),
-		Version: strings.TrimPrefix(DefaultVersion, "v"),
+		MCPEnabled:             getEnv("MCP_ENABLED", "") == "true",
+		MCPIssuerURL:           getEnv("MCP_ISSUER_URL", ""),
+		MCPSecret:              getEnv("MCP_SECRET", ""),
+		MCPClients:             getEnv("MCP_CLIENTS", ""),
+		MCPCIMDTrustedPrefixes: lookupEnv("MCP_CIMD_TRUSTED_PREFIXES", "https://claude.ai/oauth/claude-code-client-metadata,https://claude.ai/oauth/mcp-oauth-client-metadata"),
+		Port:                   getEnvInt("PORT", 3000),
+		Env:                    getEnvEnv(),
+		Version:                strings.TrimPrefix(DefaultVersion, "v"),
 
 		JWTSecret:                 getEnv("JWT_SECRET", ""),
 		JWTExpiresIn:              getEnv("JWT_EXPIRES_IN", "1h"),
@@ -294,6 +306,8 @@ func Load() (*Config, error) {
 		RateLimitMax:                getEnvInt("RATE_LIMIT_MAX", 5000),
 		AuthRateLimitWindowMs:       getEnvInt("AUTH_RATE_LIMIT_WINDOW_MS", 600000),
 		AuthRateLimitMax:            getEnvInt("AUTH_RATE_LIMIT_MAX", 500),
+		MCPOAuthRateLimitWindowMs:   getEnvInt("MCP_OAUTH_RATE_LIMIT_WINDOW_MS", 600000),
+		MCPOAuthRateLimitMax:        getEnvInt("MCP_OAUTH_RATE_LIMIT_MAX", 3000),
 		AgentRateLimitWindowMs:      getEnvInt("AGENT_RATE_LIMIT_WINDOW_MS", 60000),
 		AgentRateLimitMax:           getEnvInt("AGENT_RATE_LIMIT_MAX", 1000),
 		PasswordRateLimitWindowMs:   getEnvInt("PASSWORD_RATE_LIMIT_WINDOW_MS", 900000),
@@ -319,6 +333,10 @@ func Load() (*Config, error) {
 		HostPoolMaxConns:     getEnvInt("HOST_POOL_MAX_CONNS", 5),
 		HostPoolMinConns:     getEnvInt("HOST_POOL_MIN_CONNS", 1),
 		HostCacheTTLMin:      getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
+	}
+
+	if _, set := os.LookupEnv("MCP_CIMD_TRUSTED_HOSTS"); set {
+		slog.Warn("MCP_CIMD_TRUSTED_HOSTS is no longer read; it was replaced by MCP_CIMD_TRUSTED_PREFIXES", "prefixes", cfg.MCPCIMDTrustedPrefixes)
 	}
 
 	// Clamp pathologically aggressive timeouts: a sub-5 minute window will
@@ -374,6 +392,13 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func lookupEnv(key, defaultVal string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return defaultVal
 }
 
 func getEnv(key, defaultVal string) string {

@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/mcpserver"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
@@ -320,6 +321,49 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 
 	r.Get("/health", healthHandler(db, rdb))
 
+	var mcp *mcpserver.Server
+	if cfg.MCPEnabled {
+		mc, err := mcpserver.ParseConfig(cfg.MCPIssuerURL, cfg.MCPSecret, cfg.MCPClients, cfg.MCPCIMDTrustedPrefixes)
+		if err != nil {
+			log.Error("MCP configuration invalid; endpoints disabled", "error", err)
+		} else if mcp, err = mcpserver.New(mc, dbProvider, log); err != nil {
+			log.Error("MCP initialization failed", "error", err)
+			mcp = nil
+		}
+	}
+	if mcp != nil {
+		mcp.SetPatchExecutor(patchingHandler)
+		mcp.SetLicence(func(ctx context.Context) bool { return lic.Has(ctx, mcpserver.ModuleKey) == license.ModuleActive })
+		mcp.SetMultiContext(poolCache != nil)
+		browserAuth := middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.HSTS(resolved.EnableHSTS))
+			r.Use(middleware.Timeout(30 * time.Second))
+			r.Get("/.well-known/openid-configuration", mcpserver.NotFound)
+			r.Get("/.well-known/openid-configuration/*", mcpserver.NotFound)
+			r.Get("/.well-known/oauth-authorization-server/*", mcpserver.NotFound)
+			r.Get("/.well-known/oauth-protected-resource/*", mcpserver.NotFound)
+			r.HandleFunc("/oauth/register", mcpserver.NotFound)
+			r.HandleFunc("/register", mcpserver.NotFound)
+			r.HandleFunc("/oauth/*", mcpserver.NotFound)
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
+				r.Use(mcp.Gate)
+				r.Get("/.well-known/oauth-authorization-server", mcp.Metadata)
+				r.Get("/.well-known/oauth-protected-resource/mcp", mcp.ResourceMetadata)
+				r.Get("/.well-known/oauth-protected-resource", mcp.ResourceMetadata)
+			})
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.RateLimitFixed(redisResolver, "oauth", cfg.MCPOAuthRateLimitMax, time.Duration(cfg.MCPOAuthRateLimitWindowMs)*time.Millisecond))
+				r.Use(mcp.Gate)
+				r.Method(http.MethodGet, "/oauth/authorize", mcp.AuthorizationEntry(browserAuth))
+				r.Method(http.MethodPost, "/oauth/authorize", mcp.AuthorizationEntry(browserAuth))
+				r.Post("/oauth/token", mcp.Token)
+				r.Post("/oauth/revoke", mcp.Revoke)
+			})
+			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral), mcp.Gate).Handle("/mcp", http.HandlerFunc(mcp.MCP))
+		})
+	}
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
 		r.Use(middleware.Timeout(30 * time.Second))
@@ -513,6 +557,13 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			if sshTicketHandler != nil {
 				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore)).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
 			}
+			r.Route("/mcp", func(r chi.Router) {
+				if mcp == nil {
+					r.HandleFunc("/*", mcpserver.NotFound)
+					return
+				}
+				mcp.APIRoutes(r, middleware.RequirePermission("can_manage_settings", permissionsStore), middleware.RequirePermission("can_manage_users", permissionsStore), handler.MCPTargetGuard(usersStore, permissionsStore))
+			})
 			r.Get("/user/preferences", userPrefsHandler.Get)
 			r.Patch("/user/preferences", userPrefsHandler.Update)
 			r.Get("/permissions/user-permissions", permissionsHandler.UserPermissions)

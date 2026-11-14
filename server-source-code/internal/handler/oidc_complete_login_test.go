@@ -22,7 +22,7 @@ func TestCompleteOidcLoginRefusesWithoutSession(t *testing.T) {
 
 	call := func(u *models.User) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		h.CompleteOidcLogin(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback", nil), u)
+		h.CompleteOidcLogin(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback", nil), u, "")
 		return w
 	}
 

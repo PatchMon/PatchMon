@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,10 +24,11 @@ var agentStopping = procgroup.Stopping
 
 // Client handles HTTP communications with the PatchMon server
 type Client struct {
-	client      *resty.Client
-	config      *models.Config
-	credentials *models.Credentials
-	logger      *logrus.Logger
+	client        *resty.Client
+	config        *models.Config
+	credentials   *models.Credentials
+	logger        *logrus.Logger
+	patchStateDir string
 }
 
 // truncateResponse truncates a response string to prevent leaking sensitive data in logs
@@ -72,10 +74,11 @@ func New(configMgr *config.Manager, logger *logrus.Logger) *Client {
 	}
 
 	return &Client{
-		client:      client,
-		config:      cfg,
-		credentials: configMgr.GetCredentials(),
-		logger:      logger,
+		client:        client,
+		config:        cfg,
+		credentials:   configMgr.GetCredentials(),
+		logger:        logger,
+		patchStateDir: filepath.Join(filepath.Dir(configMgr.GetConfigFile()), "pending-patch-results"),
 	}
 }
 
@@ -424,6 +427,9 @@ func (c *Client) DownloadSSGContent(ctx context.Context, filename, destPath stri
 
 // SendPatchOutput sends patch run output/status to the server (agent-facing patching endpoint)
 func (c *Client) SendPatchOutput(ctx context.Context, patchRunID, stage, output, errorMessage string) error {
+	if terminalPatchStage(stage) {
+		return c.SendPatchFinal(ctx, patchRunID, stage, output, errorMessage, nil)
+	}
 	url := fmt.Sprintf("%s/api/%s/patching/runs/%s/output", c.config.PatchmonServer, c.config.APIVersion, patchRunID)
 
 	body := map[string]interface{}{
@@ -467,8 +473,10 @@ func (c *Client) SendPatchFinal(ctx context.Context, patchRunID, stage, output, 
 	if rebootRequired != nil {
 		body["reboot_required"] = *rebootRequired
 	}
-	url := fmt.Sprintf("%s/api/%s/patching/runs/%s/output", c.config.PatchmonServer, c.config.APIVersion, patchRunID)
-	return c.postPatchJSON(ctx, url, body, "patch output")
+	if !terminalPatchStage(stage) {
+		return fmt.Errorf("invalid final patch stage")
+	}
+	return c.sendDurablePatchFinal(ctx, patchRunID, body)
 }
 
 // SendRebootStatus reports a reboot's progress: rebooting before the restart, or why it was refused or failed.
@@ -502,7 +510,7 @@ func (c *Client) postPatchJSON(ctx context.Context, url string, body interface{}
 		return fmt.Errorf("%s request failed: %w", what, err)
 	}
 	if resp.StatusCode() != 200 {
-		return fmt.Errorf("%s request failed with status %d: %s", what, resp.StatusCode(), truncateResponse(resp.String(), 200))
+		return &patchStatusError{what: what, status: resp.StatusCode(), body: truncateResponse(resp.String(), 200)}
 	}
 	return nil
 }

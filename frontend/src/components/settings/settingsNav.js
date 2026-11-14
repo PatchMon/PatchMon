@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
 	BadgeCheck,
 	BarChart3,
@@ -6,6 +7,7 @@ import {
 	Folder,
 	Image,
 	KeyRound,
+	Link2,
 	Plug,
 	RefreshCw,
 	Server,
@@ -21,6 +23,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { mcpStatusQuery } from "../../queries/pageQueries";
 import DiscordIcon from "../DiscordIcon";
 
 const ACTIVE_ALIASES = {
@@ -36,6 +39,7 @@ export const buildSettingsNavigation = ({
 	canManageUsers,
 	canManageLicense,
 	isAdminMode,
+	mcpConfigured = false,
 }) => {
 	const nav = [];
 
@@ -90,17 +94,25 @@ export const buildSettingsNavigation = ({
 	}
 
 	if (canManageSettings) {
+		const integrationItems = [
+			{
+				name: "API integrations",
+				href: "/settings/integrations",
+				icon: Wrench,
+			},
+			{ name: "AI Terminal", href: "/settings/ai-terminal", icon: Bot },
+		];
+		if (mcpConfigured) {
+			integrationItems.push({
+				name: "AI assistants (MCP)",
+				href: "/settings/mcp",
+				icon: Link2,
+			});
+		}
 		nav.push({
 			section: "Integrations",
 			icon: Plug,
-			items: [
-				{
-					name: "API integrations",
-					href: "/settings/integrations",
-					icon: Wrench,
-				},
-				{ name: "AI Terminal", href: "/settings/ai-terminal", icon: Bot },
-			],
+			items: integrationItems,
 		});
 	}
 
@@ -158,13 +170,19 @@ export const useSettingsNavigation = () => {
 		canManageLicense,
 	} = useAuth();
 	const { settings } = useSettings();
+	const mayManageSettings = canManageSettings();
+	const { data: mcpStatus } = useQuery({
+		...mcpStatusQuery,
+		enabled: mayManageSettings,
+	});
 	const sections = buildSettingsNavigation({
-		canManageSettings: canManageSettings(),
+		canManageSettings: mayManageSettings,
 		canManageHosts: canManageHosts(),
 		canViewUsers: canViewUsers(),
 		canManageUsers: canManageUsers(),
 		canManageLicense: canManageLicense(),
 		isAdminMode: Boolean(settings?.admin_mode),
+		mcpConfigured: mcpStatus?.configured === true,
 	});
 	const items = sections.flatMap((s) =>
 		s.items.map((item) => ({ ...item, section: s.section })),

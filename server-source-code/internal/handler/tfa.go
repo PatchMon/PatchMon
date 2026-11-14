@@ -134,7 +134,7 @@ func (h *TfaHandler) VerifySetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonStr := util.EncodeBackupCodesJSON(hashed)
-	if err := h.users.UpdateTfaEnabled(r.Context(), userID, &jsonStr); err != nil {
+	if err := h.users.UpdateTfaEnabledRevoking(r.Context(), userID, &jsonStr, store.AccessRevocation{MCP: mcpRevocation(r, "tfa_enabled")}); err != nil {
 		if h.log != nil {
 			h.log.Error("tfa verify-setup enable", "error", err)
 		}
@@ -192,19 +192,12 @@ func (h *TfaHandler) Disable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.users.DisableTfa(r.Context(), userID); err != nil {
+	if err := h.users.DisableTfaRevoking(r.Context(), userID, store.AccessRevocation{TrustedDevices: true, MCP: mcpRevocation(r, "tfa_disabled")}); err != nil {
 		if h.log != nil {
 			h.log.Error("tfa disable", "error", err)
 		}
 		Error(w, http.StatusInternalServerError, "Failed to disable two-factor authentication")
 		return
-	}
-	// All trusted-device records exist solely to skip MFA. With MFA disabled they
-	// have no purpose and should not linger if the user re-enables MFA later.
-	if h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("tfa disable revoke trusted devices failed", "user_id", userID, "error", err)
-		}
 	}
 	clearDeviceTrustCookie(w, r)
 
@@ -282,7 +275,7 @@ func (h *TfaHandler) RegenerateBackupCodes(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	jsonStr := util.EncodeBackupCodesJSON(hashed)
-	if err := h.users.UpdateTfaBackupCodes(r.Context(), userID, &jsonStr); err != nil {
+	if err := h.users.UpdateTfaBackupCodesRevoking(r.Context(), userID, &jsonStr, store.AccessRevocation{MCP: mcpRevocation(r, "backup_codes_regenerated")}); err != nil {
 		if h.log != nil {
 			h.log.Error("tfa regenerate save", "error", err)
 		}

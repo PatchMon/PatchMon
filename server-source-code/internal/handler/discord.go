@@ -160,6 +160,7 @@ func (h *DiscordHandler) Login(w http.ResponseWriter, r *http.Request) {
 		State:        state,
 		Mode:         "login",
 		CreatedAt:    time.Now().UnixMilli(),
+		ReturnTo:     safeReturnTo(r.URL.Query().Get("return_to")),
 	}
 	ttl := 10 * time.Minute
 	if err := h.discordStore.Store(r.Context(), state, sessionData, ttl); err != nil {
@@ -401,7 +402,7 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			h.log.Warn("discord update profile failed", "error", err)
 		}
 	}
-	h.auth.CompleteDiscordLogin(w, r, user)
+	h.auth.CompleteDiscordLogin(w, r, user, sessionData.ReturnTo)
 }
 
 // Link handles POST /api/v1/auth/discord/link.

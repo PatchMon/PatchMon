@@ -1788,6 +1788,7 @@ Open **Hosts → <a host> → SSH Terminal**. The terminal should connect and ec
 | Browser console: "CORS policy" errors | `CORS_ORIGIN` does not match the URL in the address bar | Set `CORS_ORIGIN=https://patchmon.example.com` exactly. To allow more than one origin, comma-separate with no spaces, e.g. `CORS_ORIGIN=https://patchmon.example.com,https://patchmon.internal.lan` |
 | Login works but nothing loads | API requests going to a different origin | Send all traffic (API + SPA) to the same hostname/port |
 | Sudden 413 Request Entity Too Large | Proxy body limit smaller than agent report or compliance scan result | `client_max_body_size 40m;` (Nginx) or equivalent |
+| AI assistant cannot connect; `/mcp` or `/.well-known/oauth-authorization-server` returns the PatchMon web page, or a JSON 404 | Web page: `MCP_ENABLED` is not `true`, or the MCP configuration is invalid (check the server log). JSON 404: **Allow AI assistants** is off in Settings. In either case, also check that the proxy forwards those paths | See [Enabling AI assistant access (MCP)](#enabling-ai-assistant-access-mcp) |
 | Agent page shows "offline" but agent logs say connected | Reverse proxy is not sending `X-Forwarded-For`, or `TRUST_PROXY=false` was set explicitly | Ensure the reverse proxy adds `X-Forwarded-For` and leave `TRUST_PROXY` at its default of `true` |
 
 ---
@@ -2086,6 +2087,7 @@ This means: if a variable is set in `.env`, editing it in **Settings → Environ
 16. [Telemetry](#16-telemetry)
 17. [File Loading](#17-file-loading)
 18. [Licensing (PatchMon PRO)](#18-licensing-patchmon-pro)
+19. [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp)
 
 ---
 
@@ -2284,6 +2286,8 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `AGENT_RATE_LIMIT_MAX` | `1000` | No | Maximum requests per window for agent endpoints. Increase this if you have a large number of agents checking in frequently. |
 | `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for password change and reset operations (default: 15 minutes). |
 | `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum password change attempts per window. Kept deliberately low to limit brute-force attacks on password reset flows. |
+
+The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
 **Quick reference: window conversions**
 
@@ -2640,6 +2644,59 @@ The CVE scanning module (`pmvas`) sends each host's package and software invento
 | `CVEAPI_API_KEY` | _(none)_ | Only without an online licence | API key for the CVE service, used when the licence is an offline licence. Not used on multi-context servers, where each context needs an online licence. Without a key or an online licence, scans are collected but cannot be matched, and the scan history shows the error. |
 
 The server needs outbound HTTPS to `CVEAPI_URL`. Agents send their inventory to the PatchMon server only, never to the CVE service. The inventory contains package names and versions, running unmanaged programs, listening ports, firewall state, local account names with derived states (for example "empty password" or "never logged in") and web server virtual hosts with certificate expiry dates. It never contains password hashes, keys or file contents.
+
+### 19. AI Assistant Access (MCP)
+
+PatchMon can let AI assistants that speak the Model Context Protocol (MCP), such as Claude and Claude Code, read host and package inventory on behalf of a signed-in user and, if you allow it, install selected updates. The server provides the MCP endpoint at `/mcp` and its own OAuth sign-in for it; no AI model runs inside PatchMon. Connecting clients and the list of tools are covered in the API & Integrations Guide, *Connecting AI Assistants (MCP)*; the settings page and connection management are in the Admin Guide, *AI Assistant Access (MCP)*.
+
+AI assistant access is included in every edition of PatchMon, with no licence needed. It is off by default: set the variables below, then turn it on for the instance in **Settings → AI assistants (MCP)**.
+
+These variables are read from the environment only. They are not shown or editable in **Settings → Environment**, and a change needs a server restart.
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `MCP_ENABLED` | _(off)_ | No | Set to `true` (exactly) to serve the MCP and OAuth endpoints. With any other value the MCP routes are not registered at all, and those paths are answered by the web app as normal. Turning this on does not let anyone connect yet: an administrator must also switch access on in **Settings → AI assistants (MCP)**. |
+| `MCP_ISSUER_URL` | _(none)_ | When `MCP_ENABLED=true` | The public origin users reach PatchMon on, for example `https://patchmon.example.com`. It must be `https://`, with no path and no trailing slash. `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`, for local testing. It must match the address in the browser exactly, because the consent page checks the `Origin` of its form against it. |
+| `MCP_SECRET` | _(none)_ | When `MCP_ENABLED=true` | Secret used to sign MCP access and refresh tokens. At least 32 bytes. Use a new random value, separate from `JWT_SECRET`, for example `openssl rand -hex 32`. Changing it invalidates every MCP token, so every connected assistant must be approved again. |
+| `MCP_CLIENTS` | `[]` | No | JSON array of clients you register in the environment, for clients that cannot identify themselves with a client metadata document. Each entry needs `client_id`, `client_name` and at least one `redirect_uris` value. IDs must be unique and must not start with `https://`. Redirect URIs must be `https://`, or `http://` on a loopback address, with no query string, fragment or credentials. Clients can also be registered in the web UI, so most installs leave this unset. |
+| `MCP_CIMD_TRUSTED_PREFIXES` | `https://claude.ai/oauth/claude-code-client-metadata,https://claude.ai/oauth/mcp-oauth-client-metadata` | No | Comma-separated `https://` client metadata document URLs that PatchMon trusts, so a client identified by one registers itself the first time it connects. An entry ending in `/` is a prefix and covers every URL that starts with it; any other entry must equal the client ID exactly. The default trusts only Claude's two client documents, so another URL such as `https://claude.ai/oauth/anything-else` is not fetched. Each entry needs a lower-case host name with no port, user name, query or fragment. Prefix matching is plain text, so `https://claude.ai/oauth/` would not cover `https://evil.claude.ai/` or `https://claude.ai/other/`. Set it to an empty value (`MCP_CIMD_TRUSTED_PREFIXES=`) to accept no metadata documents; then only clients registered in the environment or the web UI can connect. |
+| `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` | `600000` | No | Time window for the rate limit on `/oauth/authorize`, `/oauth/token` and `/oauth/revoke` (default: 10 minutes). The `/.well-known/oauth-*` discovery documents use the general API limit (`RATE_LIMIT_*`) instead. This bucket is separate from the login limit (`AUTH_RATE_LIMIT_*`), so AI assistant sign-ins and token refreshes do not use up users' login allowance. |
+| `MCP_OAUTH_RATE_LIMIT_MAX` | `3000` | No | Maximum requests per client IP address per window on those endpoints, counted for the three endpoints together, per instance. Users who reach PatchMon from one address (for example behind a shared NAT or proxy) share one allowance, so raise it if many of them connect assistants. `0` turns the limit off. If Redis is unavailable these endpoints answer 503 rather than run unlimited. |
+
+If any MCP value is invalid, the server still starts, logs `MCP configuration invalid; endpoints disabled` with the reason, and does not register the MCP routes, so the web app answers those paths. Secrets are not written to the log.
+
+```bash
+MCP_ENABLED=true
+MCP_ISSUER_URL=https://patchmon.example.com
+MCP_SECRET="$(openssl rand -hex 32)"
+```
+
+#### Enabling AI assistant access (MCP) {#enabling-ai-assistant-access-mcp}
+
+1. **Set the environment variables** above and restart the server. Check the server log for `MCP configuration invalid`. Until step 2 is done, the MCP endpoints answer with a JSON 404.
+2. **Turn it on in the web UI.** Sign in as a user with `can_manage_settings` and open **Settings → AI assistants (MCP)**. The page appears in the Integrations section of the Settings menu only when `MCP_ENABLED=true` and the configuration is valid. It has two switches, both off on a new install:
+   - **Allow AI assistants**: lets users connect assistants. While it is off, every MCP and OAuth endpoint returns 404 and existing connections stop working; they are not deleted, and they work again when you switch it back on.
+   - **Allow patching from AI assistants**: lets connected assistants install selected updates for users whose role already allows patching. While it is off, assistants can only read.
+3. **Copy the MCP URL** shown on the same page (`https://patchmon.example.com/mcp`) and give it to your users. The Admin Guide covers the rest of the page.
+
+**Turning it off.** Switching **Allow AI assistants** off is immediate and keeps connections for later. Setting `MCP_ENABLED` to anything but `true` and restarting removes the routes altogether, also without deleting connections; with the same `MCP_SECRET`, connections that have not expired work again when you turn it back on. To make sure no existing token can ever work again, revoke the connections first or change `MCP_SECRET`.
+
+**Reverse proxy.** The endpoints live on the same hostname as the web UI, outside `/api/v1`. A proxy that forwards every path to PatchMon, as in the [Reverse Proxy Examples](#reverse-proxy-examples), needs no change. If your proxy forwards only selected paths, also forward:
+
+- `/mcp`
+- `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`
+- `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`
+
+None of these are WebSockets. Pass the `Authorization` and `Origin` headers through unchanged, and serve the paths on the same origin as `MCP_ISSUER_URL`.
+
+**Trusted metadata documents.** When a client identifies itself with an `https://` client ID, PatchMon fetches that URL to read the client's name and redirect URIs, but only if it equals one of the exact URLs in `MCP_CIMD_TRUSTED_PREFIXES` or starts with one of its prefixes. The approval page shows users that URL. The fetch uses HTTPS, refuses private and loopback addresses, gives up after 5 seconds and reads at most 32 KiB. The document must describe a public client (no client secret). PatchMon caches it for between 5 minutes and 24 hours, following the response's `Cache-Control`. When the cached copy expires PatchMon fetches it again:
+
+- **The document now describes a confidential client** (its `client_secret` is a non-empty string, or its `token_endpoint_auth_method` is `client_secret_basic`, `client_secret_post` or `client_secret_jwt`): PatchMon revokes every connection to that client and records **Client metadata became invalid** in the audit log.
+- **The document breaks another rule** (a redirect URI PatchMon refuses, such as a custom scheme or one with a query string; a missing or invalid name; no `authorization_code` grant; any other `token_endpoint_auth_method` than `none`, such as `private_key_jwt` or an empty value; an empty or `null` `client_secret`): new connections for that client are refused and existing ones are kept. The audit log records **Client metadata rejected** with the reason, at most once a day per client.
+- **The URL answers 404 or 410:** new connections for that client are refused until the document is back. Existing connections are not revoked.
+- **Any other failure** (a 403, a redirect, an HTML page, a JSON response that is not this client's document because its `client_id` is different or missing, a 5xx, a timeout or a network error): PatchMon keeps using the cached copy, for at most 7 days past its expiry. After that, new connections for that client are refused until a fetch succeeds; existing connections are kept.
+
+A document fetched successfully is reused by the server for its cache lifetime. A failed fetch is remembered for 5 minutes before PatchMon tries again. The server makes at most 30 metadata fetches a minute in total, and at most 10 a minute for one instance. The server needs outbound HTTPS to the hosts in your prefixes. Prefer exact URLs. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve.
 
 ---
 

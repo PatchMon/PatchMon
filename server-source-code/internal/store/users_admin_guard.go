@@ -90,6 +90,7 @@ type AdminEditExpect struct {
 type CallerExpect struct {
 	ID   string
 	Role string
+	IP   string
 }
 
 // AdminUserChanges holds the columns an admin edit sets; nil fields are left as stored.
@@ -126,6 +127,22 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 				return ErrUsernameOrEmailTaken
 			}
 			return err
+		}
+		deactivated := b.IsActive && !a.IsActive
+		if b.Role != a.Role || deactivated {
+			reason := "role_changed"
+			if deactivated {
+				reason = "deactivated"
+				if err := q.RevokeAllTrustedDevicesForUser(ctx, id); err != nil {
+					return err
+				}
+			}
+			if err := q.RevokeAllSessionsForUser(ctx, id); err != nil {
+				return err
+			}
+			if _, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: id, ActorID: caller.ID, Detail: reason, IP: caller.IP}); err != nil {
+				return err
+			}
 		}
 		if b.IsActive && b.Role == "superadmin" && (!a.IsActive || a.Role != "superadmin") {
 			n, err := q.CountSuperadmins(ctx)
@@ -226,14 +243,21 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 			return err
 		}
 		if guard == nil {
-			return q.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
+			if err := q.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
 				LastLogin: pgtime.From(p.LastLogin),
 				AvatarUrl: p.AvatarURL,
 				FirstName: p.FirstName,
 				LastName:  p.LastName,
 				Role:      role,
 				ID:        id,
-			})
+			}); err != nil || b.Role == role {
+				return err
+			}
+			if err := q.RevokeAllSessionsForUser(ctx, id); err != nil {
+				return err
+			}
+			_, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: id, ActorID: id, Detail: "role_changed", IP: refused.IPAddress})
+			return err
 		}
 		if err := q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
 			LastLogin: pgtime.From(p.LastLogin),

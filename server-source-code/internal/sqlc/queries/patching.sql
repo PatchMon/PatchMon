@@ -491,3 +491,5 @@ WHERE id = $1 AND status = 'running' AND started_at IS NULL;
 -- name: GetPatchBatch :one
 SELECT * FROM patch_batches WHERE id = $1;
 
+-- name: GetApprovedExecutionRunID :one
+SELECT id FROM patch_runs WHERE validation_run_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1;

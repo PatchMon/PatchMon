@@ -963,6 +963,15 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	}, nil
 }
 
+// ExecutionRunID returns the run created when the run id was approved, or "" if none.
+func (s *PatchRunsStore) ExecutionRunID(ctx context.Context, id string) (string, error) {
+	run, err := s.db.DB(ctx).Queries.GetApprovedExecutionRunID(ctx, &id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return run, err
+}
+
 // GetByID returns a patch run by ID with host info.
 func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
 	d := s.db.DB(ctx)
@@ -1787,20 +1796,30 @@ func (s *PatchPoliciesStore) ResolveEffectivePolicy(ctx context.Context, hostID 
 		return &policy, nil
 	}
 
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+
 	// 2. Group assignments - exclusions apply.
 	groupIDs, err := d.Queries.GetHostGroupMemberships(ctx, hostID)
-	if err != nil || len(groupIDs) == 0 {
-		return nil, nil
+	if err != nil {
+		return nil, err
 	}
 	for _, gid := range groupIDs {
 		policy, err := d.Queries.GetPatchPolicyByGroupAssignment(ctx, gid)
-		if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
-		excluded, _ := d.Queries.ExistsPatchPolicyExclusion(ctx, db.ExistsPatchPolicyExclusionParams{
+		if err != nil {
+			return nil, err
+		}
+		excluded, err := d.Queries.ExistsPatchPolicyExclusion(ctx, db.ExistsPatchPolicyExclusionParams{
 			PatchPolicyID: policy.ID,
 			HostID:        hostID,
 		})
+		if err != nil {
+			return nil, err
+		}
 		if !excluded {
 			return &policy, nil
 		}

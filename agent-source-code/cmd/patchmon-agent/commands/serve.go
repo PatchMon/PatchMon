@@ -279,6 +279,32 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 
 	httpClient := client.New(cfgManager, logger)
 	ctx := context.Background()
+	recoveryCtx, stopRecovery := context.WithCancel(ctx)
+	defer stopRecovery()
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			replayCtx, cancel := context.WithTimeout(recoveryCtx, 25*time.Second)
+			sent, err := httpClient.FlushPatchResults(replayCtx)
+			cancel()
+			if err != nil {
+				logger.WithError(err).Warn("Pending patch results could not all be delivered")
+			}
+			if sent > 0 {
+				logger.WithField("count", sent).Info("Recovered pending patch results")
+				if err := sendReport(false); err != nil {
+					logger.WithError(err).Warn("Inventory refresh after patch result recovery failed")
+				}
+			}
+			select {
+			case <-recoveryCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
 	if runtime.GOOS == "darwin" {
 		if w := installWarning(); w != nil && *w != "" {
 			logger.WithField("warning", logutil.Sanitize(*w)).Warn("The agent's install path is not root-only")

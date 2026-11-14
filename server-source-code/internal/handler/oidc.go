@@ -384,6 +384,7 @@ func (h *OidcHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Nonce:        session.Nonce,
 		State:        state,
 		CreatedAt:    time.Now().UnixMilli(),
+		ReturnTo:     safeReturnTo(r.URL.Query().Get("return_to")),
 	}
 	if err := h.oidcStore.Store(r.Context(), state, sessionData, ttl); err != nil {
 		if h.log != nil {
@@ -528,7 +529,7 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	if userInfo.IDToken != "" {
 		_ = h.oidcStore.StoreIDToken(r.Context(), user.ID, userInfo.IDToken)
 	}
-	h.auth.CompleteOidcLogin(w, r, user)
+	h.auth.CompleteOidcLogin(w, r, user, sessionData.ReturnTo)
 }
 
 const auditEventOidcRoleSyncRefused = "oidc_role_sync_refused"
