@@ -1515,6 +1515,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "Valid email is required")
 			return
 		}
+		if emailChangeInvalid(lower, user.Email) {
+			Error(w, http.StatusBadRequest, emailInvalidMessage)
+			return
+		}
 		ch.Email = &lower
 	}
 	_, hasFirst := req["first_name"]
@@ -2063,6 +2067,11 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, usernameAtMessage)
 		return
 	}
+	req.Email = strings.TrimSpace(req.Email)
+	if !validEmail(req.Email) {
+		Error(w, http.StatusBadRequest, emailInvalidMessage)
+		return
+	}
 	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -2173,6 +2182,11 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 	}
 	if usernameHasAt(req.Username) {
 		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
+	req.Email = strings.TrimSpace(req.Email)
+	if !validEmail(req.Email) {
+		Error(w, http.StatusBadRequest, emailInvalidMessage)
 		return
 	}
 	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {

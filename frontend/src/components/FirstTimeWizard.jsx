@@ -9,6 +9,7 @@ import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { authAPI, settingsAPI } from "../utils/api";
+import { emailError } from "../utils/email";
 import { usernameAtError } from "../utils/username";
 import { WizardCommunityLinks } from "./CommunityLinks";
 import FormInput, { FORM_INPUT_CLASS } from "./FormInput";
@@ -16,7 +17,6 @@ import AmbientBackground from "./glass/AmbientBackground";
 import Toggle from "./ui/Toggle";
 import WizardTfaSetup from "./WizardTfaSetup";
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_MIN_LENGTH = 2;
 const DEFAULT_PASSWORD_POLICY = {
 	min_length: 8,
@@ -227,9 +227,7 @@ const FirstTimeWizard = () => {
 				case "email": {
 					const e = d.email.trim();
 					if (!e) next.email = "Email address is required";
-					else if (!EMAIL_REGEX.test(e))
-						next.email = "Enter a valid email (e.g. you@example.com)";
-					else next.email = "";
+					else next.email = emailError(e);
 					break;
 				}
 				case "password": {
@@ -282,8 +280,7 @@ const FirstTimeWizard = () => {
 		}
 		const em = d.email.trim();
 		if (!em) next.email = "Email address is required";
-		else if (!EMAIL_REGEX.test(em))
-			next.email = "Enter a valid email (e.g. you@example.com)";
+		else if (emailError(em)) next.email = emailError(em);
 		const pc = get_password_checks(d.password, passwordPolicy);
 		if (!d.password) next.password = "Password is required";
 		else if (!pc.length)

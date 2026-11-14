@@ -53,6 +53,7 @@ import {
 	trustedDevicesAPI,
 } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
+import { emailError } from "../utils/email";
 import { ambientColours } from "../utils/glassStyle";
 import { usernameAtError } from "../utils/username";
 
@@ -241,6 +242,11 @@ const Profile = () => {
 		const atError = usernameAtError(profileData.username, user?.username);
 		if (atError) {
 			setMessage({ type: "error", text: atError });
+			return;
+		}
+		const mailError = emailError(profileData.email, user?.email);
+		if (mailError) {
+			setMessage({ type: "error", text: mailError });
 			return;
 		}
 

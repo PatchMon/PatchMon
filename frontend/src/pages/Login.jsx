@@ -18,6 +18,7 @@ import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
+import { emailError } from "../utils/email";
 import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
 import { leaveForReturnTo, safeReturnTo } from "../utils/returnTo";
@@ -365,6 +366,11 @@ const Login = () => {
 		const atError = usernameAtError(formData.username);
 		if (atError) {
 			setError(atError);
+			return;
+		}
+		const mailError = emailError(formData.email);
+		if (mailError) {
+			setError(mailError);
 			return;
 		}
 		setIsLoading(true);
