@@ -81,3 +81,10 @@ func (s *UsersStore) DisableTfaRevoking(ctx context.Context, userID string, a Ac
 		return q.DisableTfa(ctx, userID)
 	})
 }
+
+// ClearOidcLinkRevoking removes a user's OIDC subject binding plus a revocation in one transaction.
+func (s *UsersStore) ClearOidcLinkRevoking(ctx context.Context, userID string, a AccessRevocation) error {
+	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		return q.ClearUserOidcLink(ctx, userID)
+	})
+}

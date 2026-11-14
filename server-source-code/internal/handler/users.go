@@ -514,9 +514,16 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Cannot unlink a superadmin while SSO trusts unverified email addresses. Turn off Trust unverified email (OIDC_TRUST_UNVERIFIED_EMAIL) first")
 		return
 	}
-	if err := h.users.ClearOidcLink(r.Context(), userID); err != nil {
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "oidc_unlinked")}
+	if err := h.users.ClearOidcLinkRevoking(r.Context(), userID, revoke); err != nil {
+		if h.log != nil {
+			h.log.Error("oidc unlink failed", "user_id", userID, "error", err)
+		}
 		Error(w, http.StatusInternalServerError, "Failed to unlink SSO identity")
 		return
+	}
+	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
+		h.log.Info("closed SSH terminals after an SSO unlink", "user_id", userID, "terminals", n)
 	}
 
 	if h.log != nil {

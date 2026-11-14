@@ -99,6 +99,41 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("unlink ends the user's sessions, trusted devices, MCP connections and terminals", func(t *testing.T) {
+		u, _ := createLinked("user")
+		bystander, _ := createLinked("user")
+		tc := NewTerminalConns()
+		h.terminals = tc
+		t.Cleanup(func() { h.terminals = nil })
+		closed := newCloseRecorder(t)
+		closed.open(tc, ctx, u.ID, "target")
+		closed.open(tc, ctx, bystander.ID, "bystander")
+		sess, err := store.NewSessionsStore(d).Create(ctx, u.ID, uuid.NewString(), uuid.NewString(), "127.0.0.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		td, err := store.NewTrustedDevicesStore(d).Create(ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: uuid.NewString(), DeviceID: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant := uuid.NewString()
+		if _, err := d.Exec(ctx, `INSERT INTO mcp_oauth_grants (id,user_id,client_id,resource,scopes,expires_at) VALUES ($1,$2,'c','r','[]',now()+interval '1 hour')`, grant, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		if code := unlink(u.ID, "admin"); code != http.StatusOK {
+			t.Fatalf("unlink: status %d", code)
+		}
+		closed.expect("target:" + TerminalCloseAccountChanged)
+		var sessRevoked, deviceRevoked, grantRevoked bool
+		if err := d.RawQueryRow(ctx, `SELECT (SELECT is_revoked FROM user_sessions WHERE id=$1), (SELECT is_revoked FROM user_trusted_devices WHERE id=$2), (SELECT revoked_at IS NOT NULL FROM mcp_oauth_grants WHERE id=$3)`, sess.ID, td, grant).
+			Scan(&sessRevoked, &deviceRevoked, &grantRevoked); err != nil {
+			t.Fatal(err)
+		}
+		if !sessRevoked || !deviceRevoked || !grantRevoked {
+			t.Fatalf("after unlink: session revoked %v, trusted device revoked %v, MCP grant revoked %v", sessRevoked, deviceRevoked, grantRevoked)
+		}
+	})
+
 	t.Run("unlinked account still refuses an unverified email", func(t *testing.T) {
 		u, _ := createLinked("user")
 		if code := unlink(u.ID, "admin"); code != http.StatusOK {

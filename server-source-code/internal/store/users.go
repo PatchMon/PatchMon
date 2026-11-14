@@ -184,12 +184,6 @@ func (s *UsersStore) UpdateOidcProvider(ctx context.Context, userID, oidcProvide
 	return d.Queries.UpdateUserOidcProvider(ctx, db.UpdateUserOidcProviderParams{ID: userID, OidcProvider: &oidcProvider})
 }
 
-// ClearOidcLink removes a user's OIDC subject binding.
-func (s *UsersStore) ClearOidcLink(ctx context.Context, userID string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.ClearUserOidcLink(ctx, userID)
-}
-
 // List returns all users (for admin).
 func (s *UsersStore) List(ctx context.Context, limit, offset int) ([]models.User, error) {
 	d := s.db.DB(ctx)

@@ -4965,7 +4965,7 @@ In Direct mode, the PatchMon server dials the host directly:
 
 1. Browser → `POST /api/v1/auth/ssh-ticket` with `{ "hostId": "<id>" }`. Requires your PatchMon session cookie. Returns a 30-second, single-use ticket tied to the login session that requested it.
 2. Browser opens `wss://<patchmon-host>/api/v1/ssh-terminal/<hostId>?ticket=<ticket>`.
-3. Server consumes the ticket (deleted from Redis on use), checks that the login session is still signed in, validates the user is active and has permission, and upgrades to WebSocket. A ticket from a session that has since signed out, or been ended by an admin disabling the user, changing their role or resetting their password, is refused.
+3. Server consumes the ticket (deleted from Redis on use), checks that the login session is still signed in, validates the user is active and has permission, and upgrades to WebSocket. A ticket from a session that has since signed out, or been ended by an admin disabling the user, changing their role, resetting their password or unlinking their SSO identity, is refused.
 4. Browser sends the `connect` message with auth credentials, terminal size, and connection mode.
 5. Server dials `host.ip` (falling back to `host.hostname`) on the chosen port, authenticates with password or private key, and starts an interactive shell.
 
@@ -5474,6 +5474,7 @@ When a user signs in with OIDC / SSO, PatchMon binds their account to that ident
 Their next SSO login links the account to the new identity, keeping their role and settings, provided the identity provider sends a verified email address that matches the account. The section only appears for accounts that are linked.
 
 - You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. This is stricter than editing, because unlinking and then changing the email address would hand an SSO-only account to someone else.
+- Unlinking signs the user out everywhere: their sessions and remembered devices end, their AI assistant (MCP) connections are revoked and any open SSH terminals close.
 - Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`).
 - If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped, so whoever next signs in with that address claims the account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
 
