@@ -22,7 +22,7 @@ func RequireSameOrigin(next http.Handler) http.Handler {
 func writeOriginMismatch(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": "Cross-origin request refused", "code": "origin_mismatch"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "Request origin does not match this server. Add the URL you use to reach PatchMon to CORS_ORIGIN.", "code": "origin_mismatch"})
 }
 
 func changesState(method string) bool {
