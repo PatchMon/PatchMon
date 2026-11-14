@@ -68,9 +68,7 @@ const NOTE_KINDS = {
 	},
 };
 
-const NOTE_LIST_LIMIT = 50;
-
-const UpgradeNoteGroup = ({ kind, notes, canWrite }) => {
+const UpgradeNoteGroup = ({ kind, notes, total, canWrite }) => {
 	const toast = useToast();
 	const queryClient = useQueryClient();
 	const [open, setOpen] = useState(false);
@@ -88,7 +86,7 @@ const UpgradeNoteGroup = ({ kind, notes, canWrite }) => {
 	});
 	const titleId = useId();
 	const text = NOTE_KINDS[kind];
-	const n = notes.length;
+	const n = Math.max(total, notes.length);
 	return (
 		<section
 			aria-labelledby={titleId}
@@ -140,7 +138,7 @@ const UpgradeNoteGroup = ({ kind, notes, canWrite }) => {
 					id={listId}
 					className="divide-y divide-secondary-200 dark:divide-secondary-600 rounded-md border border-secondary-200 dark:border-secondary-600"
 				>
-					{notes.slice(0, NOTE_LIST_LIMIT).map((note) => (
+					{notes.map((note) => (
 						<li
 							key={note.id}
 							className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-3 py-2 text-sm"
@@ -156,9 +154,9 @@ const UpgradeNoteGroup = ({ kind, notes, canWrite }) => {
 							</span>
 						</li>
 					))}
-					{n > NOTE_LIST_LIMIT && (
+					{n > notes.length && (
 						<li className="px-3 py-2 text-sm text-secondary-600 dark:text-secondary-300">
-							And {n - NOTE_LIST_LIMIT} more.{" "}
+							And {n - notes.length} more.{" "}
 							<Link
 								to="/policies?tab=overrides"
 								className="text-primary-600 hover:underline dark:text-primary-400"
@@ -173,8 +171,15 @@ const UpgradeNoteGroup = ({ kind, notes, canWrite }) => {
 	);
 };
 
+const openNoteCount = (data) =>
+	Object.keys(NOTE_KINDS).reduce(
+		(sum, kind) => sum + (data?.counts?.[kind] ?? 0),
+		0,
+	);
+
 const UpgradeNotes = ({ canWrite }) => {
-	const { data: notes } = useQuery(policyUpgradeNotesQuery);
+	const { data } = useQuery(policyUpgradeNotesQuery);
+	const notes = data?.notes;
 	if (!notes || notes.length === 0) return null;
 	const byKind = new Map();
 	for (const note of notes) {
@@ -191,6 +196,7 @@ const UpgradeNotes = ({ canWrite }) => {
 						key={kind}
 						kind={kind}
 						notes={byKind.get(kind)}
+						total={data.counts?.[kind] ?? 0}
 						canWrite={canWrite}
 					/>
 				))}
@@ -439,7 +445,8 @@ const Policies = () => {
 		policyKeys.all,
 		policyKeys.coordination,
 	]);
-	const { data: notes } = useQuery(policyUpgradeNotesQuery);
+	const { data: notesData } = useQuery(policyUpgradeNotesQuery);
+	const openNotes = openNoteCount(notesData);
 
 	if (editingOverride) return <HostOverrides />;
 
@@ -449,8 +456,8 @@ const Policies = () => {
 				tabs={
 					<HeaderTabs
 						tabs={TABS.map((t) =>
-							t.id === "policies" && notes?.length
-								? { ...t, badge: notes.length }
+							t.id === "policies" && openNotes > 0
+								? { ...t, badge: openNotes }
 								: t,
 						)}
 						active={activeTab}

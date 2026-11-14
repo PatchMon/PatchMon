@@ -54,12 +54,25 @@ LEFT JOIN LATERAL (
 ) w ON true;
 
 -- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name
-FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.created_at, x.host_friendly_name
+FROM (
+    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name,
+           row_number() OVER (PARTITION BY n.kind ORDER BY n.created_at, n.host_id) AS rn
+    FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+    WHERE n.acknowledged_at IS NULL
+      AND (n.kind <> 'legacy_integrations' OR EXISTS (
+        SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+) x
+WHERE x.rn <= @per_kind::INTEGER
+ORDER BY x.kind, x.created_at, x.host_id;
+
+-- name: CountUnacknowledgedPolicyUpgradeNotesByKind :many
+SELECT n.kind, count(*)::INTEGER AS total FROM policy_upgrade_notes n
 WHERE n.acknowledged_at IS NULL
   AND (n.kind <> 'legacy_integrations' OR EXISTS (
     SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
-ORDER BY n.created_at, n.host_id;
+GROUP BY n.kind
+ORDER BY n.kind;
 
 -- name: CountUnacknowledgedPolicyUpgradeNotes :one
 SELECT count(*) FROM policy_upgrade_notes n
@@ -144,6 +157,12 @@ SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = @id)::BOOLEAN;
 INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
 VALUES (@host_id, @settings, false, CURRENT_TIMESTAMP)
 ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP;
+
+-- name: AcknowledgeClearedLegacyIntegrationsNote :exec
+UPDATE policy_upgrade_notes n SET acknowledged_at = CURRENT_TIMESTAMP
+WHERE n.host_id = @host_id AND n.kind = 'legacy_integrations' AND n.acknowledged_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb);
 
 -- name: DeleteHostPolicyOverride :execrows
 DELETE FROM host_policy_overrides WHERE host_id = @host_id;

@@ -432,6 +432,29 @@ func TestUpgradeNotesRoutes(t *testing.T) {
 	if rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", ""); !strings.Contains(rec.Body.String(), `"id":"n4"`) || strings.Contains(rec.Body.String(), "legacy_integrations") {
 		t.Errorf("ack by kind leaves the other kind: %s", rec.Body.String())
 	}
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
+		SELECT 'm' || n, 'many-' || n, 'linux', '1', NOW(), 'm' || n, 'm' || n FROM generate_series(1, 60) n`)
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings, legacy_copy)
+		SELECT 'm' || n, '{"version": 1, "integrations": {"docker_enabled": true}}', true FROM generate_series(1, 60) n`)
+	f.exec(`INSERT INTO policy_upgrade_notes (id, host_id, policy_name, kind)
+		SELECT 'nm' || n, 'm' || n, '', 'legacy_integrations' FROM generate_series(1, 60) n`)
+	rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", "")
+	var page struct {
+		Notes []struct {
+			Kind string `json:"kind"`
+		} `json:"notes"`
+		Counts map[string]int `json:"counts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	perKind := map[string]int{}
+	for _, n := range page.Notes {
+		perKind[n.Kind]++
+	}
+	if perKind["legacy_integrations"] != 50 || perKind["multi_group"] != 1 || page.Counts["legacy_integrations"] != 60 || page.Counts["multi_group"] != 1 {
+		t.Errorf("at most 50 notes per kind, with full counts: %v %v", perKind, page.Counts)
+	}
 }
 
 func TestDeletingHostsAndGroupsForgetsTheirPolicyTargets(t *testing.T) {
@@ -1142,5 +1165,44 @@ func TestADefaultWithNoDescriptionSavesWithoutOne(t *testing.T) {
 		if rec := f.do(f.h.Update, http.MethodPut, "/", `{"name":"Default","description":"New","settings":{"version":1}}`, "policyId", "policy-default"); rec.Code != http.StatusBadRequest {
 			t.Errorf("stored %s, adding a description is a change: %d", stored, rec.Code)
 		}
+	}
+}
+
+func TestAClearedIntegrationsNoteDoesNotComeBack(t *testing.T) {
+	f := newPoliciesFixture(t)
+	for _, h := range []string{"h1", "h2", "h3"} {
+		f.host(h)
+	}
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings, legacy_copy) VALUES
+		('h1', '{"version": 1, "integrations": {"docker_enabled": true}}', true),
+		('h2', '{"version": 1, "integrations": {"docker_enabled": true}}', true),
+		('h3', '{"version": 1, "integrations": {"docker_enabled": true}}', true)`)
+	f.exec(`INSERT INTO policy_upgrade_notes (id, host_id, policy_name, kind) VALUES
+		('n1', 'h1', '', 'legacy_integrations'), ('n2', 'h2', '', 'legacy_integrations'), ('n3', 'h3', '', 'legacy_integrations')`)
+	open := func() string {
+		t.Helper()
+		var ids string
+		if err := f.d.RawQueryRow(f.ctx, `SELECT COALESCE(string_agg(id, ',' ORDER BY id), '') FROM policy_upgrade_notes WHERE acknowledged_at IS NULL`).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"schedule":{"scope":"security"}}}`, "hostId", "h1"); rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.DeleteOverride, http.MethodDelete, "/", "", "hostId", "h2"); rec.Code >= 300 {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := open(); got != "n3" {
+		t.Errorf("clearing or removing an override acknowledges its note: open %q", got)
+	}
+	f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"docker_enabled":false}}}`, "hostId", "h1")
+	if got := open(); got != "n3" {
+		t.Errorf("setting integrations again later does not bring the note back: open %q", got)
+	}
+	f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"docker_enabled":false}}}`, "hostId", "h3")
+	if got := open(); got != "n3" {
+		t.Errorf("an override that still sets integrations keeps its note: open %q", got)
 	}
 }

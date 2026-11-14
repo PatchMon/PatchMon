@@ -963,9 +963,16 @@ func (h *PoliciesHandler) EffectivePolicy(w http.ResponseWriter, r *http.Request
 	JSON(w, http.StatusOK, e)
 }
 
-// ListUpgradeNotes handles GET /policies/upgrade-notes.
+const upgradeNotesPerKind = 50
+
+// ListUpgradeNotes handles GET /policies/upgrade-notes: the open notes per kind (at most 50 each) and their counts.
 func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Request) {
-	notes, err := h.store.UnacknowledgedUpgradeNotes(r.Context())
+	notes, err := h.store.UnacknowledgedUpgradeNotes(r.Context(), upgradeNotesPerKind)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	counts, err := h.store.UnacknowledgedUpgradeNoteCounts(r.Context())
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -975,7 +982,7 @@ func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Reques
 		out = append(out, map[string]any{"id": n.ID, "host_id": n.HostID, "friendly_name": n.HostFriendlyName, "policy_id": n.PolicyID, "policy_name": n.PolicyName,
 			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
 	}
-	JSON(w, http.StatusOK, map[string]any{"notes": out})
+	JSON(w, http.StatusOK, map[string]any{"notes": out, "counts": counts, "per_kind_limit": upgradeNotesPerKind})
 }
 
 // AcknowledgeUpgradeNotes handles POST /policies/upgrade-notes/acknowledge with {"ids": [...]} or {"kind": "..."}.

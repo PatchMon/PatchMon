@@ -94,9 +94,22 @@ func nilIfNoRows[T any](row *T, err error) (*T, error) {
 	return row, nil
 }
 
-// UnacknowledgedUpgradeNotes lists the hosts whose policy changed on upgrade and that nobody has acknowledged yet.
-func (s *PoliciesStore) UnacknowledgedUpgradeNotes(ctx context.Context) ([]db.ListUnacknowledgedPolicyUpgradeNotesRow, error) {
-	return s.db.DB(ctx).Queries.ListUnacknowledgedPolicyUpgradeNotes(ctx)
+// UnacknowledgedUpgradeNotes lists up to perKind open upgrade notes of each kind, oldest first.
+func (s *PoliciesStore) UnacknowledgedUpgradeNotes(ctx context.Context, perKind int32) ([]db.ListUnacknowledgedPolicyUpgradeNotesRow, error) {
+	return s.db.DB(ctx).Queries.ListUnacknowledgedPolicyUpgradeNotes(ctx, perKind)
+}
+
+// UnacknowledgedUpgradeNoteCounts returns how many upgrade notes of each kind are open.
+func (s *PoliciesStore) UnacknowledgedUpgradeNoteCounts(ctx context.Context) (map[string]int32, error) {
+	rows, err := s.db.DB(ctx).Queries.CountUnacknowledgedPolicyUpgradeNotesByKind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int32, len(rows))
+	for _, r := range rows {
+		out[r.Kind] = r.Total
+	}
+	return out, nil
 }
 
 // GovernedHosts is one page of the hosts a policy governs after resolution, with the totals the Apply bar shows.
