@@ -21,18 +21,11 @@ func OpenWindow(s ScheduleSettings, now time.Time, loc *time.Location) (time.Tim
 	if loc == nil {
 		loc = time.UTC
 	}
-	start := "00:00"
-	if s.WindowStart != nil {
-		start = *s.WindowStart
-	}
-	hh, mm, ss, err := store.ParseHHMM(start)
+	hh, mm, ss, err := windowStart(s)
 	if err != nil {
 		return time.Time{}, false
 	}
-	length := time.Duration(DefaultWindowMinutes) * time.Minute
-	if s.WindowMinutes != nil && *s.WindowMinutes > 0 {
-		length = time.Duration(*s.WindowMinutes) * time.Minute
-	}
+	length := WindowLength(s)
 	local := now.In(loc)
 	for back := 0; back <= 1; back++ {
 		day := time.Date(local.Year(), local.Month(), local.Day()-back, 12, 0, 0, 0, loc)
@@ -45,6 +38,65 @@ func OpenWindow(s ScheduleSettings, now time.Time, loc *time.Location) (time.Tim
 		}
 	}
 	return time.Time{}, false
+}
+
+// NextWindow returns the start of the first recurring window that starts at or after now, looking up to
+// 400 days ahead.
+func NextWindow(s ScheduleSettings, now time.Time, loc *time.Location) (time.Time, bool) {
+	if s.Trigger != "recurring" || s.Recurrence == nil {
+		return time.Time{}, false
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	hh, mm, ss, err := windowStart(s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	local := now.In(loc)
+	for ahead := 0; ahead <= 400; ahead++ {
+		day := time.Date(local.Year(), local.Month(), local.Day()+ahead, 12, 0, 0, 0, loc)
+		if !runsOn(s, day) {
+			continue
+		}
+		if at := laterOccurrence(wallTime(day, hh, mm, ss, loc)); !at.Before(now) {
+			return at.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// WindowLength is how long each recurring window of s lasts.
+func WindowLength(s ScheduleSettings) time.Duration {
+	if s.WindowMinutes != nil && *s.WindowMinutes > 0 {
+		return time.Duration(*s.WindowMinutes) * time.Minute
+	}
+	return time.Duration(DefaultWindowMinutes) * time.Minute
+}
+
+// Location is the zone a schedule's windows use: its own time zone, else org, else UTC.
+func Location(tz *string, org string) *time.Location {
+	names := []string{org}
+	if tz != nil {
+		names = []string{*tz, org}
+	}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if loc, err := time.LoadLocation(name); err == nil {
+			return loc
+		}
+	}
+	return time.UTC
+}
+
+func windowStart(s ScheduleSettings) (int, int, int, error) {
+	start := "00:00"
+	if s.WindowStart != nil {
+		start = *s.WindowStart
+	}
+	return store.ParseHHMM(start)
 }
 
 // wallTime is hh:mm:ss on day in loc. A time skipped by a spring-forward change moves forward by the gap

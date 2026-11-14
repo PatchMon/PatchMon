@@ -973,7 +973,11 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		if _, err := h.patchRuns.CloseWindow(r.Context(), validationID); err != nil {
 			h.log.Warn("patching: could not time out a run whose window closed", "patch_run_id", validationID, "error", err)
 		}
-		JSON(w, http.StatusConflict, map[string]string{"error": "The maintenance window for this run has closed; it will be picked up by the next window", "code": "window_closed"})
+		msg := "The maintenance window for this run has closed. This run is not retried; start a new one when the window is open"
+		if _, _, fromPolicy := policyRunTiming(valRun.PolicySnapshot); fromPolicy {
+			msg = "The maintenance window for this run has closed; if the host is still on a recurring policy, the policy starts a new run in its next window"
+		}
+		JSON(w, http.StatusConflict, map[string]string{"error": msg, "code": "window_closed"})
 		return
 	}
 	approver, _ := r.Context().Value(middleware.UserIDKey).(string)
@@ -1132,6 +1136,13 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if delayMs == 0 {
 		runAt = time.Now()
+	}
+	if valRun.DispatchDeadline.Valid && runAt.After(valRun.DispatchDeadline.Time) {
+		JSON(w, http.StatusConflict, map[string]string{
+			"error": "Approving now would start this run at " + runAt.UTC().Format(time.RFC3339) + ", after its maintenance window ends at " + valRun.DispatchDeadline.Time.UTC().Format(time.RFC3339) + ", so it was not approved. Approve it from the Patching page with the Immediate schedule to start it now, or start a new run in a later window",
+			"code":  "window_ends_first",
+		})
+		return
 	}
 
 	// Create the new patch run ID and job ID up-front so the task can reference it.
@@ -1754,6 +1765,7 @@ type runOrigin struct {
 	fixed       *fixedRunTiming
 	runID       string
 	review      func(runReview) *runRequestError
+	deadline    *time.Time
 }
 
 type runReview struct {
@@ -1766,6 +1778,7 @@ type runReview struct {
 	policyErr        error
 	scheduleErr      error
 	approvalRequired bool
+	policyRunAt      time.Time
 }
 
 type fixedRunTiming struct {
@@ -1859,6 +1872,8 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		createOpts.DispatchDeadline = origin.fixed.deadline
 		createOpts.RunOptions = origin.fixed.runOptions
 		createOpts.PackageVersions = origin.fixed.packageVersions
+	} else if origin.deadline != nil {
+		createOpts.DispatchDeadline = origin.deadline
 	}
 	fourEyes := ""
 	if origin.by != nil && *origin.by != "" {
@@ -1894,6 +1909,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		policy, policyErr = h.patchPolicies.ResolveEffectivePolicy(ctx, host.ID)
 		runAt, schedMeta = h.patchPolicies.ComputeRunAtWithMeta(policy, h.resolveOrgTimezone(ctx))
 	}
+	policyRunAt := runAt
 	if schedMeta.Err != nil {
 		h.log.Warn("patching: fixed_time_utc parse failed - running immediately",
 			"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
@@ -1953,7 +1969,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		})
 	}
 	if origin.review != nil {
-		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != ""}); e != nil {
+		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
 			return nil, e
 		}
 	}

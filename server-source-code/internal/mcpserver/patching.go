@@ -98,10 +98,17 @@ func (s *Server) addPatchTools(server *mcp.Server, check func(context.Context, s
 		if required, _ := snapshot["approval_required"].(bool); required {
 			note += " " + awaitingApprovalNote
 		}
+		if w, _ := snapshot["maintenance_window"].(map[string]interface{}); w["restricted"] == true {
+			if w["open"] == true {
+				note += " The host's policy maintenance window is open now (see maintenance_window); a run that has not started by the end of the window is not started."
+			} else {
+				note += " The host's policy only allows patching in its maintenance window, which is closed now (see maintenance_window). Submitting before it opens is refused and creates no run."
+			}
+		}
 		return nil, withNotice(map[string]any{"preview_id": id, "expires_at": expires, "preview": previewView(snapshot), "execution_note": note}), nil
 	})
 	if patchingWrite {
-		mcp.AddTool(server, &mcp.Tool{Name: "submit_selected_updates", Description: "Install the selected updates from a reviewed preview using PatchMon's existing job queue and scheduling policy. Changes the host. Only call after the user authorises that preview. Reuse the same preview_id on retries; never generate a fresh preview to work around an uncertain submission. Does not reboot." + hostDataNote, Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(true)}}, func(ctx context.Context, _ *mcp.CallToolRequest, in patchSubmitInput) (*mcp.CallToolResult, any, error) {
+		mcp.AddTool(server, &mcp.Tool{Name: "submit_selected_updates", Description: "Install the selected updates from a reviewed preview using PatchMon's existing job queue and scheduling policy. Refused outside the host policy's maintenance window. Changes the host. Only call after the user authorises that preview. Reuse the same preview_id on retries; never generate a fresh preview to work around an uncertain submission. Does not reboot." + hostDataNote, Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(true)}}, func(ctx context.Context, _ *mcp.CallToolRequest, in patchSubmitInput) (*mcp.CallToolResult, any, error) {
 			if err := check(ctx, "submit_selected_updates"); err != nil {
 				return nil, nil, err
 			}

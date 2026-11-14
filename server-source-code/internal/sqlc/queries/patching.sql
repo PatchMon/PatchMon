@@ -78,7 +78,8 @@ WHERE id = $1 AND status IN ('queued', 'pending_validation');
 
 -- name: MarkPatchRunDispatched :execrows
 UPDATE patch_runs SET status = 'running', updated_at = NOW()
-WHERE id = $1 AND status IN ('queued', 'pending_validation');
+WHERE id = $1 AND status IN ('queued', 'pending_validation')
+  AND (dispatch_deadline IS NULL OR dispatch_deadline >= (clock_timestamp() AT TIME ZONE 'UTC'));
 
 -- name: ClearScheduledAt :exec
 UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1;
