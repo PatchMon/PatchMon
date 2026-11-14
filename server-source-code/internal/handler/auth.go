@@ -947,9 +947,14 @@ var pendingAuthEvents = make(chan struct{}, 64)
 // out the outage-fallback alerts.
 var pendingSSOFallbackEvents = make(chan struct{}, 8)
 
+var pendingRoleSyncEvents = make(chan struct{}, 8)
+
 func eventSlots(eventType string) chan struct{} {
 	if strings.HasPrefix(eventType, "sso_fallback_") {
 		return pendingSSOFallbackEvents
+	}
+	if eventType == auditEventOidcRoleSyncRefused {
+		return pendingRoleSyncEvents
 	}
 	return pendingAuthEvents
 }
