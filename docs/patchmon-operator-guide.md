@@ -104,7 +104,7 @@ If users reach PatchMon on more than one URL (for example an external domain and
 CORS_ORIGIN=https://patchmon.example.com,https://patchmon.internal.lan
 ```
 
-Changes made while signed in to the web UI (saving, deleting, triggering patches, signing out) are accepted only from a page served by PatchMon itself or from an origin listed in `CORS_ORIGIN`; anything else gets 403 `origin_mismatch`. Integrations that authenticate with an API key or a bearer token are not affected.
+Changes made while signed in to the web UI (saving, deleting, triggering patches, signing out) are accepted only from a page served by PatchMon itself or from an origin listed in `CORS_ORIGIN`; anything else gets 403 `origin_mismatch`. Integrations that authenticate with an API key or a bearer token are not affected. If your reverse proxy rewrites the `Host` header without sending `X-Forwarded-Host`, list the URL users type in `CORS_ORIGIN` (not `*`), or every save will be refused.
 
 After first login, go to **Settings** in the PatchMon UI to configure the server URL that agents use to connect back (protocol, host, port). These are stored in the database, not in `.env`. The Settings page is also where you configure update intervals, auto-update behaviour, and other server-level options.
 
