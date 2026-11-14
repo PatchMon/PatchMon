@@ -5053,6 +5053,7 @@ Terminal output is also captured in a rolling 5 000-character buffer for the [AI
 - **Ticket TTL**: 30 seconds. A session that takes longer than that to start must re-request a ticket.
 - **Idle disconnect**: after **15 minutes** with no terminal activity the session is closed automatically. A visible warning appears 1 minute before the disconnect. Any input or output resets the timer.
 - **Manual disconnect**: click **Disconnect** in the toolbar or close the terminal panel. Credentials are wiped from browser state on disconnect.
+- **Ending the sign-in session**: each terminal belongs to the sign-in session that opened it. Signing out, revoking that session from your profile, revoking all your other sessions, or changing your own password (which signs out your other sessions) closes the terminals those sessions opened. Terminals opened from the session you are still using stay open.
 
 ### What happens when the WebSocket drops
 

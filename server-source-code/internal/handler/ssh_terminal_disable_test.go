@@ -31,7 +31,7 @@ func TestTerminalConnsClosesOnlyThatContextAndUser(t *testing.T) {
 	tc := NewTerminalConns()
 	closed := make(chan string, 16)
 	open := func(ctx context.Context, user, name string) func() {
-		return tc.add(ctx, user, func(string) { closed <- name })
+		return tc.add(ctx, user, "", func(string) { closed <- name })
 	}
 	expect := func(want ...string) {
 		t.Helper()

@@ -256,6 +256,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	sshProxySessions := sshproxy.NewSessions()
 	terminalConns := handler.NewTerminalConns()
 	usersHandler.WithTerminalConns(terminalConns)
+	authHandler.WithTerminalConns(terminalConns)
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
 	var sshTerminalWSHandler *handler.SshTerminalWSHandler

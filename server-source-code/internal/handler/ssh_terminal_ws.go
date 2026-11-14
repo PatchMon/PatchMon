@@ -146,7 +146,7 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
 		_ = conn.Close()
 	}
-	remove := h.conns.add(r.Context(), user.ID, closeWith)
+	remove := h.conns.add(r.Context(), user.ID, sessionID, closeWith)
 	defer remove()
 	if current, err := h.users.GetByID(r.Context(), user.ID); err != nil || current == nil || !current.IsActive || current.Role != user.Role || !sameHash(current.PasswordHash, user.PasswordHash) || !h.sessionLive(r, sessionID, user.ID) {
 		closeWith(TerminalCloseAccountChanged)

@@ -35,6 +35,7 @@ type AuthHandler struct {
 	resolved               *config.ResolvedConfig
 	users                  *store.UsersStore
 	sessions               *store.SessionsStore
+	terminals              *TerminalConns
 	trustedDevices         *store.TrustedDevicesStore
 	settings               *store.SettingsStore
 	tfaLockout             *store.TfaLockoutStore
@@ -165,6 +166,12 @@ func (h *AuthHandler) resolvedFor(ctx context.Context) *config.ResolvedConfig {
 		return rc
 	}
 	return h.resolved
+}
+
+// WithTerminalConns lets ending a session close the SSH terminals opened from it.
+func (h *AuthHandler) WithTerminalConns(t *TerminalConns) *AuthHandler {
+	h.terminals = t
+	return h
 }
 
 // WithPermissions attaches a PermissionsStore to the handler. Returns the handler
@@ -1632,6 +1639,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			h.log.Error("change password revoke sessions failed", "user_id", userID, "error", err)
 		}
 	}
+	h.terminals.CloseOtherSessions(r.Context(), userID, currentSessionID, TerminalCloseSessionEnded)
 	clearDeviceTrustCookie(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Password changed successfully"})
 }
@@ -1651,6 +1659,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		if err := h.sessions.RevokeByID(r.Context(), sessionID, userID); err != nil && h.log != nil {
 			h.log.Error("logout revoke session failed", "user_id", userID, "session_id", sessionID, "error", err)
 		}
+		h.terminals.CloseSession(r.Context(), userID, sessionID, TerminalCloseSessionEnded)
 	}
 	clearAuthCookies(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Logged out"})
@@ -1876,6 +1885,7 @@ func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Session not found")
 		return
 	}
+	h.terminals.CloseSession(r.Context(), userID, sessionIDParam, TerminalCloseSessionEnded)
 	JSON(w, http.StatusOK, map[string]string{"message": "Session revoked successfully"})
 }
 
@@ -1894,6 +1904,7 @@ func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusInternalServerError, "Failed to revoke sessions")
 		return
 	}
+	h.terminals.CloseOtherSessions(r.Context(), userID, currentSessionID, TerminalCloseSessionEnded)
 	JSON(w, http.StatusOK, map[string]string{"message": "All other sessions revoked successfully"})
 }
 

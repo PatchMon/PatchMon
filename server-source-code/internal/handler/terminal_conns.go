@@ -20,11 +20,15 @@ type terminalKey struct {
 }
 
 type terminalConn struct {
-	close func(reason string)
+	session string
+	close   func(reason string)
 }
 
 // TerminalCloseAccountChanged is the close reason sent when an admin changes or removes the account.
 const TerminalCloseAccountChanged = "Account changed by an administrator"
+
+// TerminalCloseSessionEnded is the close reason sent when the user ends the session that opened the terminal.
+const TerminalCloseSessionEnded = "Session ended"
 
 // NewTerminalConns returns an empty registry.
 func NewTerminalConns() *TerminalConns {
@@ -42,12 +46,12 @@ func terminalContextKey(ctx context.Context) string {
 	return "host:" + e.Host
 }
 
-func (t *TerminalConns) add(ctx context.Context, userID string, closeFn func(reason string)) func() {
+func (t *TerminalConns) add(ctx context.Context, userID, sessionID string, closeFn func(reason string)) func() {
 	if t == nil {
 		return func() {}
 	}
 	k := terminalKey{context: terminalContextKey(ctx), user: userID}
-	c := &terminalConn{close: closeFn}
+	c := &terminalConn{session: sessionID, close: closeFn}
 	t.mu.Lock()
 	set := t.m[k]
 	if set == nil {
@@ -83,4 +87,40 @@ func (t *TerminalConns) CloseUser(ctx context.Context, userID, reason string) in
 		go c.close(reason)
 	}
 	return len(set)
+}
+
+// CloseSession closes the user's terminals opened from sessionID in the request's context.
+func (t *TerminalConns) CloseSession(ctx context.Context, userID, sessionID, reason string) int {
+	return t.closeMatching(ctx, userID, reason, func(s string) bool { return s == sessionID })
+}
+
+// CloseOtherSessions closes the user's terminals in the request's context except
+// those opened from keepSessionID; an empty keepSessionID closes them all.
+func (t *TerminalConns) CloseOtherSessions(ctx context.Context, userID, keepSessionID, reason string) int {
+	return t.closeMatching(ctx, userID, reason, func(s string) bool { return keepSessionID == "" || s != keepSessionID })
+}
+
+func (t *TerminalConns) closeMatching(ctx context.Context, userID, reason string, match func(session string) bool) int {
+	if t == nil {
+		return 0
+	}
+	k := terminalKey{context: terminalContextKey(ctx), user: userID}
+	var closing []*terminalConn
+	t.mu.Lock()
+	if set := t.m[k]; set != nil {
+		for c := range set {
+			if match(c.session) {
+				closing = append(closing, c)
+				delete(set, c)
+			}
+		}
+		if len(set) == 0 {
+			delete(t.m, k)
+		}
+	}
+	t.mu.Unlock()
+	for _, c := range closing {
+		go c.close(reason)
+	}
+	return len(closing)
 }
