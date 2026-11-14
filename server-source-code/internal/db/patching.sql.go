@@ -421,6 +421,17 @@ func (q *Queries) ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePat
 	return items, nil
 }
 
+const getApprovedExecutionRunID = `-- name: GetApprovedExecutionRunID :one
+SELECT id FROM patch_runs WHERE validation_run_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1
+`
+
+func (q *Queries) GetApprovedExecutionRunID(ctx context.Context, validationRunID *string) (string, error) {
+	row := q.db.QueryRow(ctx, getApprovedExecutionRunID, validationRunID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getDirectPatchPolicyAssignment = `-- name: GetDirectPatchPolicyAssignment :one
 SELECT pp.id, pp.name, pp.description, pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc, pp.timezone, pp.created_at, pp.updated_at FROM patch_policy_assignments ppa
 JOIN patch_policies pp ON ppa.patch_policy_id = pp.id

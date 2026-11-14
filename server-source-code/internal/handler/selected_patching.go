@@ -130,10 +130,12 @@ func sameSnapshot(plan map[string]interface{}, snapshot json.RawMessage) bool {
 	if err != nil {
 		return false
 	}
-	var a, b interface{}
+	var a, b map[string]interface{}
 	if json.Unmarshal(current, &a) != nil || json.Unmarshal(snapshot, &b) != nil {
 		return false
 	}
+	delete(a, "last_report")
+	delete(b, "last_report")
 	ca, err1 := json.Marshal(a)
 	cb, err2 := json.Marshal(b)
 	return err1 == nil && err2 == nil && bytes.Equal(ca, cb)

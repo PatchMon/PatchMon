@@ -96,6 +96,7 @@ func (f *patchFixture) exec(sql string, args ...any) {
 func TestMCPPatchSubmissionAndConcurrentReplay(t *testing.T) {
 	f := newPatchFixture(t)
 	id := f.preview()
+	f.exec(`UPDATE hosts SET last_update = last_update + interval '1 minute' WHERE id=$1`, f.host)
 	var count int
 	if err := f.db.RawQueryRow(context.Background(), `SELECT count(*) FROM patch_runs WHERE host_id=$1`, f.host).Scan(&count); err != nil || count != 0 {
 		t.Fatal("preview created a run", err)
@@ -353,7 +354,23 @@ func TestMCPPatchHostPolicyApprovalGate(t *testing.T) {
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "approver_is_requester") {
 		t.Fatalf("requester approved their own MCP run: %d %s", rec.Code, rec.Body.String())
 	}
-	f.exec(`UPDATE patch_runs SET status='cancelled' WHERE id=$1`, runID)
+	if before := patchData(t, f.callWithArgs(f.token, "get_patch_run", map[string]any{"run_id": runID})); before["status"] != "pending_approval" || before["approved_run_id"] != nil {
+		t.Fatalf("run before approval: %v", before)
+	}
+	approver := uuid.NewString()
+	if err := store.NewUsersStore(f.db).Create(ctx, &models.User{ID: approver, Username: approver, Email: approver + "@example.invalid", Role: "superadmin", IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	f.patching.ApproveRun(rec, httptest.NewRequest(http.MethodPost, "/patching/runs/"+runID+"/approve", nil).WithContext(context.WithValue(actx, middleware.UserIDKey, approver)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second user could not approve: %d %s", rec.Code, rec.Body.String())
+	}
+	after := patchData(t, f.callWithArgs(f.token, "get_patch_run", map[string]any{"run_id": runID}))
+	if after["approved_run_id"] != runID || after["run_id"] == runID || after["host_id"] != f.host || after["status"] != "queued" {
+		t.Fatalf("get_patch_run did not follow the approval: %v", after)
+	}
+	f.exec(`UPDATE patch_runs SET status='cancelled' WHERE host_id=$1`, f.host)
 
 	must.Store(false)
 	drift := f.preview()

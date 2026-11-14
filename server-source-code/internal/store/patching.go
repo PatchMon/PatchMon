@@ -963,6 +963,15 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	}, nil
 }
 
+// ExecutionRunID returns the run created when the run id was approved, or "" if none.
+func (s *PatchRunsStore) ExecutionRunID(ctx context.Context, id string) (string, error) {
+	run, err := s.db.DB(ctx).Queries.GetApprovedExecutionRunID(ctx, &id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return run, err
+}
+
 // GetByID returns a patch run by ID with host info.
 func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
 	d := s.db.DB(ctx)

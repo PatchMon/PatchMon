@@ -112,7 +112,7 @@ func (s *Server) addPatchTools(server *mcp.Server, check func(context.Context, s
 			return nil, out, nil
 		})
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "get_patch_run", Description: "Read a patch job's current status and per-item outcomes. Submission is not installation success. No shell output or credentials are returned." + hostDataNote, Annotations: read}, func(ctx context.Context, _ *mcp.CallToolRequest, in patchRunInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "get_patch_run", Description: "Read a patch job's current status and per-item outcomes. Submission is not installation success. For a run that was approved, returns the run that approval started, with the original ID as approved_run_id. No shell output or credentials are returned." + hostDataNote, Annotations: read}, func(ctx context.Context, _ *mcp.CallToolRequest, in patchRunInput) (*mcp.CallToolResult, any, error) {
 		if err := check(ctx, "get_patch_run"); err != nil {
 			return nil, nil, err
 		}
@@ -124,7 +124,22 @@ func (s *Server) addPatchTools(server *mcp.Server, check func(context.Context, s
 		if err != nil || run == nil {
 			return nil, nil, errors.New("patch run not found")
 		}
-		items, err := runs.ListItems(ctx, in.RunID)
+		out := map[string]any{}
+		if run.Status == "approved" {
+			execID, err := runs.ExecutionRunID(ctx, run.ID)
+			if err != nil {
+				return nil, nil, errors.New("unable to read patch run")
+			}
+			if execID != "" {
+				exec, err := runs.GetByID(ctx, execID)
+				if err != nil || exec == nil {
+					return nil, nil, errors.New("unable to read patch run")
+				}
+				out["approved_run_id"] = run.ID
+				run = exec
+			}
+		}
+		items, err := runs.ListItems(ctx, run.ID)
 		if err != nil {
 			return nil, nil, errors.New("unable to read patch items")
 		}
@@ -135,7 +150,10 @@ func (s *Server) addPatchTools(server *mcp.Server, check func(context.Context, s
 			}
 			outcomes = append(outcomes, map[string]any{"result_code": it.ResultCode, "exit_code": it.ExitCode, "reboot_required": it.RebootRequired, "untrusted": map[string]any{"kind": clean(it.Kind, capOS), "status": clean(it.Status, capOS), "hresult": cleanPtr(it.Hresult, capOS), "title": clean(it.Title, capTitle)}})
 		}
-		return nil, withNotice(map[string]any{"run_id": run.ID, "host_id": run.HostID, "status": run.Status, "scheduled_at": run.ScheduledAt, "started_at": run.StartedAt, "completed_at": run.CompletedAt, "reboot_required": run.RebootRequired, "items": outcomes, "items_truncated": len(items) > 100}), nil
+		for k, v := range map[string]any{"run_id": run.ID, "host_id": run.HostID, "status": run.Status, "scheduled_at": run.ScheduledAt, "started_at": run.StartedAt, "completed_at": run.CompletedAt, "reboot_required": run.RebootRequired, "items": outcomes, "items_truncated": len(items) > 100} {
+			out[k] = v
+		}
+		return nil, withNotice(out), nil
 	})
 }
 
