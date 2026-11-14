@@ -3,11 +3,13 @@
 INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), NOW(), NOW());
 
--- name: UpdatePatchRunValidated :exec
+-- name: UpdatePatchRunValidated :execrows
 -- Agent streams progress chunks during the run, then sends the final authoritative
 -- output on the terminal stage; REPLACE (not append) so the final record is never
--- a duplicate of the streamed progress.
-UPDATE patch_runs SET status = 'validated', shell_output = sqlc.arg('shell_output'), packages_affected = sqlc.arg('packages_affected'), error_message = COALESCE(sqlc.narg('error_message')::text, error_message), completed_at = NOW(), updated_at = NOW() WHERE id = sqlc.arg('id');
+-- a duplicate of the streamed progress. Only an open dry run can become validated.
+UPDATE patch_runs SET status = 'validated', shell_output = sqlc.arg('shell_output'), packages_affected = sqlc.arg('packages_affected'), error_message = COALESCE(sqlc.narg('error_message')::text, error_message), completed_at = NOW(), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND dry_run
+  AND status IN ('pending_validation','running','agent_disconnected','timed_out');
 
 -- name: MarkValidationApproved :execrows
 -- Declared :execrows, not :exec, because the status guard IS the concurrency
@@ -85,7 +87,8 @@ WHERE id = $1 AND status IN ('queued', 'pending_validation')
 UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1;
 
 -- name: UpdatePatchRunProgress :exec
-UPDATE patch_runs SET shell_output = shell_output || $2, updated_at = NOW() WHERE id = $1;
+UPDATE patch_runs SET shell_output = shell_output || $2, updated_at = NOW() WHERE id = $1
+  AND status IN ('queued','running','pending_validation');
 
 -- name: UpdatePatchRunCompleted :execrows
 -- REPLACE (not append) - agent streams progress chunks then sends final full output.
@@ -93,8 +96,8 @@ UPDATE patch_runs SET shell_output = shell_output || $2, updated_at = NOW() WHER
 -- server-side "we gave up waiting" markers, so a recovering agent posting a late
 -- genuine "completed" must be able to unwedge the row and deliver the real output.
 UPDATE patch_runs SET status = 'completed', shell_output = sqlc.arg('shell_output'), error_message = COALESCE(sqlc.narg('error_message')::text, error_message), completed_at = NOW(), updated_at = NOW()
-WHERE id = sqlc.arg('id')
-  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed');
+WHERE id = sqlc.arg('id') AND NOT dry_run
+  AND status IN ('queued','running','agent_disconnected','timed_out');
 
 -- name: UpdatePatchRunFailed :execrows
 -- REPLACE (not append) - agent streams progress chunks then sends final full output.
@@ -102,7 +105,13 @@ WHERE id = sqlc.arg('id')
 -- recovering agent that posts a late "failed" can still unwedge the row.
 UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed');
+  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed','skipped','approved');
+
+-- name: UpdatePatchRunFailedByAgent :execrows
+-- The agent's own failed report; server-side failures use UpdatePatchRunFailed.
+UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
+WHERE id = $1
+  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out');
 
 -- name: UpdatePatchRunCancelled :execrows
 -- Terminal cancelled state set by the agent's late "cancelled" stage report.
@@ -115,7 +124,7 @@ WHERE id = $1
 -- lets the agent's authoritative output land on it without a status change.
 UPDATE patch_runs SET status = 'cancelled', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed');
+  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out');
 
 -- name: UpdatePatchRunCancelledOutput :execrows
 -- Fields-only follow-up for the DB-first user-cancel path
@@ -136,7 +145,6 @@ WHERE id = $1
 -- name: MarkPatchRunCancelledByUser :execrows
 -- User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 -- so progress chunks the agent appended between our read and write are preserved.
--- Same status guard as UpdatePatchRunCancelled.
 UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
   AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed');

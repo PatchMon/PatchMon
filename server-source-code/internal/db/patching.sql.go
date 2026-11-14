@@ -2251,7 +2251,6 @@ type MarkPatchRunCancelledByUserParams struct {
 
 // User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 // so progress chunks the agent appended between our read and write are preserved.
-// Same status guard as UpdatePatchRunCancelled.
 func (q *Queries) MarkPatchRunCancelledByUser(ctx context.Context, arg MarkPatchRunCancelledByUserParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markPatchRunCancelledByUser, arg.ID, arg.ErrorMessage)
 	if err != nil {
@@ -2608,7 +2607,7 @@ func (q *Queries) UpdatePatchPolicy(ctx context.Context, arg UpdatePatchPolicyPa
 const updatePatchRunCancelled = `-- name: UpdatePatchRunCancelled :execrows
 UPDATE patch_runs SET status = 'cancelled', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed')
+  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out')
 `
 
 type UpdatePatchRunCancelledParams struct {
@@ -2666,8 +2665,8 @@ func (q *Queries) UpdatePatchRunCancelledOutput(ctx context.Context, arg UpdateP
 
 const updatePatchRunCompleted = `-- name: UpdatePatchRunCompleted :execrows
 UPDATE patch_runs SET status = 'completed', shell_output = $1, error_message = COALESCE($2::text, error_message), completed_at = NOW(), updated_at = NOW()
-WHERE id = $3
-  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed')
+WHERE id = $3 AND NOT dry_run
+  AND status IN ('queued','running','agent_disconnected','timed_out')
 `
 
 type UpdatePatchRunCompletedParams struct {
@@ -2691,7 +2690,7 @@ func (q *Queries) UpdatePatchRunCompleted(ctx context.Context, arg UpdatePatchRu
 const updatePatchRunFailed = `-- name: UpdatePatchRunFailed :execrows
 UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed')
+  AND status NOT IN ('cancelled','completed','failed','validated','dry_run_completed','skipped','approved')
 `
 
 type UpdatePatchRunFailedParams struct {
@@ -2705,6 +2704,27 @@ type UpdatePatchRunFailedParams struct {
 // recovering agent that posts a late "failed" can still unwedge the row.
 func (q *Queries) UpdatePatchRunFailed(ctx context.Context, arg UpdatePatchRunFailedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updatePatchRunFailed, arg.ID, arg.ShellOutput, arg.ErrorMessage)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updatePatchRunFailedByAgent = `-- name: UpdatePatchRunFailedByAgent :execrows
+UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, completed_at = NOW(), updated_at = NOW()
+WHERE id = $1
+  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out')
+`
+
+type UpdatePatchRunFailedByAgentParams struct {
+	ID           string  `json:"id"`
+	ShellOutput  string  `json:"shell_output"`
+	ErrorMessage *string `json:"error_message"`
+}
+
+// The agent's own failed report; server-side failures use UpdatePatchRunFailed.
+func (q *Queries) UpdatePatchRunFailedByAgent(ctx context.Context, arg UpdatePatchRunFailedByAgentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updatePatchRunFailedByAgent, arg.ID, arg.ShellOutput, arg.ErrorMessage)
 	if err != nil {
 		return 0, err
 	}
@@ -2727,6 +2747,7 @@ func (q *Queries) UpdatePatchRunPackagesAffected(ctx context.Context, arg Update
 
 const updatePatchRunProgress = `-- name: UpdatePatchRunProgress :exec
 UPDATE patch_runs SET shell_output = shell_output || $2, updated_at = NOW() WHERE id = $1
+  AND status IN ('queued','running','pending_validation')
 `
 
 type UpdatePatchRunProgressParams struct {
@@ -2768,8 +2789,10 @@ func (q *Queries) UpdatePatchRunStarted(ctx context.Context, id string) error {
 	return err
 }
 
-const updatePatchRunValidated = `-- name: UpdatePatchRunValidated :exec
-UPDATE patch_runs SET status = 'validated', shell_output = $1, packages_affected = $2, error_message = COALESCE($3::text, error_message), completed_at = NOW(), updated_at = NOW() WHERE id = $4
+const updatePatchRunValidated = `-- name: UpdatePatchRunValidated :execrows
+UPDATE patch_runs SET status = 'validated', shell_output = $1, packages_affected = $2, error_message = COALESCE($3::text, error_message), completed_at = NOW(), updated_at = NOW()
+WHERE id = $4 AND dry_run
+  AND status IN ('pending_validation','running','agent_disconnected','timed_out')
 `
 
 type UpdatePatchRunValidatedParams struct {
@@ -2781,13 +2804,16 @@ type UpdatePatchRunValidatedParams struct {
 
 // Agent streams progress chunks during the run, then sends the final authoritative
 // output on the terminal stage; REPLACE (not append) so the final record is never
-// a duplicate of the streamed progress.
-func (q *Queries) UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRunValidatedParams) error {
-	_, err := q.db.Exec(ctx, updatePatchRunValidated,
+// a duplicate of the streamed progress. Only an open dry run can become validated.
+func (q *Queries) UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRunValidatedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updatePatchRunValidated,
 		arg.ShellOutput,
 		arg.PackagesAffected,
 		arg.ErrorMessage,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

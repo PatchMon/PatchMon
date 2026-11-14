@@ -833,7 +833,6 @@ type Querier interface {
 	MarkIntegrationsReapply(ctx context.Context, id string) error
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 	// so progress chunks the agent appended between our read and write are preserved.
-	// Same status guard as UpdatePatchRunCancelled.
 	MarkPatchRunCancelledByUser(ctx context.Context, arg MarkPatchRunCancelledByUserParams) (int64, error)
 	MarkPatchRunDispatched(ctx context.Context, id string) (int64, error)
 	MarkPatchRunsAgentDisconnected(ctx context.Context, arg MarkPatchRunsAgentDisconnectedParams) (int64, error)
@@ -1023,6 +1022,8 @@ type Querier interface {
 	// agent_disconnected and timed_out are intentionally NOT in the guard so a
 	// recovering agent that posts a late "failed" can still unwedge the row.
 	UpdatePatchRunFailed(ctx context.Context, arg UpdatePatchRunFailedParams) (int64, error)
+	// The agent's own failed report; server-side failures use UpdatePatchRunFailed.
+	UpdatePatchRunFailedByAgent(ctx context.Context, arg UpdatePatchRunFailedByAgentParams) (int64, error)
 	UpdatePatchRunItemsFromAgent(ctx context.Context, arg UpdatePatchRunItemsFromAgentParams) (int64, error)
 	UpdatePatchRunPackagesAffected(ctx context.Context, arg UpdatePatchRunPackagesAffectedParams) error
 	UpdatePatchRunProgress(ctx context.Context, arg UpdatePatchRunProgressParams) error
@@ -1033,8 +1034,8 @@ type Querier interface {
 	UpdatePatchRunStarted(ctx context.Context, id string) error
 	// Agent streams progress chunks during the run, then sends the final authoritative
 	// output on the terminal stage; REPLACE (not append) so the final record is never
-	// a duplicate of the streamed progress.
-	UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRunValidatedParams) error
+	// a duplicate of the streamed progress. Only an open dry run can become validated.
+	UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRunValidatedParams) (int64, error)
 	UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) error
 	UpdateRepository(ctx context.Context, arg UpdateRepositoryParams) error
 	UpdateScheduledReport(ctx context.Context, arg UpdateScheduledReportParams) (ScheduledReport, error)
