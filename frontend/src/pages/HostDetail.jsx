@@ -69,7 +69,6 @@ import PageHeader, {
 import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
-import RdpViewer from "../components/RdpViewer";
 import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import SshTerminal from "../components/SshTerminal";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
@@ -423,7 +422,6 @@ const HostDetail = () => {
 
 	const isWindowsHost = hostIsWindows(host);
 	const remoteAccessTabs = getRemoteAccessTabs({
-		isWindowsHost,
 		canUseRemoteAccess: canUseRemoteAccess(),
 	});
 	const isFreeBSDHost = hostIsFreeBSD(host);
@@ -1543,7 +1541,6 @@ const HostDetail = () => {
 			id: "terminal",
 			label: "Terminal",
 		},
-		remoteAccessTabs.rdp && { id: "rdp", label: moduleLabel("RDP", "rdp") },
 	].filter(Boolean);
 
 	const credentialsAction = host?.machine_id ? (
@@ -3421,18 +3418,6 @@ const HostDetail = () => {
 								/>
 							</div>
 						)}
-
-						{/* RDP - Windows hosts only. Gated by the rdp module. */}
-						{host && remoteAccessTabs.rdp && hasModule("rdp") && (
-							<div className={activeTab === "rdp" ? "" : "hidden"}>
-								<RdpViewer host={host} isOpen={activeTab === "rdp"} />
-							</div>
-						)}
-						{activeTab === "rdp" &&
-							remoteAccessTabs.rdp &&
-							!hasModule("rdp") && (
-								<UpgradeRequiredContent module="rdp" variant="inline" />
-							)}
 
 						{/* Notes */}
 						{activeTab === "notes" && (

@@ -14,7 +14,6 @@ export const HOST_DETAIL_TABS = [
 	"compliance",
 	"vulnerabilities",
 	"terminal",
-	"rdp",
 ];
 
 const LEGACY_TABS = {

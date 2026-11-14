@@ -72,7 +72,6 @@ const EVENT_TYPES = [
 		label: "Container image update available",
 	},
 	{ value: "ssh_session_started", label: "SSH session started" },
-	{ value: "rdp_session_started", label: "RDP session started" },
 	{
 		value: "host_security_updates_exceeded",
 		label: "Security updates threshold exceeded",
@@ -919,7 +918,7 @@ const RouteModal = ({
 					? p.event_types.filter((x) => x !== value)
 					: [...p.event_types, value];
 			// If all individual events are selected, collapse back to wildcard
-			if (next.length >= allEventValues.length)
+			if (allEventValues.every((v) => next.includes(v)))
 				return { ...p, event_types: ["*"] };
 			return { ...p, event_types: next.length > 0 ? next : ["*"] };
 		});

@@ -159,7 +159,7 @@ export const PERMISSION_GROUPS = [
 			{
 				key: "can_use_remote_access",
 				label: "Remote Access",
-				description: "SSH and RDP terminal access to managed hosts",
+				description: "SSH terminal access to managed hosts",
 				icon: Terminal,
 			},
 		],
