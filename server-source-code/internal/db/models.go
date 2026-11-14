@@ -889,19 +889,20 @@ type RolloutRing struct {
 }
 
 type RolloutRingHost struct {
-	ID          string           `json:"id"`
-	RolloutID   string           `json:"rollout_id"`
-	RingOrdinal int32            `json:"ring_ordinal"`
-	RingID      *string          `json:"ring_id"`
-	HostID      string           `json:"host_id"`
-	Status      string           `json:"status"`
-	PatchRunID  *string          `json:"patch_run_id"`
-	CreatedAt   pgtype.Timestamp `json:"created_at"`
-	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
-	ClaimedAt   pgtype.Timestamp `json:"claimed_at"`
-	Platform    *string          `json:"platform"`
-	Planned     []byte           `json:"planned"`
-	Detail      *string          `json:"detail"`
+	ID            string           `json:"id"`
+	RolloutID     string           `json:"rollout_id"`
+	RingOrdinal   int32            `json:"ring_ordinal"`
+	RingID        *string          `json:"ring_id"`
+	HostID        string           `json:"host_id"`
+	Status        string           `json:"status"`
+	PatchRunID    *string          `json:"patch_run_id"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	ClaimedAt     pgtype.Timestamp `json:"claimed_at"`
+	Platform      *string          `json:"platform"`
+	Planned       []byte           `json:"planned"`
+	Detail        *string          `json:"detail"`
+	WaitingReason *string          `json:"waiting_reason"`
 }
 
 type ScheduledReport struct {

@@ -1335,6 +1335,7 @@ ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP(3);
 ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS platform TEXT;
 ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS planned JSONB;
 ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS detail TEXT;
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS waiting_reason TEXT;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS package_versions JSONB;
 ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS rings JSONB;
 ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_window_at TIMESTAMP(3);

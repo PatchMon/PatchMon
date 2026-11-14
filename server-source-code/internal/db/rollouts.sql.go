@@ -828,7 +828,7 @@ func (q *Queries) ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]s
 }
 
 const listRolloutRingHosts = `-- name: ListRolloutRingHosts :many
-SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.planned, rh.detail, rh.claimed_at,
+SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.planned, rh.detail, rh.claimed_at, rh.waiting_reason,
        COALESCE(pr.id, '')::TEXT AS run_id,
        h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
        (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
@@ -862,6 +862,7 @@ type ListRolloutRingHostsRow struct {
 	Planned          []byte           `json:"planned"`
 	Detail           *string          `json:"detail"`
 	ClaimedAt        pgtype.Timestamp `json:"claimed_at"`
+	WaitingReason    *string          `json:"waiting_reason"`
 	RunID            string           `json:"run_id"`
 	ApiID            string           `json:"api_id"`
 	HostStatus       string           `json:"host_status"`
@@ -902,6 +903,7 @@ func (q *Queries) ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingH
 			&i.Planned,
 			&i.Detail,
 			&i.ClaimedAt,
+			&i.WaitingReason,
 			&i.RunID,
 			&i.ApiID,
 			&i.HostStatus,
@@ -1218,6 +1220,22 @@ func (q *Queries) SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostSt
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setRolloutHostWaitingReasons = `-- name: SetRolloutHostWaitingReasons :exec
+UPDATE rollout_ring_hosts rh SET waiting_reason = NULLIF(v.reason, '')
+FROM (SELECT unnest($1::TEXT[]) AS id, unnest($2::TEXT[]) AS reason) v
+WHERE rh.id = v.id AND rh.waiting_reason IS DISTINCT FROM NULLIF(v.reason, '')
+`
+
+type SetRolloutHostWaitingReasonsParams struct {
+	Ids     []string `json:"ids"`
+	Reasons []string `json:"reasons"`
+}
+
+func (q *Queries) SetRolloutHostWaitingReasons(ctx context.Context, arg SetRolloutHostWaitingReasonsParams) error {
+	_, err := q.db.Exec(ctx, setRolloutHostWaitingReasons, arg.Ids, arg.Reasons)
+	return err
 }
 
 const setRolloutRingStarted = `-- name: SetRolloutRingStarted :execrows

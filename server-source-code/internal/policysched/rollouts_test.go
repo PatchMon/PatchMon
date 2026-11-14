@@ -275,8 +275,18 @@ func TestTheRingGateWaitsForOnlineReportedAndRebootedHosts(t *testing.T) {
 			f.finishRuns("completed", "a")
 			setup(f)
 			sweep(window.Add(time.Minute))
-			if _, status, ring, _ := f.rollout("nightly"); status != policysched.RolloutRunning || ring != 1 {
+			id, status, ring, _ := f.rollout("nightly")
+			if status != policysched.RolloutRunning || ring != 1 {
 				t.Fatalf("the gate let ring 2 start: %s ring %d", status, ring)
+			}
+			waitingWant := map[string]string{"offline": "offline", "no report": "no inventory report", "no report since the run": "no inventory report",
+				"reboot": "waiting for a restart", "failed reboot": "a reboot failed", "rebooting": "a reboot is pending"}[name]
+			var waiting *string
+			if err := f.d.RawQueryRow(f.ctx, `SELECT waiting_reason FROM rollout_ring_hosts WHERE rollout_id = $1 AND host_id = 'a'`, id).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(deref(waiting), waitingWant) {
+				t.Errorf("the ring host records why it waits: %q, want %q", deref(waiting), waitingWant)
 			}
 			sweep(window.Add(policysched.DefaultRingWait + time.Minute))
 			_, status, _, reason := f.rollout("nightly")

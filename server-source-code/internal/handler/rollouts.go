@@ -206,6 +206,9 @@ func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, i
 		if len(hr.Planned) > 0 {
 			m["planned"] = json.RawMessage(hr.Planned)
 		}
+		if hr.WaitingReason != nil && d.Rollout.Status == policysched.RolloutRunning && hr.RingOrdinal == d.Rollout.CurrentRing {
+			m["waiting_reason"] = *hr.WaitingReason
+		}
 		hostOut = append(hostOut, m)
 	}
 	eventOut := make([]map[string]any, 0, len(d.Events))

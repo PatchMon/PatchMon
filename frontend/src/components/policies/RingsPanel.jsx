@@ -3,6 +3,7 @@ import {
 	ArrowDown,
 	ArrowUp,
 	Ban,
+	Clock,
 	Eye,
 	FastForward,
 	Layers,
@@ -308,6 +309,17 @@ const RolloutModal = ({ rolloutId, onClose, canWrite }) => {
 																{h.detail && (
 																	<p className="text-xs text-secondary-500 dark:text-secondary-300">
 																		{h.detail}
+																	</p>
+																)}
+																{h.waiting_reason && (
+																	<p className="flex items-center gap-1 text-xs text-secondary-500 dark:text-secondary-300">
+																		<Clock className="h-3 w-3 flex-shrink-0" />
+																		<span>
+																			{h.waiting_reason
+																				.charAt(0)
+																				.toUpperCase() +
+																				h.waiting_reason.slice(1)}
+																		</span>
 																	</p>
 																)}
 															</div>
