@@ -1041,6 +1041,7 @@ func (s *sweep) reportedSinceConnect(h db.ListRolloutRingHostsRow) bool {
 }
 
 // healDisconnected revisits ring hosts failed because their agent's result was lost, once their run has ended.
+// A failed host halts its rollout at once, so a halted rollout with such a host and no other failed one resumes.
 func (s *sweep) healDisconnected(ctx context.Context) error {
 	detail := agentDisconnectedDetail
 	rows, err := s.q.ListRecoveredDisconnectedRingHosts(ctx, &detail)
@@ -1063,9 +1064,6 @@ func (s *sweep) healDisconnected(ctx context.Context) error {
 		}
 	}
 	for id, row := range halted {
-		if !disconnectOnlyHalt(row.HaltedReason, row.RingOrdinal) {
-			continue
-		}
 		left, err := s.q.CountFailedRolloutRingHosts(ctx, db.CountFailedRolloutRingHostsParams{RolloutID: id, RingOrdinal: row.RingOrdinal})
 		if err != nil {
 			return err
@@ -1080,18 +1078,4 @@ func (s *sweep) healDisconnected(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// disconnectOnlyHalt is true for a failure halt every host of which lost its agent's result.
-func disconnectOnlyHalt(reason string, ring int32) bool {
-	rest, ok := strings.CutPrefix(reason, fmt.Sprintf("a host in ring %d failed: ", ring))
-	if !ok || rest == "" {
-		return false
-	}
-	for _, item := range strings.Split(rest, "; ") {
-		if !strings.HasSuffix(item, ": "+agentDisconnectedDetail) {
-			return false
-		}
-	}
-	return true
 }

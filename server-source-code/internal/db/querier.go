@@ -880,6 +880,8 @@ type Querier interface {
 	StartRollout(ctx context.Context, arg StartRolloutParams) (int64, error)
 	StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocumentParams) (int64, error)
 	StoreRefreshedDocument(ctx context.Context, arg StoreRefreshedDocumentParams) (int64, error)
+	// Before a resume resets them, the lost runs of hosts whose agent disconnected are ended, so a late report is refused.
+	SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error)
 	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
 	TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error

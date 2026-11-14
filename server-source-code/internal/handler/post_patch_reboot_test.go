@@ -323,3 +323,20 @@ func TestKeepAwaitingNeverReplacesAnotherRunsMarker(t *testing.T) {
 		t.Fatalf("a cleared marker must be restored for run A, got %v", host.AwaitingPostPatchReportRunID)
 	}
 }
+
+func TestALateReportBlockedByANewerRolloutRunIsAcknowledged(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hostID := newAgentHost(t, f.d)
+	snap := `{"source":"policy","policy_id":"p","rollout_id":"ro1"}`
+	old, retry := uuid.NewString(), uuid.NewString()
+	for id, status := range map[string]string{old: "agent_disconnected", retry: "queued"} {
+		if _, err := f.d.Exec(f.ctx, `INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, policy_snapshot, updated_at) VALUES ($1, $2, $1, 'patch_all', $3, $4::jsonb, NOW())`, id, hostID, status, snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.complete(hostID, old, `{"stage":"completed","output":"late"}`)
+	run, err := f.runs.GetByID(f.ctx, retry)
+	if err != nil || run == nil || run.Status != "queued" {
+		t.Errorf("the newer run is unaffected: %+v %v", run, err)
+	}
+}

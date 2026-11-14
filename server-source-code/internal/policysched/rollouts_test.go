@@ -1253,3 +1253,62 @@ func TestResumeRetriesAHostWhoseAgentDisconnected(t *testing.T) {
 		})
 	}
 }
+
+func TestALateReportOnASupersededDisconnectedRunIsRefusedCleanly(t *testing.T) {
+	f, sweep := disconnectedRollout(t, "a")
+	f.finishRuns("agent_disconnected", "a")
+	var oldID string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT id FROM patch_runs WHERE host_id = 'a'`).Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+	sweep(window.Add(time.Minute), true)
+	id, _, _, _ := f.rollout("nightly")
+	if err := store.NewPoliciesStore(f.d).ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var status, msg string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT status, COALESCE(error_message, '') FROM patch_runs WHERE id = $1`, oldID).Scan(&status, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || msg != store.SupersededDisconnectedRunMessage {
+		t.Fatalf("resume ends the lost run: %s %q", status, msg)
+	}
+	sweep(nextDay, true)
+	runs := f.take()
+	if len(runs) != 1 {
+		t.Fatalf("retry %+v", runs)
+	}
+	ps := store.NewPatchRunsStore(f.d)
+	for _, os := range []string{"linux", "windows"} {
+		for _, stage := range []string{"started", "completed", "failed", "cancelled"} {
+			ended, err := ps.UpdateOutput(f.ctx, oldID, os, stage, "late output", "")
+			if err != nil || ended {
+				t.Errorf("%s %s on the superseded run: ended %t, %v", os, stage, ended, err)
+			}
+		}
+	}
+	if err := f.d.RawQueryRow(f.ctx, `SELECT status FROM patch_runs WHERE id = $1`, oldID).Scan(&status); err != nil || status != "failed" {
+		t.Errorf("the superseded run stays failed: %s %v", status, err)
+	}
+	if err := f.d.RawQueryRow(f.ctx, `SELECT status FROM patch_runs WHERE id = $1`, runs[0].RunID).Scan(&status); err != nil || status != "queued" {
+		t.Errorf("the retry run is unaffected: %s %v", status, err)
+	}
+}
+
+func TestALateCompletionBlockedByTheRolloutIndexIsNotAServerError(t *testing.T) {
+	f, sweep := disconnectedRollout(t, "a")
+	f.finishRuns("agent_disconnected", "a")
+	var oldID string
+	if err := f.d.RawQueryRow(f.ctx, `SELECT id FROM patch_runs WHERE host_id = 'a'`).Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL WHERE host_id = 'a'`)
+	sweep(window.Add(time.Minute), true)
+	if runs := f.take(); len(runs) != 1 {
+		t.Fatalf("retry beside the disconnected run: %+v", runs)
+	}
+	if _, err := store.NewPatchRunsStore(f.d).UpdateOutput(f.ctx, oldID, "linux", "completed", "late", ""); !errors.Is(err, store.ErrPolicyClaimLost) {
+		t.Errorf("the index conflict is mapped, and the handler ignores it: %v", err)
+	}
+}

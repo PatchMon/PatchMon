@@ -103,6 +103,13 @@ WHERE id = @id AND status = @from_status;
 UPDATE rollout_ring_hosts SET patch_run_id = @run_id, updated_at = NOW()
 WHERE id = @id AND patch_run_id = @from_run_id AND status IN ('running', 'succeeded');
 
+-- Before a resume resets them, the lost runs of hosts whose agent disconnected are ended, so a late report is refused.
+-- name: SupersedeDisconnectedRolloutRuns :execrows
+UPDATE patch_runs pr SET status = 'failed', error_message = @error_message, updated_at = NOW()
+FROM rollout_ring_hosts rh
+WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal AND rh.patch_run_id = pr.id
+  AND rh.status IN ('failed', 'running') AND pr.status = 'agent_disconnected';
+
 -- name: ResetFailedRolloutHosts :execrows
 UPDATE rollout_ring_hosts rh SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, detail = NULL, updated_at = NOW()
 WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
@@ -122,7 +129,7 @@ WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
 
 -- Ring hosts failed because their agent's result was lost, whose run has since ended.
 -- name: ListRecoveredDisconnectedRingHosts :many
-SELECT rh.id, rh.rollout_id, rh.ring_ordinal, r.status AS rollout_status, COALESCE(r.halted_reason, '')::TEXT AS halted_reason, pr.status AS run_status
+SELECT rh.id, rh.rollout_id, rh.ring_ordinal, r.status AS rollout_status, pr.status AS run_status
 FROM rollout_ring_hosts rh
 JOIN rollouts r ON r.id = rh.rollout_id AND r.current_ring = rh.ring_ordinal
 JOIN patch_runs pr ON pr.id = rh.patch_run_id

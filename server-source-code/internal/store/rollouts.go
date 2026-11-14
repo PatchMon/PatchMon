@@ -185,6 +185,10 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 		if r.Status != "halted" {
 			return ErrRolloutState
 		}
+		superseded := SupersededDisconnectedRunMessage
+		if _, err := q.SupersedeDisconnectedRolloutRuns(ctx, db.SupersedeDisconnectedRolloutRunsParams{RolloutID: id, RingOrdinal: r.CurrentRing, ErrorMessage: &superseded}); err != nil {
+			return err
+		}
 		reset, err := q.ResetFailedRolloutHosts(ctx, db.ResetFailedRolloutHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing})
 		if err != nil {
 			return err
@@ -197,6 +201,9 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 }
 
 const ringTimeoutHalt = " did not pass within "
+
+// SupersededDisconnectedRunMessage ends a run whose agent disconnected once a resume retries its host.
+const SupersededDisconnectedRunMessage = "Superseded by a retry after the agent disconnected"
 
 // RingTimeoutHaltReason is the halt reason for a ring that did not pass within its wait.
 func RingTimeoutHaltReason(ring int32, wait, waiting string) string {

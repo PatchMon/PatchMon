@@ -363,8 +363,12 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	patchRunID := run.ID
 
 	ended, err := h.patchRuns.UpdateOutput(r.Context(), patchRunID, host.OSType, body.Stage, body.Output, body.ErrorMessage)
-	if errors.Is(err, store.ErrHostHasActivePatchRun) {
+	switch {
+	case errors.Is(err, store.ErrHostHasActivePatchRun):
 		h.log.Warn("patching: started report ignored, another patch run is active on this host", "patch_run_id", patchRunID)
+		err = nil
+	case errors.Is(err, store.ErrPolicyClaimLost):
+		h.log.Warn("patching: report ignored, a newer run of the same rollout exists for this host", "patch_run_id", patchRunID, "stage", body.Stage)
 		err = nil
 	}
 	if err != nil {

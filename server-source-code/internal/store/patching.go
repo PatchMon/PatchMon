@@ -1007,7 +1007,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 	case "completed":
 		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		if err != nil {
-			return false, err
+			return false, mapActiveRunConflict(err)
 		}
 		// Parse packages_affected from real run output for visibility.
 		// Uses a multi-format parser covering apt "Unpacking"/"Setting up" lines
@@ -1131,7 +1131,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		return false, nil
 	}
 	if err != nil || rows == 0 {
-		return false, err
+		return false, mapActiveRunConflict(err)
 	}
 	b, err := affected()
 	if err != nil {

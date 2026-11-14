@@ -669,7 +669,7 @@ func (q *Queries) ListProgressingRollouts(ctx context.Context) ([]ListProgressin
 }
 
 const listRecoveredDisconnectedRingHosts = `-- name: ListRecoveredDisconnectedRingHosts :many
-SELECT rh.id, rh.rollout_id, rh.ring_ordinal, r.status AS rollout_status, COALESCE(r.halted_reason, '')::TEXT AS halted_reason, pr.status AS run_status
+SELECT rh.id, rh.rollout_id, rh.ring_ordinal, r.status AS rollout_status, pr.status AS run_status
 FROM rollout_ring_hosts rh
 JOIN rollouts r ON r.id = rh.rollout_id AND r.current_ring = rh.ring_ordinal
 JOIN patch_runs pr ON pr.id = rh.patch_run_id
@@ -682,7 +682,6 @@ type ListRecoveredDisconnectedRingHostsRow struct {
 	RolloutID     string `json:"rollout_id"`
 	RingOrdinal   int32  `json:"ring_ordinal"`
 	RolloutStatus string `json:"rollout_status"`
-	HaltedReason  string `json:"halted_reason"`
 	RunStatus     string `json:"run_status"`
 }
 
@@ -701,7 +700,6 @@ func (q *Queries) ListRecoveredDisconnectedRingHosts(ctx context.Context, detail
 			&i.RolloutID,
 			&i.RingOrdinal,
 			&i.RolloutStatus,
-			&i.HaltedReason,
 			&i.RunStatus,
 		); err != nil {
 			return nil, err
@@ -1376,6 +1374,28 @@ func (q *Queries) StartRollout(ctx context.Context, arg StartRolloutParams) (int
 		arg.Now,
 		arg.Rings,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const supersedeDisconnectedRolloutRuns = `-- name: SupersedeDisconnectedRolloutRuns :execrows
+UPDATE patch_runs pr SET status = 'failed', error_message = $1, updated_at = NOW()
+FROM rollout_ring_hosts rh
+WHERE rh.rollout_id = $2 AND rh.ring_ordinal = $3 AND rh.patch_run_id = pr.id
+  AND rh.status IN ('failed', 'running') AND pr.status = 'agent_disconnected'
+`
+
+type SupersedeDisconnectedRolloutRunsParams struct {
+	ErrorMessage *string `json:"error_message"`
+	RolloutID    string  `json:"rollout_id"`
+	RingOrdinal  int32   `json:"ring_ordinal"`
+}
+
+// Before a resume resets them, the lost runs of hosts whose agent disconnected are ended, so a late report is refused.
+func (q *Queries) SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeDisconnectedRolloutRuns, arg.ErrorMessage, arg.RolloutID, arg.RingOrdinal)
 	if err != nil {
 		return 0, err
 	}
