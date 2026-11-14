@@ -121,6 +121,15 @@ func (s *HostRebootsStore) HostHasActive(ctx context.Context, hostID string) (bo
 	return s.db.DB(ctx).Queries.HostHasActiveReboot(ctx, hostID)
 }
 
+// QueuedID returns the id of the host's queued reboot that is due, or empty when it has none.
+func (s *HostRebootsStore) QueuedID(ctx context.Context, hostID string) (string, error) {
+	id, err := s.db.DB(ctx).Queries.GetQueuedHostRebootID(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // HostHasActivePatchRun reports whether the host has a queued, validating or running patch run.
 func (s *HostRebootsStore) HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error) {
 	return s.db.DB(ctx).Queries.HostHasActivePatchRun(ctx, hostID)

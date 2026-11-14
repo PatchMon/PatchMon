@@ -602,3 +602,86 @@ func TestCancellingAQueuedRebootRemovesItsTask(t *testing.T) {
 		t.Errorf("a failed task delete never fails the cancel: %d", code)
 	}
 }
+
+func TestReconnectRunsAQueuedRebootsOfflineRetryNow(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client := asynq.NewClient(opt)
+	insp := asynq.NewInspector(opt)
+	t.Cleanup(func() { _ = client.Close(); _ = insp.Close() })
+	ctx := hostctx.WithDB(context.Background(), d)
+	t.Setenv("REBOOTS_ENABLED", "true")
+	h := NewHostRebootsHandler(store.NewHostRebootsStore(d), store.NewHostsStore(d), client, nil, slog.Default()).WithAgents(&fakeRebootAgents{connected: true}).WithTaskInspector(insp)
+	at := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	queued := func(p queue.RebootHostPayload, due bool) (string, string) {
+		host := newAgentHost(t, d)
+		rec := httptest.NewRecorder()
+		h.BulkReboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"host_ids":["`+host+`"],"scheduled_at":"`+at+`"}`)).WithContext(ctx))
+		var resp struct {
+			Created []map[string]string `json:"created"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || len(resp.Created) != 1 {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		id := resp.Created[0]["reboot_id"]
+		if due {
+			if _, err := d.Exec(context.Background(), `UPDATE host_reboots SET scheduled_at = NOW() - INTERVAL '10 minutes' WHERE id = $1`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if p.Attempt > 0 || p.Wait > 0 {
+			if err := insp.DeleteTask(queue.QueuePatching, queue.RebootHostTaskID(id, 0, 0)); err != nil {
+				t.Fatal(err)
+			}
+			p.RebootID = id
+			task, _ := queue.NewRebootHostTask(p)
+			if _, err := client.Enqueue(task, asynq.ProcessIn(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var apiID string
+		if err := d.RawQueryRow(context.Background(), `SELECT api_id FROM hosts WHERE id = $1`, host).Scan(&apiID); err != nil {
+			t.Fatal(err)
+		}
+		return id, apiID
+	}
+	state := func(taskID string) asynq.TaskState {
+		info, err := insp.GetTaskInfo(queue.QueuePatching, taskID)
+		if err != nil {
+			t.Fatalf("%s: %v", taskID, err)
+		}
+		return info.State
+	}
+	waitPending := func(taskID string) asynq.TaskState {
+		deadline := time.Now().Add(5 * time.Second)
+		for state(taskID) != asynq.TaskStatePending && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		return state(taskID)
+	}
+
+	offline, offlineAPI := queued(queue.RebootHostPayload{Attempt: 2}, true)
+	h.DeliverOnReconnect(ctx, offlineAPI)
+	if got := waitPending(queue.RebootHostTaskID(offline, 2, 0)); got != asynq.TaskStatePending {
+		t.Errorf("an offline retry runs as soon as the agent reconnects: %v", got)
+	}
+
+	afterHold, afterHoldAPI := queued(queue.RebootHostPayload{Attempt: 2, Wait: 1}, true)
+	h.DeliverOnReconnect(ctx, afterHoldAPI)
+	if got := waitPending(queue.RebootHostTaskID(afterHold, 2, 1)); got != asynq.TaskStatePending {
+		t.Errorf("an offline retry of a reboot held earlier runs too: %v", got)
+	}
+
+	held, heldAPI := queued(queue.RebootHostPayload{Attempt: 1, Wait: 1, Held: true}, true)
+	notYet, notYetAPI := queued(queue.RebootHostPayload{Attempt: 1}, false)
+	h.DeliverOnReconnect(ctx, heldAPI)
+	h.DeliverOnReconnect(ctx, notYetAPI)
+	time.Sleep(200 * time.Millisecond)
+	if got := state(queue.RebootHostTaskID(held, 1, 1)); got != asynq.TaskStateScheduled {
+		t.Errorf("a retry held by the disruption gate keeps its wait: %v", got)
+	}
+	if got := state(queue.RebootHostTaskID(notYet, 1, 0)); got != asynq.TaskStateScheduled {
+		t.Errorf("a reboot that is not yet due is left alone: %v", got)
+	}
+}
