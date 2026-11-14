@@ -87,9 +87,20 @@ type AdminEditExpect struct {
 }
 
 // CallerExpect is the acting user and the role their request was authorised with.
+// StillAuthorised, when set and Role is not superadmin, re-checks permissions read under the lock.
 type CallerExpect struct {
-	ID   string
-	Role string
+	ID              string
+	Role            string
+	StillAuthorised func(RoleCheck) bool
+}
+
+// RoleCheck is the role permissions read under the user lock; a nil pointer means the role has no row.
+type RoleCheck struct {
+	Caller     *models.RolePermission
+	TargetRole string
+	Target     *models.RolePermission
+	NewRole    string
+	New        *models.RolePermission
 }
 
 // AdminUserChanges holds the columns an admin edit sets; nil fields are left as stored.
@@ -108,7 +119,11 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 	var b, a db.User
 	err = s.inAdminTx(ctx, func(q *db.Queries) error {
 		var err error
-		b, err = lockExpected(ctx, q, id, expect, caller)
+		newRole := ""
+		if ch.Role != nil && *ch.Role != expect.Role {
+			newRole = *ch.Role
+		}
+		b, err = lockExpected(ctx, q, id, expect, caller, newRole)
 		if err != nil {
 			return err
 		}
@@ -157,7 +172,7 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 // DeleteKeepingAdmin deletes a user under the same lock and checks as ApplyAdminEdit.
 func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect AdminEditExpect, caller CallerExpect) error {
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
-		target, err := lockExpected(ctx, q, id, expect, caller)
+		target, err := lockExpected(ctx, q, id, expect, caller, "")
 		if err != nil {
 			return err
 		}
@@ -266,9 +281,7 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 	return stored, nil
 }
 
-// RecordOidcLoginKeepRole records an SSO login without changing the role and
-// returns the role and activation read under the row lock. It writes nothing
-// for an inactive user.
+// RecordOidcLoginKeepRole records an SSO login, keeping the role, and returns the role and activation read under the lock.
 func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p OidcLoginProfile) (OidcRoleSyncResult, error) {
 	var stored OidcRoleSyncResult
 	err := s.inAdminTx(ctx, func(q *db.Queries) error {
@@ -316,7 +329,7 @@ func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role strin
 	return nil, nil
 }
 
-func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEditExpect, caller CallerExpect) (db.User, error) {
+func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEditExpect, caller CallerExpect, newRole string) (db.User, error) {
 	target, err := q.GetUserByIDForUpdate(ctx, id)
 	if err != nil {
 		return db.User{}, err
@@ -334,7 +347,40 @@ func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEdi
 	if !c.IsActive || c.Role != caller.Role {
 		return db.User{}, ErrCallerChanged
 	}
+	if caller.Role == "superadmin" || caller.StillAuthorised == nil {
+		return target, nil
+	}
+	check := RoleCheck{TargetRole: target.Role, NewRole: newRole}
+	if check.Caller, err = rolePermissionsForShare(ctx, q, caller.Role); err != nil {
+		return db.User{}, err
+	}
+	if check.Caller == nil {
+		return db.User{}, ErrCallerChanged
+	}
+	if check.Target, err = rolePermissionsForShare(ctx, q, target.Role); err != nil {
+		return db.User{}, err
+	}
+	if newRole != "" {
+		if check.New, err = rolePermissionsForShare(ctx, q, newRole); err != nil {
+			return db.User{}, err
+		}
+	}
+	if !caller.StillAuthorised(check) {
+		return db.User{}, ErrCallerChanged
+	}
 	return target, nil
+}
+
+func rolePermissionsForShare(ctx context.Context, q *db.Queries, role string) (*models.RolePermission, error) {
+	r, err := q.GetRolePermissionsForShare(ctx, role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m := dbRolePermissionToModel(r)
+	return &m, nil
 }
 
 func isUniqueViolation(err error) bool {

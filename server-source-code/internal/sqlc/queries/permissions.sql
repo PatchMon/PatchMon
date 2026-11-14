@@ -59,3 +59,6 @@ SELECT COUNT(*) FROM users WHERE role = $1;
 
 -- name: ListUserIDsByRole :many
 SELECT id FROM users WHERE role = $1;
+
+-- name: GetRolePermissionsForShare :one
+SELECT * FROM role_permissions WHERE role = $1 FOR SHARE;

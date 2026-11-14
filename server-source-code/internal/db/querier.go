@@ -529,6 +529,7 @@ type Querier interface {
 	GetRepositoryByURLDistComponents(ctx context.Context, arg GetRepositoryByURLDistComponentsParams) (GetRepositoryByURLDistComponentsRow, error)
 	GetRepositoryForDelete(ctx context.Context, id string) (GetRepositoryForDeleteRow, error)
 	GetRolePermissions(ctx context.Context, role string) (RolePermission, error)
+	GetRolePermissionsForShare(ctx context.Context, role string) (RolePermission, error)
 	GetRollout(ctx context.Context, id string) (Rollout, error)
 	GetRolloutPackageSet(ctx context.Context, id string) ([]byte, error)
 	GetRuleAggregationsFromScans(ctx context.Context, arg GetRuleAggregationsFromScansParams) ([]GetRuleAggregationsFromScansRow, error)

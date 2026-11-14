@@ -101,3 +101,27 @@ func roleOutranks(ctx context.Context, perms *store.PermissionsStore, callerRole
 	}
 	return roleCovers(ctx, perms, callerRole, targetRole) && !roleCovers(ctx, perms, targetRole, callerRole)
 }
+
+// callerStillCovers repeats the user edit and delete permission checks on permissions read under the user lock.
+func callerStillCovers(c store.RoleCheck) bool {
+	if c.Caller == nil || !c.Caller.CanManageUsers {
+		return false
+	}
+	if c.Target == nil {
+		if c.TargetRole == "admin" || c.TargetRole == "superadmin" {
+			return false
+		}
+	} else if len(missingPermissions(c.Caller, c.Target)) > 0 {
+		return false
+	}
+	if c.TargetRole == "superadmin" && !c.Caller.CanManageSuperusers {
+		return false
+	}
+	if c.NewRole == "" {
+		return true
+	}
+	if c.New == nil || c.NewRole == "admin" || c.TargetRole == "superadmin" || len(missingPermissions(c.Caller, c.New)) > 0 {
+		return false
+	}
+	return c.Target == nil || len(missingPermissions(c.Target, c.Caller)) > 0
+}
