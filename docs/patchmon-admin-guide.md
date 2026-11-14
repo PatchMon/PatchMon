@@ -5769,7 +5769,8 @@ The reset:
 
 - removes the user's authenticator secret and backup codes;
 - revokes every trusted ("Remember me") device for that user;
-- signs the user out of every session, so they have to sign in again.
+- signs the user out of every session, so they have to sign in again;
+- closes any web SSH terminal they have open.
 
 On their next sign-in the user enters their password and is taken straight to a **Set up two-factor authentication** screen. They cannot reach any other page, and the server refuses every other API call from that session, until they scan the new QR code, enter a code and save their new backup codes. They can also sign out from that screen.
 
