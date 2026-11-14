@@ -234,6 +234,7 @@ func TestVerifyAppStoreReceiptRefusals(t *testing.T) {
 	other := newReceiptPKI(t, pkiOptions{leafCN: "Developer ID Application: Someone"})
 	noLeafMarker := newReceiptPKI(t, pkiOptions{noLeafMarker: true})
 	noInterMarker := newReceiptPKI(t, pkiOptions{noInterMarker: true})
+	unpinnedInter := receiptPKI{root: noInterMarker.root, inter: pki.inter}
 	good := buildReceipt(t, pki, receiptBuild{payload: payload})
 	attrs := func(a ...receiptAttribute) []byte { return receiptPayload(a...) }
 	base := []receiptAttribute{utf8Attr(0, "Production"), {Type: 1, Version: 1, Value: mustMarshal(803453959, "")}}
@@ -250,7 +251,7 @@ func TestVerifyAppStoreReceiptRefusals(t *testing.T) {
 		"other leaf":        {buildReceipt(t, other, receiptBuild{payload: payload}), "receipt certificate", &other},
 		"no leaf marker":    {buildReceipt(t, noLeafMarker, receiptBuild{payload: payload}), "receipt certificate", &noLeafMarker},
 		"no inter marker":   {buildReceipt(t, noInterMarker, receiptBuild{payload: payload}), "developer relations CA", &noInterMarker},
-		"unpinned inter":    {buildReceipt(t, noInterMarker, receiptBuild{payload: payload}), "developer relations CA", nil},
+		"unpinned inter":    {buildReceipt(t, noInterMarker, receiptBuild{payload: payload}), "developer relations CA", &unpinnedInter},
 		"no root":           {buildReceipt(t, pki, receiptBuild{payload: payload, certs: []*x509.Certificate{pki.leaf, pki.inter}}), "Apple Root CA", nil},
 		"no inter":          {buildReceipt(t, pki, receiptBuild{payload: payload, certs: []*x509.Certificate{pki.leaf, pki.root}}), "developer relations CA", nil},
 		"no leaf":           {buildReceipt(t, pki, receiptBuild{payload: payload, certs: []*x509.Certificate{pki.inter, pki.root}}), "signing certificate", nil},
