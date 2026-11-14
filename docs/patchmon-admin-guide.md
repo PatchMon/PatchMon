@@ -5450,7 +5450,7 @@ After a reset, all of that user's sessions and trusted-device records are revoke
 
 #### Deactivating a User
 
-Open the user with the **Edit** (pencil) icon, turn off **Account active**, and click **Save changes**. Inactive users cannot sign in. In the users table the **Status** column shows a green tick for active accounts and a grey crossed circle for inactive ones; hover the icon to see which.
+Open the user with the **Edit** (pencil) icon, turn off **Account active**, and click **Save changes**. Inactive users cannot sign in. If the user created API tokens that are still active (integrations, gethomepage, auto-enrolment), PatchMon lists them and asks you to confirm first: those tokens keep working after the account is disabled, until they expire or you disable them in **Settings > API integrations**. In the users table the **Status** column shows a green tick for active accounts and a grey crossed circle for inactive ones; hover the icon to see which.
 
 #### Unlinking a User's SSO Identity
 
@@ -5481,6 +5481,7 @@ Effects:
 - All their sessions are revoked immediately.
 - Any web SSH terminal they have open is closed straight away.
 - All their trusted devices are revoked (so re-activating them later cannot reuse a "remember this device" cookie that predates the deactivation window).
+- API tokens they created are **not** disabled: they belong to PatchMon, not to the user. Before saving, PatchMon lists the user's active tokens and asks you to confirm; review them in **Settings > API integrations**.
 - The user's row is shown with a red **Inactive** badge in the users table.
 - A sign-in attempt with a wrong password gets the usual `Invalid credentials` message. Only someone who enters the account's correct password is told `Account is disabled`, so the message cannot be used to find out which accounts exist.
 

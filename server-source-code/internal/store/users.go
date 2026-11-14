@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -528,4 +529,36 @@ func (s *UsersStore) UpdateOidcProfileKeepRole(ctx context.Context, userID strin
 		FirstName: firstName,
 		LastName:  lastName,
 	})
+}
+
+// CreatedToken is an active, unexpired API or enrolment token that a user created.
+type CreatedToken struct {
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	IntegrationType string     `json:"integration_type"`
+	ExpiresAt       *time.Time `json:"expires_at"`
+}
+
+// ActiveTokensCreatedBy lists the active, unexpired tokens userID created.
+func (s *UsersStore) ActiveTokensCreatedBy(ctx context.Context, userID string) ([]CreatedToken, error) {
+	rows, err := s.db.DB(ctx).Queries.ListActiveTokensCreatedByUser(ctx, &userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CreatedToken, 0, len(rows))
+	for _, r := range rows {
+		t := CreatedToken{ID: r.ID, Name: r.TokenName}
+		var meta struct {
+			IntegrationType string `json:"integration_type"`
+		}
+		if len(r.Metadata) > 0 && json.Unmarshal(r.Metadata, &meta) == nil {
+			t.IntegrationType = meta.IntegrationType
+		}
+		if r.ExpiresAt.Valid {
+			e := r.ExpiresAt.Time
+			t.ExpiresAt = &e
+		}
+		out = append(out, t)
+	}
+	return out, nil
 }

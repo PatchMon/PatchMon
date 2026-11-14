@@ -1396,6 +1396,7 @@ const EditUserModal = ({
 		is_active: user?.is_active ?? true,
 	});
 	const [submitted, setSubmitted] = useState(false);
+	const [checkingTokens, setCheckingTokens] = useState(false);
 	const [error, setError] = useState("");
 
 	useEffect(() => {
@@ -1428,6 +1429,13 @@ const EditUserModal = ({
 		setSubmitted(true);
 		setError("");
 		if (Object.values(errors).some(Boolean)) return;
+		if (user.is_active && !formData.is_active) {
+			setCheckingTokens(true);
+			const proceed = await confirmDisableWithTokens().finally(() =>
+				setCheckingTokens(false),
+			);
+			if (!proceed) return;
+		}
 		try {
 			await onUpdateUser({
 				id: user.id,
@@ -1441,6 +1449,32 @@ const EditUserModal = ({
 		} catch (err) {
 			setError(err.response?.data?.error || "Failed to update user");
 		}
+	};
+
+	const confirmDisableWithTokens = async () => {
+		let tokens = null;
+		try {
+			const res = await adminUsersAPI.createdTokens(user.id);
+			tokens = res.data?.tokens ?? [];
+		} catch {
+			tokens = null;
+		}
+		if (tokens?.length === 0) return true;
+		const warning =
+			"Disabling the account does not stop API tokens it created. They keep working until they expire or are disabled in Settings > API integrations, so review them there.";
+		return confirm({
+			title: `Disable ${user.username}`,
+			subtitle: null,
+			message: tokens
+				? `${user.username} created ${tokens.length === 1 ? "an active API token" : `${tokens.length} active API tokens`}: ${tokens
+						.map((t) =>
+							t.integration_type ? `${t.name} (${t.integration_type})` : t.name,
+						)
+						.join(", ")}.`
+				: `Could not check whether ${user.username} created any API tokens.`,
+			warning,
+			confirmLabel: "Disable user",
+		});
 	};
 
 	const handleUnlinkOidc = async () => {
@@ -1481,11 +1515,13 @@ const EditUserModal = ({
 					</button>
 					<button
 						type="submit"
-						disabled={isLoading}
+						disabled={isLoading || checkingTokens}
 						className="btn-primary gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
 					>
-						{isLoading && <RefreshCw className="h-4 w-4 animate-spin" />}
-						{isLoading ? "Saving..." : "Save changes"}
+						{(isLoading || checkingTokens) && (
+							<RefreshCw className="h-4 w-4 animate-spin" />
+						)}
+						{isLoading || checkingTokens ? "Saving..." : "Save changes"}
 					</button>
 				</>
 			}
