@@ -377,3 +377,34 @@ func TestAClaimAfterTheDeadlineIsRefused(t *testing.T) {
 		t.Fatalf("a run with no deadline was not claimed: %v %v", claimed, err)
 	}
 }
+
+func TestADeadlinePassingWhileTheClaimWaitsForALockIsHonoured(t *testing.T) {
+	f := newDeadlineFixture(t)
+	later := time.Now().Add(time.Hour)
+	hostID, runID := f.run(nil, &later)
+	f.reg.Register(hostID, false, "")
+	if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET dispatch_deadline = (clock_timestamp() AT TIME ZONE 'UTC') + INTERVAL '1 second' WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.d.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(f.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('patchmon.disrupt:' || $1::text, 0))`, hostID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
+		_ = f.h.ProcessTask(f.ctx, asynq.NewTask(TypeRunPatch, payload))
+	}()
+	time.Sleep(2 * time.Second)
+	if err := tx.Rollback(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if st, msg := f.status(runID); st != "timed_out" || msg != store.WindowClosedMessage {
+		t.Fatalf("a run whose deadline passed while its claim waited: %s %q", st, msg)
+	}
+}
