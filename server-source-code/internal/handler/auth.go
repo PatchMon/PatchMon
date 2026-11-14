@@ -1655,6 +1655,9 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	if h.log != nil {
 		h.log.Debug("auth request", "method", r.Method, "path", r.URL.Path, "user_id", userID, "session_id", sessionID)
 	}
+	if sessionID == "" {
+		userID, sessionID = h.sessionFromRefreshCookie(r)
+	}
 	if sessionID != "" && userID != "" && h.sessions != nil {
 		if err := h.sessions.RevokeByID(r.Context(), sessionID, userID); err != nil && h.log != nil {
 			h.log.Error("logout revoke session failed", "user_id", userID, "session_id", sessionID, "error", err)
@@ -1663,6 +1666,35 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 	clearAuthCookies(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Logged out"})
+}
+
+func (h *AuthHandler) sessionFromRefreshCookie(r *http.Request) (userID, sessionID string) {
+	if h.sessions == nil || h.cfg == nil {
+		return "", ""
+	}
+	c, err := r.Cookie("refresh_token")
+	if err != nil || c.Value == "" {
+		return "", ""
+	}
+	claims := jwt.MapClaims{}
+	t, err := jwt.ParseWithClaims(c.Value, &claims, func(_ *jwt.Token) (interface{}, error) {
+		return []byte(h.cfg.JWTSecret), nil
+	}, jwt.WithValidMethods([]string{"HS256"}))
+	if err != nil || !t.Valid {
+		return "", ""
+	}
+	if typ, _ := claims["typ"].(string); typ != tokenTypeRefresh {
+		return "", ""
+	}
+	sub, _ := claims["sub"].(string)
+	if sub == "" {
+		return "", ""
+	}
+	sess, err := h.sessions.GetByRefreshToken(r.Context(), c.Value)
+	if err != nil || sess == nil || sess.UserID != sub {
+		return "", ""
+	}
+	return sess.UserID, sess.ID
 }
 
 // Heartbeat handles POST /auth/heartbeat. It exists purely so the UI has
