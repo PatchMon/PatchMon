@@ -202,6 +202,17 @@ func (q *Queries) GetHostReboot(ctx context.Context, id string) (HostReboot, err
 	return i, err
 }
 
+const getQueuedHostRebootID = `-- name: GetQueuedHostRebootID :one
+SELECT id FROM host_reboots WHERE host_id = $1 AND status = 'queued' AND (scheduled_at IS NULL OR scheduled_at <= NOW())
+`
+
+func (q *Queries) GetQueuedHostRebootID(ctx context.Context, hostID string) (string, error) {
+	row := q.db.QueryRow(ctx, getQueuedHostRebootID, hostID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const hostHasActiveReboot = `-- name: HostHasActiveReboot :one
 SELECT EXISTS(SELECT 1 FROM host_reboots WHERE host_id = $1 AND status IN ('queued', 'sent', 'rebooting'))
 `

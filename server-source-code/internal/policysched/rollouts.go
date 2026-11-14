@@ -393,8 +393,13 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 	made := 0
 	var failed, waiting []string
 	done, forWindow := 0, 0
+	reasons := make(map[string]string, len(rows))
 	for _, h := range rows {
 		hostID := h.HostID
+		wait := func(text string) {
+			waiting = append(waiting, hostID+": "+text)
+			reasons[h.ID] = text
+		}
 		if h.RunID != "" && h.PatchRunID != nil && h.RunID != *h.PatchRunID {
 			if _, err := s.q.SetRolloutHostRun(ctx, db.SetRolloutHostRunParams{RunID: &h.RunID, ID: h.ID, FromRunID: h.PatchRunID}); err != nil {
 				return err
@@ -423,7 +428,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 			case why.failed:
 				failed = append(failed, hostID+": "+why.text)
 			default:
-				waiting = append(waiting, hostID+": "+why.text)
+				wait(why.text)
 			}
 			continue
 		}
@@ -443,7 +448,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 				case why.failed:
 					failed = append(failed, hostID+": "+why.text)
 				default:
-					waiting = append(waiting, hostID+": "+why.text)
+					wait(why.text)
 				}
 			case "timed_out":
 				if h.RunError != store.WindowClosedMessage || rp == nil || rp.sched.Trigger != "recurring" {
@@ -458,10 +463,10 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 					return err
 				}
 				forWindow++
-				waiting = append(waiting, hostID+": the window closed before its run started; waiting for the next window")
+				wait("the window closed before its run started; waiting for the next window")
 			case "agent_disconnected":
 				if !s.online(h.ApiID) || !h.ReportedSince || !s.reportedSinceConnect(h) {
-					waiting = append(waiting, hostID+": the agent disconnected during the run; waiting for it to reconnect and report")
+					wait("the agent disconnected during the run; waiting for it to reconnect and report")
 					break
 				}
 				d := agentDisconnectedDetail
@@ -476,7 +481,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 				}
 				failed = append(failed, hostID+": "+d)
 			default:
-				waiting = append(waiting, hostID+": patch run "+h.RunStatus)
+				wait("patch run " + h.RunStatus)
 			}
 			continue
 		}
@@ -491,7 +496,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 		}
 		if !tm.dispatch {
 			forWindow++
-			waiting = append(waiting, hostID+": waiting for the policy's next window")
+			wait("waiting for the policy's next window")
 			continue
 		}
 		if room < 0 {
@@ -500,7 +505,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 			}
 		}
 		if made >= room {
-			waiting = append(waiting, hostID+": waiting for a slot in the ring's batch")
+			wait("waiting for a slot in the ring's batch")
 			continue
 		}
 		outcome, err := s.ringRun(ctx, r, h, t, set, batch, made, tm.runDeadline)
@@ -510,15 +515,16 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 		switch outcome {
 		case ringRunCreated:
 			made++
-			waiting = append(waiting, hostID+": patch run queued")
+			wait("patch run queued")
 		case ringRunDone:
 			done++
 		case ringRunFailed:
 			failed = append(failed, hostID+": refused")
 		default:
-			waiting = append(waiting, hostID+": waiting to start")
+			wait("waiting to start")
 		}
 	}
+	s.recordWaiting(ctx, r.ID, rows, reasons)
 	switch {
 	case len(failed) > 0:
 		return s.halt(ctx, r, "a host in ring "+fmt.Sprint(ring)+" failed: "+strings.Join(failed, "; "))
@@ -529,6 +535,18 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 		return s.halt(ctx, r, store.RingTimeoutHaltReason(ring, tm.wait.String(), restartSummary(waiting)+strings.Join(waiting, "; ")))
 	}
 	return nil
+}
+
+func (s *sweep) recordWaiting(ctx context.Context, rolloutID string, rows []db.ListRolloutRingHostsRow, reasons map[string]string) {
+	ids := make([]string, 0, len(rows))
+	texts := make([]string, 0, len(rows))
+	for _, h := range rows {
+		ids = append(ids, h.ID)
+		texts = append(texts, reasons[h.ID])
+	}
+	if err := s.q.SetRolloutHostWaitingReasons(ctx, db.SetRolloutHostWaitingReasonsParams{Ids: ids, Reasons: texts}); err != nil {
+		s.log.Warn("policy scheduler: could not record why ring hosts are waiting", "rollout_id", rolloutID, "error", err)
+	}
 }
 
 func policyWindow(rp *ringPolicy, now time.Time) (time.Time, bool) {

@@ -48,7 +48,7 @@ ON CONFLICT (rollout_id, host_id) DO NOTHING;
 
 -- An approved validation run is followed by the run its approval created.
 -- name: ListRolloutRingHosts :many
-SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.planned, rh.detail, rh.claimed_at,
+SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.planned, rh.detail, rh.claimed_at, rh.waiting_reason,
        COALESCE(pr.id, '')::TEXT AS run_id,
        h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
        (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
@@ -237,3 +237,8 @@ WHERE patch_run_id = @patch_run_id AND kind = 'wua' ORDER BY identifier;
 -- name: ListRunConfirmedSoftwareUpdates :many
 SELECT identifier, COALESCE(version, '')::TEXT AS version FROM patch_run_items
 WHERE patch_run_id = @patch_run_id AND kind = 'softwareupdate' AND status = 'confirmed' ORDER BY identifier;
+
+-- name: SetRolloutHostWaitingReasons :exec
+UPDATE rollout_ring_hosts rh SET waiting_reason = NULLIF(v.reason, '')
+FROM (SELECT unnest(@ids::TEXT[]) AS id, unnest(@reasons::TEXT[]) AS reason) v
+WHERE rh.id = v.id AND rh.waiting_reason IS DISTINCT FROM NULLIF(v.reason, '');

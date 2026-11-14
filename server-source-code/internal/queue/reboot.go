@@ -45,6 +45,8 @@ type RebootHostPayload struct {
 	CoordHolds int `json:"coord_holds,omitempty"`
 	// DueAt (Unix seconds) is a staggered reboot's own due time when it has no scheduled_at.
 	DueAt int64 `json:"due_at,omitempty"`
+	// Held is set when the disruption gate last re-queued the task, and cleared by an offline retry.
+	Held bool `json:"held,omitempty"`
 }
 
 // RebootHostTaskID is the asynq task ID for a reboot's dispatch attempt.
@@ -247,6 +249,7 @@ func (h *RebootHostHandler) retryOrFail(ctx context.Context, d *database.DB, p R
 	}
 	next := p
 	next.Attempt++
+	next.Held = false
 	task, err := NewRebootHostTask(next)
 	if err != nil {
 		return err
@@ -268,6 +271,7 @@ func (h *RebootHostHandler) holdBack(p RebootHostPayload, reason string, coordin
 	}
 	next := p
 	next.Wait++
+	next.Held = true
 	wait := DisruptionWait
 	if coordination {
 		wait = batchHoldDelay(p.CoordHolds)

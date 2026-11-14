@@ -63,9 +63,9 @@ export const policiesAPI = {
 		})),
 	upgradeNotes: () =>
 		api.get("/policies/upgrade-notes").then((res) => res.data?.notes ?? []),
-	acknowledgeUpgradeNotes: (ids) =>
+	acknowledgeUpgradeNotesOfKind: (kind) =>
 		api
-			.post("/policies/upgrade-notes/acknowledge", { ids })
+			.post("/policies/upgrade-notes/acknowledge", { kind })
 			.then((res) => res.data),
 };
 

@@ -22,6 +22,9 @@ LIMIT $2;
 -- name: HostHasActiveReboot :one
 SELECT EXISTS(SELECT 1 FROM host_reboots WHERE host_id = $1 AND status IN ('queued', 'sent', 'rebooting'));
 
+-- name: GetQueuedHostRebootID :one
+SELECT id FROM host_reboots WHERE host_id = $1 AND status = 'queued' AND (scheduled_at IS NULL OR scheduled_at <= NOW());
+
 -- name: MarkHostRebootSent :execrows
 UPDATE host_reboots
 SET status = 'sent', sent_at = NOW(), boot_time_before = COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time_before), updated_at = NOW()

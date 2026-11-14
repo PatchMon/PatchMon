@@ -16,6 +16,6 @@ func LogPolicyUpgradeNotes(ctx context.Context, d *DB, log *slog.Logger) {
 		return
 	}
 	if n > 0 {
-		log.Info("hosts whose patch policy changed on upgrade are waiting to be reviewed in Policies", "count", n)
+		log.Info("policy upgrade notes are waiting to be reviewed in Policies", "count", n)
 	}
 }

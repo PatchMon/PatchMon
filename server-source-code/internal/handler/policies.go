@@ -978,19 +978,33 @@ func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Reques
 	JSON(w, http.StatusOK, map[string]any{"notes": out})
 }
 
-// AcknowledgeUpgradeNotes handles POST /policies/upgrade-notes/acknowledge with {"ids": [...]}.
+// AcknowledgeUpgradeNotes handles POST /policies/upgrade-notes/acknowledge with {"ids": [...]} or {"kind": "..."}.
 func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		IDs []string `json:"ids"`
+		IDs  []string `json:"ids"`
+		Kind string   `json:"kind"`
 	}
 	if !decodeLimited(w, r, &b) {
 		return
 	}
-	if len(b.IDs) == 0 || len(b.IDs) > 10000 {
+	var n int64
+	var err error
+	switch {
+	case b.Kind != "" && len(b.IDs) > 0:
+		writeValidation(w, []policy.FieldError{{Field: "kind", Message: "send either ids or kind, not both"}})
+		return
+	case b.Kind != "":
+		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" {
+			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group or legacy_integrations"}})
+			return
+		}
+		n, err = h.store.AcknowledgeUpgradeNotesOfKind(r.Context(), b.Kind)
+	case len(b.IDs) == 0 || len(b.IDs) > 10000:
 		writeValidation(w, []policy.FieldError{{Field: "ids", Message: "must list between 1 and 10000 note IDs"}})
 		return
+	default:
+		n, err = h.store.AcknowledgeUpgradeNotes(r.Context(), b.IDs)
 	}
-	n, err := h.store.AcknowledgeUpgradeNotes(r.Context(), b.IDs)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return

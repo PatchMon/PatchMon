@@ -413,6 +413,25 @@ func TestUpgradeNotesRoutes(t *testing.T) {
 	if rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", ""); strings.Contains(rec.Body.String(), "n1") {
 		t.Errorf("acknowledged note still listed: %s", rec.Body.String())
 	}
+
+	f.host("h2")
+	f.host("h3")
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings, legacy_copy) VALUES
+		('h2', '{"version": 1, "integrations": {"docker_enabled": true}}', true),
+		('h3', '{"version": 1, "integrations": {"docker_enabled": true}}', true)`)
+	f.exec(`INSERT INTO policy_upgrade_notes (id, host_id, policy_name, kind) VALUES
+		('n2', 'h2', '', 'legacy_integrations'), ('n3', 'h3', '', 'legacy_integrations'), ('n4', 'h3', 'Nightly', 'multi_group')`)
+	for _, body := range []string{`{"kind":"other"}`, `{"kind":"legacy_integrations","ids":["n2"]}`} {
+		if rec := f.do(f.h.AcknowledgeUpgradeNotes, http.MethodPost, "/", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", body, rec.Code)
+		}
+	}
+	if rec := f.do(f.h.AcknowledgeUpgradeNotes, http.MethodPost, "/", `{"kind":"legacy_integrations"}`); !strings.Contains(rec.Body.String(), `"acknowledged":2`) {
+		t.Fatalf("ack by kind: %s", rec.Body.String())
+	}
+	if rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", ""); !strings.Contains(rec.Body.String(), `"id":"n4"`) || strings.Contains(rec.Body.String(), "legacy_integrations") {
+		t.Errorf("ack by kind leaves the other kind: %s", rec.Body.String())
+	}
 }
 
 func TestDeletingHostsAndGroupsForgetsTheirPolicyTargets(t *testing.T) {

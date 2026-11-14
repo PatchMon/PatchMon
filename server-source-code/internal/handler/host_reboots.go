@@ -59,9 +59,10 @@ type HostRebootsHandler struct {
 	tasks   rebootTaskRemover
 }
 
-// rebootTaskRemover finds and deletes queued reboot tasks; *asynq.Inspector satisfies it.
+// rebootTaskRemover finds, runs and deletes queued reboot tasks; *asynq.Inspector satisfies it.
 type rebootTaskRemover interface {
 	DeleteTask(queue, id string) error
+	RunTask(queue, id string) error
 	ListScheduledTasks(queue string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
 	ListRetryTasks(queue string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
 }
@@ -100,23 +101,65 @@ func (h *HostRebootsHandler) removeQueuedTasks(ctx context.Context, rebootID str
 				h.log.Error("reboot: recovered from a panic removing a cancelled reboot's task", "reboot_id", rebootID, "panic", r, "stack", string(debug.Stack()))
 			}
 		}()
-		h.scanQueuedTasks(scanCtx, rebootID, first+"-")
+		h.scanQueuedTasks(scanCtx, rebootID, first+"-", func(t *asynq.TaskInfo) {
+			if err := h.tasks.DeleteTask(queue.QueuePatching, t.ID); err != nil && !errors.Is(err, asynq.ErrTaskNotFound) {
+				h.log.Warn("reboot: could not delete the cancelled reboot's task", "reboot_id", rebootID, "task_id", t.ID, "error", err)
+			}
+		})
 	}()
 }
 
-func (h *HostRebootsHandler) scanQueuedTasks(ctx context.Context, rebootID, prefix string) {
+// DeliverOnReconnect is the agent connect callback that runs a due queued reboot's offline retry at once,
+// instead of when its retry delay ends. A retry held back by the disruption gate keeps its wait.
+func (h *HostRebootsHandler) DeliverOnReconnect(ctx context.Context, apiID string) {
+	if h.tasks == nil || h.hosts == nil || h.reboots == nil {
+		return
+	}
+	host, err := h.hosts.GetByApiID(ctx, apiID)
+	if err != nil || host == nil {
+		return
+	}
+	rebootID, err := h.reboots.QueuedID(ctx, host.ID)
+	if err != nil {
+		h.log.Warn("reboot: could not look up a queued reboot on reconnect", "host_id", host.ID, "error", err)
+		return
+	}
+	if rebootID == "" {
+		return
+	}
+	scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rebootTaskScanTimeout)
+	go func() {
+		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				h.log.Error("reboot: recovered from a panic running a reconnected host's reboot", "reboot_id", rebootID, "panic", r, "stack", string(debug.Stack()))
+			}
+		}()
+		h.scanQueuedTasks(scanCtx, rebootID, queue.RebootHostTaskID(rebootID, 0, 0)+"-retry-", func(t *asynq.TaskInfo) {
+			var p queue.RebootHostPayload
+			if json.Unmarshal(t.Payload, &p) != nil || p.Held {
+				return
+			}
+			if err := h.tasks.RunTask(queue.QueuePatching, t.ID); err != nil && !errors.Is(err, asynq.ErrTaskNotFound) {
+				h.log.Warn("reboot: could not run a reconnected host's reboot", "reboot_id", rebootID, "task_id", t.ID, "error", err)
+				return
+			}
+			h.log.Info("reboot: agent reconnected, dispatching its queued reboot now", "reboot_id", rebootID, "host_id", host.ID)
+		})
+	}()
+}
+
+func (h *HostRebootsHandler) scanQueuedTasks(ctx context.Context, rebootID, prefix string, act func(*asynq.TaskInfo)) {
 	for _, list := range []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){h.tasks.ListScheduledTasks, h.tasks.ListRetryTasks} {
 		for page := 1; page <= rebootTaskScanPages && ctx.Err() == nil; page++ {
 			infos, err := list(queue.QueuePatching, asynq.Page(page), asynq.PageSize(rebootTaskScanPageSize))
 			if err != nil {
-				h.log.Warn("reboot: could not list tasks to remove a cancelled reboot", "reboot_id", rebootID, "error", err)
+				h.log.Warn("reboot: could not list queued reboot tasks", "reboot_id", rebootID, "error", err)
 				break
 			}
 			for _, t := range infos {
 				if strings.HasPrefix(t.ID, prefix) {
-					if err := h.tasks.DeleteTask(queue.QueuePatching, t.ID); err != nil && !errors.Is(err, asynq.ErrTaskNotFound) {
-						h.log.Warn("reboot: could not delete the cancelled reboot's task", "reboot_id", rebootID, "task_id", t.ID, "error", err)
-					}
+					act(t)
 				}
 			}
 			if len(infos) < rebootTaskScanPageSize {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -143,9 +144,15 @@ func TestAQueuedPostPatchRebootCountsAsADisruption(t *testing.T) {
 	}
 }
 
-type recordingEnqueuer struct{ waits []time.Duration }
+type recordingEnqueuer struct {
+	waits    []time.Duration
+	payloads []RebootHostPayload
+}
 
-func (e *recordingEnqueuer) Enqueue(_ *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error) {
+func (e *recordingEnqueuer) Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error) {
+	var p RebootHostPayload
+	_ = json.Unmarshal(task.Payload(), &p)
+	e.payloads = append(e.payloads, p)
 	for _, o := range opts {
 		if o.Type() == asynq.ProcessInOpt {
 			e.waits = append(e.waits, o.Value().(time.Duration))
@@ -176,6 +183,22 @@ func TestHeldRebootsBackOff(t *testing.T) {
 		if q.waits[i] != want[i] {
 			t.Errorf("hold %d waited %v, want %v", i, q.waits[i], want[i])
 		}
+	}
+}
+
+func TestAHoldMarksTheRetryAndAnOfflineRetryClearsIt(t *testing.T) {
+	q := &recordingEnqueuer{}
+	h := &RebootHostHandler{queue: q, log: slog.Default()}
+	p := RebootHostPayload{RebootID: uuid.NewString()}
+	if err := h.holdBack(p, "host busy", false); err != nil {
+		t.Fatal(err)
+	}
+	r := &db.HostReboot{ID: p.RebootID}
+	if err := h.retryOrFail(context.Background(), nil, q.payloads[0], r, nil, time.Minute, "offline"); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.payloads) != 2 || !q.payloads[0].Held || q.payloads[1].Held || q.payloads[1].Wait != 1 || q.payloads[1].Attempt != 1 {
+		t.Errorf("payloads %+v", q.payloads)
 	}
 }
 

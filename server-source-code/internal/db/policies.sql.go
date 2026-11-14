@@ -24,6 +24,21 @@ func (q *Queries) AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []strin
 	return result.RowsAffected(), nil
 }
 
+const acknowledgePolicyUpgradeNotesOfKind = `-- name: AcknowledgePolicyUpgradeNotesOfKind :execrows
+UPDATE policy_upgrade_notes n SET acknowledged_at = CURRENT_TIMESTAMP
+WHERE n.acknowledged_at IS NULL AND n.kind = $1
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+`
+
+func (q *Queries) AcknowledgePolicyUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error) {
+	result, err := q.db.Exec(ctx, acknowledgePolicyUpgradeNotesOfKind, kind)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimPolicyFireHost = `-- name: ClaimPolicyFireHost :execrows
 INSERT INTO policy_fire_hosts AS c (policy_id, fire_at, host_id, patch_run_id, claimed_at)
 VALUES ($1, $2, $3, $4, LOCALTIMESTAMP)
@@ -218,7 +233,10 @@ func (q *Queries) CountPolicyGovernedHosts(ctx context.Context, policyID string)
 }
 
 const countUnacknowledgedPolicyUpgradeNotes = `-- name: CountUnacknowledgedPolicyUpgradeNotes :one
-SELECT count(*) FROM policy_upgrade_notes WHERE acknowledged_at IS NULL
+SELECT count(*) FROM policy_upgrade_notes n
+WHERE n.acknowledged_at IS NULL
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
 `
 
 func (q *Queries) CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (int64, error) {
@@ -1145,7 +1163,10 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
 SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name
 FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
-WHERE n.acknowledged_at IS NULL ORDER BY n.created_at, n.host_id
+WHERE n.acknowledged_at IS NULL
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+ORDER BY n.created_at, n.host_id
 `
 
 type ListUnacknowledgedPolicyUpgradeNotesRow struct {

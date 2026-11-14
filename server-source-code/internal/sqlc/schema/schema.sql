@@ -1470,6 +1470,7 @@ ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP(3);
 ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS platform TEXT;
 ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS planned JSONB;
 ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS detail TEXT;
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS waiting_reason TEXT;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS package_versions JSONB;
 ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS rings JSONB;
 ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_window_at TIMESTAMP(3);
@@ -1532,7 +1533,7 @@ CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
     policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
     policy_name TEXT NOT NULL,
     legacy_timing_kept BOOLEAN NOT NULL DEFAULT false,
-    kind TEXT NOT NULL CHECK (kind IN ('multi_group')),
+    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations')),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     acknowledged_at TIMESTAMP(3),
     UNIQUE (host_id, kind)

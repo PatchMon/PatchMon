@@ -152,6 +152,11 @@ func (s *PoliciesStore) HostOverrides(ctx context.Context, limit, offset int32) 
 	return rows, n, err
 }
 
+// AcknowledgeUpgradeNotesOfKind marks every open note of one kind as seen and returns how many changed.
+func (s *PoliciesStore) AcknowledgeUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error) {
+	return s.db.DB(ctx).Queries.AcknowledgePolicyUpgradeNotesOfKind(ctx, kind)
+}
+
 // AcknowledgeUpgradeNotes marks the given notes as seen and returns how many changed.
 func (s *PoliciesStore) AcknowledgeUpgradeNotes(ctx context.Context, ids []string) (int64, error) {
 	if len(ids) == 0 {
