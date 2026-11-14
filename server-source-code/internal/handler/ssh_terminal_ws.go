@@ -563,6 +563,15 @@ func orDefault(s, d string) string {
 	return d
 }
 
+func isWindowsHost(host *models.Host) bool {
+	osType := host.OSType
+	expected := ""
+	if host.ExpectedPlatform != nil {
+		expected = *host.ExpectedPlatform
+	}
+	return strings.Contains(strings.ToLower(osType), "windows") || strings.Contains(strings.ToLower(expected), "windows")
+}
+
 func sshUsername(requested string, host *models.Host) string {
 	if requested != "" {
 		return requested

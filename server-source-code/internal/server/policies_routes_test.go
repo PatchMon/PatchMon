@@ -65,7 +65,7 @@ func TestPoliciesRoutesNeedTheirPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h, _ := NewRouter(ctx, cfg, d, rdb, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewRouter(ctx, cfg, d, rdb, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	token := func(username string) string {
 		body := `{"username":"` + username + `","password":"` + password + `"}`
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(body))

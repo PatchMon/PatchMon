@@ -313,7 +313,7 @@ func main() {
 		}
 	}()
 
-	httpHandler, guacdProc := server.NewRouter(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
+	httpHandler := server.NewRouter(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
 
 	var memstatsCancel context.CancelFunc
 	if cfg.EnablePprof {
@@ -372,9 +372,6 @@ func main() {
 
 	if memstatsCancel != nil {
 		memstatsCancel()
-	}
-	if guacdProc != nil {
-		guacdProc.Stop()
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

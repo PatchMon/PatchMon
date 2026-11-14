@@ -132,7 +132,7 @@ func TestMergeRules(t *testing.T) {
 	active.Payload.MaxHosts = &n50
 
 	e := merge(&hostctx.Entry{Modules: ptr("*"), MaxHosts: &n5}, Verified{State: StateUnlicensed})
-	if e.Module("macos") != ModuleAbsent || e.Module("core") != ModuleActive || e.Module("rdp") != ModuleActive {
+	if e.Module("macos") != ModuleAbsent || e.Module("core") != ModuleActive || e.Module("rdp") != ModuleAbsent {
 		t.Fatalf("registry * modules: %v", e.Modules)
 	}
 	e = merge(&hostctx.Entry{Modules: ptr("patching,macos,compliance")}, Verified{State: StateUnlicensed})

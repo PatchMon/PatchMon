@@ -15,7 +15,6 @@ The server also:
 - Connects to PostgreSQL for persistent data storage
 - Connects to Redis for background job queues (via [Asynq](https://github.com/hibiken/asynq)) and caching
 - Serves agent binaries for installation on monitored hosts
-- Proxies in-browser RDP connections via a `guacd` sidecar
 
 ## Requirements
 

@@ -49,7 +49,7 @@ type ConnectionInfo struct {
 // Gorilla WebSocket allows concurrent reads and a single writer at a time;
 // concurrent writes corrupt frames. Every write site in the codebase must
 // therefore serialise on this mutex. The registry owns it so a single
-// *websocket.Conn shared across multiple sessions (SSH + RDP + queue workers)
+// *websocket.Conn shared across multiple sessions (SSH + queue workers)
 // is always written to under the same lock.
 type agentConn struct {
 	ws      *websocket.Conn

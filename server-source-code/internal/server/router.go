@@ -17,7 +17,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/guacd"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -25,7 +24,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/rdpproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/sshproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/swagger"
@@ -37,12 +35,8 @@ import (
 )
 
 // NewRouter creates the HTTP router with all routes and middleware.
-// Returns (handler, guacdProcess) - guacdProcess should be stopped on shutdown.
 // frontendFS is the embedded frontend static files (static/frontend/dist); pass nil to disable SPA serving.
-// rdpTicketRateLimit is RDP ticket requests per user per minute.
-const rdpTicketRateLimit = 10
-
-func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) (http.Handler, *guacd.Process) {
+func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) http.Handler {
 	r := chi.NewRouter()
 
 	var dbProvider database.DBProvider
@@ -263,16 +257,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
 	var sshTerminalWSHandler *handler.SshTerminalWSHandler
-	var rdpHandler *handler.RDPHandler
-	if rdb != nil && cfg.GuacdAddress != "" {
-		rdpTicketStore := store.NewRDPTicketStore(redisResolver, enc)
-		rdpSessions := rdpproxy.NewSessions(log, registry)
-		rdpSessions.SetCapEmptyScope(poolCache != nil)
-		rdpHandler = handler.NewRDPHandler(
-			rdpTicketStore, rdpSessions, hostsStore, usersStore, permissionsStore,
-			registry, cfg.GuacdAddress, resolved.CORSOrigin, corsOriginResolver(ctxRegistry), log, dbProvider, notifyEmit,
-		)
-	}
 	// Patch run store is needed by the agent-disconnect handler (to mark
 	// in-flight runs as agent_disconnected) so it must be constructed before
 	// the AgentWSHandler is wired up.
@@ -281,12 +265,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	agentOpts := []handler.AgentWSHandlerOption{
 		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
 		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, hostsHandler.DeliverOnReconnect)),
-	}
-	if rdpHandler != nil {
-		agentOpts = append(agentOpts,
-			handler.WithOnRDPProxyMessage(rdpHandler.HandleRDPProxyMessage),
-			handler.WithOnAgentConnClosed(rdpHandler.OnAgentConnClosed),
-		)
 	}
 	if sshTicketStore != nil {
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
@@ -339,16 +317,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 
 	r.Get("/health", healthHandler(db, rdb))
 
-	// Start guacd subprocess if RDP enabled and address is localhost. In Docker the
-	// image has no guacd binary and the sidecar shares this network namespace instead.
-	var guacdProc *guacd.Process
-	rdpEnabled := rdpHandler != nil
-	if rdpEnabled && !guacd.IsRemoteAddress(cfg.GuacdAddress) {
-		guacdProc = guacd.Start(ctx, cfg.GuacdPath, cfg.GuacdAddress, log)
-	} else if rdpEnabled && guacd.IsRemoteAddress(cfg.GuacdAddress) && log != nil {
-		log.Warn("GUACD_ADDRESS is not a loopback address; RDP sessions will fail unless guacd shares this server's network namespace. Use 127.0.0.1:4822.", "addr", cfg.GuacdAddress)
-	}
-
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
 		r.Use(middleware.Timeout(30 * time.Second))
@@ -398,11 +366,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		// SSH terminal WebSocket (ticket auth via query param).
 		if sshTerminalWSHandler != nil {
 			r.Get("/ssh-terminal/{hostId}", sshTerminalWSHandler.ServeWS)
-		}
-		// RDP WebSocket tunnel (ticket auth via query param).
-		// Gated by the rdp licence module.
-		if rdpEnabled {
-			r.With(lic.RequireModule("rdp")).Handle("/rdp/websocket-tunnel", rdpHandler.WebsocketTunnelHandler())
 		}
 
 		r.Get("/auth/signup-enabled", authHandler.SignupEnabled)
@@ -546,14 +509,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
 			if sshTicketHandler != nil {
 				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore)).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
-			}
-			if rdpEnabled {
-				// Gated by the rdp licence module.
-				r.With(
-					middleware.RequirePermission("can_use_remote_access", permissionsStore),
-					lic.RequireModule("rdp"),
-					middleware.RateLimitPerUser(redisResolver, "rdp-ticket", rdpTicketRateLimit, time.Minute),
-				).Post("/auth/rdp-ticket", rdpHandler.ServeCreateTicket)
 			}
 			r.Get("/user/preferences", userPrefsHandler.Get)
 			r.Patch("/user/preferences", userPrefsHandler.Update)
@@ -853,7 +808,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		}
 	}
 
-	return r, guacdProc
+	return r
 }
 
 func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {

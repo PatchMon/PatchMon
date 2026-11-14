@@ -30,7 +30,6 @@ type LimitInfo struct {
 
 var coreModules = []ModuleInfo{
 	{Key: "core", Label: "Core", Description: "Monitoring, patching, compliance, Docker, remote access, alerts, reports and integrations"},
-	{Key: "rdp", Label: "Remote desktop (RDP)"},
 }
 
 type registry struct {

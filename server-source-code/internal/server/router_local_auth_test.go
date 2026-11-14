@@ -57,7 +57,7 @@ func TestRouterEnforcesDatabaseDisableLocalAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h, _ := NewRouter(ctx, cfg, d, rdb, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewRouter(ctx, cfg, d, rdb, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	login := func() *httptest.ResponseRecorder {
 		body := `{"username":"` + admin.Username + `","password":"` + password + `"}`
