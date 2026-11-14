@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -52,6 +53,16 @@ func roleRequest(method, role, callerRole, body string) *http.Request {
 	return req.WithContext(ctx)
 }
 
+func withCaller(req *http.Request, userID string) *http.Request {
+	return req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, userID))
+}
+
+// roleCallerRequest is roleRequest from a newly seeded active user holding callerRole.
+func roleCallerRequest(t *testing.T, d database.DBProvider, method, role, callerRole, body string) *http.Request {
+	t.Helper()
+	return withCaller(roleRequest(method, role, callerRole, body), seedEditUser(t, store.NewUsersStore(d), callerRole).ID)
+}
+
 func TestRoleEscalationGuards(t *testing.T) {
 	t.Parallel()
 	d := testDatabase(t)
@@ -61,12 +72,12 @@ func TestRoleEscalationGuards(t *testing.T) {
 
 	put := func(callerRole, role, body string) int {
 		rec := httptest.NewRecorder()
-		ph.UpdateRole(rec, roleRequest(http.MethodPut, role, callerRole, body))
+		ph.UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, role, callerRole, body))
 		return rec.Code
 	}
 	del := func(callerRole, role string) int {
 		rec := httptest.NewRecorder()
-		ph.DeleteRole(rec, roleRequest(http.MethodDelete, role, callerRole, ""))
+		ph.DeleteRole(rec, roleCallerRequest(t, d, http.MethodDelete, role, callerRole, ""))
 		return rec.Code
 	}
 	assign := func(callerRole, target string) bool {
@@ -138,12 +149,12 @@ func TestDefaultRoleAndOidcMappingGuards(t *testing.T) {
 	ph := NewPermissionsHandler(perms)
 
 	rec := httptest.NewRecorder()
-	ph.UpdateRole(rec, roleRequest(http.MethodPut, "drg_settings", "superadmin", `{"can_view_dashboard":true,"can_manage_settings":true}`))
+	ph.UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "drg_settings", "superadmin", `{"can_view_dashboard":true,"can_manage_settings":true}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create drg_settings: %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	ph.UpdateRole(rec, roleRequest(http.MethodPut, "drg_full", "superadmin", allPermsJSON))
+	ph.UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "drg_full", "superadmin", allPermsJSON))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create drg_full: %d", rec.Code)
 	}
@@ -231,7 +242,7 @@ func TestRoleOutranks(t *testing.T) {
 		"ro_view":   `{"can_view_dashboard":true}`,
 	} {
 		rec := httptest.NewRecorder()
-		ph.UpdateRole(rec, roleRequest(http.MethodPut, role, "superadmin", body))
+		ph.UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, role, "superadmin", body))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("create %s: %d", role, rec.Code)
 		}
@@ -277,7 +288,7 @@ func TestUserManagementRespectsRoleCoverage(t *testing.T) {
 		"um_viewer":   `{"can_view_dashboard":true}`,
 	} {
 		rec := httptest.NewRecorder()
-		ph.UpdateRole(rec, roleRequest(http.MethodPut, role, "superadmin", body))
+		ph.UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, role, "superadmin", body))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("create %s: %d", role, rec.Code)
 		}
@@ -357,7 +368,7 @@ func TestOidcImportFromEnvRequiresManageSuperusers(t *testing.T) {
 		settings: store.NewSettingsStore(d),
 	}).WithPermissions(perms)
 	rec := httptest.NewRecorder()
-	NewPermissionsHandler(perms).UpdateRole(rec, roleRequest(http.MethodPut, "imp_full", "superadmin", allPermsJSON))
+	NewPermissionsHandler(perms).UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "imp_full", "superadmin", allPermsJSON))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create imp_full: %d", rec.Code)
 	}
@@ -387,7 +398,7 @@ func TestRoleChangeRequiresOutranking(t *testing.T) {
 	ph := NewPermissionsHandler(perms)
 	uh := &UsersHandler{users: users, sessions: store.NewSessionsStore(d), permissions: perms}
 	rec := httptest.NewRecorder()
-	ph.UpdateRole(rec, roleRequest(http.MethodPut, "rc_helpdesk", "superadmin", `{"can_view_dashboard":true,"can_view_users":true,"can_manage_users":true}`))
+	ph.UpdateRole(rec, roleCallerRequest(t, d, http.MethodPut, "rc_helpdesk", "superadmin", `{"can_view_dashboard":true,"can_view_users":true,"can_manage_users":true}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create role: %d", rec.Code)
 	}

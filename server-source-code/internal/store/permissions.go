@@ -46,13 +46,17 @@ func (s *PermissionsStore) ListRoles(ctx context.Context) ([]models.RolePermissi
 
 // UpsertRole creates or updates role permissions.
 func (s *PermissionsStore) UpsertRole(ctx context.Context, p *models.RolePermission) error {
-	d := s.db.DB(ctx)
 	existing, _ := s.GetByRole(ctx, p.Role)
+	_, err := s.db.DB(ctx).Queries.UpsertRolePermissions(ctx, upsertRoleParams(p, existing))
+	return err
+}
+
+func upsertRoleParams(p, existing *models.RolePermission) db.UpsertRolePermissionsParams {
 	id := uuid.New().String()
 	if existing != nil {
 		id = existing.ID
 	}
-	_, err := d.Queries.UpsertRolePermissions(ctx, db.UpsertRolePermissionsParams{
+	return db.UpsertRolePermissionsParams{
 		ID:                      id,
 		Role:                    p.Role,
 		CanViewDashboard:        p.CanViewDashboard,
@@ -79,8 +83,7 @@ func (s *PermissionsStore) UpsertRole(ctx context.Context, p *models.RolePermiss
 		CanRebootHosts:          p.CanRebootHosts,
 		CanManagePolicies:       p.CanManagePolicies,
 		CanManageApprovalRules:  p.CanManageApprovalRules,
-	})
-	return err
+	}
 }
 
 // DeleteRole removes a role's permissions.
