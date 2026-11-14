@@ -239,5 +239,5 @@ func (w *selectedWindow) refusal() string {
 }
 
 func (w *selectedWindow) lateRefusal(runAt time.Time) string {
-	return "No run was created: the host's patch delay would start it at " + runAt.In(w.loc).Format(time.RFC3339) + ", after its policy's maintenance window ends at " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + "). A user whose role has the can_manage_policies permission can change the window in Host Policies. Policy: " + w.policyName
+	return "No run was created: the host's patch delay would start it at " + runAt.In(w.loc).Format(time.RFC3339) + ", after its policy's maintenance window ends at " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + "). A user whose role has the can_manage_policies permission can change the window or the patch delay in Host Policies. Policy: " + w.policyName
 }
