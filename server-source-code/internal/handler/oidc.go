@@ -518,7 +518,12 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 		effectiveRole = role
 	} else {
-		_ = h.users.UpdateOidcProfileKeepRole(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName))
+		role, failURL := h.recordOidcLoginKeepRole(r, user, userInfo, now)
+		if failURL != "" {
+			http.Redirect(w, r, failURL, http.StatusFound)
+			return
+		}
+		effectiveRole = role
 	}
 	user.LastLogin = &now
 	user.AvatarURL = strPtr(userInfo.Picture)
@@ -564,6 +569,24 @@ func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo 
 		}
 	}
 	return role, ""
+}
+
+func (h *OidcHandler) recordOidcLoginKeepRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, now time.Time) (string, string) {
+	p := store.OidcLoginProfile{LastLogin: now, AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
+	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, p)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("oidc login record failed", "user_id", user.ID, "error", err)
+		}
+		return "", "/login?error=Authentication+failed"
+	}
+	if !res.IsActive {
+		if h.log != nil {
+			h.log.Error("oidc login inactive user", "user_id", user.ID)
+		}
+		return "", "/login?error=Account+disabled"
+	}
+	return res.Role, ""
 }
 
 func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserInfo) (*models.User, string) {

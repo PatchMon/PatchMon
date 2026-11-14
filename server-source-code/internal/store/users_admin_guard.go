@@ -266,6 +266,34 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 	return stored, nil
 }
 
+// RecordOidcLoginKeepRole records an SSO login without changing the role and
+// returns the role and activation read under the row lock. It writes nothing
+// for an inactive user.
+func (s *UsersStore) RecordOidcLoginKeepRole(ctx context.Context, id string, p OidcLoginProfile) (OidcRoleSyncResult, error) {
+	var stored OidcRoleSyncResult
+	err := s.inAdminTx(ctx, func(q *db.Queries) error {
+		b, err := q.GetUserByIDForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		stored = OidcRoleSyncResult{Role: b.Role, IsActive: b.IsActive, PreviousRole: b.Role}
+		if !b.IsActive {
+			return nil
+		}
+		return q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
+			LastLogin: pgtime.From(p.LastLogin),
+			AvatarUrl: p.AvatarURL,
+			FirstName: p.FirstName,
+			LastName:  p.LastName,
+			ID:        id,
+		})
+	})
+	if err != nil {
+		return OidcRoleSyncResult{}, err
+	}
+	return stored, nil
+}
+
 func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role string) (refusal, err error) {
 	if b.Role == "superadmin" && role != "superadmin" {
 		n, cerr := q.CountSuperadmins(ctx)
