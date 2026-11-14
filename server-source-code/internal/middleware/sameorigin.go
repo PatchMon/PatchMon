@@ -12,13 +12,25 @@ import (
 func RequireSameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !sameOrigin(r) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "Cross-origin request refused", "code": "origin_mismatch"})
+			writeOriginMismatch(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func writeOriginMismatch(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "Cross-origin request refused", "code": "origin_mismatch"})
+}
+
+func changesState(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return false
+	}
+	return true
 }
 
 func sameOrigin(r *http.Request) bool {
