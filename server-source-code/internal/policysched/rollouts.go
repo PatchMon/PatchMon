@@ -280,6 +280,10 @@ func ringFingerprint(t target, u db.ListHostUpdateFingerprintsRow) string {
 
 // advanceRollouts moves every running or soaking rollout of this context one step.
 func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPolicy) error {
+	if err := s.healDisconnected(ctx); err != nil {
+		s.log.Warn("policy scheduler: could not recheck ring hosts whose agent disconnected", "error", err)
+		s.res.Failures++
+	}
 	rollouts, err := s.q.ListProgressingRollouts(ctx)
 	if err != nil {
 		return err
@@ -456,7 +460,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 				forWindow++
 				waiting = append(waiting, hostID+": the window closed before its run started; waiting for the next window")
 			case "agent_disconnected":
-				if !s.online(h.ApiID) || !h.ReportedSince {
+				if !s.online(h.ApiID) || !h.ReportedSince || !s.reportedSinceConnect(h) {
 					waiting = append(waiting, hostID+": the agent disconnected during the run; waiting for it to reconnect and report")
 					break
 				}
@@ -1026,3 +1030,70 @@ func restartSummary(waiting []string) string {
 
 // agentDisconnectedDetail fails a ring host whose agent came back and reported without its run's result.
 const agentDisconnectedDetail = "the agent disconnected during the run and its result never arrived (check the host, then resume or skip it)"
+
+// reportedSinceConnect is false when the host's report came before its agent's latest connection.
+func (s *sweep) reportedSinceConnect(h db.ListRolloutRingHostsRow) bool {
+	if s.deps.HostConnectedAt == nil || !h.LastFullReportAt.Valid {
+		return true
+	}
+	at, ok := s.deps.HostConnectedAt(h.ApiID, s.contextHost)
+	return !ok || h.LastFullReportAt.Time.After(at)
+}
+
+// healDisconnected revisits ring hosts failed because their agent's result was lost, once the run has ended.
+// A completed run returns the host to the ring, and a rollout halted only by such hosts runs again; a failed
+// run keeps the host failed under its real reason.
+func (s *sweep) healDisconnected(ctx context.Context) error {
+	detail := agentDisconnectedDetail
+	rows, err := s.q.ListRecoveredDisconnectedRingHosts(ctx, &detail)
+	if err != nil {
+		return err
+	}
+	halted := map[string]db.ListRecoveredDisconnectedRingHostsRow{}
+	for _, row := range rows {
+		status, why := RingHostRunning, (*string)(nil)
+		if row.RunStatus != "completed" {
+			d := "patch run " + row.RunStatus
+			status, why = RingHostFailed, &d
+		}
+		n, err := s.q.SetRolloutHostStatus(ctx, db.SetRolloutHostStatusParams{ID: row.ID, Status: status, FromStatus: RingHostFailed, Detail: why})
+		if err != nil {
+			return err
+		}
+		if n > 0 && status == RingHostRunning && row.RolloutStatus == RolloutHalted {
+			halted[row.RolloutID] = row
+		}
+	}
+	for id, row := range halted {
+		if !disconnectOnlyHalt(row.HaltedReason, row.RingOrdinal) {
+			continue
+		}
+		left, err := s.q.CountFailedRolloutRingHosts(ctx, db.CountFailedRolloutRingHostsParams{RolloutID: id, RingOrdinal: row.RingOrdinal})
+		if err != nil {
+			return err
+		}
+		if left > 0 {
+			continue
+		}
+		if n, err := s.q.ResumeRollout(ctx, db.ResumeRolloutParams{ID: id}); err != nil {
+			return err
+		} else if n > 0 {
+			s.event(ctx, id, "resumed", nil, map[string]any{"ring": row.RingOrdinal, "by": "late_result"})
+		}
+	}
+	return nil
+}
+
+// disconnectOnlyHalt is true for a failure halt every host of which lost its agent's result.
+func disconnectOnlyHalt(reason string, ring int32) bool {
+	rest, ok := strings.CutPrefix(reason, fmt.Sprintf("a host in ring %d failed: ", ring))
+	if !ok || rest == "" {
+		return false
+	}
+	for _, item := range strings.Split(rest, "; ") {
+		if !strings.HasSuffix(item, ": "+agentDisconnectedDetail) {
+			return false
+		}
+	}
+	return true
+}

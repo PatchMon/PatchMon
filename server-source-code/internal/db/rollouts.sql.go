@@ -668,6 +668,52 @@ func (q *Queries) ListProgressingRollouts(ctx context.Context) ([]ListProgressin
 	return items, nil
 }
 
+const listRecoveredDisconnectedRingHosts = `-- name: ListRecoveredDisconnectedRingHosts :many
+SELECT rh.id, rh.rollout_id, rh.ring_ordinal, r.status AS rollout_status, COALESCE(r.halted_reason, '')::TEXT AS halted_reason, pr.status AS run_status
+FROM rollout_ring_hosts rh
+JOIN rollouts r ON r.id = rh.rollout_id AND r.current_ring = rh.ring_ordinal
+JOIN patch_runs pr ON pr.id = rh.patch_run_id
+WHERE rh.status = 'failed' AND rh.detail = $1 AND r.status IN ('running', 'halted') AND pr.status IN ('completed', 'failed')
+ORDER BY rh.rollout_id, rh.id
+`
+
+type ListRecoveredDisconnectedRingHostsRow struct {
+	ID            string `json:"id"`
+	RolloutID     string `json:"rollout_id"`
+	RingOrdinal   int32  `json:"ring_ordinal"`
+	RolloutStatus string `json:"rollout_status"`
+	HaltedReason  string `json:"halted_reason"`
+	RunStatus     string `json:"run_status"`
+}
+
+// Ring hosts failed because their agent's result was lost, whose run has since ended.
+func (q *Queries) ListRecoveredDisconnectedRingHosts(ctx context.Context, detail *string) ([]ListRecoveredDisconnectedRingHostsRow, error) {
+	rows, err := q.db.Query(ctx, listRecoveredDisconnectedRingHosts, detail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecoveredDisconnectedRingHostsRow
+	for rows.Next() {
+		var i ListRecoveredDisconnectedRingHostsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RolloutID,
+			&i.RingOrdinal,
+			&i.RolloutStatus,
+			&i.HaltedReason,
+			&i.RunStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRingTargetHosts = `-- name: ListRingTargetHosts :many
 SELECT r.policy_id, r.id AS ring_id, r.ordinal, (t.value ->> 'id')::TEXT AS host_id
 FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t
@@ -790,7 +836,7 @@ SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platfo
        (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
        (h.awaiting_post_patch_report_run_id IS NOT NULL AND h.awaiting_post_patch_report_run_id = pr.id)::BOOLEAN AS awaiting_report,
        (h.last_full_report_at IS NOT NULL AND pr.completed_at IS NOT NULL AND h.last_full_report_at > pr.completed_at)::BOOLEAN AS reported_since,
-       COALESCE(pr.status, '')::TEXT AS run_status, COALESCE(pr.error_message, '')::TEXT AS run_error, pr.started_at AS run_started_at, pr.completed_at AS run_completed_at, pr.package_names AS run_package_names,
+       h.last_full_report_at, COALESCE(pr.status, '')::TEXT AS run_status, COALESCE(pr.error_message, '')::TEXT AS run_error, pr.started_at AS run_started_at, pr.completed_at AS run_completed_at, pr.package_names AS run_package_names,
        EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = rh.host_id AND hr.status IN ('queued', 'sent', 'rebooting'))::BOOLEAN AS reboot_active,
        COALESCE((SELECT hr.status FROM host_reboots hr WHERE hr.host_id = rh.host_id AND pr.started_at IS NOT NULL AND hr.created_at >= pr.started_at
                  ORDER BY hr.created_at DESC, hr.id DESC LIMIT 1), '')::TEXT AS last_reboot_status
@@ -828,6 +874,7 @@ type ListRolloutRingHostsRow struct {
 	RebootPending    bool             `json:"reboot_pending"`
 	AwaitingReport   bool             `json:"awaiting_report"`
 	ReportedSince    bool             `json:"reported_since"`
+	LastFullReportAt pgtype.Timestamp `json:"last_full_report_at"`
 	RunStatus        string           `json:"run_status"`
 	RunError         string           `json:"run_error"`
 	RunStartedAt     pgtype.Timestamp `json:"run_started_at"`
@@ -867,6 +914,7 @@ func (q *Queries) ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingH
 			&i.RebootPending,
 			&i.AwaitingReport,
 			&i.ReportedSince,
+			&i.LastFullReportAt,
 			&i.RunStatus,
 			&i.RunError,
 			&i.RunStartedAt,

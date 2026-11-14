@@ -726,6 +726,8 @@ type Querier interface {
 	ListProgressingRollouts(ctx context.Context) ([]ListProgressingRolloutsRow, error)
 	ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRunsParams) ([]ListRecentPatchRunsRow, error)
 	ListRecentVulnManualRequests(ctx context.Context, hostIds []string) ([]string, error)
+	// Ring hosts failed because their agent's result was lost, whose run has since ended.
+	ListRecoveredDisconnectedRingHosts(ctx context.Context, detail *string) ([]ListRecoveredDisconnectedRingHostsRow, error)
 	ListRepositories(ctx context.Context, arg ListRepositoriesParams) ([]ListRepositoriesRow, error)
 	ListRingTargetHosts(ctx context.Context, policyIds []string) ([]ListRingTargetHostsRow, error)
 	ListRoles(ctx context.Context) ([]RolePermission, error)

@@ -212,6 +212,13 @@ func main() {
 			HostOnline: func(apiID, contextHost string) bool {
 				return registry.IsConnected(apiID) && registry.Get(apiID).Scope == contextHost
 			},
+			HostConnectedAt: func(apiID, contextHost string) (time.Time, bool) {
+				info := registry.Get(apiID)
+				if info.Scope != contextHost || info.LastConnectedAt == nil {
+					return time.Time{}, false
+				}
+				return *info.LastConnectedAt, true
+			},
 			HostCapability: func(apiID, contextHost, capability string) bool {
 				info := registry.Get(apiID)
 				return info.Scope == contextHost && info.HasCapability(capability)

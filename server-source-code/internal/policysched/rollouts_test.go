@@ -1126,3 +1126,95 @@ func TestADisconnectedRunHaltsOnlyOnceTheAgentIsBackWithoutItsResult(t *testing.
 		})
 	}
 }
+
+func disconnectedRollout(t *testing.T, hosts ...string) (*fixture, func(at time.Time, online bool)) {
+	t.Helper()
+	f := newFixture(t)
+	targets := []string{}
+	for _, h := range append(hosts, "z") {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+		if h != "z" {
+			targets = append(targets, `{"type":"host","id":"`+h+`"}`)
+		}
+	}
+	f.policy("nightly", ringedNightly, append(hosts, "z")...)
+	f.ring("nightly", 1, 0, "["+strings.Join(targets, ",")+"]")
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"z"}]`)
+	sweep := func(at time.Time, online bool) {
+		t.Helper()
+		deps := f.deps(at)
+		deps.HostOnline = func(string, string) bool { return online }
+		if _, err := policysched.Sweep(f.ctx, f.d, "", "", deps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep(window, true)
+	f.take()
+	return f, sweep
+}
+
+func TestALateResultClearsADisconnectFailure(t *testing.T) {
+	t.Run("late success", func(t *testing.T) {
+		f, sweep := disconnectedRollout(t, "a")
+		f.finishRuns("agent_disconnected", "a")
+		f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+		sweep(window.Add(time.Minute), true)
+		id, status, _, _ := f.rollout("nightly")
+		if status != policysched.RolloutHalted {
+			t.Fatalf("a mid-patch report halts first: %s", status)
+		}
+		f.exec(`UPDATE patch_runs SET status = 'completed', completed_at = LOCALTIMESTAMP - INTERVAL '1 second' WHERE host_id = 'a'`)
+		f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+		f.pkg("a", "openssl", "2", "2")
+		sweep(window.Add(2*time.Minute), true)
+		if _, status, ring, reason := f.rollout("nightly"); status != policysched.RolloutRunning || ring != 2 {
+			t.Fatalf("the late success clears the failure and the rollout continues: %s ring %d %q", status, ring, reason)
+		}
+		if f.count(`SELECT count(*) FROM rollout_events WHERE rollout_id = $1 AND event = 'resumed' AND detail::jsonb ->> 'by' = 'late_result'`, id) != 1 {
+			t.Error("the un-halt is recorded")
+		}
+	})
+	t.Run("late failure", func(t *testing.T) {
+		f, sweep := disconnectedRollout(t, "a")
+		f.finishRuns("agent_disconnected", "a")
+		f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+		sweep(window.Add(time.Minute), true)
+		f.exec(`UPDATE patch_runs SET status = 'failed' WHERE host_id = 'a'`)
+		sweep(window.Add(2*time.Minute), true)
+		id, status, _, _ := f.rollout("nightly")
+		if st, _ := f.ringHost(id, "a"); status != policysched.RolloutHalted || st != policysched.RingHostFailed || f.detail(id, "a") != "patch run failed" {
+			t.Errorf("a late failure stays failed under its real reason: %s %s %q", status, st, f.detail(id, "a"))
+		}
+	})
+	t.Run("halt with another cause", func(t *testing.T) {
+		f, sweep := disconnectedRollout(t, "a", "b")
+		f.finishRuns("agent_disconnected", "a")
+		f.finishRuns("failed", "b")
+		f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+		sweep(window.Add(time.Minute), true)
+		f.exec(`UPDATE patch_runs SET status = 'completed', completed_at = LOCALTIMESTAMP - INTERVAL '1 second' WHERE host_id = 'a'`)
+		f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+		f.pkg("a", "openssl", "2", "2")
+		sweep(window.Add(2*time.Minute), true)
+		id, status, _, _ := f.rollout("nightly")
+		if st, _ := f.ringHost(id, "a"); status != policysched.RolloutHalted || st == policysched.RingHostFailed {
+			t.Errorf("a heals but b's failure keeps the rollout halted: %s, a %s", status, st)
+		}
+	})
+}
+
+func TestADisconnectedRunWaitsForAReportAfterTheReconnect(t *testing.T) {
+	f, _ := disconnectedRollout(t, "a")
+	f.finishRuns("agent_disconnected", "a")
+	f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+	deps := f.deps(window.Add(time.Minute))
+	deps.HostOnline = func(string, string) bool { return true }
+	deps.HostConnectedAt = func(string, string) (time.Time, bool) { return time.Now().Add(time.Hour), true }
+	if _, err := policysched.Sweep(f.ctx, f.d, "", "", deps); err != nil {
+		t.Fatal(err)
+	}
+	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutRunning {
+		t.Errorf("a report from before the reconnect does not count: %s", status)
+	}
+}
