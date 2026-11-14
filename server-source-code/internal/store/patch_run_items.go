@@ -269,6 +269,20 @@ func RunAcceptsItemReports(status string, withinGrace bool) bool {
 	return false
 }
 
+// RunAcceptsFinalItemReports reports whether items sent together with a terminal stage may be recorded:
+// the run's status must still take a completed, failed or cancelled report of that stage, whatever its age.
+func RunAcceptsFinalItemReports(status, stage string) bool {
+	switch status {
+	case "queued", "running", "pending_validation":
+		return true
+	case "timed_out", "agent_disconnected":
+		return stage == "completed" || stage == "failed" || stage == "cancelled"
+	case "cancelled":
+		return stage == "cancelled"
+	}
+	return false
+}
+
 // ItemReportResult counts what happened to an agent item report.
 type ItemReportResult struct {
 	Updated  int `json:"updated"`
@@ -279,11 +293,53 @@ type ItemReportResult struct {
 // RecordAgentItems applies an agent item report to a run. patch_package runs only update the
 // items created at trigger time; patch_all runs may add items up to MaxItemsPerRun.
 func (s *PatchRunsStore) RecordAgentItems(ctx context.Context, runID, hostID string, allowInsert bool, items []AgentItemReport) (ItemReportResult, error) {
-	var res ItemReportResult
+	return s.recordAgentItems(ctx, runID, hostID, allowInsert, items, "")
+}
+
+// RecordAgentFinalItems applies the items an agent sends with a terminal stage, under RunAcceptsFinalItemReports,
+// in one transaction. At most MaxItemsPerRun are read; an invalid item is counted as ignored, not fatal.
+func (s *PatchRunsStore) RecordAgentFinalItems(ctx context.Context, runID, hostID string, allowInsert bool, stage string, items []AgentItemReport) (ItemReportResult, error) {
+	items = items[:min(len(items), MaxItemsPerRun)]
+	var rows []agentItemRow
+	invalid := 0
+	for _, it := range items {
+		r, err := normaliseAgentItems([]AgentItemReport{it})
+		if err != nil {
+			invalid++
+			continue
+		}
+		rows = append(rows, r...)
+	}
+	res, err := s.applyAgentItems(ctx, runID, hostID, allowInsert, dedupeItemRows(rows), stage)
+	res.Ignored += invalid
+	return res, err
+}
+
+func dedupeItemRows(rows []agentItemRow) []agentItemRow {
+	seen := make(map[string]int, len(rows))
+	out := make([]agentItemRow, 0, len(rows))
+	for _, r := range rows {
+		key := r.Kind + "\x00" + r.Identifier
+		if j, dup := seen[key]; dup {
+			out[j] = r
+			continue
+		}
+		seen[key] = len(out)
+		out = append(out, r)
+	}
+	return out
+}
+
+func (s *PatchRunsStore) recordAgentItems(ctx context.Context, runID, hostID string, allowInsert bool, items []AgentItemReport, finalStage string) (ItemReportResult, error) {
 	rows, err := normaliseAgentItems(items)
 	if err != nil {
-		return res, err
+		return ItemReportResult{}, err
 	}
+	return s.applyAgentItems(ctx, runID, hostID, allowInsert, rows, finalStage)
+}
+
+func (s *PatchRunsStore) applyAgentItems(ctx context.Context, runID, hostID string, allowInsert bool, rows []agentItemRow, finalStage string) (ItemReportResult, error) {
+	var res ItemReportResult
 	if len(rows) == 0 {
 		return res, nil
 	}
@@ -301,7 +357,11 @@ func (s *PatchRunsStore) RecordAgentItems(ctx context.Context, runID, hostID str
 	if err != nil {
 		return res, err
 	}
-	if !RunAcceptsItemReports(lock.Status, lock.WithinGrace) {
+	accepts := RunAcceptsItemReports(lock.Status, lock.WithinGrace)
+	if finalStage != "" {
+		accepts = RunAcceptsFinalItemReports(lock.Status, finalStage)
+	}
+	if !accepts {
 		return res, ErrRunNotAcceptingItems
 	}
 	keys, err := q.ListPatchRunItemKeys(ctx, runID)

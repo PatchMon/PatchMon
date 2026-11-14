@@ -1672,7 +1672,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `failed` | The run finished with a non-zero exit status or the host reported an error. |
 | `cancelled` | The run was stopped by an operator clicking **Stop Run** (or deleted before execution), or a scheduled run was skipped because another run was active on the host when its window arrived. The cancel is applied authoritatively in the database first; if the agent is connected the server also sends a courtesy `patch_run_stop` so the running subprocess is interrupted. With this ordering, an offline or unresponsive agent can't leave the row stuck in `running`. |
 | `timed_out` | The periodic patch-run cleanup found this run still in `running` state past the configured stall timeout (`PATCH_RUN_STALL_TIMEOUT_MIN`, default 30 minutes) and marked it as timed out, or found a `scheduled`, `queued` or `pending_validation` run that was not dispatched within 24 hours of becoming due. The cleanup sweep runs every 10 minutes. |
-| `agent_disconnected` | The agent's WebSocket dropped while this run was `running`. The server marks every in-flight run for that host as `agent_disconnected` so the row doesn't sit at `running` indefinitely. If the agent reconnects and posts a late `completed` / `failed` / `cancelled` for the same run, the server will update the row to that final state. |
+| `agent_disconnected` | The agent's WebSocket dropped while this run was `running`. The server marks every in-flight run for that host as `agent_disconnected` so the row doesn't sit at `running` indefinitely. If the agent reconnects and posts a late `completed` / `failed` / `cancelled` for the same run, the server will update the row to that final state. An agent keeps a run's result on disk until the server has it, and from 2.1.56 that includes the per-update results of Windows and macOS runs, so they arrive with the late result if the server is reachable again within seven days. |
 
 #### 2. Patch Policy
 
@@ -4233,7 +4233,7 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `agent_update` | system | A newer agent version is released |
 | `patch_run_started` | patching | A patch run begins |
 | `patch_run_completed` | patching | A patch run finishes |
-| `patch_run_failed` | patching | A patch run exits with errors |
+| `patch_run_failed` | patching | A patch run exits with errors. Not routed anywhere by default. When no Internal Alerts rule covers it, **Settings → Alert Channels** shows **Route failed patch runs to Internal Alerts** above the event rules, which adds that rule in one click (all hosts, any severity); you can edit or delete it like any other rule |
 | `patch_run_approved` | patching | A patch run is approved for execution |
 | `patch_run_cancelled` | patching | A patch run is cancelled by an operator |
 | `patch_reboot_required` | patching | Packages requiring a reboot were installed |

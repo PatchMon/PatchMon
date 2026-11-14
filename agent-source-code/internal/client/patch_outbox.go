@@ -96,11 +96,43 @@ func (c *Client) patchOutputURL(runID string) string {
 	return fmt.Sprintf("%s/api/%s/patching/runs/%s/output", c.config.PatchmonServer, c.config.APIVersion, runID)
 }
 
+func patchBodyTooBig(err error) bool {
+	var se *patchStatusError
+	return errors.As(err, &se) && (se.status == http.StatusBadRequest || se.status == http.StatusRequestEntityTooLarge)
+}
+
+func withoutPatchItems(body json.RawMessage) (json.RawMessage, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return body, false
+	}
+	if _, ok := m["items"]; !ok {
+		return body, false
+	}
+	delete(m, "items")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body, false
+	}
+	return out, true
+}
+
 func (c *Client) sendDurablePatchFinal(ctx context.Context, runID string, body any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
+	err = c.sendDurablePatchBody(ctx, runID, data)
+	if patchBodyTooBig(err) {
+		if stripped, ok := withoutPatchItems(data); ok {
+			c.logger.WithError(err).Warn("Patch result with its items was refused; sending it without them")
+			return c.sendDurablePatchBody(ctx, runID, stripped)
+		}
+	}
+	return err
+}
+
+func (c *Client) sendDurablePatchBody(ctx context.Context, runID string, data json.RawMessage) error {
 	raw, err := json.Marshal(patchReceipt{RunID: runID, Body: data, CreatedAt: patchOutboxNow().UTC()})
 	if err != nil {
 		return err
@@ -113,12 +145,15 @@ func (c *Client) sendDurablePatchFinal(ctx context.Context, runID string, body a
 	patchOutboxInflight[path]++
 	patchOutboxMu.Unlock()
 
-	postErr := c.postPatchJSON(ctx, c.patchOutputURL(runID), body, "patch output")
+	postErr := c.postPatchJSON(ctx, c.patchOutputURL(runID), data, "patch output")
 
 	patchOutboxMu.Lock()
 	defer patchOutboxMu.Unlock()
 	releasePatchInflight(path)
 	if postErr != nil {
+		if _, hasItems := withoutPatchItems(data); hasItems && patchBodyTooBig(postErr) {
+			return errors.Join(saveErr, postErr)
+		}
 		if saveErr == nil && patchRejected(postErr) {
 			if err := quarantineIfUnchanged(path, raw); err != nil {
 				return errors.Join(postErr, err)
@@ -317,6 +352,19 @@ func collectDuePatchReceipts(dir string, now time.Time) ([]pendingPatchReceipt, 
 func settlePatchReplay(p pendingPatchReceipt, postErr error, now time.Time) (bool, error) {
 	if postErr == nil {
 		return true, removeIfUnchanged(p.path, p.raw)
+	}
+	if stripped, ok := withoutPatchItems(p.receipt.Body); ok && patchBodyTooBig(postErr) {
+		same, err := receiptUnchanged(p.path, p.raw)
+		if err != nil || !same {
+			return false, errors.Join(postErr, err)
+		}
+		next := p.receipt
+		next.Body = stripped
+		raw, err := json.Marshal(next)
+		if err != nil {
+			return false, errors.Join(postErr, err)
+		}
+		return false, errors.Join(fmt.Errorf("patch result for run %s refused with its items, kept without them: %w", p.receipt.RunID, postErr), writePatchReceipt(filepath.Dir(p.path), p.path, raw))
 	}
 	if patchRejected(postErr) {
 		if err := quarantineIfUnchanged(p.path, p.raw); err != nil {

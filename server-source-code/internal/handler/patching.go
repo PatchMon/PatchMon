@@ -379,10 +379,11 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 
 	var body struct {
-		Stage          string `json:"stage"`
-		Output         string `json:"output"`
-		ErrorMessage   string `json:"error_message"`
-		RebootRequired *bool  `json:"reboot_required"`
+		Stage          string                  `json:"stage"`
+		Output         string                  `json:"output"`
+		ErrorMessage   string                  `json:"error_message"`
+		RebootRequired *bool                   `json:"reboot_required"`
+		Items          []store.AgentItemReport `json:"items"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
@@ -394,6 +395,9 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	patchRunID := run.ID
+	if len(body.Items) > 0 && isAgentFinalStage(body.Stage) {
+		h.recordFinalItems(r.Context(), run, host.ID, body.Stage, body.Items)
+	}
 
 	ended, err := h.patchRuns.UpdateOutput(r.Context(), patchRunID, host.OSType, body.Stage, body.Output, body.ErrorMessage)
 	switch {
@@ -604,6 +608,26 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func isAgentFinalStage(stage string) bool {
+	switch stage {
+	case "completed", "failed", "cancelled", "dry_run_completed":
+		return true
+	}
+	return false
+}
+
+// recordFinalItems applies items carried by a terminal report; a refusal never blocks the report itself.
+func (h *PatchingHandler) recordFinalItems(ctx context.Context, run *db.GetPatchRunByIDRow, hostID, stage string, items []store.AgentItemReport) {
+	_, err := h.patchRuns.RecordAgentFinalItems(ctx, run.ID, hostID, run.PatchType == "patch_all", stage, items)
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrRunNotAcceptingItems):
+		h.log.Info("patching: items sent with a final report ignored, the run no longer takes them", "patch_run_id", run.ID, "stage", stage)
+	default:
+		h.log.Warn("patching: failed to record items sent with a final report", "patch_run_id", run.ID, "error", err)
+	}
 }
 
 // notifiesRunEnd reports whether a terminal report should notify; a replay against a finished run must not.

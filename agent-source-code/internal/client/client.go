@@ -476,6 +476,13 @@ func (c *Client) SendPatchFinal(ctx context.Context, patchRunID, stage, output, 
 	if !terminalPatchStage(stage) {
 		return fmt.Errorf("invalid final patch stage")
 	}
+	if items := takePatchItems(patchRunID); len(items) > 0 {
+		if kept := itemsForFinal(items); len(kept) > 0 {
+			body["items"] = kept
+		} else {
+			c.logger.WithField("count", len(items)).Warn("Patch run items are too large to send with the final result")
+		}
+	}
 	return c.sendDurablePatchFinal(ctx, patchRunID, body)
 }
 
@@ -492,8 +499,10 @@ func (c *Client) SendRebootStatus(ctx context.Context, rebootID, status, errorMe
 	return c.postPatchJSON(ctx, url, body, "reboot status")
 }
 
-// SendPatchRunItems reports per-update and per-app results for a patch run.
+// SendPatchRunItems reports per-update and per-app results for a patch run. The items are kept and sent
+// again with the run's final result, so they survive a server that is unreachable now.
 func (c *Client) SendPatchRunItems(ctx context.Context, patchRunID string, items []models.PatchRunItem) error {
+	rememberPatchItems(patchRunID, items)
 	url := fmt.Sprintf("%s/api/%s/patching/runs/%s/items", c.config.PatchmonServer, c.config.APIVersion, patchRunID)
 	return c.postPatchJSON(ctx, url, map[string]interface{}{"items": items}, "patch items")
 }

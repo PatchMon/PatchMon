@@ -34,6 +34,11 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import {
+	failedRunsRouteBody,
+	INTERNAL_ALERTS_ID,
+	routesEventToInternalAlerts,
+} from "../../utils/alertRouting";
+import {
 	adminHostsAPI,
 	formatRelativeTime,
 	hostGroupsAPI,
@@ -1869,6 +1874,29 @@ export const NotificationPanel = ({ panel }) => {
 					{routesLoading && (
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
+
+					{!routesLoading &&
+						destinations.some((d) => d.id === INTERNAL_ALERTS_ID) &&
+						!routesEventToInternalAlerts(routes, "patch_run_failed") && (
+							<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
+								<p className="text-sm text-blue-800 dark:text-blue-200">
+									Failed patch runs are not sent to Internal Alerts, so a failed
+									run does not appear on the Alerts page.
+								</p>
+								<button
+									type="button"
+									className="btn-outline flex-shrink-0 min-h-[44px] md:min-h-0"
+									onClick={() => createRoute.mutate(failedRunsRouteBody)}
+									disabled={createRoute.isPending}
+								>
+									{createRoute.isPending ? (
+										<RefreshCw className="h-4 w-4 animate-spin" />
+									) : (
+										"Route failed patch runs to Internal Alerts"
+									)}
+								</button>
+							</div>
+						)}
 
 					{!routesLoading && routes.length === 0 && destinations.length > 0 && (
 						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">

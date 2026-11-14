@@ -181,3 +181,32 @@ func TestAgentItemReportsNeverRewriteTitles(t *testing.T) {
 		}
 	}
 }
+
+func TestRunAcceptsFinalItemReports(t *testing.T) {
+	for _, tc := range []struct {
+		status, stage string
+		want          bool
+	}{
+		{"running", "completed", true},
+		{"pending_validation", "dry_run_completed", true},
+		{"agent_disconnected", "completed", true},
+		{"agent_disconnected", "dry_run_completed", false},
+		{"timed_out", "failed", true},
+		{"cancelled", "cancelled", true},
+		{"cancelled", "completed", false},
+		{"completed", "completed", false},
+		{"failed", "failed", false},
+		{"scheduled", "completed", false},
+	} {
+		if got := RunAcceptsFinalItemReports(tc.status, tc.stage); got != tc.want {
+			t.Errorf("%s with %s: got %v, want %v", tc.status, tc.stage, got, tc.want)
+		}
+	}
+}
+
+func TestDedupeItemRowsKeepsTheLatest(t *testing.T) {
+	rows := dedupeItemRows([]agentItemRow{{Kind: "winget", Identifier: "A", Status: "pending"}, {Kind: "winget", Identifier: "B", Status: "pending"}, {Kind: "winget", Identifier: "A", Status: "installed"}})
+	if len(rows) != 2 || rows[0].Identifier != "A" || rows[0].Status != "installed" {
+		t.Errorf("rows %+v", rows)
+	}
+}
