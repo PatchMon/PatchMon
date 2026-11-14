@@ -19,6 +19,15 @@ func NewPoliciesStore(db database.DBProvider) *PoliciesStore {
 	return &PoliciesStore{db: db}
 }
 
+type fixedDB struct{ d *database.DB }
+
+func (f fixedDB) DB(context.Context) *database.DB { return f.d }
+
+// PoliciesStoreOn reads through q, so a resolver built on it sees another write's transaction.
+func PoliciesStoreOn(q *db.Queries) *PoliciesStore {
+	return &PoliciesStore{db: fixedDB{&database.DB{Queries: q}}}
+}
+
 // DefaultPolicy returns the default policy, or nil when there is none.
 func (s *PoliciesStore) DefaultPolicy(ctx context.Context) (*db.GetDefaultPolicyRow, error) {
 	row, err := s.db.DB(ctx).Queries.GetDefaultPolicy(ctx)
