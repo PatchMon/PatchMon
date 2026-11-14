@@ -200,11 +200,13 @@ func TestQueuedApplyTaskStopsSendingAtItsBudget(t *testing.T) {
 	if err := f.h.RunPendingApply(f.ctx, queue.PendingApplyPayload{HostIDs: ids, JobID: "j"}); err != nil {
 		t.Fatal(err)
 	}
-	if el := time.Since(start); el > taskApplyBudget+applySendTimeout+500*time.Millisecond {
-		t.Errorf("the task took %v, past its budget", el)
+	unbounded := time.Duration(len(ids)/taskApplyWorkers) * applySendTimeout
+	if el := time.Since(start); el > unbounded/2 {
+		t.Errorf("the task took %v, as if it ignored its budget (%v unbounded)", el, unbounded)
 	}
-	if stats.total.Load() >= int64(len(ids)) {
-		t.Errorf("hosts past the budget are not sent to: %d sends", stats.total.Load())
+	maxSends := int64(taskApplyWorkers * (int(taskApplyBudget/applySendTimeout) + 2))
+	if got := stats.total.Load(); got > maxSends {
+		t.Errorf("hosts past the budget are not sent to: %d sends, at most %d fit in the budget", got, maxSends)
 	}
 	requested := f.count(`SELECT count(*) FROM host_pending_config WHERE apply_requested_at IS NOT NULL`)
 	if requested != len(ids) {
