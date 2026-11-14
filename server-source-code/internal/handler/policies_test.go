@@ -1167,3 +1167,42 @@ func TestADefaultWithNoDescriptionSavesWithoutOne(t *testing.T) {
 		}
 	}
 }
+
+func TestAClearedIntegrationsNoteDoesNotComeBack(t *testing.T) {
+	f := newPoliciesFixture(t)
+	for _, h := range []string{"h1", "h2", "h3"} {
+		f.host(h)
+	}
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings, legacy_copy) VALUES
+		('h1', '{"version": 1, "integrations": {"docker_enabled": true}}', true),
+		('h2', '{"version": 1, "integrations": {"docker_enabled": true}}', true),
+		('h3', '{"version": 1, "integrations": {"docker_enabled": true}}', true)`)
+	f.exec(`INSERT INTO policy_upgrade_notes (id, host_id, policy_name, kind) VALUES
+		('n1', 'h1', '', 'legacy_integrations'), ('n2', 'h2', '', 'legacy_integrations'), ('n3', 'h3', '', 'legacy_integrations')`)
+	open := func() string {
+		t.Helper()
+		var ids string
+		if err := f.d.RawQueryRow(f.ctx, `SELECT COALESCE(string_agg(id, ',' ORDER BY id), '') FROM policy_upgrade_notes WHERE acknowledged_at IS NULL`).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"schedule":{"scope":"security"}}}`, "hostId", "h1"); rec.Code != http.StatusOK {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.DeleteOverride, http.MethodDelete, "/", "", "hostId", "h2"); rec.Code >= 300 {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := open(); got != "n3" {
+		t.Errorf("clearing or removing an override acknowledges its note: open %q", got)
+	}
+	f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"docker_enabled":false}}}`, "hostId", "h1")
+	if got := open(); got != "n3" {
+		t.Errorf("setting integrations again later does not bring the note back: open %q", got)
+	}
+	f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"docker_enabled":false}}}`, "hostId", "h3")
+	if got := open(); got != "n3" {
+		t.Errorf("an override that still sets integrations keeps its note: open %q", got)
+	}
+}

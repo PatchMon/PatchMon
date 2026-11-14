@@ -287,7 +287,10 @@ func (s *PoliciesStore) RemoveAssignment(ctx context.Context, policyID, id strin
 // SetHostOverride stores a host's override document, replacing any earlier one.
 func (s *PoliciesStore) SetHostOverride(ctx context.Context, hostID string, settings []byte, check PolicyWriteCheck) error {
 	err := policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
-		return q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: settings})
+		if err := q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: settings}); err != nil {
+			return err
+		}
+		return q.AcknowledgeClearedLegacyIntegrationsNote(ctx, hostID)
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
@@ -301,8 +304,11 @@ func (s *PoliciesStore) DeleteHostOverride(ctx context.Context, hostID string, c
 	var removed bool
 	err := policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
 		n, err := q.DeleteHostPolicyOverride(ctx, hostID)
+		if err != nil {
+			return err
+		}
 		removed = n > 0
-		return err
+		return q.AcknowledgeClearedLegacyIntegrationsNote(ctx, hostID)
 	})
 	return removed, err
 }
@@ -349,7 +355,10 @@ func (s *PoliciesStore) EditHostOverride(ctx context.Context, hostID string, edi
 		if err != nil {
 			return err
 		}
-		return q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: next})
+		if err := q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: next}); err != nil {
+			return err
+		}
+		return q.AcknowledgeClearedLegacyIntegrationsNote(ctx, hostID)
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" {

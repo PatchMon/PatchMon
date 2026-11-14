@@ -158,6 +158,12 @@ INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
 VALUES (@host_id, @settings, false, CURRENT_TIMESTAMP)
 ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP;
 
+-- name: AcknowledgeClearedLegacyIntegrationsNote :exec
+UPDATE policy_upgrade_notes n SET acknowledged_at = CURRENT_TIMESTAMP
+WHERE n.host_id = @host_id AND n.kind = 'legacy_integrations' AND n.acknowledged_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb);
+
 -- name: DeleteHostPolicyOverride :execrows
 DELETE FROM host_policy_overrides WHERE host_id = @host_id;
 

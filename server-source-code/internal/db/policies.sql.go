@@ -11,6 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acknowledgeClearedLegacyIntegrationsNote = `-- name: AcknowledgeClearedLegacyIntegrationsNote :exec
+UPDATE policy_upgrade_notes n SET acknowledged_at = CURRENT_TIMESTAMP
+WHERE n.host_id = $1 AND n.kind = 'legacy_integrations' AND n.acknowledged_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb)
+`
+
+func (q *Queries) AcknowledgeClearedLegacyIntegrationsNote(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, acknowledgeClearedLegacyIntegrationsNote, hostID)
+	return err
+}
+
 const acknowledgePolicyUpgradeNotes = `-- name: AcknowledgePolicyUpgradeNotes :execrows
 UPDATE policy_upgrade_notes SET acknowledged_at = CURRENT_TIMESTAMP
 WHERE acknowledged_at IS NULL AND id = ANY($1::TEXT[])

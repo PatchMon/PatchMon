@@ -12,6 +12,7 @@ import (
 
 type Querier interface {
 	AbortPendingPatchRunItems(ctx context.Context, arg AbortPendingPatchRunItemsParams) error
+	AcknowledgeClearedLegacyIntegrationsNote(ctx context.Context, hostID string) error
 	AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []string) (int64, error)
 	AcknowledgePolicyUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error)
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
