@@ -791,11 +791,17 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 	if rememberMe {
 		refreshExpSec = 30 * 24 * 3600
 	}
-	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
+	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("auth token creation failed", "user_id", user.ID, "error", err)
+		}
+		Error(w, http.StatusInternalServerError, "Failed to create token")
+		return
+	}
 
 	// Always create/reuse a session so it shows in the active sessions list.
 	// Session reuse is keyed on X-Device-ID (stable across IP/UA changes).
-	var sessionID string
 	fingerprint := util.GenerateDeviceFingerprint(r)
 	deviceID := r.Header.Get("X-Device-ID")
 	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
@@ -803,13 +809,14 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 	// legacy tfa_remember_me / tfa_bypass_until columns stay at their defaults.
 	// Device trust lives in user_trusted_devices instead.
 	sess, sessErr := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
-	if sessErr != nil {
+	if sessErr != nil || sess == nil || sess.ID == "" {
 		if h.log != nil {
 			h.log.Error("session creation failed", "user_id", user.ID, "error", sessErr)
 		}
-	} else if sess != nil {
-		sessionID = sess.ID
+		Error(w, http.StatusInternalServerError, "Failed to create session")
+		return
 	}
+	sessionID := sess.ID
 
 	// Mint a device-trust token when the user asked to skip MFA on this device.
 	var trustExpiresAt time.Time
@@ -1167,19 +1174,26 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
-	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
-	var sessionID string
+	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("discord token creation failed", "user_id", user.ID, "error", err)
+		}
+		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
+		return
+	}
 	fingerprint := util.GenerateDeviceFingerprint(r)
 	deviceID := r.Header.Get("X-Device-ID")
 	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	if sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil); err != nil {
+	sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
+	if err != nil || sess == nil || sess.ID == "" {
 		if h.log != nil {
 			h.log.Error("discord session creation failed", "user_id", user.ID, "error", err)
 		}
-	} else if sess != nil {
-		sessionID = sess.ID
+		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
+		return
 	}
-	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
+	accessToken, err := h.createAccessToken(user.ID, user.Role, sess.ID, expiresIn)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("discord token creation failed", "user_id", user.ID, "error", err)
