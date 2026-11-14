@@ -1505,6 +1505,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
 		return
 	}
+	if ch.Username != nil && !sameUsername(*ch.Username, user.Username) && usernameHasAt(*ch.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
 	if ch.Email != nil {
 		lower := strings.ToLower(*ch.Email)
 		if lower == "" {
@@ -2055,6 +2059,10 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "All fields are required")
 		return
 	}
+	if usernameHasAt(req.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
 	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -2161,6 +2169,10 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Username) < 3 {
 		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
+		return
+	}
+	if usernameHasAt(req.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
 		return
 	}
 	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {

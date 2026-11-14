@@ -5410,7 +5410,7 @@ Go to **Settings → Users** and click **Add User** in the top header. The **Add
 
 | Field | Notes |
 |-------|-------|
-| **Username** | Minimum 3 characters. Lowercase recommended |
+| **Username** | Minimum 3 characters, and no `@`: a username cannot look like an email address, because sign-in accepts either. Existing usernames that contain `@` keep working; only a new or changed username is refused. Lowercase recommended |
 | **Email** | Must be a valid email. Used for OIDC account linking and email alerts |
 | **First Name / Last Name** | Optional |
 | **Password** | Must satisfy the active password policy (the `PASSWORD_*` variables under **Settings → Environment**). The dialog lists each requirement under the field and ticks it off as you type; the eye icon shows or hides the password |

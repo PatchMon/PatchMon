@@ -9,6 +9,7 @@ import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { authAPI, settingsAPI } from "../utils/api";
+import { usernameAtError } from "../utils/username";
 import { WizardCommunityLinks } from "./CommunityLinks";
 import FormInput, { FORM_INPUT_CLASS } from "./FormInput";
 import AmbientBackground from "./glass/AmbientBackground";
@@ -220,7 +221,7 @@ const FirstTimeWizard = () => {
 					if (!u) next.username = "Username is required";
 					else if (u.length < USERNAME_MIN_LENGTH)
 						next.username = `Username must be at least ${USERNAME_MIN_LENGTH} characters`;
-					else next.username = "";
+					else next.username = usernameAtError(u);
 					break;
 				}
 				case "email": {
@@ -275,6 +276,10 @@ const FirstTimeWizard = () => {
 		if (!u) next.username = "Username is required";
 		else if (u.length < USERNAME_MIN_LENGTH)
 			next.username = `Username must be at least ${USERNAME_MIN_LENGTH} characters`;
+		else {
+			const atError = usernameAtError(u);
+			if (atError) next.username = atError;
+		}
 		const em = d.email.trim();
 		if (!em) next.email = "Email address is required";
 		else if (!EMAIL_REGEX.test(em))

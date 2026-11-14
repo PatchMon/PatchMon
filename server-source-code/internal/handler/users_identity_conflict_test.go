@@ -86,8 +86,8 @@ func TestUserIdentityConflictsAre409(t *testing.T) {
 			}
 		}
 		codes := race(t, bodies)
-		if codes[http.StatusCreated]+codes[http.StatusOK] != 1 || codes[http.StatusConflict] != len(bodies)-1 {
-			t.Fatalf("status counts = %v, want one success and %d x 409", codes, len(bodies)-1)
+		if codes[http.StatusCreated]+codes[http.StatusOK] != 1 || codes[http.StatusConflict] != 3 || codes[http.StatusBadRequest] != 4 {
+			t.Fatalf("status counts = %v, want one success, 3 x 409 and 4 x 400 for the @ usernames", codes)
 		}
 	})
 
@@ -106,9 +106,11 @@ func TestUserIdentityConflictsAre409(t *testing.T) {
 		}
 		mk("upda")
 		b := mk("updb")
+		if rec := call(uh.Update, http.MethodPut, b, fmt.Sprintf(`{"username":"UPDA%s@EX.TEST"}`, sfx)); rec.Code != http.StatusBadRequest {
+			t.Errorf("update to another account's email as username: %d %s", rec.Code, rec.Body.String())
+		}
 		for _, body := range []string{
 			fmt.Sprintf(`{"username":"UPDA%s"}`, sfx),
-			fmt.Sprintf(`{"username":"UPDA%s@EX.TEST"}`, sfx),
 			fmt.Sprintf(`{"email":"UPDA%s@EX.TEST"}`, sfx),
 		} {
 			if rec := call(uh.Update, http.MethodPut, b, body); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Username or email already exists") {
@@ -118,8 +120,8 @@ func TestUserIdentityConflictsAre409(t *testing.T) {
 		if rec := call(uh.Update, http.MethodPut, b, fmt.Sprintf(`{"username":"UPDB%s","email":"UPDB%s@ex.test"}`, sfx, sfx)); rec.Code != http.StatusOK {
 			t.Errorf("case-only self rename: %d %s", rec.Code, rec.Body.String())
 		}
-		if rec := call(uh.Update, http.MethodPut, b, fmt.Sprintf(`{"username":"updb%s@ex.test"}`, sfx)); rec.Code != http.StatusOK {
-			t.Errorf("username set to own email: %d %s", rec.Code, rec.Body.String())
+		if rec := call(uh.Update, http.MethodPut, b, fmt.Sprintf(`{"username":"updb%s@ex.test"}`, sfx)); rec.Code != http.StatusBadRequest {
+			t.Errorf("username changed to own email: %d %s", rec.Code, rec.Body.String())
 		}
 	})
 }

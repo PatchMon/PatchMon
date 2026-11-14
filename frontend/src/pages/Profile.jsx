@@ -54,6 +54,7 @@ import {
 } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
 import { ambientColours } from "../utils/glassStyle";
+import { usernameAtError } from "../utils/username";
 
 const UI_STYLE_OPTIONS = [
 	{
@@ -234,6 +235,12 @@ const Profile = () => {
 				type: "error",
 				text: "Username, email, and name fields are managed by your OIDC provider and cannot be modified here.",
 			});
+			return;
+		}
+
+		const atError = usernameAtError(profileData.username, user?.username);
+		if (atError) {
+			setMessage({ type: "error", text: atError });
 			return;
 		}
 

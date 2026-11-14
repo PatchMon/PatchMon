@@ -36,6 +36,7 @@ import {
 	settingsAPI,
 } from "../../utils/api";
 import { isRenderableAvatarSrc } from "../../utils/avatar";
+import { usernameAtError } from "../../utils/username";
 import UserMcpConnectionsModal from "../mcp/UserMcpConnectionsModal";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
@@ -1112,11 +1113,11 @@ const UsersTab = () => {
 	);
 };
 
-const usernameError = (value) => {
+const usernameError = (value, original) => {
 	const v = value.trim();
 	if (!v) return "Enter a username";
 	if (v.length < 3) return "Username must be at least 3 characters";
-	return "";
+	return usernameAtError(v, original);
 };
 
 const PasswordField = ({
@@ -1451,7 +1452,7 @@ const EditUserModal = ({
 	}, [user, isOpen]);
 
 	const errors = {
-		username: usernameError(formData.username),
+		username: usernameError(formData.username, user?.username),
 		email: !formData.email.trim()
 			? "Enter an email address"
 			: EMAIL_PATTERN.test(formData.email.trim())

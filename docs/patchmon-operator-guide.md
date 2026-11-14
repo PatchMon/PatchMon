@@ -1847,7 +1847,7 @@ The first screen collects the superadmin's name, username, email, and password.
 |---|---|
 | **First name** | Required |
 | **Last name** | Required |
-| **Username** | Required, at least 2 characters. Used to log in. |
+| **Username** | Required, at least 2 characters, and no `@` (use the Email field for an email address). Used to log in. |
 | **Email** | Required, valid email format |
 | **Password** | Must satisfy the active password policy (see below) |
 | **Confirm password** | Must match the password |
@@ -7279,7 +7279,7 @@ Then restart. Migration 42 re-runs and succeeds.
 
 #### Fix: Duplicate Usernames or Emails Block Startup {#fix-duplicate-usernames-or-emails}
 
-Usernames and email addresses are unique regardless of letter case, so `Bob` and `bob` cannot both exist. A username also cannot equal another account's email address (an account may still use its own email as its username), because sign-in accepts either. The database enforces this with the unique indexes `users_username_lower_key` and `users_email_lower_key`, and with the `user_identifiers` table, which holds every account's lower-cased username and email under one unique key. Older versions only enforced exact matches within each column, so an install can already hold accounts that collide. If it does, the migration that adds these refuses to run, changes nothing, and the server stops with:
+Usernames and email addresses are unique regardless of letter case, so `Bob` and `bob` cannot both exist. A username also cannot equal another account's email address, because sign-in accepts either. New or changed usernames cannot contain `@` at all; existing usernames that contain `@`, including an account's own email used as its username, keep working. The database enforces this with the unique indexes `users_username_lower_key` and `users_email_lower_key`, and with the `user_identifiers` table, which holds every account's lower-cased username and email under one unique key. Older versions only enforced exact matches within each column, so an install can already hold accounts that collide. If it does, the migration that adds these refuses to run, changes nothing, and the server stops with:
 
 ```
 [fatal] migrations failed: migration up (core): migration failed: PatchMon cannot make usernames and emails unique regardless of letter case, because the users table already holds values that collide once case is ignored, or a username equal to another account's email. users.username: bob (2 rows: 'Bob', 'bob'). username matching another account's email: erin@example.com (username 'erin@example.com' of user 3f2a..., email 'Erin@Example.com' of user 9c41...). ...
