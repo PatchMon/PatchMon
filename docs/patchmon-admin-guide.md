@@ -4233,7 +4233,7 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `agent_update` | system | A newer agent version is released |
 | `patch_run_started` | patching | A patch run begins |
 | `patch_run_completed` | patching | A patch run finishes |
-| `patch_run_failed` | patching | A patch run exits with errors |
+| `patch_run_failed` | patching | A patch run exits with errors. Not routed anywhere by default. When no Internal Alerts rule covers it, **Settings → Alert Channels** shows **Route failed patch runs to Internal Alerts** above the event rules, which adds that rule in one click (all hosts, any severity); you can edit or delete it like any other rule |
 | `patch_run_approved` | patching | A patch run is approved for execution |
 | `patch_run_cancelled` | patching | A patch run is cancelled by an operator |
 | `patch_reboot_required` | patching | Packages requiring a reboot were installed |
