@@ -30,11 +30,10 @@ This is the day-to-day usage guide for PatchMon administrators and operators wor
 - [Chapter 19: Notification Routes and Delivery Log](#notification-routes-and-delivery-log)
 - [Chapter 20: Scheduled Reports](#scheduled-reports)
 - [Chapter 21: Web SSH Terminal](#web-ssh-terminal)
-- [Chapter 22: RDP via Guacamole](#rdp-via-guacamole)
-- [Chapter 23: AI Terminal Assistant](#ai-terminal-assistant)
-- [Chapter 24: Users, Roles, and RBAC](#users-and-roles-rbac)
-- [Chapter 25: Two-Factor Authentication](#two-factor-authentication)
-- [Chapter 26: Metrics and Telemetry](#metrics-and-telemetry)
+- [Chapter 22: AI Terminal Assistant](#ai-terminal-assistant)
+- [Chapter 23: Users, Roles, and RBAC](#users-and-roles-rbac)
+- [Chapter 24: Two-Factor Authentication](#two-factor-authentication)
+- [Chapter 25: Metrics and Telemetry](#metrics-and-telemetry)
 
 ---
 
@@ -68,7 +67,7 @@ PatchMon uses a lightweight agent model:
 | **Compliance Scanning** | OpenSCAP CIS Benchmark scans and Docker Bench for Security (scheduled or on-demand) |
 | **Docker Monitoring** | Container discovery and status tracking across your hosts |
 | **Agent System** | Lightweight agents with outbound-only communication. No attack surface on your servers. |
-| **Remote Access** | In-browser RDP via Guacamole and SSH terminal with AI-assisted analysis |
+| **Remote Access** | In-browser SSH terminal with AI-assisted analysis |
 | **AI Analysis** | AI-powered assistance inside the SSH terminal |
 | **Users & Auth** | Multi-user accounts with roles, permissions, and RBAC |
 | **OIDC SSO** | Single Sign-On via external identity providers (e.g. Authentik, Keycloak, Entra ID) |
@@ -128,8 +127,6 @@ End Users (Browser)  ──HTTPS──▶  Reverse Proxy (optional)
                                         ▲
 Agents on your servers  ──HTTPS──▶  patchmon-server
      (outbound only)
-
-In-browser RDP  ──────────────────▶  guacd (Guacamole daemon)
 ```
 
 | Component | Technology |
@@ -138,7 +135,6 @@ In-browser RDP  ──────────────────▶  guacd
 | **Frontend** | React + Vite (embedded in the server binary) |
 | **Database** | PostgreSQL 17 |
 | **Job Queue** | Redis 7 (via asynq) |
-| **RDP Gateway** | guacd (Apache Guacamole daemon), optional (required for RDP) |
 
 ---
 
@@ -234,7 +230,7 @@ The Roles editor is where custom roles are authored. A role is a named bundle of
 
 - `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`
 - `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_policies`, `can_manage_approval_rules`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
-- `can_use_remote_access` (SSH terminal and RDP)
+- `can_use_remote_access` (SSH terminal)
 
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
 
@@ -837,7 +833,6 @@ The tab strip is context-aware. Some tabs only appear under certain conditions:
 | **Patching** | Yes | |
 | **Compliance** | Conditional | Only when the host has reported the compliance integration. |
 | **Terminal** | Yes | Browser-based SSH. Windows hosts need OpenSSH Server enabled. |
-| **RDP** | Windows hosts only | Browser-based RDP via Guacamole. Gated by the `rdp` module. |
 
 Each tab below is described as what you see and what you can do.
 
@@ -1021,12 +1016,6 @@ On a Mac the connection form shows a **Connecting to a Mac** panel: turn on Remo
 The agent-side `ssh-proxy-enabled` switch in `config.yml` must be on. This is **not** a UI toggle, due to its security implications. See the SSH section of Agent Configuration Reference.
 
 On Windows hosts the tab connects to the Windows OpenSSH Server, which is not enabled by default. See [Windows hosts](#web-ssh-terminal-windows).
-
-### RDP (Windows only)
-
-Browser-based RDP session using a Guacamole (`guacd`) gateway on the PatchMon server. Like the Terminal tab, it uses the agent to reach the host without requiring inbound firewall rules.
-
-Visible only on Windows hosts, gated by the `rdp` module, and requires the agent-side `rdp-proxy-enabled` switch to be on in `config.yml`.
 
 ### Credentials Modal (Deploy Agent)
 
@@ -4246,7 +4235,6 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `container_started` | docker | A previously-stopped container starts again |
 | `container_image_update_available` | docker | An image update check finds that the registry has a different image for a tag on the host. Raised once per host and image |
 | `ssh_session_started` | remote_access | A user opens a web SSH session to a host |
-| `rdp_session_started` | remote_access | A user opens a web RDP session to a host |
 | `user_login` | system | A user signs in |
 | `user_login_failed` | system | A failed sign-in attempt |
 | `account_locked` | system | An account is locked after repeated failures |
@@ -5032,8 +5020,6 @@ Accounts that are not administrators use `C:\Users\<user>\.ssh\authorized_keys` 
 
 **Shell.** The session opens in `cmd.exe`, the Windows OpenSSH default. Type `powershell` to switch for the rest of the session. To change the default for every SSH login on the host, set the `DefaultShell` value under `HKLM:\SOFTWARE\OpenSSH` on the host; PatchMon uses whatever shell sshd starts.
 
-**Terminal or RDP?** The Terminal tab gives you a command line over SSH and works with password or key authentication. The [RDP tab](#rdp-via-guacamole) gives you the full Windows desktop through Guacamole and needs `rdp-proxy-enabled` on the agent instead. Use the terminal for quick commands and scripts, and RDP when you need the GUI.
-
 ### One-time tickets for WebSocket auth
 
 WebSocket upgrades cannot include the normal authentication cookies reliably across all browsers, and passing long-lived tokens via query parameters would expose them in server logs and browser history. PatchMon avoids both problems with **one-time tickets**:
@@ -5103,178 +5089,12 @@ Server logs also record each upgrade and ticket consumption under `ssh-terminal 
 ### Related pages
 
 - [AI Terminal Assistant](#ai-terminal-assistant)
-- [RDP via Guacamole](#rdp-via-guacamole)
 - Managing the PatchMon Agent
 - Agent Configuration Reference
 
 ---
 
-## Chapter 22: RDP via Guacamole {#rdp-via-guacamole}
-
-### Overview
-
-PatchMon 2.0 lets you open a full RDP session to a **Windows host** from your browser, with no RDP client installed locally and no inbound RDP port exposed to the outside world. The session travels:
-
-- From the browser as a Guacamole WebSocket tunnel, into the PatchMon server.
-- From the PatchMon server into a `guacd` sidecar, which speaks the RDP protocol.
-- From `guacd` through a short-lived TCP proxy to the host's own PatchMon agent, which forwards to `localhost:3389` on the Windows host.
-
-This is a one-time ticketed connection with keyboard, mouse, and clipboard support. The remote desktop follows the size of the RDP panel, and NLA/TLS/legacy RDP is auto-negotiated.
-
-RDP is provided under the **remote_access** capability module.
-
-### Architecture
-
-```
-┌──────────┐  Guacamole protocol over WSS  ┌──────────────────┐   TCP 4822   ┌───────┐  TCP  ┌──────────────────┐   TCP 3389  ┌──────────────┐
-│ Browser  │ ───────────────────────────→ │ patchmon-server  │ ───────────→ │ guacd │ ────→ │  Ephemeral port  │ ──────────→ │  Windows     │
-│ (guac-   │                              │  (Go binary)     │              │       │       │   on the server  │             │  Agent relay │
-│  common- │ ←─────────────────────────── │                  │ ←─────────── │       │ ←──── │  (local listen)  │ ←────────── │  → localhost │
-│  js)     │                              │                  │              │       │       │                  │             │    3389      │
-└──────────┘                              └──────────────────┘              └───────┘       └──────────────────┘             └──────────────┘
-                                                   │                                                 ▲
-                                                   │           Agent WebSocket (rdp_proxy_*)         │
-                                                   └─────────────────────────────────────────────────┘
-```
-
-Key components:
-
-- **`guacd`**: Apache Guacamole's daemon, shipped as a sidecar container in PatchMon's Docker Compose (`guacamole/guacd:1.6.0`). It shares the server container's network namespace (`network_mode: "service:server"`) and listens on `4822/tcp` there. No public ports.
-- **PatchMon server**: acts as the Guacamole WebSocket tunnel endpoint and owns the RDP ticket store. It asks the host's agent to set up a local TCP proxy, then hands that proxy to `guacd`.
-- **Agent proxy**: on receiving `rdp_proxy` over its WebSocket, the agent opens a local TCP bridge and forwards bytes between PatchMon and `localhost:3389` on the Windows host. Requires `integrations.rdp-proxy-enabled: true` in the agent config.
-- **Windows host**: runs the standard Windows RDP service on `127.0.0.1:3389` (bound to localhost via the agent; no inbound exposure needed).
-
-`guacd` must run on the same machine (or in the same network namespace) as the PatchMon server, because the server hands it a per-session port on `127.0.0.1`. See Installing PatchMon Server on Docker for the sidecar configuration as deployed by the standard compose file. Without Docker, install `guacd` on the server itself (`apt install guacd` / `yum install guacd`) and leave `GUACD_ADDRESS` at its default of `127.0.0.1:4822`; the server starts `guacd` for you.
-
-### Permissions and module
-
-| Access | Requirement |
-|--------|-------------|
-| Open an RDP session | **admin**, **superadmin**, or `can_use_remote_access` + `can_view_hosts` on your role |
-| Deployment | `remote_access` capability module enabled |
-
-The **RDP** tab on a Windows host is only shown to users whose role has `can_use_remote_access`. Requests from users without the required permission are rejected at `POST /auth/rdp-ticket` with `403`.
-
-### Prerequisites
-
-Before you can open an RDP session to a host, all of these must be true:
-
-1. The host is identified as **Windows** in PatchMon (`os_type` or `expected_platform` contains "windows"). Non-Windows hosts are rejected with `400 RDP is only available for Windows hosts`.
-2. The host's **PatchMon agent is online** and connected via its WebSocket.
-3. The agent's `config.yml` has `integrations.rdp-proxy-enabled: true`. This setting is **not** pushable from the server. You edit it on the host and restart the `PatchMonAgent` service.
-4. RDP is enabled on the Windows host, and the agent's user context can reach `localhost:3389`. (The default NLA mode is fine; PatchMon negotiates security automatically.)
-5. The PatchMon server is able to reach `guacd` at its configured address, `127.0.0.1:4822` by default and in the standard Docker Compose stack. If not, RDP ticket creation fails early with `503 guacd is not reachable on the PatchMon server`.
-
-### Opening an RDP session
-
-1. Go to **Hosts** and click the Windows host.
-2. On **Host Detail**, open the **Remote Access** area and click **Open RDP** (or the RDP icon in the toolbar).
-3. Enter the Windows **username** and **password** for the account to sign in as.
-4. Check the **Keyboard layout**. It must match the keyboard layout of the Windows session (for example **English (UK)** for a UK-layout host). It defaults to the closest layout for your browser language, and PatchMon remembers your choice for each host in this browser.
-5. Click **Connect**.
-
-There is no screen-size setting. The RDP panel fills about three quarters of the browser window's height (at least 540 pixels), and the session opens at the panel's size and follows it when you resize the browser window or go full-screen.
-
-The server then:
-
-- Preflights `guacd` with a 2-second TCP dial.
-- Asks the rdpproxy to allocate an ephemeral listener (one per session), which is the "port" that `guacd` will dial into.
-- Sends `rdp_proxy` to the host's agent, waits up to **12 seconds** for the agent to acknowledge with `rdp_proxy_connected`.
-- Mints an RDP ticket and returns the WebSocket tunnel URL to the browser.
-- The browser opens `wss://<patchmon-host>/api/v1/rdp/websocket-tunnel?ticket=…&width=…&height=…`, completes the Guacamole handshake, and starts streaming frames.
-
-Once connected you see the Windows sign-in screen (or desktop, if NLA authenticated) in your browser.
-
-### Credentials handling
-
-- Username and password are sent once over HTTPS to `POST /auth/rdp-ticket` and stored **encrypted** in the RDP ticket record alongside the session ID, host ID, and screen dimensions.
-- The ticket is **single-use** and expires after **5 minutes** if it is not used. When the browser opens the tunnel, the server consumes the ticket and forwards the stored credentials to `guacd` and then to RDP. PatchMon itself does not keep them after the session starts.
-- For environments where Windows asks for a certificate, the default guacd config uses `ignore-cert=true` to accept the self-signed certificate Windows generates out of the box, matching `mstsc.exe` behaviour. Hardened per-host overrides are a candidate for a future release.
-- Security mode is negotiated as `any`, which lets FreeRDP pick the strongest common mode (NLA → TLS → legacy RDP). Hardcoding NLA would break hosts with Negotiate/TLS-only security layers and refuses blank-credential sessions.
-- Empty username and password are allowed (some hosts accept blank-credential sessions) but `guacd` usually fails handshake in that case; the server logs `missing_username: true` when the username is empty so you can spot it in the audit trail.
-
-### One-time tickets
-
-RDP tickets work like SSH tickets:
-
-- 64-character hex string, `crypto/rand` entropy.
-- Stored in Redis with a 5-minute TTL.
-- Consumed atomically on first use (a single Redis `GETDEL`), so two tunnels racing for one ticket cannot both get it.
-- Bound to a user ID, a host ID, a proxy session ID, a port, the encrypted credentials, and the requested screen width/height.
-- Validated against the user's current active state. A deactivated user cannot re-use a still-live ticket.
-
-You never see or handle the ticket directly; the UI requests it under the hood when you click **Connect**.
-
-### Keyboard layouts and clipboard
-
-- **Keyboard**: keys are translated using the **Keyboard layout** chosen on the connect form, which must match the layout of the Windows session. If it does not, symbols arrive wrong; for example, with English (US) selected on a UK-layout host, `\` arrives as `#` and `@` and `"` swap. Supported layouts: English (UK and US), Czech, Danish, French (France, Belgium, Canada, Switzerland), German (Germany, Switzerland), Hungarian, Italian, Japanese, Norwegian, Polish, Portuguese (Portugal, Brazil), Romanian, Spanish (Spain, Latin America), Swedish and Turkish.
-- **Clipboard**: text only, in both directions. Rich clipboard (images, file lists) is not supported.
-  - **Browser to Windows**: press `Ctrl+V` (`Cmd+V` on macOS) in the RDP panel. PatchMon copies your browser clipboard to Windows and then sends `Ctrl+V`, so Windows pastes the text you copied locally.
-  - **Windows to browser**: text you copy in Windows is placed on your browser clipboard automatically when PatchMon is served over HTTPS. Browsers block automatic clipboard writes on plain HTTP, so on an HTTP deployment the copied text appears in a **Remote clipboard** box above the desktop instead; select it and copy it from there.
-- **Mouse**: primary, secondary, and wheel. Mouse-wheel-click middle button is supported.
-- **Full-screen and resizing**: use the full-screen button in the RDP panel. When the panel changes size, PatchMon asks Windows to change the session resolution to match, about half a second after you stop resizing. Hosts that do not support dynamic resolution keep their original size, and the desktop is scaled to fit.
-
-Printer redirection, audio, drive mapping, and USB forwarding are **not** enabled in 2.0.
-
-### Session limits
-
-| Limit | Default | Source |
-|-------|---------|--------|
-| Concurrent RDP sessions per server | **200** | `rdpproxy.DefaultMaxSessions` |
-| RDP connection attempts per user | **10 per minute** | `rdpTicketRateLimit` |
-| Session whose ticket is never used | Released after **5 minutes** | `rdpproxy.unattachedTimeout` |
-| Per-session idle timeout | **30 minutes** | `rdpproxy.sessionIdleTimeout` |
-| `guacd` preflight timeout | 2 seconds | `guacdPreflightTimeout` |
-| Agent handshake timeout | 12 seconds | `agentHandshakeTimeout` |
-
-Exceeding the concurrency cap returns `503 Too many concurrent RDP sessions on this server, please try again later.` (`code: max_sessions`). A user who requests more than 10 RDP connections in a minute gets `429 Too many requests` until the minute is up. Each click on **Connect** reserves a session slot while the agent opens its side of the connection; a slot whose ticket is never used is released after 5 minutes.
-
-### Disconnecting
-
-- **Manual disconnect**: close the browser tab or click the disconnect control in the RDP panel. The server tears the session down and tells the agent to close its connection to `localhost:3389`, so Windows sees the client disconnect and moves the session to *Disconnected*. The ticket was already removed from Redis when the tunnel opened.
-- **Windows sign-out**: the RDP session closes normally; the tunnel stays open for a brief grace period before cleanup.
-- **Agent goes offline**: if the host's agent loses its connection to the server (agent restart, network drop, host reboot), every RDP session to that host ends with an error in the browser straight away, rather than leaving a frozen desktop. Connect again once the agent is back.
-- **Idle close**: after 30 minutes of no data flow the session is killed server-side. A browser tab left open keeps data flowing, so in practice an idle session ends when your PatchMon login session expires and the page signs you out.
-
-### Auditing
-
-Every successful RDP ticket creation fires an `rdp_session_started` event:
-
-- Severity: `informational`.
-- Metadata: `host_id`, `host_name`, `user_id`.
-- Reference: the host record.
-
-Route this event type in [Notification Routes and Delivery Log](#notification-routes-and-delivery-log) if you want a live audit trail of who is signing into Windows hosts from PatchMon.
-
-Server logs include `rdp-ticket` and `rdp session opened` lines with the session ID, user ID, host ID, the requested security posture, and a `missing_username` field. When a session ends, an `rdp proxy session closed` line records the session ID, user ID, host ID, the reason (`guacd_closed`, `server_closed`, `agent_closed`, `agent_disconnected`, `idle_timeout`, `ticket_unused` or `agent_error`) and the duration in seconds. Use these to triage incidents; the session ID ties everything together.
-
-### Troubleshooting
-
-| Symptom | Response from the server | Likely cause and fix |
-|---------|-------------------------|----------------------|
-| `guacd is not reachable on the PatchMon server.` | `503`, `code: guacd_unavailable` | The sidecar is not running, or `GUACD_ADDRESS` is not `127.0.0.1:4822`. Check `docker compose ps guacd`, or install `guacd` on the server itself. |
-| `The PatchMon agent on this host is not connected.` | `503`, `code: agent_disconnected` | Agent is offline. Start / restart the `PatchMonAgent` service on the host. |
-| `The PatchMon agent did not respond to the RDP proxy request in time.` | `504`, `code: agent_timeout` | The agent is connected but its handler is stuck, or blocked by firewall. Check agent logs for `rdp_proxy` entries. |
-| *rdp proxy is not enabled* (via `rdp-proxy-enabled`) | `502`, `code: agent_rdp_disabled` | Set `integrations.rdp-proxy-enabled: true` in the agent `config.yml` and restart the agent. |
-| *invalid host* | `502`, `code: agent_invalid_host` | Proxy host format rejected (reserved for future per-target proxies). |
-| *connection refused* / *no route to host* on port 3389 | `502`, `code: rdp_port_unreachable` | RDP is not running on the Windows host, or a local firewall blocks `localhost:3389`. Enable RDP on the host. |
-| *guacd could not reach the RDP session* after **Connect** | Guacamole status `519` on the tunnel | The ticket was issued, but the session was refused or dropped before the desktop started. Usual causes: Remote Desktop is disabled on the host; `guacd` cannot connect back to the PatchMon server's session listener (deploy it as in the shipped Docker Compose file, or on the same host as the server); or `guacd` or the server restarted mid-session. |
-| `RDP is only available for Windows hosts` | `400` | Non-Windows host. Use the [Web SSH Terminal](#web-ssh-terminal) instead. |
-| `Too many requests. Try again later.` | `429` | More than 10 RDP connection attempts by one user in a minute. Wait for the time in the `Retry-After` header. |
-| *This RDP ticket is invalid, expired or already used.* | Tunnel closes with Guacamole status `516` | The ticket was over 5 minutes old, had already been used, or the user lost permission. Click **Connect** again. |
-| `Forbidden: origin not allowed` in WebSocket upgrade | `403` | Your browser's `Origin` header isn't in PatchMon's `CORS_ORIGIN` allow-list. Update `CORS_ORIGIN` (or the dynamic origin resolver) to include your PatchMon URL and restart. |
-| Every Docker session fails straight after **Connect** with *Server refused connection* or *Security negotiation failed*, whatever the credentials | | `guacd` is not sharing the server's network namespace, or cannot write its home directory. Compare your `docker-compose.yml` with the current one: the `guacd` service needs `network_mode: "service:server"` and a `/home/guacd` tmpfs, and the server needs `GUACD_ADDRESS=127.0.0.1:4822`. See the upgrade note in the operator guide. |
-| Guacamole handshake fails repeatedly with a valid user and password | | Check `rdp tunnel guacd handshake failed` in the server log and the `guacd` container log. |
-
-### Related pages
-
-- [Web SSH Terminal](#web-ssh-terminal)
-- [AI Terminal Assistant](#ai-terminal-assistant)
-- Installing PatchMon Server on Docker
-
----
-
-## Chapter 23: AI Terminal Assistant {#ai-terminal-assistant}
+## Chapter 22: AI Terminal Assistant {#ai-terminal-assistant}
 
 ### Overview
 
@@ -5422,11 +5242,10 @@ These values match the product defaults in `internal/ai/service.go` and are not 
 ### Related pages
 
 - [Web SSH Terminal](#web-ssh-terminal)
-- [RDP via Guacamole](#rdp-via-guacamole)
 
 ---
 
-## Chapter 24: Users, Roles, and RBAC {#users-and-roles-rbac}
+## Chapter 23: Users, Roles, and RBAC {#users-and-roles-rbac}
 
 PatchMon uses role-based access control (RBAC) to decide who can see and do what inside the application. Every user has exactly one role, and every role is a collection of permissions. This page covers the built-in roles, the full permission list, and how to manage users and roles from the Settings UI.
 
@@ -5497,7 +5316,7 @@ Day-to-day NOC tasks.
 | `can_manage_compliance` | Manage Compliance | Trigger compliance scans, remediate findings, install scanners |
 | `can_manage_alerts` | Manage Alerts | Assign, delete and bulk-action alerts |
 | `can_manage_automation` | Manage Automation | Trigger and manage automation jobs |
-| `can_use_remote_access` | Remote Access | Open SSH and RDP terminals against managed hosts |
+| `can_use_remote_access` | Remote Access | Open SSH terminals against managed hosts |
 
 #### Administration (High risk)
 
@@ -5745,7 +5564,7 @@ Two possible causes:
 
 ---
 
-## Chapter 25: Two-Factor Authentication {#two-factor-authentication}
+## Chapter 24: Two-Factor Authentication {#two-factor-authentication}
 
 PatchMon supports time-based one-time password (TOTP) two-factor authentication (2FA, sometimes called MFA) on top of the normal username / password login. Once enabled on a user's account, every sign-in asks for a 6-digit code from an authenticator app, or a one-time backup code.
 
@@ -6033,7 +5852,7 @@ The old codes are invalidated at the same moment the new batch is displayed. If 
 
 ---
 
-## Chapter 26: Metrics and Telemetry {#metrics-and-telemetry}
+## Chapter 25: Metrics and Telemetry {#metrics-and-telemetry}
 
 ### What we collect and why
 

@@ -31,16 +31,15 @@ This is the deployment, configuration, and maintenance guide for PatchMon operat
 
 ### Overview
 
-PatchMon runs as a single container backed by three supporting services. The PatchMon server binary serves both the API and the embedded React frontend. There is no separate frontend container.
+PatchMon runs as a single container backed by two supporting services. The PatchMon server binary serves both the API and the embedded React frontend. There is no separate frontend container.
 
 | Service | Image | Purpose |
 |---------|-------|---------|
 | `server` | `ghcr.io/patchmon/patchmon-server` | PatchMon application (API + frontend + migrations) |
 | `database` | `postgres:17-alpine` | Primary data store |
 | `redis` | `redis:7-alpine` | Background job queues (asynq) |
-| `guacd` | `guacamole/guacd:1.6.0` | RDP gateway (required for in-browser RDP) |
 
-The services communicate over an isolated internal Docker network (`patchmon-internal`). `guacd` does not join that network: it shares the `server` container's network namespace, because the server hands it a per-session RDP port on `127.0.0.1`. Only the `server` port is exposed to the host.
+The services communicate over an isolated internal Docker network (`patchmon-internal`). Only the `server` port is exposed to the host.
 
 ---
 
@@ -164,8 +163,6 @@ services:
     image: ghcr.io/patchmon/patchmon-server:latest
     restart: unless-stopped
     env_file: .env
-    environment:
-      GUACD_ADDRESS: "127.0.0.1:4822"
     ports:
       - "${PORT:-3000}:${PORT:-3000}"
     networks:
@@ -204,31 +201,6 @@ services:
       interval: 3s
       timeout: 5s
       retries: 7
-
-  guacd:
-    image: guacamole/guacd:1.6.0
-    restart: unless-stopped
-    network_mode: "service:server"
-    depends_on:
-      server:
-        condition: service_started
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        /opt/guacamole/entrypoint.sh -b 127.0.0.1 & pid=$$!
-        trap 'kill $$pid; wait $$pid; exit 0' TERM INT
-        while kill -0 $$pid 2>/dev/null && ls /sys/class/net | grep -q '^eth'; do sleep 5 & wait $$!; done
-        kill $$pid 2>/dev/null; exit 1
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m
-      - /home/guacd:size=16m,uid=1000,gid=1000
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 4822 && ls /sys/class/net | grep -q '^eth' || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
 
 volumes:
   postgres_data:
@@ -302,60 +274,24 @@ One of its database migrations adds a unique index to the `patch_runs` table, an
 
 The same release copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override (PatchMon PRO), so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. See Host Policies in the admin guide.
 
-#### Upgrading to 2.1.4: guacd compose change for in-browser RDP {#upgrading-to-2-1-4-guacd}
+#### Upgrading to 2.1.55: in-browser RDP removed {#upgrading-to-2-1-55-rdp-removed}
 
-Up to 2.1.3, the `guacd` service in the shipped `docker-compose.yml` could not open any RDP session. It ran on its own network address, so it could not reach the per-session port the server opens on `127.0.0.1`, and its read-only filesystem left FreeRDP no writable home directory. Every connection failed straight after **Connect**, typically with *Server refused connection* or *Security negotiation failed*.
+PatchMon 2.1.55 no longer includes in-browser RDP for Windows hosts, and the server no longer uses the `guacd` container. Everything else, including the SSH terminal, works as before.
 
-`docker compose pull` does not change your compose file, so if you use in-browser RDP, make these changes to your existing `docker-compose.yml`:
+`docker compose pull` does not change your compose file, so tidy it up by hand:
 
-1. In the `server` service, delete the `guacd:` entry (and its `condition: service_healthy` line) under `depends_on`, and add:
-
-   ```yaml
-       environment:
-         GUACD_ADDRESS: "127.0.0.1:4822"
-   ```
-
-   If the service already has an `environment:` block, add the `GUACD_ADDRESS` line to it.
-
-2. In the `guacd` service, delete the `networks:` block (the `- patchmon-internal` line under it), then add `network_mode`, `depends_on`, `entrypoint`, `command` and the second `tmpfs` entry, and change the healthcheck, so it reads:
-
-   ```yaml
-     guacd:
-       image: guacamole/guacd:1.6.0
-       restart: unless-stopped
-       network_mode: "service:server"
-       depends_on:
-         server:
-           condition: service_started
-       entrypoint: ["/bin/sh", "-c"]
-       command:
-         - |
-           /opt/guacamole/entrypoint.sh -b 127.0.0.1 & pid=$$!
-           trap 'kill $$pid; wait $$pid; exit 0' TERM INT
-           while kill -0 $$pid 2>/dev/null && ls /sys/class/net | grep -q '^eth'; do sleep 5 & wait $$!; done
-           kill $$pid 2>/dev/null; exit 1
-       read_only: true
-       tmpfs:
-         - /tmp:size=64m
-         - /home/guacd:size=16m,uid=1000,gid=1000
-       healthcheck:
-         test: ["CMD-SHELL", "nc -z 127.0.0.1 4822 && ls /sys/class/net | grep -q '^eth' || exit 1"]
-   ```
-
-   Keep the rest of the service (`security_opt`, `cap_drop`, limits, the healthcheck timings, `logging`) as it is. The `-b 127.0.0.1` matters: without it `guacd` also listens on the server container's network address, where any other container on that network could use it to open connections to the server's loopback ports. The `command` keeps `guacd` attached to the server container: if the server container is restarted on its own, or crashes and is restarted, `guacd` exits within a few seconds and Docker restarts it in the server's new network namespace. Docker cannot do that for a server container that was *recreated* on its own (for example `docker compose up -d --force-recreate server`): run `docker compose up -d` afterwards and Compose recreates `guacd` too. A normal `docker compose pull && docker compose up -d` handles both containers itself.
-
-3. In `.env`, delete the `GUACD_ADDRESS=guacd:4822` line, or change it to `GUACD_ADDRESS=127.0.0.1:4822`. The compose `environment:` entry overrides it either way, but leaving the old value in place is confusing.
-
-4. Recreate the stack so both containers pick up the change:
+1. Delete the `guacd` service from your `docker-compose.yml`.
+2. In the `server` service, delete the `GUACD_ADDRESS` line under `environment:` (and the `environment:` key itself if nothing else is under it). Delete any `GUACD_ADDRESS` or `GUACD_PATH` line from `.env` as well. The server ignores both variables, so leaving them in place does no harm.
+3. Pull and recreate the stack. `--remove-orphans` removes the old `guacd` container:
 
    ```bash
    docker compose pull
-   docker compose up -d --force-recreate server guacd
+   docker compose up -d --remove-orphans
    ```
 
-Alternatively, download the current `docker/docker-compose.yml` from the repository and re-apply any local edits you had made.
+4. Optionally, delete the image: `docker image rm guacamole/guacd:1.6.0`.
 
-To check it worked, run `docker compose exec server sh -c 'nc -z 127.0.0.1 4822 && echo guacd reachable'`, then open an RDP session from a Windows host's **RDP** tab.
+On Windows hosts, the agent ignores an `integrations.rdp-proxy-enabled` key left in `config.yml` and removes it the next time it writes the file.
 
 #### Migrating from 1.4.2 to 2.0.0 {#migrating-from-1-4-2-to-2-0-0}
 
@@ -402,7 +338,7 @@ docker compose up -d
 
 **Verify**
 
-- `docker compose ps` shows `server`, `database`, `redis` and `guacd` running, and `server` becomes healthy.
+- `docker compose ps` shows `server`, `database` and `redis` running, and `server` becomes healthy.
 - `docker compose logs server` contains `[migrate] applied successfully` and no errors after it.
 - You can log in with your existing account, and your hosts, packages and history are present.
 - Agents reconnect and their last check-in time updates.
@@ -447,7 +383,7 @@ PatchMon listens on port `3000` inside the container, mapped to port `3000` on t
 
 When deploying behind a reverse proxy, ensure:
 
-- WebSocket connections are proxied correctly. PatchMon uses WebSockets for agent communication, SSH terminal, and RDP sessions.
+- WebSocket connections are proxied correctly. PatchMon uses WebSockets for agent communication, the SSH terminal, and live patch logs.
 - The `X-Forwarded-For`, `X-Forwarded-Proto`, and `Host` headers are forwarded so PatchMon can construct correct URLs
 
 If you use Nginx Proxy Manager, enable "Websockets Support" on the proxy host entry.
@@ -483,16 +419,6 @@ At startup the server logs a `connecting to redis` line whose `addr` field shows
 #### Server exits straight after "[migrate] applied successfully"
 
 The server stopped on a fatal startup error, most often Redis being unreachable or rejecting `REDIS_PASSWORD`. Fatal startup errors are always printed to the container output as a line starting `[fatal]`, even when `ENABLE_LOGGING=false`, so check `docker compose logs server` for it.
-
-#### In-browser RDP stops working after a host reboot (guacd shows `Exited`)
-
-On 2.1.6 and earlier, the server could exit when the host rebooted because the database was not yet accepting connections, and Docker then left `guacd` stopped, since it shares the server container's network. `docker compose ps -a` shows `guacd` as `Exited`. Bring it back with:
-
-```bash
-docker compose up -d
-```
-
-or `docker start <guacd container name>`. From 2.1.7 the server waits for the database and Redis at startup, so this no longer happens.
 
 #### Checking server logs
 
@@ -556,7 +482,6 @@ Practical implications for the chart:
 | Queue | BullMQ | Asynq |
 | Migrations | Prisma | golang-migrate (embedded, automatic) |
 | Listen port | backend 3001, frontend 3000 | server 3000 (both `/api/*` and SPA) |
-| RDP sidecar | n/a | `guacamole/guacd` (optional, required for in-browser RDP) |
 
 If your version of the chart still ships with separate backend and frontend deployments, set the frontend deployment to `enabled: false` and point your Ingress exclusively at the backend image tagged `ghcr.io/patchmon/patchmon-server:2.0.0` or later, exposed on port 3000. Where the chart's values file uses `backend.env.*` keys, those now map to the single `patchmon-server` container's environment.
 
@@ -580,7 +505,6 @@ If your version of the chart still ships with separate backend and frontend depl
 | Server | `ghcr.io/patchmon/patchmon-server` | `2.0.0` |
 | Database | `docker.io/postgres` | `17-alpine` |
 | Redis | `docker.io/redis` | `7-alpine` |
-| guacd (RDP sidecar, optional) | `docker.io/guacamole/guacd` | `1.6.0` |
 
 #### Available tags (server image)
 
@@ -860,12 +784,6 @@ The `server.env.*` keys map directly to the environment variables the PatchMon b
 
 Full OIDC configuration and group-to-role mapping variables are documented in the [Environment Variables Reference](#patchmon-environment-variables-reference).
 
-#### guacd sidecar (optional, for RDP)
-
-PatchMon 2.0 can proxy Windows RDP through the [Apache Guacamole daemon](https://guacamole.apache.org/). `guacd` must run as a second container **in the same pod as the server**, because the server hands it a per-session port on `127.0.0.1`, and `GUACD_ADDRESS` must be `127.0.0.1:4822` (the default). A `guacd` in its own Deployment and Service, reached by a Service name such as `guacd:4822`, cannot open any RDP session. `guacd` also needs a writable `/home/guacd`, for example an in-memory `emptyDir`, and should be started with `-b 127.0.0.1` so it listens on the pod's loopback only.
-
-> **Verify against the latest chart.** Check whether your chart version can add a sidecar container to the server pod. If it cannot, deploy with the [plain manifests](#deploying-with-plain-manifests), whose **Optional: in-browser RDP** section shows the sidecar.
-
 #### Ingress
 
 | Parameter | Description | Default |
@@ -963,7 +881,6 @@ This changes every image pull to use the specified registry:
 - `registry.example.com/postgres:17-alpine`
 - `registry.example.com/redis:7-alpine`
 - `registry.example.com/patchmon/patchmon-server:2.0.0`
-- `registry.example.com/guacamole/guacd:1.6.0` (when RDP is enabled)
 
 #### Horizontal Pod Autoscaling
 
@@ -1400,55 +1317,6 @@ One line means the volume is mounted correctly. Two lines means a scratch direct
 - **Protect the volumes.** Both PVCs carry `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, so removing the manifest from Git, or deleting the Argo CD Application, does not take the database with it.
 - **Never sync a PVC with Replace.** `Replace=true`, and the "Replace" option on a manual sync, delete and recreate the object. On a StorageClass with the default `Delete` reclaim policy, that destroys the volume and its data.
 
-#### Optional: in-browser RDP
-
-The server reaches Windows hosts over RDP through `guacd`. It is only needed for that feature. `guacd` must run as a second container in the `patchmon-server` pod, because the server hands it a per-session port on `127.0.0.1`; a separate `guacd` Deployment and Service cannot work. The `args` bind `guacd` to the pod's loopback, so other pods cannot reach it on the pod IP. There is deliberately no readiness probe on `guacd`: a pod is only Ready when all its containers are, so a guacd readiness failure would take the whole PatchMon server out of its Service. The liveness probe restarts only the `guacd` container. Leave `GUACD_ADDRESS` unset (it defaults to `127.0.0.1:4822`).
-
-Add this container to the `containers:` list of the `patchmon-server` Deployment, after the `server` container:
-
-```yaml
-        - name: guacd
-          image: guacamole/guacd:1.6.0
-          args: ["-b", "127.0.0.1"]
-          volumeMounts:
-            - name: guacd-tmp
-              mountPath: /tmp
-            - name: guacd-home
-              mountPath: /home/guacd
-          livenessProbe:
-            exec:
-              command: ["nc", "-z", "127.0.0.1", "4822"]
-            initialDelaySeconds: 10
-            periodSeconds: 30
-          resources:
-            requests:
-              cpu: 50m
-              memory: 64Mi
-            limits:
-              memory: 512Mi
-          securityContext:
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: [ALL]
-```
-
-and this `volumes:` block to the same pod spec, at the same level as `containers:`:
-
-```yaml
-      volumes:
-        - name: guacd-tmp
-          emptyDir:
-            medium: Memory
-            sizeLimit: 64Mi
-        - name: guacd-home
-          emptyDir:
-            medium: Memory
-            sizeLimit: 16Mi
-```
-
-If you followed an earlier version of this guide and created a `patchmon-guacd` Deployment and Service, delete them and remove `GUACD_ADDRESS: "patchmon-guacd:4822"` from the ConfigMap.
-
 #### Ingress controllers other than Traefik
 
 Traefik proxies WebSockets without extra configuration, so the Ingress above needs no annotations. On NGINX Ingress you must raise the timeouts, or agent connections, SSH terminals, and live patch streams will drop about every 30 seconds:
@@ -1561,7 +1429,6 @@ Every PatchMon reverse proxy, regardless of flavour, must handle four things cor
 2. **Upgrade WebSocket connections.** PatchMon uses long-lived WebSockets for:
    - Agent control channel: `/api/v1/agents/ws`
    - Browser SSH terminal: `/api/v1/ssh-terminal/{hostId}`
-   - Browser RDP tunnel: `/api/v1/rdp/websocket-tunnel`
    - Live patch-run log stream: `/api/v1/patching/runs/{id}/stream`
 3. **Forward the original protocol** via `X-Forwarded-Proto: https`. The server reads this header to know the connection is secure and to construct correct `wss://` URLs for agents.
 4. **Use a long read timeout (86400 seconds / 24 hours).** The agent control channel is an idle-tolerant connection that sends pings every 30 seconds; most proxies default to a 60-second idle timeout and will drop the connection before the agent can detect the disconnect.
@@ -1587,13 +1454,12 @@ A client that connects to PatchMon directly from any other address cannot change
 
 ### WebSocket endpoints to verify
 
-When you first wire up a proxy, test these four endpoints from a browser or agent and confirm they stay connected. All four require the same upgrade-and-long-timeout treatment:
+When you first wire up a proxy, test these three endpoints from a browser or agent and confirm they stay connected. All three require the same upgrade-and-long-timeout treatment:
 
 | Endpoint | Used by | Auth |
 |---|---|---|
 | `/api/v1/agents/ws` | PatchMon agent | `X-API-ID` + `X-API-KEY` headers |
 | `/api/v1/ssh-terminal/{hostId}` | Browser SSH terminal | Short-lived ticket in `?ticket=...` |
-| `/api/v1/rdp/websocket-tunnel` | Browser RDP (Guacamole) | Short-lived ticket |
 | `/api/v1/patching/runs/{id}/stream` | Patch-run live log UI | JWT cookie / bearer |
 
 If your agents show as "connecting" and then drop every few minutes, the read timeout is almost certainly too short.
@@ -1644,7 +1510,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:3000;
 
-        # Required for WebSockets (agent WS, SSH terminal, RDP, patch stream)
+        # Required for WebSockets (agent WS, SSH terminal, patch stream)
         proxy_http_version 1.1;
         proxy_set_header Upgrade    $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
@@ -1865,7 +1731,7 @@ Traefik automatically:
 
 ```nginx
 # PatchMon — extend read timeout for long-lived WebSockets
-# (agent control channel, SSH terminal, RDP tunnel, patch stream)
+# (agent control channel, SSH terminal, patch stream)
 proxy_read_timeout  86400s;
 proxy_send_timeout  86400s;
 proxy_buffering     off;
@@ -2212,7 +2078,7 @@ This means: if a variable is set in `.env`, editing it in **Settings → Environ
 8. [Logging and Profiling](#8-logging-and-profiling)
 9. [OIDC / SSO](#9-oidc--sso)
 10. [Compliance / SSG](#10-compliance--ssg)
-11. [RDP / Remote Access](#11-rdp--remote-access)
+11. [Remote Access](#11-remote-access)
 12. [Body Limits](#12-body-limits)
 13. [Timezone](#13-timezone)
 14. [Encryption Keys](#14-encryption-keys)
@@ -2608,14 +2474,12 @@ Settings for SCAP Security Guide content used by the compliance scanning feature
 
 ---
 
-### 11. RDP / Remote Access
+### 11. Remote Access
 
-Configuration for the Guacamole daemon (`guacd`) that powers in-browser RDP sessions.
+Configuration for the in-browser SSH terminal.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `GUACD_PATH` | _(none)_ | No | Absolute path to the `guacd` binary. When empty, the server locates `guacd` using the system `PATH`. Set this if `guacd` is installed in a non-standard location. |
-| `GUACD_ADDRESS` | `127.0.0.1:4822` | No | Address the server uses to connect to `guacd`. It must be a loopback address: `guacd` has to run on the same host as the server, or in the same network namespace (the Docker Compose `guacd` service uses `network_mode: "service:server"`; on Kubernetes it is a container in the server pod), because the server hands `guacd` a per-session port on `127.0.0.1`. Change only the port if `guacd` listens on a non-default one. With any other host, the server logs a warning at startup and RDP sessions fail. When the address is a loopback address and a `guacd` binary is found, the server starts `guacd` itself. |
 | `PATCHMON_SSH_KNOWN_HOSTS` | _(working directory)_ | No | Path to the PatchMon-managed SSH `known_hosts` file used to verify host keys for the Web SSH Terminal in Direct mode. Host keys are pinned on first use and a changed key is then rejected. When empty, the file lives under the server's working directory (or the OS temp directory), which is not on a persistent volume in the stock image, so pinned keys reset on container recreation. Point this at a path on a mounted volume to keep pinned keys across upgrades. |
 
 ---
@@ -4499,7 +4363,7 @@ On Linux hosts where the agent is a systemd or OpenRC service, the agent runs as
 | WebSocket and HTTP connection to the server | Patch runs and dry runs (`apt-get`, `dnf`, `yum`, `zypper`, `apk`, `pacman`) |
 | Package, repository, hardware, network and system inventory | Package cache refreshes before an inventory report |
 | Docker monitoring (through the `docker` group, when allowed) | OpenSCAP install, scans, remediation and content updates; Docker Bench |
-| SSH terminal and RDP tunnel | Installing a signed agent update and restarting the agent service |
+| SSH terminal | Installing a signed agent update and restarting the agent service |
 | Reading and writing `config.yml`, `credentials.yml` and logs | Reading the hardware machine ID (`product_uuid`) |
 
 The helper never accepts a command line. The agent sends a typed request (for example "patch these named packages with apt"), and the helper checks it against the host policy and builds the command itself. Every request and its result is logged.
@@ -6512,7 +6376,7 @@ report_offset: 0
 # will push the change to the agent via WebSocket. The agent then
 # updates config.yml and restarts the relevant service.
 #
-# EXCEPTION: ssh-proxy-enabled and rdp-proxy-enabled CANNOT be pushed from the server.
+# EXCEPTION: ssh-proxy-enabled CANNOT be pushed from the server.
 # It must be manually set in this file (see below).
 integrations:
   # Docker integration: monitors containers, images, volumes, networks.
@@ -6540,13 +6404,6 @@ integrations:
   #     deliberate action by someone with root access on the host.
   # Default: false
   ssh-proxy-enabled: false
-
-  # RDP Proxy: allows browser-based RDP sessions through the agent.
-  #     SECURITY: Same as SSH proxy. Requires manual configuration.
-  #     Cannot be pushed from the server. Requires guacd sidecar on
-  #     the server and RDP enabled on the Windows host.
-  # Default: false
-  rdp-proxy-enabled: false
 
 # ─── Docker Image Update Check ───────────────────────────────────────
 # Checks each image's registry for a newer image behind the same tag.
@@ -6816,73 +6673,6 @@ On a Mac, also turn on Remote Login. See [Remote terminal on macOS](#macos-termi
 
 Set `ssh-proxy-enabled` back to `false` in `config.yml` and restart the agent service. Existing SSH sessions will be terminated.
 
-#### RDP Proxy (`rdp-proxy-enabled`)
-
-| | |
-|---|---|
-| **Type** | Boolean |
-| **Default** | `false` |
-| **Server-pushable** | No (manual edit required) |
-
-Enables browser-based RDP (Remote Desktop Protocol) sessions proxied through the PatchMon agent. When a user opens the RDP tab for a Windows host in the PatchMon UI, the server sends the RDP connection request to the agent via WebSocket, and the agent establishes a local RDP connection (default: `localhost:3389`) on behalf of the user via `guacd` (Apache Guacamole) running on the PatchMon server.
-
-##### Why RDP Proxy Requires Manual Configuration
-
-**Same security rationale as SSH proxy.** Enabling RDP proxy allows remote desktop access to the host through the PatchMon agent. This requires a deliberate decision by the host administrator:
-
-- It opens an RDP connection path through the agent to port 3389.
-- It could be exploited if a PatchMon server or user account were compromised.
-- The Windows host must have RDP enabled and `guacd` must be available on the PatchMon server.
-
-For these reasons, `rdp-proxy-enabled` **cannot be toggled from the PatchMon UI or pushed from the server**. If the server attempts to initiate an RDP proxy session while this is disabled, the agent rejects the request and returns an error message explaining how to enable it.
-
-##### Prerequisites
-
-- The PatchMon **server** must have `guacd` available (the default Docker Compose stack includes `guacamole/guacd:1.6.0` as a sidecar). If your Docker install predates 2.1.4, apply the [guacd compose change](#upgrading-to-2-1-4-guacd) first.
-- The **Windows host** must have Remote Desktop enabled.
-- The PatchMon agent must be installed on the Windows host.
-- PatchMon only needs RDP listening on `localhost:3389` on the Windows host. You do not need to expose RDP publicly.
-- If the browser reaches the host but the session still fails, retry with explicit Windows credentials first. The PatchMon UI distinguishes port-unreachable, auth, security-negotiation, and generic post-connect setup failures when guacd provides an explicit upstream message.
-
-##### How to Enable RDP Proxy
-
-1. Connect to the host where the PatchMon agent is installed.
-2. Open the config file on the host:
-
-```powershell
-# Windows (PowerShell as Administrator)
-notepad "C:\ProgramData\PatchMon\config.yml"
-```
-
-3. Find the `integrations` section and change `rdp-proxy-enabled` to `true`:
-
-```yaml
-integrations:
-  docker: false
-  compliance:
-    enabled: "on-demand"
-    openscap_enabled: true
-    docker_bench_enabled: false
-  ssh-proxy-enabled: false
-  rdp-proxy-enabled: true    # ← Change from false to true
-```
-
-4. Save the file and restart the agent:
-
-```bash
-# Systemd
-sudo systemctl restart patchmon-agent.service
-
-# Windows (PowerShell as Administrator)
-Restart-Service -Name PatchMonAgent
-```
-
-5. The RDP tab is now available for this host in the PatchMon UI.
-
-##### How to Disable RDP Proxy
-
-Set `rdp-proxy-enabled` back to `false` in `config.yml` and restart the agent service. Existing RDP sessions are terminated: restarting the agent drops its connection to the server, which ends every open RDP session to that host with an error in the browser.
-
 ### Docker Image Update Check (`docker_update_check`) {#docker-image-update-check-docker_update_check}
 
 Controls the Docker image update check. The check asks each image's registry which image its tag points at now and compares that with the image on the host, so PatchMon can show **Update available**, **Up to date** and the other statuses described in the Admin Guide (Docker Inventory Tour, Image Update Checks). It only requests the image digest: it never pulls an image, and the requests do not count towards Docker Hub pull rate limits. It does not look for newer version tags.
@@ -6953,7 +6743,7 @@ The `config.yml` file is created during agent installation by the `patchmon_inst
 - `patchmon_server` set to the server URL used during installation
 - `host_id` set to the ID of the host the install command was generated for (2.1.4 and later)
 - `skip_ssl_verify` set based on whether `-k` curl flags were used
-- All integrations defaulted to `false` (Docker, SSH proxy, RDP proxy) or `"on-demand"` (compliance)
+- All integrations defaulted to `false` (Docker, SSH proxy) or `"on-demand"` (compliance)
 - Standard file paths for credentials and logs
 
 ```bash
@@ -6975,7 +6765,6 @@ integrations:
     openscap_enabled: true
     docker_bench_enabled: false
   ssh-proxy-enabled: false
-  rdp-proxy-enabled: false
 EOF
 
 chmod 600 /etc/patchmon/config.yml
@@ -7027,7 +6816,6 @@ The agent updates `config.yml` automatically in several scenarios. These are in-
 | Parameter | Why |
 |-----------|-----|
 | `ssh-proxy-enabled` | Security: requires manual host-level action |
-| `rdp-proxy-enabled` | Security: requires manual host-level action |
 | `log_level` | Only changed by manual edit or `--log-level` CLI flag |
 | `log_file` | Only changed by manual edit |
 | `credentials_file` | Only changed by manual edit or `config set-api` |
@@ -7041,7 +6829,7 @@ The agent updates `config.yml` automatically in several scenarios. These are in-
 
 When the agent calls `SaveConfig()` internally, it writes **all parameters** back to the file. This means:
 
-- Your `ssh-proxy-enabled` and `rdp-proxy-enabled` settings are **preserved** across server-driven updates.
+- Your `ssh-proxy-enabled` setting is **preserved** across server-driven updates.
 - New integrations added in agent updates are **automatically added** to the file with their defaults (you will see them appear after an agent update).
 - The file format may be slightly reorganised by the YAML serialiser (key ordering may change), but all values are preserved.
 - The agent rewrites the file every time it loads it, from the settings it knows about. **Comments, and keys the agent does not recognise, are not kept.** The installer's `# Generated on` header disappears on the agent's first start; keep notes about a host elsewhere.
@@ -7151,7 +6939,7 @@ If you notice settings being changed unexpectedly, check:
 3. **Reinstallation**: A reinstall only overwrites config if the existing ping test fails.
 4. **Comments and unknown keys**: the agent rewrites the file from the settings it knows about every time it loads it, so comments and unrecognised keys are removed. This is expected.
 
-Your `ssh-proxy-enabled`, `rdp-proxy-enabled`, `log_level`, `skip_ssl_verify`, and file path settings are **never overwritten** by server sync.
+Your `ssh-proxy-enabled`, `log_level`, `skip_ssl_verify`, and file path settings are **never overwritten** by server sync.
 
 #### Viewing Debug Logs
 
@@ -7166,7 +6954,7 @@ sudo nano /etc/patchmon/config.yml
 sudo systemctl restart patchmon-agent.service
 ```
 
-Only enable `debug` briefly for troubleshooting. Avoid it during active SSH or RDP sessions, since remote-access traffic is more sensitive than normal agent telemetry. Switch back to `info` once you have captured what you need.
+Only enable `debug` briefly for troubleshooting. Avoid it during active SSH sessions, since remote-access traffic is more sensitive than normal agent telemetry. Switch back to `info` once you have captured what you need.
 
 ### Example Configurations
 
@@ -7178,7 +6966,7 @@ patchmon_server: "https://patchmon.example.com"
 
 All other values use defaults. The agent will function with just the server URL (and valid credentials in `credentials.yml`).
 
-#### Full Configuration with SSH and RDP Proxy Enabled
+#### Full Configuration with SSH Proxy Enabled
 
 ```yaml
 patchmon_server: "https://patchmon.internal.company.com"
@@ -7196,7 +6984,6 @@ integrations:
     openscap_enabled: true
     docker_bench_enabled: false
   ssh-proxy-enabled: true
-  rdp-proxy-enabled: true
 ```
 
 #### Self-Signed SSL with Debug Logging
@@ -7216,7 +7003,6 @@ integrations:
     openscap_enabled: true
     docker_bench_enabled: false
   ssh-proxy-enabled: false
-  rdp-proxy-enabled: false
 ```
 
 ---
@@ -7231,14 +7017,13 @@ If the problem is on the **agent** side (won't start, can't reach the server, cr
 
 #### Reference Architecture
 
-A stock `docker-compose.yml` deployment runs four containers on the `patchmon-internal` bridge network:
+A stock `docker-compose.yml` deployment runs three containers on the `patchmon-internal` bridge network:
 
 | Service | Image | Port (exposed) | Depends on |
 |---------|-------|----------------|-----------|
-| `server` | `ghcr.io/patchmon/patchmon-server:latest` | `${PORT:-3000}:${PORT:-3000}` | `database`, `redis`, `guacd` |
+| `server` | `ghcr.io/patchmon/patchmon-server:latest` | `${PORT:-3000}:${PORT:-3000}` | `database`, `redis` |
 | `database` | `postgres:17-alpine` | not exposed | n/a |
 | `redis` | `redis:7-alpine` | not exposed | n/a |
-| `guacd` | `guacamole/guacd:1.6.0` | not exposed | n/a |
 
 The `server` container embeds the Go HTTP server, the frontend, the queue worker, and the migration runner. No separate migration job is needed. In front of it you typically run Nginx / Traefik / Caddy / Cloudflare that terminates TLS and forwards to `server:3000`, or to whichever port you set `PORT` to.
 
@@ -7257,7 +7042,7 @@ docker compose ps
 # 2. Server logs (last 200 lines)
 docker compose logs --tail 200 server
 
-# 3. Everything (server + database + redis + guacd)
+# 3. Everything (server + database + redis)
 docker compose logs --tail 200 --timestamps
 
 # 4. Follow logs live
