@@ -4951,9 +4951,9 @@ Your SSH credentials are **never stored** by the server or browser. They are sen
 
 In Direct mode, the PatchMon server dials the host directly:
 
-1. Browser → `POST /api/v1/auth/ssh-ticket` with `{ "hostId": "<id>" }`. Requires your PatchMon session cookie. Returns a 30-second, single-use ticket.
+1. Browser → `POST /api/v1/auth/ssh-ticket` with `{ "hostId": "<id>" }`. Requires your PatchMon session cookie. Returns a 30-second, single-use ticket tied to the login session that requested it.
 2. Browser opens `wss://<patchmon-host>/api/v1/ssh-terminal/<hostId>?ticket=<ticket>`.
-3. Server consumes the ticket (deleted from Redis on use), validates the user is active and has permission, and upgrades to WebSocket.
+3. Server consumes the ticket (deleted from Redis on use), checks that the login session is still signed in, validates the user is active and has permission, and upgrades to WebSocket. A ticket from a session that has since signed out, or been ended by an admin disabling the user, changing their role or resetting their password, is refused.
 4. Browser sends the `connect` message with auth credentials, terminal size, and connection mode.
 5. Server dials `host.ip` (falling back to `host.hostname`) on the chosen port, authenticates with password or private key, and starts an interactive shell.
 

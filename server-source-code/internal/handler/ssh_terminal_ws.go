@@ -35,6 +35,7 @@ type SshTerminalWSHandler struct {
 	tickets     *store.SshTicketStore
 	hosts       *store.HostsStore
 	users       *store.UsersStore
+	sessions    *store.SessionsStore
 	permissions *store.PermissionsStore
 	registry    *agentregistry.Registry
 	conns       *TerminalConns
@@ -50,6 +51,7 @@ func NewSshTerminalWSHandler(
 	tickets *store.SshTicketStore,
 	hosts *store.HostsStore,
 	users *store.UsersStore,
+	sessions *store.SessionsStore,
 	permissions *store.PermissionsStore,
 	registry *agentregistry.Registry,
 	proxySess *sshproxy.Sessions,
@@ -59,6 +61,7 @@ func NewSshTerminalWSHandler(
 		tickets:     tickets,
 		hosts:       hosts,
 		users:       users,
+		sessions:    sessions,
 		permissions: permissions,
 		registry:    registry,
 		proxySess:   proxySess,
@@ -95,9 +98,14 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, err := h.tickets.ConsumeTicket(r.Context(), ticket, hostID)
+	userID, sessionID, err := h.tickets.ConsumeTicket(r.Context(), ticket, hostID)
 	if err != nil {
 		h.log.Info("ssh-terminal ticket invalid", "host_id", hostID, "error", err)
+		h.rejectUpgrade(w, r, 401, "Invalid or expired ticket")
+		return
+	}
+	if !h.sessionLive(r, sessionID, userID) {
+		h.log.Info("ssh-terminal ticket session no longer valid", "user_id", userID)
 		h.rejectUpgrade(w, r, 401, "Invalid or expired ticket")
 		return
 	}
@@ -140,13 +148,21 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	remove := h.conns.add(r.Context(), user.ID, closeWith)
 	defer remove()
-	if current, err := h.users.GetByID(r.Context(), user.ID); err != nil || current == nil || !current.IsActive || current.Role != user.Role || !sameHash(current.PasswordHash, user.PasswordHash) {
+	if current, err := h.users.GetByID(r.Context(), user.ID); err != nil || current == nil || !current.IsActive || current.Role != user.Role || !sameHash(current.PasswordHash, user.PasswordHash) || !h.sessionLive(r, sessionID, user.ID) {
 		closeWith(TerminalCloseAccountChanged)
 		return
 	}
 
 	h.log.Info("ssh-terminal connected", "user", user.Username, "host", host.FriendlyName, "host_id", hostID)
 	h.handleConnection(conn, host, user, tenantKey)
+}
+
+func (h *SshTerminalWSHandler) sessionLive(r *http.Request, sessionID, userID string) bool {
+	if h.sessions == nil {
+		return false
+	}
+	st, err := h.sessions.GetAuthState(r.Context(), sessionID, userID)
+	return err == nil && st != nil && !st.PasswordChangePending && !st.TfaEnrolmentPending
 }
 
 func sameHash(a, b *string) bool {

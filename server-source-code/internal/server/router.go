@@ -270,7 +270,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	}
 	if sshTicketStore != nil {
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
-			sshTicketStore, hostsStore, usersStore, permissionsStore,
+			sshTicketStore, hostsStore, usersStore, store.NewSessionsStore(dbProvider), permissionsStore,
 			registry, sshProxySessions, log,
 		).WithTerminalConns(terminalConns)
 		agentWsHandler = handler.NewAgentWSHandler(

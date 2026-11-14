@@ -94,7 +94,8 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 	tickets := store.NewSshTicketStore(&hostctx.RedisResolver{Default: rc})
 	terminals := NewTerminalConns()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	ws := NewSshTerminalWSHandler(tickets, store.NewHostsStore(d), users, store.NewPermissionsStore(d), nil, sshproxy.NewSessions(), log).WithTerminalConns(terminals)
+	sessions := store.NewSessionsStore(d)
+	ws := NewSshTerminalWSHandler(tickets, store.NewHostsStore(d), users, sessions, store.NewPermissionsStore(d), nil, sshproxy.NewSessions(), log).WithTerminalConns(terminals)
 	uh := &UsersHandler{users: users, sessions: store.NewSessionsStore(d), permissions: store.NewPermissionsStore(d), terminals: terminals}
 
 	hostID := uuid.New().String()
@@ -106,7 +107,15 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 	entryA := &hostctx.Entry{ID: "ctx-a", Host: "a.example"}
 	entryB := &hostctx.Entry{ID: "ctx-b", Host: "b.example"}
 
-	dial := func(e *hostctx.Entry) *websocket.Conn {
+	mint := func(e *hostctx.Entry) string {
+		t.Helper()
+		ticket, err := tickets.CreateTicket(hostctx.WithEntry(ctx, e), target.ID, seedSession(t, sessions, target.ID), hostID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ticket
+	}
+	wsURL := func(e *hostctx.Entry, ticket string) string {
 		t.Helper()
 		mux := http.NewServeMux()
 		mux.HandleFunc("/ssh/{hostId}", func(w http.ResponseWriter, r *http.Request) {
@@ -114,11 +123,23 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 		})
 		srv := httptest.NewServer(mux)
 		t.Cleanup(srv.Close)
-		ticket, err := tickets.CreateTicket(hostctx.WithEntry(ctx, e), target.ID, hostID)
-		if err != nil {
-			t.Fatal(err)
+		return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ssh/" + hostID + "?ticket=" + ticket
+	}
+	refused := func(e *hostctx.Entry, ticket string) int {
+		t.Helper()
+		c, resp, err := websocket.DefaultDialer.Dial(wsURL(e, ticket), nil)
+		if err == nil {
+			_ = c.Close()
+			return http.StatusSwitchingProtocols
 		}
-		c, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ssh/"+hostID+"?ticket="+ticket, nil)
+		if resp == nil {
+			t.Fatalf("dial: %v", err)
+		}
+		return resp.StatusCode
+	}
+	dial := func(e *hostctx.Entry) *websocket.Conn {
+		t.Helper()
+		c, resp, err := websocket.DefaultDialer.Dial(wsURL(e, mint(e)), nil)
 		if err != nil {
 			code := 0
 			if resp != nil {
@@ -228,6 +249,43 @@ func TestDisablingAUserClosesTheirTerminalsInThatContextOnly(t *testing.T) {
 		t.Fatalf("terminal after a password reset: closed=%v code=%d", closed, code)
 	}
 	waitOpen(entryA, 0)
+
+	for _, tc := range []struct{ name, method, body string }{
+		{"password reset", http.MethodPost, `{"newPassword":"Reset-Passw0rd-9x!Q"}`},
+		{"role change", http.MethodPut, `{"role":"user"}`},
+	} {
+		target = seedEditUser(t, users, "admin")
+		early := mint(entryA)
+		if code := admin(entryA, tc.method, tc.body); code != http.StatusOK {
+			t.Fatalf("%s: %d", tc.name, code)
+		}
+		if code := refused(entryA, early); code != http.StatusUnauthorized {
+			t.Fatalf("ticket minted before a %s: dial status %d, want 401", tc.name, code)
+		}
+	}
+
+	target = seedEditUser(t, users, "admin")
+	sid := seedSession(t, sessions, target.ID)
+	early, err := tickets.CreateTicket(hostctx.WithEntry(ctx, entryA), target.ID, sid, hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.RevokeByID(ctx, sid, target.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code := refused(entryA, early); code != http.StatusUnauthorized {
+		t.Fatalf("ticket from a signed-out session: dial status %d, want 401", code)
+	}
+	waitOpen(entryA, 0)
+}
+
+func seedSession(t *testing.T, sessions *store.SessionsStore, userID string) string {
+	t.Helper()
+	sess, err := sessions.Create(context.Background(), userID, uuid.New().String(), "", "", "", "", "", time.Now().Add(time.Hour), false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess.ID
 }
 
 func countOpen(t *TerminalConns, e *hostctx.Entry, userID string) int {
@@ -250,20 +308,26 @@ func TestTerminalOpenedDuringAnAccountChangeIsClosed(t *testing.T) {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	for _, change := range []string{`is_active = false`, `role = 'host_manager'`, `password_hash = 'changed'`} {
+	sessions := store.NewSessionsStore(d)
+	for _, change := range []string{
+		`UPDATE users SET is_active = false WHERE id = $1`,
+		`UPDATE users SET role = 'host_manager' WHERE id = $1`,
+		`UPDATE users SET password_hash = 'changed' WHERE id = $1`,
+		`UPDATE user_sessions SET is_revoked = true WHERE user_id = $1`,
+	} {
 		u := seedEditUser(t, seedUsers, "admin")
 		prov := &hookProvider{d: d, at: 2}
 		prov.hook = func() {
-			if _, err := d.Exec(ctx, `UPDATE users SET `+change+` WHERE id = $1`, u.ID); err != nil {
+			if _, err := d.Exec(ctx, change, u.ID); err != nil {
 				t.Error(err)
 			}
 		}
 		terminals := NewTerminalConns()
-		ws := NewSshTerminalWSHandler(tickets, store.NewHostsStore(d), store.NewUsersStore(prov), store.NewPermissionsStore(d), nil, sshproxy.NewSessions(), log).WithTerminalConns(terminals)
+		ws := NewSshTerminalWSHandler(tickets, store.NewHostsStore(d), store.NewUsersStore(prov), sessions, store.NewPermissionsStore(d), nil, sshproxy.NewSessions(), log).WithTerminalConns(terminals)
 		mux := http.NewServeMux()
 		mux.HandleFunc("/ssh/{hostId}", ws.ServeWS)
 		srv := httptest.NewServer(mux)
-		ticket, err := tickets.CreateTicket(ctx, u.ID, hostID)
+		ticket, err := tickets.CreateTicket(ctx, u.ID, seedSession(t, sessions, u.ID), hostID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -280,5 +344,22 @@ func TestTerminalOpenedDuringAnAccountChangeIsClosed(t *testing.T) {
 		}
 		_ = c.Close()
 		srv.Close()
+	}
+}
+
+func TestSshTicketMintNeedsASession(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rc := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rc.Close() })
+	h := NewSshTicketHandler(store.NewSshTicketStore(&hostctx.RedisResolver{Default: rc}), nil, nil, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/ssh-ticket", strings.NewReader(`{"hostId":"h1"}`))
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, "u1"))
+	rec := httptest.NewRecorder()
+	h.ServeCreate(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("mint without a session: %d, want 401", rec.Code)
+	}
+	if n := len(mr.Keys()); n != 0 {
+		t.Fatalf("%d tickets stored", n)
 	}
 }
