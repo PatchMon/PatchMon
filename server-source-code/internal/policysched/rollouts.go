@@ -339,7 +339,7 @@ func (s *sweep) timing(ctx context.Context, r db.Rollout, rp *ringPolicy) (ringT
 		}
 	}
 	if eligible {
-		end := at.Add(windowLength(rp.sched))
+		end := at.Add(policy.WindowLength(rp.sched))
 		tm.dispatch, tm.runDeadline = true, &end
 	}
 	if window.Valid {

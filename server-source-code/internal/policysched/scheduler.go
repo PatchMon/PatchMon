@@ -274,7 +274,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			}
 			rp := ringPolicies[policyID]
 			if rp == nil {
-				rp = &ringPolicy{id: policyID, name: policyName, hosts: map[string]target{}, sched: e.Schedule, loc: location(e.Schedule.Timezone, orgTZ)}
+				rp = &ringPolicy{id: policyID, name: policyName, hosts: map[string]target{}, sched: e.Schedule, loc: policy.Location(e.Schedule.Timezone, orgTZ)}
 				ringPolicies[policyID] = rp
 				ringOrder = append(ringOrder, policyID)
 			}
@@ -285,7 +285,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			}
 			switch e.Schedule.Trigger {
 			case "recurring":
-				if at, ok := policy.OpenWindow(e.Schedule, s.now, location(e.Schedule.Timezone, orgTZ)); ok && rp.fireAt == nil {
+				if at, ok := policy.OpenWindow(e.Schedule, s.now, policy.Location(e.Schedule.Timezone, orgTZ)); ok && rp.fireAt == nil {
 					rp.fireAt = &at
 				}
 			case "on_available", "on_available_delay":
@@ -298,14 +298,14 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			if onlyHost != "" {
 				continue
 			}
-			fireAt, ok := policy.OpenWindow(e.Schedule, s.now, location(e.Schedule.Timezone, orgTZ))
+			fireAt, ok := policy.OpenWindow(e.Schedule, s.now, policy.Location(e.Schedule.Timezone, orgTZ))
 			if !ok {
 				continue
 			}
 			if !s.eligible(t) {
 				continue
 			}
-			end := fireAt.Add(windowLength(e.Schedule))
+			end := fireAt.Add(policy.WindowLength(e.Schedule))
 			t.run.Deadline = &end
 			k := fireKey{policyID, fireAt}
 			if _, seen := fires[k]; !seen {
@@ -409,13 +409,6 @@ func availableTiming(e *policy.Effective) (time.Duration, time.Duration) {
 		wait = max(time.Duration(e.Reboot.WaitMinutes)*time.Minute, MinDispatchWait)
 	}
 	return delay, wait
-}
-
-func windowLength(sc policy.ScheduleSettings) time.Duration {
-	if sc.WindowMinutes != nil && *sc.WindowMinutes > 0 {
-		return time.Duration(*sc.WindowMinutes) * time.Minute
-	}
-	return policy.DefaultWindowMinutes * time.Minute
 }
 
 func (s *sweep) eligible(t target) bool {
@@ -680,18 +673,6 @@ func (s *sweep) auditEvent(ctx context.Context, event string, meta map[string]an
 	if err := store.NewAuditLogsStore(s.d).Record(context.WithoutCancel(ctx), store.AuditEntry{Event: event, Success: true, Metadata: meta}); err != nil {
 		s.log.Warn("policy scheduler: audit write failed", "error", err)
 	}
-}
-
-func location(tz *string, org string) *time.Location {
-	for _, name := range []string{deref(tz), org} {
-		if name == "" {
-			continue
-		}
-		if loc, err := time.LoadLocation(name); err == nil {
-			return loc
-		}
-	}
-	return time.UTC
 }
 
 func deref(s *string) string {
