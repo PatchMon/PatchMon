@@ -11,6 +11,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -129,7 +130,7 @@ func TestRoleEscalationGuards(t *testing.T) {
 }
 
 func TestDefaultRoleAndOidcMappingGuards(t *testing.T) {
-	d := testDatabase(t)
+	d := pgtest.OpenEmpty(t)
 	perms := store.NewPermissionsStore(d)
 	settings := store.NewSettingsStore(d)
 	sh := (&SettingsHandler{settings: settings}).WithPermissions(perms)
@@ -264,7 +265,7 @@ func TestRoleOutranks(t *testing.T) {
 
 func TestUserManagementRespectsRoleCoverage(t *testing.T) {
 	t.Parallel()
-	d := testDatabase(t)
+	d := pgtest.OpenEmpty(t)
 	perms := store.NewPermissionsStore(d)
 	users := store.NewUsersStore(d)
 	ph := NewPermissionsHandler(perms)
@@ -349,7 +350,7 @@ func TestOidcTrustChangedTreatsMissingDefaultRoleAsUser(t *testing.T) {
 
 func TestOidcImportFromEnvRequiresManageSuperusers(t *testing.T) {
 	t.Setenv("OIDC_CLIENT_ID", "pm-env")
-	d := testDatabase(t)
+	d := pgtest.OpenEmpty(t)
 	perms := store.NewPermissionsStore(d)
 	oh := (&OidcHandler{
 		cfg:      &config.Config{OidcClientID: "pm-env", OidcIssuerURL: "https://env-idp.example", OidcSuperadminGroup: "env-supers"},
@@ -380,7 +381,7 @@ func TestOidcImportFromEnvRequiresManageSuperusers(t *testing.T) {
 
 func TestRoleChangeRequiresOutranking(t *testing.T) {
 	t.Parallel()
-	d := testDatabase(t)
+	d := pgtest.OpenEmpty(t)
 	perms := store.NewPermissionsStore(d)
 	users := store.NewUsersStore(d)
 	ph := NewPermissionsHandler(perms)

@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -57,7 +58,7 @@ func TestChangePasswordTrimsLikeLogin(t *testing.T) {
 }
 
 func TestAdminSetPasswordsAreTrimmed(t *testing.T) {
-	d := testDatabase(t)
+	d := pgtest.OpenEmpty(t)
 	users := store.NewUsersStore(d)
 	uh := &UsersHandler{users: users, sessions: store.NewSessionsStore(d), permissions: store.NewPermissionsStore(d)}
 	call := func(h http.HandlerFunc, path, userID, body string) *httptest.ResponseRecorder {
