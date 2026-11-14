@@ -432,6 +432,29 @@ func TestUpgradeNotesRoutes(t *testing.T) {
 	if rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", ""); !strings.Contains(rec.Body.String(), `"id":"n4"`) || strings.Contains(rec.Body.String(), "legacy_integrations") {
 		t.Errorf("ack by kind leaves the other kind: %s", rec.Body.String())
 	}
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
+		SELECT 'm' || n, 'many-' || n, 'linux', '1', NOW(), 'm' || n, 'm' || n FROM generate_series(1, 60) n`)
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings, legacy_copy)
+		SELECT 'm' || n, '{"version": 1, "integrations": {"docker_enabled": true}}', true FROM generate_series(1, 60) n`)
+	f.exec(`INSERT INTO policy_upgrade_notes (id, host_id, policy_name, kind)
+		SELECT 'nm' || n, 'm' || n, '', 'legacy_integrations' FROM generate_series(1, 60) n`)
+	rec := f.do(f.h.ListUpgradeNotes, http.MethodGet, "/", "")
+	var page struct {
+		Notes []struct {
+			Kind string `json:"kind"`
+		} `json:"notes"`
+		Counts map[string]int `json:"counts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	perKind := map[string]int{}
+	for _, n := range page.Notes {
+		perKind[n.Kind]++
+	}
+	if perKind["legacy_integrations"] != 50 || perKind["multi_group"] != 1 || page.Counts["legacy_integrations"] != 60 || page.Counts["multi_group"] != 1 {
+		t.Errorf("at most 50 notes per kind, with full counts: %v %v", perKind, page.Counts)
+	}
 }
 
 func TestDeletingHostsAndGroupsForgetsTheirPolicyTargets(t *testing.T) {

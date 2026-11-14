@@ -62,7 +62,10 @@ export const policiesAPI = {
 			...res.data,
 		})),
 	upgradeNotes: () =>
-		api.get("/policies/upgrade-notes").then((res) => res.data?.notes ?? []),
+		api.get("/policies/upgrade-notes").then((res) => ({
+			notes: res.data?.notes ?? [],
+			counts: res.data?.counts ?? {},
+		})),
 	acknowledgeUpgradeNotesOfKind: (kind) =>
 		api
 			.post("/policies/upgrade-notes/acknowledge", { kind })

@@ -192,7 +192,7 @@ func TestPoliciesCopyReportsAmbiguousHosts(t *testing.T) {
 	st := store.NewPoliciesStore(d)
 	multiGroup := func() []db.ListUnacknowledgedPolicyUpgradeNotesRow {
 		t.Helper()
-		all, err := st.UnacknowledgedUpgradeNotes(ctx)
+		all, err := st.UnacknowledgedUpgradeNotes(ctx, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +213,7 @@ func TestPoliciesCopyReportsAmbiguousHosts(t *testing.T) {
 		t.Errorf("note = %+v", n)
 	}
 
-	all, err := st.UnacknowledgedUpgradeNotes(ctx)
+	all, err := st.UnacknowledgedUpgradeNotes(ctx, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}

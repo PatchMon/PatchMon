@@ -81,7 +81,7 @@ func TestMigratedIntegrationOverridesRaiseAnUpgradeNote(t *testing.T) {
 	q := db.New(conn)
 	hosts := func() []string {
 		t.Helper()
-		rows, err := q.ListUnacknowledgedPolicyUpgradeNotes(ctx)
+		rows, err := q.ListUnacknowledgedPolicyUpgradeNotes(ctx, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}

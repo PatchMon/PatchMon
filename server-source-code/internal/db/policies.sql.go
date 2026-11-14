@@ -246,6 +246,40 @@ func (q *Queries) CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (in
 	return count, err
 }
 
+const countUnacknowledgedPolicyUpgradeNotesByKind = `-- name: CountUnacknowledgedPolicyUpgradeNotesByKind :many
+SELECT n.kind, count(*)::INTEGER AS total FROM policy_upgrade_notes n
+WHERE n.acknowledged_at IS NULL
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+GROUP BY n.kind
+ORDER BY n.kind
+`
+
+type CountUnacknowledgedPolicyUpgradeNotesByKindRow struct {
+	Kind  string `json:"kind"`
+	Total int32  `json:"total"`
+}
+
+func (q *Queries) CountUnacknowledgedPolicyUpgradeNotesByKind(ctx context.Context) ([]CountUnacknowledgedPolicyUpgradeNotesByKindRow, error) {
+	rows, err := q.db.Query(ctx, countUnacknowledgedPolicyUpgradeNotesByKind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountUnacknowledgedPolicyUpgradeNotesByKindRow
+	for rows.Next() {
+		var i CountUnacknowledgedPolicyUpgradeNotesByKindRow
+		if err := rows.Scan(&i.Kind, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteHostPolicyOverride = `-- name: DeleteHostPolicyOverride :execrows
 DELETE FROM host_policy_overrides WHERE host_id = $1
 `
@@ -1161,12 +1195,17 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 }
 
 const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name
-FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
-WHERE n.acknowledged_at IS NULL
-  AND (n.kind <> 'legacy_integrations' OR EXISTS (
-    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
-ORDER BY n.created_at, n.host_id
+SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.created_at, x.host_friendly_name
+FROM (
+    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name,
+           row_number() OVER (PARTITION BY n.kind ORDER BY n.created_at, n.host_id) AS rn
+    FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+    WHERE n.acknowledged_at IS NULL
+      AND (n.kind <> 'legacy_integrations' OR EXISTS (
+        SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+) x
+WHERE x.rn <= $1::INTEGER
+ORDER BY x.kind, x.created_at, x.host_id
 `
 
 type ListUnacknowledgedPolicyUpgradeNotesRow struct {
@@ -1180,8 +1219,8 @@ type ListUnacknowledgedPolicyUpgradeNotesRow struct {
 	HostFriendlyName string           `json:"host_friendly_name"`
 }
 
-func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error) {
-	rows, err := q.db.Query(ctx, listUnacknowledgedPolicyUpgradeNotes)
+func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perKind int32) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error) {
+	rows, err := q.db.Query(ctx, listUnacknowledgedPolicyUpgradeNotes, perKind)
 	if err != nil {
 		return nil, err
 	}
