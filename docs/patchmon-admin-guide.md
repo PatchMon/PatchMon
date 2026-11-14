@@ -30,11 +30,10 @@ This is the day-to-day usage guide for PatchMon administrators and operators wor
 - [Chapter 19: Notification Routes and Delivery Log](#notification-routes-and-delivery-log)
 - [Chapter 20: Scheduled Reports](#scheduled-reports)
 - [Chapter 21: Web SSH Terminal](#web-ssh-terminal)
-- [Chapter 22: RDP via Guacamole](#rdp-via-guacamole)
-- [Chapter 23: AI Terminal Assistant](#ai-terminal-assistant)
-- [Chapter 24: Users, Roles, and RBAC](#users-and-roles-rbac)
-- [Chapter 25: Two-Factor Authentication](#two-factor-authentication)
-- [Chapter 26: Metrics and Telemetry](#metrics-and-telemetry)
+- [Chapter 22: AI Terminal Assistant](#ai-terminal-assistant)
+- [Chapter 23: Users, Roles, and RBAC](#users-and-roles-rbac)
+- [Chapter 24: Two-Factor Authentication](#two-factor-authentication)
+- [Chapter 25: Metrics and Telemetry](#metrics-and-telemetry)
 
 ---
 
@@ -68,7 +67,7 @@ PatchMon uses a lightweight agent model:
 | **Compliance Scanning** | OpenSCAP CIS Benchmark scans and Docker Bench for Security (scheduled or on-demand) |
 | **Docker Monitoring** | Container discovery and status tracking across your hosts |
 | **Agent System** | Lightweight agents with outbound-only communication. No attack surface on your servers. |
-| **Remote Access** | In-browser RDP via Guacamole and SSH terminal with AI-assisted analysis |
+| **Remote Access** | In-browser SSH terminal with AI-assisted analysis |
 | **AI Analysis** | AI-powered assistance inside the SSH terminal |
 | **Users & Auth** | Multi-user accounts with roles, permissions, and RBAC |
 | **OIDC SSO** | Single Sign-On via external identity providers (e.g. Authentik, Keycloak, Entra ID) |
@@ -128,8 +127,6 @@ End Users (Browser)  ──HTTPS──▶  Reverse Proxy (optional)
                                         ▲
 Agents on your servers  ──HTTPS──▶  patchmon-server
      (outbound only)
-
-In-browser RDP  ──────────────────▶  guacd (Guacamole daemon)
 ```
 
 | Component | Technology |
@@ -138,7 +135,6 @@ In-browser RDP  ──────────────────▶  guacd
 | **Frontend** | React + Vite (embedded in the server binary) |
 | **Database** | PostgreSQL 17 |
 | **Job Queue** | Redis 7 (via asynq) |
-| **RDP Gateway** | guacd (Apache Guacamole daemon), optional (required for RDP) |
 
 ---
 
@@ -233,8 +229,8 @@ Users also get a one-click button to create an auto-enrolment-style API token sc
 The Roles editor is where custom roles are authored. A role is a named bundle of permission flags:
 
 - `can_view_dashboard`, `can_view_hosts`, `can_view_users`, `can_view_packages`, `can_view_reports`, `can_view_notification_logs`
-- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
-- `can_use_remote_access` (SSH terminal and RDP)
+- `can_manage_hosts`, `can_manage_users`, `can_manage_settings`, `can_manage_alerts`, `can_manage_notifications`, `can_manage_compliance`, `can_manage_patching`, `can_reboot_hosts`, `can_manage_policies`, `can_manage_approval_rules`, `can_manage_automation`, `can_manage_docker`, `can_manage_license`
+- `can_use_remote_access` (SSH terminal)
 
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
 
@@ -456,7 +452,7 @@ In 1.4.x these lived inside Settings. In 2.0 they've moved to more natural homes
 - **Event Rules** (routing alerts to destinations): `/reporting` → **Event Rules** tab
 - **Delivery Log**: `/reporting` → **Delivery Log** tab
 - **Scheduled Reports**: `/reporting` → **Scheduled Reports** tab
-- **Patch Policies** (scheduling, approval rules, exclusions): `/patching?tab=policies`
+- **Patch Policies** (scheduling, approval rules, exclusions): `/patching?tab=policies`. On PatchMon PRO these are read-only for one release after they moved into Host Policies: the write endpoints (`POST/PUT/DELETE /patching/policies/*`) answer 410 `legacy_patch_policies_read_only`, and changes are made in **Policies**
 
 The Settings sidebar doesn't list them because the pages where you actually use them (Reporting and Patching) are the right home for them. The permissions are unchanged: `can_manage_notifications`, `can_manage_alerts`, `can_manage_patching` still control who sees each area.
 
@@ -567,7 +563,7 @@ Two toggles:
 - **Docker**: enables container, image, volume, and network discovery via the Docker socket.
 - **Compliance**: enables OpenSCAP CIS benchmark scanning.
 
-These toggles write the initial `docker_enabled` / `compliance_enabled` state on the host record. The agent picks them up on its first connection and updates `config.yml` accordingly. If you're not sure, leave them off; you can switch them on later from the Host Detail → Integrations tab. See [Enabling Docker Integration](#enabling-docker-integration).
+These toggles write the initial `docker_enabled` / `compliance_enabled` state on the host record. The agent picks them up on its first connection and updates `config.yml` accordingly. If you're not sure, leave them off; you can switch them on later in **Policies**, for the host's policy or as an override for this host; the host's **Policy** tab shows what it has. See [Enabling Docker Integration](#enabling-docker-integration).
 
 Click **Next**. PatchMon creates the host in **Pending** state and generates a unique API ID and API key. The key is displayed **only once** (in the command on the next step). If you close the wizard without copying it, you will need to regenerate credentials from the Host Detail page.
 
@@ -589,6 +585,15 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install" \
 ```
 
 On FreeBSD the script drops `sudo`, because root usually runs the command directly.
+
+#### Host permissions
+
+On Linux, FreeBSD and macOS (the Terminal command), two toggles above the command add settings to the host's root-owned `policy.yaml`:
+
+- **Allow reboot** is on by default, matching the agent's own default. On, it adds `PATCHMON_ALLOW_REBOOT=1` (`allow_reboot: true`), so PatchMon can reboot the host. Off, it adds `PATCHMON_ALLOW_REBOOT=0` (`allow_reboot: false`), so PatchMon cannot.
+- **Allow Docker socket** adds `PATCHMON_ALLOW_DOCKER=1`, which writes `allow_docker_socket: true`, so the agent can read Docker for the Docker integration. It starts on when you turned on **Docker** in step 2.
+
+The command runs the installer as `sudo env PATCHMON_ALLOW_REBOOT=1 sh`, with `PATCHMON_ALLOW_DOCKER=1` added when **Allow Docker socket** is on (`env ... sh` on FreeBSD). With **Allow Docker socket** off no Docker flag is added, so the host keeps its existing or default setting. On macOS they change the Terminal command only, not the installer package. They only take effect at install time: PatchMon cannot turn these permissions on later, and only someone with root on the host can change `policy.yaml` afterwards. Because every command from the wizard sets `allow_reboot`, running it again (including with `--force`) overwrites an `allow_reboot` someone set by hand in `policy.yaml`. If the installer cannot edit `allow_reboot` safely, for example when `policy.yaml` is written as a one-line flow mapping (`{allow_reboot: true}`), the install stops with the line it could not change; fix that line by hand and run it again. The toggles are not shown for Windows.
 
 #### Windows
 
@@ -778,7 +783,7 @@ The top of the page has four main areas:
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
-  - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates).
+  - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates). For users with `can_reboot_hosts`, clicking the pill opens the reboot dialog, unless the host's `policy.yaml` disallows reboots.
   - **Updates**: grey "No package data" until the first report arrives, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
 - **Uptime** and **Last updated** relative timestamps.
 
@@ -793,6 +798,7 @@ If there's a pending patch run awaiting a fresh post-patch report, you'll see an
 | **Apply** | Appears only when pending config changes (e.g. integration toggles) need to be pushed to the agent. | Yes |
 | **Fetch Report** | Sends a WebSocket command asking the agent to collect and submit a fresh report now. | Yes |
 | **Patch all** | Opens the Patching wizard pre-scoped to this host. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
+| **Reboot** (anticlockwise arrow) | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. Greyed out, with the reason in its tooltip, when the host's `policy.yaml` disallows reboots. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
 | **Deploy Agent** (key icon) | Opens the Credentials modal with the install command and API credentials. | No |
 | **Refresh** (circular arrow) | Re-fetches host data from the PatchMon server (UI only). | No |
 | **Delete host** (trash icon) | Opens a confirmation dialog and then removes the host record. | No |
@@ -821,13 +827,12 @@ The tab strip is context-aware. Some tabs only appear under certain conditions:
 | **System** | Yes | |
 | **Agent Activity** | Yes | Unified timeline of agent comm cycles (ping, full report, partial report, Docker, compliance) and outbound queue jobs. Replaces the separate Package Reports and Agent Queue tabs from earlier releases. |
 | **Notes** | Yes | Free-text notes. |
-| **Integrations** | Yes | Per-host Docker / Compliance toggles. |
+| **Policy** | Yes | The host's effective policy, where each value comes from, and integration status. Replaces the Integrations tab. |
 | **Reporting** | Conditional | Hidden when global alerts are off. |
 | **Docker** | Conditional | Only when the host has reported a working Docker integration. |
 | **Patching** | Yes | |
 | **Compliance** | Conditional | Only when the host has reported the compliance integration. |
 | **Terminal** | Yes | Browser-based SSH. Windows hosts need OpenSSH Server enabled. |
-| **RDP** | Windows hosts only | Browser-based RDP via Guacamole. Gated by the `rdp` module. |
 
 Each tab below is described as what you see and what you can do.
 
@@ -895,6 +900,7 @@ Unified timeline of every agent comm cycle for this host. Each row is one of:
 - **Full / Partial**: `/hosts/update` with the full inventory or just the sections the server flagged as stale.
 - **Docker / Compliance**: integration-specific submissions.
 - **Job**: outbound queue jobs the server sent to the agent (fetch report, patch run, integration setup, etc.).
+- **Reboot**: every reboot PatchMon requested for the host, with its status, what asked for it (**Manual**, **After patching**, **Policy** for a run a host policy started, or **Rollout** for a run in a ring rollout), who requested it, the delay, the boot times before and after, any error, the reason, and a link to the patch run that led to it. A reboot that is **Queued**, **Sent** or **Rebooting** can be cancelled from its row. Filter on the **Reboot** type to see only reboots; reboots count as outbound.
 
 The four queue stat cards (Waiting / Active / Delayed / Failed) sit above the table and reflect in-flight server-to-agent jobs. The auto-refresh interval is 30 seconds.
 
@@ -914,33 +920,27 @@ A free-text area for operator notes: change windows, ownership, special configur
 
 Notes are visible to any user with `can_view_hosts` on this PatchMon deployment.
 
-### Integrations
+### Policy
 
-Per-host toggles and setup status for optional agent integrations. Two primary panels:
+The host's effective policy: every value it gets for its schedule, reboots, run options, integrations (Docker, compliance, OpenSCAP, Docker Bench, CVE scanning) and approval, each with where it comes from:
 
-#### Docker
+- **Host override**: the host's own override in **Policies**.
+- **Policy *name* (assigned to host)**: a policy assigned directly to the host.
+- **Group *group* via *policy***: the winning policy among the host's groups.
+- **Default policy** or **Built-in default**.
+- **Locked by host's policy.yaml**: the host forbids it, so it stays off whatever a policy says. The row says which `policy.yaml` key blocks it and how to allow it (for example `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`, or reinstalling with `PATCHMON_ALLOW_DOCKER=1`).
 
-- **Toggle**: enables Docker discovery for this host. When off, no containers / images / volumes / networks are collected.
-- The change is staged as a **pending configuration**; a yellow banner appears at the top of the tab until the change is applied.
-- Click **Apply** in the page header to push the change to the agent via WebSocket. The agent updates its `config.yml` and reports back.
+A policy badge links to that policy. The tab has no switches of its own: change the values in **Policies** (**Edit in Policies** opens the host's override editor). Per-host Docker and compliance switches used to sit on this tab and needed only `can_manage_hosts`; they are now in the host's override under **Host Policies > Host overrides**, which needs `can_manage_policies` as well as `can_manage_hosts`. A role with Manage Hosts but not Manage Policies can no longer change them in the UI. A card at the bottom lists each `policy.yaml` key the agent reported and whether the host allows it. Older links to `?tab=integrations` open this tab.
 
-See [Enabling Docker Integration](#enabling-docker-integration) for prerequisites and troubleshooting.
+Status rows sit above the values:
 
-#### Compliance Scanning
+- **Pending configuration changes**, with **Apply** for users with `can_manage_hosts`. Connected agents get the changes now; offline agents get them the next time they check in.
+- **Queued for the next check-in**, when Apply was pressed while the agent was offline, and **Settings will be sent again**, when a delivery failed and the host needs a re-apply.
+- **Docker** access as the agent reports it: **ready**, **unavailable**, or **blocked by policy.yaml on host** with the fix.
+- The compliance tools install state (Installing, Ready, Partial, Error) with per-component status.
+- On a Mac, a note that the App Store update lookup is on by default and is turned off with `lookup_enabled: false` under `app_store:` in `/etc/patchmon/config.yml`.
 
-- A three-state selector: **Disabled**, **On-Demand**, **Enabled**.
-  - **Disabled**: no scans.
-  - **On-Demand**: only run when triggered from the UI; not included in scheduled reports.
-  - **Enabled**: scans run on the agent's normal reporting interval.
-- **Setup status** indicator showing Installing / Ready / Partial / Error, with per-component status (OpenSCAP, Docker Bench).
-- **Scanner Types** section: individual toggles for **OpenSCAP (CIS Benchmarks)** and **Docker Bench** (the Docker Bench toggle is disabled if the Docker integration is off on this host).
-- On a Mac the section has one toggle, **macOS benchmark (NIST mSCP)**, described as report-only, and no Docker Bench toggle. The status shows the **mSCP content** release the agent carries. A note above the integrations also says that the App Store update lookup is on by default and is turned off with `lookup_enabled: false` under `app_store:` in `/etc/patchmon/config.yml` on the Mac.
-
-Changes require the agent to be connected via WebSocket.
-
-#### Refresh Status
-
-The **Refresh Status** button at the top right of the tab asks the agent to report its current integration readiness immediately. Useful after installing OpenSCAP manually on the host.
+**Refresh status** asks the agent to report its current integration readiness immediately, for example after installing OpenSCAP or Docker on the host. It needs the agent to be connected.
 
 ### Reporting
 
@@ -970,6 +970,7 @@ Per-host patch run history and trigger point. Shows:
 - Status chips (queued, running, completed, failed, approval pending).
 - Inline output for completed runs.
 - The **Patch all** button at the top of the Host Detail page is the quick way to start a new run scoped to this host.
+- A link to the host's reboots, which are listed in [Agent Activity](#agent-activity) under the **Reboot** type.
 
 ### Compliance (conditional)
 
@@ -999,7 +1000,7 @@ On a Mac the scan covers macOS itself, applications in `/Applications`, and Home
 - There is no check for running programs outside a package manager, and no web server certificate check.
 - Findings cover the macOS application firewall (or pf), open ports, administrators and local accounts. Password states come from Directory Services and never from password hashes.
 
-The agent collects its inventory once a day and when you click **Scan now**. Hosts whose agent is too old to collect an inventory are skipped with the message "Please update agent first"; update the agent and the host can be scanned once it reconnects. A skipped host does not use any of the licence's host or daily scan allowance. Viewing the page needs **View hosts**; starting a scan needs **Manage hosts**. Opening a CVE's full record uses one CVE lookup from the licence's monthly allowance, once per CVE.
+The agent collects its inventory once a day and when you click **Scan now**. Hosts whose agent is too old to collect an inventory are skipped with the message "Please update agent first"; update the agent and the host can be scanned once it reconnects. A host whose policy has CVE scanning turned off is skipped with "CVE scanning is turned off in the host's policy", and the server refuses its uploads, so the agent pauses its scheduled scans for a week. Turning CVE scanning back on asks each connected agent to scan straight away, which also resumes its scheduled scans; for a host that was offline at the time, click **Scan now** once it reconnects. A skipped host does not use any of the licence's host or daily scan allowance. Viewing the page needs **View hosts**; starting a scan needs **Manage hosts**. Opening a CVE's full record uses one CVE lookup from the licence's monthly allowance, once per CVE.
 
 ### Terminal
 
@@ -1015,12 +1016,6 @@ On a Mac the connection form shows a **Connecting to a Mac** panel: turn on Remo
 The agent-side `ssh-proxy-enabled` switch in `config.yml` must be on. This is **not** a UI toggle, due to its security implications. See the SSH section of Agent Configuration Reference.
 
 On Windows hosts the tab connects to the Windows OpenSSH Server, which is not enabled by default. See [Windows hosts](#web-ssh-terminal-windows).
-
-### RDP (Windows only)
-
-Browser-based RDP session using a Guacamole (`guacd`) gateway on the PatchMon server. Like the Terminal tab, it uses the agent to reach the host without requiring inbound firewall rules.
-
-Visible only on Windows hosts, gated by the `rdp` module, and requires the agent-side `rdp-proxy-enabled` switch to be on in `config.yml`.
 
 ### Credentials Modal (Deploy Agent)
 
@@ -1056,8 +1051,8 @@ Quick reference for the most-asked "how do I…" questions:
 | Open a shell in the browser | **Terminal** tab |
 | See what the agent is doing right now | **Agent Activity** tab |
 | Change which host groups the host is in | **Host Info** tab → **Host Groups** field (or the Hosts table inline edit) |
-| Turn Docker monitoring on / off | **Integrations** tab → **Docker** toggle, then **Apply** in header |
-| Run CIS scans | **Integrations** tab → **Compliance** selector → **Enabled** or **On-Demand** |
+| Turn Docker monitoring on / off | **Policies** (the host's policy or an override), then **Apply** in the header; check it on the **Policy** tab |
+| Run CIS scans | **Policies** → compliance mode **Scheduled** or **On demand**, then **Apply** |
 | Re-copy the install command | **Deploy Agent** (key icon) → **Quick Install** |
 | Rotate the API key | **Deploy Agent** → **API Credentials** → **Regenerate** |
 | Patch this single host | Page header → **Patch all** (opens wizard scoped to host) |
@@ -1065,7 +1060,7 @@ Quick reference for the most-asked "how do I…" questions:
 
 ### Mobile Layout
 
-On smaller screens, the tab strip is replaced with stacked cards (**Host Information**, **Network**, **System**, **Agent Activity**, and so on). The action buttons collapse into an icon row. Some dense sections (for example the Integrations mode selector) show a **Manage in Integrations tab** shortcut.
+On smaller screens, the tab strip is replaced with stacked cards (**Host Information**, **Network**, **System**, **Agent Activity**, and so on). The action buttons collapse into an icon row. The **Host Information** card has a **See in Policy tab** shortcut to the host's policy card.
 
 All data shown on mobile is the same as on desktop; only the layout changes.
 
@@ -1130,7 +1125,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 1. Open **Hosts**.
 2. Select multiple rows using the checkboxes in the **Select** column.
-3. A bar floats at the bottom of the screen showing how many hosts are selected, with **Fetch Reports**, **Assign to Group**, **Delete** and **Clear**. On a phone the buttons show icons only. Press **Esc** (or click **Clear**) to clear the selection.
+3. A bar floats at the bottom of the screen showing how many hosts are selected, with **Fetch Reports**, **Assign to Group**, **Patch selected** (with `can_manage_patching`), **Reboot selected** (with `can_reboot_hosts`), **Delete** and **Clear**. On a phone the buttons show icons only. Press **Esc** (or click **Clear**) to clear the selection. **Patch selected** and **Reboot selected** are described in [Patch several hosts at once](#patch-several-hosts) and [Rebooting hosts](#rebooting-hosts).
 4. Click **Assign to Group**. A modal lists every group with a checkbox.
 5. Tick one or more groups and click **Assign to Groups**. All selected hosts are updated in a single call.
 
@@ -1622,6 +1617,13 @@ Patching uses two RBAC permissions:
 | Trigger a run, approve, retry validation, stop, delete a run | `can_manage_patching` | `POST /patching/trigger`, `POST /patching/runs/{id}/approve`, etc. |
 | View policies | `can_view_hosts` | `GET /patching/policies` |
 | Create, edit, delete policies and policy assignments / exclusions | `can_manage_patching` | `POST/PUT/DELETE /patching/policies/*` |
+| View host policies, a host's override and its effective policy | `can_view_hosts` | `GET /policies/*`, `GET /hosts/{id}/policy-override`, `GET /hosts/{id}/effective-policy` |
+| Create, edit, reorder, delete and assign host policies, set host overrides | `can_manage_policies` | `POST/PUT/DELETE /policies/*`, `PUT/DELETE /hosts/{id}/policy-override` |
+| Remove the second approver requirement (four-eyes) from any host, by policy, assignment, reorder, override or group change | `can_manage_approval_rules` | The same routes; refused with 403 `approval_rules_permission_required` and the hosts affected |
+| Reboot a host, reboot several hosts, cancel a queued reboot | `can_reboot_hosts` | `POST /hosts/{id}/reboot`, `POST /hosts/bulk/reboot`, `POST /hosts/reboots/{id}/cancel` |
+| See a host's reboot history | `can_view_hosts` | `GET /hosts/{id}/reboots` |
+
+Choosing **Reboot after patching** (anything other than **Never**) needs `can_reboot_hosts` as well as `can_manage_patching`. Without it, the choice is fixed to **Never** in the wizard and the server refuses a patch request that asks for a reboot.
 
 If your role has `can_view_hosts` but not `can_manage_patching`, you will see the Patching page read-only. The action buttons (Patch all, Approve, Stop, Delete) either do not appear or return a 403.
 
@@ -1712,6 +1714,8 @@ The agent chooses the patching back-end by detecting the host's package manager.
 | `apt-get` and `univention-upgrade` | Univention Corporate Server 5.0 and 5.2 (tested on 5.0-10 and 5.2-7) | Yes, with agent 2.1.4 or later. See [Univention Corporate Server patching](#ucs-patching). |
 | Windows Update Agent (WUA) + winget | Windows 10/11, Server 2019/2022/2025 | Yes, with agent 2.1.4 or later (separate path) |
 
+**Version locks and excludes on dnf and yum.** On RHEL-family hosts (dnf 4) and on `yum` hosts such as Amazon Linux 2, a `dnf versionlock`, a `yum versionlock` or an `exclude=` / `excludepkgs=` entry (`exclude=` only on `yum`) used to make **Patch all** fail with nothing installed whenever another package's update needed the locked one. When the host has such a lock or exclude, PatchMon first plans the upgrade with them set aside, and shows that command in the run output: first with `--disableexcludes=main`, then with `--disableexcludes=all`. If either plan works, Patch all runs with `--nobest` (dnf) or `--skip-broken` (yum), installs everything the locks and excludes do not hold back (with `--nobest`, dnf may instead install an older update that fits the lock), succeeds, and names each skipped package: `[patchmon] Not updated, held back by a local version lock or exclude: curl, libcurl-minimal`. If neither works, the host has a dependency problem of its own, so PatchMon skips nothing, notes the first error, and the run goes ahead as normal and fails with the package manager's error, as before. Hosts that need their excludes to keep repositories apart (for example `exclude=postgresql*` for the PostgreSQL repository) can fail that check and then also run as before. A package held back this way still shows as an update available; dnf and yum leave the locked package itself out of the update list, so it does not appear in the inventory. Hosts without locks or excludes, Fedora (dnf 5, which already skips held-back packages) and **Patch selected** behave as before.
+
 #### Arch Linux patching {#arch-patching}
 
 Arch Linux does not support partial upgrades: syncing the package databases and then upgrading only some packages can leave a package linked against libraries that are not installed yet. The Arch Wiki explains this under [System maintenance: Partial upgrades are unsupported](https://wiki.archlinux.org/title/System_maintenance#Partial_upgrades_are_unsupported). Upgrading `curl` this way on an out-of-date host can stop `pacman` itself from starting, and then the host cannot be patched at all.
@@ -1790,13 +1794,13 @@ Patch runs include patches that suggest a reboot, such as kernel updates, and ac
 
 **zypper updating itself.** When a patch updates zypper or libzypp, zypper installs that first and asks to be run again. The agent does so, up to three times in one run, and says so in the run output. A dry run cannot see past that step: it shows only zypper's own update and says that a real run will apply more.
 
-**Locked packages.** Packages locked with `zypper addlock` are left alone, and the run output names them. Selecting only locked packages fails the run before anything changes; remove the lock with `zypper removelock` to patch them.
+**Locked packages.** Packages locked with `zypper addlock` are left alone, and the run output names them. Selecting only locked packages fails the run before anything changes; remove the lock with `zypper removelock` to patch them. If a **Patch all** plan on Leap or SLES fails because a needed patch conflicts with something, and the host has a lock, the agent plans it again with the locks set aside (a temporary copy of `zypp.conf` and its `zypp.conf.d` files, created under `/run` and pointing at an empty lock file; the host's locks are not changed). If that plan works, the conflict comes only from the locks, so the agent runs `zypper patch --with-update --skip-not-applicable-patches`: patches that would change a locked package are skipped and everything else is installed. The run succeeds and says `Skipped the needed patches that conflict with a zypper lock. They stay needed until the lock is removed.`, and those patches stay needed, so the host keeps showing the update. If the plan still fails with the locks set aside, something other than a lock is in the way: nothing is skipped and the run fails with zypper's problem, as before. zypper 1.13 (SLES 12) cannot skip patches, so there the run fails as before.
 
 **The zypp lock.** If another process holds the zypp lock, for example PackageKit or an administrator running zypper, the agent waits 30 seconds and then fails the run, naming the cause. Retry when it has finished.
 
 **Exit codes** are reported in plain words. A run that needs a reboot (zypper exit code 102) or skipped a repository it could not refresh (106) succeeds with a note in the output. A run where packages were installed but an RPM script failed (107) is marked failed, so that someone checks the output and runs `zypper verify` on the host.
 
-**Dependency problems.** If zypper cannot plan an update without a choice, for example removing a package or skipping patches, PatchMon does not choose for you. The run fails and quotes zypper's problem and the solutions it offers. Resolve it once on the host with zypper, then run the patch again.
+**Dependency problems.** If zypper cannot plan an update without a choice, for example removing a package or skipping patches that do not touch a lock, PatchMon does not choose for you. The run fails and quotes zypper's problem and the solutions it offers. Resolve it once on the host with zypper, then run the patch again.
 
 Leap 16.0 containers made from the stock Proxmox template hit this on their first Patch all. The template ships `systemd-sysvcompat`, which the Leap 16.0 repository no longer carries, and the systemd update conflicts with it. Run `zypper rm systemd-sysvcompat` once on the container, then patch.
 
@@ -1878,7 +1882,7 @@ One failed item does not stop the others. The run ends **Failed** if any item fa
 
 ##### Restarts
 
-**PatchMon never restarts a Windows host.** When an update needs a restart:
+**PatchMon restarts a Windows host only when you ask it to**, with **Reboot after patching** in the wizard or a manual reboot (see [Rebooting hosts](#rebooting-hosts)). Otherwise, when an update needs a restart:
 
 - Run Detail shows a banner: "A restart is required to finish installing updates." and the item's **Restart** column is marked.
 - The host is flagged as needing a reboot as soon as the run ends, without waiting for the next report, and a `patch_reboot_required` notification is sent.
@@ -2046,7 +2050,7 @@ Each package ends with a line the server uses to fill in the run's affected pack
 
 A **Patch selected** run where none of the selected packages can be patched fails with "none of the requested packages can be patched by the agent". A **Patch all** run with nothing eligible completes with "Nothing to patch." A run is stopped after 30 minutes.
 
-PatchMon never restarts a Mac. After a real run the agent sends a fresh inventory report.
+PatchMon restarts a Mac only when you ask it to, with **Reboot after patching** in the wizard or a manual reboot (see [Rebooting hosts](#rebooting-hosts)). After a real run the agent sends a fresh inventory report.
 
 ---
 
@@ -2108,6 +2112,7 @@ There are three entry points into a patch run:
 | **Host Detail → Patching tab → Patch all** | Target host is locked; patch type is `patch_all` | "Update everything on this host, now." |
 | **Host Detail → Patching tab → Patch selected packages** | Target host is locked; patch type is `patch_package` with the packages you ticked | "Patch just these two CVEs on this host." |
 | **Packages → *select a package* → Patch this package** | Package name is locked; host list is discovered from fleet inventory (only hosts that actually need the update) | "Roll out this specific package across the fleet." |
+| **Hosts → *select hosts* → Patch selected** | The selected hosts are locked; patch type is `patch_all` | "Update everything on these 40 web servers, five at a time." |
 
 All three funnel into the same **Patch Wizard**, a single modal used everywhere patching is initiated, so the mental model is identical regardless of where you started from.
 
@@ -2122,7 +2127,7 @@ The wizard has a fixed six-step sequence, but it auto-skips steps that have no d
 | 1 | **Hosts** | You entered from Packages (fleet rollout) and need to pick which hosts to patch. Hidden when the host is pre-locked. |
 | 2 | **Packages** | You entered with a multi-package list and want to trim it. Hidden for `patch_all` or single-package runs. |
 | 3 | **Validate** | `patch_package`, plus `patch_all` on Windows hosts. Hidden for `patch_all` on Linux and FreeBSD (cannot dry-run) and for Approve flows (validation already exists). |
-| 4 | **Timing** | Always shown. Review effective policy and optionally override to "run immediately". |
+| 4 | **Timing** | Always shown. Review effective policy and optionally override to "run immediately". Also where you choose **Reboot after patching** and, with more than one host, how many hosts patch at once and the gap between them. |
 | 5 | **Approval** | `patch_package` only. Choose "Approve & Patch now" or "Submit for approval". Hidden in Approve mode. |
 | 6 | **Submit** | Always shown. Final per-host summary and the fire button. |
 
@@ -2205,6 +2210,96 @@ Same as Flow B, but starting from the **Packages** page. The wizard discovers wh
 4. When every host has reached a terminal validation state, you see a per-host results table. Hosts with failed dry-runs are flagged so you can exclude them from the approval step or retry them.
 5. **Timing** lets you pick a per-host policy override, useful when your fleet mixes policies.
 6. **Submit** fires `POST /patching/runs/{id}/approve` once per validated run. The UI tracks failures in a bulk-approve result banner when you come back to Runs & History.
+
+---
+
+### Patch Several Hosts at Once {#patch-several-hosts}
+
+Use this to patch everything on a set of hosts in one go.
+
+1. Open **Hosts** from **Inventory** in the left navigation.
+2. Tick the hosts you want to patch. Filters and grouping help you pick a set, such as one host group or one OS.
+3. Click **Patch selected** in the bar at the bottom of the screen. The wizard opens with those hosts locked and the patch type set to `patch_all`.
+4. On **Timing**, set the run options:
+   - **Reboot after patching**: **Never** (the default), **If the host requires it** or **Always**. Needs `can_reboot_hosts`. See [Rebooting after patching](#reboot-after-patching).
+   - **Hosts patching at once**: how many of these hosts may be patching at the same time, from 1 to 50 (default 5). The rest wait their turn on the server.
+   - **Seconds between host starts**: a gap between each host's start, from 0 to 3600 seconds (default 0). Use it to spread load on your mirrors or to roll through a cluster one host at a time.
+5. Choose **Approve now** or **Submit for approval** on **Approval**, then click **Queue & patch** on **Submit**.
+
+The wizard sends all the hosts to the server in a single request. Each host still gets its own patch run in **Runs & History**, so you can watch, stop or retry each one separately. A host that cannot be patched right now (for example, it already has a run queued or in progress) is listed on the **Submit** step with the reason, and the other hosts go ahead. Click **Retry N failed hosts** to try those again, or **Done** to leave them.
+
+The same applies whenever the wizard has more than one host, including fleet rollouts from the Packages page: hosts that would be sent the same request are grouped into one bulk request, and hosts with a validation run on file are approved individually.
+
+---
+
+### Rebooting After Patching {#reboot-after-patching}
+
+The **Reboot after patching** choice on the wizard's **Timing** step is stored on each patch run. Choosing anything other than **Never** needs the `can_reboot_hosts` permission; without it the field is fixed to **Never**.
+
+| Choice | What happens |
+|---|---|
+| **Never** | The host is not rebooted. This is the default. |
+| **If the host requires it** | The host reboots only when it reports that a reboot is required once the run has finished, for example after a kernel update. |
+| **Always** | The host reboots after every successful run. |
+
+The choice is saved when the run is created, including runs submitted for approval and validation runs, and an approval keeps it. If you validate hosts, then change the choice and pick **Submit for approval**, the hosts already validated keep the choice they were validated with; the wizard warns you, and you can re-run validation to change it. Picking **Approve now** applies your current choice.
+
+The reboot is requested one minute after the run completes successfully and shows up in the host's [Agent Activity](#agent-activity) as **After patching**. A failed or stopped run, and a dry run, never reboots the host. A host whose `policy.yaml` disallows reboots is not rebooted; the patch run itself is unaffected. See [Rebooting hosts](#rebooting-hosts) for what each reboot status means.
+
+---
+
+### Rebooting Hosts {#rebooting-hosts}
+
+You can reboot a host on demand, without patching it. You need the `can_reboot_hosts` permission. When it was added, it was granted to the `superadmin`, `admin` and `host_manager` roles if they could already manage patching. Custom roles do not get it automatically: tick **Reboot Hosts** for them in **Settings → Roles**.
+
+The reboot control is always shown: the **Reboot** icon in the Host Detail header, the reboot button in each row of the **Hosts** table (next to **View**), and the **Reboot pending** pill or **Required** badge. When the host cannot be rebooted it is greyed out, but you can still click it: the dialog then says why and how to fix it, and has no reboot button. The reasons are:
+
+| Reason | Fix |
+|---|---|
+| Your role cannot reboot hosts | An administrator gives your role the **Reboot Hosts** permission |
+| Reboots are turned off on this server | `REBOOTS_ENABLED` is false in **Settings > Environment** or the server environment |
+| This host's `policy.yaml` does not allow reboots | See [policy.yaml](#reboot-policy-yaml) below |
+| The agent is too old to be rebooted from PatchMon | Update the agent on the host |
+| The agent is not connected | Schedule the reboot for a later time instead |
+
+**One host.** Click the reboot control, then choose **Now**, **After a delay** (1, 5, 15 or 30 minutes, or 1 hour) or **At a scheduled time** (your local time, at least a minute ahead and up to 30 days), optionally type a **Reason** (up to 500 characters), and confirm with **Reboot now**, **Reboot after delay** or **Schedule reboot**. When the agent is offline only **At a scheduled time** can be chosen, and the dialog explains why. If the server refuses the reboot, for example because the host's `policy.yaml` changed since the page loaded, the dialog switches to the reason and its fix.
+
+**Several hosts.** On **Hosts**, tick the hosts and click **Reboot selected**. Choose **When** (now, a delay, or **At a scheduled time**, at least a minute ahead and up to 30 days) and, optionally, **Seconds between hosts** to reboot them one after another rather than all together, and a **Reason**. Hosts that cannot be rebooted are counted by reason before you confirm and are not sent. Hosts whose agent is offline are included only with **At a scheduled time**; with now or a delay they are skipped. After you confirm, PatchMon lists every host it skipped and why, including any the server refused, for example a host that already has a reboot or a patch run in progress.
+
+A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host.
+
+A host whose agent is offline can still be given a reboot at a scheduled time (`reboot_schedulable` on the host is `true`): it is sent when the agent is back online, up to about 55 minutes after the scheduled time. A scheduled time must be in the future (400 `scheduled_at_in_past`). Several hosts can be given a scheduled time too (`scheduled_at` on `POST /hosts/bulk/reboot`), and offline hosts are then included. With `stagger_seconds`, each host's reboot is scheduled that much later than the one before, and each host's reboot shows its own time. The last host's time must also fall within 30 days, or the request is refused with 400 `scheduled_at_too_far`. Each host the request skips is listed in `skipped` with its `reason` and, when the reboot is unavailable on that host, the same `code`, `reboot_unavailable_reason` and `reboot_unavailable_fix` a single-host request returns. A reboot of several hosts without a scheduled time fails for each host that is offline. Once a cancel of a sent reboot has reached the agent, its Agent Activity row shows `cancel_requested` until the agent confirms.
+
+Each reboot records a reason, shown in Agent Activity. A reboot you request can carry a reason of up to 500 characters. A reboot after a patch run records why the host needed a restart, as the agent reported it, `reboot_policy: always` when the run was set to reboot always and the host did not need it, or `policy <name>: <reboot policy>` when a host policy started the run.
+
+#### Reboot statuses
+
+| Status | Meaning |
+|---|---|
+| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot. You can cancel it from its row in **Agent Activity**. |
+| **Sent** | Sent to the agent, which has not answered yet. You can still cancel it from **Agent Activity**. |
+| **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then restarts the host. Until the restart you can cancel it from **Agent Activity**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
+| **Completed** | The host came back with a new boot time. Its **Reboot pending** pill clears at the same time. |
+| **Failed** | The reboot could not be sent or run, for example because the host was offline. The reason is shown in **Details**. |
+| **Refused** | The agent refused, because the host's `policy.yaml` does not allow reboots. |
+| **Timed out** | The host did not come back within 30 minutes of the reboot being sent. Check the host directly. |
+| **Cancelled** | Cancelled before the host restarted. |
+
+#### When Reboot is greyed out: policy.yaml {#reboot-policy-yaml}
+
+Whether a host may be rebooted is decided on the host, not in PatchMon. The agent reads the root-owned file `/etc/patchmon/policy.yaml` and reports what it allows. If it says reboots are not allowed, the reboot control is greyed out and its dialog shows:
+
+> This host's policy.yaml does not allow reboots. How to fix: Set allow_reboot: true in /etc/patchmon/policy.yaml on the host, or reinstall the agent with PATCHMON_ALLOW_REBOOT=1.
+
+On Windows the file is `%ProgramData%\PatchMon\policy.yaml`. The **Allow reboot** toggle in the **Add Host** install command sets `PATCHMON_ALLOW_REBOOT=1` for you.
+
+The rules for `allow_reboot` are:
+
+- In `mode: full` (the default), reboots are allowed unless the file sets `allow_reboot: false`.
+- In `mode: security-only`, reboots are allowed only when the file sets `allow_reboot: true` explicitly.
+- In `mode: report-only`, reboots are never allowed.
+
+Changing the file needs root on the host, so a PatchMon user cannot grant a host this permission from the web UI. An agent too old to report its policy cannot be rebooted from PatchMon. The reboot control is greyed out and its dialog says "This host's agent is too old to be rebooted from PatchMon." with the fix "Update the agent on the host.", and such hosts are skipped in a bulk reboot. The full list of `policy.yaml` keys is in the operator guide under agent privilege separation.
 
 ---
 
@@ -2547,6 +2642,142 @@ Create a `Delayed 30min` policy with `patch_delay_type=delayed`, `delay_minutes=
 
 ---
 
+### Host Policies {#host-policies}
+
+Host Policies (PatchMon PRO) are replacing the patch policies above. A host policy holds a patch schedule, reboot behaviour, package manager options and integration settings (Docker, compliance and CVE scanning) in one place. You manage them on the **Host Policies** page in the sidebar (`/policies`), which has three tabs: **Policies** (create, edit, order and assign policies, with their rings and Apply), **Coordination** (rules that limit how many hosts patch or restart at once) and **Host overrides** (per-host settings). The API described below does the same for automation. The patch policies above stay readable for one release but can no longer be edited. When you upgrade, every patch policy is copied into a host policy with the same name, timing and assignments. The upgrade also gives every existing host an override that keeps its Docker, compliance mode, OpenSCAP and Docker Bench settings exactly as they were, so nothing changes on a host until someone changes it. Because an override comes first, a policy's integration settings do not reach those hosts while the override sets them: to let a host follow its policy, remove those settings from its override, or remove the override, in **Host Policies > Host overrides** (the host's **Policy** tab shows them with the **Host override** badge). `GET /policies/upgrade-notes` lists only hosts whose patch timing the upgrade changed (hosts in several groups with different patch policies), so it is empty when no host was in that position, even though every host has these overrides.
+
+**The policy editor.** Opening a policy shows all of it on one page, with a section list on the left (a strip along the top on small screens): **Schedule**, **Reboots**, **Run options**, **Integrations**, **Approval**, **Coordination**, **Assignments** and **Rings and rollouts**. Each choice is a row of buttons showing every option; **Inherit** takes the value from the Default policy (on the Default policy the button is **Not set**, which uses the built-in value), and the line under the buttons says what that value is. Change the name or description with the pencil next to them, then **Save** the policy. The Default policy's name and description cannot be changed. A host override in **Host Policies > Host overrides** uses the same layout, where **Inherit** takes the value from the host's policy.
+
+**Priority.** A policy's priority is set by its place in the **Policies** list: drag a row, or use its up and down arrows, and the list is renumbered 10, 20, 30 and so on. The editor has no priority field; its header shows the current number. The Default policy always comes last.
+
+**How a host's policy is worked out.** Each setting comes from the first of these that sets it: the host's own override, a policy assigned directly to the host, the policy with the lowest priority number among the host's groups (the oldest wins a tie), then the **Default** policy. Settings are never mixed between two group policies. Whatever a policy says, a setting the host's `policy.yaml` forbids stays off.
+
+**Permissions.** Reading needs `can_view_hosts`; every change needs `can_manage_policies`. Two settings also need the permission that guards them elsewhere: setting a policy's or override's **reboot after patching** to anything but `never` (or changing it to another such value) needs `can_reboot_hosts`, and any change to the `integrations` section needs `can_manage_hosts`. Per-host Docker and compliance settings are set here, in the host's override, so changing them in the UI needs both `can_manage_policies` and `can_manage_hosts`; before Host Policies they needed only `can_manage_hosts`. The per-host integration API endpoints (`POST /hosts/{id}/integrations/...`) still accept `can_manage_hosts` alone. Setting an automatic trigger (anything but `manual`) in a policy or override needs `can_manage_patching`. Without them the change is refused with status 403 and a `code` of `reboot_permission_required`, `patching_permission_required` or `integrations_permission_required`.
+
+Every change that can alter what applies to a host is also checked against the hosts it affects, as they would be after the change: editing, deleting or reordering policies, adding or removing assignments, setting or clearing an override, creating a host with groups, changing a host's groups and deleting a group. The change is refused, and nothing is saved, when it would:
+
+- move a host from manual to automatic runs, and you do not have `can_manage_patching` (`patching_permission_required`);
+- leave a host with automatic runs that reboot it, with a schedule or reboot setting it did not have before, and you do not have `can_reboot_hosts` (`reboot_permission_required`). Renaming such a policy, or a change that stops the reboots, is allowed.
+
+The same check applies when you create an auto-enrolment token, or change its default group: if that group's policy starts runs on its own you need `can_manage_patching`, and if those runs also reboot you need `can_reboot_hosts` as well. A host that later enrols with the token joins the group without a further check, since no user is involved at that point.
+
+**Integrations come from policies.** A host's effective Docker, compliance mode, OpenSCAP and Docker Bench settings are what the host should have. Whenever a change alters them for a host (a policy created, edited, deleted or reordered, an assignment added or removed, an override set or cleared, rings changed, a host created, a host's groups changed, a group deleted, or the host's `policy.yaml` changing), PatchMon queues the new values as the host's pending configuration, only for hosts whose effective values changed and only for values the host does not already have. Any of those changes that alters a host's integrations needs `can_manage_hosts`, whichever route makes it; without it the change is refused with 403 and `integrations_permission_required`. A setting left unset by every policy leaves the host as it is. A value the host's `policy.yaml` forbids is always queued as off, never on, and is never sent on, whatever is pending.
+
+You then push the changes with **Apply**, which needs `can_manage_hosts`: on the host (the header **Apply** button, which works while the agent is offline and then reads **Apply queued** until it checks in); for the hosts you select on **Hosts** (**Apply pending changes**, which shows how many were sent, queued, had nothing pending, are applying in the background or failed); for a list of up to 1000 hosts (`POST /hosts/apply-pending` with `{"host_ids": [...]}`), which answers with the number of hosts `sent`, `queued_for_next_check_in`, `nothing_pending`, `failed` and `deferred` and the first 50 host IDs of each (it works on 8 hosts at a time and stops starting new ones after about 15 seconds; the rest are `deferred`, applied in the background straight after, and recorded in the audit log under a `job_id`. A host already waiting to be applied in the background is not queued a second time: its changes are recorded for the agent's next check-in instead, and it is counted as `queued_for_next_check_in`. If only part of the background work can be queued, only the hosts that could not be queued count as `failed`); or for a policy (`POST /policies/{id}/apply-pending`), which covers the hosts whose winning policy it is (for the Default policy, the hosts with pending changes that no other policy covers), answers 202 with a `job_id` and applies them in the background, recording the same counts in the audit log under that job ID (207, with `tasks_enqueued` and `hosts_enqueued`, when only part of the work could be queued). Hosts already waiting to be applied in the background are not queued again: they are counted in `hosts_already_queued`, and their changes are also recorded for the agent's next check-in. PatchMon applies changes to at most 8 hosts at a time per PatchMon instance, across every Apply running at once, and fewer when its database connection pool is small, so that two connections are always left free for other work. At most two pieces of background work run at a time per PatchMon instance; the rest wait their turn for up to about 10 minutes, then leave their hosts for each agent's next check-in. Background work stops starting new sends after about a minute, or as soon as it has to wait more than a second for a free slot, and leaves the rest for each agent's next check-in. An agent that stays connected gets those changes at its next regular check-in (the report it sends every update interval, hourly by default), or straight away if it reconnects first; when PatchMon is busy applying to other hosts at that moment, they wait for the check-in after. If sending to a connected agent timed out in the last 10 minutes, bulk and background Applies do not send to it again; its changes wait for its next check-in (`queued_for_next_check_in`). Connected agents get the changes at once. For an agent that is offline, Apply records what the host should have at that moment and sends exactly that when the agent next connects, once. A change made after the Apply waits for a new Apply; what you applied is still delivered. If a send fails, the change is kept and sent on the agent's next connect; if even that cannot be recorded, the host is marked as needing a re-apply (`needs_reapply` on `GET /hosts/{id}/integrations`) and its settings are sent again when the agent next connects or on the next Apply. Every Apply, each delivery on reconnect and each bulk apply is recorded in the audit log; a policy's Apply is also recorded when it is requested (`pending_config_apply_requested`, with the number of tasks queued and, on a partial failure, which chunks were not). A change that a host's `policy.yaml` forbids, such as turning Docker on where `allow_docker_socket` is false, is dropped when the Apply is delivered rather than left pending. `GET /hosts/{id}/integrations` shows `queued_for_next_check_in` and `apply_requested_at` for a host waiting to get its changes.
+
+The host page no longer has integration switches; its **Policy** tab shows the effective values and links to **Policies**. The per-host integration routes (`POST /hosts/{id}/integrations/{docker|compliance}/toggle`, `/integrations/compliance/mode` and `/integrations/compliance/scanners`) keep working through the API with the same permission (`can_manage_hosts`) and responses, but they write the host's own policy override, so the host page and **Policies** never disagree; clear the override to return the host to its policy. Turning on an integration the host's `policy.yaml` forbids still saves the override, and the response adds `blocked_by_policy: true` and a message naming the `policy.yaml` key. When CVE scanning is turned on for a host whose agent is offline, or whose last inventory was refused, or when the host's `policy.yaml` stops forbidding it, the agent is asked to scan when it next connects or reports, at most once an hour, until it has sent an inventory.
+
+Policy changes in one organisation are applied one at a time, so two changes made together cannot add up to something neither was checked against. Changing the groups of several hosts at once is all or nothing: if the check refuses one host, none of them change.
+
+**API.** All routes are under `/api/v1` and use a signed-in session.
+
+| Route | What it does |
+|---|---|
+| `GET /policies` | Every policy, the Default last, the rest by priority |
+| `POST /policies` | Create a policy: `name` (required), `description`, `priority` and `settings`. Without a priority it goes after all the others (the highest priority so far plus 10) |
+| `GET /policies/{id}`, `PUT /policies/{id}`, `DELETE /policies/{id}` | Read, replace or delete one policy. `PUT` replaces the name, description, priority and settings together, so send all of them: `settings` is required, leaving out `description` clears it, and leaving out `priority` keeps the current one |
+| `POST /policies/reorder` | Body `{"policy_ids": [...]}`: every policy except the Default, highest precedence first. Priorities become 10, 20, 30 and so on, all at once |
+| `GET /policies/{id}/assignments`, `POST /policies/{id}/assignments`, `DELETE /policies/{id}/assignments/{assignmentId}` | List, add (`{"target_type": "group" or "host", "target_id": "..."}`) or remove an assignment |
+| `GET /hosts/{id}/policy-override`, `PUT /hosts/{id}/policy-override`, `DELETE /hosts/{id}/policy-override` | Read, replace (`{"settings": {...}}`) or remove a host's override |
+| `GET /hosts/{id}/effective-policy` | The host's resolved policy, with where each value came from, the policy that applies (`winning_policy`: its `id`, `name` and `via`, which is `host`, `group` or `default`, even when it sets nothing), and what its `policy.yaml` allows |
+| `GET /policies/{id}/hosts?limit=50&offset=0` | The hosts the policy actually governs after priorities and host assignments are resolved (for the Default policy, every host no other policy wins), each with its `reason` (`host assignment`, `group <name>` or `default policy`), plus `total`, `pending_hosts` and `pending_requested`. `GET /policies/{id}` carries the same counts as `host_count`, `pending_hosts` (hosts with unapplied changes) and `pending_requested` (of those, the ones an Apply already covers) |
+| `GET /policy-overrides?limit=50&offset=0` | The hosts that have an override, with when it changed and which sections it sets, plus `total` |
+| `GET /policies/upgrade-notes`, `POST /policies/upgrade-notes/acknowledge` | Hosts whose policy the upgrade changed, and marking them as seen (`{"ids": [...]}`) |
+
+`settings` is a JSON object such as `{"version": 1, "schedule": {"trigger": "manual", "patch_delay_type": "fixed_time", "fixed_time_utc": "02:00"}, "integrations": {"vuln_scanning_enabled": true}}`. A key you leave out is inherited. An unknown key or an invalid value is refused with status 400 and a `fields` list naming each problem. The Default policy cannot be deleted, assigned, reordered or made non-default; trying returns 409. Its name and description are fixed too: a `PUT` that changes either returns 400 with `default_policy_fixed_fields` (sending the stored values is fine), while its settings stay editable. Deleting a host or a host group removes its assignments automatically.
+
+**Schedules.** A policy's `schedule.trigger` decides when PatchMon patches its hosts on its own:
+
+| Trigger | What happens |
+|---|---|
+| `manual` (the default) | Nothing; you start runs yourself |
+| `recurring` | A run for each host when its window opens: `recurrence` is `daily`, `weekly` (with `weekdays`, 0 for Sunday to 6 for Saturday), `monthly` (with `monthday`; a day the month does not have, such as 31 in February, means its last day), `monthly_nth_weekday` (with `nth`, 1 to 5 or `"last"`, and `weekday`, 0 for Sunday to 6 for Saturday: `{"nth": 3, "weekday": 0}` is the third Sunday of each month; a 5th that a month does not have is skipped that month, while `"last"` always fires) or `patch_tuesday` (Microsoft's release day, the second Tuesday of the month, plus `offset_days`, 0 to 27, so `7` is the Tuesday after and `12` the Sunday after; an offset can carry into the next month). `nth` and `weekday` must be set together with `monthly_nth_weekday`, and only with it; `offset_days` only with `patch_tuesday`. A host override is checked together with the policy it inherits, so an override that only sets `recurrence` to `monthly_nth_weekday` is fine when the policy supplies `nth` and `weekday`, and an `offset_days` that would end up without `patch_tuesday` is refused. A `patch_tuesday` schedule has one window per Patch Tuesday, so with a large offset a calendar month can get two windows or none. The window starts at `window_start` (HH:MM) in `timezone` (an IANA name such as `Europe/London`; your organisation's timezone if left out) and lasts `window_minutes` (60 if left out), so a window can run past midnight. Clock changes are handled: a start time that does not exist on the day the clocks go forward moves forward by the change, and a start time that happens twice on the day they go back fires once, at the second occurrence |
+| `on_available` | A run as soon as the host reports updates and has no run open. PatchMon remembers which updates were pending when it last started a run for the host. It starts another when that list changes, but never sooner than an hour after the last attempt; if it has not changed (the run failed, or left updates behind), it waits an hour, then two, four and so on up to a day between attempts. When the host moves to a different policy, the waiting starts afresh |
+| `on_available_delay` | The same, with the run scheduled `delay_minutes` later |
+
+Runs are whole-host patch runs (`patch_all`), or with `scope` set to `security` runs of the host's pending security updates only (see below), with the policy's **reboot after patching** setting (never, if the host's `policy.yaml` forbids reboots or `REBOOTS_ENABLED` is off). With `approval` set to `approve_first` they wait for approval, as a run submitted for approval does; once approved, a run from an `on_available_delay` policy waits its `delay_minutes` from the moment of approval. PatchMon checks every minute, and also right after each report for the on-available triggers. A policy with rings patches its hosts ring by ring instead (see **Rollout rings** below).
+
+**Security updates only.** With `scope` set to `security`, a run installs just the updates the host reports as security updates, as if you had selected them with **Patch selected**, and a host with none is left alone. On-available policies with this scope only react to changes in the host's security updates, so a new ordinary update never starts a run. A run takes at most 100 updates, the first 100 by package name; the run records that it was capped and how many are left, and the rest go in the next window, or, for on-available, in the next run, at least an hour later. Per platform:
+
+| Platform | Security-only runs |
+|---|---|
+| Debian, Ubuntu (apt), RHEL and derivatives (dnf, yum), Alpine (apk), openSUSE Leap and SLES (zypper), FreeBSD, Windows | Supported |
+| macOS | Supported for updates macOS flags as security updates; a host with updates but none flagged is refused |
+| Arch Linux (pacman) | Refused: Arch does not support partial upgrades |
+| openSUSE Tumbleweed and Slowroll | Refused: rolling releases are only updated with a full `zypper dist-upgrade` |
+| openSUSE MicroOS, Leap Micro, SUSE Linux Micro | Refused for every policy run, not only security ones: these hosts are updated with `transactional-update`, which PatchMon does not run yet |
+
+On Windows, updates PatchMon cannot install individually (for example pinned or Store apps) are left out of the run. As with **Patch selected**, the package manager may also update other packages a security update depends on, so a security run on Debian or Ubuntu can include non-security dependencies. On FreeBSD, base system updates always count as security updates. A refused host is not tried again in the same window, and an on-available host backs off as described above.
+
+**When a run must start.** A run from a recurring window must start before the window closes; one that is still waiting (offline host, full batch, waiting for approval) is then marked **timed out** with "The maintenance window closed before the run could start", which sends the usual patch run failed notification, and the host is free for the next window. Approving such a run after the window closed is refused. PatchMon does not queue a run whose staggered start would fall at or after the end of the window; those hosts wait for the next window. A run from an on-available policy must start within the policy's reboot `wait_minutes` of becoming due (at least 30 minutes, so a briefly offline host still gets its run), or within 2 hours when that is not set; one waiting for approval gets this deadline when it is approved. Runs you start yourself have no deadline. A run that has started is never stopped by its deadline.
+
+Each host gets at most one run per window, and PatchMon only queues as many runs as the policy can use soon (see below), adding more on each check as runs finish. A host still waiting when the window closes gets its run in the next window. A host that is busy when the window opens (a run open or a reboot pending), or whose run could not be created, is picked up by a later check while the window is still open. A host whose run is refused, for example because of the licence or an agent too old for the run, is not tried again in that window; an on-available host in that state waits as above. Hosts that have never reported (status **pending**) are skipped. Hosts that are offline still get their run; it waits for the agent to connect, as any queued run does, until its deadline (see **When a run must start** above).
+
+**How many at once.** `schedule.max_concurrent` (1 to 50, default 5) limits how many of a policy's hosts are patching or restarting at the same time, and `schedule.stagger_seconds` (0 to 3600, default 0) spaces out their start times. All runs a window starts share one patch batch; on-available runs share one batch per policy. PatchMon keeps at most twice `max_concurrent` runs of a batch open at a time, counting runs waiting for approval, so an `approve_first` policy adds runs for approval as earlier ones are approved and finish. A queued run waiting for a free slot in a policy's batch checks again after 30 seconds, then less often, up to every five minutes. Every `policy_fired` audit entry for a window also records how many of its hosts are still waiting (`left_for_next_window`). Both settings belong to the policy: a host override cannot set them.
+
+**Rollout rings.** A policy can patch its hosts in order: first a few test hosts, then the rest. Each ring lists groups or hosts, a `soak_minutes` to wait after the ring passes (0 to 43200), and a `wait_minutes` for how long the ring may take (1 to 10080; 2 hours if left out). The wait covers the whole ring, including runs queued behind the policy's `max_concurrent` limit, so raise it for a ring with many hosts. When the policy's schedule fires (its recurring window opens, or a host has new updates for an on-available policy), PatchMon starts a **rollout** instead of patching every host at once. Only one rollout of a policy runs at a time; a schedule that fires during one is recorded on it and starts nothing. If a rollout cannot be started, nothing of it is kept and the next check tries again while the window is open. Each ring's soak and wait are fixed when the rollout starts, so editing the rings changes the next rollout, not the one running.
+
+- A host goes into the first ring that includes it, directly or through a group. A host of the policy that is in no ring is not patched by this policy at all.
+- Ring 1 patches exactly as the policy says (scope, reboots, run options, batch limits). Once it passes, PatchMon records the versions every ring 1 host has installed, including hosts that had nothing to update, grouped by platform: package manager, operating system and major release (for example Rocky Linux 9, Ubuntu 24.04, Debian 12, Alpine 3.20, SLES 15 SP5, FreeBSD 14). A point release that patching brings in, such as Rocky 9.3 to 9.8, keeps the host on the same platform; the platform is recorded before the host's run. If two ring 1 hosts of one platform have different versions of a package, that package is left out. A winget app is recorded by its winget ID, so it is matched in later rings even when its display name carries its version and so changes when it is upgraded. Windows Updates are recorded from what the run reported (see below), never from the inventory, so an update still waiting to install on a ring 1 host is not taken as verified.
+- A ring passes once every host in it has finished its run successfully, is online, has sent an inventory report newer than the run, and has no reboot pending, and its soak has passed. Only reboots since the run started count, and the latest one decides, so a successful reboot after a failed one clears it. A host whose patch run said a restart is needed to finish installing its updates holds the ring until it has restarted, whatever the policy's `reboot_policy`, because its updates are not finished until then. With `reboot_policy` set to `never` nothing restarts it for you: restart it with the host's reboot control, or use the rollout's skip or override. If the ring halts at the end of its wait for this reason, the halt reason says how many hosts are waiting for a restart. Apart from that, a host reporting that it needs a reboot holds the ring only when `reboot_policy` is not `never`.
+- Later rings install only recorded versions, and only where the host is offered exactly that version. A policy with `scope` set to `security` installs only security updates in every ring. A package offered in a newer version than ring 1 has is held back (`versions_held`), and one ring 1 does not have at all is not installed (`not_verified`); each is recorded once per host per ring. A host left with nothing to install for that reason counts as passed with "nothing verified" and the number of updates it did not get. On apt, dnf and yum the agent installs the exact version (on dnf and yum always with the epoch, `0:` when the package has none, so the version cannot match a different package); an agent or privileged helper too old to do that refuses the run rather than install unpinned. A version that cannot be pinned, such as an RPM snapshot version containing `^`, is left out and recorded as `not_verified`. After the run, the host's reported versions are compared with the ones it was to install, and a host with any other version fails. zypper, apk, FreeBSD and Windows hosts in later rings install without a pinned version: they rely on the offered version matching, and if the repository has moved on between the check and the install, the comparison fails the host and the rollout halts. FreeBSD base system updates are always held in later rings. Windows Update and macOS system updates disappear from the inventory once installed, so rings verify them from what the run reported. A Windows Update counts as verified when a ring 1 host's run reported it installed (or installed and waiting for a restart), identified by its UpdateID and revision, not its KB number. A later ring installs that UpdateID only where the host is offered the same revision; another revision is held, and a newer update that replaces it (a new cumulative update has a new UpdateID) is `not_verified`, never installed in its place. A macOS system update counts as verified when the agent found it in `/Library/Receipts/InstallHistory.plist` after installing it and reported it as a confirmed item of the run, by its `softwareupdate` label and version, and only when the run set out to install that label in that version; lines in the run output never count. A later ring installs that label only, and holds it when Apple offers another version. An agent older than this release does not report confirmations: in ring 1 its system updates stay unverified, and in a later ring they are recorded as `not_verified` ("the agent did not report it can confirm system updates (older agent)") rather than installed, so a mix of agent versions never halts a rollout. A Mac in a later ring that is offline (asleep, for example) waits for its agent to reconnect instead, within the ring's wait. OS releases are matched by their install history name (`macOS <version>`), but the agent does not install updates that need a restart, so in practice these are items such as Command Line Tools and Safari. After a later ring's run, the same results must show each update installed, or the host fails. Updates with no update identity, and browse-only Windows Updates, are recorded as `unverifiable`; a host whose only pending updates are of that kind is skipped. winget, Homebrew and App Store apps keep their installed versions and are verified normally. macOS major upgrades (to a new major macOS version) stay out of every ring, including ring 1, unless the policy, or a host's own override, sets `schedule.allow_major_os_upgrade` to `true`; they are recorded as `major_upgrade_excluded`. The agent does not install macOS updates that need a restart in any case, so today this mainly matters for what ring 1 is allowed to try. At most 100 packages go into one run; the rest wait for the next rollout and the run records how many were left. A host on a platform that no ring 1 host covers is skipped, because nothing was verified for it: put at least one host of each platform in ring 1. A host that can never take a run of selected packages (Arch Linux and other pacman hosts, openSUSE Tumbleweed and Slowroll, and transactional-update systems) is skipped in later rings, with the reason recorded.
+- With a recurring schedule, every ring runs inside the policy's windows and its runs must start before the window closes. Ring 1 runs in the window that started the rollout. A later ring waits for a window that opens after the ring before has passed and soaked, so even with no soak it starts in the next window, not the same one. A ring's `wait_minutes` counts from the window it runs in. A ring run that times out because the window closed before it started sends its host back to wait for the next window, as for a policy without rings, and does not halt the rollout. With an on-available schedule, the next ring starts as soon as the ring before has passed and soaked; `delay_minutes` of an `on_available_delay` policy applies to every ring's runs, and each run must start within the same time as any on-available run (see **When a run must start**).
+- With `approval` set to `approve_first`, each ring's runs wait for approval; once a run is approved, the ring follows the run the approval created.
+- A host whose agent disconnected during its run keeps the ring waiting until it is back online and has reported; if its run's result still has not arrived by then, the host counts as failed ("the agent disconnected during the run and its result never arrived"), so check the host, then resume or skip it. A host that never comes back halts the ring at the end of its wait, and if the run's result arrives late, PatchMon clears the failure by itself and, when that was the only reason for the halt, the rollout continues. Resuming retries the host with a new run and marks the lost run failed ("Superseded by a retry after the agent disconnected"), so a result the agent sends for it later is ignored.
+- If a host's run fails, or a ring does not pass within its `wait_minutes`, the rollout **halts** and sends the **Policy rollout halted** notification (`rollout_halted`) to the destinations with an event rule for it. No rule is set up for it by default: add one in **Settings → Alert Channels**, for example to Internal Alerts. A ring whose hosts are only waiting for the policy's next window does not halt for time. You can then **resume** (failed hosts, and hosts whose run timed out or was cancelled while the rollout was halted, get a new run, and the ring's wait starts again; with a recurring schedule they run in the policy's open window, or the next one), **skip** a host (the rollout runs again with no resume needed, and the ring's wait starts afresh, once nothing in the ring blocks it: after a failure, no failed host is left; after a ring did not pass within its wait, no host in the ring is still waiting to pass either, so skipping one of several stuck hosts keeps it halted), **override** to start the next ring now, or **cancel** the rollout: hosts not yet started are skipped, runs already queued are left to finish, and the policy can start a new rollout. All four need `can_manage_policies` and `can_manage_patching`. Resume, skip and override also need `can_reboot_hosts` when a host of the rollout may be rebooted by its policy; cancel does not, since stopping is always safe. Once a rollout is cancelled, no further run is claimed or created for it. Each action names the ring it is for (`from_ring`); if the rollout has moved on to another ring, the action is refused with 409, so two people acting at once cannot both advance it. Every action, refused ones included, is recorded in the audit log, and accepted ones in the rollout's events; ring changes by PatchMon itself are audited as `rollout_advanced`.
+
+Changing a policy's rings is checked like any other policy change: putting a host into a ring of a policy that patches and reboots on its own needs `can_manage_patching` and `can_reboot_hosts`.
+
+API: `GET` and `PUT /policies/{id}/rings` (the body `{"rings": [{"targets": [{"type": "group" or "host", "id": "..."}], "soak_minutes": 60, "wait_minutes": 120}]}` replaces every ring, first ring first), `GET /policies/{id}/rollouts`, `GET /rollouts/{id}?limit=100&offset=0` (status, rings as fixed at the start, hosts with their platform and planned versions, the number of verified packages per platform in `package_set_counts`, the versions themselves only with `include=package_set`, and a page of events, oldest first: `limit` 1 to 500, default 100, with `events_total`; the rollout list never carries package sets), and `POST /rollouts/{id}/resume`, `/skip-host`, `/override` and `/cancel`, each with the body `{"from_ring": 1}` (`/skip-host` also takes `"host_id"`).
+
+**Coordination rules.** A coordination rule limits how many of a set of hosts are disrupted at once, whichever policy, ring or person started the work. A rule lists groups or hosts as `member`s and has a `kind`:
+
+- `max_concurrent`: at most `limit_count` members disrupted at once.
+- `mutually_exclusive`: one member at a time.
+- `after`: a member waits for its `predecessor` hosts. A member is held while any predecessor is disrupted, or has a patch run or reboot that became due at or before the member's own run or reboot (its scheduled time, else when it was created) and has not finished. A predecessor with nothing due is not waited for. A run waiting for approval is waited for only until its dispatch deadline; one with no deadline is not waited for, so an unapproved run never holds a member indefinitely. A host that is both a member and a predecessor of the same rule (for example through two overlapping groups) is treated as a member only, so it never waits on itself. A group or host cannot be listed as both a member and a predecessor of one rule.
+
+PatchMon refuses an enabled `after` rule that would make hosts wait on each other in a loop, such as "A after B" alongside "B after A", or a longer chain through several rules, with a 400 that names the rules and hosts in the loop. It checks group memberships as they are when the rule is saved. Changing group memberships later is never refused, but adding a host to a group or taking one out can close a loop. PatchMon checks again in the background within about a minute of a rule change, of a membership change in a group an `after` rule uses, or of deleting a group or host an `after` rule uses: `GET /coordination-rules` then shows `cycle_warning: true` on each rule in the loop (`false` when it is in none, `null` before the first check, for other kinds of rule, and when the rules are too large to check), and a new loop is recorded in the audit log as `coordination_loop_detected` with the rules and hosts. When two hosts' rules name each other, the earlier job goes first, and for jobs due at the same moment the host with the lower ID goes first. In a longer loop the held jobs end when their wait runs out and fail with a reason naming the rule.
+
+Limits: a context can have at most 500 coordination rules (`coordination_rule_limit`). The loop check expands groups to hosts and handles up to 200,000 member and predecessor links across all enabled `after` rules; above that, saving an enabled `after` rule is refused with `coordination_graph_too_large` (narrow the groups it uses), and `cycle_warning` is `null` because the rules cannot be checked. Other kinds of rule are never checked for loops. If several large checks are already running, saving an `after` rule can be refused with 503 `coordination_check_busy`; try again shortly.
+
+A disruption is a patch run being installed, a reboot in progress, or a run that has just finished and is about to reboot. With `reboots_only`, only reboots count and only reboots are held; otherwise a patch run counts and is held too. Validation (dry) runs are never held. Every rule a host is a member of applies, and a job goes ahead only when all of them allow it. A held job is checked again with a growing delay, up to every 5 minutes, and waits up to the rule's `wait_minutes` (1 to 10080). Without it, a policy run waits until its dispatch deadline (the end of its window, or its on-available start deadline) and anything else waits 2 hours. When several rules hold a job, the shortest wait applies. A held reboot always waits the rule's `wait_minutes`, or 2 hours without it, even when it follows a policy run with a window: reboots do not carry a deadline of their own yet. A job held past its wait fails with a reason naming the rule and sends the **Patch run failed** or **Host reboot failed** notification; a rollout ring host that fails this way halts its rollout. A held ring run counts against the ring's `wait_minutes`, and so does a Mac in a later ring that is asleep: if either is still waiting when the ring's wait runs out, the rollout halts. A rule follows its groups as they are when a job is checked, so moving a host out of a group in a rule takes it out of that rule at once, including for its jobs already held. A run that has just finished counts as disrupted until its reboot is queued, for up to 10 minutes, and its queued reboot then counts until it ends, even while the host is offline, so it holds the rule's other members until then. That is normally under an hour for an offline host (PatchMon retries the reboot for about an hour, then marks it failed), longer when another rule holds the reboot back, and 24 hours at most, when an undelivered reboot expires. Two such queued reboots do not hold each other: the one due first (the lower host ID on a tie) goes first. Rules can be turned off with `enabled: false`. Rule names may not contain control characters.
+
+Reading rules needs `can_view_hosts`; creating, changing or deleting one needs `can_manage_policies` and `can_manage_patching`, and every change is recorded in the audit log. API: `GET` and `POST /coordination-rules`, and `GET`, `PUT` and `DELETE /coordination-rules/{id}`, with the body `{"name": "...", "kind": "max_concurrent", "limit_count": 2, "reboots_only": false, "wait_minutes": 60, "enabled": true, "targets": [{"type": "group" or "host", "id": "...", "role": "member" or "predecessor"}]}`.
+
+**Four-eyes approval.** Set `approval.approver_must_differ` to `true` (it is inherited like any other setting, and off by default) and a run that someone requested can only be approved by a different user: the requester gets 403 `approver_is_requester`. A patch you start on such a host, alone or in bulk and with or without **Run now**, waits for approval instead of running; the response says `"four_eyes": "approval_required"`, and the patch wizard and its message say **Waiting for approval by another user** instead of queued. Dry runs still run, and approving one is checked the same way. Runs PatchMon starts itself (a recurring window, an on-available trigger, a rollout ring) have no requester, so anyone allowed to approve can approve them; that includes whoever set up the on-available or recurring policy with `approve_first`. Runs that a rollout **resume** or **override** leads to name the person who resumed or overrode it as their requester, so that person cannot approve them either. Four-eyes separates requesters from approvers for runs a person asked for: someone who can change policies can still set up a schedule whose runs have no requester, and turning four-eyes off is audited.
+
+The requirement and the requester are recorded on the run when it is created, so turning four-eyes off later, on the policy, through a host override or by moving the host to another group, does not affect runs already waiting; deleting the requester's account does not either. A host override can turn four-eyes on but not off where its policy requires it (400 `override_cannot_loosen_approval`). Only holders of `can_manage_approval_rules` (by default only `superadmin`) can remove four-eyes from a host: any write that would turn it off for a host is refused with 403 `approval_rules_permission_required`, listing the hosts when you have `can_view_hosts`, and the refusal is audited with the hosts (`approval_rules_change_refused`). That covers editing, deleting or reordering policies (the Default policy included), adding or removing assignments, deleting or editing an override that turned it on, and moving hosts between groups, including creating a host in a group. A host enrolled with a token whose default group would drop four-eyes is refused, checked together with adding it to the group so a policy change in between cannot slip past, and no host is left behind, because enrolment has no user who could hold the permission; ask a holder to change the group's policy or the token. Turning four-eyes on, or any change that leaves it on, needs only the usual permissions. Every policy change is recorded in the audit log. Runs that were already waiting for approval before this release follow the host's current policy. Four-eyes compares user accounts, not people: one person with two accounts can approve their own run.
+
+Every approval of a run waiting for approval is recorded in the audit log (`patch_run_approved`), with who approved it, the run, the host, the policy and the four-eyes outcome (`four_eyes`: `not_required`, `no_human_requester`, `passed`, or `refused` for a refused approval, recorded with `success: false`). When four-eyes applied, `four_eyes_policy_id` and `four_eyes_policy_name` name the policy that requires it at the time of the approval; `policy_id` stays the policy that started the run, and is empty for a run you started yourself. The approval is recorded together with the run it creates, so one is never saved without the other. The approve response carries the same `four_eyes` value. An approval whose run could not be queued is recorded with `success: false`, and the run it created is cancelled.
+
+**Run options.** A policy's `run_options` tidy up after its runs. All of them are off unless the policy turns them on. `autoremove` removes packages that were installed only as dependencies and that nothing needs any more, `purge` also deletes those packages' configuration files, `clean_cache` empties the downloaded package cache, and `apt_lock_wait_seconds` (0 to 3600) makes apt wait that long for another package tool to finish instead of failing at once. They apply only to runs a policy starts, not to runs you start yourself. Cleanup runs only after a successful patch run, never after a failed one; if a cleanup step fails, the run output says so and the run still counts as successful.
+
+`autoremove` removes anything the package manager has marked as automatically installed and no longer needed, which can include a package someone installed by hand as a dependency and then came to rely on. Try it first with a policy assigned to one test host, read the cleanup lines in that run's output, and only then turn it on for a fleet.
+
+Per package manager:
+
+| Package manager | `autoremove` | `purge` | `clean_cache` | `apt_lock_wait_seconds` |
+|---|---|---|---|---|
+| apt (Debian, Ubuntu) | `apt-get autoremove` | adds `--purge` to autoremove; does nothing without it | `apt-get clean` | waits for the lock (apt 1.9.11 or later; older apt notes it in the run output) |
+| dnf, yum | `autoremove` | does nothing | `clean all` | does nothing |
+| zypper | removes exactly the package versions `zypper packages --unneeded` lists | does nothing | `zypper clean` | does nothing |
+| apk | does nothing | does nothing | `apk cache clean`, skipped when no package cache is configured | does nothing |
+| pacman | removes orphans (`pacman -Qdtq`) with `pacman -Rs` | uses `pacman -Rns`, which also deletes configuration files | `pacman -Sc` | does nothing |
+| FreeBSD pkg | `pkg autoremove` | does nothing | `pkg clean` | does nothing |
+| Windows, macOS | not sent | not sent | not sent | not sent |
+
+An option that does nothing on a host is noted in the run output. Windows and macOS runs never take run options, and the run records this as `run_options_ignored: not_supported_on_platform`. An agent too old to apply them gets the run without them, recorded as `run_options_ignored: agent_too_old`.
+
+The host's `policy.yaml` decides whether cleanup may happen. `autoremove` and `clean_cache` need `allow_package_cleanup` (on by default in `full` mode, written explicitly as `allow_package_cleanup: true` in `security-only` mode, and never in `report-only`). `purge` deletes configuration files, so it also needs `allow_package_purge: true` written in the file by hand on each host; it is off by default in every mode. The agent reads the file again just before cleanup starts. On an agent running as root, `allow_package_cleanup` applies when `policy.yaml` exists, and `purge` always needs the key. A refused option is skipped with a line in the run output, and the run itself goes ahead. `apt_lock_wait_seconds` is not cleanup and is always allowed. A host whose `policy.yaml` refuses purge shows it as locked in its effective policy.
+
+Every window that starts runs, and every check that starts on-available runs, is written to the audit log as `policy_fired` with the policy, the number of hosts and the batch.
+
+**Turning reboots off.** `REBOOTS_ENABLED=false`, in the server environment or in **Settings > Environment**, stops PatchMon sending any reboot: manual and bulk reboots are refused (`reboots_disabled`), reboots after a patch run are recorded as refused with the reason, a reboot already queued is failed instead of sent, and scheduled runs are created with reboot after patching set to never. `false`, `0`, `no` and `off` all turn reboots off, and if PatchMon cannot read the setting it treats reboots as off. It can only block: `false` in either place wins over `true` in the other, and **Settings > Environment** shows which side is blocking. Every change made in **Settings > Environment** is written to the audit log as `environment_setting_changed`. On managed installs where **Settings > Environment** shows only a few settings, `REBOOTS_ENABLED` is one of them, so an administrator can still turn reboots off for their own organisation.
+
+When a change turns CVE scanning on for a host, including adding the host to a group, taking it out of one or deleting a group, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan. A host that was asked to scan in the last hour, by a change like this or by **Scan now**, is not asked again. Each batch is written to the audit log (`policy_vuln_scans_started`). A newly added host needs nothing extra: its agent runs its first scan 10 to 30 minutes after it starts.
+
+---
+
 ## Chapter 11: Patch History and Live Logs {#patch-history-and-live-logs}
 
 The **Runs & History** tab on the Patching page is where every past and pending patch run lives. This page covers how to read the history table, filter and search it, select runs for bulk actions, and work with the live log stream on the Run Detail page.
@@ -2833,12 +3064,11 @@ See [Adding a Host](#adding-a-host).
 
 #### On an existing host
 
-1. Open **Hosts** → click the host's friendly name to open its Host Detail page.
-2. Click the **Integrations** tab.
-3. Find the **Docker** panel.
-4. Click the toggle at the right of the panel to set it to **Enabled**.
-5. A yellow banner appears at the top of the tab and the page header: *Pending configuration changes*.
-6. Click **Apply** in the page header to push the change to the agent over the WebSocket.
+1. Open **Policies** and set **Docker** on in the policy that applies to the host, or in an override for this host. The host's **Policy** tab shows which policy that is.
+2. The host gets *Pending configuration changes*, shown on its **Policy** tab and as **Apply** in the Host Detail header.
+3. Click **Apply** (or select several hosts on **Hosts** and use **Apply pending changes**). A connected agent gets the change at once; an offline one gets it when it next checks in.
+
+On Linux the agent also needs `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` (install with `PATCHMON_ALLOW_DOCKER=1`). Without it the **Policy** tab shows Docker as **blocked by policy.yaml on host**.
 
 The agent then:
 
@@ -2849,16 +3079,13 @@ The agent then:
 
 #### What "Pending configuration changes" means
 
-The toggle on the UI writes the **desired** state to the PatchMon server. The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** is disabled and the banner tells you so. The change waits in pending state until the agent reconnects.
+A policy change that alters a host's integrations writes the **desired** state to the PatchMon server as pending changes (see [Host Policies](#host-policies)). The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** still works: what is pending then is sent when the agent next connects, the message says so, and the button reads **Apply queued** until then. Through the API (`POST /hosts/{id}/integrations/apply-pending-config`, or the bulk routes in [Host Policies](#host-policies)) the response's `delivery` is `sent` or `queued_for_next_check_in`. A change made after the Apply, or without one, waits in pending state for the next Apply.
 
 You'll see `integrations.docker` change in the agent's `config.yml` shortly after **Apply** is clicked, without needing to restart the service (the update interval and integration toggles are synced at runtime).
 
 ### Disabling the Integration
 
-From the same **Integrations** tab on the host:
-
-1. Click the **Docker** toggle to **Disabled**.
-2. Click **Apply** in the page header.
+Set **Docker** off in the host's policy or override in **Policies**, then click **Apply** on the host.
 
 After the change is applied:
 
@@ -2879,7 +3106,7 @@ The integrations block contains the Docker toggle:
 
 ```yaml
 integrations:
-  docker: true          # Enabled by the UI toggle
+  docker: true          # Set from the host's policy
   compliance:
     enabled: false
     on_demand_only: true
@@ -2889,7 +3116,7 @@ integrations:
 
 See Agent Config YML Reference for the full schema and how each field behaves.
 
-You can enable Docker integration by editing the config file directly, but using the UI toggle is strongly preferred: it keeps the server's view of the host in sync with the config and prevents a subsequent **Apply** from silently overwriting your edit.
+You can enable Docker integration by editing the config file directly, but setting it in **Policies** is strongly preferred: it keeps the server's view of the host in sync with the config and prevents a subsequent **Apply** from silently overwriting your edit.
 
 ### When Docker Integration Doesn't Report
 
@@ -2903,7 +3130,7 @@ Work through the checks below in order.
 
 #### 1. Confirm the server saw the toggle
 
-On the Host Detail page, open the **Integrations** tab. The Docker panel should show **Enabled** with a green badge. If it shows **Disabled**: the change was not saved. Toggle again and click **Apply**.
+On the Host Detail page, open the **Policy** tab. **Docker** should read **On**. If it reads **Off**, check which policy it comes from and change it in **Policies**, then click **Apply**. If it says **Locked by host's policy.yaml**, the host forbids Docker access; follow the fix shown on the row.
 
 #### 2. Confirm the agent received the config
 
@@ -2955,12 +3182,12 @@ Back in the UI, on the Host Detail page, click **Fetch Report**. The agent colle
 
 #### 6. Refresh integration status
 
-On the **Integrations** tab, the **Refresh Status** button asks the agent to report its current integration readiness state. Useful after installing Docker, fixing socket permissions, or starting the Docker service.
+On the **Policy** tab, the **Refresh status** button asks the agent to report its current integration readiness state. Useful after installing Docker, fixing socket permissions, or starting the Docker service.
 
 ### Related Pages
 
 - [Docker Inventory Tour](#docker-inventory-tour): what the inventory looks like once the integration is working.
-- [Host Detail Page](#host-detail-page): where the Integrations tab lives and how **Apply** works.
+- [Host Detail Page](#host-detail-page): where the Policy tab lives and how **Apply** works.
 - [Adding a Host](#adding-a-host): enable Docker at enrolment time.
 - Agent Config YML Reference: every field in `config.yml`, including the integrations block.
 - Managing the PatchMon Agent: agent logs, diagnostics, and service management.
@@ -3275,7 +3502,7 @@ The compliance integration on the agent (`patchmon-agent/internal/integrations/c
 - **CIS Level 1 Server** (`level1_server`): the baseline profile, intended for general-purpose systems with minimal operational impact. This is the default profile used for ad-hoc scans.
 - **CIS Level 2 Server** (`level2_server`): the extended profile, for environments that require defence-in-depth (classified/regulated workloads). Some L2 rules impose real operational restrictions (e.g. disabling `wireless` where it's present).
 
-The per-host **default profile** setting (Host Detail → Integrations → Compliance) controls which profile is used for scheduled scans. A manual scan can override the default by passing `profile_id` in the trigger request; the Host Detail Compliance tab exposes this as "Pick a profile".
+The per-host **default profile** setting (Compliance page → **Hosts** tab) controls which profile is used for scheduled scans. A manual scan can override the default by passing `profile_id` in the trigger request; the Host Detail Compliance tab exposes this as "Pick a profile".
 
 **Supported operating systems** (as surfaced by the Compliance Settings panel):
 
@@ -3320,7 +3547,7 @@ Results use a different status model from OpenSCAP: instead of pass/fail, most D
 
 If either is off, Docker Bench is skipped even if the binary is installed.
 
-**Default per-host state:** Docker Bench is disabled by default on every host (per 1.4.2). You must explicitly toggle it on per host (Host Detail → Integrations → Compliance → Docker Bench). Most hosts do not run Docker, and running Docker Bench on a host without Docker produces a long list of misleading "Docker daemon not running" failures.
+**Default per-host state:** Docker Bench is disabled by default on every host (per 1.4.2). You must explicitly turn it on, in the host's policy or an override in **Policies**. Most hosts do not run Docker, and running Docker Bench on a host without Docker produces a long list of misleading "Docker daemon not running" failures.
 
 Docker Bench is not available on macOS. The toggle is hidden for Macs and a Docker Bench scan request for a Mac is refused with "docker-bench scanner is not supported on macOS".
 
@@ -3342,7 +3569,7 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 ### Per-Host Scanner Configuration
 
-Every host that has compliance enabled exposes four compliance-related fields, manageable from the **Host Detail → Integrations → Compliance** panel or from the Compliance page's **Hosts** tab:
+Every host that has compliance enabled exposes four compliance-related fields, manageable from **Policies** (mode and scanners) or from the Compliance page's **Hosts** tab, and shown on the host's **Policy** tab:
 
 | Field | Values | Meaning |
 |---|---|---|
@@ -3574,10 +3801,9 @@ Saving Settings pushes the new interval to every connected agent on the next hea
 
 The default is advisory; every host has its own `compliance_mode`. To change it:
 
-1. Open **Hosts → *host* → Integrations** tab.
-2. Scroll to **Compliance**.
-3. Pick **Disabled**, **On-Demand**, or **Enabled**.
-4. The change is queued as **pending config** and applied via the Apply Pending Config flow on the host's next agent heartbeat.
+1. Open **Policies** and set the compliance mode in the host's policy, or in an override for this host.
+2. Pick **Off**, **On demand** or **Scheduled**.
+3. The change is queued as **pending config**; click **Apply** on the host to send it. An offline agent gets it on its next check-in.
 
 The Compliance page's Hosts tab shows the current mode in the **Mode** column (`Disabled`, `On-demand`, `Scheduled`).
 
@@ -4002,13 +4228,13 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `patch_run_approved` | patching | A patch run is approved for execution |
 | `patch_run_cancelled` | patching | A patch run is cancelled by an operator |
 | `patch_reboot_required` | patching | Packages requiring a reboot were installed |
+| `rollout_halted` | patching | A policy rollout halts because a ring host failed or a ring did not pass within its wait. Displayed as **Policy rollout halted**. Not routed anywhere by default: add an event rule in **Settings → Alert Channels** (event type **Policy rollout halted**) to Internal Alerts or another destination |
 | `compliance_scan_completed` | compliance | An OpenSCAP compliance scan finishes |
 | `compliance_scan_failed` | compliance | A compliance scan errors out |
 | `container_stopped` | docker | A tracked Docker container stops unexpectedly |
 | `container_started` | docker | A previously-stopped container starts again |
 | `container_image_update_available` | docker | An image update check finds that the registry has a different image for a tag on the host. Raised once per host and image |
 | `ssh_session_started` | remote_access | A user opens a web SSH session to a host |
-| `rdp_session_started` | remote_access | A user opens a web RDP session to a host |
 | `user_login` | system | A user signs in |
 | `user_login_failed` | system | A failed sign-in attempt |
 | `account_locked` | system | An account is locked after repeated failures |
@@ -4725,9 +4951,9 @@ Your SSH credentials are **never stored** by the server or browser. They are sen
 
 In Direct mode, the PatchMon server dials the host directly:
 
-1. Browser → `POST /api/v1/auth/ssh-ticket` with `{ "hostId": "<id>" }`. Requires your PatchMon session cookie. Returns a 30-second, single-use ticket.
+1. Browser → `POST /api/v1/auth/ssh-ticket` with `{ "hostId": "<id>" }`. Requires your PatchMon session cookie. Returns a 30-second, single-use ticket tied to the login session that requested it.
 2. Browser opens `wss://<patchmon-host>/api/v1/ssh-terminal/<hostId>?ticket=<ticket>`.
-3. Server consumes the ticket (deleted from Redis on use), validates the user is active and has permission, and upgrades to WebSocket.
+3. Server consumes the ticket (deleted from Redis on use), checks that the login session is still signed in, validates the user is active and has permission, and upgrades to WebSocket. A ticket from a session that has since signed out, or been ended by an admin disabling the user, changing their role or resetting their password, is refused.
 4. Browser sends the `connect` message with auth credentials, terminal size, and connection mode.
 5. Server dials `host.ip` (falling back to `host.hostname`) on the chosen port, authenticates with password or private key, and starts an interactive shell.
 
@@ -4794,8 +5020,6 @@ Accounts that are not administrators use `C:\Users\<user>\.ssh\authorized_keys` 
 
 **Shell.** The session opens in `cmd.exe`, the Windows OpenSSH default. Type `powershell` to switch for the rest of the session. To change the default for every SSH login on the host, set the `DefaultShell` value under `HKLM:\SOFTWARE\OpenSSH` on the host; PatchMon uses whatever shell sshd starts.
 
-**Terminal or RDP?** The Terminal tab gives you a command line over SSH and works with password or key authentication. The [RDP tab](#rdp-via-guacamole) gives you the full Windows desktop through Guacamole and needs `rdp-proxy-enabled` on the agent instead. Use the terminal for quick commands and scripts, and RDP when you need the GUI.
-
 ### One-time tickets for WebSocket auth
 
 WebSocket upgrades cannot include the normal authentication cookies reliably across all browsers, and passing long-lived tokens via query parameters would expose them in server logs and browser history. PatchMon avoids both problems with **one-time tickets**:
@@ -4829,6 +5053,7 @@ Terminal output is also captured in a rolling 5 000-character buffer for the [AI
 - **Ticket TTL**: 30 seconds. A session that takes longer than that to start must re-request a ticket.
 - **Idle disconnect**: after **15 minutes** with no terminal activity the session is closed automatically. A visible warning appears 1 minute before the disconnect. Any input or output resets the timer.
 - **Manual disconnect**: click **Disconnect** in the toolbar or close the terminal panel. Credentials are wiped from browser state on disconnect.
+- **Ending the sign-in session**: each terminal belongs to the sign-in session that opened it. Signing out, revoking that session from your profile, revoking all your other sessions, or changing your own password (which signs out your other sessions) closes the terminals those sessions opened. Terminals opened from the session you are still using stay open.
 
 ### What happens when the WebSocket drops
 
@@ -4865,178 +5090,12 @@ Server logs also record each upgrade and ticket consumption under `ssh-terminal 
 ### Related pages
 
 - [AI Terminal Assistant](#ai-terminal-assistant)
-- [RDP via Guacamole](#rdp-via-guacamole)
 - Managing the PatchMon Agent
 - Agent Configuration Reference
 
 ---
 
-## Chapter 22: RDP via Guacamole {#rdp-via-guacamole}
-
-### Overview
-
-PatchMon 2.0 lets you open a full RDP session to a **Windows host** from your browser, with no RDP client installed locally and no inbound RDP port exposed to the outside world. The session travels:
-
-- From the browser as a Guacamole WebSocket tunnel, into the PatchMon server.
-- From the PatchMon server into a `guacd` sidecar, which speaks the RDP protocol.
-- From `guacd` through a short-lived TCP proxy to the host's own PatchMon agent, which forwards to `localhost:3389` on the Windows host.
-
-This is a one-time ticketed connection with keyboard, mouse, and clipboard support. The remote desktop follows the size of the RDP panel, and NLA/TLS/legacy RDP is auto-negotiated.
-
-RDP is provided under the **remote_access** capability module.
-
-### Architecture
-
-```
-┌──────────┐  Guacamole protocol over WSS  ┌──────────────────┐   TCP 4822   ┌───────┐  TCP  ┌──────────────────┐   TCP 3389  ┌──────────────┐
-│ Browser  │ ───────────────────────────→ │ patchmon-server  │ ───────────→ │ guacd │ ────→ │  Ephemeral port  │ ──────────→ │  Windows     │
-│ (guac-   │                              │  (Go binary)     │              │       │       │   on the server  │             │  Agent relay │
-│  common- │ ←─────────────────────────── │                  │ ←─────────── │       │ ←──── │  (local listen)  │ ←────────── │  → localhost │
-│  js)     │                              │                  │              │       │       │                  │             │    3389      │
-└──────────┘                              └──────────────────┘              └───────┘       └──────────────────┘             └──────────────┘
-                                                   │                                                 ▲
-                                                   │           Agent WebSocket (rdp_proxy_*)         │
-                                                   └─────────────────────────────────────────────────┘
-```
-
-Key components:
-
-- **`guacd`**: Apache Guacamole's daemon, shipped as a sidecar container in PatchMon's Docker Compose (`guacamole/guacd:1.6.0`). It shares the server container's network namespace (`network_mode: "service:server"`) and listens on `4822/tcp` there. No public ports.
-- **PatchMon server**: acts as the Guacamole WebSocket tunnel endpoint and owns the RDP ticket store. It asks the host's agent to set up a local TCP proxy, then hands that proxy to `guacd`.
-- **Agent proxy**: on receiving `rdp_proxy` over its WebSocket, the agent opens a local TCP bridge and forwards bytes between PatchMon and `localhost:3389` on the Windows host. Requires `integrations.rdp-proxy-enabled: true` in the agent config.
-- **Windows host**: runs the standard Windows RDP service on `127.0.0.1:3389` (bound to localhost via the agent; no inbound exposure needed).
-
-`guacd` must run on the same machine (or in the same network namespace) as the PatchMon server, because the server hands it a per-session port on `127.0.0.1`. See Installing PatchMon Server on Docker for the sidecar configuration as deployed by the standard compose file. Without Docker, install `guacd` on the server itself (`apt install guacd` / `yum install guacd`) and leave `GUACD_ADDRESS` at its default of `127.0.0.1:4822`; the server starts `guacd` for you.
-
-### Permissions and module
-
-| Access | Requirement |
-|--------|-------------|
-| Open an RDP session | **admin**, **superadmin**, or `can_use_remote_access` + `can_view_hosts` on your role |
-| Deployment | `remote_access` capability module enabled |
-
-The **RDP** tab on a Windows host is only shown to users whose role has `can_use_remote_access`. Requests from users without the required permission are rejected at `POST /auth/rdp-ticket` with `403`.
-
-### Prerequisites
-
-Before you can open an RDP session to a host, all of these must be true:
-
-1. The host is identified as **Windows** in PatchMon (`os_type` or `expected_platform` contains "windows"). Non-Windows hosts are rejected with `400 RDP is only available for Windows hosts`.
-2. The host's **PatchMon agent is online** and connected via its WebSocket.
-3. The agent's `config.yml` has `integrations.rdp-proxy-enabled: true`. This setting is **not** pushable from the server. You edit it on the host and restart the `PatchMonAgent` service.
-4. RDP is enabled on the Windows host, and the agent's user context can reach `localhost:3389`. (The default NLA mode is fine; PatchMon negotiates security automatically.)
-5. The PatchMon server is able to reach `guacd` at its configured address, `127.0.0.1:4822` by default and in the standard Docker Compose stack. If not, RDP ticket creation fails early with `503 guacd is not reachable on the PatchMon server`.
-
-### Opening an RDP session
-
-1. Go to **Hosts** and click the Windows host.
-2. On **Host Detail**, open the **Remote Access** area and click **Open RDP** (or the RDP icon in the toolbar).
-3. Enter the Windows **username** and **password** for the account to sign in as.
-4. Check the **Keyboard layout**. It must match the keyboard layout of the Windows session (for example **English (UK)** for a UK-layout host). It defaults to the closest layout for your browser language, and PatchMon remembers your choice for each host in this browser.
-5. Click **Connect**.
-
-There is no screen-size setting. The RDP panel fills about three quarters of the browser window's height (at least 540 pixels), and the session opens at the panel's size and follows it when you resize the browser window or go full-screen.
-
-The server then:
-
-- Preflights `guacd` with a 2-second TCP dial.
-- Asks the rdpproxy to allocate an ephemeral listener (one per session), which is the "port" that `guacd` will dial into.
-- Sends `rdp_proxy` to the host's agent, waits up to **12 seconds** for the agent to acknowledge with `rdp_proxy_connected`.
-- Mints an RDP ticket and returns the WebSocket tunnel URL to the browser.
-- The browser opens `wss://<patchmon-host>/api/v1/rdp/websocket-tunnel?ticket=…&width=…&height=…`, completes the Guacamole handshake, and starts streaming frames.
-
-Once connected you see the Windows sign-in screen (or desktop, if NLA authenticated) in your browser.
-
-### Credentials handling
-
-- Username and password are sent once over HTTPS to `POST /auth/rdp-ticket` and stored **encrypted** in the RDP ticket record alongside the session ID, host ID, and screen dimensions.
-- The ticket is **single-use** and expires after **5 minutes** if it is not used. When the browser opens the tunnel, the server consumes the ticket and forwards the stored credentials to `guacd` and then to RDP. PatchMon itself does not keep them after the session starts.
-- For environments where Windows asks for a certificate, the default guacd config uses `ignore-cert=true` to accept the self-signed certificate Windows generates out of the box, matching `mstsc.exe` behaviour. Hardened per-host overrides are a candidate for a future release.
-- Security mode is negotiated as `any`, which lets FreeRDP pick the strongest common mode (NLA → TLS → legacy RDP). Hardcoding NLA would break hosts with Negotiate/TLS-only security layers and refuses blank-credential sessions.
-- Empty username and password are allowed (some hosts accept blank-credential sessions) but `guacd` usually fails handshake in that case; the server logs `missing_username: true` when the username is empty so you can spot it in the audit trail.
-
-### One-time tickets
-
-RDP tickets work like SSH tickets:
-
-- 64-character hex string, `crypto/rand` entropy.
-- Stored in Redis with a 5-minute TTL.
-- Consumed atomically on first use (a single Redis `GETDEL`), so two tunnels racing for one ticket cannot both get it.
-- Bound to a user ID, a host ID, a proxy session ID, a port, the encrypted credentials, and the requested screen width/height.
-- Validated against the user's current active state. A deactivated user cannot re-use a still-live ticket.
-
-You never see or handle the ticket directly; the UI requests it under the hood when you click **Connect**.
-
-### Keyboard layouts and clipboard
-
-- **Keyboard**: keys are translated using the **Keyboard layout** chosen on the connect form, which must match the layout of the Windows session. If it does not, symbols arrive wrong; for example, with English (US) selected on a UK-layout host, `\` arrives as `#` and `@` and `"` swap. Supported layouts: English (UK and US), Czech, Danish, French (France, Belgium, Canada, Switzerland), German (Germany, Switzerland), Hungarian, Italian, Japanese, Norwegian, Polish, Portuguese (Portugal, Brazil), Romanian, Spanish (Spain, Latin America), Swedish and Turkish.
-- **Clipboard**: text only, in both directions. Rich clipboard (images, file lists) is not supported.
-  - **Browser to Windows**: press `Ctrl+V` (`Cmd+V` on macOS) in the RDP panel. PatchMon copies your browser clipboard to Windows and then sends `Ctrl+V`, so Windows pastes the text you copied locally.
-  - **Windows to browser**: text you copy in Windows is placed on your browser clipboard automatically when PatchMon is served over HTTPS. Browsers block automatic clipboard writes on plain HTTP, so on an HTTP deployment the copied text appears in a **Remote clipboard** box above the desktop instead; select it and copy it from there.
-- **Mouse**: primary, secondary, and wheel. Mouse-wheel-click middle button is supported.
-- **Full-screen and resizing**: use the full-screen button in the RDP panel. When the panel changes size, PatchMon asks Windows to change the session resolution to match, about half a second after you stop resizing. Hosts that do not support dynamic resolution keep their original size, and the desktop is scaled to fit.
-
-Printer redirection, audio, drive mapping, and USB forwarding are **not** enabled in 2.0.
-
-### Session limits
-
-| Limit | Default | Source |
-|-------|---------|--------|
-| Concurrent RDP sessions per server | **200** | `rdpproxy.DefaultMaxSessions` |
-| RDP connection attempts per user | **10 per minute** | `rdpTicketRateLimit` |
-| Session whose ticket is never used | Released after **5 minutes** | `rdpproxy.unattachedTimeout` |
-| Per-session idle timeout | **30 minutes** | `rdpproxy.sessionIdleTimeout` |
-| `guacd` preflight timeout | 2 seconds | `guacdPreflightTimeout` |
-| Agent handshake timeout | 12 seconds | `agentHandshakeTimeout` |
-
-Exceeding the concurrency cap returns `503 Too many concurrent RDP sessions on this server, please try again later.` (`code: max_sessions`). A user who requests more than 10 RDP connections in a minute gets `429 Too many requests` until the minute is up. Each click on **Connect** reserves a session slot while the agent opens its side of the connection; a slot whose ticket is never used is released after 5 minutes.
-
-### Disconnecting
-
-- **Manual disconnect**: close the browser tab or click the disconnect control in the RDP panel. The server tears the session down and tells the agent to close its connection to `localhost:3389`, so Windows sees the client disconnect and moves the session to *Disconnected*. The ticket was already removed from Redis when the tunnel opened.
-- **Windows sign-out**: the RDP session closes normally; the tunnel stays open for a brief grace period before cleanup.
-- **Agent goes offline**: if the host's agent loses its connection to the server (agent restart, network drop, host reboot), every RDP session to that host ends with an error in the browser straight away, rather than leaving a frozen desktop. Connect again once the agent is back.
-- **Idle close**: after 30 minutes of no data flow the session is killed server-side. A browser tab left open keeps data flowing, so in practice an idle session ends when your PatchMon login session expires and the page signs you out.
-
-### Auditing
-
-Every successful RDP ticket creation fires an `rdp_session_started` event:
-
-- Severity: `informational`.
-- Metadata: `host_id`, `host_name`, `user_id`.
-- Reference: the host record.
-
-Route this event type in [Notification Routes and Delivery Log](#notification-routes-and-delivery-log) if you want a live audit trail of who is signing into Windows hosts from PatchMon.
-
-Server logs include `rdp-ticket` and `rdp session opened` lines with the session ID, user ID, host ID, the requested security posture, and a `missing_username` field. When a session ends, an `rdp proxy session closed` line records the session ID, user ID, host ID, the reason (`guacd_closed`, `server_closed`, `agent_closed`, `agent_disconnected`, `idle_timeout`, `ticket_unused` or `agent_error`) and the duration in seconds. Use these to triage incidents; the session ID ties everything together.
-
-### Troubleshooting
-
-| Symptom | Response from the server | Likely cause and fix |
-|---------|-------------------------|----------------------|
-| `guacd is not reachable on the PatchMon server.` | `503`, `code: guacd_unavailable` | The sidecar is not running, or `GUACD_ADDRESS` is not `127.0.0.1:4822`. Check `docker compose ps guacd`, or install `guacd` on the server itself. |
-| `The PatchMon agent on this host is not connected.` | `503`, `code: agent_disconnected` | Agent is offline. Start / restart the `PatchMonAgent` service on the host. |
-| `The PatchMon agent did not respond to the RDP proxy request in time.` | `504`, `code: agent_timeout` | The agent is connected but its handler is stuck, or blocked by firewall. Check agent logs for `rdp_proxy` entries. |
-| *rdp proxy is not enabled* (via `rdp-proxy-enabled`) | `502`, `code: agent_rdp_disabled` | Set `integrations.rdp-proxy-enabled: true` in the agent `config.yml` and restart the agent. |
-| *invalid host* | `502`, `code: agent_invalid_host` | Proxy host format rejected (reserved for future per-target proxies). |
-| *connection refused* / *no route to host* on port 3389 | `502`, `code: rdp_port_unreachable` | RDP is not running on the Windows host, or a local firewall blocks `localhost:3389`. Enable RDP on the host. |
-| *guacd could not reach the RDP session* after **Connect** | Guacamole status `519` on the tunnel | The ticket was issued, but the session was refused or dropped before the desktop started. Usual causes: Remote Desktop is disabled on the host; `guacd` cannot connect back to the PatchMon server's session listener (deploy it as in the shipped Docker Compose file, or on the same host as the server); or `guacd` or the server restarted mid-session. |
-| `RDP is only available for Windows hosts` | `400` | Non-Windows host. Use the [Web SSH Terminal](#web-ssh-terminal) instead. |
-| `Too many requests. Try again later.` | `429` | More than 10 RDP connection attempts by one user in a minute. Wait for the time in the `Retry-After` header. |
-| *This RDP ticket is invalid, expired or already used.* | Tunnel closes with Guacamole status `516` | The ticket was over 5 minutes old, had already been used, or the user lost permission. Click **Connect** again. |
-| `Forbidden: origin not allowed` in WebSocket upgrade | `403` | Your browser's `Origin` header isn't in PatchMon's `CORS_ORIGIN` allow-list. Update `CORS_ORIGIN` (or the dynamic origin resolver) to include your PatchMon URL and restart. |
-| Every Docker session fails straight after **Connect** with *Server refused connection* or *Security negotiation failed*, whatever the credentials | | `guacd` is not sharing the server's network namespace, or cannot write its home directory. Compare your `docker-compose.yml` with the current one: the `guacd` service needs `network_mode: "service:server"` and a `/home/guacd` tmpfs, and the server needs `GUACD_ADDRESS=127.0.0.1:4822`. See the upgrade note in the operator guide. |
-| Guacamole handshake fails repeatedly with a valid user and password | | Check `rdp tunnel guacd handshake failed` in the server log and the `guacd` container log. |
-
-### Related pages
-
-- [Web SSH Terminal](#web-ssh-terminal)
-- [AI Terminal Assistant](#ai-terminal-assistant)
-- Installing PatchMon Server on Docker
-
----
-
-## Chapter 23: AI Terminal Assistant {#ai-terminal-assistant}
+## Chapter 22: AI Terminal Assistant {#ai-terminal-assistant}
 
 ### Overview
 
@@ -5184,11 +5243,10 @@ These values match the product defaults in `internal/ai/service.go` and are not 
 ### Related pages
 
 - [Web SSH Terminal](#web-ssh-terminal)
-- [RDP via Guacamole](#rdp-via-guacamole)
 
 ---
 
-## Chapter 24: Users, Roles, and RBAC {#users-and-roles-rbac}
+## Chapter 23: Users, Roles, and RBAC {#users-and-roles-rbac}
 
 PatchMon uses role-based access control (RBAC) to decide who can see and do what inside the application. Every user has exactly one role, and every role is a collection of permissions. This page covers the built-in roles, the full permission list, and how to manage users and roles from the Settings UI.
 
@@ -5253,10 +5311,13 @@ Day-to-day NOC tasks.
 | Permission key | Label | What it lets the user do |
 |----------------|-------|--------------------------|
 | `can_manage_patching` | Manage Patching | Trigger patches, approve patch runs, manage policies |
+| `can_reboot_hosts` | Reboot Hosts | Reboot hosts on demand, one at a time or in bulk, and cancel queued reboots. Granted to `superadmin`, `admin` and `host_manager` by default. See [Rebooting hosts](#rebooting-hosts) |
+| `can_manage_policies` | Manage Policies | Create, edit, reorder, delete and assign host policies, set per-host overrides and acknowledge upgrade notes. Granted on upgrade to every role that could manage patching. See [Host Policies](#host-policies) |
+| `can_manage_approval_rules` | Manage Approval Rules | Remove four-eyes approval (`approval.approver_must_differ`) from hosts in any way. Granted only to `superadmin`, including on upgrade; not given to `admin` or with any other permission. See [Four-eyes approval](#host-policies) |
 | `can_manage_compliance` | Manage Compliance | Trigger compliance scans, remediate findings, install scanners |
 | `can_manage_alerts` | Manage Alerts | Assign, delete and bulk-action alerts |
 | `can_manage_automation` | Manage Automation | Trigger and manage automation jobs |
-| `can_use_remote_access` | Remote Access | Open SSH and RDP terminals against managed hosts |
+| `can_use_remote_access` | Remote Access | Open SSH terminals against managed hosts |
 
 #### Administration (High risk)
 
@@ -5372,7 +5433,7 @@ A sign-up link now appears on the login page. Anyone who can reach the login pag
 
 Important side effects:
 
-- **Sessions are revoked.** When a user's role changes, all of their existing JWT sessions are invalidated on the server. They must sign in again. This ensures the old role's privileges cannot be replayed from an existing browser tab.
+- **Sessions are revoked.** When a user's role changes, all of their existing JWT sessions are invalidated on the server. They must sign in again. This ensures the old role's privileges cannot be replayed from an existing browser tab. Any web SSH terminal they have open is closed too.
 - **You cannot change your own role.** The API rejects a self-role change with "Cannot change your own role".
 - **You can only change the role of a user whose current role is strictly below yours.** An admin cannot change another admin's role, so one admin cannot demote another and then take over the account. Only a superadmin can change an admin's role. A superadmin can change anyone's role except their own.
 - **You cannot promote a user above yourself.** You can only assign a role whose permissions are all held by your own role, so an `admin` cannot promote a user to `superadmin`. Only a `superadmin` can assign the `admin` role.
@@ -5383,7 +5444,7 @@ Important side effects:
 2. Enter a new password.
 3. Click **Reset password**. The dialog lists the password requirements under the field and ticks them off as you type.
 
-After a reset, all of that user's sessions and trusted-device records are revoked. This is the standard post-compromise response. The user must sign in with the new password on every device.
+After a reset, all of that user's sessions and trusted-device records are revoked, and any web SSH terminal they have open is closed. This is the standard post-compromise response. The user must sign in with the new password on every device.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
@@ -5418,6 +5479,7 @@ Disabling is the safer alternative to deletion. The user record, their history, 
 Effects:
 
 - All their sessions are revoked immediately.
+- Any web SSH terminal they have open is closed straight away.
 - All their trusted devices are revoked (so re-activating them later cannot reuse a "remember this device" cookie that predates the deactivation window).
 - The user's row is shown with a red **Inactive** badge in the users table.
 - A sign-in attempt with a wrong password gets the usual `Invalid credentials` message. Only someone who enters the account's correct password is told `Account is disabled`, so the message cannot be used to find out which accounts exist.
@@ -5426,13 +5488,13 @@ Restrictions:
 
 - You cannot deactivate your own account.
 - You cannot deactivate or demote the last active `superadmin`, and if there are no active superadmins you cannot deactivate or demote the last active `admin` (`Cannot deactivate or demote the last active superadmin` / `... admin`).
-- These checks cover changes made here and through the user-management API. When SSO role sync is on, a user's role follows their identity provider groups at each SSO sign-in instead; see the operator guide's *Group-to-Role Mapping* section.
+- These checks cover changes made here, through the user-management API and by SSO role sync. When SSO role sync is on, a user's role follows their identity provider groups at each SSO sign-in, except that a sign-in which would demote the last active administrator keeps that user's current role and records an `oidc_role_sync_refused` audit entry; see the operator guide's *Group-to-Role Mapping* section.
 
 To re-enable: edit and tick **Active** again.
 
 #### Deleting a User
 
-Deletion is permanent and removes the user record and their associated dashboard preferences, sessions, trusted devices and notification preferences.
+Deletion is permanent and removes the user record and their associated dashboard preferences, sessions, trusted devices and notification preferences. Any web SSH terminal they have open is closed straight away.
 
 1. Click the **Delete** (trash) icon on the user's row.
 2. Confirm.
@@ -5463,7 +5525,7 @@ If **Settings → OIDC / SSO → Sync roles from IdP** is on, PatchMon stops let
 - The **Add User** and **Add Role** buttons disappear.
 - The Users tab shows a read-only list.
 - The Roles tab shows a banner reminding you that group membership in your IdP drives role assignment via environment variables: `OIDC_SUPERADMIN_GROUP`, `OIDC_ADMIN_GROUP`, `OIDC_HOST_MANAGER_GROUP`, `OIDC_USER_GROUP`, `OIDC_READONLY_GROUP`.
-- Users' roles are re-evaluated on every login based on their current IdP group membership.
+- Users' roles are re-evaluated on every login based on their current IdP group membership. A login that would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, keeps that user's current role. Before removing the last `superadmin` from the IdP superadmin group, add another user to that group and have them sign in; do the same with the admin group for the last `admin`.
 
 If you want to use OIDC for authentication but still manage roles locally in PatchMon, leave **Sync roles from IdP** off. See Setting Up OIDC / Single Sign-On for the full toggle reference.
 
@@ -5487,6 +5549,10 @@ Before a role can be deleted, reassign every user who holds it. Use **Settings �
 
 At least one `superadmin` must always exist. If there are no superadmins at all, at least one `admin` must exist. Create a replacement first (and sign in as them to confirm the login works) before deleting the final one. The same rule applies to deactivating or demoting the last one. If administrator access has been lost entirely, see the operator guide's *Recovering administrator access* section.
 
+#### "User was changed by someone else; reload and try again"
+
+Another administrator changed this user's role or active status while you were editing. Reload the user and make your change again. Changes to other fields made by different administrators are all kept.
+
 #### User's old role is still in effect after I changed it
 
 Changing a role revokes all existing sessions, but the user's browser may still hold an old JWT cookie that hasn't been rejected yet. Ask them to refresh the page or sign out and back in; the server will reject the stale token and redirect them to login.
@@ -5500,7 +5566,7 @@ Two possible causes:
 
 ---
 
-## Chapter 25: Two-Factor Authentication {#two-factor-authentication}
+## Chapter 24: Two-Factor Authentication {#two-factor-authentication}
 
 PatchMon supports time-based one-time password (TOTP) two-factor authentication (2FA, sometimes called MFA) on top of the normal username / password login. Once enabled on a user's account, every sign-in asks for a 6-digit code from an authenticator app, or a one-time backup code.
 
@@ -5788,7 +5854,7 @@ The old codes are invalidated at the same moment the new batch is displayed. If 
 
 ---
 
-## Chapter 26: Metrics and Telemetry {#metrics-and-telemetry}
+## Chapter 25: Metrics and Telemetry {#metrics-and-telemetry}
 
 ### What we collect and why
 

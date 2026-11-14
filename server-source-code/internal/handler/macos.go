@@ -46,18 +46,21 @@ func macOSAgentsEnabled(ctx context.Context) bool {
 }
 
 func writeMacOSAgentsDisabled(ctx context.Context, w http.ResponseWriter) {
+	JSON(w, http.StatusPaymentRequired, macOSAgentsDisabledBody(ctx))
+}
+
+func macOSAgentsDisabledBody(ctx context.Context) map[string]any {
 	if macOS.Refusal != nil {
 		if body := macOS.Refusal(ctx); body != nil {
-			JSON(w, http.StatusPaymentRequired, body)
-			return
+			return body
 		}
 	}
-	JSON(w, http.StatusPaymentRequired, map[string]string{
+	return map[string]any{
 		"error":  "macOS agents need a licence with the macOS module",
 		"code":   "module_not_available",
 		"module": "macos",
 		"state":  "unlicensed",
-	})
+	}
 }
 
 // macToolsRequested reports whether the install request opted in to installing Homebrew.

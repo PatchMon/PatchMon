@@ -52,6 +52,9 @@ func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 			"can_use_remote_access":      p.CanUseRemoteAccess,
 			"can_manage_billing":         p.CanManageBilling,
 			"can_manage_license":         p.CanManageLicense,
+			"can_reboot_hosts":           p.CanRebootHosts,
+			"can_manage_policies":        p.CanManagePolicies,
+			"can_manage_approval_rules":  p.CanManageApprovalRules,
 			"created_at":                 p.CreatedAt,
 			"updated_at":                 p.UpdatedAt,
 		}
@@ -110,6 +113,9 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanUseRemoteAccess      *bool `json:"can_use_remote_access"`
 		CanManageBilling        *bool `json:"can_manage_billing"`
 		CanManageLicense        *bool `json:"can_manage_license"`
+		CanRebootHosts          *bool `json:"can_reboot_hosts"`
+		CanManagePolicies       *bool `json:"can_manage_policies"`
+		CanManageApprovalRules  *bool `json:"can_manage_approval_rules"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -144,6 +150,13 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanUseRemoteAccess:      boolVal(req.CanUseRemoteAccess),
 		CanManageBilling:        boolVal(req.CanManageBilling),
 		CanManageLicense:        boolVal(req.CanManageLicense),
+		CanRebootHosts:          boolVal(req.CanRebootHosts),
+		CanManagePolicies:       boolVal(req.CanManagePolicies),
+	}
+	if req.CanManageApprovalRules != nil {
+		p.CanManageApprovalRules = *req.CanManageApprovalRules
+	} else if cur, err := h.permissions.GetByRole(r.Context(), role); err == nil && cur != nil {
+		p.CanManageApprovalRules = cur.CanManageApprovalRules
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	if !roleCovers(r.Context(), h.permissions, callerRole, role) {
@@ -226,6 +239,9 @@ func roleToResponse(p *models.RolePermission) map[string]interface{} {
 		"can_use_remote_access":      p.CanUseRemoteAccess,
 		"can_manage_billing":         p.CanManageBilling,
 		"can_manage_license":         p.CanManageLicense,
+		"can_reboot_hosts":           p.CanRebootHosts,
+		"can_manage_policies":        p.CanManagePolicies,
+		"can_manage_approval_rules":  p.CanManageApprovalRules,
 		"created_at":                 p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -241,7 +257,9 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 	if err != nil || p == nil {
 		// Admin/superadmin without explicit permissions - return full access
 		if role == "admin" || role == "superadmin" {
-			JSON(w, http.StatusOK, fullPermissions())
+			full := fullPermissions()
+			full["can_manage_approval_rules"] = role == "superadmin"
+			JSON(w, http.StatusOK, full)
 			return
 		}
 		Error(w, http.StatusForbidden, "No permissions found")
@@ -269,6 +287,9 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 		"can_use_remote_access":      p.CanUseRemoteAccess,
 		"can_manage_billing":         p.CanManageBilling,
 		"can_manage_license":         p.CanManageLicense,
+		"can_reboot_hosts":           p.CanRebootHosts,
+		"can_manage_policies":        p.CanManagePolicies,
+		"can_manage_approval_rules":  p.CanManageApprovalRules,
 	})
 }
 
@@ -282,7 +303,9 @@ func fullPermissions() map[string]bool {
 		"can_manage_patching": true, "can_manage_compliance": true,
 		"can_manage_docker": true, "can_manage_alerts": true,
 		"can_manage_automation": true, "can_use_remote_access": true,
-		"can_manage_billing": true,
-		"can_manage_license": true,
+		"can_manage_billing":  true,
+		"can_manage_license":  true,
+		"can_reboot_hosts":    true,
+		"can_manage_policies": true,
 	}
 }

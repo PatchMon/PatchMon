@@ -63,6 +63,9 @@ func looksLikeRPMVersion(s string) bool {
 	return startsWithVersion(s) && strings.Contains(s, "-")
 }
 
+// IsRPMArch reports whether s is an RPM architecture name.
+func IsRPMArch(s string) bool { return rpmArchSuffixes[s] }
+
 // Both parsers must agree: CombinePackageData keys its upgradable set on
 // Package.Name.
 func stripRPMArchSuffix(name string) string {

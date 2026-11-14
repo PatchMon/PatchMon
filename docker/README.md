@@ -2,12 +2,11 @@
 
 ## Overview
 
-PatchMon is a containerised application that monitors system patches and updates. The application consists of four main services:
+PatchMon is a containerised application that monitors system patches and updates. The application consists of three main services:
 
 - **Database**: PostgreSQL 17
 - **Redis**: Redis 7 for BullMQ job queues and caching
 - **Server**: Go API server with embedded frontend (serves both API and static files)
-- **guacd**: Apache Guacamole daemon for in-browser RDP (Windows hosts)
 
 ## Images
 
@@ -120,6 +119,18 @@ When you do this, updating to a new version requires manually updating the image
 
 > [!TIP]
 > Check the [releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes.
+
+### Upgrading to 2.1.55: remove the guacd service
+
+PatchMon 2.1.55 removes in-browser RDP, and the server no longer uses the `guacd` container. `docker compose pull` does not change your compose file, so after upgrading:
+
+1. Delete the `guacd` service from your `docker-compose.yml`, and the `GUACD_ADDRESS` line from the `server` service's `environment:` block. Delete any `GUACD_ADDRESS` or `GUACD_PATH` line from `.env` too; the server ignores both.
+2. Recreate the stack, which also removes the orphaned `guacd` container:
+   ```bash
+   docker compose pull
+   docker compose up -d --remove-orphans
+   ```
+3. Optionally, delete the image: `docker image rm guacamole/guacd:1.6.0`.
 
 ## Configuration
 

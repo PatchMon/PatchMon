@@ -142,7 +142,7 @@ SELECT
     reported_host_id, identity_fingerprint, identity_prev_fingerprint,
     identity_fingerprint_changed_at, identity_conflict_at,
     status, created_at, last_update, machine_id, os_type, package_manager, expected_platform,
-    license_refused_platform
+    license_refused_platform, agent_permissions
 FROM hosts
 WHERE api_id = $1;
 
@@ -184,7 +184,9 @@ UPDATE hosts SET
         WHEN sqlc.narg('agent_version')::text IS NOT NULL THEN NULL
         ELSE config_version
     END,
-    reported_host_id = COALESCE(sqlc.narg('reported_host_id')::text, reported_host_id)
+    reported_host_id = COALESCE(sqlc.narg('reported_host_id')::text, reported_host_id),
+    agent_permissions = COALESCE(sqlc.narg('agent_permissions')::jsonb, agent_permissions),
+    agent_permissions_updated_at = CASE WHEN sqlc.narg('agent_permissions')::jsonb IS NULL THEN agent_permissions_updated_at ELSE NOW() END
 WHERE id = sqlc.arg('id');
 
 -- name: UpdateHostDockerHash :exec
@@ -226,8 +228,18 @@ WHERE NOT EXISTS (SELECT 1 FROM compliance_scans cs WHERE cs.host_id = h.id)
 -- name: SetHostAwaitingPostPatchReport :exec
 UPDATE hosts SET awaiting_post_patch_report_run_id = $1, updated_at = NOW() WHERE id = $2;
 
+-- name: RestoreHostAwaitingPostPatchReport :execrows
+UPDATE hosts SET awaiting_post_patch_report_run_id = sqlc.arg('run_id'), updated_at = NOW()
+WHERE hosts.id = sqlc.arg('host_id') AND hosts.awaiting_post_patch_report_run_id IS NULL
+  AND EXISTS (SELECT 1 FROM patch_runs pr
+      WHERE pr.id = sqlc.arg('run_id') AND pr.host_id = hosts.id AND pr.status = 'completed' AND NOT pr.dry_run
+        AND pr.reboot_policy = 'if_required' AND pr.reboot_required IS NULL);
+
 -- name: SetHostLicenseRefused :exec
 UPDATE hosts SET license_refused_platform = $2 WHERE id = $1;
 
 -- name: ClearHostLicenseRefused :exec
 UPDATE hosts SET license_refused_platform = NULL WHERE id = $1 AND license_refused_platform IS NOT NULL;
+
+-- name: SetHostAgentPermissions :exec
+UPDATE hosts SET agent_permissions = $2, agent_permissions_updated_at = NOW() WHERE id = $1;

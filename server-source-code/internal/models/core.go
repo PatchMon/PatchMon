@@ -106,6 +106,9 @@ type RolePermission struct {
 	CanUseRemoteAccess      bool      `db:"can_use_remote_access"`
 	CanManageBilling        bool      `db:"can_manage_billing"`
 	CanManageLicense        bool      `db:"can_manage_license"`
+	CanRebootHosts          bool      `db:"can_reboot_hosts"`
+	CanManagePolicies       bool      `db:"can_manage_policies"`
+	CanManageApprovalRules  bool      `db:"can_manage_approval_rules"`
 	CreatedAt               time.Time `db:"created_at"`
 	UpdatedAt               time.Time `db:"updated_at"`
 }
@@ -189,6 +192,7 @@ type Settings struct {
 	PasswordRequireNumber           *bool      `db:"password_require_number"`
 	PasswordRequireSpecial          *bool      `db:"password_require_special"`
 	EnableHSTS                      *bool      `db:"enable_hsts"`
+	RebootsEnabled                  *bool      `db:"reboots_enabled"`
 	JSONBodyLimit                   *string    `db:"json_body_limit"`
 	AgentUpdateBodyLimit            *string    `db:"agent_update_body_limit"`
 	ComplianceBodyLimit             *string    `db:"compliance_body_limit"`

@@ -11,7 +11,6 @@ const ACRONYMS = new Set([
 	"ID",
 	"URL",
 	"SSH",
-	"RDP",
 	"TLS",
 	"WS",
 	"WSS",

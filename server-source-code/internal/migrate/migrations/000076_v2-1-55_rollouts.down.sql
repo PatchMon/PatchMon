@@ -1,0 +1,15 @@
+DELETE FROM alert_config WHERE alert_type = 'rollout_halted';
+DROP INDEX IF EXISTS patch_runs_one_per_rollout_host;
+ALTER TABLE patch_runs DROP COLUMN IF EXISTS package_versions;
+ALTER TABLE rollout_ring_hosts DROP COLUMN IF EXISTS detail;
+ALTER TABLE rollout_ring_hosts DROP COLUMN IF EXISTS planned;
+ALTER TABLE rollout_ring_hosts DROP COLUMN IF EXISTS platform;
+ALTER TABLE rollout_ring_hosts DROP COLUMN IF EXISTS claimed_at;
+UPDATE rollout_ring_hosts SET patch_run_id = NULL WHERE patch_run_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rollout_ring_hosts.patch_run_id);
+ALTER TABLE rollout_ring_hosts ADD CONSTRAINT rollout_ring_hosts_patch_run_id_fkey FOREIGN KEY (patch_run_id) REFERENCES patch_runs(id) ON DELETE SET NULL;
+DROP INDEX IF EXISTS rollouts_one_active_per_policy;
+ALTER TABLE rollouts DROP COLUMN IF EXISTS halted_reason;
+ALTER TABLE rollouts DROP COLUMN IF EXISTS soak_until;
+ALTER TABLE rollouts DROP COLUMN IF EXISTS ring_started_at;
+ALTER TABLE rollouts DROP COLUMN IF EXISTS fire_at;
+ALTER TABLE rollouts DROP COLUMN IF EXISTS trigger;

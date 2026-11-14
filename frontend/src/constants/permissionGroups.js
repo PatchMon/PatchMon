@@ -13,11 +13,14 @@ import {
 	Package,
 	PackageSearch,
 	PencilRuler,
+	RotateCcw,
+	ScrollText,
 	Send,
 	Server,
 	Settings,
 	ShieldCheck,
 	Terminal,
+	UserCheck,
 	UserCog,
 	Users,
 	Wrench,
@@ -114,6 +117,27 @@ export const PERMISSION_GROUPS = [
 				icon: Wrench,
 			},
 			{
+				key: "can_manage_policies",
+				label: "Manage Policies",
+				description:
+					"Create, edit, reorder and assign host policies, and set per-host overrides",
+				icon: ScrollText,
+			},
+			{
+				key: "can_manage_approval_rules",
+				label: "Manage Approval Rules",
+				description:
+					"Turn off four-eyes approval (a second approver) on hosts that have it",
+				icon: UserCheck,
+			},
+			{
+				key: "can_reboot_hosts",
+				label: "Reboot Hosts",
+				description:
+					"Reboot hosts on demand and choose to reboot after patching",
+				icon: RotateCcw,
+			},
+			{
 				key: "can_manage_compliance",
 				label: "Manage Compliance",
 				description:
@@ -135,7 +159,7 @@ export const PERMISSION_GROUPS = [
 			{
 				key: "can_use_remote_access",
 				label: "Remote Access",
-				description: "SSH and RDP terminal access to managed hosts",
+				description: "SSH terminal access to managed hosts",
 				icon: Terminal,
 			},
 		],
@@ -248,7 +272,7 @@ const buildPreset = (predicate) => {
 	const data = {};
 	for (const g of PERMISSION_GROUPS) {
 		for (const p of g.permissions) {
-			data[p.key] = predicate(g);
+			data[p.key] = predicate(g, p);
 		}
 	}
 	return data;
@@ -256,7 +280,10 @@ const buildPreset = (predicate) => {
 
 export const ROLE_PRESETS = {
 	readonly: buildPreset((g) => g.id === "monitoring"),
-	operator: buildPreset((g) => g.id !== "administration"),
+	operator: buildPreset(
+		(g, p) =>
+			g.id !== "administration" && p.key !== "can_manage_approval_rules",
+	),
 	admin: buildPreset(() => true),
 	clear: buildPreset(() => false),
 };

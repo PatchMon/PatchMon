@@ -12,8 +12,12 @@ import (
 
 type Querier interface {
 	AbortPendingPatchRunItems(ctx context.Context, arg AbortPendingPatchRunItemsParams) error
+	AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []string) (int64, error)
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
+	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
+	AnyHostNeedsDelivery(ctx context.Context) (bool, error)
+	ApplyHostIntegrations(ctx context.Context, arg ApplyHostIntegrationsParams) error
 	// Bulk insert N host_packages rows in a single statement. Replaces the legacy
 	// InsertHostPackage and InsertHostPackageWithWUA per-row inserts — one path
 	// now covers Linux/FreeBSD (all wua_* columns NULL) and Windows (wua_* set).
@@ -104,6 +108,14 @@ type Querier interface {
 	// per-row round-trip — the alternative was a SELECT loop in Go.
 	BulkUpsertPackages(ctx context.Context, payload []byte) ([]BulkUpsertPackagesRow, error)
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
+	CancelHostReboot(ctx context.Context, id string) (int64, error)
+	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
+	ClaimPolicyFireHost(ctx context.Context, arg ClaimPolicyFireHostParams) (int64, error)
+	// Compare and swap: the claim only succeeds if the row is still what the sweep read.
+	ClaimPolicyHostTrigger(ctx context.Context, arg ClaimPolicyHostTriggerParams) (int64, error)
+	ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicySchedulerLeaseParams) (string, error)
+	// A claim older than stale_seconds whose run never appeared was left by a sweep that died.
+	ClaimRolloutHost(ctx context.Context, arg ClaimRolloutHostParams) (int64, error)
 	ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotParams) (int64, error)
 	ClearHostComplianceHashOnEnable(ctx context.Context, arg ClearHostComplianceHashOnEnableParams) error
 	// Force a fresh docker payload on next check-in by NULLing the hash whenever
@@ -111,20 +123,30 @@ type Querier interface {
 	// data (docker_enabled stays true) the hash is left alone.
 	ClearHostDockerHashOnEnable(ctx context.Context, arg ClearHostDockerHashOnEnableParams) error
 	ClearHostLicenseRefused(ctx context.Context, id string) error
+	ClearIntegrationsReapply(ctx context.Context, id string) error
 	ClearLicenseState(ctx context.Context, updatedByUserID *string) error
+	ClearRunOptionsIgnored(ctx context.Context, id string) error
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLink(ctx context.Context, id string) error
+	// Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
+	CloseWindowForPatchRun(ctx context.Context, arg CloseWindowForPatchRunParams) (CloseWindowForPatchRunRow, error)
+	CloseWindowForPatchRuns(ctx context.Context, errorMessage *string) ([]CloseWindowForPatchRunsRow, error)
+	// Never cancelled rows: the agent reports cancelled only once the helper confirms the restart was stopped.
+	CompleteHostRebootsAfterBoot(ctx context.Context, arg CompleteHostRebootsAfterBootParams) ([]CompleteHostRebootsAfterBootRow, error)
+	CompleteRollout(ctx context.Context, arg CompleteRolloutParams) (int64, error)
 	ConsumeTfaBackupCode(ctx context.Context, arg ConsumeTfaBackupCodeParams) (int64, error)
 	CountActiveAdmins(ctx context.Context) (int64, error)
 	CountActiveHostsByPlatform(ctx context.Context) ([]CountActiveHostsByPlatformRow, error)
 	CountActiveRepositories(ctx context.Context) (int32, error)
 	CountActiveUsers(ctx context.Context) (int64, error)
 	CountAdmins(ctx context.Context) (int64, error)
+	// Every enabled after rule's members and predecessors, groups expanded, by ID only, for the loop checks.
+	CountAfterRuleHosts(ctx context.Context) (int32, error)
 	// Agent Activity feed. Returns the merged time-ordered stream of agent comm
-	// rows for a given host: inbound reports (update_history) AND outbound jobs
-	// (job_history). The two source tables have different shapes; this query
+	// rows for a given host: inbound reports (update_history), outbound jobs
+	// (job_history) and reboots (host_reboots). The two source tables have different shapes; this query
 	// normalises them to one column set and discriminates via the `kind` column
-	// ('report' or 'job'). Caller passes the host_id, optional direction / type /
+	// ('report', 'job' or 'reboot'). Caller passes the host_id, optional direction / type /
 	// status filters, optional search string (ILIKE on error_message and job
 	// output), optional time-range / limit / offset for pagination.
 	//
@@ -135,15 +157,26 @@ type Querier interface {
 	// pgtype.Timestamp{Valid:false} as SQL NULL, which the IS NULL guard catches.
 	CountAgentActivity(ctx context.Context, arg CountAgentActivityParams) (int32, error)
 	CountAllHosts(ctx context.Context) (int64, error)
+	// Running runs, batch hosts restarting from a post-patch reboot, and runs that just completed and whose
+	// reboot row is not written yet, so a sibling cannot take the slot in between.
+	CountBatchDisruptions(ctx context.Context, batchID *string) (int32, error)
 	CountComplianceResultsByScan(ctx context.Context, arg CountComplianceResultsByScanParams) (int64, error)
 	CountComplianceScansByHost(ctx context.Context, hostID string) (int64, error)
 	CountComplianceScansHistory(ctx context.Context, arg CountComplianceScansHistoryParams) (int64, error)
 	CountContainers(ctx context.Context, arg CountContainersParams) (int32, error)
 	CountContainersByImageID(ctx context.Context, imageID *string) (int32, error)
+	// Other member hosts disrupted now: dispatched patch runs (unless reboots only), reboots in progress, a run
+	// that just finished and has no reboot row yet, and a queued post-patch reboot until it ends or expires (24 h).
+	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
+	CountCoordinationRules(ctx context.Context) (int32, error)
+	CountDefaultPolicyGovernedHosts(ctx context.Context) (CountDefaultPolicyGovernedHostsRow, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
 	CountDockerHosts(ctx context.Context) (int32, error)
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)
+	// Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
+	CountFailedRolloutRingHosts(ctx context.Context, arg CountFailedRolloutRingHostsParams) (int32, error)
+	CountHostPolicyOverrides(ctx context.Context) (int32, error)
 	CountHostWindowsUpdateRows(ctx context.Context, hostID string) (CountHostWindowsUpdateRowsRow, error)
 	CountHosts(ctx context.Context) (int64, error)
 	// Total count matching the same filter set as GetHostsWithCounts. Used by
@@ -155,14 +188,23 @@ type Querier interface {
 	CountLicenseSeats(ctx context.Context) (int64, error)
 	CountNetworks(ctx context.Context, arg CountNetworksParams) (int32, error)
 	CountNetworksByHostID(ctx context.Context, hostID string) (int32, error)
+	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)
 	CountPatchRuns(ctx context.Context, arg CountPatchRunsParams) (int64, error)
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
+	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other;
+	// see the design notes before changing it.
+	CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error)
+	CountPolicyGovernedHosts(ctx context.Context, policyID string) (CountPolicyGovernedHostsRow, error)
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
+	CountRolloutEvents(ctx context.Context, rolloutID string) (int32, error)
+	CountRolloutRingHosts(ctx context.Context, arg CountRolloutRingHostsParams) (int32, error)
 	CountSecureRepositories(ctx context.Context) (int32, error)
 	CountStaleRepositories(ctx context.Context) (int32, error)
 	CountSuperadmins(ctx context.Context) (int64, error)
 	CountTfaRememberSessionsByUser(ctx context.Context, userID string) (int64, error)
+	CountUnacknowledgedPolicyUpgradeNotes(ctx context.Context) (int64, error)
+	CountUnfinishedRolloutRingHosts(ctx context.Context, arg CountUnfinishedRolloutRingHostsParams) (int32, error)
 	CountUnscannedHosts(ctx context.Context, hostIds []string) (int64, error)
 	CountUpdateHistory(ctx context.Context, hostID string) (int32, error)
 	CountUsers(ctx context.Context) (int64, error)
@@ -183,9 +225,11 @@ type Querier interface {
 	CreateDiscordUser(ctx context.Context, arg CreateDiscordUserParams) error
 	CreateHost(ctx context.Context, arg CreateHostParams) error
 	CreateHostGroup(ctx context.Context, arg CreateHostGroupParams) error
+	CreateHostReboot(ctx context.Context, arg CreateHostRebootParams) (HostReboot, error)
 	CreateNotificationDestination(ctx context.Context, arg CreateNotificationDestinationParams) (NotificationDestination, error)
 	CreateNotificationRoute(ctx context.Context, arg CreateNotificationRouteParams) (NotificationRoute, error)
 	CreateOidcUser(ctx context.Context, arg CreateOidcUserParams) error
+	CreatePatchBatch(ctx context.Context, arg CreatePatchBatchParams) error
 	CreatePatchPolicy(ctx context.Context, arg CreatePatchPolicyParams) error
 	CreatePatchPolicyAssignment(ctx context.Context, arg CreatePatchPolicyAssignmentParams) error
 	CreatePatchPolicyExclusion(ctx context.Context, arg CreatePatchPolicyExclusionParams) error
@@ -201,7 +245,10 @@ type Querier interface {
 	DeleteComplianceResultsByScan(ctx context.Context, scanID string) error
 	DeleteContainer(ctx context.Context, id string) error
 	DeleteContainersByIDs(ctx context.Context, dollar_1 []string) error
+	DeleteCoordinationRule(ctx context.Context, id string) (int64, error)
+	DeleteCoordinationRuleTargets(ctx context.Context, ruleID string) error
 	DeleteDashboardPreferencesByUserID(ctx context.Context, userID string) error
+	DeleteEmptyPendingConfig(ctx context.Context, hostID string) error
 	DeleteExpiredSessions(ctx context.Context) error
 	DeleteExpiredTrustedDevices(ctx context.Context) error
 	DeleteHost(ctx context.Context, id string) error
@@ -209,6 +256,7 @@ type Querier interface {
 	DeleteHostGroupMemberships(ctx context.Context, hostID string) error
 	DeleteHostPackagesByHostID(ctx context.Context, hostID string) error
 	DeleteHostPackagesExceptWindowsUpdates(ctx context.Context, hostID string) error
+	DeleteHostPolicyOverride(ctx context.Context, hostID string) (int64, error)
 	DeleteHostRepositoriesByHostID(ctx context.Context, hostID string) error
 	DeleteHostsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteImageByID(ctx context.Context, id string) error
@@ -235,6 +283,10 @@ type Querier interface {
 	DeletePatchRun(ctx context.Context, id string) error
 	DeletePatchRunItems(ctx context.Context, patchRunID string) error
 	DeletePendingConfig(ctx context.Context, hostID string) error
+	DeletePolicy(ctx context.Context, id string) (int64, error)
+	DeletePolicyAssignment(ctx context.Context, arg DeletePolicyAssignmentParams) (int64, error)
+	DeletePolicyHostTrigger(ctx context.Context, arg DeletePolicyHostTriggerParams) error
+	DeletePolicyRings(ctx context.Context, policyID string) error
 	DeletePreviousFinishedScansByHostAndProfile(ctx context.Context, arg DeletePreviousFinishedScansByHostAndProfileParams) error
 	DeleteRepositoriesByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteRepository(ctx context.Context, id string) error
@@ -253,9 +305,12 @@ type Querier interface {
 	DeleteVulnLookup(ctx context.Context, id int64) error
 	DisableTfa(ctx context.Context, id string) error
 	DismissHostIdentityConflict(ctx context.Context, id string) (int64, error)
+	EndHostReboot(ctx context.Context, arg EndHostRebootParams) (int64, error)
 	EnsureLicenseStateRow(ctx context.Context) error
+	EnsurePolicyPatchBatch(ctx context.Context, arg EnsurePolicyPatchBatchParams) error
 	ExistsByUsernameOrEmail(ctx context.Context, arg ExistsByUsernameOrEmailParams) (bool, error)
 	ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatchPolicyExclusionParams) (bool, error)
+	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
 	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
 	FindSessionByUserAndDevice(ctx context.Context, arg FindSessionByUserAndDeviceParams) (UserSession, error)
 	FindSessionByUserAndDeviceID(ctx context.Context, arg FindSessionByUserAndDeviceIDParams) (UserSession, error)
@@ -263,12 +318,15 @@ type Querier interface {
 	FindValidTrustedDevice(ctx context.Context, arg FindValidTrustedDeviceParams) (UserTrustedDevice, error)
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
+	GetActiveRolloutForPolicy(ctx context.Context, policyID *string) (Rollout, error)
 	GetAlertActionByName(ctx context.Context, name string) (AlertAction, error)
 	GetAlertByID(ctx context.Context, id string) (GetAlertByIDRow, error)
 	GetAlertConfigByType(ctx context.Context, alertType string) (GetAlertConfigByTypeRow, error)
 	GetAlertStatsBySeverity(ctx context.Context) ([]GetAlertStatsBySeverityRow, error)
 	GetAlertsForCleanup(ctx context.Context, arg GetAlertsForCleanupParams) ([]GetAlertsForCleanupRow, error)
 	GetAlertsToAutoResolve(ctx context.Context, arg GetAlertsToAutoResolveParams) ([]GetAlertsToAutoResolveRow, error)
+	// Keep the ORDER BY in step with VulnScanningEnabledForHosts.
+	GetAssignedPolicyForHost(ctx context.Context, hostID string) (GetAssignedPolicyForHostRow, error)
 	GetAutoEnrollmentTokenByID(ctx context.Context, id string) (GetAutoEnrollmentTokenByIDRow, error)
 	GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey string) (AutoEnrollmentToken, error)
 	GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (AutoEnrollmentToken, error)
@@ -290,8 +348,11 @@ type Querier interface {
 	GetContainersByImageID(ctx context.Context, arg GetContainersByImageIDParams) ([]DockerContainer, error)
 	GetContainersByImageIDAll(ctx context.Context, imageID *string) ([]DockerContainer, error)
 	GetContainersByStatus(ctx context.Context) ([]GetContainersByStatusRow, error)
+	GetCoordinationRule(ctx context.Context, id string) (CoordinationRule, error)
 	GetDashboardLayout(ctx context.Context, userID string) (DashboardLayout, error)
 	GetDashboardStats(ctx context.Context, arg GetDashboardStatsParams) (GetDashboardStatsRow, error)
+	GetDefaultPolicy(ctx context.Context) (GetDefaultPolicyRow, error)
+	GetDefaultPolicySettings(ctx context.Context) (GetDefaultPolicySettingsRow, error)
 	// patch_policy_assignments
 	GetDirectPatchPolicyAssignment(ctx context.Context, targetID string) (PatchPolicy, error)
 	// Hosts (include hosts with containers, volumes, or networks)
@@ -302,6 +363,8 @@ type Querier interface {
 	GetDockerImageCheckStats(ctx context.Context) (GetDockerImageCheckStatsRow, error)
 	GetFirstComplianceProfileByType(ctx context.Context, type_ string) (ComplianceProfile, error)
 	GetFirstSettings(ctx context.Context) (Setting, error)
+	// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
+	GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error)
 	// The host counters here must match GetDashboardStats, otherwise a widget and
 	// the dashboard card it mirrors report different numbers for the same fleet.
 	// They previously filtered on status = 'active', which silently dropped hosts
@@ -319,6 +382,7 @@ type Querier interface {
 	// Exact, not approximate: the two forms differ only on NULL handling, and
 	// host_id and package_id are both NOT NULL.
 	GetHomepageStats(ctx context.Context, since pgtype.Timestamp) (GetHomepageStatsRow, error)
+	GetHostAgentPermissions(ctx context.Context, id string) ([]byte, error)
 	GetHostByApiID(ctx context.Context, apiID string) (Host, error)
 	GetHostByID(ctx context.Context, id string) (Host, error)
 	GetHostByMachineIDAndName(ctx context.Context, arg GetHostByMachineIDAndNameParams) (Host, error)
@@ -369,6 +433,8 @@ type Querier interface {
 	// per-id aggregate round-trips are no longer needed.
 	GetHostPackagesWithHostsByPackageID(ctx context.Context, packageID string) ([]GetHostPackagesWithHostsByPackageIDRow, error)
 	GetHostPackagesWithPackages(ctx context.Context, hostID string) ([]GetHostPackagesWithPackagesRow, error)
+	GetHostPolicyOverride(ctx context.Context, hostID string) (HostPolicyOverride, error)
+	GetHostReboot(ctx context.Context, id string) (HostReboot, error)
 	GetHostRefsForPackageIDs(ctx context.Context, arg GetHostRefsForPackageIDsParams) ([]GetHostRefsForPackageIDsRow, error)
 	GetHostRepositoriesByHostID(ctx context.Context, hostID string) ([]GetHostRepositoriesByHostIDRow, error)
 	GetHostRepositoriesForRepo(ctx context.Context, repositoryID string) ([]GetHostRepositoriesForRepoRow, error)
@@ -398,6 +464,7 @@ type Querier interface {
 	GetImagesByIDs(ctx context.Context, dollar_1 []string) ([]DockerImage, error)
 	GetImagesBySource(ctx context.Context) ([]GetImagesBySourceRow, error)
 	GetInstallIdentity(ctx context.Context) (GetInstallIdentityRow, error)
+	GetIntegrationsReapply(ctx context.Context, id string) (pgtype.Timestamptz, error)
 	GetLatestCompletedScans(ctx context.Context) ([]GetLatestCompletedScansRow, error)
 	GetLatestCompletedScansByHostAllTypes(ctx context.Context, hostID string) ([]GetLatestCompletedScansByHostAllTypesRow, error)
 	GetLatestCompletedScansByProfile(ctx context.Context, profileID string) ([]GetLatestCompletedScansByProfileRow, error)
@@ -428,6 +495,7 @@ type Querier interface {
 	// silently returns. The pool sets no TxOptions, so the server default applies
 	// — do not raise it without revisiting this.
 	GetPackageIDsByNames(ctx context.Context, names []string) ([]GetPackageIDsByNamesRow, error)
+	GetPatchBatch(ctx context.Context, id string) (PatchBatch, error)
 	GetPatchPolicyAssignmentByID(ctx context.Context, id string) (PatchPolicyAssignment, error)
 	GetPatchPolicyByGroupAssignment(ctx context.Context, targetID string) (PatchPolicy, error)
 	GetPatchPolicyByID(ctx context.Context, id string) (PatchPolicy, error)
@@ -435,6 +503,10 @@ type Querier interface {
 	GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error)
 	GetPendingConfig(ctx context.Context, hostID string) (HostPendingConfig, error)
 	GetPendingUpdateCountsPerHost(ctx context.Context) ([]GetPendingUpdateCountsPerHostRow, error)
+	GetPolicy(ctx context.Context, id string) (Policy, error)
+	GetPolicyAssignment(ctx context.Context, arg GetPolicyAssignmentParams) (PolicyAssignment, error)
+	GetPolicyForUpdate(ctx context.Context, id string) (Policy, error)
+	GetPolicySettings(ctx context.Context, id string) (GetPolicySettingsRow, error)
 	GetRecentComplianceScans(ctx context.Context) ([]GetRecentComplianceScansRow, error)
 	GetRecentHosts(ctx context.Context, limit int32) ([]Host, error)
 	GetRecentUsers(ctx context.Context, limit int32) ([]GetRecentUsersRow, error)
@@ -457,6 +529,8 @@ type Querier interface {
 	GetRepositoryByURLDistComponents(ctx context.Context, arg GetRepositoryByURLDistComponentsParams) (GetRepositoryByURLDistComponentsRow, error)
 	GetRepositoryForDelete(ctx context.Context, id string) (GetRepositoryForDeleteRow, error)
 	GetRolePermissions(ctx context.Context, role string) (RolePermission, error)
+	GetRollout(ctx context.Context, id string) (Rollout, error)
+	GetRolloutPackageSet(ctx context.Context, id string) ([]byte, error)
 	GetRuleAggregationsFromScans(ctx context.Context, arg GetRuleAggregationsFromScansParams) ([]GetRuleAggregationsFromScansRow, error)
 	GetScheduledReportByID(ctx context.Context, id string) (ScheduledReport, error)
 	GetSessionAuthState(ctx context.Context, arg GetSessionAuthStateParams) (GetSessionAuthStateRow, error)
@@ -475,6 +549,7 @@ type Querier interface {
 	GetUserByDiscordIDOrEmail(ctx context.Context, arg GetUserByDiscordIDOrEmailParams) (User, error)
 	GetUserByEmail(ctx context.Context, lower string) (User, error)
 	GetUserByID(ctx context.Context, id string) (User, error)
+	GetUserByIDForUpdate(ctx context.Context, id string) (User, error)
 	GetUserByOidcSub(ctx context.Context, oidcSub *string) (User, error)
 	// The "$2 != ''" guard mirrors GetUserByDiscordIDOrEmail. Without it an IdP
 	// asserting an empty email participates in the email branch, which is junk
@@ -483,6 +558,7 @@ type Querier interface {
 	GetUserByOidcSubOrEmail(ctx context.Context, arg GetUserByOidcSubOrEmailParams) (User, error)
 	GetUserByUsername(ctx context.Context, lower string) (User, error)
 	GetUserByUsernameOrEmail(ctx context.Context, lower string) (User, error)
+	GetUserRoleForShare(ctx context.Context, id string) (GetUserRoleForShareRow, error)
 	// Volumes
 	GetVolumeByID(ctx context.Context, id string) (DockerVolume, error)
 	GetVolumesByHostID(ctx context.Context, hostID string) ([]DockerVolume, error)
@@ -492,14 +568,29 @@ type Querier interface {
 	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
+	GroupsInAfterRules(ctx context.Context, groupIds []string) (bool, error)
+	HaltRollout(ctx context.Context, arg HaltRolloutParams) (int64, error)
+	HasEnabledAfterRules(ctx context.Context) (bool, error)
+	HasRolloutEvent(ctx context.Context, arg HasRolloutEventParams) (bool, error)
+	HasRolloutHostEvent(ctx context.Context, arg HasRolloutHostEventParams) (bool, error)
+	// An accepted CVE inventory older than the moment scanning was turned on means the agent has not scanned since.
+	HostAwaitsVulnScan(ctx context.Context, apiID string) (HostAwaitsVulnScanRow, error)
+	HostExists(ctx context.Context, id string) (bool, error)
+	HostGroupExists(ctx context.Context, id string) (bool, error)
 	HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error)
+	HostHasActiveReboot(ctx context.Context, hostID string) (bool, error)
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
 	HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error)
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
+	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
+	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
+	HostsInAfterRules(ctx context.Context, hostIds []string) (bool, error)
 	IncrementAutoEnrollmentHostsCreated(ctx context.Context, id string) error
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
+	InsertCoordinationRule(ctx context.Context, arg InsertCoordinationRuleParams) error
+	InsertCoordinationRuleTarget(ctx context.Context, arg InsertCoordinationRuleTargetParams) error
 	InsertDashboardPreference(ctx context.Context, arg InsertDashboardPreferenceParams) error
 	InsertDockerImageFromContainer(ctx context.Context, arg InsertDockerImageFromContainerParams) (string, error)
 	// ON CONFLICT: callers may pass the same group id twice, and the delete has
@@ -511,7 +602,13 @@ type Querier interface {
 	InsertLicenseDocument(ctx context.Context, arg InsertLicenseDocumentParams) error
 	InsertNotificationDeliveryLog(ctx context.Context, arg InsertNotificationDeliveryLogParams) (NotificationDeliveryLog, error)
 	InsertPatchRunItems(ctx context.Context, arg InsertPatchRunItemsParams) error
+	InsertPolicy(ctx context.Context, arg InsertPolicyParams) error
+	InsertPolicyAssignment(ctx context.Context, arg InsertPolicyAssignmentParams) (InsertPolicyAssignmentRow, error)
+	InsertPolicyFire(ctx context.Context, arg InsertPolicyFireParams) (int64, error)
+	InsertPolicyRing(ctx context.Context, arg InsertPolicyRingParams) error
 	InsertReleaseNotesAcceptance(ctx context.Context, arg InsertReleaseNotesAcceptanceParams) (string, error)
+	InsertRolloutEvent(ctx context.Context, arg InsertRolloutEventParams) error
+	InsertRolloutHost(ctx context.Context, arg InsertRolloutHostParams) error
 	InsertScheduledReportRun(ctx context.Context, arg InsertScheduledReportRunParams) (ScheduledReportRun, error)
 	InsertSystemStatistics(ctx context.Context, arg InsertSystemStatisticsParams) error
 	// Persists a single agent activity row for the per-host Agent Activity feed.
@@ -529,10 +626,12 @@ type Querier interface {
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
 	ListActiveUsers(ctx context.Context) ([]User, error)
+	ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error)
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
 	ListAlertConfig(ctx context.Context) ([]ListAlertConfigRow, error)
 	ListAlertHistoryByAlertID(ctx context.Context, alertID string) ([]ListAlertHistoryByAlertIDRow, error)
+	ListAllHostIDs(ctx context.Context) ([]string, error)
 	ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error)
 	ListAutoEnrollmentTokens(ctx context.Context) ([]ListAutoEnrollmentTokensRow, error)
 	ListComplianceProfiles(ctx context.Context) ([]ComplianceProfile, error)
@@ -541,8 +640,15 @@ type Querier interface {
 	ListComplianceScansByHost(ctx context.Context, arg ListComplianceScansByHostParams) ([]ListComplianceScansByHostRow, error)
 	ListComplianceScansHistory(ctx context.Context, arg ListComplianceScansHistoryParams) ([]ListComplianceScansHistoryRow, error)
 	ListContainers(ctx context.Context, arg ListContainersParams) ([]DockerContainer, error)
+	ListCoordinationRuleNames(ctx context.Context, ids []string) ([]ListCoordinationRuleNamesRow, error)
+	ListCoordinationRuleTargets(ctx context.Context, ruleIds []string) ([]ListCoordinationRuleTargetsRow, error)
+	ListCoordinationRules(ctx context.Context) ([]CoordinationRule, error)
+	// The rules that cover a host as a member, oldest first by ID so locks are always taken in one order.
+	ListCoordinationRulesForHost(ctx context.Context, hostID string) ([]ListCoordinationRulesForHostRow, error)
 	ListCveAffected(ctx context.Context, cveID string) ([]ListCveAffectedRow, error)
 	ListDashboardPreferencesByUserID(ctx context.Context, userID string) ([]DashboardPreference, error)
+	// The hosts no non-default policy reaches, which the default policy governs.
+	ListDefaultPolicyGovernedHosts(ctx context.Context, arg ListDefaultPolicyGovernedHostsParams) ([]ListDefaultPolicyGovernedHostsRow, error)
 	ListDockerHostAPIIDs(ctx context.Context) ([]ListDockerHostAPIIDsRow, error)
 	ListDockerHostsPaginated(ctx context.Context, arg ListDockerHostsPaginatedParams) ([]ListDockerHostsPaginatedRow, error)
 	ListDockerImageChecksByHost(ctx context.Context, hostID string) ([]ListDockerImageChecksByHostRow, error)
@@ -551,8 +657,22 @@ type Querier interface {
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
 	ListHostGroups(ctx context.Context) ([]HostGroup, error)
 	ListHostGroupsWithHostCount(ctx context.Context) ([]ListHostGroupsWithHostCountRow, error)
+	// An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
+	ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error)
+	ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error)
+	// Windows Updates are verified from run results, so their inventory rows (pending or installed KBs) are left out.
+	ListHostInstalledVersions(ctx context.Context, hostID string) ([]ListHostInstalledVersionsRow, error)
+	ListHostIntegrationStates(ctx context.Context, hostIds []string) ([]ListHostIntegrationStatesRow, error)
 	ListHostOptions(ctx context.Context, arg ListHostOptionsParams) ([]ListHostOptionsRow, error)
+	ListHostPackageVersions(ctx context.Context, arg ListHostPackageVersionsParams) ([]ListHostPackageVersionsRow, error)
+	// Windows Update and macOS system update rows exist only while missing; rings verify them from run results.
+	ListHostPendingPackages(ctx context.Context, hostID string) ([]ListHostPendingPackagesRow, error)
+	ListHostPolicyOverrides(ctx context.Context, arg ListHostPolicyOverridesParams) ([]ListHostPolicyOverridesRow, error)
+	ListHostReboots(ctx context.Context, arg ListHostRebootsParams) ([]ListHostRebootsRow, error)
+	ListHostSecurityUpdateNames(ctx context.Context, hostID string) ([]string, error)
+	ListHostUpdateFingerprints(ctx context.Context, hostIds []string) ([]ListHostUpdateFingerprintsRow, error)
 	ListHostVulnerabilities(ctx context.Context, hostID string) ([]ListHostVulnerabilitiesRow, error)
+	ListHostWingetVersions(ctx context.Context, arg ListHostWingetVersionsParams) ([]ListHostWingetVersionsRow, error)
 	ListHosts(ctx context.Context) ([]Host, error)
 	ListHostsForComplianceDashboard(ctx context.Context) ([]ListHostsForComplianceDashboardRow, error)
 	ListHostsForPackage(ctx context.Context, arg ListHostsForPackageParams) ([]ListHostsForPackageRow, error)
@@ -560,6 +680,7 @@ type Querier interface {
 	ListImages(ctx context.Context, arg ListImagesParams) ([]DockerImage, error)
 	ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryByApiIDParams) ([]JobHistory, error)
 	ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
+	ListLoopWarnedRules(ctx context.Context) ([]string, error)
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
@@ -591,11 +712,34 @@ type Querier interface {
 	ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg ListPatchRunsOrderByStartedAtAscParams) ([]ListPatchRunsOrderByStartedAtAscRow, error)
 	ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchRunsOrderByStatusParams) ([]ListPatchRunsOrderByStatusRow, error)
 	ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPatchRunsOrderByStatusDescParams) ([]ListPatchRunsOrderByStatusDescRow, error)
+	ListPendingConfigHostIDs(ctx context.Context) ([]string, error)
 	ListPendingPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
+	ListPolicies(ctx context.Context) ([]ListPoliciesRow, error)
+	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
+	// A claim older than stale_seconds (by the DB clock) whose run was never created was left by a sweep that died.
+	ListPolicyFireCoveredHosts(ctx context.Context, arg ListPolicyFireCoveredHostsParams) ([]string, error)
+	// The hosts a non-default policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+	ListPolicyGovernedHosts(ctx context.Context, arg ListPolicyGovernedHostsParams) ([]ListPolicyGovernedHostsRow, error)
+	ListPolicyIDsWithRings(ctx context.Context) ([]string, error)
+	ListPolicyRings(ctx context.Context, policyID string) ([]ListPolicyRingsRow, error)
+	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+	ListPolicyScheduleLayers(ctx context.Context, hostIds []string) ([]ListPolicyScheduleLayersRow, error)
 	ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error)
+	ListProgressingRollouts(ctx context.Context) ([]ListProgressingRolloutsRow, error)
 	ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRunsParams) ([]ListRecentPatchRunsRow, error)
+	ListRecentVulnManualRequests(ctx context.Context, hostIds []string) ([]string, error)
+	// Ring hosts failed because their agent's result was lost, whose run has since ended.
+	ListRecoveredDisconnectedRingHosts(ctx context.Context, detail *string) ([]ListRecoveredDisconnectedRingHostsRow, error)
 	ListRepositories(ctx context.Context, arg ListRepositoriesParams) ([]ListRepositoriesRow, error)
+	ListRingTargetHosts(ctx context.Context, policyIds []string) ([]ListRingTargetHostsRow, error)
 	ListRoles(ctx context.Context) ([]RolePermission, error)
+	ListRolloutEvents(ctx context.Context, arg ListRolloutEventsParams) ([]ListRolloutEventsRow, error)
+	ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]string, error)
+	// An approved validation run is followed by the run its approval created.
+	ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingHostsParams) ([]ListRolloutRingHostsRow, error)
+	ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]ListRolloutsForPolicyRow, error)
+	ListRunConfirmedSoftwareUpdates(ctx context.Context, patchRunID string) ([]ListRunConfirmedSoftwareUpdatesRow, error)
+	ListRunInstalledWUA(ctx context.Context, patchRunID string) ([]ListRunInstalledWUARow, error)
 	ListScheduledReports(ctx context.Context) ([]ScheduledReport, error)
 	ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.Timestamp) ([]ScheduledReport, error)
 	ListSessionsByUserID(ctx context.Context, userID string) ([]UserSession, error)
@@ -603,6 +747,7 @@ type Querier interface {
 	ListStalledComplianceScansWithDetails(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansWithDetailsRow, error)
 	ListSystemStatisticsByDateRange(ctx context.Context, arg ListSystemStatisticsByDateRangeParams) ([]SystemStatistic, error)
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
+	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
 	ListVolumes(ctx context.Context, arg ListVolumesParams) ([]DockerVolume, error)
@@ -612,10 +757,28 @@ type Querier interface {
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
+	LockCoordinationRule(ctx context.Context, ruleID string) error
+	LockCoordinationRuleWrites(ctx context.Context) error
+	// Locked before the pending row, in the same order as a policy write, which stamps hosts first.
+	LockHostForDelivery(ctx context.Context, id string) (LockHostForDeliveryRow, error)
+	LockHostForDisruption(ctx context.Context, hostID string) error
+	LockHostForPolicy(ctx context.Context, id string) (bool, error)
+	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
+	LockPatchBatch(ctx context.Context, id string) (int32, error)
 	LockPatchRunStatus(ctx context.Context, arg LockPatchRunStatusParams) (LockPatchRunStatusRow, error)
+	LockPendingConfig(ctx context.Context, hostID string) (LockPendingConfigRow, error)
+	// Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.
+	LockPolicyFireClaim(ctx context.Context, arg LockPolicyFireClaimParams) (string, error)
+	LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTriggerClaimParams) (string, error)
+	LockRolloutHostClaim(ctx context.Context, arg LockRolloutHostClaimParams) (string, error)
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
 	LockVulnLookups(ctx context.Context) error
+	MarkHostRebootCancelRequested(ctx context.Context, id string) error
+	MarkHostRebootRebooting(ctx context.Context, arg MarkHostRebootRebootingParams) (int64, error)
+	MarkHostRebootSent(ctx context.Context, arg MarkHostRebootSentParams) (int64, error)
+	MarkHostRebootsTimedOut(ctx context.Context, arg MarkHostRebootsTimedOutParams) ([]MarkHostRebootsTimedOutRow, error)
+	MarkIntegrationsReapply(ctx context.Context, id string) error
 	// User-initiated cancel from StopRun. Deliberately does NOT touch shell_output
 	// so progress chunks the agent appended between our read and write are preserved.
 	// Same status guard as UpdatePatchRunCancelled.
@@ -630,14 +793,22 @@ type Querier interface {
 	// every long run timed_out while it was still working and discard the real
 	// outcome the agent later reports.
 	MarkPatchRunsTimedOut(ctx context.Context, arg MarkPatchRunsTimedOutParams) ([]MarkPatchRunsTimedOutRow, error)
+	MarkRunOptionsIgnored(ctx context.Context, arg MarkRunOptionsIgnoredParams) error
 	MarkSetupCompleted(ctx context.Context) (int64, error)
 	// Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
+	// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,
+	// but only until it is older than batch_due_before, so a run for a host that never comes back still ends.
 	MarkUndispatchedPatchRunsTimedOut(ctx context.Context, arg MarkUndispatchedPatchRunsTimedOutParams) ([]MarkUndispatchedPatchRunsTimedOutRow, error)
 	// Declared :execrows, not :exec, because the status guard IS the concurrency
 	// control. Two approvals racing both pass the handler's Go-side status check;
 	// only one of them updates a row here, and the loser must be told so rather
 	// than going on to create a second patch run and enqueue a second task.
 	MarkValidationApproved(ctx context.Context, arg MarkValidationApprovedParams) (int64, error)
+	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
+	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
+	NextPolicyPriority(ctx context.Context) (int32, error)
+	PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error)
+	PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOtherRunParams) (bool, error)
 	PruneLicenseDocuments(ctx context.Context) error
 	PruneOrphanVulnCves(ctx context.Context, before pgtype.Timestamptz) error
 	PruneSeatLedger(ctx context.Context) error
@@ -648,17 +819,38 @@ type Querier interface {
 	PruneVulnScans(ctx context.Context) error
 	RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error
 	RecordRefreshFailure(ctx context.Context, arg RecordRefreshFailureParams) (int64, error)
+	RefusePolicyFireHost(ctx context.Context, arg RefusePolicyFireHostParams) error
+	RefusePolicyHostTrigger(ctx context.Context, arg RefusePolicyHostTriggerParams) error
 	ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyParams) (int64, error)
+	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
+	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
+	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
+	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
+	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
 	RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error)
+	// A delivery whose send failed is queued again as the snapshot that was sent, without touching newer pending values.
+	// An Apply requested after the delivery started keeps its own snapshot, which already has the delivered values.
+	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
+	// A run timed out because its window closed sends its host back for the next window.
+	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
+	// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
+	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)
+	ResetFailedRolloutHosts(ctx context.Context, arg ResetFailedRolloutHostsParams) (int64, error)
 	ResetUserTfa(ctx context.Context, id string) (bool, error)
 	ResolveDockerImageIDs(ctx context.Context, arg ResolveDockerImageIDsParams) ([]ResolveDockerImageIDsRow, error)
+	ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error)
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
+	RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error)
+	RestorePolicyHostTrigger(ctx context.Context, arg RestorePolicyHostTriggerParams) error
+	ResumeRollout(ctx context.Context, arg ResumeRolloutParams) (int64, error)
 	RevokeAllSessionsForUser(ctx context.Context, userID string) error
 	RevokeAllSessionsForUserExcept(ctx context.Context, arg RevokeAllSessionsForUserExceptParams) error
 	RevokeAllTrustedDevicesForUser(ctx context.Context, userID string) error
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
+	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
+	SetHostAgentPermissions(ctx context.Context, arg SetHostAgentPermissionsParams) error
 	SetHostAwaitingPostPatchReport(ctx context.Context, arg SetHostAwaitingPostPatchReportParams) error
 	SetHostExpectedPlatform(ctx context.Context, arg SetHostExpectedPlatformParams) error
 	SetHostInstallWarning(ctx context.Context, arg SetHostInstallWarningParams) error
@@ -668,13 +860,30 @@ type Querier interface {
 	SetPatchRunPolicySnapshot(ctx context.Context, arg SetPatchRunPolicySnapshotParams) error
 	SetPatchRunRebootRequired(ctx context.Context, arg SetPatchRunRebootRequiredParams) error
 	SetPendingTrial(ctx context.Context, arg SetPendingTrialParams) error
+	SetPolicyFireRollout(ctx context.Context, arg SetPolicyFireRolloutParams) error
+	SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error)
+	SetRolloutHostRun(ctx context.Context, arg SetRolloutHostRunParams) (int64, error)
+	SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostStatusParams) (int64, error)
+	// A ring started by an administrator gets its start time from the next sweep's clock.
+	SetRolloutRingStarted(ctx context.Context, arg SetRolloutRingStartedParams) (int64, error)
+	SetRolloutRingWindow(ctx context.Context, arg SetRolloutRingWindowParams) (int64, error)
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error
 	SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error
 	SetVulnManualRequest(ctx context.Context, hostID string) error
+	// After a snapshot is delivered: the request ends, and pending values the host now has, or that a host lock
+	// held off, are cleared.
+	SettleDeliveredSnapshot(ctx context.Context, arg SettleDeliveredSnapshotParams) error
 	SetupCompleted(ctx context.Context) (*bool, error)
+	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)
+	SkipPendingRolloutHosts(ctx context.Context, arg SkipPendingRolloutHostsParams) (int64, error)
+	SkipRolloutHost(ctx context.Context, arg SkipRolloutHostParams) (int64, error)
 	SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPatchRunParams) (int64, error)
+	SoakRollout(ctx context.Context, arg SoakRolloutParams) (int64, error)
+	StartRollout(ctx context.Context, arg StartRolloutParams) (int64, error)
 	StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocumentParams) (int64, error)
 	StoreRefreshedDocument(ctx context.Context, arg StoreRefreshedDocumentParams) (int64, error)
+	// Before a resume resets them, the lost runs of hosts whose agent disconnected are ended, so a late report is refused.
+	SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error)
 	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
 	TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error
@@ -683,6 +892,7 @@ type Querier interface {
 	TouchVulnScan(ctx context.Context, id string) error
 	TryLockVulnEnrich(ctx context.Context) (bool, error)
 	TryLockVulnFetch(ctx context.Context) (bool, error)
+	UndoPatchRunDispatch(ctx context.Context, arg UndoPatchRunDispatchParams) (int64, error)
 	UpdateAlert(ctx context.Context, id string) error
 	UpdateAlertAssignment(ctx context.Context, arg UpdateAlertAssignmentParams) error
 	UpdateAlertResolved(ctx context.Context, arg UpdateAlertResolvedParams) error
@@ -691,6 +901,7 @@ type Querier interface {
 	UpdateAutoEnrollmentToken(ctx context.Context, arg UpdateAutoEnrollmentTokenParams) error
 	UpdateAutoEnrollmentTokenLastUsedAt(ctx context.Context, id string) error
 	UpdateComplianceRule(ctx context.Context, arg UpdateComplianceRuleParams) error
+	UpdateCoordinationRule(ctx context.Context, arg UpdateCoordinationRuleParams) (int64, error)
 	UpdateHostApiCredentials(ctx context.Context, arg UpdateHostApiCredentialsParams) error
 	UpdateHostAutoUpdate(ctx context.Context, arg UpdateHostAutoUpdateParams) error
 	UpdateHostComplianceDefaultProfile(ctx context.Context, arg UpdateHostComplianceDefaultProfileParams) error
@@ -762,6 +973,7 @@ type Querier interface {
 	// output on the terminal stage; REPLACE (not append) so the final record is never
 	// a duplicate of the streamed progress.
 	UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRunValidatedParams) error
+	UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) error
 	UpdateRepository(ctx context.Context, arg UpdateRepositoryParams) error
 	UpdateScheduledReport(ctx context.Context, arg UpdateScheduledReportParams) (ScheduledReport, error)
 	UpdateScheduledReportRunTimes(ctx context.Context, arg UpdateScheduledReportRunTimesParams) error
@@ -773,14 +985,16 @@ type Querier interface {
 	UpdateTfaBackupCodes(ctx context.Context, arg UpdateTfaBackupCodesParams) error
 	UpdateTfaEnabled(ctx context.Context, arg UpdateTfaEnabledParams) error
 	UpdateTfaSecret(ctx context.Context, arg UpdateTfaSecretParams) error
-	UpdateUser(ctx context.Context, arg UpdateUserParams) error
+	UpdateUserAdminFields(ctx context.Context, arg UpdateUserAdminFieldsParams) (User, error)
 	UpdateUserDiscordLink(ctx context.Context, arg UpdateUserDiscordLinkParams) error
 	UpdateUserDiscordProfile(ctx context.Context, arg UpdateUserDiscordProfileParams) error
 	UpdateUserDiscordUnlink(ctx context.Context, id string) error
 	UpdateUserOidcLink(ctx context.Context, arg UpdateUserOidcLinkParams) error
 	UpdateUserOidcProfile(ctx context.Context, arg UpdateUserOidcProfileParams) error
+	UpdateUserOidcProfileKeepRole(ctx context.Context, arg UpdateUserOidcProfileKeepRoleParams) error
 	UpdateUserOidcProvider(ctx context.Context, arg UpdateUserOidcProviderParams) error
 	UpdateUserPreferences(ctx context.Context, arg UpdateUserPreferencesParams) error
+	UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (int64, error)
 	UpgradePasswordHash(ctx context.Context, arg UpgradePasswordHashParams) (int64, error)
 	UpsertAlertConfig(ctx context.Context, arg UpsertAlertConfigParams) (AlertConfig, error)
 	// DO UPDATE rather than DO NOTHING so the row is always returned on conflict.
@@ -801,9 +1015,11 @@ type Querier interface {
 	UpsertDockerNetwork(ctx context.Context, arg UpsertDockerNetworkParams) error
 	UpsertDockerVolume(ctx context.Context, arg UpsertDockerVolumeParams) error
 	UpsertHostFinding(ctx context.Context, arg UpsertHostFindingParams) error
+	UpsertHostPolicyOverride(ctx context.Context, arg UpsertHostPolicyOverrideParams) error
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
 	UpsertPatchRunItemsFromAgent(ctx context.Context, arg UpsertPatchRunItemsFromAgentParams) error
 	UpsertPendingConfig(ctx context.Context, arg UpsertPendingConfigParams) error
+	UpsertPendingConfigBatch(ctx context.Context, payload []byte) error
 	UpsertPoolUsage(ctx context.Context, arg UpsertPoolUsageParams) error
 	// Replaces the previous GetRepositoryByURLDistComponents + InsertRepository
 	// SELECT-then-INSERT pattern. Migration 000040 added a UNIQUE constraint on
@@ -849,6 +1065,8 @@ type Querier interface {
 	UpsertVulnInventory(ctx context.Context, arg UpsertVulnInventoryParams) error
 	UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchCacheParams) error
 	UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskHistoryParams) error
+	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
+	VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

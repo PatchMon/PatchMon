@@ -27,6 +27,11 @@ const TFA_LOCKOUT_DURATION_OPTIONS = ["15", "30", "60"];
 
 const TFA_REMEMBER_ME_OPTIONS = ["7d", "30d", "90d"];
 
+export const BLOCK_ONLY_NOTES = {
+	REBOOTS_ENABLED:
+		"Block-only: false turns reboots off. true never turns them on where the server environment or a host's policy.yaml blocks them.",
+};
+
 const isBooleanVar = (v) =>
 	v.defaultValue === "true" || v.defaultValue === "false";
 
@@ -209,10 +214,14 @@ const EnvironmentSettings = () => {
 				<select
 					value={editValue}
 					onChange={(e) => setEditValue(e.target.value)}
-					className="block w-20 rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 px-2 py-1 text-sm"
+					className={`block ${BLOCK_ONLY_NOTES[v.key] ? "w-full max-w-[12rem]" : "w-20"} rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 px-2 py-1 text-sm`}
 				>
-					<option value="true">true</option>
-					<option value="false">false</option>
+					<option value="true">
+						{BLOCK_ONLY_NOTES[v.key] ? "true (allowed)" : "true"}
+					</option>
+					<option value="false">
+						{BLOCK_ONLY_NOTES[v.key] ? "false (blocked)" : "false"}
+					</option>
 				</select>
 			) : (
 				<input
@@ -278,6 +287,11 @@ const EnvironmentSettings = () => {
 				{showDefault && (
 					<div className="mt-0.5 text-xs text-secondary-500 dark:text-secondary-400 [overflow-wrap:anywhere]">
 						Default: {v.defaultValue}
+					</div>
+				)}
+				{BLOCK_ONLY_NOTES[v.key] && (
+					<div className="mt-0.5 text-xs text-secondary-500 dark:text-secondary-400 [overflow-wrap:anywhere]">
+						{BLOCK_ONLY_NOTES[v.key]}
 					</div>
 				)}
 			</div>

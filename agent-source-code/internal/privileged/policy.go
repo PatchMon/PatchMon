@@ -35,21 +35,35 @@ type Policy struct {
 	MacOSMasDropRoot bool
 	// MacOSAppStoreInstall lets the agent install App Store packages macOS refuses to let mas install. It applies only with MacOSMasDropRoot.
 	MacOSAppStoreInstall bool
+	// AllowReboot lets the server restart the host.
+	AllowReboot bool
+	// AllowPackageCleanup lets the server remove unused packages and clean the package cache.
+	AllowPackageCleanup bool
+	// AllowPackagePurge lets that removal also delete the packages' configuration files; it must be written as true.
+	AllowPackagePurge bool
+	// AllowHooks lets patch runs execute the root-owned hook scripts.
+	AllowHooks bool
+	// HooksRemoteManaged lets the server change AllowHooks remotely.
+	HooksRemoteManaged bool
 	// RevocationURL is an HTTPS URL the helper polls for root-signed key bundles; empty disables it.
 	RevocationURL string
 	// Forced is set when the file could not be trusted or parsed and report-only was imposed.
 	Forced bool
+	// FromFile is set when a policy.yaml exists on the host, whether or not it could be trusted.
+	FromFile bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
-	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet bool
+	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet, PackagePurgeSet bool
 }
 
 // DefaultPolicy applies when policy.yaml is missing.
 func DefaultPolicy() Policy {
 	return Policy{
-		Mode:               ModeFull,
-		AllowCompliance:    true,
-		AllowRemediation:   true,
-		AllowVulnInventory: true,
+		Mode:                ModeFull,
+		AllowCompliance:     true,
+		AllowRemediation:    true,
+		AllowVulnInventory:  true,
+		AllowReboot:         true,
+		AllowPackageCleanup: true,
 	}
 }
 
@@ -62,6 +76,11 @@ allow_remediation: true
 allow_vuln_inventory: true
 allow_docker_socket: %t
 allow_remote_scap_fetch: false
+allow_reboot: true
+allow_package_cleanup: true
+allow_package_purge: false
+allow_hooks: false
+hooks_remote_managed: false
 `, runAsRoot, allowDockerSocket)
 }
 
@@ -71,19 +90,31 @@ func DefaultMacPolicyYAML() []byte {
 	return []byte("macos_mas_drop_root: true\nmacos_appstore_install: true\n")
 }
 
+// ReportOnlyPolicy is the policy imposed when the policy file cannot be trusted.
+func ReportOnlyPolicy() Policy {
+	return reportOnlyPolicy()
+}
+
 func reportOnlyPolicy() Policy {
-	return Policy{Mode: ModeReportOnly, Forced: true}
+	return Policy{Mode: ModeReportOnly, Forced: true, FromFile: true}
 }
 
 // LoadPolicy reads path: missing gives the defaults, untrusted or unparseable gives report-only.
 func LoadPolicy(path string) (Policy, []string) {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		return reportOnlyPolicy(), []string{fmt.Sprintf("%s is a symlink; treating as report-only", path)}
-	}
-	f, err := os.Open(path)
+	before, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return DefaultPolicy(), nil
 	}
+	if err != nil {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("cannot stat %s (%v); treating as report-only", path, err)}
+	}
+	if before.Mode()&fs.ModeSymlink != 0 {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("%s is a symlink; treating as report-only", path)}
+	}
+	if !before.Mode().IsRegular() {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("%s is not a regular file; treating as report-only", path)}
+	}
+	f, err := openPolicyFile(path)
 	if err != nil {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("cannot open %s (%v); treating as report-only", path, err)}
 	}
@@ -92,8 +123,14 @@ func LoadPolicy(path string) (Policy, []string) {
 	if err != nil {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("cannot stat %s (%v); treating as report-only", path, err)}
 	}
+	if !os.SameFile(before, info) {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("%s was replaced while it was being read; treating as report-only", path)}
+	}
 	if why := untrustedPolicyFile(info); why != "" {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("%s %s; treating as report-only", path, why)}
+	}
+	if extraHardLinks(info) {
+		return reportOnlyPolicy(), []string{fmt.Sprintf("%s has more than one hard link; treating as report-only", path)}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 64<<10+1))
 	if err != nil {
@@ -136,7 +173,8 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				continue
 			}
 			p.RevocationURL = u
-		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "macos_appstore_install", "allow_vuln_inventory":
+		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "macos_appstore_install", "allow_vuln_inventory",
+			"allow_reboot", "allow_package_cleanup", "allow_package_purge", "allow_hooks", "hooks_remote_managed":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -158,11 +196,22 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.MacOSMasDropRoot = b
 			case "macos_appstore_install":
 				p.MacOSAppStoreInstall = b
+			case "allow_reboot":
+				p.AllowReboot, p.RebootSet = b, true
+			case "allow_package_cleanup":
+				p.AllowPackageCleanup, p.PackageCleanupSet = b, true
+			case "allow_package_purge":
+				p.AllowPackagePurge, p.PackagePurgeSet = b, true
+			case "allow_hooks":
+				p.AllowHooks = b
+			case "hooks_remote_managed":
+				p.HooksRemoteManaged = b
 			}
 		default:
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))
 		}
 	}
+	p.FromFile = true
 	return p, warnings
 }
 
@@ -177,6 +226,40 @@ func (p Policy) CheckVulnInventory() error {
 	return nil
 }
 
+// CheckCleanup returns why the policy refuses removing unused packages or cleaning the package cache, or nil.
+func (p Policy) CheckCleanup() error {
+	if p.Mode == ModeReportOnly {
+		return fmt.Errorf("host policy is %s in %s, so package cleanup was refused", p.Mode, PolicyPath)
+	}
+	if p.Mode == ModeSecurityOnly && !p.PackageCleanupSet {
+		return fmt.Errorf("host policy is security-only, so package cleanup needs allow_package_cleanup: true written in %s", PolicyPath)
+	}
+	if !p.AllowPackageCleanup {
+		return fmt.Errorf("host policy sets allow_package_cleanup: false in %s, so package cleanup was refused", PolicyPath)
+	}
+	return nil
+}
+
+// CheckPurge returns why the policy refuses deleting removed packages' configuration files, or nil.
+// Purge needs allow_package_purge: true written in the file in every mode, and package cleanup allowed.
+func (p Policy) CheckPurge() error {
+	if err := p.CheckCleanup(); err != nil {
+		return err
+	}
+	if !p.PackagePurgeSet || !p.AllowPackagePurge {
+		return fmt.Errorf("purge deletes configuration files, so it needs allow_package_purge: true written in %s", PolicyPath)
+	}
+	return nil
+}
+
+// CheckLocal is Check for an agent doing compliance work itself: requests are refused only when policy.yaml exists.
+func (p Policy) CheckLocal(req *Request) error {
+	if !p.FromFile {
+		return nil
+	}
+	return p.Check(req)
+}
+
 // Check returns why the policy refuses req, or nil.
 func (p Policy) Check(req *Request) error {
 	switch req.Op {
@@ -184,6 +267,11 @@ func (p Policy) Check(req *Request) error {
 		return nil
 	case OpVulnCollect:
 		return p.CheckVulnInventory()
+	case OpDockerRevoke:
+		if p.Check(&Request{Op: OpDockerGrant}) == nil {
+			return fmt.Errorf("host policy allows the Docker socket in %s, so %s was refused", PolicyPath, req.Op)
+		}
+		return nil
 	}
 	if p.Mode == ModeReportOnly && req.Mutating() {
 		return refused(req.Op, p)
@@ -225,8 +313,46 @@ func (p Policy) Check(req *Request) error {
 		return nil
 	case OpDockerGrant:
 		return explicit(p.DockerSocketSet, p.AllowDockerSocket, "allow_docker_socket")
+	case OpSystemReboot:
+		return explicit(p.RebootSet, p.AllowReboot, "allow_reboot")
 	}
 	return fmt.Errorf("op %q is not permitted", req.Op)
+}
+
+// Permissions is the effective host policy the agent reports to the server, which only displays it.
+type Permissions struct {
+	Mode                string `json:"mode"`
+	Privsep             bool   `json:"privsep"`
+	AllowReboot         bool   `json:"allow_reboot"`
+	AllowPackageCleanup bool   `json:"allow_package_cleanup"`
+	AllowPackagePurge   bool   `json:"allow_package_purge"`
+	AllowHooks          bool   `json:"allow_hooks"`
+	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
+	Forced              bool   `json:"forced"`
+	AllowCompliance     bool   `json:"allow_compliance"`
+	AllowDockerSocket   bool   `json:"allow_docker_socket"`
+	AllowVulnInventory  bool   `json:"allow_vuln_inventory"`
+}
+
+// Effective reports what the policy actually permits, after mode and explicit-key rules.
+func (p Policy) Effective(privsep bool) Permissions {
+	// Without the helper, compliance is enforced only when policy.yaml exists; the Docker socket key only governs the helper's grant.
+	complianceAllowed := !privsep && !p.FromFile || p.Check(&Request{Op: OpComplianceInstall}) == nil
+	dockerAllowed := !privsep || p.Check(&Request{Op: OpDockerGrant}) == nil
+	cleanup := p.CheckCleanup() == nil
+	return Permissions{
+		Mode:                p.Mode,
+		Privsep:             privsep,
+		AllowReboot:         p.Check(&Request{Op: OpSystemReboot}) == nil,
+		AllowPackageCleanup: cleanup,
+		AllowPackagePurge:   p.CheckPurge() == nil,
+		AllowHooks:          p.Mode != ModeReportOnly && p.AllowHooks,
+		HooksRemoteManaged:  p.HooksRemoteManaged,
+		Forced:              p.Forced,
+		AllowCompliance:     complianceAllowed,
+		AllowDockerSocket:   dockerAllowed,
+		AllowVulnInventory:  p.CheckVulnInventory() == nil,
+	}
 }
 
 // SecurityOnlySupported reports whether manager can restrict a patch run to security updates.

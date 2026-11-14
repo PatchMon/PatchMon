@@ -184,6 +184,116 @@ darwin_install_app() {
     [ -z "$DARWIN_APP_NOTE" ]
 }
 
+# One lstat, so the entry cannot be swapped between the type and owner checks
+owned_entry() {
+    _oe_ls=$(ls -ldn -- "$2" 2>/dev/null) || return 1
+    read -r _oe_mode _oe_links _oe_uid _oe_rest <<EOT
+$_oe_ls
+EOT
+    [ "$_oe_uid" = "$(id -u)" ] || return 1
+    case $1:$_oe_mode in
+        -:-*) [ "$_oe_links" = 1 ] ;;
+        d:d????-??-?*|dt:d????-??-?*|dt:d????????[tT]*|p:drwx------*) ;;
+        *) return 1 ;;
+    esac
+}
+
+refuse_symlink() {
+    if [ -L "$1" ]; then
+        error "$1 is a symlink; refusing to write through it. Remove it and run the installer again."
+    fi
+}
+
+DEFAULT_ROOT_POLICY='mode: full
+run_as_root: true
+allow_compliance: true
+allow_remediation: true
+allow_docker_socket: false
+allow_remote_scap_fetch: false
+allow_reboot: true
+allow_package_cleanup: true
+allow_package_purge: false
+allow_hooks: false
+hooks_remote_managed: false
+'
+
+policy_env_bool() {
+    case "$1" in
+        0) echo false ;;
+        1) echo true ;;
+    esac
+}
+
+# Writes PATCHMON_ALLOW_* overrides into policy.yaml. A missing file gets only those keys, so every other key keeps its default.
+apply_policy_env() {
+    _pe_reboot=$(policy_env_bool "${PATCHMON_ALLOW_REBOOT:-}")
+    _pe_cleanup=$(policy_env_bool "${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}")
+    _pe_purge=$(policy_env_bool "${PATCHMON_ALLOW_PACKAGE_PURGE:-}")
+    _pe_hooks=$(policy_env_bool "${PATCHMON_ALLOW_HOOKS:-}")
+    _pe_remote=$(policy_env_bool "${PATCHMON_HOOKS_REMOTE_MANAGED:-}")
+    _pe_docker=$(policy_env_bool "${PATCHMON_ALLOW_DOCKER:-}")
+    if [ -z "$_pe_reboot$_pe_cleanup$_pe_purge$_pe_hooks$_pe_remote$_pe_docker" ]; then
+        return 0
+    fi
+    _policy=/etc/patchmon/policy.yaml
+    refuse_symlink "$_policy"
+    if [ -e "$_policy" ] && ! owned_entry - "$_policy"; then
+        error "$_policy is not a regular file owned by root with a single link, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
+    fi
+    _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
+    _ptmp="$_pdir/policy.yaml"
+    {
+        if [ -e "$_policy" ]; then cat "$_policy"; fi
+    } | awk -v r="$_pe_reboot" -v c="$_pe_cleanup" -v p="$_pe_purge" -v h="$_pe_hooks" -v m="$_pe_remote" -v d="$_pe_docker" '
+        BEGIN {
+            n = split("allow_reboot allow_package_cleanup allow_package_purge allow_hooks hooks_remote_managed allow_docker_socket", keys, " ")
+            want["allow_reboot"] = r; want["allow_package_cleanup"] = c; want["allow_package_purge"] = p; want["allow_hooks"] = h
+            want["hooks_remote_managed"] = m; want["allow_docker_socket"] = d
+        }
+        {
+            line = $0
+            for (i = 1; i <= n; i++) {
+                k = keys[i]
+                if (want[k] == "" || index(line, k) == 0 || line ~ /^[ \t]*#/) continue
+                if (line ~ ("^[ \t]*" k "[ \t]*:") && !seen[k]) {
+                    match(line, /^[ \t]*/)
+                    line = substr(line, 1, RLENGTH) k ": " want[k]
+                    seen[k] = 1
+                    continue
+                }
+                if (line ~ ("^[ \t]*" k "([^A-Za-z0-9_]|$)") || line ~ ("^[ \t]*[\"\047]" k "[\"\047]") || line ~ /^[ \t]*\{/) {
+                    print "policy.yaml line " NR " sets " k " in a form the installer cannot change safely: " $0 > "/dev/stderr"
+                    bad = 1
+                    exit 3
+                }
+            }
+            print line
+        }
+        END {
+            if (bad) exit 3
+            for (i = 1; i <= n; i++) if (want[keys[i]] != "" && !seen[keys[i]]) print keys[i] ": " want[keys[i]]
+        }' > "$_ptmp" || { rm -f -- "$_ptmp"; rmdir -- "$_pdir" 2>/dev/null; error "Could not update $_policy. Fix the line named above by hand, then run the installer again."; }
+    chown 0:0 "$_ptmp"
+    chmod 644 "$_ptmp"
+    if ! mv -f -- "$_ptmp" /etc/patchmon/; then
+        rm -f -- "$_ptmp"
+        rmdir -- "$_pdir" 2>/dev/null || true
+        error "Could not replace $_policy. Remove it and run the installer again."
+    fi
+    rmdir -- "$_pdir"
+    info "Applied PATCHMON_ALLOW_* settings to $_policy"
+}
+
+for _pv in "PATCHMON_ALLOW_REBOOT=${PATCHMON_ALLOW_REBOOT:-}" "PATCHMON_ALLOW_PACKAGE_CLEANUP=${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}" \
+    "PATCHMON_ALLOW_PACKAGE_PURGE=${PATCHMON_ALLOW_PACKAGE_PURGE:-}" \
+    "PATCHMON_ALLOW_HOOKS=${PATCHMON_ALLOW_HOOKS:-}" "PATCHMON_HOOKS_REMOTE_MANAGED=${PATCHMON_HOOKS_REMOTE_MANAGED:-}" \
+    "PATCHMON_ALLOW_DOCKER=${PATCHMON_ALLOW_DOCKER:-}"; do
+    case "${_pv#*=}" in
+        ""|0|1) ;;
+        *) error "${_pv%%=*} must be 0 or 1" ;;
+    esac
+done
+
 install_darwin() {
     _label="net.patchmon.agent"
     _bin_dir="/usr/local/libexec/patchmon"
@@ -278,6 +388,7 @@ install_darwin() {
 
     info "Installing LaunchDaemon $_label..."
     "$_bin" service install || error "Failed to install the LaunchDaemon. Check: $_bin service status"
+    apply_policy_env
 
     _link="/usr/local/bin/patchmon-agent"
     if darwin_dir_is_secure /usr/local/bin && { [ ! -e "$_link" ] || [ -L "$_link" ]; }; then
@@ -447,20 +558,6 @@ cleanup_old_files() {
 
 # Run cleanup at start
 cleanup_old_files
-
-# One lstat, so the entry cannot be swapped between the type and owner checks
-owned_entry() {
-    _oe_ls=$(ls -ldn -- "$2" 2>/dev/null) || return 1
-    read -r _oe_mode _oe_links _oe_uid _oe_rest <<EOT
-$_oe_ls
-EOT
-    [ "$_oe_uid" = "$(id -u)" ] || return 1
-    case $1:$_oe_mode in
-        -:-*) [ "$_oe_links" = 1 ] ;;
-        d:d????-??-?*|dt:d????-??-?*|dt:d????????[tT]*|p:drwx------*) ;;
-        *) return 1 ;;
-    esac
-}
 
 # Never recursive: a directory left inside belongs to someone else and is kept. A live PID in the name keeps a directory only if it is under five minutes old and that process started before it.
 sweep_private_dirs() {
@@ -1052,12 +1149,6 @@ case "${PATCHMON_HOST_ID:-}" in
     *) HOST_ID_LINE="host_id: \"$PATCHMON_HOST_ID\"" ;;
 esac
 
-refuse_symlink() {
-    if [ -L "$1" ]; then
-        error "$1 is a symlink; refusing to write through it. Remove it and run the installer again."
-    fi
-}
-
 # Moves into the directory, so a link or directory planted at $1 is replaced or refused, never followed.
 install_file() {
     refuse_symlink "$1"
@@ -1200,6 +1291,7 @@ else
     error "Failed to validate API credentials or reach server"
 fi
 
+
 write_run_as_root_policy() {
     _policy=/etc/patchmon/policy.yaml
     refuse_symlink "$_policy"
@@ -1214,7 +1306,7 @@ write_run_as_root_policy() {
         cat "$_policy" > "$_ptmp"
         printf '\nrun_as_root: true\n' >> "$_ptmp"
     else
-        printf 'mode: full\nrun_as_root: true\nallow_compliance: true\nallow_remediation: true\nallow_docker_socket: false\n' > "$_ptmp"
+        printf '%s' "$DEFAULT_ROOT_POLICY" > "$_ptmp"
     fi
     chown 0:0 "$_ptmp"
     chmod 644 "$_ptmp"
@@ -1467,6 +1559,7 @@ EOF
     fi
 
     harden_agent systemd
+    apply_policy_env
     
     # Clean up old crontab entries if they exist (from previous installations)
     if crontab -l 2>/dev/null | grep -q "patchmon-agent"; then
@@ -1536,6 +1629,7 @@ EOF
     chmod +x /etc/init.d/patchmon-agent
 
     harden_agent openrc
+    apply_policy_env
     
     # Clean up old crontab entries if they exist (from previous installations)
     if crontab -l 2>/dev/null | grep -q "patchmon-agent"; then
@@ -1609,6 +1703,7 @@ load_rc_config $name
 run_rc_command "$1"
 EOF
     chmod +x "$RCD_SCRIPT"
+    apply_policy_env
     if command -v service >/dev/null 2>&1; then
         service patchmon_agent enable 2>/dev/null || true
         service patchmon_agent start
@@ -1636,6 +1731,8 @@ else
         info "Removed old crontab entries"
     fi
     
+    apply_policy_env
+
     # Add crontab entry to run the agent
     (crontab -l 2>/dev/null; echo "@reboot /usr/local/bin/patchmon-agent serve >/dev/null 2>&1") | crontab -
     info "Added crontab entry for PatchMon agent"

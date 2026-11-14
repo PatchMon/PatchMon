@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { useToast } from "../../contexts/ToastContext";
+import { patchRunsToast } from "../../utils/patchingApi";
 import { invalidateVulnData } from "../../utils/vulnApi";
 import {
 	actionPackageNames,
@@ -33,6 +34,10 @@ const PatchActionWizard = ({ target, onClose }) => {
 			return;
 		}
 		if (info?.deferred) return;
+		if (runs.some((r) => r.awaitingApproval)) {
+			const t = patchRunsToast(runs);
+			toast[t.type](t.message);
+		}
 		const immediate = runs.filter((r) => r.immediate);
 		if (mode === "patch" && immediate.length === 1) {
 			navigate(`/patching/runs/${immediate[0].runId}`);

@@ -54,17 +54,15 @@ type Options struct {
 	Version      string
 	GOOS         string
 	RunAsRootEnv bool
-	// DockerIntegration seeds allow_docker_socket when policy.yaml is written.
-	DockerIntegration bool
-	Logger            *logrus.Logger
-	MachineID         func() string
-	Run               func(name string, args ...string) error
-	Output            func(name string, args ...string) (string, error)
-	LookPath          func(string) (string, error)
-	Chown             func(f *os.File, uid, gid int) error
-	Restart           func(Init) error
-	LoadPolicy        func(path string) (privileged.Policy, []string)
-	WaitReady         func(Init) error
+	Logger       *logrus.Logger
+	MachineID    func() string
+	Run          func(name string, args ...string) error
+	Output       func(name string, args ...string) (string, error)
+	LookPath     func(string) (string, error)
+	Chown        func(f *os.File, uid, gid int) error
+	Restart      func(Init) error
+	LoadPolicy   func(path string) (privileged.Policy, []string)
+	WaitReady    func(Init) error
 }
 
 // Result reports what Run did.
@@ -165,8 +163,6 @@ func Run(o Options) (Result, error) {
 		}
 		return res, nil
 	}
-	_, statErr := os.Lstat(o.path(privileged.PolicyPath))
-	policyExisted := statErr == nil
 	pol, warnings := o.LoadPolicy(o.path(privileged.PolicyPath))
 	for _, w := range warnings {
 		log.Warn("harden: " + logutil.Sanitize(w))
@@ -179,11 +175,6 @@ func Run(o Options) (Result, error) {
 		res.Skipped = "run_as_root is true in " + privileged.PolicyPath
 		return res, nil
 	}
-	allowDocker := pol.AllowDockerSocket
-	if !policyExisted {
-		allowDocker = o.DockerIntegration
-	}
-
 	log.Info("harden: creating the patchmon system user")
 	uid, gid, err := o.ensureUser()
 	if err != nil {
@@ -195,6 +186,7 @@ func Run(o Options) (Result, error) {
 	if err := o.writePolicyIfMissing(false); err != nil {
 		return res, err
 	}
+	written, _ := o.LoadPolicy(o.path(privileged.PolicyPath))
 	log.Info("harden: applying file ownership and modes")
 	if err := o.applyLayout(uid, gid); err != nil {
 		return res, fmt.Errorf("applying file ownership: %w", err)
@@ -203,7 +195,7 @@ func Run(o Options) (Result, error) {
 	if err := o.installHelper(ini); err != nil {
 		return res, fmt.Errorf("installing the privileged helper: %w", err)
 	}
-	if allowDocker {
+	if written.AllowDockerSocket {
 		if _, err := GrantDocker(o); err != nil {
 			return res, fmt.Errorf("adding patchmon to the docker group: %w", err)
 		}
@@ -240,7 +232,7 @@ func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot, !runAsRoot && o.DockerIntegration), 0o644, 0, 0)
+	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot, false), 0o644, 0, 0)
 }
 
 type account struct {
@@ -766,6 +758,34 @@ func GrantDocker(o Options) (bool, error) {
 	return false, errors.New("neither usermod nor addgroup is available")
 }
 
+// RevokeDocker removes patchmon from the docker group when it is a member.
+func RevokeDocker(o Options) (bool, error) {
+	o.defaults()
+	g, ok := o.lookup("docker", true)
+	if !ok {
+		return false, nil
+	}
+	member := false
+	for _, m := range g.members {
+		if strings.TrimSpace(m) == privileged.User {
+			member = true
+		}
+	}
+	if !member {
+		return false, nil
+	}
+	if _, err := o.LookPath("gpasswd"); err == nil {
+		return true, o.Run("gpasswd", "-d", privileged.User, "docker")
+	}
+	if _, err := o.LookPath("delgroup"); err == nil {
+		return true, o.Run("delgroup", privileged.User, "docker")
+	}
+	if _, err := o.LookPath("deluser"); err == nil {
+		return true, o.Run("deluser", privileged.User, "docker")
+	}
+	return false, errors.New("none of gpasswd, delgroup or deluser is available")
+}
+
 // Marked reports whether a root-owned conversion marker exists.
 func Marked(o Options) bool {
 	info, err := os.Lstat(o.path(privileged.MarkerPath))
@@ -788,8 +808,8 @@ func Status(o Options) string {
 		fmt.Fprintf(&b, "patchmon user:   missing\n")
 	}
 	pol, warnings := o.LoadPolicy(o.path(privileged.PolicyPath))
-	fmt.Fprintf(&b, "Policy:          mode %s, run_as_root %t, allow_compliance %t, allow_remediation %t, allow_docker_socket %t\n",
-		pol.Mode, pol.RunAsRoot, pol.AllowCompliance, pol.AllowRemediation, pol.AllowDockerSocket)
+	fmt.Fprintf(&b, "Policy:          mode %s, run_as_root %t, allow_compliance %t, allow_remediation %t, allow_docker_socket %t, allow_reboot %t, allow_package_cleanup %t, allow_package_purge %t, allow_hooks %t, hooks_remote_managed %t\n",
+		pol.Mode, pol.RunAsRoot, pol.AllowCompliance, pol.AllowRemediation, pol.AllowDockerSocket, pol.AllowReboot, pol.AllowPackageCleanup, pol.AllowPackagePurge, pol.AllowHooks, pol.HooksRemoteManaged)
 	for _, w := range warnings {
 		fmt.Fprintf(&b, "  warning: %s\n", w)
 	}

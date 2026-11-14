@@ -1,0 +1,404 @@
+-- name: GetDefaultPolicy :one
+SELECT id, name FROM policies WHERE is_default;
+
+-- Keep the ORDER BY in step with VulnScanningEnabledForHosts.
+-- name: GetAssignedPolicyForHost :one
+SELECT p.id, p.name, pa.target_type,
+       COALESCE(g.id, '')::TEXT AS group_id,
+       COALESCE(g.name, '')::TEXT AS group_name
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+LEFT JOIN host_group_memberships m
+       ON pa.target_type = 'group' AND m.host_group_id = pa.target_id AND m.host_id = @host_id
+LEFT JOIN host_groups g ON g.id = m.host_group_id
+WHERE NOT p.is_default
+  AND ((pa.target_type = 'host' AND pa.target_id = @host_id) OR m.host_id IS NOT NULL)
+ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id, g.created_at, g.id
+LIMIT 1;
+
+-- name: GetPolicySettings :one
+SELECT id, name, is_default, settings FROM policies WHERE id = @id;
+
+-- name: GetHostPolicyOverride :one
+SELECT * FROM host_policy_overrides WHERE host_id = @host_id;
+
+-- name: GetHostAgentPermissions :one
+SELECT agent_permissions FROM hosts WHERE id = @id;
+
+-- A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
+-- name: VulnScanningEnabledForHosts :many
+WITH ids AS (SELECT DISTINCT unnest(@host_ids::TEXT[]) AS host_id),
+default_vuln AS (
+    SELECT CASE jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END AS enabled
+    FROM policies WHERE is_default
+)
+SELECT h.id AS host_id,
+       (NOT COALESCE(h.agent_permissions -> 'allow_vuln_inventory' = 'false'::JSONB, false)
+        AND COALESCE(CASE jsonb_typeof(o.settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (o.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END,
+                     CASE jsonb_typeof(w.settings -> 'integrations' -> 'vuln_scanning_enabled') WHEN 'boolean' THEN (w.settings -> 'integrations' -> 'vuln_scanning_enabled')::BOOLEAN END,
+                     (SELECT enabled FROM default_vuln),
+                     false))::BOOLEAN AS enabled
+FROM ids
+JOIN hosts h ON h.id = ids.host_id
+LEFT JOIN host_policy_overrides o ON o.host_id = h.id
+LEFT JOIN LATERAL (
+    SELECT p.settings
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true;
+
+-- name: ListUnacknowledgedPolicyUpgradeNotes :many
+SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL ORDER BY n.created_at, n.host_id;
+
+-- name: CountUnacknowledgedPolicyUpgradeNotes :one
+SELECT count(*) FROM policy_upgrade_notes WHERE acknowledged_at IS NULL;
+
+-- name: AcknowledgePolicyUpgradeNotes :execrows
+UPDATE policy_upgrade_notes SET acknowledged_at = CURRENT_TIMESTAMP
+WHERE acknowledged_at IS NULL AND id = ANY(@ids::TEXT[]);
+
+-- name: ListPolicies :many
+SELECT p.id, p.name, p.description, p.priority, p.is_default, p.settings, p.created_at, p.updated_at,
+       (SELECT count(*) FROM policy_assignments pa WHERE pa.policy_id = p.id)::INTEGER AS assignment_count
+FROM policies p
+ORDER BY p.is_default, p.priority, p.created_at, p.id;
+
+-- name: GetPolicy :one
+SELECT * FROM policies WHERE id = @id;
+
+-- name: GetPolicyForUpdate :one
+SELECT * FROM policies WHERE id = @id FOR UPDATE;
+
+-- name: NextPolicyPriority :one
+SELECT (COALESCE(MAX(priority), 0) + 10)::INTEGER FROM policies WHERE NOT is_default;
+
+-- name: InsertPolicy :exec
+INSERT INTO policies (id, name, description, priority, is_default, settings)
+VALUES (@id, @name, @description, @priority, false, @settings);
+
+-- name: UpdatePolicy :exec
+UPDATE policies SET name = @name, description = @description, priority = @priority, settings = @settings,
+       updated_at = CURRENT_TIMESTAMP
+WHERE id = @id;
+
+-- name: SetPolicyPriority :execrows
+UPDATE policies SET priority = @priority, updated_at = CURRENT_TIMESTAMP WHERE id = @id AND NOT is_default;
+
+-- name: DeletePolicy :execrows
+DELETE FROM policies WHERE id = @id AND NOT is_default;
+
+-- name: ListPolicyAssignments :many
+SELECT pa.id, pa.policy_id, pa.target_type, pa.target_id, pa.created_at,
+       COALESCE(g.name, h.friendly_name, '')::TEXT AS target_name
+FROM policy_assignments pa
+LEFT JOIN host_groups g ON pa.target_type = 'group' AND g.id = pa.target_id
+LEFT JOIN hosts h ON pa.target_type = 'host' AND h.id = pa.target_id
+WHERE pa.policy_id = @policy_id
+ORDER BY pa.target_type, target_name, pa.target_id;
+
+-- name: InsertPolicyAssignment :one
+INSERT INTO policy_assignments (policy_id, target_type, target_id)
+VALUES (@policy_id, @target_type, @target_id)
+ON CONFLICT (target_type, target_id, policy_id) DO UPDATE SET target_id = EXCLUDED.target_id
+RETURNING id, (xmax = 0)::BOOLEAN AS created;
+
+-- name: DeletePolicyAssignment :execrows
+DELETE FROM policy_assignments WHERE id = @id AND policy_id = @policy_id;
+
+-- name: GetPolicyAssignment :one
+SELECT * FROM policy_assignments WHERE id = @id AND policy_id = @policy_id;
+
+-- name: LockHostForPolicy :one
+SELECT EXISTS (SELECT 1 FROM hosts WHERE id = @id FOR KEY SHARE)::BOOLEAN;
+
+-- name: LockHostGroupForPolicy :one
+SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = @id FOR KEY SHARE)::BOOLEAN;
+
+-- name: HostExists :one
+SELECT EXISTS (SELECT 1 FROM hosts WHERE id = @id)::BOOLEAN;
+
+-- name: HostGroupExists :one
+SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = @id)::BOOLEAN;
+
+-- name: UpsertHostPolicyOverride :exec
+INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
+VALUES (@host_id, @settings, false, CURRENT_TIMESTAMP)
+ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP;
+
+-- name: DeleteHostPolicyOverride :execrows
+DELETE FROM host_policy_overrides WHERE host_id = @host_id;
+
+-- name: ListAllHostIDs :many
+SELECT id FROM hosts;
+
+-- An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
+-- name: ListHostIDsForPolicies :many
+SELECT h.id FROM hosts h
+WHERE h.id IN (
+    SELECT pa.target_id FROM policy_assignments pa
+    WHERE pa.target_type = 'host' AND pa.policy_id = ANY(@policy_ids::TEXT[])
+    UNION ALL
+    SELECT m.host_id FROM policy_assignments pa
+    JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+    WHERE pa.target_type = 'group' AND pa.policy_id = ANY(@policy_ids::TEXT[])
+);
+
+-- name: ListHostIDsInGroup :many
+SELECT host_id FROM host_group_memberships WHERE host_group_id = @host_group_id;
+
+-- Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListPolicyScheduleLayers :many
+SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status, h.os_type AS host_os_type, h.package_manager AS host_package_manager,
+       COALESCE(o.settings, '{}'::jsonb) AS override_settings,
+       COALESCE(w.id, '')::TEXT AS policy_id, COALESCE(w.name, '')::TEXT AS policy_name,
+       COALESCE(w.settings, '{}'::jsonb) AS policy_settings, COALESCE(w.target_type, '')::TEXT AS target_type,
+       (EXISTS (SELECT 1 FROM patch_runs pr WHERE pr.host_id = h.id
+                AND pr.status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval'))
+        OR EXISTS (SELECT 1 FROM host_reboots hr WHERE hr.host_id = h.id AND hr.status IN ('queued', 'sent', 'rebooting')))::BOOLEAN AS busy,
+       t.fingerprint AS trigger_fingerprint, t.attempts AS trigger_attempts, t.attempted_at AS trigger_attempted_at,
+       t.policy_id AS trigger_policy_id
+FROM hosts h
+LEFT JOIN host_policy_overrides o ON o.host_id = h.id
+LEFT JOIN policy_host_triggers t ON t.host_id = h.id
+LEFT JOIN LATERAL (
+    SELECT p.id, p.name, p.settings, pa.target_type
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE sqlc.narg(host_ids)::TEXT[] IS NULL OR h.id = ANY(sqlc.narg(host_ids)::TEXT[])
+ORDER BY h.id;
+
+-- name: GetDefaultPolicySettings :one
+SELECT id, name, settings FROM policies WHERE is_default;
+
+-- name: ListPolicyIDsWithRings :many
+SELECT DISTINCT policy_id FROM rollout_rings;
+
+-- name: ClaimPolicySchedulerLease :one
+INSERT INTO policy_scheduler_leases (name, holder, expires_at)
+VALUES (@name, @holder, CURRENT_TIMESTAMP + make_interval(secs => @ttl_seconds::FLOAT8))
+ON CONFLICT (name) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+WHERE policy_scheduler_leases.expires_at < CURRENT_TIMESTAMP
+RETURNING holder;
+
+-- name: ReleasePolicySchedulerLease :exec
+DELETE FROM policy_scheduler_leases WHERE name = @name AND holder = @holder;
+
+-- name: ListHostUpdateFingerprints :many
+SELECT host_id,
+       COUNT(*)::INTEGER AS updates,
+       COUNT(*) FILTER (WHERE is_security_update)::INTEGER AS security_updates,
+       md5(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id))::TEXT AS fingerprint,
+       md5(COALESCE(string_agg(package_id || '=' || COALESCE(available_version, ''), ',' ORDER BY package_id) FILTER (WHERE is_security_update), ''))::TEXT AS security_fingerprint
+FROM host_packages
+WHERE needs_update AND host_id = ANY(@host_ids::TEXT[])
+GROUP BY host_id;
+
+-- name: EnsurePolicyPatchBatch :exec
+INSERT INTO patch_batches (id, max_concurrent, stagger_seconds) VALUES (@id, @max_concurrent, @stagger_seconds)
+ON CONFLICT (id) DO UPDATE SET max_concurrent = EXCLUDED.max_concurrent, stagger_seconds = EXCLUDED.stagger_seconds;
+
+-- name: InsertPolicyFire :execrows
+INSERT INTO policy_fires (policy_id, fire_at, batch_id) VALUES (@policy_id, @fire_at, @batch_id) ON CONFLICT DO NOTHING;
+
+-- A claim older than stale_seconds (by the DB clock) whose run was never created was left by a sweep that died.
+-- name: ListPolicyFireCoveredHosts :many
+SELECT c.host_id FROM policy_fire_hosts c
+WHERE c.policy_id = @policy_id AND c.fire_at = @fire_at
+  AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
+       OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id));
+
+-- name: ClaimPolicyFireHost :execrows
+INSERT INTO policy_fire_hosts AS c (policy_id, fire_at, host_id, patch_run_id, claimed_at)
+VALUES (@policy_id, @fire_at, @host_id, @patch_run_id, LOCALTIMESTAMP)
+ON CONFLICT (policy_id, fire_at, host_id) DO UPDATE
+SET patch_run_id = EXCLUDED.patch_run_id, claimed_at = EXCLUDED.claimed_at, refusal = NULL
+WHERE c.refusal IS NULL AND c.claimed_at < LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
+  AND NOT EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id);
+
+-- Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.
+-- name: LockPolicyFireClaim :one
+SELECT host_id FROM policy_fire_hosts
+WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND patch_run_id = @patch_run_id
+FOR UPDATE;
+
+-- name: LockPolicyTriggerClaim :one
+SELECT host_id FROM policy_host_triggers WHERE host_id = @host_id AND patch_run_id = @patch_run_id FOR UPDATE;
+
+-- name: CountOpenBatchRuns :one
+SELECT count(*)::INTEGER FROM patch_runs
+WHERE batch_id = @batch_id AND status IN ('queued', 'scheduled', 'pending_validation', 'running', 'pending_approval');
+
+-- name: PolicyFireHasOtherRun :one
+SELECT EXISTS (
+    SELECT 1 FROM patch_runs
+    WHERE host_id = @host_id AND id <> @run_id AND validation_run_id IS NULL AND policy_snapshot ->> 'source' = 'policy'
+      AND policy_snapshot ->> 'policy_id' = @policy_id::TEXT AND policy_snapshot ->> 'fire_at' = @fire_at::TEXT
+)::BOOLEAN;
+
+-- name: ReleasePolicyFireHost :exec
+DELETE FROM policy_fire_hosts
+WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND patch_run_id = @patch_run_id;
+
+-- name: RefusePolicyFireHost :exec
+UPDATE policy_fire_hosts SET refusal = @refusal, patch_run_id = NULL
+WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND patch_run_id = @patch_run_id;
+
+-- Compare and swap: the claim only succeeds if the row is still what the sweep read.
+-- name: ClaimPolicyHostTrigger :execrows
+INSERT INTO policy_host_triggers AS t (host_id, policy_id, fingerprint, attempts, attempted_at, patch_run_id)
+VALUES (@host_id, @policy_id, @fingerprint, 1, @now, @patch_run_id)
+ON CONFLICT (host_id) DO UPDATE
+SET policy_id = EXCLUDED.policy_id,
+    attempts = CASE WHEN t.fingerprint = EXCLUDED.fingerprint AND t.policy_id = EXCLUDED.policy_id THEN t.attempts + 1 ELSE 1 END,
+    fingerprint = EXCLUDED.fingerprint, attempted_at = EXCLUDED.attempted_at,
+    patch_run_id = EXCLUDED.patch_run_id, refusal = NULL
+WHERE t.fingerprint IS NOT DISTINCT FROM sqlc.narg(seen_fingerprint)::TEXT
+  AND t.attempted_at IS NOT DISTINCT FROM sqlc.narg(seen_attempted_at)::TIMESTAMP;
+
+-- name: RestorePolicyHostTrigger :exec
+UPDATE policy_host_triggers
+SET policy_id = @policy_id, fingerprint = @fingerprint, attempts = @attempts, attempted_at = @attempted_at, patch_run_id = NULL, refusal = NULL
+WHERE host_id = @host_id AND patch_run_id = @claimed_run_id;
+
+-- name: DeletePolicyHostTrigger :exec
+DELETE FROM policy_host_triggers WHERE host_id = @host_id AND patch_run_id = @claimed_run_id;
+
+-- name: RefusePolicyHostTrigger :exec
+UPDATE policy_host_triggers SET refusal = @refusal, patch_run_id = NULL
+WHERE host_id = @host_id AND patch_run_id = @patch_run_id;
+
+-- The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
+-- name: GetGroupWinningPolicySettings :one
+SELECT p.id, p.name, p.settings
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+WHERE pa.target_type = 'group' AND pa.target_id = @host_group_id AND NOT p.is_default
+ORDER BY p.priority, p.created_at, p.id
+LIMIT 1;
+
+-- name: ListHostSecurityUpdateNames :many
+SELECT p.name FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = @host_id AND hp.needs_update AND hp.is_security_update
+ORDER BY p.name, p.id;
+
+-- The hosts a non-default policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListPolicyGovernedHosts :many
+WITH cand AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE h.id IN (
+        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = @policy_id::TEXT
+        UNION ALL
+        SELECT m.host_id FROM policy_assignments pa JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+        WHERE pa.target_type = 'group' AND pa.policy_id = @policy_id::TEXT)
+), won AS (
+    SELECT c.id, c.friendly_name, w.policy_id, w.target_type, w.group_name
+    FROM cand c
+    LEFT JOIN LATERAL (
+        SELECT x.policy_id, x.target_type, x.group_name FROM (
+            SELECT p.id AS policy_id, 'host'::TEXT AS target_type, ''::TEXT AS group_name, 0 AS kind,
+                   p.priority, p.created_at AS p_created, NULL::TIMESTAMP(3) AS g_created, NULL::TEXT AS g_id
+            FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+            WHERE pa.target_type = 'host' AND pa.target_id = c.id AND NOT p.is_default
+            UNION ALL
+            SELECT p.id, 'group', g.name, 1, p.priority, p.created_at, g.created_at, g.id
+            FROM host_group_memberships m
+            JOIN policy_assignments pa ON pa.target_type = 'group' AND pa.target_id = m.host_group_id
+            JOIN policies p ON p.id = pa.policy_id
+            JOIN host_groups g ON g.id = m.host_group_id
+            WHERE m.host_id = c.id AND NOT p.is_default
+        ) x
+        ORDER BY x.kind, x.priority, x.p_created, x.policy_id, x.g_created, x.g_id
+        LIMIT 1
+    ) w ON true
+)
+SELECT id, friendly_name, COALESCE(target_type, '')::TEXT AS via, COALESCE(group_name, '')::TEXT AS group_name
+FROM won WHERE policy_id = @policy_id::TEXT ORDER BY friendly_name, id LIMIT @lim OFFSET @off;
+
+-- name: CountPolicyGovernedHosts :one
+WITH cand AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE h.id IN (
+        SELECT pa.target_id FROM policy_assignments pa WHERE pa.target_type = 'host' AND pa.policy_id = @policy_id::TEXT
+        UNION ALL
+        SELECT m.host_id FROM policy_assignments pa JOIN host_group_memberships m ON m.host_group_id = pa.target_id
+        WHERE pa.target_type = 'group' AND pa.policy_id = @policy_id::TEXT)
+), won AS (
+    SELECT c.id, c.friendly_name, w.policy_id, w.target_type, w.group_name
+    FROM cand c
+    LEFT JOIN LATERAL (
+        SELECT x.policy_id, x.target_type, x.group_name FROM (
+            SELECT p.id AS policy_id, 'host'::TEXT AS target_type, ''::TEXT AS group_name, 0 AS kind,
+                   p.priority, p.created_at AS p_created, NULL::TIMESTAMP(3) AS g_created, NULL::TEXT AS g_id
+            FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+            WHERE pa.target_type = 'host' AND pa.target_id = c.id AND NOT p.is_default
+            UNION ALL
+            SELECT p.id, 'group', g.name, 1, p.priority, p.created_at, g.created_at, g.id
+            FROM host_group_memberships m
+            JOIN policy_assignments pa ON pa.target_type = 'group' AND pa.target_id = m.host_group_id
+            JOIN policies p ON p.id = pa.policy_id
+            JOIN host_groups g ON g.id = m.host_group_id
+            WHERE m.host_id = c.id AND NOT p.is_default
+        ) x
+        ORDER BY x.kind, x.priority, x.p_created, x.policy_id, x.g_created, x.g_id
+        LIMIT 1
+    ) w ON true
+), governed AS (SELECT id FROM won WHERE policy_id = @policy_id::TEXT)
+SELECT count(*)::INTEGER AS hosts,
+       count(pc.host_id)::INTEGER AS pending,
+       count(pc.apply_requested_at)::INTEGER AS requested
+FROM governed LEFT JOIN host_pending_config pc ON pc.host_id = governed.id;
+
+-- The hosts no non-default policy reaches, which the default policy governs.
+-- name: ListDefaultPolicyGovernedHosts :many
+WITH governed AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE NOT EXISTS (
+        SELECT 1 FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+        WHERE pa.target_type = 'host' AND pa.target_id = h.id AND NOT p.is_default)
+    AND NOT EXISTS (
+        SELECT 1 FROM host_group_memberships m
+        JOIN policy_assignments pa ON pa.target_type = 'group' AND pa.target_id = m.host_group_id
+        JOIN policies p ON p.id = pa.policy_id
+        WHERE m.host_id = h.id AND NOT p.is_default)
+)
+SELECT id, friendly_name FROM governed ORDER BY friendly_name, id LIMIT @lim OFFSET @off;
+
+-- name: CountDefaultPolicyGovernedHosts :one
+WITH governed AS (
+    SELECT h.id, h.friendly_name FROM hosts h
+    WHERE NOT EXISTS (
+        SELECT 1 FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+        WHERE pa.target_type = 'host' AND pa.target_id = h.id AND NOT p.is_default)
+    AND NOT EXISTS (
+        SELECT 1 FROM host_group_memberships m
+        JOIN policy_assignments pa ON pa.target_type = 'group' AND pa.target_id = m.host_group_id
+        JOIN policies p ON p.id = pa.policy_id
+        WHERE m.host_id = h.id AND NOT p.is_default)
+)
+SELECT count(*)::INTEGER AS hosts,
+       count(pc.host_id)::INTEGER AS pending,
+       count(pc.apply_requested_at)::INTEGER AS requested
+FROM governed LEFT JOIN host_pending_config pc ON pc.host_id = governed.id;
+
+-- name: ListHostPolicyOverrides :many
+SELECT o.host_id, h.friendly_name, o.updated_at, o.settings
+FROM host_policy_overrides o JOIN hosts h ON h.id = o.host_id
+ORDER BY h.friendly_name, o.host_id LIMIT @lim OFFSET @off;
+
+-- name: CountHostPolicyOverrides :one
+SELECT count(*)::INTEGER FROM host_policy_overrides;

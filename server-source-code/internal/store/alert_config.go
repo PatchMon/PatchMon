@@ -71,9 +71,12 @@ func (s *AlertConfigStore) GetAll(ctx context.Context) ([]AlertConfigWithUser, e
 	if err != nil {
 		return nil, err
 	}
-	out := make([]AlertConfigWithUser, len(rows))
-	for i, r := range rows {
-		out[i] = AlertConfigWithUser{
+	out := make([]AlertConfigWithUser, 0, len(rows))
+	for _, r := range rows {
+		if isRetiredAlertType(r.AlertType) {
+			continue
+		}
+		out = append(out, AlertConfigWithUser{
 			AlertConfig: models.AlertConfig{
 				ID:                    r.ID,
 				AlertType:             r.AlertType,
@@ -98,9 +101,13 @@ func (s *AlertConfigStore) GetAll(ctx context.Context) ([]AlertConfigWithUser, e
 				UpdatedAt:             pgTime(r.UpdatedAt),
 			},
 			AutoAssignUser: rowToUserRef(r.AutoAssignUserIDVal, r.AutoAssignUsername, r.AutoAssignEmail, r.AutoAssignFirstName, r.AutoAssignLastName),
-		}
+		})
 	}
 	return out, nil
+}
+
+func isRetiredAlertType(alertType string) bool {
+	return alertType == "rdp_session_started"
 }
 
 // GetByType returns config for an alert type.

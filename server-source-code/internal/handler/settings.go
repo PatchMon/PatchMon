@@ -35,6 +35,13 @@ type SettingsHandler struct {
 	// Per-context caches derived from the settings row, dropped on write.
 	evictors    []hostctx.HostEvictor
 	permissions *store.PermissionsStore
+	audit       *store.AuditLogsStore
+}
+
+// WithAudit records every environment setting change in the audit log.
+func (h *SettingsHandler) WithAudit(a *store.AuditLogsStore) *SettingsHandler {
+	h.audit = a
+	return h
 }
 
 // WithPermissions wires the role store used to stop default-role changes granting more than the caller holds.
@@ -477,7 +484,7 @@ func (h *SettingsHandler) GetEnvironmentConfig(w http.ResponseWriter, r *http.Re
 	if h.cfg.AdminMode {
 		filtered := make([]envVarMeta, 0, 1)
 		for _, v := range variables {
-			if v.Key == "TIMEZONE" {
+			if adminModeConfigKeys[v.Key] {
 				filtered = append(filtered, v)
 			}
 		}
@@ -550,6 +557,7 @@ func buildEnvironmentVariables(cfg *config.Config, resolved *config.ResolvedConf
 		{Category: "Server performance", Key: "COMPLIANCE_BODY_LIMIT", EffectiveValue: formatBytesEnv(resolved.ComplianceBodyLimitBytes), EffectiveSource: source(env("COMPLIANCE_BODY_LIMIT"), dbStr(s.ComplianceBodyLimit), "20mb"), EnvValue: env("COMPLIANCE_BODY_LIMIT"), DBValue: dbStr(s.ComplianceBodyLimit), DefaultValue: "20mb", Editable: true, Conflict: env("COMPLIANCE_BODY_LIMIT") != "" && s.ComplianceBodyLimit != nil, Description: "Max compliance scan result body size"},
 		{Category: "Server performance", Key: "AGENT_PING_BODY_LIMIT", EffectiveValue: formatBytesEnv(resolved.AgentPingBodyLimitBytes), EffectiveSource: source(env("AGENT_PING_BODY_LIMIT"), dbStr(s.AgentPingBodyLimit), "64kb"), EnvValue: env("AGENT_PING_BODY_LIMIT"), DBValue: dbStr(s.AgentPingBodyLimit), DefaultValue: "64kb", Editable: true, Conflict: env("AGENT_PING_BODY_LIMIT") != "" && s.AgentPingBodyLimit != nil, Description: "Max agent ping body size"},
 		{Category: "Server performance", Key: "DB_TRANSACTION_LONG_TIMEOUT", EffectiveValue: strconv.Itoa(resolved.DBTransactionLongTimeout), EffectiveSource: source(env("DB_TRANSACTION_LONG_TIMEOUT"), dbInt(s.DBTransactionLongTimeout), "60000"), EnvValue: env("DB_TRANSACTION_LONG_TIMEOUT"), DBValue: dbInt(s.DBTransactionLongTimeout), DefaultValue: "60000", Editable: true, Conflict: env("DB_TRANSACTION_LONG_TIMEOUT") != "" && s.DBTransactionLongTimeout != nil, Description: "Long transaction timeout (ms)"},
+		rebootsEnabledMeta(env("REBOOTS_ENABLED"), dbBool(s.RebootsEnabled), resolved.RebootsEnabled),
 		{Category: "Patching", Key: "PATCH_RUN_STALL_TIMEOUT_MIN", EffectiveValue: strconv.Itoa(resolved.PatchRunStallTimeoutMin), EffectiveSource: source(env("PATCH_RUN_STALL_TIMEOUT_MIN"), dbInt(s.PatchRunStallTimeoutMinutes), "30"), EnvValue: env("PATCH_RUN_STALL_TIMEOUT_MIN"), DBValue: dbInt(s.PatchRunStallTimeoutMinutes), DefaultValue: "30", Editable: true, Conflict: env("PATCH_RUN_STALL_TIMEOUT_MIN") != "" && s.PatchRunStallTimeoutMinutes != nil, Description: "Minutes before stuck running patches are auto-marked as timed_out. Min 5. Picked up on the next cleanup sweep (every 10 min)."},
 		{Category: "Reporting", Key: "AGENT_REPORTS_RETENTION_DAYS", EffectiveValue: strconv.Itoa(resolved.AgentReportsRetentionDays), EffectiveSource: source(env("AGENT_REPORTS_RETENTION_DAYS"), dbInt(s.AgentReportsRetentionDays), "30"), EnvValue: env("AGENT_REPORTS_RETENTION_DAYS"), DBValue: dbInt(s.AgentReportsRetentionDays), DefaultValue: "30", Editable: true, Conflict: env("AGENT_REPORTS_RETENTION_DAYS") != "" && s.AgentReportsRetentionDays != nil, Description: "Days to retain Agent Activity rows (ping, full, partial, docker, compliance) before the daily cleanup deletes them. Min 7, max 365. Picked up on the next cleanup sweep (02:00 daily)."},
 		{Category: "Authentication", Key: "JWT_EXPIRES_IN", EffectiveValue: config.EffectiveJWTExpiresIn(resolved.JwtExpiresIn), EffectiveSource: jwtExpiresInSource(resolved.JwtExpiresIn, env("JWT_EXPIRES_IN"), dbStr(s.JwtExpiresIn)), EnvValue: env("JWT_EXPIRES_IN"), DBValue: dbStr(s.JwtExpiresIn), DefaultValue: "1h", Editable: true, Conflict: env("JWT_EXPIRES_IN") != "" && s.JwtExpiresIn != nil && *s.JwtExpiresIn != "", Description: "JWT access token expiration (e.g. 1h, 30m)"},
@@ -652,7 +660,7 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		Error(w, http.StatusBadRequest, "Key required")
 		return
 	}
-	if h.cfg != nil && h.cfg.AdminMode && key != "TIMEZONE" {
+	if h.cfg != nil && h.cfg.AdminMode && !adminModeConfigKeys[key] {
 		Error(w, http.StatusForbidden, "Setting not available")
 		return
 	}
@@ -713,6 +721,12 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		return
 	}
 	h.invalidateContextCaches(r.Context())
+	if h.audit != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		if err := h.audit.Record(r.Context(), newAuditEntry(r, "environment_setting_changed", actor, "", true, map[string]any{"key": key, "value": req.Value})); err != nil {
+			slog.Warn("env config: audit write failed", "key", key, "error", err)
+		}
+	}
 	slog.Debug("env config update saved", "key", key, "settings_id", s.ID)
 	msg := "Saved. The new value is in effect."
 	if startupOnlyConfigKeys[key] {
@@ -720,6 +734,28 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 	}
 	JSON(w, http.StatusOK, map[string]string{"message": msg})
 }
+
+// rebootsEnabledMeta describes REBOOTS_ENABLED, which can only block: the source is the side that blocks.
+func rebootsEnabledMeta(envVal, dbVal string, effective bool) envVarMeta {
+	envBlocks := !config.EnvRebootsEnabled()
+	dbBlocks := dbVal == "false"
+	src, why := "default", "Reboots are allowed."
+	switch {
+	case envBlocks:
+		src, why = "env", "Reboots are blocked by REBOOTS_ENABLED in the server environment."
+	case dbBlocks:
+		src, why = "db", "Reboots are blocked by this setting."
+	case dbVal != "":
+		src = "db"
+	}
+	return envVarMeta{Category: "Patching", Key: "REBOOTS_ENABLED", EffectiveValue: boolStr(effective), EffectiveSource: src, EnvValue: envVal, DBValue: dbVal,
+		DefaultValue: "true", Editable: true, Conflict: envBlocks && dbVal != "",
+		Description: why + " Set to false to block every reboot PatchMon would send: manual, bulk, after a patch run and from policies. It can only block: false here or in the server environment wins over true anywhere else. Reboots already sent to an agent are not recalled."}
+}
+
+// adminModeConfigKeys are the settings a context admin may see and change under ADMIN_MODE. REBOOTS_ENABLED
+// is here because it can only block reboots in the admin's own context.
+var adminModeConfigKeys = map[string]bool{"TIMEZONE": true, "REBOOTS_ENABLED": true}
 
 // startupOnlyConfigKeys are wired into middleware or the logger when the process
 // boots, so a saved value sits unused until a restart. Everything else resolves

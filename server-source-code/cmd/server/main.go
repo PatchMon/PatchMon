@@ -22,6 +22,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/monitor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/redis"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
@@ -91,6 +92,7 @@ func main() {
 	slog := log.With("version", cfg.Version, "port", cfg.Port)
 
 	slog.Info("database connected")
+	database.LogPolicyUpgradeNotes(ctx, db, slog)
 
 	warnOidcSuperadminLockoutRisk(ctx, cfg, settingsStore, store.NewUsersStore(db), slog)
 	warnDBPoolUndersized(ctx, cfg, store.NewHostsStore(db), slog)
@@ -198,6 +200,44 @@ func main() {
 	}
 	warnIfSSGContentUnusable(cfg.SSGContentDir, slog)
 
+	schedDB := &hostctx.DBResolver{Default: db}
+	schedPatching := handler.NewPatchingHandler(store.NewPatchRunsStore(schedDB), store.NewPatchPoliciesStore(schedDB),
+		store.NewPatchPolicyAssignmentsStore(schedDB), store.NewPatchPolicyExclusionsStore(schedDB), store.NewHostsStore(schedDB),
+		store.NewSettingsStore(schedDB), cfg, queueClient, queueInspector, notifyEmit, slog)
+	rebootsCheck := handler.RebootsEnabledCheck(store.NewSettingsStore(schedDB))
+	rebootsEnabled := handler.RebootsEnabledFunc(store.NewSettingsStore(schedDB))
+	policySweep := func(ctx context.Context, d *database.DB, contextHost, onlyHost string) error {
+		res, err := policysched.Sweep(ctx, d, contextHost, onlyHost, policysched.Deps{
+			CreateRun: schedPatching.CreatePolicyRun, OrgTimezone: schedPatching.PolicySchedulerOrgTimezone, RebootsEnabled: rebootsEnabled, Log: slog,
+			HostOnline: func(apiID, contextHost string) bool {
+				return registry.IsConnected(apiID) && registry.Get(apiID).Scope == contextHost
+			},
+			HostConnectedAt: func(apiID, contextHost string) (time.Time, bool) {
+				info := registry.Get(apiID)
+				if info.Scope != contextHost || info.LastConnectedAt == nil {
+					return time.Time{}, false
+				}
+				return *info.LastConnectedAt, true
+			},
+			HostCapability: func(apiID, contextHost, capability string) bool {
+				info := registry.Get(apiID)
+				return info.Scope == contextHost && info.HasCapability(capability)
+			},
+			RolloutHalted: func(ctx context.Context, rolloutID, policyName, reason string) {
+				queue.EmitRolloutHalted(ctx, notifyEmit, d, contextHost, rolloutID, policyName, reason)
+			},
+		})
+		if res.Created > 0 || res.Failures > 0 {
+			slog.Info("policy scheduler", "context", contextHost, "fired", res.Fired, "created", res.Created, "skipped", res.Skipped, "failures", res.Failures)
+		}
+		return err
+	}
+	applyHosts := handler.NewHostsHandler(store.NewHostsStore(schedDB), store.NewHostGroupsStore(schedDB), store.NewSettingsStore(schedDB), queueClient, registry,
+		store.NewIntegrationStatusStore(&hostctx.RedisResolver{Default: rdb}), store.NewPendingConfigStore(schedDB), schedDB, notifyEmit).
+		WithQueueInspector(queueInspector).WithPolicies(store.NewPoliciesStore(schedDB)).WithAudit(store.NewAuditLogsStore(schedDB)).WithDefaultRedis(rdb)
+	if queueClient != nil {
+		applyHosts.WithApplyQueue(queueClient)
+	}
 	queueMux := queue.Mux(queue.MuxOpts{
 		Registry:                     registry,
 		DB:                           db,
@@ -214,6 +254,9 @@ func main() {
 		GetAgentReportsRetentionDays: getAgentReportsRetentionDays,
 		LicenseSweep:                 licSvc.Sweep,
 		LicenseRefresh:               licSvc.RefreshIfDue,
+		PolicySweep:                  policySweep,
+		PendingApply:                 applyHosts.RunPendingApply,
+		RebootsEnabled:               rebootsCheck,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
 			if err != nil || h == nil {
@@ -270,7 +313,7 @@ func main() {
 		}
 	}()
 
-	httpHandler, guacdProc := server.NewRouter(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
+	httpHandler := server.NewRouter(ctx, cfg, db, rdb, registry, queueClient, queueInspector, ctxRegistry, poolCache, redisCache, notifyEmit, slog, frontendFS, licSvc)
 
 	var memstatsCancel context.CancelFunc
 	if cfg.EnablePprof {
@@ -329,9 +372,6 @@ func main() {
 
 	if memstatsCancel != nil {
 		memstatsCancel()
-	}
-	if guacdProc != nil {
-		guacdProc.Stop()
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

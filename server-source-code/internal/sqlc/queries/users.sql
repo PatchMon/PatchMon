@@ -1,6 +1,12 @@
 -- name: GetUserByID :one
 SELECT * FROM users WHERE id = $1;
 
+-- name: GetUserByIDForUpdate :one
+SELECT * FROM users WHERE id = $1 FOR UPDATE;
+
+-- name: GetUserRoleForShare :one
+SELECT role, is_active FROM users WHERE id = $1 FOR SHARE;
+
 -- name: GetUserByUsername :one
 SELECT * FROM users WHERE LOWER(username) = LOWER($1);
 
@@ -93,12 +99,17 @@ INSERT INTO users (
     $9, $10, $11
 );
 
--- name: UpdateUser :exec
+-- name: UpdateUserAdminFields :one
 UPDATE users SET
-    username = $1, email = $2, role = $3, is_active = $4,
-    updated_at = $5, first_name = $6, last_name = $7,
-    theme_preference = $8, color_theme = $9
-WHERE id = $10;
+    username = COALESCE(sqlc.narg('username')::text, username),
+    email = COALESCE(sqlc.narg('email')::text, email),
+    first_name = COALESCE(sqlc.narg('first_name')::text, first_name),
+    last_name = COALESCE(sqlc.narg('last_name')::text, last_name),
+    role = COALESCE(sqlc.narg('role')::text, role),
+    is_active = COALESCE(sqlc.narg('is_active')::boolean, is_active),
+    updated_at = NOW()
+WHERE id = sqlc.arg('id')
+RETURNING *;
 
 -- name: UpdateUserOidcLink :exec
 UPDATE users SET
@@ -119,6 +130,22 @@ UPDATE users SET
     first_name = COALESCE($3, first_name), last_name = COALESCE($4, last_name),
     role = $5, updated_at = NOW()
 WHERE id = $6;
+
+-- name: UpdateUserOidcProfileKeepRole :exec
+UPDATE users SET
+    last_login = sqlc.arg('last_login'), avatar_url = COALESCE(sqlc.narg('avatar_url'), avatar_url),
+    first_name = COALESCE(sqlc.narg('first_name'), first_name), last_name = COALESCE(sqlc.narg('last_name'), last_name),
+    updated_at = NOW()
+WHERE id = sqlc.arg('id');
+
+-- name: UpdateUserProfile :execrows
+UPDATE users SET
+    username = COALESCE(sqlc.narg('username')::text, username),
+    email = COALESCE(sqlc.narg('email')::text, email),
+    first_name = CASE WHEN sqlc.arg('set_first_name')::boolean THEN sqlc.narg('first_name')::text ELSE first_name END,
+    last_name = CASE WHEN sqlc.arg('set_last_name')::boolean THEN sqlc.narg('last_name')::text ELSE last_name END,
+    updated_at = NOW()
+WHERE id = sqlc.arg('id') AND oidc_sub IS NULL AND oidc_provider IS NULL;
 
 -- name: UpdateUserPreferences :exec
 UPDATE users SET

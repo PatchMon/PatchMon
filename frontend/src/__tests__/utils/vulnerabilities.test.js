@@ -147,6 +147,12 @@ describe("vulnerability helpers", () => {
 		expect(skipReasonText("unsupported_os")).toBe(
 			"only Linux and macOS hosts are scanned",
 		);
+		expect(skipReasonText("policy_off")).toBe(
+			"CVE scanning is turned off in the host's policy",
+		);
+		expect(skipReasonText("policy_error")).toBe(
+			"could not check the host's policy, try again",
+		);
 		expect(skipReasonText("something_new")).toBe("something_new");
 	});
 

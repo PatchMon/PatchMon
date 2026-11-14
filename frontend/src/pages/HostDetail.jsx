@@ -27,6 +27,7 @@ import {
 	Package,
 	Play,
 	RefreshCw,
+	RotateCcw,
 	Send,
 	Server,
 	Shield,
@@ -51,11 +52,13 @@ import UpdateStatusBadge from "../components/docker/UpdateStatusBadge";
 import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import HostStatusPills from "../components/HostStatusPills";
+import ApplyPendingModal from "../components/host/ApplyPendingModal";
 import {
 	AgentVersionIndicators,
 	ConfigVersionValue,
 	HostIdentityBanners,
 } from "../components/host/HostIdentity";
+import HostPolicyTab from "../components/host/HostPolicyTab";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
@@ -66,7 +69,7 @@ import PageHeader, {
 import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
-import RdpViewer from "../components/RdpViewer";
+import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import SshTerminal from "../components/SshTerminal";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
 import EmphasisFrame from "../components/ui/EmphasisFrame";
@@ -92,20 +95,29 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
-import {
-	MSCP_FALLBACK_PROFILES,
-	MSCP_SCANNER_LABEL,
-} from "../utils/complianceProfiles";
+import { MSCP_FALLBACK_PROFILES } from "../utils/complianceProfiles";
 import { shortImageId } from "../utils/docker";
 import {
 	hostIsFreeBSD,
 	hostIsWindows,
 	showsSELinuxStatus,
 } from "../utils/hostPlatform";
+import { effectivePolicyQueryKey } from "../utils/hostPolicy";
 import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import { OSIcon } from "../utils/osIcons.jsx";
-import { patchingAPI } from "../utils/patchingApi";
+import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
+import {
+	APPLY_DELIVERY,
+	applyDeliveryToast,
+	pendingApplyState,
+	pendingConfigAPI,
+} from "../utils/pendingConfig";
 import { invalidateHostScope } from "../utils/queryScopes";
+import {
+	REBOOT_REASON_SHORT,
+	rebootAvailability,
+	rebootHostRecord,
+} from "../utils/rebootApi";
 import { getRemoteAccessTabs } from "../utils/remoteAccessTabs";
 import { ssgContentBehind } from "../utils/ssgVersion";
 import AgentActivityTab from "./hostdetail/AgentActivityTab";
@@ -187,8 +199,15 @@ const HostDetail = () => {
 	const location = useLocation();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts, canUseRemoteAccess, hasModule } = useAuth();
+	const {
+		canManageHosts,
+		canManagePolicies,
+		canRebootHosts,
+		canUseRemoteAccess,
+		hasModule,
+	} = useAuth();
 	const [showCredentialsModal, setShowCredentialsModal] = useState(false);
+	const [showRebootModal, setShowRebootModal] = useState(false);
 
 	// Get plaintext API key from navigation state (only available immediately after host creation)
 	const plaintextApiKey = location.state?.apiKey;
@@ -403,7 +422,6 @@ const HostDetail = () => {
 
 	const isWindowsHost = hostIsWindows(host);
 	const remoteAccessTabs = getRemoteAccessTabs({
-		isWindowsHost,
 		canUseRemoteAccess: canUseRemoteAccess(),
 	});
 	const isFreeBSDHost = hostIsFreeBSD(host);
@@ -540,11 +558,8 @@ const HostDetail = () => {
 			navigate(`/patching/runs/${immediate[0].runId}`);
 			return;
 		}
-		toast.success(
-			runs.length > 0
-				? "Patch queued. View progress in Patching."
-				: "Patch queued",
-		);
+		const t = patchRunsToast(runs);
+		toast[t.type](t.message);
 	};
 
 	// Fetch report mutation
@@ -586,6 +601,12 @@ const HostDetail = () => {
 				refetchIntegrations();
 				queryClient.invalidateQueries({
 					queryKey: ["compliance-setup-status", hostId],
+				});
+				queryClient.invalidateQueries({
+					queryKey: ["host-integration-status", hostId],
+				});
+				queryClient.invalidateQueries({
+					queryKey: effectivePolicyQueryKey(hostId),
 				});
 			}, 2000);
 			safeSetTimeout(
@@ -714,11 +735,7 @@ const HostDetail = () => {
 	});
 
 	// Fetch integration status
-	const {
-		data: integrationsData,
-		isLoading: isLoadingIntegrations,
-		refetch: refetchIntegrations,
-	} = useQuery({
+	const { data: integrationsData, refetch: refetchIntegrations } = useQuery({
 		queryKey: ["host-integrations", hostId],
 		queryFn: () =>
 			adminHostsAPI.getIntegrations(hostId).then((res) => res.data),
@@ -1051,68 +1068,19 @@ const HostDetail = () => {
 		refetchIntegrations,
 	]);
 
-	// Toggle integration mutation
-	const toggleIntegrationMutation = useMutation({
-		mutationFn: ({ integrationName, enabled }) =>
-			adminHostsAPI
-				.toggleIntegration(hostId, integrationName, enabled)
-				.then((res) => res.data),
-		onSuccess: (data) => {
-			// Optimistically update the cache with the new state
-			queryClient.setQueryData(["host-integrations", hostId], (oldData) => {
-				if (!oldData) return oldData;
-				const updatedData = {
-					...oldData,
-					data: {
-						...oldData.data,
-						integrations: {
-							...oldData.data.integrations,
-							[data.data.integration]: data.data.enabled,
-						},
-					},
-				};
-				// Update compliance mode if compliance was toggled
-				if (data.data.integration === "compliance") {
-					updatedData.compliance_mode =
-						data.data.mode || (data.data.enabled ? "enabled" : "disabled");
-					updatedData.data.compliance_mode = updatedData.compliance_mode;
-				}
-				return updatedData;
-			});
-			// Also invalidate to ensure we get fresh data
-			queryClient.invalidateQueries({
-				queryKey: ["host-integrations", hostId],
-			});
-			// If compliance was just enabled/disabled, poll for setup status
-			if (data.data.integration === "compliance" && data.data.enabled) {
-				// Poll multiple times to catch status updates (installation takes ~4-10s)
-				const pollTimes = [500, 2000, 4000, 6000, 8000, 10000, 15000];
-				pollTimes.forEach((delay) => {
-					safeSetTimeout(() => refetchComplianceStatus(), delay);
-				});
-			}
-		},
-		onError: (error) => {
-			// On error, refetch to get the actual state
-			refetchIntegrations();
-			// Log error for debugging
-			console.error(
-				"Failed to toggle integration:",
-				error.response?.data?.error || error.message,
-			);
-		},
-	});
-
-	// Apply pending config mutation
 	const applyPendingConfigMutation = useMutation({
-		mutationFn: () =>
-			adminHostsAPI.applyPendingConfig(hostId).then((res) => res.data),
+		mutationFn: () => pendingConfigAPI.applyHost(hostId),
 		onSuccess: (data) => {
 			queryClient.invalidateQueries({
 				queryKey: ["host-integrations", hostId],
 			});
-			refetchIntegrations();
-			if (data?.scannerInstallQueued) {
+			queryClient.invalidateQueries({
+				queryKey: effectivePolicyQueryKey(hostId),
+			});
+			if (
+				data?.delivery !== APPLY_DELIVERY.QUEUED &&
+				data?.scannerInstallQueued
+			) {
 				setComplianceInstallJob({
 					status: "waiting",
 					progress: 0,
@@ -1120,79 +1088,16 @@ const HostDetail = () => {
 					install_events: [],
 					error: null,
 				});
-				toast.success(
-					"Configuration applied. OpenSCAP will be installed once the agent has restarted.",
-				);
-				return;
 			}
-			toast.success(
-				"Configuration applied. Agent will update config.yml and restart.",
-			);
+			const t = applyDeliveryToast(data);
+			toast[t.type](t.message);
 		},
 		onError: (error) => {
 			refetchIntegrations();
-			const msg =
-				error.response?.data?.error ||
-				error.response?.data?.message ||
-				error.message;
 			toast.error(
-				msg.includes("not connected")
-					? "Agent must be connected to apply configuration"
-					: `Failed to apply: ${msg}`,
-			);
-		},
-	});
-
-	// Set compliance mode mutation (three-state: disabled, on-demand, enabled)
-	const setComplianceModeMutation = useMutation({
-		mutationFn: (mode) =>
-			adminHostsAPI.setComplianceMode(hostId, mode).then((res) => res.data),
-		onSuccess: (data) => {
-			// Update the cache with the new state
-			queryClient.setQueryData(["host-integrations", hostId], (oldData) => {
-				if (!oldData) return oldData;
-				return {
-					...oldData,
-					compliance_mode: data.data.mode,
-					data: {
-						...oldData.data,
-						compliance_mode: data.data.mode,
-						integrations: {
-							...oldData.data.integrations,
-							compliance: data.data.mode !== "disabled",
-						},
-					},
-				};
-			});
-			// Also invalidate to ensure we get fresh data
-			queryClient.invalidateQueries({
-				queryKey: ["host-integrations", hostId],
-			});
-			// If compliance was just enabled, poll for setup status
-			if (data.data.mode === "enabled" || data.data.mode === "on-demand") {
-				const pollTimes = [500, 2000, 4000, 6000, 8000, 10000, 15000];
-				pollTimes.forEach((delay) => {
-					safeSetTimeout(() => refetchComplianceStatus(), delay);
-				});
-			}
-			if (
-				data.data.mode === "disabled" &&
-				installedComplianceTools.length > 0
-			) {
-				toast.warning(
-					`Compliance scanning disabled. ${compliance_tools_retained_text(
-						installedComplianceTools,
-					)}`,
-					10000,
-				);
-			}
-		},
-		onError: (error) => {
-			// On error, refetch to get the actual state
-			refetchIntegrations();
-			console.error(
-				"Failed to set compliance mode:",
-				error.response?.data?.error || error.message,
+				error.response?.data?.error ||
+					error.response?.data?.message ||
+					`Failed to apply: ${error.message}`,
 			);
 		},
 	});
@@ -1260,39 +1165,6 @@ const HostDetail = () => {
 		},
 	});
 
-	// Legacy: Toggle compliance on-demand-only mode mutation (kept for backward compatibility)
-	const _toggleComplianceOnDemandOnlyMutation = useMutation({
-		mutationFn: (onDemandOnly) =>
-			adminHostsAPI
-				.setComplianceOnDemandOnly(hostId, onDemandOnly)
-				.then((res) => res.data),
-		onSuccess: (data) => {
-			// Update the cache with the new state
-			queryClient.setQueryData(["host-integrations", hostId], (oldData) => {
-				if (!oldData) return oldData;
-				return {
-					...oldData,
-					compliance_on_demand_only: data.data.on_demand_only,
-					compliance_mode:
-						data.data.mode ||
-						(data.data.on_demand_only ? "on-demand" : "enabled"),
-				};
-			});
-			// Also invalidate to ensure we get fresh data
-			queryClient.invalidateQueries({
-				queryKey: ["host-integrations", hostId],
-			});
-		},
-		onError: (error) => {
-			// On error, refetch to get the actual state
-			refetchIntegrations();
-			console.error(
-				"Failed to toggle compliance on-demand-only:",
-				error.response?.data?.error || error.message,
-			);
-		},
-	});
-
 	const handleDeleteHost = async () => {
 		try {
 			await deleteHostMutation.mutateAsync(hostId);
@@ -1302,570 +1174,250 @@ const HostDetail = () => {
 		}
 	};
 
-	const renderIntegrationsPanel = () => (
-		<div className="space-y-4">
-			{/* Header with refresh button */}
-			<div className="flex items-center justify-between">
-				<div className="flex items-center gap-2">
-					{integrationRefreshMessage.text && (
-						<span
-							className={`text-sm ${integrationRefreshMessage.isError ? "text-red-600 dark:text-red-400" : "text-green-600 dark:text-green-400"}`}
-						>
-							{integrationRefreshMessage.text}
-						</span>
-					)}
-				</div>
-				<button
-					type="button"
-					onClick={() => refreshIntegrationStatusMutation.mutate()}
-					disabled={
-						refreshIntegrationStatusMutation.isPending || !wsStatus?.connected
-					}
-					title={
-						wsStatus?.connected
-							? "Refresh integration status from agent"
-							: "Agent is not connected"
-					}
-					className="inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 px-3 py-1.5 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-secondary-100 dark:bg-secondary-700 hover:bg-secondary-200 dark:hover:bg-secondary-600 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-				>
-					<RefreshCw
-						className={`h-4 w-4 ${refreshIntegrationStatusMutation.isPending ? "animate-spin" : ""}`}
-					/>
-					{refreshIntegrationStatusMutation.isPending
-						? "Refreshing..."
-						: "Refresh Status"}
-				</button>
-			</div>
-			{isLoadingIntegrations ? (
-				<div className="flex items-center justify-center h-32">
-					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
-				</div>
-			) : (
-				<div className="space-y-4">
-					{/* Pending configuration changes banner */}
-					{integrationsData?.pending_config_exists && (
-						<div className="rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-4">
-							<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
-								Pending configuration changes - use the Apply button at the top
-								to send to agent
-							</p>
-							{!wsStatus?.connected && (
-								<p className="text-xs text-warning-600 dark:text-warning-400 mt-2">
-									Agent must be connected to apply pending configuration changes
-								</p>
-							)}
-						</div>
-					)}
-					{isMacHost && (
-						<p className="text-xs text-secondary-500 dark:text-secondary-300">
-							App Store update lookup is on by default. To turn it off, set{" "}
-							<code className="font-mono">lookup_enabled: false</code> under{" "}
-							<code className="font-mono">app_store:</code> in
-							/etc/patchmon/config.yml on the Mac.
-						</p>
-					)}
-					<div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-						{/* Docker Integration */}
-						<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
-							<div className="flex items-start justify-between gap-4">
-								<div className="min-w-0 flex-1">
-									<div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2">
-										<Database className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-										<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
-											Docker
-										</h4>
-										{integrationsData?.data?.integrations?.docker ? (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-												Enabled
+	const renderPolicyPanel = () => (
+		<HostPolicyTab
+			hostId={hostId}
+			osType={host?.os_type}
+			integrationsData={integrationsData}
+			wsConnected={Boolean(wsStatus?.connected)}
+			editHref={`/policies?tab=overrides&host=${encodeURIComponent(hostId)}`}
+			canManageHosts={canManageHosts()}
+			canEditPolicies={canManagePolicies()}
+			onApply={() => setShowApplyConfigModal(true)}
+			onRefreshStatus={() => refreshIntegrationStatusMutation.mutate()}
+			refreshing={refreshIntegrationStatusMutation.isPending}
+			refreshMessage={integrationRefreshMessage}
+			complianceStatus={
+				<>
+					{integrationsData?.data?.integrations?.compliance &&
+						complianceSetupStatus?.status?.status !== "disabled" && (
+							<div className="p-3 rounded-lg border bg-secondary-100 dark:bg-secondary-800 border-secondary-300 dark:border-secondary-600">
+								{/* Installing State */}
+								{complianceSetupStatus?.status?.status === "installing" && (
+									<div className="space-y-2">
+										<div className="flex items-center gap-2">
+											<Loader2 className="h-4 w-4 animate-spin text-primary-600 dark:text-primary-400" />
+											<span className="text-sm font-medium text-primary-700 dark:text-primary-300">
+												Installing Compliance Tools
 											</span>
+										</div>
+										{complianceSetupStatus.status.install_events?.length > 0 ? (
+											<ul className="space-y-1 mt-1">
+												{complianceSetupStatus.status.install_events.map(
+													(evt) => (
+														<li
+															key={`${evt.message ?? ""}-${evt.status}-${evt.component ?? ""}`}
+															className="flex items-center gap-2 text-xs"
+														>
+															{evt.status === "done" && (
+																<CheckCircle2 className="h-3.5 w-3.5 text-green-500 dark:text-green-400 flex-shrink-0" />
+															)}
+															{evt.status === "in_progress" && (
+																<Loader2 className="h-3.5 w-3.5 text-blue-500 dark:text-blue-400 animate-spin flex-shrink-0" />
+															)}
+															{evt.status === "failed" && (
+																<AlertCircle className="h-3.5 w-3.5 text-red-500 dark:text-red-400 flex-shrink-0" />
+															)}
+															{evt.status === "skipped" && (
+																<SkipForward className="h-3.5 w-3.5 text-secondary-400 flex-shrink-0" />
+															)}
+															<span
+																className={
+																	evt.status === "done"
+																		? "text-green-700 dark:text-green-400"
+																		: evt.status === "in_progress"
+																			? "text-blue-700 dark:text-blue-400"
+																			: evt.status === "failed"
+																				? "text-red-700 dark:text-red-400"
+																				: "text-secondary-500 dark:text-white"
+																}
+															>
+																{evt.message}
+															</span>
+														</li>
+													),
+												)}
+											</ul>
 										) : (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-400">
-												Disabled
-											</span>
-										)}
-									</div>
-									<p className="text-xs text-secondary-600 dark:text-white">
-										Monitor Docker containers, images, volumes, and networks.
-										Collects real-time container status events.
-									</p>
-								</div>
-								<div className="flex-shrink-0">
-									<Toggle
-										size="sm"
-										checked={Boolean(
-											integrationsData?.data?.integrations?.docker,
-										)}
-										onChange={(enabled) =>
-											toggleIntegrationMutation.mutate({
-												integrationName: "docker",
-												enabled,
-											})
-										}
-										loading={toggleIntegrationMutation.isPending}
-										ariaLabel="Docker integration"
-									/>
-								</div>
-							</div>
-							{!wsStatus?.connected &&
-								integrationsData?.pending_config_exists && (
-									<p className="text-xs text-warning-600 dark:text-warning-400 mt-2">
-										Agent must be connected to apply pending configuration
-										changes
-									</p>
-								)}
-							{toggleIntegrationMutation.isPending && (
-								<p className="text-xs text-secondary-600 dark:text-white mt-2">
-									Updating integration...
-								</p>
-							)}
-						</div>
-
-						{/* Compliance Integration */}
-						<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
-							<div className="flex flex-col gap-4">
-								<div className="min-w-0 flex-1">
-									<div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2">
-										<Shield className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-										<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
-											Compliance Scanning
-										</h4>
-										{integrationsData?.data?.integrations?.compliance ? (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-												Enabled
-											</span>
-										) : (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-400">
-												Disabled
-											</span>
-										)}
-									</div>
-									<p className="text-xs text-secondary-600 dark:text-white mb-2">
-										{isMacHost
-											? "Run macOS security benchmark scans using NIST mSCP (CIS Level 1 and 2, NIST 800-53 and more). Results are report-only."
-											: "Run CIS benchmark compliance scans using OpenSCAP. Provides security posture assessment and remediation recommendations."}
-									</p>
-
-									{/* Setup Status Display - hide when compliance is off or status is "disabled" */}
-									{integrationsData?.data?.integrations?.compliance &&
-										complianceSetupStatus?.status?.status !== "disabled" && (
-											<div className="mt-3 p-3 rounded-lg border bg-secondary-100 dark:bg-secondary-800 border-secondary-300 dark:border-secondary-600">
-												{/* Installing State */}
-												{complianceSetupStatus?.status?.status ===
-													"installing" && (
-													<div className="space-y-2">
-														<div className="flex items-center gap-2">
-															<Loader2 className="h-4 w-4 animate-spin text-primary-600 dark:text-primary-400" />
-															<span className="text-sm font-medium text-primary-700 dark:text-primary-300">
-																Installing Compliance Tools
-															</span>
-														</div>
-														{complianceSetupStatus.status.install_events
-															?.length > 0 ? (
-															<ul className="space-y-1 mt-1">
-																{complianceSetupStatus.status.install_events.map(
-																	(evt) => (
-																		<li
-																			key={`${evt.message ?? ""}-${evt.status}-${evt.component ?? ""}`}
-																			className="flex items-center gap-2 text-xs"
-																		>
-																			{evt.status === "done" && (
-																				<CheckCircle2 className="h-3.5 w-3.5 text-green-500 dark:text-green-400 flex-shrink-0" />
-																			)}
-																			{evt.status === "in_progress" && (
-																				<Loader2 className="h-3.5 w-3.5 text-blue-500 dark:text-blue-400 animate-spin flex-shrink-0" />
-																			)}
-																			{evt.status === "failed" && (
-																				<AlertCircle className="h-3.5 w-3.5 text-red-500 dark:text-red-400 flex-shrink-0" />
-																			)}
-																			{evt.status === "skipped" && (
-																				<SkipForward className="h-3.5 w-3.5 text-secondary-400 flex-shrink-0" />
-																			)}
-																			<span
-																				className={
-																					evt.status === "done"
-																						? "text-green-700 dark:text-green-400"
-																						: evt.status === "in_progress"
-																							? "text-blue-700 dark:text-blue-400"
-																							: evt.status === "failed"
-																								? "text-red-700 dark:text-red-400"
-																								: "text-secondary-500 dark:text-white"
-																				}
-																			>
-																				{evt.message}
-																			</span>
-																		</li>
-																	),
-																)}
-															</ul>
-														) : (
-															<>
-																<div className="w-full bg-secondary-200 dark:bg-secondary-700 rounded-full h-1.5">
-																	<div
-																		className="bg-primary-600 h-1.5 rounded-full animate-pulse"
-																		style={{ width: "60%" }}
-																	/>
-																</div>
-																<p className="text-xs text-secondary-600 dark:text-white">
-																	{complianceSetupStatus.status.message ||
-																		"Installing OpenSCAP packages and security content..."}
-																</p>
-															</>
-														)}
-													</div>
-												)}
-
-												{/* Removing State */}
-												{complianceSetupStatus?.status?.status ===
-													"removing" && (
-													<div className="space-y-2">
-														<div className="flex items-center gap-2">
-															<RefreshCw className="h-4 w-4 animate-spin text-warning-600 dark:text-warning-400" />
-															<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
-																Removing Compliance Tools
-															</span>
-														</div>
-														<div className="w-full bg-secondary-200 dark:bg-secondary-700 rounded-full h-1.5">
-															<div
-																className="bg-warning-500 h-1.5 rounded-full animate-pulse"
-																style={{ width: "40%" }}
-															/>
-														</div>
-														<p className="text-xs text-secondary-600 dark:text-white">
-															{complianceSetupStatus.status.message ||
-																"Removing OpenSCAP packages..."}
-														</p>
-													</div>
-												)}
-
-												{/* Ready State */}
-												{complianceSetupStatus?.status?.status === "ready" && (
-													<div className="flex flex-wrap items-center gap-2">
-														<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-														<span className="text-sm font-medium text-green-700 dark:text-green-300">
-															Compliance Tools Ready
-														</span>
-														{complianceSetupStatus.status.components && (
-															<div className="flex flex-wrap gap-1 ml-2">
-																{Object.entries(
-																	complianceSetupStatus.status.components,
-																)
-																	.filter(
-																		([, status]) => status !== "unavailable",
-																	)
-																	.map(([name, _status]) => (
-																		<span
-																			key={name}
-																			className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
-																		>
-																			<CheckCircle2 className="h-3 w-3" />
-																			{name}
-																		</span>
-																	))}
-															</div>
-														)}
-													</div>
-												)}
-
-												{/* Partial State */}
-												{complianceSetupStatus?.status?.status ===
-													"partial" && (
-													<div className="space-y-2">
-														<div className="flex items-center gap-2">
-															<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400" />
-															<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
-																Partial Installation
-															</span>
-														</div>
-														<p className="text-xs text-secondary-600 dark:text-white">
-															{complianceSetupStatus.status.message ||
-																"Some components failed to install. Install OpenSCAP (and optionally Docker) on this host. See the Compliance Installation guide in the documentation."}
-														</p>
-														{complianceSetupStatus.status.components && (
-															<div className="flex flex-wrap gap-2">
-																{Object.entries(
-																	complianceSetupStatus.status.components,
-																)
-																	.filter(
-																		([, status]) => status !== "unavailable",
-																	)
-																	.map(([name, status]) => (
-																		<span
-																			key={name}
-																			className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
-																				status === "ready"
-																					? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
-																					: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
-																			}`}
-																		>
-																			{status === "ready" ? (
-																				<CheckCircle2 className="h-3 w-3" />
-																			) : (
-																				<AlertCircle className="h-3 w-3" />
-																			)}
-																			{name}
-																		</span>
-																	))}
-															</div>
-														)}
-													</div>
-												)}
-
-												{/* Error State */}
-												{complianceSetupStatus?.status?.status === "error" && (
-													<div className="space-y-2">
-														<div className="flex items-center gap-2">
-															<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
-															<span className="text-sm font-medium text-danger-700 dark:text-danger-300">
-																Installation Failed
-															</span>
-														</div>
-														<p className="text-xs text-danger-600 dark:text-danger-400">
-															{complianceSetupStatus?.status?.message ||
-																"Setup failed - check agent logs"}
-														</p>
-													</div>
-												)}
-
-												{/* Not ready / missing components: show actionable message */}
-												{complianceSetupStatus?.status?.status &&
-													![
-														"ready",
-														"installing",
-														"removing",
-														"partial",
-														"error",
-														"disabled",
-													].includes(complianceSetupStatus?.status?.status) && (
-														<div className="space-y-2">
-															<p className="text-sm text-secondary-700 dark:text-white">
-																Install OpenSCAP (and optionally Docker for
-																Docker Bench) on this host. Verify with{" "}
-																<code className="text-xs bg-secondary-200 dark:bg-secondary-700 px-1 rounded">
-																	oscap --version
-																</code>{" "}
-																and that SCAP content is present.
-															</p>
-															<p className="text-xs text-secondary-500 dark:text-white">
-																See the Compliance{" "}
-																<strong>Getting started</strong> or{" "}
-																<strong>Installation</strong> guide in the
-																documentation.
-															</p>
-														</div>
-													)}
-
-												{/* Fallback: Compliance enabled but no status in cache - assume ready */}
-												{!complianceSetupStatus?.status?.status &&
-													integrationsData?.data?.integrations?.compliance && (
-														<div className="flex items-center gap-2">
-															<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-															<span className="text-sm font-medium text-green-700 dark:text-green-300">
-																Compliance Tools Ready
-															</span>
-														</div>
-													)}
-											</div>
-										)}
-								</div>
-								<div className="w-full">
-									{/* Three-state compliance mode selector - small inline */}
-									{(() => {
-										const currentMode =
-											integrationsData?.data?.compliance_mode ||
-											integrationsData?.compliance_mode ||
-											(integrationsData?.data?.integrations?.compliance
-												? integrationsData?.data?.compliance_on_demand_only ||
-													integrationsData?.compliance_on_demand_only
-													? "on-demand"
-													: "enabled"
-												: "disabled");
-										const isDisabled =
-											setComplianceModeMutation.isPending ||
-											complianceSetupStatus?.status?.status === "installing" ||
-											complianceSetupStatus?.status?.status === "removing";
-
-										return (
-											<div className="flex gap-0.5 bg-secondary-100 dark:bg-secondary-800 rounded-md p-0.5">
-												<button
-													type="button"
-													onClick={() =>
-														setComplianceModeMutation.mutate("disabled")
-													}
-													disabled={isDisabled}
-													title={
-														isDisabled
-															? "Agent is not connected or operation in progress"
-															: "Disable compliance scanning"
-													}
-													className={`flex-1 min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
-														currentMode === "disabled"
-															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
-															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
-													} ${
-														isDisabled
-															? "opacity-50 cursor-not-allowed"
-															: "cursor-pointer"
-													}`}
-												>
-													Disabled
-												</button>
-												<button
-													type="button"
-													onClick={() =>
-														setComplianceModeMutation.mutate("on-demand")
-													}
-													disabled={isDisabled}
-													title={
-														isDisabled
-															? "Agent is not connected or operation in progress"
-															: "Enable compliance scanning (on-demand only - runs when triggered from UI)"
-													}
-													className={`flex-1 min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
-														currentMode === "on-demand"
-															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
-															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
-													} ${
-														isDisabled
-															? "opacity-50 cursor-not-allowed"
-															: "cursor-pointer"
-													}`}
-												>
-													On-Demand
-												</button>
-												<button
-													type="button"
-													onClick={() =>
-														setComplianceModeMutation.mutate("enabled")
-													}
-													disabled={isDisabled}
-													title={
-														isDisabled
-															? "Agent is not connected or operation in progress"
-															: "Enable compliance scanning with automatic scheduled scans"
-													}
-													className={`flex-1 min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
-														currentMode === "enabled"
-															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
-															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
-													} ${
-														isDisabled
-															? "opacity-50 cursor-not-allowed"
-															: "cursor-pointer"
-													}`}
-												>
-													Enabled
-												</button>
-											</div>
-										);
-									})()}
-								</div>
-							</div>
-							{!wsStatus?.connected && (
-								<p className="text-xs text-warning-600 dark:text-warning-400 mt-2">
-									Agent must be connected via WebSocket to change compliance
-									settings
-								</p>
-							)}
-							{/* Mode description */}
-							{(() => {
-								const currentMode =
-									integrationsData?.data?.compliance_mode ||
-									integrationsData?.compliance_mode ||
-									(integrationsData?.data?.integrations?.compliance
-										? integrationsData?.data?.compliance_on_demand_only ||
-											integrationsData?.compliance_on_demand_only
-											? "on-demand"
-											: "enabled"
-										: "disabled");
-								const modeDescriptions = {
-									disabled:
-										"Compliance scanning is disabled. No scans will run.",
-									"on-demand":
-										"Compliance scans only run when manually triggered from the UI, not during scheduled reports.",
-									enabled:
-										"Compliance scanning is enabled with automatic scheduled scans during regular reports.",
-								};
-								return (
-									<>
-										<p className="text-xs text-secondary-500 dark:text-white mt-2">
-											{modeDescriptions[currentMode] ||
-												modeDescriptions.disabled}
-										</p>
-										{currentMode === "disabled" &&
-											installedComplianceTools.length > 0 && (
-												<div className="mt-3 flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">
-													<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0 text-warning-600 dark:text-warning-400" />
-													<p className="text-xs text-warning-800 dark:text-warning-200">
-														{compliance_tools_retained_text(
-															installedComplianceTools,
-														)}
-													</p>
+											<>
+												<div className="w-full bg-secondary-200 dark:bg-secondary-700 rounded-full h-1.5">
+													<div
+														className="bg-primary-600 h-1.5 rounded-full animate-pulse"
+														style={{ width: "60%" }}
+													/>
 												</div>
-											)}
-									</>
-								);
-							})()}
+												<p className="text-xs text-secondary-600 dark:text-white">
+													{complianceSetupStatus.status.message ||
+														"Installing OpenSCAP packages and security content..."}
+												</p>
+											</>
+										)}
+									</div>
+								)}
 
-							{/* Individual scanner toggles */}
-							{integrationsData?.data?.integrations?.compliance && (
-								<div className="mt-3 pt-3 border-t border-secondary-200 dark:border-secondary-700 space-y-2">
-									<p className="text-xs font-medium text-secondary-600 dark:text-white">
-										Scanner Types
-									</p>
-									<Toggle
-										size="sm"
-										label={
-											isMacHost
-												? MSCP_SCANNER_LABEL
-												: "OpenSCAP (CIS Benchmarks)"
-										}
-										checked={
-											integrationsData?.data?.compliance_openscap_enabled ??
-											integrationsData?.compliance_openscap_enabled ??
-											true
-										}
-										onChange={(checked) => {
-											adminHostsAPI
-												.setComplianceScanners(hostId, {
-													openscap_enabled: checked,
-												})
-												.then(() => refetchIntegrations())
-												.catch(() => {});
-										}}
-									/>
-									{!isMacHost && (
-										<Toggle
-											size="sm"
-											label="Docker Bench"
-											description={
-												integrationsData?.data?.integrations?.docker
-													? undefined
-													: "Docker integration not enabled"
-											}
-											checked={
-												integrationsData?.data
-													?.compliance_docker_bench_enabled ??
-												integrationsData?.compliance_docker_bench_enabled ??
-												false
-											}
-											disabled={!integrationsData?.data?.integrations?.docker}
-											onChange={(checked) => {
-												adminHostsAPI
-													.setComplianceScanners(hostId, {
-														docker_bench_enabled: checked,
-													})
-													.then(() => refetchIntegrations())
-													.catch(() => {});
-											}}
-										/>
+								{/* Removing State */}
+								{complianceSetupStatus?.status?.status === "removing" && (
+									<div className="space-y-2">
+										<div className="flex items-center gap-2">
+											<RefreshCw className="h-4 w-4 animate-spin text-warning-600 dark:text-warning-400" />
+											<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
+												Removing Compliance Tools
+											</span>
+										</div>
+										<div className="w-full bg-secondary-200 dark:bg-secondary-700 rounded-full h-1.5">
+											<div
+												className="bg-warning-500 h-1.5 rounded-full animate-pulse"
+												style={{ width: "40%" }}
+											/>
+										</div>
+										<p className="text-xs text-secondary-600 dark:text-white">
+											{complianceSetupStatus.status.message ||
+												"Removing OpenSCAP packages..."}
+										</p>
+									</div>
+								)}
+
+								{/* Ready State */}
+								{complianceSetupStatus?.status?.status === "ready" && (
+									<div className="flex flex-wrap items-center gap-2">
+										<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
+										<span className="text-sm font-medium text-green-700 dark:text-green-300">
+											Compliance Tools Ready
+										</span>
+										{complianceSetupStatus.status.components && (
+											<div className="flex flex-wrap gap-1 ml-2">
+												{Object.entries(complianceSetupStatus.status.components)
+													.filter(([, status]) => status !== "unavailable")
+													.map(([name, _status]) => (
+														<span
+															key={name}
+															className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
+														>
+															<CheckCircle2 className="h-3 w-3" />
+															{name}
+														</span>
+													))}
+											</div>
+										)}
+									</div>
+								)}
+
+								{/* Partial State */}
+								{complianceSetupStatus?.status?.status === "partial" && (
+									<div className="space-y-2">
+										<div className="flex items-center gap-2">
+											<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400" />
+											<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
+												Partial Installation
+											</span>
+										</div>
+										<p className="text-xs text-secondary-600 dark:text-white">
+											{complianceSetupStatus.status.message ||
+												"Some components failed to install. Install OpenSCAP (and optionally Docker) on this host. See the Compliance Installation guide in the documentation."}
+										</p>
+										{complianceSetupStatus.status.components && (
+											<div className="flex flex-wrap gap-2">
+												{Object.entries(complianceSetupStatus.status.components)
+													.filter(([, status]) => status !== "unavailable")
+													.map(([name, status]) => (
+														<span
+															key={name}
+															className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
+																status === "ready"
+																	? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
+																	: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
+															}`}
+														>
+															{status === "ready" ? (
+																<CheckCircle2 className="h-3 w-3" />
+															) : (
+																<AlertCircle className="h-3 w-3" />
+															)}
+															{name}
+														</span>
+													))}
+											</div>
+										)}
+									</div>
+								)}
+
+								{/* Error State */}
+								{complianceSetupStatus?.status?.status === "error" && (
+									<div className="space-y-2">
+										<div className="flex items-center gap-2">
+											<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
+											<span className="text-sm font-medium text-danger-700 dark:text-danger-300">
+												Installation Failed
+											</span>
+										</div>
+										<p className="text-xs text-danger-600 dark:text-danger-400">
+											{complianceSetupStatus?.status?.message ||
+												"Setup failed - check agent logs"}
+										</p>
+									</div>
+								)}
+
+								{/* Not ready / missing components: show actionable message */}
+								{complianceSetupStatus?.status?.status &&
+									![
+										"ready",
+										"installing",
+										"removing",
+										"partial",
+										"error",
+										"disabled",
+									].includes(complianceSetupStatus?.status?.status) && (
+										<div className="space-y-2">
+											<p className="text-sm text-secondary-700 dark:text-white">
+												Install OpenSCAP (and optionally Docker for Docker
+												Bench) on this host. Verify with{" "}
+												<code className="text-xs bg-secondary-200 dark:bg-secondary-700 px-1 rounded">
+													oscap --version
+												</code>{" "}
+												and that SCAP content is present.
+											</p>
+											<p className="text-xs text-secondary-500 dark:text-white">
+												See the Compliance <strong>Getting started</strong> or{" "}
+												<strong>Installation</strong> guide in the
+												documentation.
+											</p>
+										</div>
 									)}
-								</div>
-							)}
-						</div>
-					</div>
-				</div>
-			)}
-		</div>
+
+								{/* Fallback: Compliance enabled but no status in cache - assume ready */}
+								{!complianceSetupStatus?.status?.status &&
+									integrationsData?.data?.integrations?.compliance && (
+										<div className="flex items-center gap-2">
+											<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
+											<span className="text-sm font-medium text-green-700 dark:text-green-300">
+												Compliance Tools Ready
+											</span>
+										</div>
+									)}
+							</div>
+						)}
+					{!integrationsData?.data?.integrations?.compliance &&
+						installedComplianceTools.length > 0 && (
+							<div className="flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">
+								<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0 text-warning-600 dark:text-warning-400" />
+								<p className="text-xs text-warning-800 dark:text-warning-200">
+									{compliance_tools_retained_text(installedComplianceTools)}
+								</p>
+							</div>
+						)}
+				</>
+			}
+			macNote={
+				isMacHost ? (
+					<p className="text-xs text-secondary-500 dark:text-secondary-300">
+						App Store update lookup is on by default. To turn it off, set{" "}
+						<code className="font-mono">lookup_enabled: false</code> under{" "}
+						<code className="font-mono">app_store:</code> in
+						/etc/patchmon/config.yml on the Mac.
+					</p>
+				) : null
+			}
+		/>
 	);
 
 	if (isLoading) {
@@ -1967,7 +1519,7 @@ const HostDetail = () => {
 		{ id: "system", label: "System" },
 		{ id: "activity", label: "Agent Activity" },
 		{ id: "notes", label: "Notes" },
-		{ id: "integrations", label: "Integrations" },
+		{ id: "policy", label: "Policy" },
 		settings?.alerts_enabled !== false && {
 			id: "reporting",
 			label: "Reporting",
@@ -1989,7 +1541,6 @@ const HostDetail = () => {
 			id: "terminal",
 			label: "Terminal",
 		},
-		remoteAccessTabs.rdp && { id: "rdp", label: moduleLabel("RDP", "rdp") },
 	].filter(Boolean);
 
 	const credentialsAction = host?.machine_id ? (
@@ -2017,6 +1568,25 @@ const HostDetail = () => {
 			className="text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300"
 		/>
 	);
+
+	const canReboot = canRebootHosts();
+	const rebootState = rebootAvailability(host, {
+		canReboot,
+		connected: wsStatus ? Boolean(wsStatus.connected) : undefined,
+	});
+	const rebootAction = (
+		<HeaderIconButton
+			icon={RotateCcw}
+			label={
+				rebootState.available
+					? "Reboot host"
+					: `Reboot host: ${REBOOT_REASON_SHORT[rebootState.reason] || "unavailable"}`
+			}
+			onClick={() => setShowRebootModal(true)}
+			className={rebootState.available ? "" : "opacity-50"}
+		/>
+	);
+	const applyState = pendingApplyState(integrationsData);
 
 	const liveUptime = formatLiveUptime(host.boot_time, tickNow);
 	const displayUptime = liveUptime || host.system_uptime || null;
@@ -2053,22 +1623,37 @@ const HostDetail = () => {
 								</Tooltip>
 							</EmphasisFrame>
 						)}
-						{integrationsData?.pending_config_exists && (
-							<button
-								type="button"
-								onClick={() => setShowApplyConfigModal(true)}
-								disabled={!wsStatus?.connected}
-								aria-label="Apply pending configuration to agent"
-								className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20 disabled:opacity-50 disabled:cursor-not-allowed"
-								title={
-									!wsStatus?.connected
-										? "Agent must be connected to apply changes"
-										: "Apply pending configuration to agent"
+						{applyState.pending && canManageHosts() && (
+							<Tooltip
+								content={
+									applyState.queued
+										? "Apply is queued until the agent next checks in. Click to review the pending changes."
+										: wsStatus?.connected
+											? "Apply pending configuration to agent"
+											: "The agent is offline. Apply queues the changes for its next check-in."
 								}
+								side="bottom"
 							>
-								<Send className="h-4 w-4" />
-								<span className="hidden lg:inline">Apply</span>
-							</button>
+								<button
+									type="button"
+									onClick={() => setShowApplyConfigModal(true)}
+									aria-label={
+										applyState.queued
+											? "Apply pending configuration (queued for next check-in)"
+											: "Apply pending configuration to agent"
+									}
+									className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20"
+								>
+									{applyState.queued ? (
+										<Clock className="h-4 w-4" />
+									) : (
+										<Send className="h-4 w-4" />
+									)}
+									<span className="hidden lg:inline">
+										{applyState.queued ? "Apply queued" : "Apply"}
+									</span>
+								</button>
+							</Tooltip>
 						)}
 						<HeaderIconButton
 							icon={Download}
@@ -2081,6 +1666,7 @@ const HostDetail = () => {
 							disabled={fetchReportMutation.isPending || !wsStatus?.connected}
 							spinning={fetchReportMutation.isPending}
 						/>
+						{rebootAction}
 						{isDesktop && credentialsAction}
 						<HeaderIconButton
 							icon={RefreshCw}
@@ -2110,6 +1696,10 @@ const HostDetail = () => {
 					wsStatus={wsStatus}
 					hostDownThresholdSeconds={hostDownThresholdSeconds}
 					updateIntervalMinutes={updateIntervalMinutes}
+					onRebootClick={() => setShowRebootModal(true)}
+					rebootUnavailableNote={
+						rebootState.available ? undefined : rebootState.message
+					}
 				/>
 				{host.awaiting_post_patch_report_run_id && (
 					<Link
@@ -2282,7 +1872,7 @@ const HostDetail = () => {
 
 								<div>
 									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Integrations
+										Policy
 									</p>
 									<button
 										type="button"
@@ -2294,7 +1884,7 @@ const HostDetail = () => {
 										}
 										className="inline-flex items-center min-h-[44px] text-sm text-primary-600 dark:text-primary-400 hover:underline"
 									>
-										Manage integrations
+										See the host's policy
 									</button>
 								</div>
 
@@ -2912,11 +2502,11 @@ const HostDetail = () => {
 					</div>
 
 					{/* Integrations Card */}
-					<div ref={mobileIntegrationsRef} className="card p-4 scroll-mt-20">
+					<div ref={mobileIntegrationsRef} className="scroll-mt-20">
 						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-							Integrations
+							Policy
 						</h3>
-						{renderIntegrationsPanel()}
+						{renderPolicyPanel()}
 					</div>
 
 					{/* Reporting Card */}
@@ -3188,14 +2778,14 @@ const HostDetail = () => {
 
 									<div>
 										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Integrations
+											Policy
 										</p>
 										<button
 											type="button"
-											onClick={() => handleTabChange("integrations")}
+											onClick={() => handleTabChange("policy")}
 											className="text-sm text-primary-600 dark:text-primary-400 hover:underline"
 										>
-											Manage in Integrations tab
+											See in Policy tab
 										</button>
 									</div>
 
@@ -3813,7 +3403,9 @@ const HostDetail = () => {
 							))}
 
 						{/* Agent Activity (merged Package Reports + Agent Queue) */}
-						{activeTab === "activity" && <AgentActivityTab hostId={hostId} />}
+						{activeTab === "activity" && (
+							<AgentActivityTab hostId={hostId} canReboot={canReboot} />
+						)}
 
 						{/* Terminal - Always mounted and open to preserve connection, hidden when not active. */}
 						{host && remoteAccessTabs.terminal && (
@@ -3826,18 +3418,6 @@ const HostDetail = () => {
 								/>
 							</div>
 						)}
-
-						{/* RDP - Windows hosts only. Gated by the rdp module. */}
-						{host && remoteAccessTabs.rdp && hasModule("rdp") && (
-							<div className={activeTab === "rdp" ? "" : "hidden"}>
-								<RdpViewer host={host} isOpen={activeTab === "rdp"} />
-							</div>
-						)}
-						{activeTab === "rdp" &&
-							remoteAccessTabs.rdp &&
-							!hasModule("rdp") && (
-								<UpgradeRequiredContent module="rdp" variant="inline" />
-							)}
 
 						{/* Notes */}
 						{activeTab === "notes" && (
@@ -3917,7 +3497,7 @@ const HostDetail = () => {
 						)}
 
 						{/* Integrations */}
-						{activeTab === "integrations" && renderIntegrationsPanel()}
+						{activeTab === "policy" && renderPolicyPanel()}
 
 						{/* Docker Tab */}
 						{activeTab === "docker" && (
@@ -4795,6 +4375,22 @@ const HostDetail = () => {
 							</div>
 						)}
 
+						{activeTab === "patching" && (
+							<div className="mt-6 flex flex-col gap-4">
+								<p className="text-sm text-secondary-600 dark:text-secondary-300">
+									Reboots of this host, with their status, who asked for them
+									and any error, are listed in{" "}
+									<Link
+										to="?tab=activity&type=reboot"
+										className="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 underline"
+									>
+										Agent Activity
+									</Link>
+									.
+								</p>
+							</div>
+						)}
+
 						{/* Compliance - same card styling as Agent queue tab */}
 						{activeTab === "compliance" && (
 							<div className="space-y-6">
@@ -5326,8 +4922,8 @@ const HostDetail = () => {
 								{!integrationsData?.data?.integrations?.compliance && (
 									<div className="card p-4">
 										<p className="text-sm text-secondary-500 dark:text-white mb-2">
-											Compliance is not enabled for this host. Enable it in the
-											Integrations tab.
+											Compliance is not enabled for this host. Turn it on in the
+											host's policy in Policies.
 										</p>
 										{installedComplianceTools.length > 0 && (
 											<div className="mb-3 flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">
@@ -5538,140 +5134,30 @@ const HostDetail = () => {
 				/>
 			)}
 
-			{/* Apply Pending Config Modal */}
-			{showApplyConfigModal && integrationsData?.pending_config_exists && (
-				<ModalPortal>
-					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden">
-							<div className="p-6">
-								<div className="flex items-start gap-4">
-									<div className="flex-shrink-0 w-10 h-10 rounded-full bg-warning-100 dark:bg-warning-900/30 flex items-center justify-center">
-										<Send className="h-5 w-5 text-warning-600 dark:text-warning-400" />
-									</div>
-									<div className="flex-1 min-w-0">
-										<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
-											Apply Pending Configuration
-										</h3>
-										<p className="mt-2 text-sm text-secondary-600 dark:text-white">
-											The following changes will be applied to the agent on{" "}
-											<strong>{host?.friendly_name || host?.hostname}</strong>:
-										</p>
-										<ul className="mt-3 space-y-1.5 text-sm text-secondary-700 dark:text-secondary-300">
-											{(() => {
-												const pending = integrationsData?.pending_config || {};
-												const hasComplianceMode = "compliance_mode" in pending;
-												// Order: Docker, Compliance, Compliance mode, OpenSCAP, Docker Bench
-												const order = [
-													"docker_enabled",
-													"compliance_enabled",
-													"compliance_mode",
-													"compliance_on_demand_only",
-													"compliance_openscap_enabled",
-													"compliance_docker_bench_enabled",
-												];
-												const entries = order
-													.filter((key) => {
-														if (!(key in pending)) return false;
-														// Skip redundant: compliance_enabled/compliance_on_demand_only when compliance_mode present
-														if (
-															hasComplianceMode &&
-															(key === "compliance_enabled" ||
-																key === "compliance_on_demand_only")
-														)
-															return false;
-														return true;
-													})
-													.map((key) => {
-														const val = pending[key];
-														const label =
-															key === "docker_enabled"
-																? "Docker monitoring"
-																: key === "compliance_enabled"
-																	? "Compliance scanning"
-																	: key === "compliance_mode"
-																		? "Compliance mode"
-																		: key === "compliance_on_demand_only"
-																			? "Compliance schedule"
-																			: key === "compliance_openscap_enabled"
-																				? "OpenSCAP"
-																				: key ===
-																						"compliance_docker_bench_enabled"
-																					? "Docker Bench"
-																					: key;
-														let displayVal;
-														if (key === "compliance_mode") {
-															displayVal =
-																val === "disabled"
-																	? "Disabled"
-																	: val === "on-demand"
-																		? "On-demand"
-																		: val === "enabled"
-																			? "Scheduled"
-																			: String(val);
-														} else if (key === "compliance_on_demand_only") {
-															displayVal = val ? "On-demand only" : "Scheduled";
-														} else if (typeof val === "boolean") {
-															displayVal = val ? "Enabled" : "Disabled";
-														} else {
-															displayVal = String(val);
-														}
-														return { key, label, displayVal };
-													});
-												return entries.map(({ key, label, displayVal }) => (
-													<li key={key} className="flex items-center gap-2">
-														<CheckCircle className="h-4 w-4 text-warning-500 flex-shrink-0" />
-														<span>
-															{label}: <strong>{displayVal}</strong>
-														</span>
-													</li>
-												));
-											})()}
-										</ul>
-										<p className="mt-4 text-sm text-secondary-600 dark:text-white border-t border-secondary-200 dark:border-secondary-600 pt-4">
-											When applied, the agent&apos;s <strong>config.yml</strong>{" "}
-											will be updated and the{" "}
-											<strong>service will restart</strong> on the host.
-										</p>
-									</div>
-								</div>
-							</div>
-							<div className="bg-secondary-50 dark:bg-secondary-700/50 px-6 py-4 flex flex-col sm:flex-row gap-3 sm:justify-end">
-								<button
-									type="button"
-									onClick={() => setShowApplyConfigModal(false)}
-									className="btn-outline"
-								>
-									Cancel
-								</button>
-								<button
-									type="button"
-									onClick={() => {
-										applyPendingConfigMutation.mutate(undefined, {
-											onSuccess: () => setShowApplyConfigModal(false),
-										});
-									}}
-									disabled={
-										applyPendingConfigMutation.isPending || !wsStatus?.connected
-									}
-									className="btn-warning gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									{applyPendingConfigMutation.isPending ? (
-										<>
-											<Loader2 className="h-4 w-4 animate-spin" />
-											Applying...
-										</>
-									) : (
-										<>
-											<Send className="h-4 w-4" />
-											Apply
-										</>
-									)}
-								</button>
-							</div>
-						</div>
-					</div>
-				</ModalPortal>
-			)}
+			<RebootHostsModal
+				isOpen={showRebootModal}
+				onClose={() => setShowRebootModal(false)}
+				hosts={[rebootHostRecord({ ...host, id: hostId })]}
+				canReboot={canReboot}
+				connected={wsStatus ? Boolean(wsStatus.connected) : undefined}
+			/>
+
+			<ApplyPendingModal
+				isOpen={
+					showApplyConfigModal && !!integrationsData?.pending_config_exists
+				}
+				onClose={() => setShowApplyConfigModal(false)}
+				hostName={host?.friendly_name || host?.hostname}
+				pendingConfig={integrationsData?.pending_config}
+				connected={Boolean(wsStatus?.connected)}
+				queued={applyState.queued}
+				isApplying={applyPendingConfigMutation.isPending}
+				onApply={() =>
+					applyPendingConfigMutation.mutate(undefined, {
+						onSuccess: () => setShowApplyConfigModal(false),
+					})
+				}
+			/>
 
 			{/* Auto-Update Confirmation Dialog */}
 			{autoUpdateDialog && (

@@ -829,7 +829,7 @@ WITH base_hosts AS (
         h.status, h.agent_version, h.auto_update, h.notes, h.api_id,
         h.needs_reboot, h.reboot_reason, h.system_uptime, h.boot_time, h.docker_enabled, h.compliance_enabled, h.compliance_on_demand_only,
         h.last_update,
-        h.config_version, h.reported_host_id, (h.reported_host_id IS NOT NULL AND h.reported_host_id <> h.id)::boolean AS host_id_mismatch, h.identity_conflict_at,
+        h.config_version, h.reported_host_id, (h.reported_host_id IS NOT NULL AND h.reported_host_id <> h.id)::boolean AS host_id_mismatch, h.identity_conflict_at, h.agent_permissions,
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' as ssg_version,
         COALESCE((
             SELECT MIN(hg.name)
@@ -897,7 +897,7 @@ hp_counts AS (
     GROUP BY hp.host_id
 ),
 enriched_hosts AS (
-    SELECT bh.id, bh.machine_id, bh.friendly_name, bh.hostname, bh.ip, bh.os_type, bh.os_version, bh.status, bh.agent_version, bh.auto_update, bh.notes, bh.api_id, bh.needs_reboot, bh.reboot_reason, bh.system_uptime, bh.boot_time, bh.docker_enabled, bh.compliance_enabled, bh.compliance_on_demand_only, bh.last_update, bh.config_version, bh.reported_host_id, bh.host_id_mismatch, bh.identity_conflict_at, bh.ssg_version, bh.first_group_name,
+    SELECT bh.id, bh.machine_id, bh.friendly_name, bh.hostname, bh.ip, bh.os_type, bh.os_version, bh.status, bh.agent_version, bh.auto_update, bh.notes, bh.api_id, bh.needs_reboot, bh.reboot_reason, bh.system_uptime, bh.boot_time, bh.docker_enabled, bh.compliance_enabled, bh.compliance_on_demand_only, bh.last_update, bh.config_version, bh.reported_host_id, bh.host_id_mismatch, bh.identity_conflict_at, bh.agent_permissions, bh.ssg_version, bh.first_group_name,
            COALESCE(hp.updates_count, 0)::int AS updates_count,
            COALESCE(hp.security_count, 0)::int AS security_updates_count,
            COALESCE(hp.total_count, 0)::int AS total_packages_count,
@@ -922,7 +922,7 @@ enriched_hosts AS (
     LEFT JOIN hp_counts hp ON hp.host_id = bh.id
 ),
 filtered_hosts AS (
-    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, ssg_version, first_group_name, updates_count, security_updates_count, total_packages_count, is_stale, effective_status, integrations_count, reporting_state, update_state
+    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions, ssg_version, first_group_name, updates_count, security_updates_count, total_packages_count, is_stale, effective_status, integrations_count, reporting_state, update_state
     FROM enriched_hosts
     WHERE (
         $10::text IS NULL
@@ -943,7 +943,7 @@ SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version,
     needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
     last_update, ssg_version, updates_count, security_updates_count, total_packages_count,
     reporting_state, update_state,
-    config_version, reported_host_id, host_id_mismatch, identity_conflict_at
+    config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions
 FROM filtered_hosts
 ORDER BY
     CASE WHEN $1::text = 'friendly_name'      AND $2::text = 'asc'  THEN friendly_name END ASC,
@@ -1057,6 +1057,7 @@ type GetHostsWithCountsRow struct {
 	ReportedHostID         *string            `json:"reported_host_id"`
 	HostIDMismatch         bool               `json:"host_id_mismatch"`
 	IdentityConflictAt     pgtype.Timestamp   `json:"identity_conflict_at"`
+	AgentPermissions       []byte             `json:"agent_permissions"`
 }
 
 // Paginated host list for the Hosts UI. Filtering and ordering happen
@@ -1136,6 +1137,7 @@ func (q *Queries) GetHostsWithCounts(ctx context.Context, arg GetHostsWithCounts
 			&i.ReportedHostID,
 			&i.HostIDMismatch,
 			&i.IdentityConflictAt,
+			&i.AgentPermissions,
 		); err != nil {
 			return nil, err
 		}
@@ -1153,7 +1155,7 @@ WITH base_hosts AS (
         h.status, h.agent_version, h.auto_update, h.notes, h.api_id,
         h.needs_reboot, h.reboot_reason, h.system_uptime, h.boot_time, h.docker_enabled, h.compliance_enabled, h.compliance_on_demand_only,
         h.last_update,
-        h.config_version, h.reported_host_id, (h.reported_host_id IS NOT NULL AND h.reported_host_id <> h.id)::boolean AS host_id_mismatch, h.identity_conflict_at,
+        h.config_version, h.reported_host_id, (h.reported_host_id IS NOT NULL AND h.reported_host_id <> h.id)::boolean AS host_id_mismatch, h.identity_conflict_at, h.agent_permissions,
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' as ssg_version,
         COALESCE((
             SELECT MIN(hg.name)
@@ -1224,7 +1226,7 @@ WITH base_hosts AS (
     )
 ),
 filtered_hosts AS (
-    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
+    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
     FROM base_hosts bh
     WHERE (
         $10::text IS NULL
@@ -1247,7 +1249,7 @@ filtered_hosts AS (
     AND ($30::boolean = false OR bh.is_stale = false)
 ),
 ordered_page AS (
-    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
+    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
     FROM filtered_hosts
     ORDER BY
         CASE WHEN $1::text = 'friendly_name'    AND $2::text = 'asc'  THEN friendly_name END ASC,
@@ -1291,7 +1293,7 @@ SELECT op.id, op.machine_id, op.friendly_name, op.hostname, op.ip, op.os_type, o
     op.status, op.agent_version, op.auto_update, op.notes, op.api_id,
     op.needs_reboot, op.reboot_reason, op.system_uptime, op.boot_time, op.docker_enabled, op.compliance_enabled, op.compliance_on_demand_only,
     op.last_update, op.ssg_version,
-    op.config_version, op.reported_host_id, op.host_id_mismatch, op.identity_conflict_at,
+    op.config_version, op.reported_host_id, op.host_id_mismatch, op.identity_conflict_at, op.agent_permissions,
     COALESCE(pc.updates_count, 0)::int AS updates_count,
     COALESCE(pc.security_count, 0)::int AS security_updates_count,
     COALESCE(pc.total_count, 0)::int AS total_packages_count,
@@ -1406,6 +1408,7 @@ type GetHostsWithPageCountsRow struct {
 	ReportedHostID         *string            `json:"reported_host_id"`
 	HostIDMismatch         bool               `json:"host_id_mismatch"`
 	IdentityConflictAt     pgtype.Timestamp   `json:"identity_conflict_at"`
+	AgentPermissions       []byte             `json:"agent_permissions"`
 	UpdatesCount           int32              `json:"updates_count"`
 	SecurityUpdatesCount   int32              `json:"security_updates_count"`
 	TotalPackagesCount     int32              `json:"total_packages_count"`
@@ -1484,6 +1487,7 @@ func (q *Queries) GetHostsWithPageCounts(ctx context.Context, arg GetHostsWithPa
 			&i.ReportedHostID,
 			&i.HostIDMismatch,
 			&i.IdentityConflictAt,
+			&i.AgentPermissions,
 			&i.UpdatesCount,
 			&i.SecurityUpdatesCount,
 			&i.TotalPackagesCount,
@@ -1604,7 +1608,7 @@ func (q *Queries) GetOSDistributionByTypeAndVersion(ctx context.Context) ([]GetO
 }
 
 const getRecentHosts = `-- name: GetRecentHosts :many
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform FROM hosts ORDER BY last_update DESC LIMIT $1
+SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at FROM hosts ORDER BY last_update DESC LIMIT $1
 `
 
 func (q *Queries) GetRecentHosts(ctx context.Context, limit int32) ([]Host, error) {
@@ -1682,6 +1686,10 @@ func (q *Queries) GetRecentHosts(ctx context.Context, limit int32) ([]Host, erro
 			&i.EnrolmentMachineID,
 			&i.InstallWarning,
 			&i.LicenseRefusedPlatform,
+			&i.AgentPermissions,
+			&i.AgentPermissionsUpdatedAt,
+			&i.VulnScanEnabledAt,
+			&i.IntegrationsReapplyAt,
 		); err != nil {
 			return nil, err
 		}

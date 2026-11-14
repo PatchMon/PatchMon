@@ -1,0 +1,161 @@
+package store
+
+import (
+	"context"
+	"errors"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/jackc/pgx/v5"
+)
+
+// PoliciesStore reads policies, their assignments and host overrides.
+type PoliciesStore struct {
+	db database.DBProvider
+}
+
+// NewPoliciesStore creates a policies store.
+func NewPoliciesStore(db database.DBProvider) *PoliciesStore {
+	return &PoliciesStore{db: db}
+}
+
+// DefaultPolicy returns the default policy, or nil when there is none.
+func (s *PoliciesStore) DefaultPolicy(ctx context.Context) (*db.GetDefaultPolicyRow, error) {
+	row, err := s.db.DB(ctx).Queries.GetDefaultPolicy(ctx)
+	return nilIfNoRows(&row, err)
+}
+
+// AssignedPolicyForHost returns the winning non-default policy assigned to the host or one of its groups, or nil.
+func (s *PoliciesStore) AssignedPolicyForHost(ctx context.Context, hostID string) (*db.GetAssignedPolicyForHostRow, error) {
+	row, err := s.db.DB(ctx).Queries.GetAssignedPolicyForHost(ctx, hostID)
+	return nilIfNoRows(&row, err)
+}
+
+// PolicySettings returns a policy with all of its sections, or nil when it does not exist.
+func (s *PoliciesStore) PolicySettings(ctx context.Context, policyID string) (*db.GetPolicySettingsRow, error) {
+	row, err := s.db.DB(ctx).Queries.GetPolicySettings(ctx, policyID)
+	return nilIfNoRows(&row, err)
+}
+
+// HostOverride returns the host's policy override, or nil when it has none.
+func (s *PoliciesStore) HostOverride(ctx context.Context, hostID string) (*db.HostPolicyOverride, error) {
+	row, err := s.db.DB(ctx).Queries.GetHostPolicyOverride(ctx, hostID)
+	return nilIfNoRows(&row, err)
+}
+
+// HostAgentPermissions returns the host's reported policy.yaml permissions and whether the host exists.
+func (s *PoliciesStore) HostAgentPermissions(ctx context.Context, hostID string) ([]byte, bool, error) {
+	perms, err := s.db.DB(ctx).Queries.GetHostAgentPermissions(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return perms, true, nil
+}
+
+// VulnScanningEnabledFor resolves CVE scanning for many hosts in one query; unknown hosts map to false.
+func (s *PoliciesStore) VulnScanningEnabledFor(ctx context.Context, hostIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(hostIDs))
+	for _, id := range hostIDs {
+		out[id] = false
+	}
+	if len(hostIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.DB(ctx).Queries.VulnScanningEnabledForHosts(ctx, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.HostID] = r.Enabled
+	}
+	return out, nil
+}
+
+// HostAwaitsVulnScan reports, for the host with apiID, its ID and OS and whether its CVE scanning was turned
+// on after its last accepted inventory (or it has none).
+func (s *PoliciesStore) HostAwaitsVulnScan(ctx context.Context, apiID string) (string, string, bool, error) {
+	row, err := s.db.DB(ctx).Queries.HostAwaitsVulnScan(ctx, apiID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	return row.ID, row.OsType, row.Awaiting, err
+}
+
+func nilIfNoRows[T any](row *T, err error) (*T, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+// UnacknowledgedUpgradeNotes lists the hosts whose policy changed on upgrade and that nobody has acknowledged yet.
+func (s *PoliciesStore) UnacknowledgedUpgradeNotes(ctx context.Context) ([]db.ListUnacknowledgedPolicyUpgradeNotesRow, error) {
+	return s.db.DB(ctx).Queries.ListUnacknowledgedPolicyUpgradeNotes(ctx)
+}
+
+// GovernedHosts is one page of the hosts a policy governs after resolution, with the totals the Apply bar shows.
+type GovernedHosts struct {
+	Hosts                     []db.ListPolicyGovernedHostsRow
+	Total, Pending, Requested int32
+}
+
+// PolicyGovernedHosts returns a page of the hosts p governs (for the default policy, every host no other
+// policy wins) and how many of them have pending config, and how many of those an Apply already covers.
+func (s *PoliciesStore) PolicyGovernedHosts(ctx context.Context, p *db.Policy, limit, offset int32) (*GovernedHosts, error) {
+	q := s.db.DB(ctx).Queries
+	out := &GovernedHosts{}
+	if p.IsDefault {
+		counts, err := q.CountDefaultPolicyGovernedHosts(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out.Total, out.Pending, out.Requested = counts.Hosts, counts.Pending, counts.Requested
+		if limit > 0 {
+			rows, err := q.ListDefaultPolicyGovernedHosts(ctx, db.ListDefaultPolicyGovernedHostsParams{Lim: limit, Off: offset})
+			if err != nil {
+				return nil, err
+			}
+			out.Hosts = make([]db.ListPolicyGovernedHostsRow, len(rows))
+			for i, r := range rows {
+				out.Hosts[i] = db.ListPolicyGovernedHostsRow{ID: r.ID, FriendlyName: r.FriendlyName}
+			}
+		}
+		return out, nil
+	}
+	counts, err := q.CountPolicyGovernedHosts(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	out.Total, out.Pending, out.Requested = counts.Hosts, counts.Pending, counts.Requested
+	if limit > 0 {
+		if out.Hosts, err = q.ListPolicyGovernedHosts(ctx, db.ListPolicyGovernedHostsParams{PolicyID: p.ID, Lim: limit, Off: offset}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// HostOverrides returns a page of the hosts that have an override, and how many there are.
+func (s *PoliciesStore) HostOverrides(ctx context.Context, limit, offset int32) ([]db.ListHostPolicyOverridesRow, int32, error) {
+	q := s.db.DB(ctx).Queries
+	n, err := q.CountHostPolicyOverrides(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := q.ListHostPolicyOverrides(ctx, db.ListHostPolicyOverridesParams{Lim: limit, Off: offset})
+	return rows, n, err
+}
+
+// AcknowledgeUpgradeNotes marks the given notes as seen and returns how many changed.
+func (s *PoliciesStore) AcknowledgeUpgradeNotes(ctx context.Context, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return s.db.DB(ctx).Queries.AcknowledgePolicyUpgradeNotes(ctx, ids)
+}

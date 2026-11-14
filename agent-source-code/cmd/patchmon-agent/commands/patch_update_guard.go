@@ -16,7 +16,53 @@ var (
 	agentUpdateDeferred bool
 	agentUpdating       bool
 	agentUpdater        = updateAgent
+
+	agentRestartDeferred bool
+	agentRestarter       = func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		restartViaHelper(ctx)
+	}
 )
+
+var rebootsPending = func() bool {
+	pending := false
+	pendingReboots.Range(func(_, _ any) bool {
+		pending = true
+		return false
+	})
+	return pending
+}
+
+// restartWhenIdle restarts the agent now, or defers it while a patch run, reboot or agent update is in
+// progress and reports true.
+func restartWhenIdle() (deferred bool) {
+	patchUpdateMu.Lock()
+	if activePatchRuns > 0 || agentUpdating || agentUpdateDeferred || rebootsPending() {
+		agentRestartDeferred = true
+		patchUpdateMu.Unlock()
+		logger.Info("Deferring the agent restart until the current patch run, reboot or update finishes")
+		return true
+	}
+	agentRestartDeferred = false
+	agentUpdating = true
+	patchUpdateMu.Unlock()
+	agentRestarter()
+	patchUpdateMu.Lock()
+	agentUpdating = false
+	patchUpdateMu.Unlock()
+	return false
+}
+
+// retryDeferredRestart runs a deferred restart once nothing blocks it any more.
+func retryDeferredRestart() {
+	patchUpdateMu.Lock()
+	pending := agentRestartDeferred
+	patchUpdateMu.Unlock()
+	if pending {
+		restartWhenIdle()
+	}
+}
 
 const msgAgentUpdating = "Agent update in progress, retry shortly"
 
@@ -39,7 +85,12 @@ func beginPatchRun() (end func(), ok bool) {
 			agentUpdateDeferred = false
 			agentUpdating = true
 		}
+		restart := !apply && activePatchRuns == 0 && agentRestartDeferred
 		patchUpdateMu.Unlock()
+		if restart {
+			logger.Info("Patch run finished, applying the deferred agent restart")
+			restartWhenIdle()
+		}
 		if apply {
 			logger.Info("Patch run finished, applying the deferred agent update")
 			if err := runAgentUpdate(); errors.Is(err, errUpdateSkipped) {

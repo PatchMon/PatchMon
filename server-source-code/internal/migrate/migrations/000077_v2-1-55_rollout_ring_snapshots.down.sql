@@ -1,0 +1,2 @@
+ALTER TABLE rollouts DROP COLUMN IF EXISTS ring_window_at;
+ALTER TABLE rollouts DROP COLUMN IF EXISTS rings;

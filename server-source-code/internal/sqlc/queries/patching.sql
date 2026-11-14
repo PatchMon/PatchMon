@@ -1,7 +1,7 @@
 -- patch_runs
 -- name: CreatePatchRun :exec
-INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW(), NOW());
+INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), NOW(), NOW());
 
 -- name: UpdatePatchRunValidated :exec
 -- Agent streams progress chunks during the run, then sends the final authoritative
@@ -24,6 +24,19 @@ UPDATE patch_runs SET scheduled_at = $2, updated_at = NOW() WHERE id = $1;
 
 -- name: SetPatchRunRebootRequired :exec
 UPDATE patch_runs SET reboot_required = $2, updated_at = NOW() WHERE id = $1;
+
+-- name: ResolvePatchRunPendingReboot :execrows
+UPDATE patch_runs SET reboot_required = sqlc.arg('reboot_required'), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND host_id = sqlc.arg('host_id') AND status = 'completed' AND NOT dry_run
+  AND reboot_policy = 'if_required' AND reboot_required IS NULL
+  AND completed_at > NOW() - INTERVAL '10 minutes'
+  AND completed_at <= NOW() - make_interval(secs => sqlc.arg('report_age_seconds')::float8);
+
+-- name: ExpirePatchRunPendingReboots :many
+UPDATE patch_runs SET reboot_required = false, updated_at = NOW()
+WHERE status = 'completed' AND NOT dry_run AND reboot_policy = 'if_required' AND reboot_required IS NULL
+  AND completed_at <= NOW() - INTERVAL '10 minutes'
+RETURNING id, host_id;
 
 -- name: UpdatePatchRunPackagesAffected :exec
 UPDATE patch_runs SET packages_affected = $2, updated_at = NOW() WHERE id = $1;
@@ -380,11 +393,43 @@ DELETE FROM patch_policy_exclusions WHERE patch_policy_id = $1 AND host_id = $2;
 
 -- name: MarkUndispatchedPatchRunsTimedOut :many
 -- Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
+-- A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,
+-- but only until it is older than batch_due_before, so a run for a host that never comes back still ends.
 UPDATE patch_runs
 SET status = 'timed_out', error_message = sqlc.narg('error_message'), completed_at = NOW(), updated_at = NOW()
-WHERE status IN ('scheduled', 'queued', 'pending_validation')
-  AND COALESCE(scheduled_at, created_at) < sqlc.arg('due_before')
+WHERE patch_runs.status IN ('scheduled', 'queued', 'pending_validation')
+  AND COALESCE(patch_runs.scheduled_at, patch_runs.created_at) < sqlc.arg('due_before')
+  AND (COALESCE(patch_runs.scheduled_at, patch_runs.created_at) < sqlc.arg('batch_due_before') OR NOT EXISTS (
+      SELECT 1 FROM patch_runs sib
+      WHERE patch_runs.batch_id IS NOT NULL AND sib.batch_id = patch_runs.batch_id AND sib.id <> patch_runs.id
+        AND ((sib.started_at IS NOT NULL AND sib.completed_at IS NULL) OR sib.completed_at >= sqlc.arg('due_before'))))
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
+
+-- name: MarkRunOptionsIgnored :exec
+UPDATE patch_runs
+SET policy_snapshot = COALESCE(policy_snapshot, '{}'::jsonb) || jsonb_build_object('run_options_ignored', sqlc.arg('reason')::text), updated_at = NOW()
+WHERE id = sqlc.arg('id');
+
+-- name: ClearRunOptionsIgnored :exec
+UPDATE patch_runs SET policy_snapshot = policy_snapshot - 'run_options_ignored'
+WHERE id = sqlc.arg('id') AND policy_snapshot ? 'run_options_ignored';
+
+-- name: CloseWindowForPatchRun :one
+-- Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
+UPDATE patch_runs
+SET status = 'timed_out', error_message = sqlc.arg('error_message'), completed_at = NOW(), updated_at = NOW()
+WHERE patch_runs.id = sqlc.arg('id') AND patch_runs.status IN ('queued', 'scheduled', 'pending_validation', 'pending_approval')
+  AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
+RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
+          (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
+
+-- name: CloseWindowForPatchRuns :many
+UPDATE patch_runs
+SET status = 'timed_out', error_message = sqlc.arg('error_message'), completed_at = NOW(), updated_at = NOW()
+WHERE patch_runs.status IN ('queued', 'scheduled', 'pending_validation', 'pending_approval')
+  AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
+RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
+          (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
 
 -- name: MarkPatchRunsTimedOut :many
 -- Stall sweep. The predicate is deliberately "no activity since", NOT "started
@@ -404,3 +449,45 @@ RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname,
 UPDATE patch_runs
 SET status = 'agent_disconnected', error_message = $1, completed_at = NOW(), updated_at = NOW()
 WHERE host_id = $2 AND status = 'running';
+
+-- name: CreatePatchBatch :exec
+INSERT INTO patch_batches (id, created_by_user_id, max_concurrent, stagger_seconds, reserved_slots, created_at)
+VALUES ($1, $2, $3, $4, $5, NOW());
+
+-- name: ReservePatchBatchSlots :one
+-- One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
+UPDATE patch_batches SET reserved_slots = reserved_slots + sqlc.arg('count')::int
+WHERE id = sqlc.arg('id')
+RETURNING (reserved_slots - sqlc.arg('count')::int)::int AS first_slot;
+
+-- name: PatchBatchHasOpenWork :one
+SELECT NOT EXISTS (SELECT 1 FROM patch_runs a WHERE a.batch_id = sqlc.arg('batch_id'))
+    OR EXISTS (SELECT 1 FROM patch_runs o WHERE o.batch_id = sqlc.arg('batch_id')
+        AND o.status IN ('scheduled', 'queued', 'pending_validation', 'running', 'pending_approval', 'validated', 'approved'))
+    OR EXISTS (SELECT 1 FROM host_reboots r JOIN patch_runs pr ON pr.id = r.patch_run_id
+        WHERE pr.batch_id = sqlc.arg('batch_id') AND r.status IN ('queued', 'sent', 'rebooting'))
+    OR EXISTS (SELECT 1 FROM patch_runs v WHERE v.batch_id = sqlc.arg('batch_id') AND v.status = 'completed'
+        AND NOT v.dry_run AND v.reboot_policy = 'if_required' AND v.reboot_required IS NULL);
+
+-- name: LockPatchBatch :one
+SELECT max_concurrent FROM patch_batches WHERE id = $1 FOR UPDATE;
+
+-- name: CountBatchDisruptions :one
+-- Running runs, batch hosts restarting from a post-patch reboot, and runs that just completed and whose
+-- reboot row is not written yet, so a sibling cannot take the slot in between.
+SELECT ((SELECT COUNT(*) FROM patch_runs pr WHERE pr.batch_id = sqlc.arg('batch_id') AND pr.status = 'running')
+     + (SELECT COUNT(DISTINCT r.host_id) FROM host_reboots r JOIN patch_runs pr ON pr.id = r.patch_run_id
+        WHERE pr.batch_id = sqlc.arg('batch_id') AND r.status IN ('queued', 'sent', 'rebooting'))
+     + (SELECT COUNT(*) FROM patch_runs pr
+        WHERE pr.batch_id = sqlc.arg('batch_id') AND pr.status = 'completed' AND NOT pr.dry_run
+          AND (pr.reboot_policy = 'always' OR (pr.reboot_policy = 'if_required' AND pr.reboot_required IS NOT FALSE))
+          AND pr.completed_at > NOW() - INTERVAL '10 minutes'
+          AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id)))::int AS disruptions;
+
+-- name: UndoPatchRunDispatch :execrows
+UPDATE patch_runs SET status = $2, updated_at = NOW()
+WHERE id = $1 AND status = 'running' AND started_at IS NULL;
+
+-- name: GetPatchBatch :one
+SELECT * FROM patch_batches WHERE id = $1;
+

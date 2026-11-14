@@ -4,7 +4,9 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -43,15 +45,20 @@ func IsSkipSSLVerifyEnvSet() bool {
 	return v == "true" || v == "1"
 }
 
+// idleConnTimeout drops an idle connection before the server's 60 second IdleTimeout can close it under a request.
+const idleConnTimeout = 30 * time.Second
+
 // New creates a new HTTP client
 func New(configMgr *config.Manager, logger *logrus.Logger) *Client {
 	client := resty.New()
 	client.SetTimeout(30 * time.Second)
 	client.SetRetryCount(3)
 	client.SetRetryWaitTime(2 * time.Second)
+	if t, err := client.Transport(); err == nil {
+		t.IdleConnTimeout = idleConnTimeout
+	}
 
-	// Configure Resty to use our logger
-	client.SetLogger(logger)
+	client.SetLogger(retryLogger{logger})
 
 	// Configure TLS based on skip_ssl_verify (config or PATCHMON_SKIP_SSL_VERIFY env)
 	cfg := configMgr.GetConfig()
@@ -464,6 +471,19 @@ func (c *Client) SendPatchFinal(ctx context.Context, patchRunID, stage, output, 
 	return c.postPatchJSON(ctx, url, body, "patch output")
 }
 
+// SendRebootStatus reports a reboot's progress: rebooting before the restart, or why it was refused or failed.
+func (c *Client) SendRebootStatus(ctx context.Context, rebootID, status, errorMessage string, bootTime *time.Time) error {
+	body := map[string]interface{}{"status": status}
+	if errorMessage != "" {
+		body["error"] = errorMessage
+	}
+	if bootTime != nil {
+		body["boot_time"] = bootTime.UTC().Format(time.RFC3339)
+	}
+	url := fmt.Sprintf("%s/api/%s/hosts/reboots/%s/status", c.config.PatchmonServer, c.config.APIVersion, rebootID)
+	return c.postPatchJSON(ctx, url, body, "reboot status")
+}
+
 // SendPatchRunItems reports per-update and per-app results for a patch run.
 func (c *Client) SendPatchRunItems(ctx context.Context, patchRunID string, items []models.PatchRunItem) error {
 	url := fmt.Sprintf("%s/api/%s/patching/runs/%s/items", c.config.PatchmonServer, c.config.APIVersion, patchRunID)
@@ -485,4 +505,20 @@ func (c *Client) postPatchJSON(ctx context.Context, url string, body interface{}
 		return fmt.Errorf("%s request failed with status %d: %s", what, resp.StatusCode(), truncateResponse(resp.String(), 200))
 	}
 	return nil
+}
+
+// retryLogger is Resty's logger. A first attempt that failed with EOF, the server closing a reused
+// connection, is retried at once, so it is logged at debug level instead of as a warning.
+type retryLogger struct{ *logrus.Logger }
+
+func (l retryLogger) Warnf(format string, v ...any) {
+	if format == "%v, Attempt %v" && len(v) == 2 {
+		attempt, _ := v[1].(int)
+		err, _ := v[0].(error)
+		if attempt == 1 && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+			l.Debugf(format, v...)
+			return
+		}
+	}
+	l.Logger.Warnf(format, v...)
 }

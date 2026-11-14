@@ -1,6 +1,7 @@
 import { Activity, Package, RotateCcw, Wifi, WifiOff } from "lucide-react";
 import { formatRelativeTime } from "../utils/api";
 import { deriveReportingState } from "../utils/hostStatus";
+import { withRebootHint } from "../utils/rebootApi";
 import Tooltip from "./ui/Tooltip";
 
 /**
@@ -38,7 +39,14 @@ const PILL_VARIANTS = {
 		"bg-secondary-100 text-secondary-700 dark:bg-secondary-700 dark:text-secondary-200",
 };
 
-const Pill = ({ variant = "neutral", icon: Icon, label, srLabel, tooltip }) => {
+const Pill = ({
+	variant = "neutral",
+	icon: Icon,
+	label,
+	srLabel,
+	tooltip,
+	onClick,
+}) => {
 	// Render as a span when there is no tooltip (purely visual badge), and as
 	// a button-shaped element when a tooltip is present so keyboard users can
 	// focus the pill and surface the explainer. Using <button type="button">
@@ -59,9 +67,14 @@ const Pill = ({ variant = "neutral", icon: Icon, label, srLabel, tooltip }) => {
 	const trigger = (
 		<button
 			type="button"
-			className={`${PILL_BASE} ${PILL_TAP_TARGET} ${PILL_VARIANTS[variant] || PILL_VARIANTS.neutral} cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
+			className={`${PILL_BASE} ${PILL_TAP_TARGET} ${PILL_VARIANTS[variant] || PILL_VARIANTS.neutral} ${onClick ? "cursor-pointer hover:brightness-95" : "cursor-help"} focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
 			aria-label={srLabel || label}
-			onClick={(e) => e.preventDefault()}
+			onClick={(e) => {
+				e.preventDefault();
+				if (!onClick) return;
+				e.stopPropagation();
+				onClick();
+			}}
 		>
 			{Icon ? (
 				<Icon className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
@@ -86,6 +99,8 @@ const HostStatusPills = ({
 	hostDownThresholdSeconds = 30,
 	updateIntervalMinutes = 60,
 	compact = false,
+	onRebootClick,
+	rebootUnavailableNote,
 }) => {
 	if (!host) return null;
 
@@ -218,16 +233,28 @@ const HostStatusPills = ({
 	);
 
 	// ---------- Reboot pill (only when needed) ----------
+	const rebootReason =
+		host.reboot_reason || "Host requires a reboot to apply pending updates.";
+	const rebootGreyed = Boolean(onRebootClick && rebootUnavailableNote);
 	const rebootPill = host.needs_reboot ? (
 		<Pill
 			key="reboot"
-			variant="warning"
+			variant={rebootGreyed ? "neutral" : "warning"}
 			icon={RotateCcw}
 			label={compact ? null : "Reboot pending"}
-			srLabel="Reboot pending"
-			tooltip={
-				host.reboot_reason || "Host requires a reboot to apply pending updates."
+			srLabel={
+				onRebootClick
+					? `Reboot pending: reboot ${host.friendly_name || "this host"}${rebootGreyed ? " (unavailable)" : ""}`
+					: "Reboot pending"
 			}
+			tooltip={
+				!onRebootClick
+					? rebootReason
+					: rebootGreyed
+						? `${rebootReason.trim().replace(/\.?$/, ".")} ${rebootUnavailableNote.trim().replace(/\.?$/, ".")} Click for details.`
+						: withRebootHint(rebootReason)
+			}
+			onClick={onRebootClick ? () => onRebootClick(host) : undefined}
 		/>
 	) : null;
 

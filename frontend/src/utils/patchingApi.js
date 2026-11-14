@@ -9,6 +9,37 @@ const DRY_RUN_TIMEOUT_MS = 30000;
 const DRY_RUN_RUNNING_CAP_MS = 25 * 60 * 1000;
 const DRY_RUN_MAX_FETCH_ERRORS = 3;
 
+export const FOUR_EYES_APPROVAL_REQUIRED = "approval_required";
+
+export const FOUR_EYES_WAITING_LABEL = "Waiting for approval by another user";
+
+export const awaitsSecondApprover = (response) =>
+	response?.four_eyes === FOUR_EYES_APPROVAL_REQUIRED;
+
+export const patchRunsToast = (runs = []) => {
+	const waiting = runs.filter((r) => r.awaitingApproval).length;
+	const queued = runs.length - waiting;
+	if (waiting === 0) {
+		return {
+			type: "success",
+			message:
+				runs.length > 0
+					? `Patch queued${runs.length > 1 ? ` on ${runs.length} hosts` : ""}. View progress in Patching.`
+					: "Patch queued",
+		};
+	}
+	if (queued === 0) {
+		return {
+			type: "info",
+			message: `${FOUR_EYES_WAITING_LABEL}: ${waiting === 1 ? "this host's policy needs" : `the policies of ${waiting} hosts need`} a second person to approve the run.`,
+		};
+	}
+	return {
+		type: "info",
+		message: `Patch queued on ${queued} ${queued === 1 ? "host" : "hosts"}. ${waiting} ${waiting === 1 ? "run is" : "runs are"} ${FOUR_EYES_WAITING_LABEL.toLowerCase()}.`,
+	};
+};
+
 export const STILL_RUNNING_MESSAGE =
 	"Validation is still running on the host. Check Runs & History for the result.";
 
@@ -124,6 +155,43 @@ export async function pollDryRunUntilDone(runId, { signal, onStatus } = {}) {
 	}
 }
 
+const rebootPolicyBody = (rebootPolicy) =>
+	rebootPolicy && rebootPolicy !== "never"
+		? { reboot_policy: rebootPolicy }
+		: {};
+
+export function buildTriggerBody(
+	patch_type,
+	package_name = null,
+	package_names = null,
+	opts = {},
+) {
+	return {
+		patch_type,
+		...(package_name ? { package_name } : {}),
+		...(Array.isArray(package_names) && package_names.length > 0
+			? { package_names }
+			: {}),
+		...(opts.dry_run ? { dry_run: true } : {}),
+		...(opts.pending_approval ? { pending_approval: true } : {}),
+		...(opts.schedule_override
+			? { schedule_override: opts.schedule_override }
+			: {}),
+		...(opts.windows_scope
+			? {
+					windows_scope: {
+						updates: !!opts.windows_scope.updates,
+						apps: !!opts.windows_scope.apps,
+					},
+				}
+			: {}),
+		...(opts.macos_scope
+			? { macos_scope: normaliseMacOSScope(opts.macos_scope) }
+			: {}),
+		...rebootPolicyBody(opts.reboot_policy),
+	};
+}
+
 export const patchingAPI = {
 	getDashboard: () => api.get("/patching/dashboard").then((res) => res.data),
 	getRuns: (params = {}) =>
@@ -140,35 +208,33 @@ export const patchingAPI = {
 		api
 			.post("/patching/trigger", {
 				host_id,
-				patch_type,
-				...(package_name ? { package_name } : {}),
-				...(Array.isArray(package_names) && package_names.length > 0
-					? { package_names }
-					: {}),
-				...(opts.dry_run ? { dry_run: true } : {}),
-				...(opts.pending_approval ? { pending_approval: true } : {}),
-				...(opts.schedule_override
-					? { schedule_override: opts.schedule_override }
-					: {}),
-				...(opts.windows_scope
-					? {
-							windows_scope: {
-								updates: !!opts.windows_scope.updates,
-								apps: !!opts.windows_scope.apps,
-							},
-						}
-					: {}),
-				...(opts.macos_scope
-					? { macos_scope: normaliseMacOSScope(opts.macos_scope) }
-					: {}),
+				...buildTriggerBody(patch_type, package_name, package_names, opts),
 			})
 			.then((res) => res.data),
+	triggerBulk: (host_ids, patch_type, package_names = null, opts = {}) =>
+		api
+			.post("/patching/trigger/bulk", {
+				host_ids,
+				...buildTriggerBody(patch_type, null, package_names, opts),
+				...(opts.max_concurrent ? { max_concurrent: opts.max_concurrent } : {}),
+				...(opts.stagger_seconds
+					? { stagger_seconds: opts.stagger_seconds }
+					: {}),
+				...(opts.batch_id ? { batch_id: opts.batch_id } : {}),
+			})
+			.then((res) => ({
+				batch_id: res.data?.batch_id,
+				batch: res.data?.batch || null,
+				created: res.data?.created || [],
+				skipped: res.data?.skipped || [],
+			})),
 	approveRun: (id, opts = {}) =>
 		api
 			.post(`/patching/runs/${id}/approve`, {
 				...(opts.schedule_override
 					? { schedule_override: opts.schedule_override }
 					: {}),
+				...(opts.reboot_policy ? { reboot_policy: opts.reboot_policy } : {}),
 			})
 			.then((res) => res.data),
 	retryValidation: (id) =>

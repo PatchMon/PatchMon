@@ -20,6 +20,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy/vulngate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
@@ -104,6 +105,13 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 			license.WriteRefusal(w, ref)
 			return
 		}
+	}
+	if status, msg := ingestGate(ctx, a.d.VulnScanGate, host.ID); status != 0 {
+		if status == http.StatusServiceUnavailable {
+			w.Header().Set("Retry-After", "60")
+		}
+		handler.Error(w, status, msg)
+		return
 	}
 	release, ok := acquireIngest(hostctx.TenantHostKey(ctx))
 	if !ok {
@@ -727,6 +735,37 @@ func unsupportedOS(osType string) bool {
 	return false
 }
 
+func ingestGate(ctx context.Context, gate vulngate.VulnScanGate, hostID string) (int, string) {
+	if gate == nil {
+		return 0, ""
+	}
+	on, err := gate.VulnScanningEnabled(ctx, hostID)
+	switch {
+	case err != nil:
+		return http.StatusServiceUnavailable, "Could not check this host's policy, try again later"
+	case !on:
+		return http.StatusForbidden, "CVE scanning is turned off in this host's policy"
+	}
+	return 0, ""
+}
+
+func scanGateReasons(ctx context.Context, gate vulngate.VulnScanGate, hostIDs []string) map[string]string {
+	out := make(map[string]string, len(hostIDs))
+	if gate == nil || len(hostIDs) == 0 {
+		return out
+	}
+	on, err := gate.VulnScanningEnabledFor(ctx, hostIDs)
+	for _, id := range hostIDs {
+		switch {
+		case err != nil:
+			out[id] = "policy_error"
+		case !on[id]:
+			out[id] = "policy_off"
+		}
+	}
+	return out
+}
+
 func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req struct {
@@ -754,12 +793,24 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 	skip := func(s db.ListVulnHostStatesRow, reason string) {
 		skipped = append(skipped, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason})
 	}
+	selected := make([]db.ListVulnHostStatesRow, 0, len(states))
 	for _, s := range states {
-		if !req.All && !want[s.HostID] {
-			continue
+		if req.All || want[s.HostID] {
+			selected = append(selected, s)
 		}
+	}
+	ids := make([]string, 0, len(selected))
+	for _, s := range selected {
+		ids = append(ids, s.HostID)
+	}
+	policySkip := scanGateReasons(ctx, a.d.VulnScanGate, ids)
+	for _, s := range selected {
 		if unsupportedOS(s.OsType) {
 			skip(s, "unsupported_os")
+			continue
+		}
+		if reason := policySkip[s.HostID]; reason != "" {
+			skip(s, reason)
 			continue
 		}
 		if hasHostLimit && !s.HasSlot && scanned >= int64(hostLimit) {

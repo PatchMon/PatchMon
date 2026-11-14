@@ -24,6 +24,7 @@ const ZypperLockWaitSeconds = "30"
 
 // Zypper exit codes from zypper's src/main.h.
 const (
+	ZypperExitSyntax        = 2
 	ZypperExitLocked        = 7
 	ZypperExitRebootNeeded  = 102
 	ZypperExitRestartNeeded = 103

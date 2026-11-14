@@ -24,6 +24,16 @@ func (q *Queries) ActivateScheduledPatchRun(ctx context.Context, id string) (int
 	return result.RowsAffected(), nil
 }
 
+const clearRunOptionsIgnored = `-- name: ClearRunOptionsIgnored :exec
+UPDATE patch_runs SET policy_snapshot = policy_snapshot - 'run_options_ignored'
+WHERE id = $1 AND policy_snapshot ? 'run_options_ignored'
+`
+
+func (q *Queries) ClearRunOptionsIgnored(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, clearRunOptionsIgnored, id)
+	return err
+}
+
 const clearScheduledAt = `-- name: ClearScheduledAt :exec
 UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1
 `
@@ -31,6 +41,101 @@ UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1
 func (q *Queries) ClearScheduledAt(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, clearScheduledAt, id)
 	return err
+}
+
+const closeWindowForPatchRun = `-- name: CloseWindowForPatchRun :one
+UPDATE patch_runs
+SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW()
+WHERE patch_runs.id = $2 AND patch_runs.status IN ('queued', 'scheduled', 'pending_validation', 'pending_approval')
+  AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
+RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
+          (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name
+`
+
+type CloseWindowForPatchRunParams struct {
+	ErrorMessage *string `json:"error_message"`
+	ID           string  `json:"id"`
+}
+
+type CloseWindowForPatchRunRow struct {
+	ID         string `json:"id"`
+	HostID     string `json:"host_id"`
+	PolicyName string `json:"policy_name"`
+	HostName   string `json:"host_name"`
+}
+
+// Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
+func (q *Queries) CloseWindowForPatchRun(ctx context.Context, arg CloseWindowForPatchRunParams) (CloseWindowForPatchRunRow, error) {
+	row := q.db.QueryRow(ctx, closeWindowForPatchRun, arg.ErrorMessage, arg.ID)
+	var i CloseWindowForPatchRunRow
+	err := row.Scan(
+		&i.ID,
+		&i.HostID,
+		&i.PolicyName,
+		&i.HostName,
+	)
+	return i, err
+}
+
+const closeWindowForPatchRuns = `-- name: CloseWindowForPatchRuns :many
+UPDATE patch_runs
+SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW()
+WHERE patch_runs.status IN ('queued', 'scheduled', 'pending_validation', 'pending_approval')
+  AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
+RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
+          (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name
+`
+
+type CloseWindowForPatchRunsRow struct {
+	ID         string `json:"id"`
+	HostID     string `json:"host_id"`
+	PolicyName string `json:"policy_name"`
+	HostName   string `json:"host_name"`
+}
+
+func (q *Queries) CloseWindowForPatchRuns(ctx context.Context, errorMessage *string) ([]CloseWindowForPatchRunsRow, error) {
+	rows, err := q.db.Query(ctx, closeWindowForPatchRuns, errorMessage)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CloseWindowForPatchRunsRow
+	for rows.Next() {
+		var i CloseWindowForPatchRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.HostID,
+			&i.PolicyName,
+			&i.HostName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countBatchDisruptions = `-- name: CountBatchDisruptions :one
+SELECT ((SELECT COUNT(*) FROM patch_runs pr WHERE pr.batch_id = $1 AND pr.status = 'running')
+     + (SELECT COUNT(DISTINCT r.host_id) FROM host_reboots r JOIN patch_runs pr ON pr.id = r.patch_run_id
+        WHERE pr.batch_id = $1 AND r.status IN ('queued', 'sent', 'rebooting'))
+     + (SELECT COUNT(*) FROM patch_runs pr
+        WHERE pr.batch_id = $1 AND pr.status = 'completed' AND NOT pr.dry_run
+          AND (pr.reboot_policy = 'always' OR (pr.reboot_policy = 'if_required' AND pr.reboot_required IS NOT FALSE))
+          AND pr.completed_at > NOW() - INTERVAL '10 minutes'
+          AND NOT EXISTS (SELECT 1 FROM host_reboots r WHERE r.patch_run_id = pr.id)))::int AS disruptions
+`
+
+// Running runs, batch hosts restarting from a post-patch reboot, and runs that just completed and whose
+// reboot row is not written yet, so a sibling cannot take the slot in between.
+func (q *Queries) CountBatchDisruptions(ctx context.Context, batchID *string) (int32, error) {
+	row := q.db.QueryRow(ctx, countBatchDisruptions, batchID)
+	var disruptions int32
+	err := row.Scan(&disruptions)
+	return disruptions, err
 }
 
 const countPatchRuns = `-- name: CountPatchRuns :one
@@ -68,6 +173,30 @@ func (q *Queries) CountPatchRunsTotal(ctx context.Context, hostIds []string) (in
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const createPatchBatch = `-- name: CreatePatchBatch :exec
+INSERT INTO patch_batches (id, created_by_user_id, max_concurrent, stagger_seconds, reserved_slots, created_at)
+VALUES ($1, $2, $3, $4, $5, NOW())
+`
+
+type CreatePatchBatchParams struct {
+	ID              string  `json:"id"`
+	CreatedByUserID *string `json:"created_by_user_id"`
+	MaxConcurrent   int32   `json:"max_concurrent"`
+	StaggerSeconds  int32   `json:"stagger_seconds"`
+	ReservedSlots   int32   `json:"reserved_slots"`
+}
+
+func (q *Queries) CreatePatchBatch(ctx context.Context, arg CreatePatchBatchParams) error {
+	_, err := q.db.Exec(ctx, createPatchBatch,
+		arg.ID,
+		arg.CreatedByUserID,
+		arg.MaxConcurrent,
+		arg.StaggerSeconds,
+		arg.ReservedSlots,
+	)
+	return err
 }
 
 const createPatchPolicy = `-- name: CreatePatchPolicy :exec
@@ -137,30 +266,37 @@ func (q *Queries) CreatePatchPolicyExclusion(ctx context.Context, arg CreatePatc
 }
 
 const createPatchRun = `-- name: CreatePatchRun :exec
-INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW(), NOW())
+INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), NOW(), NOW())
 `
 
 type CreatePatchRunParams struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
+	ID                        string           `json:"id"`
+	HostID                    string           `json:"host_id"`
+	JobID                     string           `json:"job_id"`
+	PatchType                 string           `json:"patch_type"`
+	PackageName               *string          `json:"package_name"`
+	PackageNames              []byte           `json:"package_names"`
+	Status                    string           `json:"status"`
+	ShellOutput               string           `json:"shell_output"`
+	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
+	DryRun                    bool             `json:"dry_run"`
+	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
+	PolicyID                  *string          `json:"policy_id"`
+	PolicyName                *string          `json:"policy_name"`
+	PolicySnapshot            []byte           `json:"policy_snapshot"`
+	ValidationRunID           *string          `json:"validation_run_id"`
+	ApprovedByUserID          *string          `json:"approved_by_user_id"`
+	WindowsIncludeUpdates     *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
+	MacosScope                []byte           `json:"macos_scope"`
+	RebootPolicy              string           `json:"reboot_policy"`
+	BatchID                   *string          `json:"batch_id"`
+	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                []byte           `json:"run_options"`
+	PackageVersions           []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 }
 
 // patch_runs
@@ -185,6 +321,13 @@ func (q *Queries) CreatePatchRun(ctx context.Context, arg CreatePatchRunParams) 
 		arg.WindowsIncludeUpdates,
 		arg.WindowsIncludeApps,
 		arg.MacosScope,
+		arg.RebootPolicy,
+		arg.BatchID,
+		arg.DispatchDeadline,
+		arg.RunOptions,
+		arg.PackageVersions,
+		arg.ApprovalRequiredByPolicy,
+		arg.RequestedByUserIDSnapshot,
 	)
 	return err
 }
@@ -246,6 +389,38 @@ func (q *Queries) ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatc
 	return exists, err
 }
 
+const expirePatchRunPendingReboots = `-- name: ExpirePatchRunPendingReboots :many
+UPDATE patch_runs SET reboot_required = false, updated_at = NOW()
+WHERE status = 'completed' AND NOT dry_run AND reboot_policy = 'if_required' AND reboot_required IS NULL
+  AND completed_at <= NOW() - INTERVAL '10 minutes'
+RETURNING id, host_id
+`
+
+type ExpirePatchRunPendingRebootsRow struct {
+	ID     string `json:"id"`
+	HostID string `json:"host_id"`
+}
+
+func (q *Queries) ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error) {
+	rows, err := q.db.Query(ctx, expirePatchRunPendingReboots)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExpirePatchRunPendingRebootsRow
+	for rows.Next() {
+		var i ExpirePatchRunPendingRebootsRow
+		if err := rows.Scan(&i.ID, &i.HostID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getDirectPatchPolicyAssignment = `-- name: GetDirectPatchPolicyAssignment :one
 SELECT pp.id, pp.name, pp.description, pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc, pp.timezone, pp.created_at, pp.updated_at FROM patch_policy_assignments ppa
 JOIN patch_policies pp ON ppa.patch_policy_id = pp.id
@@ -294,6 +469,24 @@ func (q *Queries) GetHostGroupMemberships(ctx context.Context, hostID string) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const getPatchBatch = `-- name: GetPatchBatch :one
+SELECT id, created_by_user_id, max_concurrent, stagger_seconds, reserved_slots, created_at FROM patch_batches WHERE id = $1
+`
+
+func (q *Queries) GetPatchBatch(ctx context.Context, id string) (PatchBatch, error) {
+	row := q.db.QueryRow(ctx, getPatchBatch, id)
+	var i PatchBatch
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedByUserID,
+		&i.MaxConcurrent,
+		&i.StaggerSeconds,
+		&i.ReservedSlots,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const getPatchPolicyAssignmentByID = `-- name: GetPatchPolicyAssignmentByID :one
@@ -361,7 +554,7 @@ func (q *Queries) GetPatchPolicyByID(ctx context.Context, id string) (PatchPolic
 }
 
 const getPatchRunByID = `-- name: GetPatchRunByID :one
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -370,38 +563,46 @@ WHERE pr.id = $1
 `
 
 type GetPatchRunByIDRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	HostPackageManager    *string          `json:"host_package_manager"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
-	ApprovedByUsername    *string          `json:"approved_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	HostPackageManager          *string          `json:"host_package_manager"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
+	ApprovedByUsername          *string          `json:"approved_by_username"`
 }
 
 func (q *Queries) GetPatchRunByID(ctx context.Context, id string) (GetPatchRunByIDRow, error) {
@@ -434,6 +635,14 @@ func (q *Queries) GetPatchRunByID(ctx context.Context, id string) (GetPatchRunBy
 		&i.WindowsIncludeUpdates,
 		&i.WindowsIncludeApps,
 		&i.MacosScope,
+		&i.RebootPolicy,
+		&i.BatchID,
+		&i.DispatchDeadline,
+		&i.RunOptions,
+		&i.PackageVersions,
+		&i.ApprovalRequiredByPolicy,
+		&i.RequestedByUserIDSnapshot,
+		&i.RequestedByUsernameSnapshot,
 		&i.HostFriendlyName,
 		&i.HostHostname,
 		&i.HostOsType,
@@ -445,7 +654,7 @@ func (q *Queries) GetPatchRunByID(ctx context.Context, id string) (GetPatchRunBy
 }
 
 const getPatchRunByIDSimple = `-- name: GetPatchRunByIDSimple :one
-SELECT id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, error_message, started_at, completed_at, scheduled_at, triggered_by_user_id, approved_by_user_id, dry_run, packages_affected, policy_id, policy_name, policy_snapshot, validation_run_id, created_at, updated_at, reboot_required, windows_include_updates, windows_include_apps, macos_scope FROM patch_runs WHERE id = $1
+SELECT id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, error_message, started_at, completed_at, scheduled_at, triggered_by_user_id, approved_by_user_id, dry_run, packages_affected, policy_id, policy_name, policy_snapshot, validation_run_id, created_at, updated_at, reboot_required, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot FROM patch_runs WHERE id = $1
 `
 
 func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error) {
@@ -478,6 +687,14 @@ func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRu
 		&i.WindowsIncludeUpdates,
 		&i.WindowsIncludeApps,
 		&i.MacosScope,
+		&i.RebootPolicy,
+		&i.BatchID,
+		&i.DispatchDeadline,
+		&i.RunOptions,
+		&i.PackageVersions,
+		&i.ApprovalRequiredByPolicy,
+		&i.RequestedByUserIDSnapshot,
+		&i.RequestedByUsernameSnapshot,
 	)
 	return i, err
 }
@@ -494,7 +711,7 @@ func (q *Queries) HostHasActivePatchRun(ctx context.Context, hostID string) (boo
 }
 
 const listActivePatchRuns = `-- name: ListActivePatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -503,36 +720,44 @@ ORDER BY pr.created_at ASC
 `
 
 type ListActivePatchRunsRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error) {
@@ -571,6 +796,14 @@ func (q *Queries) ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRun
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -736,7 +969,7 @@ func (q *Queries) ListPatchPolicyExclusions(ctx context.Context, patchPolicyID s
 }
 
 const listPatchRuns = `-- name: ListPatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -760,36 +993,44 @@ type ListPatchRunsParams struct {
 }
 
 type ListPatchRunsRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 // The 'status' filter accepts an exact status value. The pseudo-value
@@ -836,6 +1077,14 @@ func (q *Queries) ListPatchRuns(ctx context.Context, arg ListPatchRunsParams) ([
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -939,7 +1188,7 @@ func (q *Queries) ListPatchRunsByStatus(ctx context.Context, hostIds []string) (
 }
 
 const listPatchRunsOrderByCompletedAt = `-- name: ListPatchRunsOrderByCompletedAt :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -963,36 +1212,44 @@ type ListPatchRunsOrderByCompletedAtParams struct {
 }
 
 type ListPatchRunsOrderByCompletedAtRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListPatchRunsOrderByCompletedAtParams) ([]ListPatchRunsOrderByCompletedAtRow, error) {
@@ -1037,6 +1294,14 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1053,7 +1318,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 }
 
 const listPatchRunsOrderByCompletedAtAsc = `-- name: ListPatchRunsOrderByCompletedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1077,36 +1342,44 @@ type ListPatchRunsOrderByCompletedAtAscParams struct {
 }
 
 type ListPatchRunsOrderByCompletedAtAscRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg ListPatchRunsOrderByCompletedAtAscParams) ([]ListPatchRunsOrderByCompletedAtAscRow, error) {
@@ -1151,6 +1424,14 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1167,7 +1448,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 }
 
 const listPatchRunsOrderByCreatedAtAsc = `-- name: ListPatchRunsOrderByCreatedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1191,36 +1472,44 @@ type ListPatchRunsOrderByCreatedAtAscParams struct {
 }
 
 type ListPatchRunsOrderByCreatedAtAscRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg ListPatchRunsOrderByCreatedAtAscParams) ([]ListPatchRunsOrderByCreatedAtAscRow, error) {
@@ -1265,6 +1554,14 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1281,7 +1578,7 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 }
 
 const listPatchRunsOrderByStartedAt = `-- name: ListPatchRunsOrderByStartedAt :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1305,36 +1602,44 @@ type ListPatchRunsOrderByStartedAtParams struct {
 }
 
 type ListPatchRunsOrderByStartedAtRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPatchRunsOrderByStartedAtParams) ([]ListPatchRunsOrderByStartedAtRow, error) {
@@ -1379,6 +1684,14 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1395,7 +1708,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 }
 
 const listPatchRunsOrderByStartedAtAsc = `-- name: ListPatchRunsOrderByStartedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1419,36 +1732,44 @@ type ListPatchRunsOrderByStartedAtAscParams struct {
 }
 
 type ListPatchRunsOrderByStartedAtAscRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg ListPatchRunsOrderByStartedAtAscParams) ([]ListPatchRunsOrderByStartedAtAscRow, error) {
@@ -1493,6 +1814,14 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1509,7 +1838,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 }
 
 const listPatchRunsOrderByStatus = `-- name: ListPatchRunsOrderByStatus :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1533,36 +1862,44 @@ type ListPatchRunsOrderByStatusParams struct {
 }
 
 type ListPatchRunsOrderByStatusRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchRunsOrderByStatusParams) ([]ListPatchRunsOrderByStatusRow, error) {
@@ -1607,6 +1944,14 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1623,7 +1968,7 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 }
 
 const listPatchRunsOrderByStatusDesc = `-- name: ListPatchRunsOrderByStatusDesc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1647,36 +1992,44 @@ type ListPatchRunsOrderByStatusDescParams struct {
 }
 
 type ListPatchRunsOrderByStatusDescRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPatchRunsOrderByStatusDescParams) ([]ListPatchRunsOrderByStatusDescRow, error) {
@@ -1721,6 +2074,14 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1737,7 +2098,7 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 }
 
 const listRecentPatchRuns = `-- name: ListRecentPatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -1756,36 +2117,44 @@ type ListRecentPatchRunsParams struct {
 }
 
 type ListRecentPatchRunsRow struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
-	HostFriendlyName      *string          `json:"host_friendly_name"`
-	HostHostname          *string          `json:"host_hostname"`
-	HostOsType            *string          `json:"host_os_type"`
-	TriggeredByUsername   *string          `json:"triggered_by_username"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
 }
 
 func (q *Queries) ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRunsParams) ([]ListRecentPatchRunsRow, error) {
@@ -1824,6 +2193,14 @@ func (q *Queries) ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRu
 			&i.WindowsIncludeUpdates,
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
+			&i.RebootPolicy,
+			&i.BatchID,
+			&i.DispatchDeadline,
+			&i.RunOptions,
+			&i.PackageVersions,
+			&i.ApprovalRequiredByPolicy,
+			&i.RequestedByUserIDSnapshot,
+			&i.RequestedByUsernameSnapshot,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1837,6 +2214,17 @@ func (q *Queries) ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRu
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockPatchBatch = `-- name: LockPatchBatch :one
+SELECT max_concurrent FROM patch_batches WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockPatchBatch(ctx context.Context, id string) (int32, error) {
+	row := q.db.QueryRow(ctx, lockPatchBatch, id)
+	var max_concurrent int32
+	err := row.Scan(&max_concurrent)
+	return max_concurrent, err
 }
 
 const markPatchRunCancelledByUser = `-- name: MarkPatchRunCancelledByUser :execrows
@@ -1939,17 +2327,38 @@ func (q *Queries) MarkPatchRunsTimedOut(ctx context.Context, arg MarkPatchRunsTi
 	return items, nil
 }
 
+const markRunOptionsIgnored = `-- name: MarkRunOptionsIgnored :exec
+UPDATE patch_runs
+SET policy_snapshot = COALESCE(policy_snapshot, '{}'::jsonb) || jsonb_build_object('run_options_ignored', $1::text), updated_at = NOW()
+WHERE id = $2
+`
+
+type MarkRunOptionsIgnoredParams struct {
+	Reason string `json:"reason"`
+	ID     string `json:"id"`
+}
+
+func (q *Queries) MarkRunOptionsIgnored(ctx context.Context, arg MarkRunOptionsIgnoredParams) error {
+	_, err := q.db.Exec(ctx, markRunOptionsIgnored, arg.Reason, arg.ID)
+	return err
+}
+
 const markUndispatchedPatchRunsTimedOut = `-- name: MarkUndispatchedPatchRunsTimedOut :many
 UPDATE patch_runs
 SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW()
-WHERE status IN ('scheduled', 'queued', 'pending_validation')
-  AND COALESCE(scheduled_at, created_at) < $2
+WHERE patch_runs.status IN ('scheduled', 'queued', 'pending_validation')
+  AND COALESCE(patch_runs.scheduled_at, patch_runs.created_at) < $2
+  AND (COALESCE(patch_runs.scheduled_at, patch_runs.created_at) < $3 OR NOT EXISTS (
+      SELECT 1 FROM patch_runs sib
+      WHERE patch_runs.batch_id IS NOT NULL AND sib.batch_id = patch_runs.batch_id AND sib.id <> patch_runs.id
+        AND ((sib.started_at IS NOT NULL AND sib.completed_at IS NULL) OR sib.completed_at >= $2)))
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name
 `
 
 type MarkUndispatchedPatchRunsTimedOutParams struct {
-	ErrorMessage *string          `json:"error_message"`
-	DueBefore    pgtype.Timestamp `json:"due_before"`
+	ErrorMessage   *string          `json:"error_message"`
+	DueBefore      pgtype.Timestamp `json:"due_before"`
+	BatchDueBefore pgtype.Timestamp `json:"batch_due_before"`
 }
 
 type MarkUndispatchedPatchRunsTimedOutRow struct {
@@ -1959,8 +2368,10 @@ type MarkUndispatchedPatchRunsTimedOutRow struct {
 }
 
 // Keyed on when the run became due, not updated_at: the offline-agent retry bumps updated_at every 5 minutes.
+// A batch run held by max_concurrent is not stalled while a sibling is under way or finished recently,
+// but only until it is older than batch_due_before, so a run for a host that never comes back still ends.
 func (q *Queries) MarkUndispatchedPatchRunsTimedOut(ctx context.Context, arg MarkUndispatchedPatchRunsTimedOutParams) ([]MarkUndispatchedPatchRunsTimedOutRow, error) {
-	rows, err := q.db.Query(ctx, markUndispatchedPatchRunsTimedOut, arg.ErrorMessage, arg.DueBefore)
+	rows, err := q.db.Query(ctx, markUndispatchedPatchRunsTimedOut, arg.ErrorMessage, arg.DueBefore, arg.BatchDueBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -2000,6 +2411,23 @@ func (q *Queries) MarkValidationApproved(ctx context.Context, arg MarkValidation
 	return result.RowsAffected(), nil
 }
 
+const patchBatchHasOpenWork = `-- name: PatchBatchHasOpenWork :one
+SELECT NOT EXISTS (SELECT 1 FROM patch_runs a WHERE a.batch_id = $1)
+    OR EXISTS (SELECT 1 FROM patch_runs o WHERE o.batch_id = $1
+        AND o.status IN ('scheduled', 'queued', 'pending_validation', 'running', 'pending_approval', 'validated', 'approved'))
+    OR EXISTS (SELECT 1 FROM host_reboots r JOIN patch_runs pr ON pr.id = r.patch_run_id
+        WHERE pr.batch_id = $1 AND r.status IN ('queued', 'sent', 'rebooting'))
+    OR EXISTS (SELECT 1 FROM patch_runs v WHERE v.batch_id = $1 AND v.status = 'completed'
+        AND NOT v.dry_run AND v.reboot_policy = 'if_required' AND v.reboot_required IS NULL)
+`
+
+func (q *Queries) PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error) {
+	row := q.db.QueryRow(ctx, patchBatchHasOpenWork, batchID)
+	var column_1 *bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const requeuePatchRun = `-- name: RequeuePatchRun :execrows
 UPDATE patch_runs SET status = $2, updated_at = NOW()
 WHERE id = $1 AND status IN ('queued', 'pending_validation')
@@ -2012,6 +2440,53 @@ type RequeuePatchRunParams struct {
 
 func (q *Queries) RequeuePatchRun(ctx context.Context, arg RequeuePatchRunParams) (int64, error) {
 	result, err := q.db.Exec(ctx, requeuePatchRun, arg.ID, arg.Status)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reservePatchBatchSlots = `-- name: ReservePatchBatchSlots :one
+UPDATE patch_batches SET reserved_slots = reserved_slots + $1::int
+WHERE id = $2
+RETURNING (reserved_slots - $1::int)::int AS first_slot
+`
+
+type ReservePatchBatchSlotsParams struct {
+	Count int32  `json:"count"`
+	ID    string `json:"id"`
+}
+
+// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
+func (q *Queries) ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, reservePatchBatchSlots, arg.Count, arg.ID)
+	var first_slot int32
+	err := row.Scan(&first_slot)
+	return first_slot, err
+}
+
+const resolvePatchRunPendingReboot = `-- name: ResolvePatchRunPendingReboot :execrows
+UPDATE patch_runs SET reboot_required = $1, updated_at = NOW()
+WHERE id = $2 AND host_id = $3 AND status = 'completed' AND NOT dry_run
+  AND reboot_policy = 'if_required' AND reboot_required IS NULL
+  AND completed_at > NOW() - INTERVAL '10 minutes'
+  AND completed_at <= NOW() - make_interval(secs => $4::float8)
+`
+
+type ResolvePatchRunPendingRebootParams struct {
+	RebootRequired   *bool   `json:"reboot_required"`
+	ID               string  `json:"id"`
+	HostID           string  `json:"host_id"`
+	ReportAgeSeconds float64 `json:"report_age_seconds"`
+}
+
+func (q *Queries) ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resolvePatchRunPendingReboot,
+		arg.RebootRequired,
+		arg.ID,
+		arg.HostID,
+		arg.ReportAgeSeconds,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -2065,6 +2540,24 @@ type SkipScheduledPatchRunParams struct {
 
 func (q *Queries) SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPatchRunParams) (int64, error) {
 	result, err := q.db.Exec(ctx, skipScheduledPatchRun, arg.ID, arg.ErrorMessage)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const undoPatchRunDispatch = `-- name: UndoPatchRunDispatch :execrows
+UPDATE patch_runs SET status = $2, updated_at = NOW()
+WHERE id = $1 AND status = 'running' AND started_at IS NULL
+`
+
+type UndoPatchRunDispatchParams struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+func (q *Queries) UndoPatchRunDispatch(ctx context.Context, arg UndoPatchRunDispatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, undoPatchRunDispatch, arg.ID, arg.Status)
 	if err != nil {
 		return 0, err
 	}

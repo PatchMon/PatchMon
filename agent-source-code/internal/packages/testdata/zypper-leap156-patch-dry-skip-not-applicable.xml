@@ -1,0 +1,19 @@
+<?xml version='1.0'?>
+<stream>
+<message type="info">Loading repository data...</message>
+<message type="warning">Repository &apos;Update repository of openSUSE Backports&apos; metadata expired since 2026-07-10 11:19:15 UTC.</message>
+<message type="warning">Repository &apos;Main Update Repository&apos; metadata expired since 2026-10-13 22:33:04 UTC.</message>
+<message type="info">    Warning: Repository metadata expired: Check if &apos;autorefresh&apos; is turned on (zypper lr), otherwise
+    manually refresh the repository (zypper ref). If this does not solve the issue, it could be that
+    you are using a broken mirror or the server has actually discontinued to support the repository.</message>
+<message type="info">Reading installed packages...</message>
+<message type="info">Resolving package dependencies...</message>
+<message type="info">Problem: 1: the to be installed patch:openSUSE-SLE-15.6-2026-570-1.noarch conflicts with &apos;libxml2-2.aarch64 &lt; 2.10.3-150500.5.38.1&apos; provided by the installed libxml2-2-2.10.3-150500.5.35.1.aarch64</message>
+<message type="info"> Autoresolve: (--skip-not-applicable-patches)</message>
+<message type="info"> Solution 1: do not install patch:openSUSE-SLE-15.6-2026-570-1.noarch</message>
+<message type="info">Resolving dependencies...</message>
+<message type="info">Resolving package dependencies...</message>
+<install-summary download-size="0" space-usage-diff="0" space-usage-installed="0" space-usage-removed="0" packages-to-change="0" need-restart="0" need-reboot="0">
+</install-summary>
+<message type="info">Nothing to do.</message>
+</stream>

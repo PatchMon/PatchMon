@@ -22,6 +22,7 @@ type ResolvedConfig struct {
 	MaxLoginAttempts   int
 	LockoutDurationMin int
 	EnableHSTS         bool
+	RebootsEnabled     bool
 	TrustProxy         bool
 	// TrustedProxyRanges is env-only (no DB override): allowing it to be edited from
 	// the settings UI would let an admin widen it and restore XFF spoofing.
@@ -70,6 +71,7 @@ func ResolveConfig(ctx context.Context, cfg *Config, settings *models.Settings) 
 	out.MaxLoginAttempts = resolveInt("MAX_LOGIN_ATTEMPTS", settings.MaxLoginAttempts, cfg.MaxLoginAttempts)
 	out.LockoutDurationMin = resolveInt("LOCKOUT_DURATION_MINUTES", settings.LockoutDurationMinutes, cfg.LockoutDurationMin)
 	out.EnableHSTS = resolveBool("ENABLE_HSTS", settings.EnableHSTS, cfg.EnableHSTS)
+	out.RebootsEnabled = EnvRebootsEnabled() && (settings.RebootsEnabled == nil || *settings.RebootsEnabled)
 	out.TrustProxy = resolveBool("TRUST_PROXY", settings.TrustProxy, cfg.TrustProxy)
 	out.TrustedProxyRanges = cfg.TrustedProxyRanges
 	out.RateLimitWindowMs = resolveInt("RATE_LIMIT_WINDOW_MS", settings.RateLimitWindowMs, cfg.RateLimitWindowMs)
@@ -119,6 +121,7 @@ func resolveFromEnvAndDefaults(cfg *Config) *ResolvedConfig {
 		MaxLoginAttempts:            cfg.MaxLoginAttempts,
 		LockoutDurationMin:          cfg.LockoutDurationMin,
 		EnableHSTS:                  cfg.EnableHSTS,
+		RebootsEnabled:              EnvRebootsEnabled(),
 		TrustProxy:                  cfg.TrustProxy,
 		TrustedProxyRanges:          cfg.TrustedProxyRanges,
 		RateLimitWindowMs:           cfg.RateLimitWindowMs,
@@ -187,6 +190,15 @@ func resolveInt(envKey string, dbVal *int, defaultVal int) int {
 		return *dbVal
 	}
 	return defaultVal
+}
+
+// EnvRebootsEnabled reads REBOOTS_ENABLED, default true. It can only block: the DB value is ANDed with it.
+func EnvRebootsEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("REBOOTS_ENABLED"))) {
+	case "false", "0", "no", "off":
+		return false
+	}
+	return true
 }
 
 func resolveBool(envKey string, dbVal *bool, defaultVal bool) bool {

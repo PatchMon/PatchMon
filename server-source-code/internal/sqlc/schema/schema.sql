@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     can_use_remote_access BOOLEAN NOT NULL DEFAULT false,
     can_manage_billing BOOLEAN NOT NULL DEFAULT false,
     can_manage_license BOOLEAN NOT NULL DEFAULT false,
+    can_reboot_hosts BOOLEAN NOT NULL DEFAULT false,
+    can_manage_policies BOOLEAN NOT NULL DEFAULT false,
+    can_manage_approval_rules BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
 );
@@ -109,6 +112,7 @@ CREATE TABLE IF NOT EXISTS settings (
     password_require_number BOOLEAN,
     password_require_special BOOLEAN,
     enable_hsts BOOLEAN,
+    reboots_enabled BOOLEAN,
     json_body_limit TEXT,
     agent_update_body_limit TEXT,
     compliance_body_limit TEXT,
@@ -271,7 +275,9 @@ CREATE TABLE IF NOT EXISTS hosts (
     identity_conflict_at TIMESTAMP(3),
     enrolment_machine_id TEXT,
     install_warning TEXT,
-    license_refused_platform TEXT
+    license_refused_platform TEXT,
+    agent_permissions JSONB,
+    agent_permissions_updated_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS idx_hosts_machine_id
@@ -846,6 +852,15 @@ CREATE TABLE IF NOT EXISTS patch_policy_exclusions (
 );
 
 -- patch_runs
+CREATE TABLE IF NOT EXISTS patch_batches (
+    id TEXT PRIMARY KEY,
+    created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    max_concurrent INTEGER NOT NULL CHECK (max_concurrent BETWEEN 1 AND 50),
+    stagger_seconds INTEGER NOT NULL DEFAULT 0 CHECK (stagger_seconds BETWEEN 0 AND 3600),
+    reserved_slots INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS patch_runs (
     id TEXT PRIMARY KEY,
     host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
@@ -872,8 +887,15 @@ CREATE TABLE IF NOT EXISTS patch_runs (
     reboot_required BOOLEAN,
     windows_include_updates BOOLEAN,
     windows_include_apps BOOLEAN,
-    macos_scope JSONB
+    macos_scope JSONB,
+    reboot_policy TEXT NOT NULL DEFAULT 'never' CHECK (reboot_policy IN ('never', 'if_required', 'always')),
+    batch_id TEXT REFERENCES patch_batches(id) ON DELETE SET NULL,
+    dispatch_deadline TIMESTAMP(3),
+    run_options JSONB
 );
+
+CREATE INDEX IF NOT EXISTS patch_runs_batch_status
+    ON patch_runs (batch_id, status) WHERE batch_id IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS patch_runs_one_active_per_host
     ON patch_runs (host_id)
@@ -884,13 +906,13 @@ CREATE TABLE IF NOT EXISTS patch_run_items (
     id TEXT PRIMARY KEY,
     patch_run_id TEXT NOT NULL REFERENCES patch_runs(id) ON DELETE CASCADE,
     host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('wua', 'winget')),
+    kind TEXT NOT NULL CHECK (kind IN ('wua', 'winget', 'softwareupdate')),
     identifier TEXT NOT NULL,
     revision_number INTEGER,
     title TEXT NOT NULL,
     kb TEXT,
     status TEXT NOT NULL CHECK (status IN ('pending', 'would_install', 'not_applicable', 'installed',
-        'installed_with_errors', 'installed_pending_reboot', 'already_installed', 'failed', 'aborted', 'skipped')),
+        'installed_with_errors', 'installed_pending_reboot', 'already_installed', 'failed', 'aborted', 'skipped', 'confirmed')),
     result_code INTEGER,
     hresult TEXT,
     exit_code BIGINT,
@@ -904,6 +926,7 @@ CREATE TABLE IF NOT EXISTS patch_run_items (
     UNIQUE (patch_run_id, kind, identifier)
 );
 CREATE INDEX IF NOT EXISTS idx_patch_run_items_host_identifier ON patch_run_items (host_id, identifier);
+ALTER TABLE patch_run_items ADD COLUMN IF NOT EXISTS version TEXT;
 
 -- alert_config
 CREATE TABLE IF NOT EXISTS alert_config (
@@ -1160,3 +1183,224 @@ CREATE TABLE IF NOT EXISTS vuln_lookup_log (
 CREATE INDEX IF NOT EXISTS vuln_lookup_log_fetched_idx ON vuln_lookup_log (fetched_at);
 ALTER TABLE host_vulnerabilities DROP CONSTRAINT IF EXISTS host_vulnerabilities_pkey;
 ALTER TABLE host_vulnerabilities ADD CONSTRAINT host_vulnerabilities_pkey PRIMARY KEY (host_id, cve_id, package_name, source_package);
+
+CREATE TABLE IF NOT EXISTS host_reboots (
+    id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'rebooting', 'completed', 'failed', 'refused', 'timed_out', 'cancelled')),
+    source TEXT NOT NULL CHECK (source IN ('manual', 'patch_run', 'policy')),
+    patch_run_id TEXT REFERENCES patch_runs(id) ON DELETE SET NULL,
+    requested_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    delay_seconds INTEGER NOT NULL DEFAULT 0 CHECK (delay_seconds BETWEEN 0 AND 3600),
+    scheduled_at TIMESTAMP(3),
+    sent_at TIMESTAMP(3),
+    rebooting_at TIMESTAMP(3),
+    completed_at TIMESTAMP(3),
+    boot_time_before TIMESTAMPTZ,
+    boot_time_after TIMESTAMPTZ,
+    error_message TEXT,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS host_reboots_one_active_per_host
+    ON host_reboots (host_id) WHERE status IN ('queued', 'sent', 'rebooting');
+
+CREATE INDEX IF NOT EXISTS host_reboots_host_created
+    ON host_reboots (host_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS policies (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    priority INTEGER NOT NULL DEFAULT 100,
+    is_default BOOLEAN NOT NULL DEFAULT false,
+    settings JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(settings) = 'object'),
+    CONSTRAINT policies_vuln_scanning_boolean CHECK (jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') IS NULL
+        OR jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') = 'boolean'),
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS policies_one_default ON policies ((true)) WHERE is_default;
+CREATE INDEX IF NOT EXISTS policies_priority_created ON policies (priority, created_at, id);
+
+CREATE TABLE IF NOT EXISTS policy_assignments (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::TEXT,
+    policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+    target_type TEXT NOT NULL CHECK (target_type IN ('group', 'host')),
+    target_id TEXT NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (target_type, target_id, policy_id)
+);
+
+CREATE INDEX IF NOT EXISTS policy_assignments_policy ON policy_assignments (policy_id);
+
+CREATE TABLE IF NOT EXISTS host_policy_overrides (
+    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+    settings JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(settings) = 'object'),
+    CONSTRAINT host_policy_overrides_vuln_scanning_boolean CHECK (jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') IS NULL
+        OR jsonb_typeof(settings -> 'integrations' -> 'vuln_scanning_enabled') = 'boolean'),
+    legacy_copy BOOLEAN NOT NULL DEFAULT false,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS coordination_rules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('max_concurrent', 'mutually_exclusive', 'after')),
+    limit_count INTEGER CHECK (limit_count >= 1),
+    reboots_only BOOLEAN NOT NULL DEFAULT false,
+    wait_minutes INTEGER CHECK (wait_minutes >= 0),
+    enabled BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS coordination_rule_targets (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::TEXT,
+    rule_id TEXT NOT NULL REFERENCES coordination_rules(id) ON DELETE CASCADE,
+    target_type TEXT NOT NULL CHECK (target_type IN ('group', 'host')),
+    target_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'predecessor')),
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (rule_id, target_type, target_id, role)
+);
+
+CREATE INDEX IF NOT EXISTS coordination_rule_targets_target ON coordination_rule_targets (target_type, target_id);
+
+CREATE TABLE IF NOT EXISTS rollout_rings (
+    id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 1),
+    soak_minutes INTEGER NOT NULL DEFAULT 0 CHECK (soak_minutes >= 0),
+    wait_minutes INTEGER CHECK (wait_minutes >= 0),
+    targets JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (policy_id, ordinal)
+);
+
+CREATE TABLE IF NOT EXISTS rollouts (
+    id TEXT PRIMARY KEY,
+    policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
+    policy_name TEXT NOT NULL DEFAULT '',
+    trigger_ref TEXT,
+    status TEXT NOT NULL CHECK (status IN ('running', 'soaking', 'halted', 'completed', 'cancelled')),
+    current_ring INTEGER NOT NULL DEFAULT 1,
+    package_set JSONB,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP(3)
+);
+
+CREATE INDEX IF NOT EXISTS rollouts_policy_created ON rollouts (policy_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS rollouts_active ON rollouts (status) WHERE status IN ('running', 'soaking', 'halted');
+
+CREATE TABLE IF NOT EXISTS rollout_ring_hosts (
+    id TEXT PRIMARY KEY,
+    rollout_id TEXT NOT NULL REFERENCES rollouts(id) ON DELETE CASCADE,
+    ring_ordinal INTEGER NOT NULL,
+    ring_id TEXT REFERENCES rollout_rings(id) ON DELETE SET NULL,
+    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'skipped')),
+    patch_run_id TEXT,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (rollout_id, host_id)
+);
+
+CREATE INDEX IF NOT EXISTS rollout_ring_hosts_ring ON rollout_ring_hosts (rollout_id, ring_ordinal, status);
+CREATE INDEX IF NOT EXISTS rollout_ring_hosts_patch_run ON rollout_ring_hosts (patch_run_id) WHERE patch_run_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS rollout_events (
+    id TEXT PRIMARY KEY,
+    rollout_id TEXT NOT NULL REFERENCES rollouts(id) ON DELETE CASCADE,
+    event TEXT NOT NULL,
+    host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL,
+    user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    detail JSONB,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS rollout_events_rollout_created ON rollout_events (rollout_id, created_at);
+
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS trigger TEXT;
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS fire_at TIMESTAMP(3);
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_started_at TIMESTAMP(3);
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS soak_until TIMESTAMP(3);
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS halted_reason TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS rollouts_one_active_per_policy ON rollouts (policy_id) WHERE status IN ('running', 'soaking', 'halted');
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMP(3);
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS platform TEXT;
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS planned JSONB;
+ALTER TABLE rollout_ring_hosts ADD COLUMN IF NOT EXISTS detail TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS package_versions JSONB;
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS rings JSONB;
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_window_at TIMESTAMP(3);
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS vuln_scan_enabled_at TIMESTAMPTZ;
+ALTER TABLE host_pending_config ADD COLUMN IF NOT EXISTS apply_requested_at TIMESTAMPTZ;
+ALTER TABLE host_pending_config ADD COLUMN IF NOT EXISTS apply_snapshot JSONB;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS integrations_reapply_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS patch_runs_completed_recent ON patch_runs (completed_at, host_id) WHERE status = 'completed' AND NOT dry_run;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS approval_required_by_policy BOOLEAN;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_user_id_snapshot TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_username_snapshot TEXT;
+ALTER TABLE coordination_rules ADD COLUMN IF NOT EXISTS cycle_warning BOOLEAN;
+ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS ring_requested_by TEXT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS cancel_requested_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS policy_fires (
+    policy_id TEXT NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+    fire_at TIMESTAMP(3) NOT NULL,
+    rollout_id TEXT REFERENCES rollouts(id) ON DELETE SET NULL,
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    batch_id TEXT REFERENCES patch_batches(id) ON DELETE SET NULL,
+    PRIMARY KEY (policy_id, fire_at)
+);
+
+CREATE TABLE IF NOT EXISTS policy_fire_hosts (
+    policy_id TEXT NOT NULL,
+    fire_at TIMESTAMP(3) NOT NULL,
+    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    patch_run_id TEXT,
+    refusal TEXT,
+    claimed_at TIMESTAMP(3) NOT NULL,
+    PRIMARY KEY (policy_id, fire_at, host_id),
+    FOREIGN KEY (policy_id, fire_at) REFERENCES policy_fires(policy_id, fire_at) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS policy_host_triggers (
+    host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+    policy_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    attempted_at TIMESTAMP(3) NOT NULL,
+    patch_run_id TEXT,
+    refusal TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS patch_runs_one_per_policy_fire
+    ON patch_runs (host_id, (policy_snapshot ->> 'policy_id'), (policy_snapshot ->> 'fire_at'))
+    WHERE policy_snapshot ->> 'source' = 'policy' AND policy_snapshot ->> 'fire_at' IS NOT NULL AND validation_run_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS policy_scheduler_leases (
+    name TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    expires_at TIMESTAMP(3) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
+    id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::TEXT,
+    host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+    policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
+    policy_name TEXT NOT NULL,
+    legacy_timing_kept BOOLEAN NOT NULL DEFAULT false,
+    kind TEXT NOT NULL CHECK (kind IN ('multi_group')),
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    acknowledged_at TIMESTAMP(3),
+    UNIQUE (host_id, kind)
+);
+
+CREATE INDEX IF NOT EXISTS policy_upgrade_notes_open ON policy_upgrade_notes (created_at) WHERE acknowledged_at IS NULL;

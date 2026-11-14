@@ -522,8 +522,7 @@ func TestAdminResetTfa(t *testing.T) {
 	t.Run("inactive target can be reset", func(t *testing.T) {
 		admin := x.mkUser(ctx, "admin", false)
 		target := x.mkUser(ctx, "user", true)
-		target.IsActive = false
-		if err := x.users.Update(ctx, target.User); err != nil {
+		if _, err := d.Exec(ctx, `UPDATE users SET is_active = false WHERE id = $1`, target.ID); err != nil {
 			t.Fatal(err)
 		}
 		if rec := x.post(ctx, admin, target.ID, pw); rec.Code != http.StatusOK {
@@ -577,8 +576,7 @@ func TestAdminResetTfa(t *testing.T) {
 	t.Run("deactivated actor is refused", func(t *testing.T) {
 		admin := x.mkUser(ctx, "admin", false)
 		target := x.mkUser(ctx, "user", true)
-		admin.IsActive = false
-		if err := x.users.Update(ctx, admin.User); err != nil {
+		if _, err := d.Exec(ctx, `UPDATE users SET is_active = false WHERE id = $1`, admin.ID); err != nil {
 			t.Fatal(err)
 		}
 		if rec := x.post(ctx, admin, target.ID, pw); rec.Code != http.StatusUnauthorized {

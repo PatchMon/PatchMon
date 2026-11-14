@@ -49,6 +49,7 @@ func TestWriteDefaultPolicyCreatesItWhenMissing(t *testing.T) {
 	got, w := privileged.ParsePolicy(data)
 	want := privileged.DefaultPolicy()
 	want.MacOSMasDropRoot, want.MacOSAppStoreInstall = true, true
+	want.FromFile = true
 	if got != want || len(w) != 0 {
 		t.Errorf("parsed %+v %v", got, w)
 	}

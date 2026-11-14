@@ -90,13 +90,16 @@ func ownPatchRunner(pkgManager string) bool {
 	return pkgManager == "apk" || pkgManager == "zypper"
 }
 
-func dnfUpgradeArgs(dryRun, security bool, packageNames []string) []string {
+func dnfUpgradeArgs(dryRun, security bool, skip string, packageNames []string) []string {
 	args := []string{"upgrade", "-y"}
 	if dryRun {
 		args = []string{"upgrade", "--assumeno"}
 	}
 	if security {
 		args = append(args, "--security")
+	}
+	if skip != "" {
+		args = append(args, skip)
 	}
 	return append(args, packageNames...)
 }
@@ -173,6 +176,11 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 	case privileged.OpDockerGrant:
 		changed, err := harden.GrantDocker(harden.Options{Logger: logger})
 		return map[string]bool{"changed": changed}, err
+	case privileged.OpDockerRevoke:
+		changed, err := harden.RevokeDocker(harden.Options{Logger: logger})
+		return map[string]bool{"changed": changed}, err
+	case privileged.OpSystemReboot:
+		return nil, performReboot(ctx, req.DelaySeconds, grant.PolicyPath)
 	}
 	return nil, fmt.Errorf("unsupported op %q", req.Op)
 }

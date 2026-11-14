@@ -571,7 +571,10 @@ func (h *ComplianceScanCleanupHandler) cleanupDB(ctx context.Context, d *databas
 
 const undispatchedPatchRunExpiry = 24 * time.Hour
 
-var undispatchedPatchRunExpiredMsg = "Marked as timed_out: the run was not dispatched to the agent within 24 hours of becoming due"
+// undispatchedBatchRunExpiry ends a batch run however busy its siblings are.
+const undispatchedBatchRunExpiry = 72 * time.Hour
+
+var undispatchedPatchRunExpiredMsg = "Marked as timed_out: the run was not dispatched to the agent in time (24 hours after becoming due, or 72 hours for a run waiting in a batch)"
 
 // PatchRunCleanupHandler handles patch-run-cleanup jobs.
 type PatchRunCleanupHandler struct {
@@ -581,6 +584,13 @@ type PatchRunCleanupHandler struct {
 	// getStallTimeoutMin is invoked once per sweep so DB-edited values take
 	// effect on the next cron tick without a restart.
 	getStallTimeoutMin func() int
+	emit               *notifications.Emitter
+}
+
+// WithEmitter sends host_reboot_failed for reboots the sweep times out.
+func (h *PatchRunCleanupHandler) WithEmitter(emit *notifications.Emitter) *PatchRunCleanupHandler {
+	h.emit = emit
+	return h
 }
 
 // NewPatchRunCleanupHandler creates a patch run cleanup handler.
@@ -646,8 +656,9 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 		h.logTimedOut(contextHost, "stalled", r.ID, r.HostID, r.HostName, stallMin)
 	}
 	undispatched, err := d.Queries.MarkUndispatchedPatchRunsTimedOut(ctx, db.MarkUndispatchedPatchRunsTimedOutParams{
-		DueBefore:    pgtime.From(time.Now().Add(-undispatchedPatchRunExpiry)),
-		ErrorMessage: &undispatchedPatchRunExpiredMsg,
+		DueBefore:      pgtime.From(time.Now().Add(-undispatchedPatchRunExpiry)),
+		BatchDueBefore: pgtime.From(time.Now().Add(-undispatchedBatchRunExpiry)),
+		ErrorMessage:   &undispatchedPatchRunExpiredMsg,
 	})
 	if err != nil {
 		return err
@@ -655,7 +666,74 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 	for _, r := range undispatched {
 		h.logTimedOut(contextHost, "never_dispatched", r.ID, r.HostID, r.HostName, stallMin)
 	}
-	return nil
+	closedMsg := store.WindowClosedMessage
+	closed, err := d.Queries.CloseWindowForPatchRuns(ctx, &closedMsg)
+	if err != nil {
+		return err
+	}
+	for _, r := range closed {
+		h.logTimedOut(contextHost, "window_closed", r.ID, r.HostID, r.HostName, stallMin)
+		EmitPatchRunWindowClosed(ctx, h.emit, d, contextHost, r.ID, r.HostID, r.HostName, r.PolicyName)
+	}
+	expired, err := d.Queries.ExpirePatchRunPendingReboots(ctx)
+	if err != nil {
+		attrs := []any{"error", err}
+		if contextHost != "" {
+			attrs = append(attrs, "context", contextHost)
+		}
+		h.log.Warn("patch run cleanup: failed to expire pending reboot verdicts", attrs...)
+	}
+	for _, r := range expired {
+		attrs := []any{"patch_run_id", r.ID, "host_id", r.HostID}
+		if contextHost != "" {
+			attrs = append(attrs, "context", contextHost)
+		}
+		h.log.Warn("patch run cleanup: no post-patch report within 10 minutes, recorded reboot_required=false", attrs...)
+	}
+	return h.cleanupReboots(ctx, d, contextHost)
+}
+
+// EmitRolloutHalted sends rollout_halted when a policy rollout stops between rings.
+func EmitRolloutHalted(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, rolloutID, policyName, reason string) {
+	if emit == nil || d == nil {
+		return
+	}
+	emit.EmitEvent(ctx, d, contextHost, notifications.Event{
+		Type:          "rollout_halted",
+		Severity:      alerts.ResolveSeverity(ctx, d, "rollout_halted", "error"),
+		Title:         "Rollout Halted - " + policyName,
+		Message:       fmt.Sprintf("The rollout of policy %s stopped: %s", policyName, reason),
+		ReferenceType: "rollout",
+		ReferenceID:   rolloutID,
+		Metadata:      map[string]interface{}{"rollout_id": rolloutID, "policy_name": policyName, "reason": reason},
+	})
+}
+
+// EmitPatchRunWindowClosed sends patch_run_failed for a run timed out because its maintenance window closed.
+func EmitPatchRunWindowClosed(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, runID, hostID, hostName, policyName string) {
+	EmitPatchRunFailed(ctx, emit, d, contextHost, runID, hostID, hostName, policyName, "timed_out", store.WindowClosedMessage)
+}
+
+// EmitPatchRunFailed sends patch_run_failed for a run the server ended before it reached the agent.
+func EmitPatchRunFailed(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, runID, hostID, hostName, policyName, stage, reason string) {
+	if emit == nil || d == nil {
+		return
+	}
+	msg := fmt.Sprintf("Patch run failed on host %s.\nError: %s", hostName, reason)
+	meta := map[string]interface{}{"host_id": hostID, "host_name": hostName, "stage": stage, "error_message": reason}
+	if policyName != "" {
+		msg += "\nPolicy: " + policyName
+		meta["policy_name"] = policyName
+	}
+	emit.EmitEvent(ctx, d, contextHost, notifications.Event{
+		Type:          "patch_run_failed",
+		Severity:      alerts.ResolveSeverity(ctx, d, "patch_run_failed", "error"),
+		Title:         "Patch Run Failed - " + hostName,
+		Message:       msg,
+		ReferenceType: "patch_run",
+		ReferenceID:   runID,
+		Metadata:      meta,
+	})
 }
 
 func (h *PatchRunCleanupHandler) logTimedOut(contextHost, reason, runID, hostID, hostName string, stallMin int) {

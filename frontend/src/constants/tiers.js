@@ -31,7 +31,7 @@ export const TIERS = {
 	max: {
 		id: "max",
 		name: "Max",
-		tagline: "Everything. SSH, RDP, AI, compliance.",
+		tagline: "Everything. SSH, AI, compliance.",
 		userLimit: null,
 		unitAmountCents: 300,
 		badgeClass:
@@ -140,12 +140,6 @@ export const TIER_FEATURES = [
 		max: true,
 	},
 	{ label: "Browser SSH terminal", starter: false, plus: false, max: true },
-	{
-		label: "Browser RDP (Guacamole)",
-		starter: false,
-		plus: false,
-		max: true,
-	},
 	{
 		label: "BYO-AI terminal assistant",
 		starter: false,

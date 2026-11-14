@@ -84,6 +84,8 @@ func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *
 		QueueScheduledReports:            1,
 		QueueMetricsSend:                 1,
 		QueueLicense:                     1,
+		QueuePolicyScheduler:             1,
+		QueuePolicyHostCheck:             1,
 	}
 	for _, t := range moduleTasks {
 		if t.Queue != "" {
@@ -124,6 +126,12 @@ type MuxOpts struct {
 	LicenseSweep                 LicenseSweepFunc
 	LicenseRefresh               LicenseRefreshFunc
 	PatchGuard                   PatchGuardFunc
+	// PolicySweep runs the host policy scheduler for one context; nil disables it.
+	PolicySweep PolicySweepFunc
+	// RebootsEnabled reads REBOOTS_ENABLED for the context in ctx; nil allows reboots.
+	RebootsEnabled func(context.Context) (bool, error)
+	// PendingApply applies a chunk of a policy's bulk Apply; nil drops the tasks.
+	PendingApply PendingApplyFunc
 }
 
 // Mux returns a ServeMux with all handlers registered.
@@ -133,6 +141,16 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	registry, db, log := opts.Registry, opts.DB, opts.Log
 	wrap := func(typ string, h asynq.Handler) asynq.Handler { return loggingHandler(typ, h, log) }
 	mux.Handle(TypeReportNow, wrap(TypeReportNow, NewReportNowHandler(registry, db, opts.PoolCache, log)))
+	var schedQueue TaskEnqueuer
+	if opts.QueueClient != nil {
+		schedQueue = opts.QueueClient
+	}
+	policyScheduler := NewPolicySchedulerHandler(db, opts.PoolCache, schedQueue, opts.PolicySweep, log)
+	for _, typ := range []string{TypePolicyScheduler, TypePolicySchedulerContext, TypePolicyHostCheck} {
+		mux.Handle(typ, wrap(typ, policyScheduler))
+	}
+	mux.Handle(TypeCoordinationLoops, wrap(TypeCoordinationLoops, NewCoordinationLoopsHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
+	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.PendingApply, log)))
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeUpdateAgent, wrap(TypeUpdateAgent, NewUpdateAgentHandler(registry, db, opts.PoolCache, log)))
@@ -150,7 +168,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeSystemStatistics, wrap(TypeSystemStatistics, NewSystemStatisticsHandler(db, opts.PoolCache, log)))
 	mux.Handle(TypeVersionUpdateCheck, wrap(TypeVersionUpdateCheck, NewVersionUpdateCheckHandler(db, opts.PoolCache, opts.ServerVersion, opts.Emit, log)))
 	mux.Handle(TypeComplianceScanCleanup, wrap(TypeComplianceScanCleanup, NewComplianceScanCleanupHandler(db, opts.PoolCache, log)))
-	mux.Handle(TypePatchRunCleanup, wrap(TypePatchRunCleanup, NewPatchRunCleanupHandler(db, opts.PoolCache, log, opts.GetPatchRunStallTimeoutMin)))
+	mux.Handle(TypePatchRunCleanup, wrap(TypePatchRunCleanup, NewPatchRunCleanupHandler(db, opts.PoolCache, log, opts.GetPatchRunStallTimeoutMin).WithEmitter(opts.Emit)))
 	mux.Handle(TypeAgentReportsCleanup, wrap(TypeAgentReportsCleanup, NewAgentReportsCleanupHandler(db, opts.PoolCache, log, opts.GetAgentReportsRetentionDays)))
 	mux.Handle(TypePackageStatsRefresh, wrap(TypePackageStatsRefresh, NewPackageStatsRefreshHandler(db, opts.PoolCache, log)))
 	mux.Handle(TypeSSGUpdateCheck, wrap(TypeSSGUpdateCheck, NewSSGUpdateCheckHandler(registry, db, opts.PoolCache, opts.QueueClient, opts.SSGContentDir, log)))
@@ -163,7 +181,10 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeRunScan, wrap(TypeRunScan, NewRunScanHandler(registry, db, opts.PoolCache, complianceStore, integrationStatusStore, log)))
 	mux.Handle(TypeInstallComplianceTools, wrap(TypeInstallComplianceTools, NewInstallComplianceToolsHandler(registry, db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
 	patchRunsStore := store.NewPatchRunsStore(&hostctx.DBResolver{Default: db})
-	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard)))
+	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard).WithEmitter(opts.Emit).WithDefaultDB(db)))
+	rebootHost := NewRebootHostHandler(registry, db, opts.PoolCache, opts.QueueClient, opts.Emit, log)
+	rebootHost.enabled = opts.RebootsEnabled
+	mux.Handle(TypeRebootHost, wrap(TypeRebootHost, rebootHost))
 	mux.Handle(TypeLicenseSweep, wrap(TypeLicenseSweep, NewLicenseSweepHandler(db, opts.PoolCache, opts.LicenseSweep, opts.QueueClient, log)))
 	mux.Handle(TypeLicenseRefresh, wrap(TypeLicenseRefresh, NewLicenseRefreshHandler(db, opts.PoolCache, opts.LicenseRefresh)))
 	mux.Handle(TypeMetricsSend, wrap(TypeMetricsSend, NewMetricsSendHandler(db, opts.PoolCache, opts.ServerVersion, log)))
@@ -274,6 +295,11 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	// daily sweep left them holding the host's Run Scan button for most of a day.
 	complianceScanTask := asynq.NewTask(TypeComplianceScanCleanup, nil)
 	if _, err := scheduler.Register("0 * * * *", complianceScanTask, asynq.Queue(QueueComplianceScanCleanup), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
+
+	policySchedulerTask := asynq.NewTask(TypePolicyScheduler, nil)
+	if _, err := scheduler.Register("* * * * *", policySchedulerTask, asynq.Queue(QueuePolicyScheduler), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err
 	}
 

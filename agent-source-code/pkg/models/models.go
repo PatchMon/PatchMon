@@ -149,6 +149,23 @@ type ReportPayload struct {
 	// WindowsUpdatesOmitted tells the server this report has no Windows Update rows
 	// because a patch run held Windows Update, so it keeps the stored ones.
 	WindowsUpdatesOmitted bool `json:"windowsUpdatesOmitted,omitempty"`
+	// HostPermissions is what the host policy allows; the server only displays it.
+	HostPermissions *HostPermissions `json:"host_permissions,omitempty"`
+}
+
+// HostPermissions is the effective host policy the agent reports on every check-in.
+type HostPermissions struct {
+	Mode                string `json:"mode"`
+	Privsep             bool   `json:"privsep"`
+	AllowReboot         bool   `json:"allow_reboot"`
+	AllowPackageCleanup bool   `json:"allow_package_cleanup"`
+	AllowPackagePurge   bool   `json:"allow_package_purge"`
+	AllowHooks          bool   `json:"allow_hooks"`
+	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
+	Forced              bool   `json:"forced"`
+	AllowCompliance     bool   `json:"allow_compliance"`
+	AllowDockerSocket   bool   `json:"allow_docker_socket"`
+	AllowVulnInventory  bool   `json:"allow_vuln_inventory"`
 }
 
 // ReportHashes is the four "main report" canonical hashes the agent ships
@@ -204,6 +221,8 @@ type PingRequest struct {
 	HostID           string `json:"hostId,omitempty"`
 	ConfigVersion    string `json:"configVersion,omitempty"`
 	MachineID        string `json:"machineId,omitempty"`
+	// HostPermissions is what the host policy allows; the server only displays it.
+	HostPermissions *HostPermissions `json:"host_permissions,omitempty"`
 }
 
 // Section identifiers used in PingResponse.RequestFull and

@@ -3457,6 +3457,7 @@ Content-Type: application/json
 | `configVersion` | string | No | `config_version` from the agent's `config.yml` (agent 2.1.4+). Recorded only when it starts with `N.N.N` (optionally followed by a pre-release or build suffix) and is at most 64 bytes |
 | `needsReboot` | boolean | No | Whether a reboot is required |
 | `rebootReason` | string | No | Reason a reboot is required |
+| `host_permissions` | object | No | What the host's `policy.yaml` allows (agent 2.2.0+): `mode`, `privsep`, `allow_reboot`, `allow_package_cleanup`, `allow_hooks`, `hooks_remote_managed`, `forced`, `allow_compliance`, `allow_docker_socket`, `allow_vuln_inventory`. The agent enforces the policy. The server shows it on the host page, and when `allow_compliance`, `allow_docker_socket` or `allow_vuln_inventory` is `false` it treats the matching integration as off for that host (CVE scanning included), whatever a policy in PatchMon says. A key that changes from `true` to `false` is written to the audit log (`host_permission_withdrawn`). Also accepted on `POST /api/v1/hosts/ping` |
 | `repositories` | array | No | Configured package repositories |
 | `executionTime` | string | No | Time taken to gather data |
 

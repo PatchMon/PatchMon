@@ -201,6 +201,7 @@ func (c *PoolCache) GetOrCreate(ctx stdctx.Context, host string) (*database.DB, 
 	if c.ttl > 0 {
 		expiresAt = time.Now().Add(c.ttl)
 	}
+	database.LogPolicyUpgradeNotes(ctx, db, log.With("host", key))
 	c.mu.Lock()
 	c.entries[key] = &poolEntry{db: db, expiresAt: expiresAt}
 	delete(c.failures, key)

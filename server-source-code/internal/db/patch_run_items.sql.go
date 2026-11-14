@@ -88,7 +88,7 @@ func (q *Queries) ListPatchRunItemKeys(ctx context.Context, patchRunID string) (
 }
 
 const listPatchRunItems = `-- name: ListPatchRunItems :many
-SELECT id, patch_run_id, host_id, kind, identifier, revision_number, title, kb, status, result_code, hresult, exit_code, reboot_required, download_bytes, message, started_at, completed_at, created_at, updated_at FROM patch_run_items
+SELECT id, patch_run_id, host_id, kind, identifier, revision_number, title, kb, status, result_code, hresult, exit_code, reboot_required, download_bytes, message, started_at, completed_at, created_at, updated_at, version FROM patch_run_items
 WHERE patch_run_id = $1
 ORDER BY kind DESC, title ASC, identifier ASC
 `
@@ -122,6 +122,7 @@ func (q *Queries) ListPatchRunItems(ctx context.Context, patchRunID string) ([]P
 			&i.CompletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}
@@ -134,7 +135,7 @@ func (q *Queries) ListPatchRunItems(ctx context.Context, patchRunID string) ([]P
 }
 
 const listPendingPatchRunItems = `-- name: ListPendingPatchRunItems :many
-SELECT id, patch_run_id, host_id, kind, identifier, revision_number, title, kb, status, result_code, hresult, exit_code, reboot_required, download_bytes, message, started_at, completed_at, created_at, updated_at FROM patch_run_items
+SELECT id, patch_run_id, host_id, kind, identifier, revision_number, title, kb, status, result_code, hresult, exit_code, reboot_required, download_bytes, message, started_at, completed_at, created_at, updated_at, version FROM patch_run_items
 WHERE patch_run_id = $1 AND status = 'pending'
 ORDER BY kind DESC, title ASC, identifier ASC
 `
@@ -168,6 +169,7 @@ func (q *Queries) ListPendingPatchRunItems(ctx context.Context, patchRunID strin
 			&i.CompletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}
@@ -279,11 +281,12 @@ UPDATE patch_run_items i SET
     message         = NULLIF(t.message, ''),
     started_at      = COALESCE(t.started_at AT TIME ZONE 'UTC', i.started_at),
     completed_at    = COALESCE(t.completed_at AT TIME ZONE 'UTC', i.completed_at),
+    version         = COALESCE(NULLIF(t.version, ''), i.version),
     updated_at      = NOW()
 FROM jsonb_to_recordset($2::jsonb)
     AS t(kind text, identifier text, revision_number int, title text, kb text, status text,
          result_code int, hresult text, exit_code bigint, reboot_required boolean,
-         download_bytes bigint, message text, started_at timestamptz, completed_at timestamptz)
+         download_bytes bigint, message text, started_at timestamptz, completed_at timestamptz, version text)
 WHERE i.patch_run_id = $1
   AND i.kind = t.kind
   AND i.identifier = t.identifier
@@ -306,18 +309,18 @@ const upsertPatchRunItemsFromAgent = `-- name: UpsertPatchRunItemsFromAgent :exe
 INSERT INTO patch_run_items (
     id, patch_run_id, host_id, kind, identifier, revision_number, title, kb, status,
     result_code, hresult, exit_code, reboot_required, download_bytes, message,
-    started_at, completed_at, created_at, updated_at
+    started_at, completed_at, version, created_at, updated_at
 )
 SELECT
     gen_random_uuid()::text, $1, $2,
     t.kind, t.identifier, NULLIF(t.revision_number, 0), COALESCE(NULLIF(t.title, ''), t.identifier),
     NULLIF(t.kb, ''), t.status, t.result_code, NULLIF(t.hresult, ''), t.exit_code,
     COALESCE(t.reboot_required, false), t.download_bytes, NULLIF(t.message, ''),
-    t.started_at AT TIME ZONE 'UTC', t.completed_at AT TIME ZONE 'UTC', NOW(), NOW()
+    t.started_at AT TIME ZONE 'UTC', t.completed_at AT TIME ZONE 'UTC', NULLIF(t.version, ''), NOW(), NOW()
 FROM jsonb_to_recordset($3::jsonb)
     AS t(kind text, identifier text, revision_number int, title text, kb text, status text,
          result_code int, hresult text, exit_code bigint, reboot_required boolean,
-         download_bytes bigint, message text, started_at timestamptz, completed_at timestamptz)
+         download_bytes bigint, message text, started_at timestamptz, completed_at timestamptz, version text)
 ON CONFLICT (patch_run_id, kind, identifier) DO UPDATE SET
     revision_number = COALESCE(EXCLUDED.revision_number, patch_run_items.revision_number),
     kb              = COALESCE(EXCLUDED.kb, patch_run_items.kb),
@@ -330,6 +333,7 @@ ON CONFLICT (patch_run_id, kind, identifier) DO UPDATE SET
     message         = EXCLUDED.message,
     started_at      = COALESCE(EXCLUDED.started_at, patch_run_items.started_at),
     completed_at    = COALESCE(EXCLUDED.completed_at, patch_run_items.completed_at),
+    version         = COALESCE(EXCLUDED.version, patch_run_items.version),
     updated_at      = NOW()
 `
 

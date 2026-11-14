@@ -1,0 +1,122 @@
+package policy_test
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+)
+
+func fieldsOf(t *testing.T, err error) map[string]bool {
+	t.Helper()
+	var v *policy.ValidationError
+	if !errors.As(err, &v) {
+		t.Fatalf("not a validation error: %v", err)
+	}
+	out := map[string]bool{}
+	for _, f := range v.Fields {
+		out[f.Field] = true
+	}
+	return out
+}
+
+func TestParseForWriteAcceptsAFullDocument(t *testing.T) {
+	doc := `{"version":1,
+	  "schedule":{"trigger":"recurring","delay_minutes":30,"recurrence":"weekly","weekdays":[1,3],"monthday":15,
+	              "window_start":"02:00","window_minutes":120,"timezone":"Europe/London","scope":"security",
+	              "approval":"approve_first","patch_delay_type":"fixed_time","fixed_time_utc":"03:30"},
+	  "reboot":{"reboot_policy":"if_required","wait_minutes":10},
+	  "run_options":{"autoremove":true,"purge":false,"clean_cache":true,"apt_lock_wait_seconds":120},
+	  "integrations":{"docker_enabled":true,"compliance_mode":"scheduled","openscap_enabled":true,"docker_bench_enabled":false,"vuln_scanning_enabled":true}}`
+	s, err := policy.ParseForWrite([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := s.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b any
+	_ = json.Unmarshal([]byte(doc), &a)
+	_ = json.Unmarshal(raw, &b)
+	if !reflect.DeepEqual(a, b) {
+		t.Errorf("round trip changed the document:\n%s\n%s", doc, raw)
+	}
+}
+
+func TestParseForWriteRejects(t *testing.T) {
+	cases := []struct {
+		name, doc, field string
+	}{
+		{"unknown top-level key", `{"version":1,"agent":{}}`, ""},
+		{"unknown nested key", `{"version":1,"schedule":{"trigger":"manual","cron":"* * * * *"}}`, ""},
+		{"bool as string", `{"version":1,"integrations":{"docker_enabled":"yes"}}`, ""},
+		{"number as string", `{"version":1,"schedule":{"delay_minutes":"30"}}`, ""},
+		{"section not an object", `{"version":1,"reboot":"never"}`, ""},
+		{"not an object", `[]`, ""},
+		{"null document", `null`, ""},
+		{"trailing data", `{"version":1} {}`, ""},
+		{"future version", `{"version":2}`, "version"},
+		{"bad trigger", `{"version":1,"schedule":{"trigger":"hourly"}}`, "schedule.trigger"},
+		{"negative delay", `{"version":1,"schedule":{"delay_minutes":-1}}`, "schedule.delay_minutes"},
+		{"delay too long", `{"version":1,"schedule":{"delay_minutes":525601}}`, "schedule.delay_minutes"},
+		{"weekday out of range", `{"version":1,"schedule":{"weekdays":[7]}}`, "schedule.weekdays"},
+		{"repeated weekday", `{"version":1,"schedule":{"weekdays":[1,1]}}`, "schedule.weekdays"},
+		{"monthday zero", `{"version":1,"schedule":{"monthday":0}}`, "schedule.monthday"},
+		{"window start", `{"version":1,"schedule":{"window_start":"25:00"}}`, "schedule.window_start"},
+		{"window zero", `{"version":1,"schedule":{"window_minutes":0}}`, "schedule.window_minutes"},
+		{"timezone", `{"version":1,"schedule":{"timezone":"Mars/Olympus"}}`, "schedule.timezone"},
+		{"timezone Local", `{"version":1,"schedule":{"timezone":"Local"}}`, "schedule.timezone"},
+		{"scope", `{"version":1,"schedule":{"scope":"kernel"}}`, "schedule.scope"},
+		{"approval", `{"version":1,"schedule":{"approval":"never"}}`, "schedule.approval"},
+		{"delay type", `{"version":1,"schedule":{"patch_delay_type":"later"}}`, "schedule.patch_delay_type"},
+		{"fixed time", `{"version":1,"schedule":{"fixed_time_utc":"3pm"}}`, "schedule.fixed_time_utc"},
+		{"reboot policy", `{"version":1,"reboot":{"reboot_policy":"sometimes"}}`, "reboot.reboot_policy"},
+		{"reboot wait", `{"version":1,"reboot":{"wait_minutes":1441}}`, "reboot.wait_minutes"},
+		{"apt lock wait", `{"version":1,"run_options":{"apt_lock_wait_seconds":3601}}`, "run_options.apt_lock_wait_seconds"},
+		{"compliance mode", `{"version":1,"integrations":{"compliance_mode":"always"}}`, "integrations.compliance_mode"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := policy.ParseForWrite([]byte(tc.doc))
+			if err == nil {
+				t.Fatalf("accepted %s", tc.doc)
+			}
+			if got := fieldsOf(t, err); !got[tc.field] {
+				t.Errorf("error %v does not name field %q", err, tc.field)
+			}
+		})
+	}
+}
+
+func TestValidateReportsEveryBadField(t *testing.T) {
+	_, err := policy.ParseForWrite([]byte(`{"version":1,"schedule":{"trigger":"x","scope":"y"},"reboot":{"reboot_policy":"z"}}`))
+	got := fieldsOf(t, err)
+	for _, f := range []string{"schedule.trigger", "schedule.scope", "reboot.reboot_policy"} {
+		if !got[f] {
+			t.Errorf("missing %s in %v", f, err)
+		}
+	}
+}
+
+func TestParseToleratesAFutureVersion(t *testing.T) {
+	s, err := policy.Parse([]byte(`{"version":7,"schedule":{"trigger":"recurring","jitter_minutes":5},"agent":{"update_interval":60}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Version != 7 || s.Schedule == nil || s.Schedule.Trigger == nil || *s.Schedule.Trigger != "recurring" {
+		t.Errorf("parsed %+v", s)
+	}
+	if empty, err := policy.Parse(nil); err != nil || empty.Version != policy.SettingsVersion {
+		t.Errorf("empty document = %+v, %v", empty, err)
+	}
+	if old, err := policy.Parse([]byte(`{"integrations":{"docker_enabled":true}}`)); err != nil || old.Version != 1 {
+		t.Errorf("a document without a version is version 1: %+v, %v", old, err)
+	}
+	if _, err := policy.Parse([]byte(`{"integrations":{"docker_enabled":"yes"}}`)); err == nil || !strings.Contains(err.Error(), "policy settings") {
+		t.Errorf("a stored document with a wrong type must fail to read: %v", err)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
@@ -171,6 +172,13 @@ type RunPatchPayload struct {
 	PackageName  *string  `json:"package_name,omitempty"`
 	PackageNames []string `json:"package_names,omitempty"`
 	DryRun       bool     `json:"dry_run,omitempty"`
+	// PolicyBatch marks a run in a host policy's batch; only those back off while the batch is full.
+	PolicyBatch bool `json:"policy_batch,omitempty"`
+	// BatchHolds counts how often the run has waited for a slot in its batch, for the back-off.
+	BatchHolds int `json:"batch_holds,omitempty"`
+	// CoordHolds and CoordSince (Unix seconds) track how long coordination rules have held the run.
+	CoordHolds int   `json:"coord_holds,omitempty"`
+	CoordSince int64 `json:"coord_since,omitempty"`
 }
 
 // NewRunPatchTask creates a run_patch task.
@@ -795,6 +803,39 @@ type RunPatchHandler struct {
 	queueClient *asynq.Client
 	log         *slog.Logger
 	guard       PatchGuardFunc
+	emit        *notifications.Emitter
+	defaultDB   *database.DB
+}
+
+// WithDefaultDB is the database a task without a context host belongs to, for its notifications.
+func (h *RunPatchHandler) WithDefaultDB(d *database.DB) *RunPatchHandler {
+	h.defaultDB = d
+	return h
+}
+
+// WithEmitter sends patch_run_failed for runs whose maintenance window closes before they start.
+func (h *RunPatchHandler) WithEmitter(e *notifications.Emitter) *RunPatchHandler {
+	h.emit = e
+	return h
+}
+
+// windowClosed times the run out when its dispatch deadline has passed and it has not started, and
+// reports whether it did; the caller then drops the task.
+func (h *RunPatchHandler) windowClosed(ctx context.Context, p RunPatchPayload) (bool, error) {
+	if h.patchRuns == nil {
+		return false, nil
+	}
+	row, err := h.patchRuns.CloseWindow(ctx, p.PatchRunID)
+	if err != nil || row == nil {
+		return false, err
+	}
+	h.log.Info("run_patch: maintenance window closed before the run started", "patch_run_id", p.PatchRunID, "host_id", row.HostID)
+	d := hostctx.DBFromContext(ctx)
+	if d == nil {
+		d = h.defaultDB
+	}
+	EmitPatchRunWindowClosed(ctx, h.emit, d, p.Host, row.ID, row.HostID, row.HostName, row.PolicyName)
+	return true, nil
 }
 
 // PatchGuardFunc returns why the licence refuses a patch run on hostID now, or "" to allow it; ctx carries the context's database.
@@ -871,6 +912,10 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		}
 	}
 
+	if closed, err := h.windowClosed(ctx, p); err != nil || closed {
+		return err
+	}
+
 	proceed, err := activateIfScheduled(ctx, h.patchRuns, h.log, p)
 	if err != nil || !proceed {
 		return err
@@ -896,6 +941,9 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return nil
 		}
 
+		if closed, err := h.windowClosed(ctx, p); err != nil || closed {
+			return err
+		}
 		requeued, err := h.patchRuns.Requeue(ctx, p.PatchRunID, status)
 		if err != nil {
 			return err
@@ -966,19 +1014,149 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return nil
 		}
 	}
+	conn := h.registry.Get(p.ApiID)
+	optionsSent := len(run.RunOptions) > 0 && !windows
+	optionsDropped := optionsSent && !conn.HasCapability(AgentCapabilityPatchRunOptions)
+	if optionsDropped {
+		run.RunOptions, optionsSent = nil, false
+	}
+	if len(run.PackageVersions) > 0 && !windows && !conn.HasCapability(AgentCapabilityPinnedVersions) {
+		if err := h.patchRuns.FailRun(ctx, p.PatchRunID, PinnedVersionsAgentTooOld); err != nil {
+			return err
+		}
+		h.log.Warn("run_patch: the agent cannot pin package versions, marked failed", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		return nil
+	}
 	msg, err := json.Marshal(buildRunPatchMessage(p, run, windows, pending))
 	if err != nil {
 		return err
 	}
-	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
-		h.log.Warn("run_patch: write failed", "api_id", p.ApiID, "error", err)
+	var held string
+	var hold *store.CoordinationHold
+	claimed := false
+	due := run.CreatedAt.Time
+	if run.ScheduledAt.Valid {
+		due = run.ScheduledAt.Time
+	}
+	err = h.patchRuns.Disrupt(ctx, run.HostID, func(tx store.DisruptionTx) error {
+		ok, why, coord, err := canDisrupt(ctx, tx, disruption{hostID: run.HostID, kind: DisruptPatch, batchID: run.BatchID, dueAt: due, dryRun: run.DryRun})
+		if err != nil || !ok {
+			held, hold = why, coord
+			return err
+		}
+		claimed, err = tx.ClaimRun(ctx, p.PatchRunID, run.BatchID)
+		if err == nil && !claimed && run.BatchID != nil {
+			held = batchFullReason
+		}
+		return err
+	})
+	if err != nil {
 		return err
 	}
-
-	if err := h.patchRuns.MarkDispatched(ctx, p.PatchRunID); err != nil {
-		h.log.Warn("run_patch: failed to mark run dispatched", "patch_run_id", p.PatchRunID, "error", err)
+	if hold != nil {
+		return h.holdForCoordination(ctx, p, run, hold)
+	}
+	if held != "" {
+		return h.waitToDisrupt(ctx, p, held)
+	}
+	if !claimed {
+		h.log.Info("run_patch: run no longer awaiting dispatch, dropping task", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+		return nil
+	}
+	if err := h.registry.SendMessage(p.ApiID, websocket.TextMessage, msg); err != nil {
+		h.log.Warn("run_patch: write failed", "api_id", p.ApiID, "error", err)
+		if uerr := h.patchRuns.UndoDispatch(ctx, p.PatchRunID, run.Status); uerr != nil {
+			h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", p.PatchRunID, "error", uerr)
+		}
+		return err
 	}
 	h.log.Info("run_patch sent", "api_id", p.ApiID, "patch_run_id", p.PatchRunID)
+	switch {
+	case optionsDropped:
+		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
+			h.log.Warn("run_patch: could not record that the run options were not sent", "patch_run_id", p.PatchRunID, "error", err)
+		}
+	case optionsSent:
+		if err := h.patchRuns.ClearRunOptionsIgnored(ctx, run.ID); err != nil {
+			h.log.Warn("run_patch: could not clear a stale run options marker", "patch_run_id", p.PatchRunID, "error", err)
+		}
+	}
+	return nil
+}
+
+// holdForCoordination re-queues a run a coordination rule holds back, with the batch back-off, and fails it
+// with the rule's reason once it has waited as long as the rule allows.
+func (h *RunPatchHandler) holdForCoordination(ctx context.Context, p RunPatchPayload, run *db.GetPatchRunByIDRow, hold *store.CoordinationHold) error {
+	now := time.Now()
+	if p.CoordSince == 0 {
+		p.CoordSince = now.Unix()
+	}
+	var deadline *time.Time
+	if run.DispatchDeadline.Valid {
+		t := run.DispatchDeadline.Time
+		deadline = &t
+	}
+	if !now.Before(coordinationDeadline(hold, time.Unix(p.CoordSince, 0), deadline)) {
+		reason := coordinationFailure(hold)
+		failed, err := h.patchRuns.FailRunIfOpen(ctx, p.PatchRunID, reason)
+		if err != nil || !failed {
+			return err
+		}
+		h.log.Info("run_patch: coordination wait ran out, marked failed", "patch_run_id", p.PatchRunID, "rule_id", hold.RuleID)
+		d := hostctx.DBFromContext(ctx)
+		if d == nil {
+			d = h.defaultDB
+		}
+		name := run.HostID
+		if run.HostFriendlyName != nil && *run.HostFriendlyName != "" {
+			name = *run.HostFriendlyName
+		} else if run.HostHostname != nil && *run.HostHostname != "" {
+			name = *run.HostHostname
+		}
+		policyName := ""
+		if run.PolicyName != nil {
+			policyName = *run.PolicyName
+		}
+		EmitPatchRunFailed(ctx, h.emit, d, p.Host, run.ID, run.HostID, name, policyName, "failed", reason)
+		return nil
+	}
+	currentTaskID, _ := asynq.GetTaskID(ctx)
+	wait := batchHoldDelay(p.CoordHolds)
+	p.CoordHolds++
+	task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
+	if err != nil {
+		return err
+	}
+	if _, err := h.queueClient.Enqueue(task, asynq.ProcessIn(wait)); err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		return err
+	}
+	h.log.Info("run_patch: held back by a coordination rule", "patch_run_id", p.PatchRunID, "rule_id", hold.RuleID, "retry_in", wait)
+	return nil
+}
+
+func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, reason string) error {
+	if closed, err := h.windowClosed(ctx, p); err != nil || closed {
+		return err
+	}
+	currentTaskID, _ := asynq.GetTaskID(ctx)
+	wait := DisruptionWait
+	if reason == batchFullReason && p.PolicyBatch {
+		wait = batchHoldDelay(p.BatchHolds)
+		p.BatchHolds++
+	}
+	task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
+	if err != nil {
+		return err
+	}
+	_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(wait))
+	switch {
+	case errors.Is(err, asynq.ErrTaskIDConflict):
+		h.log.Debug("run_patch: held-back retry already pending", "patch_run_id", p.PatchRunID)
+	case err != nil:
+		return err
+	default:
+		h.log.Info("run_patch: held back", "patch_run_id", p.PatchRunID, "retry_in", wait, "reason", reason)
+	}
 	return nil
 }
 
@@ -1015,6 +1193,15 @@ type runPatchTarget struct {
 	ID   string `json:"id"`
 }
 
+// Capabilities an agent announces: it applies run_options, and installs the exact package_versions.
+const (
+	AgentCapabilityPatchRunOptions = "patch-run-options"
+	AgentCapabilityPinnedVersions  = "patch-pinned-versions"
+)
+
+// PinnedVersionsAgentTooOld is why a run that must install exact versions fails on an agent that cannot.
+const PinnedVersionsAgentTooOld = "This rollout run must install the exact versions an earlier ring verified, and this host's agent is too old to pin package versions. Update the agent, then resume the rollout."
+
 func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows bool, pending []db.PatchRunItem) map[string]interface{} {
 	payload := map[string]interface{}{
 		"type":         "run_patch",
@@ -1031,6 +1218,12 @@ func buildRunPatchMessage(p RunPatchPayload, run *db.GetPatchRunByIDRow, windows
 		}
 		if p.PatchType == "patch_all" && run != nil && len(run.MacosScope) > 0 {
 			payload["macos_scope"] = json.RawMessage(run.MacosScope)
+		}
+		if run != nil && len(run.RunOptions) > 0 {
+			payload["run_options"] = json.RawMessage(run.RunOptions)
+		}
+		if run != nil && len(run.PackageVersions) > 0 && p.PatchType == "patch_package" {
+			payload["package_versions"] = json.RawMessage(run.PackageVersions)
 		}
 		return payload
 	}

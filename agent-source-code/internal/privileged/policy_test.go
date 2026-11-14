@@ -155,6 +155,7 @@ func TestDefaultMacPolicyYAML(t *testing.T) {
 	got, w := ParsePolicy(DefaultMacPolicyYAML())
 	want := DefaultPolicy()
 	want.MacOSMasDropRoot, want.MacOSAppStoreInstall = true, true
+	want.FromFile = true
 	if got != want || len(w) != 0 {
 		t.Fatalf("got %+v warnings %v, want %+v", got, w, want)
 	}

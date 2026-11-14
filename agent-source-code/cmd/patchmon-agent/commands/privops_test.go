@@ -15,17 +15,20 @@ import (
 func TestDNFUpgradeArgs(t *testing.T) {
 	cases := []struct {
 		dryRun, security bool
+		skip             string
 		names            []string
 		want             []string
 	}{
-		{false, false, nil, []string{"upgrade", "-y"}},
-		{true, false, nil, []string{"upgrade", "--assumeno"}},
-		{false, true, []string{"bash"}, []string{"upgrade", "-y", "--security", "bash"}},
-		{true, true, []string{"bash", "openssl"}, []string{"upgrade", "--assumeno", "--security", "bash", "openssl"}},
+		{false, false, "", nil, []string{"upgrade", "-y"}},
+		{true, false, "", nil, []string{"upgrade", "--assumeno"}},
+		{false, true, "--nobest", nil, []string{"upgrade", "-y", "--security", "--nobest"}},
+		{true, false, "--skip-broken", nil, []string{"upgrade", "--assumeno", "--skip-broken"}},
+		{false, true, "", []string{"bash"}, []string{"upgrade", "-y", "--security", "bash"}},
+		{true, true, "", []string{"bash", "openssl"}, []string{"upgrade", "--assumeno", "--security", "bash", "openssl"}},
 	}
 	for _, c := range cases {
-		if got := dnfUpgradeArgs(c.dryRun, c.security, c.names); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("dnfUpgradeArgs(%v,%v,%v) = %v", c.dryRun, c.security, c.names, got)
+		if got := dnfUpgradeArgs(c.dryRun, c.security, c.skip, c.names); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("dnfUpgradeArgs(%v,%v,%q,%v) = %v", c.dryRun, c.security, c.skip, c.names, got)
 		}
 	}
 }

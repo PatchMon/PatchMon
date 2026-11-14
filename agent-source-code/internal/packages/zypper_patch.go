@@ -3,8 +3,10 @@ package packages
 import (
 	"bufio"
 	"fmt"
+	"maps"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -69,8 +71,9 @@ func ZypperRefreshArgs() []string {
 // ZypperTransactionArgs builds a patch run's zypper command. A nil targets list means
 // Patch all: zypper patch on Leap and SLES, which updates the package manager first and
 // exits 103, and dist-upgrade on rolling releases. Selected packages use update, which
-// never installs a package that is not installed.
-func ZypperTransactionArgs(rolling bool, targets []string, plan bool) []string {
+// never installs a package that is not installed. skipConflicting makes zypper patch
+// skip the patches that conflict with a lock instead of failing.
+func ZypperTransactionArgs(rolling bool, targets []string, plan, skipConflicting bool) []string {
 	args := zypperGlobalArgs(plan)
 	switch {
 	case targets != nil:
@@ -79,6 +82,9 @@ func ZypperTransactionArgs(rolling bool, targets []string, plan bool) []string {
 		args = append(args, "dist-upgrade")
 	default:
 		args = append(args, "patch", "--with-update")
+		if skipConflicting {
+			args = append(args, "--skip-not-applicable-patches")
+		}
 	}
 	args = append(args, "--auto-agree-with-licenses")
 	if plan {
@@ -100,6 +106,8 @@ type ZypperPlan struct {
 	Problems []string
 	// Nothing is set when zypper said there was nothing to do.
 	Nothing bool
+	// SkippedPatches is set when zypper skipped needed patches that conflict with a lock.
+	SkippedPatches bool
 }
 
 // ParseZypperPlan reads the XML a zypper --xmlout --dry-run printed.
@@ -112,6 +120,7 @@ func ParseZypperPlan(out []byte) (ZypperPlan, error) {
 		Warnings: s.messages("warning"),
 		Errors:   s.messages("error"),
 	}
+	plan.SkippedPatches = slices.ContainsFunc(s.messages("info"), func(m string) bool { return strings.Contains(m, "--skip-not-applicable-patches") })
 	for _, pr := range s.Prompts {
 		if d := strings.TrimSpace(pr.Description); strings.HasPrefix(d, "Problem") {
 			plan.Problems = append(plan.Problems, d)
@@ -199,6 +208,61 @@ func ZypperLockedTargets(locks []ZypperLock, targets []string) (locked, free []s
 		}
 	}
 	return locked, free
+}
+
+var (
+	zypperConfPaths  = []string{"/etc/zypp/zypp.conf", "/usr/etc/zypp/zypp.conf"}
+	zypperDropInDirs = []string{"/usr/etc/zypp/zypp.conf.d", "/run/zypp/zypp.conf.d", "/etc/zypp/zypp.conf.d"}
+)
+
+// zypperConfDropIns lists the zypp.conf.d files by name; an /etc file replaces its /usr/etc namesake.
+func zypperConfDropIns() []string {
+	byName := map[string]string{}
+	for _, d := range zypperDropInDirs {
+		files, _ := filepath.Glob(filepath.Join(d, "*.conf"))
+		for _, f := range files {
+			byName[filepath.Base(f)] = f
+		}
+	}
+	names := slices.Sorted(maps.Keys(byName))
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = byName[n]
+	}
+	return out
+}
+
+// ZypperConfWithoutLocks writes into dir a copy of the host's zypp.conf whose lock file is
+// an empty one in dir, and returns its path for ZYPP_CONF.
+func ZypperConfWithoutLocks(dir string) (string, error) {
+	paths := zypperConfPaths
+	if c := os.Getenv("ZYPP_CONF"); c != "" {
+		paths = []string{c}
+	}
+	var base []byte
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err == nil {
+			base = b
+			break
+		}
+	}
+	if os.Getenv("ZYPP_CONF") == "" {
+		for _, p := range zypperConfDropIns() {
+			if b, err := os.ReadFile(p); err == nil {
+				base = append(append(base, "\n[patchmon-unsectioned]\n"...), b...)
+			}
+		}
+	}
+	locks := filepath.Join(dir, "locks")
+	if err := os.WriteFile(locks, nil, 0o600); err != nil {
+		return "", err
+	}
+	conf := filepath.Join(dir, "zypp.conf")
+	body := append(slices.Clone(base), []byte("\n[main]\nlocksfile.path = "+locks+"\n")...)
+	if err := os.WriteFile(conf, body, 0o600); err != nil {
+		return "", err
+	}
+	return conf, nil
 }
 
 func zypperLockMatches(l ZypperLock, name string) bool {

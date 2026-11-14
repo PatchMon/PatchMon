@@ -9,6 +9,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // HostGroupsStore provides host group access.
@@ -90,6 +91,13 @@ func (s *HostGroupsStore) Update(ctx context.Context, g *models.HostGroup) error
 func (s *HostGroupsStore) Delete(ctx context.Context, id string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.DeleteHostGroup(ctx, id)
+}
+
+// DeleteChecked deletes a host group with the policy write check run before and after.
+func (s *HostGroupsStore) DeleteChecked(ctx context.Context, id string, check PolicyWriteCheck) error {
+	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+		return q.DeleteHostGroup(ctx, id)
+	})
 }
 
 // GetHostIDs returns host IDs in a group.

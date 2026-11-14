@@ -49,7 +49,7 @@ type ConnectionInfo struct {
 // Gorilla WebSocket allows concurrent reads and a single writer at a time;
 // concurrent writes corrupt frames. Every write site in the codebase must
 // therefore serialise on this mutex. The registry owns it so a single
-// *websocket.Conn shared across multiple sessions (SSH + RDP + queue workers)
+// *websocket.Conn shared across multiple sessions (SSH + queue workers)
 // is always written to under the same lock.
 type agentConn struct {
 	ws      *websocket.Conn
@@ -184,6 +184,31 @@ func (r *Registry) SendJSON(apiID string, v any) error {
 	}
 	e.writeMu.Lock()
 	defer e.writeMu.Unlock()
+	return e.ws.WriteJSON(v)
+}
+
+// ErrSendTimeout is returned when another write to the agent held the connection past the timeout.
+var ErrSendTimeout = errors.New("agent connection busy past the send timeout")
+
+// SendJSONWithTimeout is SendJSON bounded by timeout, both waiting for the connection and writing, for
+// callers that must not wait on a stalled agent.
+func (r *Registry) SendJSONWithTimeout(apiID string, v any, timeout time.Duration) error {
+	e := r.getEntry(apiID)
+	if e == nil {
+		return r.SendJSON(apiID, v)
+	}
+	deadline := time.Now().Add(timeout)
+	for !e.writeMu.TryLock() {
+		if !time.Now().Before(deadline) {
+			return ErrSendTimeout
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer e.writeMu.Unlock()
+	if err := e.ws.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()
 	return e.ws.WriteJSON(v)
 }
 

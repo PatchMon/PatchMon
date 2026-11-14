@@ -26,6 +26,7 @@ const (
 	ExitPolicy       = 3
 	ExitBusy         = 4
 	ExitUntrusted    = 5
+	ExitCancelled    = 6
 	ExitPeerRejected = 126
 )
 
@@ -49,8 +50,10 @@ type Server struct {
 
 	active   atomic.Int64
 	lastDone atomic.Int64
-	wg       sync.WaitGroup
-	slots    chan struct{}
+	// rebooting admits one system.reboot at a time; it waits out its delay outside the request slots.
+	rebooting atomic.Bool
+	wg        sync.WaitGroup
+	slots     chan struct{}
 }
 
 // Serve accepts connections until ctx ends or the helper has been idle for IdleExit.
@@ -120,9 +123,11 @@ func (s *Server) handle(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	ew := &eventWriter{w: conn}
 	log := s.log()
+	var releaseSlot sync.Once
+	release := func() { releaseSlot.Do(func() { <-s.slots }) }
 	select {
 	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+		defer release()
 	default:
 		log.Warn("helper: refused connection, too many requests in flight")
 		ew.exit(ExitBusy, "privileged helper is busy, retry shortly", nil)
@@ -169,6 +174,15 @@ func (s *Server) handle(conn net.Conn) {
 		ew.exit(ExitPolicy, err.Error(), nil)
 		return
 	}
+	if req.Op == OpSystemReboot {
+		if !s.rebooting.CompareAndSwap(false, true) {
+			log.WithFields(fields).Warn("helper: refused a second pending reboot")
+			ew.exit(ExitBusy, "a reboot is already pending on this host", nil)
+			return
+		}
+		defer s.rebooting.Store(false)
+		release()
+	}
 	log.WithFields(fields).Info("helper: request accepted")
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -180,7 +194,10 @@ func (s *Server) handle(conn net.Conn) {
 	}()
 
 	start := time.Now()
-	grant := Grant{SecurityOnly: policy.Mode == ModeSecurityOnly}
+	grant := Grant{SecurityOnly: policy.Mode == ModeSecurityOnly, PolicyPath: s.PolicyPath}
+	if req.Op == OpPkgPatch {
+		grant.CleanupRefusal, grant.PurgeRefusal = CleanupVerdict(policy, req, true)
+	}
 	res, herr := s.Handler(ctx, req, grant, ew.stream(EventOut), ew.stream(EventErr))
 	result, merr := marshalResult(res)
 	if herr == nil && merr != nil {
@@ -192,6 +209,10 @@ func (s *Server) handle(conn net.Conn) {
 		var exitErr *exec.ExitError
 		if errors.Is(herr, ErrUntrustedContent) {
 			code = ExitUntrusted
+		} else if errors.Is(herr, ErrRefusedByPolicy) {
+			code = ExitPolicy
+		} else if errors.Is(herr, ErrRebootCancelled) {
+			code = ExitCancelled
 		} else if errors.As(herr, &exitErr) && exitErr.ExitCode() > 0 {
 			code = exitErr.ExitCode()
 		}
@@ -230,6 +251,9 @@ func requestFields(uid uint32, req *Request) logrus.Fields {
 	}
 	if req.Remediate {
 		f["remediate"] = true
+	}
+	if req.Op == OpSystemReboot {
+		f["delay_seconds"] = req.DelaySeconds
 	}
 	return f
 }

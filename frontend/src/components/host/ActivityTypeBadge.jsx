@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
 
 // Direction is conveyed by the arrow icon (up = inbound, down = outbound),
 // not by colour. Pills use a single neutral palette to reduce table noise.
@@ -71,6 +71,18 @@ const baseChip =
 	"inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium whitespace-nowrap";
 
 const ActivityTypeBadge = ({ kind, type, jobName }) => {
+	if (kind === "reboot") {
+		return (
+			<span
+				className={`${baseChip} ${NEUTRAL_PILL_CLASSES}`}
+				title="Outbound: a reboot requested for this host"
+			>
+				<ArrowDown className="h-3 w-3 flex-shrink-0" />
+				<RotateCcw className="h-3 w-3 flex-shrink-0" />
+				<span>Reboot</span>
+			</span>
+		);
+	}
 	if (kind === "job") {
 		const label = formatJobLabel(jobName || type);
 		return (

@@ -4,6 +4,7 @@ package privileged
 
 import (
 	"io/fs"
+	"os"
 	"syscall"
 )
 
@@ -22,6 +23,15 @@ func untrustedPolicyFile(info fs.FileInfo) string {
 		return "is writable by group or others"
 	}
 	return ""
+}
+
+func extraHardLinks(info fs.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return !ok || uint64(st.Nlink) != 1
+}
+
+func openPolicyFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
 
 // OwnedByRoot reports whether info is a regular file owned by root that only root can write.

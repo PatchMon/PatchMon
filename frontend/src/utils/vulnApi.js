@@ -131,6 +131,8 @@ export const SCAN_SKIP_REASONS = {
 	daily_limit: "daily scan limit reached",
 	unsupported_os: "only Linux and macOS hosts are scanned",
 	agent_update_required: "Please update agent first",
+	policy_off: "CVE scanning is turned off in the host's policy",
+	policy_error: "could not check the host's policy, try again",
 };
 
 export const skipReasonText = (reason) =>

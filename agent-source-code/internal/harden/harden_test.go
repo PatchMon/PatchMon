@@ -88,6 +88,10 @@ func (h *fakeHost) run(name string, args ...string) error {
 		return h.appendTo("/etc/passwd", "patchmon:x:990:990:PatchMon agent:/var/lib/patchmon:/usr/sbin/nologin")
 	case "usermod":
 		return h.rewriteGroup(args[2], args[3])
+	case "gpasswd":
+		return h.removeFromGroup(args[2], args[1])
+	case "delgroup", "deluser":
+		return h.removeFromGroup(args[1], args[0])
 	case "rc-service":
 		if args[0] == privileged.HelperService {
 			if err := os.MkdirAll(filepath.Dir(h.path(privileged.SocketPath)), 0o755); err != nil {
@@ -113,6 +117,29 @@ func (h *fakeHost) rewriteGroup(group, user string) error {
 				lines[i] = l + "," + user
 			}
 		}
+	}
+	return os.WriteFile(h.path("/etc/group"), []byte(strings.Join(lines, "\n")), 0o644)
+}
+
+func (h *fakeHost) removeFromGroup(group, user string) error {
+	data, err := os.ReadFile(h.path("/etc/group"))
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(data), "\n")
+	for i, l := range lines {
+		if !strings.HasPrefix(l, group+":") {
+			continue
+		}
+		parts := strings.SplitN(l, ":", 4)
+		var keep []string
+		for _, m := range strings.Split(parts[3], ",") {
+			if m != "" && m != user {
+				keep = append(keep, m)
+			}
+		}
+		parts[3] = strings.Join(keep, ",")
+		lines[i] = strings.Join(parts, ":")
 	}
 	return os.WriteFile(h.path("/etc/group"), []byte(strings.Join(lines, "\n")), 0o644)
 }
@@ -162,8 +189,7 @@ func (h *fakeHost) options() Options {
 			}
 			return privileged.ParsePolicy(data)
 		},
-		DockerIntegration: true,
-		WaitReady:         func(Init) error { return nil },
+		WaitReady: func(Init) error { return nil },
 	}
 }
 
@@ -223,8 +249,8 @@ func TestHardenSystemdConvertsAndIsIdempotent(t *testing.T) {
 	if err != nil || info.Mode()&os.ModeSticky == 0 || info.Mode().Perm() != 0o770 {
 		t.Errorf("/etc/patchmon mode %v", info.Mode())
 	}
-	if !strings.Contains(h.read(t, "/etc/group"), "docker:x:998:patchmon") {
-		t.Error("patchmon not added to docker group")
+	if strings.Contains(h.read(t, "/etc/group"), "docker:x:998:patchmon") {
+		t.Error("a fresh conversion must not add patchmon to the docker group")
 	}
 	enableIdx := slices.Index(h.cmds, "systemctl enable --now patchmon-helper.socket")
 	if enableIdx < 0 || h.cmds[len(h.cmds)-1] != "restart" {
@@ -300,6 +326,7 @@ func TestHardenRestoresAgentUnitWhenReloadFails(t *testing.T) {
 func TestHardenOpenRCWithBusybox(t *testing.T) {
 	h := newFakeHost(t, InitOpenRC)
 	h.tools = []string{"adduser", "addgroup", "rc-service"}
+	h.write(t, privileged.PolicyPath, "mode: full\nallow_docker_socket: true\n", 0o644)
 	res, err := Run(h.options())
 	if err != nil || !res.Converted || res.Init != InitOpenRC {
 		t.Fatalf("res=%+v err=%v cmds=%v", res, err, h.cmds)
@@ -378,18 +405,16 @@ func TestStatusReportsLayout(t *testing.T) {
 	}
 }
 
-func TestHardenDockerSocketFollowsDockerIntegration(t *testing.T) {
+func TestHardenNeverWritesAllowDockerSocketTrue(t *testing.T) {
 	h := newFakeHost(t, InitSystemd)
-	opts := h.options()
-	opts.DockerIntegration = false
-	if _, err := Run(opts); err != nil {
+	if _, err := Run(h.options()); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(h.read(t, "/etc/group"), "docker:x:998:patchmon") {
-		t.Fatal("patchmon added to docker group without the Docker integration")
+		t.Fatal("patchmon added to the docker group by a policy harden wrote itself")
 	}
-	if p, _ := privileged.ParsePolicy([]byte(h.read(t, privileged.PolicyPath))); p.AllowDockerSocket {
-		t.Fatal("allow_docker_socket written true")
+	if p, _ := privileged.ParsePolicy([]byte(h.read(t, privileged.PolicyPath))); p.AllowDockerSocket || !p.DockerSocketSet {
+		t.Fatalf("harden must write allow_docker_socket: false explicitly: %+v", p)
 	}
 }
 
@@ -591,5 +616,53 @@ func TestUnreadableSystemdVersionWritesTheStrictUnitAndWarns(t *testing.T) {
 	}
 	if !warned {
 		t.Fatal("no warning about the unreadable systemd version")
+	}
+}
+
+func TestHardenGrantsDockerFromThePolicyItFinds(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, privileged.PolicyPath, "mode: full\nallow_docker_socket: true\n", 0o644)
+	if _, err := Run(h.options()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.read(t, "/etc/group"), "docker:x:998:patchmon") {
+		t.Fatal("policy.yaml allows the Docker socket, but patchmon was not added to the docker group")
+	}
+}
+
+func TestHardenDoesNotGrantDockerAgainstThePolicy(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, privileged.PolicyPath, "mode: full\nallow_docker_socket: false\n", 0o644)
+	if _, err := Run(h.options()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(h.read(t, "/etc/group"), "docker:x:998:patchmon") {
+		t.Fatal("patchmon added to the docker group against allow_docker_socket: false")
+	}
+}
+
+func TestRevokeDocker(t *testing.T) {
+	for _, tools := range [][]string{{"gpasswd"}, {"delgroup"}, {"deluser"}} {
+		t.Run(tools[0], func(t *testing.T) {
+			h := newFakeHost(t, InitSystemd)
+			h.tools = tools
+			h.write(t, "/etc/group", "root:x:0:\ndocker:x:998:alice,patchmon,bob\n", 0o644)
+			changed, err := RevokeDocker(h.options())
+			if err != nil || !changed {
+				t.Fatalf("changed=%v err=%v cmds=%v", changed, err, h.cmds)
+			}
+			if got := h.read(t, "/etc/group"); !strings.Contains(got, "docker:x:998:alice,bob\n") {
+				t.Fatalf("group file %q", got)
+			}
+			if changed, err := RevokeDocker(h.options()); err != nil || changed {
+				t.Fatalf("second revoke changed=%v err=%v", changed, err)
+			}
+		})
+	}
+	h := newFakeHost(t, InitSystemd)
+	h.tools = nil
+	h.write(t, "/etc/group", "docker:x:998:patchmon\n", 0o644)
+	if _, err := RevokeDocker(h.options()); err == nil {
+		t.Fatal("no removal tool must be an error, not a silent success")
 	}
 }

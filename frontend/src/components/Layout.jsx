@@ -13,10 +13,12 @@ import {
 	Clock,
 	CreditCard,
 	GitBranch,
+	GitMerge,
 	History,
 	LayoutDashboard,
 	Link2,
 	ListChecks,
+	ListOrdered,
 	ListTodo,
 	Lock,
 	LogOut,
@@ -24,6 +26,7 @@ import {
 	Network,
 	Package,
 	RefreshCw,
+	ScrollText,
 	Search,
 	Server,
 	Settings,
@@ -385,17 +388,34 @@ const Layout = ({ children }) => {
 						icon: LayoutDashboard,
 					},
 					{ name: "Runs & History", href: "/patching?tab=runs", icon: History },
-					{
-						name: "Policies",
-						href: "/patching?tab=policies",
-						icon: Shield,
-					},
 				];
 				opsItems.push({
 					name: "Patching",
 					href: "/patching",
 					icon: Wrench,
 					children: patchingChildren,
+				});
+				opsItems.push({
+					name: "Host Policies",
+					href: "/policies",
+					icon: ScrollText,
+					children: [
+						{
+							name: "Policies",
+							href: "/policies?tab=policies",
+							icon: ListOrdered,
+						},
+						{
+							name: "Coordination",
+							href: "/policies?tab=coordination",
+							icon: GitMerge,
+						},
+						{
+							name: "Host overrides",
+							href: "/policies?tab=overrides",
+							icon: Server,
+						},
+					],
 				});
 			}
 
@@ -610,6 +630,8 @@ const Layout = ({ children }) => {
 		if (path === "/compliance" || path.startsWith("/compliance/"))
 			return "Compliance";
 		if (path === "/vulnerabilities") return "Vulnerabilities";
+		if (path === "/policies" || path.startsWith("/policies/"))
+			return "Host Policies";
 		if (path === "/users") return "Users";
 		if (path === "/permissions") return "Permissions";
 		if (path === "/settings") return "Settings";
@@ -1548,7 +1570,7 @@ const Layout = ({ children }) => {
 		>
 			<PageHeaderContext.Provider value={pageHeaderSlots}>
 				<div
-					className="min-h-screen relative overflow-hidden"
+					className="min-h-screen relative overflow-hidden supports-[overflow:clip]:overflow-clip"
 					data-shell-enter={entering && motionAllowed ? "" : undefined}
 					style={{ backgroundColor: "var(--app-bg-primary)" }}
 				>

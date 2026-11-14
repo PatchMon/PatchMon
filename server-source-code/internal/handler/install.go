@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,11 +17,15 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
+	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -33,6 +38,97 @@ type InstallHandler struct {
 	scriptBase []byte // base script (embedded or from AGENTS_DIR)
 	log        *slog.Logger
 	lic        *license.Service
+	reboots    *HostRebootsHandler
+	postPatch  postPatchReportResolver
+	audit      *store.AuditLogsStore
+	schedQueue PolicySchedulerQueue
+	vulnFlips  *VulnScanFlips
+	onCheckin  func(ctx context.Context, hostID, apiID string)
+}
+
+// WithCheckinHook runs after each authenticated ping, the agent's regular check-in; it must not block.
+func (h *InstallHandler) WithCheckinHook(fn func(ctx context.Context, hostID, apiID string)) *InstallHandler {
+	h.onCheckin = fn
+	return h
+}
+
+// WithVulnScanFlips starts a CVE scan when a host's policy.yaml stops forbidding it.
+func (h *InstallHandler) WithVulnScanFlips(f *VulnScanFlips) *InstallHandler {
+	h.vulnFlips = f
+	return h
+}
+
+// permissionsChanged queues the pending config a changed policy.yaml calls for (off for a new lock), and
+// asks the agent to scan when CVE scanning is no longer forbidden.
+func (h *InstallHandler) permissionsChanged(r *http.Request, hostID, apiID string, before, after []byte) {
+	if after == nil || !policy.LocksDiffer(before, after) {
+		return
+	}
+	turnedOn, err := policy.SyncPermissionChange(r.Context(), hostctx.DBFromContext(r.Context()), hostID, before)
+	if err != nil {
+		slog.Warn("could not queue the integration changes a policy.yaml change calls for", "host_id", hostID, "error", err)
+		return
+	}
+	if turnedOn && apiID != "" {
+		h.vulnFlips.Reconnected(r.Context(), apiID)
+	}
+}
+
+// PolicySchedulerQueue queues the policy scheduler's per-host check; *asynq.Client satisfies it.
+type PolicySchedulerQueue interface {
+	Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
+// WithPolicyScheduler checks a host's on-available trigger after each report it ingests.
+func (h *InstallHandler) WithPolicyScheduler(q PolicySchedulerQueue) *InstallHandler {
+	h.schedQueue = q
+	return h
+}
+
+const maxReportCollection = time.Hour
+
+func reportAge(receivedAt time.Time, payload *store.ReportPayload) time.Duration {
+	return time.Since(receivedAt) + reportCollectionTime(payload)
+}
+
+func reportCollectionTime(payload *store.ReportPayload) time.Duration {
+	secs := payload.ExecutionTime
+	switch {
+	case math.IsNaN(secs) || secs < 0 || secs > maxReportCollection.Seconds():
+		return maxReportCollection
+	case secs > 0:
+		return time.Duration(secs * float64(time.Second))
+	case payload.AgentExecutionMs == nil:
+		return 0
+	}
+	ms := *payload.AgentExecutionMs
+	if ms < 0 || int64(ms) > maxReportCollection.Milliseconds() {
+		return maxReportCollection
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+type postPatchReportResolver interface {
+	ResolvePostPatchReport(ctx context.Context, contextHost string, host *models.Host, needsReboot bool, reportAge time.Duration)
+	KeepAwaitingPostPatchReport(ctx context.Context, host *models.Host)
+}
+
+// WithPostPatch lets a host's first report after a patch run supply that run's missing restart verdict.
+func (h *InstallHandler) WithPostPatch(p postPatchReportResolver) *InstallHandler {
+	h.postPatch = p
+	return h
+}
+
+// WithAudit records hosts withdrawing policy.yaml permissions in the audit log.
+func (h *InstallHandler) WithAudit(a *store.AuditLogsStore) *InstallHandler {
+	h.audit = a
+	return h
+}
+
+// WithReboots completes pending reboots when a check-in reports a new boot time.
+func (h *InstallHandler) WithReboots(r *HostRebootsHandler) *InstallHandler {
+	h.reboots = r
+	return h
 }
 
 func reportedPlatform(h *models.Host) string {
@@ -511,8 +607,15 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Ping failed"})
 			return
 		}
+		h.noteWithdrawnPermissions(r, checkin.ID, checkin.FriendlyName, checkin.AgentPermissions, mp.AgentPermissions)
+		h.permissionsChanged(r, checkin.ID, r.Header.Get("X-API-ID"), checkin.AgentPermissions, mp.AgentPermissions)
 		if err := h.hosts.SetInstallWarning(r.Context(), checkin.ID, req.Metrics.InstallWarning); err != nil {
 			slog.Error("failed to update host install warning", "host_id", checkin.ID, "error", err)
+		}
+		if req.Metrics.BootTime != nil {
+			seat := checkin.Seat
+			seat.ID, seat.FriendlyName, seat.Hostname = checkin.ID, checkin.FriendlyName, checkin.Hostname
+			h.reboots.ObserveBoot(r.Context(), &seat, req.Metrics.BootTime)
 		}
 	} else {
 		// Legacy heartbeat: just bump last_update.
@@ -521,6 +624,10 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Ping failed"})
 			return
 		}
+	}
+
+	if h.onCheckin != nil {
+		h.onCheckin(r.Context(), checkin.ID, apiID)
 	}
 
 	// Hash compare. If the agent shipped no body (legacy) we skip this and
@@ -688,6 +795,7 @@ func buildMetricsParams(req *models.PingRequest) store.HostMetricsParams {
 	if id := claimedHostID(req.HostID); id != "" {
 		mp.ReportedHostID = &id
 	}
+	mp.AgentPermissions = req.HostPermissions.Normalised()
 	return mp
 }
 
@@ -1004,6 +1112,32 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		slog.Error("failed to process report", "host_id", host.ID, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update host"})
 		return
+	}
+
+	if perms := payload.HostPermissions.Normalised(); perms != nil {
+		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
+			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)
+		} else {
+			h.noteWithdrawnPermissions(r, host.ID, host.FriendlyName, host.AgentPermissions, perms)
+			h.permissionsChanged(r, host.ID, host.ApiID, host.AgentPermissions, perms)
+			host.AgentPermissions = perms
+		}
+	}
+	h.reboots.ObserveBoot(r.Context(), host, payload.BootTime)
+	if h.postPatch != nil && host.AwaitingPostPatchReportRunID != nil {
+		if len(payload.Sections) > 0 {
+			h.postPatch.KeepAwaitingPostPatchReport(r.Context(), host)
+		} else {
+			h.postPatch.ResolvePostPatchReport(r.Context(), r.Header.Get("X-Forwarded-Host"), host, payload.NeedsReboot, reportAge(updateStart, &payload))
+		}
+	}
+
+	if h.schedQueue != nil {
+		if t, err := queue.NewPolicySchedulerHostTask(r.Header.Get("X-Forwarded-Host"), host.ID); err == nil {
+			if _, err := h.schedQueue.Enqueue(t); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+				slog.Warn("could not queue the policy check after a report", "host_id", host.ID, "error", err)
+			}
+		}
 	}
 
 	fullReportHostnameHash := ""

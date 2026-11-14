@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -422,6 +423,21 @@ func isContainerRunning(status string) bool {
 	return status == "running" || status == "restarting"
 }
 
+// Docker access statuses an agent reports as the docker integration status.
+const (
+	DockerAccessReady           = "ready"
+	DockerAccessBlockedByPolicy = "blocked_by_policy"
+	DockerAccessUnavailable     = "unavailable"
+	DockerAccessNone            = "none"
+)
+
+const (
+	maxIntegrationStatusMessage  = 1024
+	maxIntegrationComponents     = 32
+	maxIntegrationComponentBytes = 256
+	maxIntegrationScannerInfo    = 16 << 10
+)
+
 // integrationStatusReq matches agent IntegrationSetupStatus payload.
 type integrationStatusReq struct {
 	Integration   string                   `json:"integration"`
@@ -461,6 +477,48 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 		return
 	}
 
+	if payload.Integration != "compliance" && payload.Integration != "docker" {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown integration"})
+		return
+	}
+	if len(payload.Components) > maxIntegrationComponents {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Too many components"})
+		return
+	}
+	for k, v := range payload.Components {
+		if b, err := json.Marshal(v); len(k) > maxIntegrationComponentBytes || err != nil || len(b) > maxIntegrationComponentBytes {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Component entry too large"})
+			return
+		}
+	}
+	if payload.ScannerInfo != nil {
+		if b, err := json.Marshal(payload.ScannerInfo); err != nil || len(b) > maxIntegrationScannerInfo {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "scanner_info too large"})
+			return
+		}
+	}
+	if len(payload.Message) > maxIntegrationStatusMessage {
+		payload.Message = strings.ToValidUTF8(payload.Message[:maxIntegrationStatusMessage], "")
+	}
+
+	if payload.Integration == "docker" {
+		switch payload.Status {
+		case DockerAccessReady, DockerAccessBlockedByPolicy, DockerAccessUnavailable:
+		case DockerAccessNone:
+			if h.integrationStatus != nil {
+				if err := h.integrationStatus.Delete(r.Context(), apiID, payload.Integration); err != nil {
+					JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Could not clear the integration status"})
+					return
+				}
+			}
+			JSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": "Integration status cleared"})
+			return
+		default:
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown Docker access status"})
+			return
+		}
+	}
+
 	statusData := map[string]interface{}{
 		"integration":  payload.Integration,
 		"enabled":      payload.Enabled,
@@ -472,6 +530,9 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	}
 	if statusData["components"] == nil {
 		statusData["components"] = map[string]interface{}{}
+	}
+	if payload.Integration == "docker" {
+		statusData["blocked_by_policy"] = payload.Status == DockerAccessBlockedByPolicy
 	}
 
 	// Availability reports omit install_events (nil here); keep the stored ones

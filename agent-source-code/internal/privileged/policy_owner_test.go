@@ -40,3 +40,34 @@ func TestLoadPolicyDistrustsFilesRootDoesNotControl(t *testing.T) {
 		t.Fatalf("symlinked policy trusted: %+v", got)
 	}
 }
+
+func TestLoadPolicyDistrustsHardLinkedFiles(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "policy.yaml")
+	if err := os.WriteFile(p, []byte("mode: full\nallow_docker_socket: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extraHardLinks(info) {
+		t.Fatal("a file with one link reported as hard-linked")
+	}
+	if err := os.Link(p, filepath.Join(dir, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = os.Stat(p); err != nil {
+		t.Fatal(err)
+	}
+	if !extraHardLinks(info) {
+		t.Fatal("a file with two links not reported as hard-linked")
+	}
+	got, w := LoadPolicy(p)
+	if got.Mode != ModeReportOnly || got.AllowDockerSocket || len(w) == 0 {
+		t.Fatalf("hard-linked policy trusted: %+v %v", got, w)
+	}
+	if os.Geteuid() == 0 && !strings.Contains(w[0], "hard link") {
+		t.Fatalf("hard-linked root-owned policy refused for another reason: %v", w)
+	}
+}

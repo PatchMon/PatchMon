@@ -1,9 +1,12 @@
 import {
+	coordinationRulesQuery,
 	dashboardStatsQuery,
 	hostCountsQuery,
 	hostFilterOptionsQuery,
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
+	policiesListQuery,
+	policyUpgradeNotesQuery,
 	vulnActionsQuery,
 	vulnSummaryQuery,
 } from "../queries/pageQueries";
@@ -35,6 +38,8 @@ export const pageLoaders = {
 	Billing: () => import("../pages/Billing"),
 	SettingsLicence: () => import("../pages/settings/SettingsLicence"),
 	Vulnerabilities: () => import("../pages/Vulnerabilities"),
+	Policies: () => import("../pages/Policies"),
+	PolicyEditor: () => import("../pages/policies/PolicyEditor"),
 };
 
 const hasCachedModule = (qc, key) =>
@@ -52,6 +57,11 @@ const pagePrefetchers = {
 		hasCachedModule(qc, "pmvas")
 			? [qc.prefetchQuery(vulnSummaryQuery), qc.prefetchQuery(vulnActionsQuery)]
 			: [],
+	"/policies": (qc) => [
+		qc.prefetchQuery(policiesListQuery),
+		qc.prefetchQuery(policyUpgradeNotesQuery),
+		qc.prefetchQuery(coordinationRulesQuery),
+	],
 	"/settings/licence": (qc) => [
 		qc.prefetchQuery(licenseStatusQuery),
 		qc.prefetchQuery(licenseEntitlementsQuery),
@@ -65,7 +75,7 @@ export const registerPrefetchClient = (client) => {
 };
 
 export const prefetchRoute = (path) => {
-	const prefetcher = pagePrefetchers[path];
+	const prefetcher = pagePrefetchers[String(path).split("?")[0]];
 	if (!prefetcher || !queryClient) return;
 	Promise.all(prefetcher(queryClient)).catch(() => {});
 };

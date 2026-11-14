@@ -12,6 +12,9 @@ import (
 
 const integrationStatusKeyPrefix = "integration_status:"
 
+// IntegrationStatusTTL is how long a reported status lives without a fresh report.
+const IntegrationStatusTTL = 7 * 24 * time.Hour
+
 // IntegrationStatusStore reads/writes integration status in Redis.
 // Key format: integration_status:{api_id}:{integration_name}
 type IntegrationStatusStore struct {
@@ -55,7 +58,16 @@ func (s *IntegrationStatusStore) Set(ctx context.Context, apiID, integrationName
 		return err
 	}
 	key := hostctx.TenantKey(ctx, integrationStatusKeyPrefix+apiID+":"+integrationName)
-	return rdb.Set(ctx, key, b, 0).Err()
+	return rdb.Set(ctx, key, b, IntegrationStatusTTL).Err()
+}
+
+// Delete removes a host's stored status for one integration.
+func (s *IntegrationStatusStore) Delete(ctx context.Context, apiID, integrationName string) error {
+	rdb := s.rdb.RDB(ctx)
+	if rdb == nil {
+		return nil
+	}
+	return rdb.Del(ctx, hostctx.TenantKey(ctx, integrationStatusKeyPrefix+apiID+":"+integrationName)).Err()
 }
 
 const (
@@ -156,7 +168,7 @@ func (s *IntegrationStatusStore) update(ctx context.Context, apiID, integrationN
 			return err
 		}
 		_, err = tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
-			p.Set(ctx, key, b, 0)
+			p.Set(ctx, key, b, IntegrationStatusTTL)
 			return nil
 		})
 		return err

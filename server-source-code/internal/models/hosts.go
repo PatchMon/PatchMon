@@ -68,6 +68,8 @@ type Host struct {
 	IdentityFingerprintChangedAt *time.Time `db:"identity_fingerprint_changed_at" json:"-"`
 	IdentityConflictAt           *time.Time `db:"identity_conflict_at" json:"-"`
 	EnrolmentMachineID           *string    `db:"enrolment_machine_id" json:"-"`
+	AgentPermissions             JSON       `db:"agent_permissions"`
+	AgentPermissionsUpdatedAt    *time.Time `db:"agent_permissions_updated_at"`
 }
 
 // HostIDMismatch reports whether the agent last claimed a host_id other than

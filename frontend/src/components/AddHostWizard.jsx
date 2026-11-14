@@ -61,6 +61,74 @@ const hasInitialReport = (hostData) => {
 	);
 };
 
+export const installPolicyEnv = ({ platform, allowReboot, allowDocker }) => {
+	if (platform === "windows") return [];
+	return [
+		allowReboot ? "PATCHMON_ALLOW_REBOOT=1" : "PATCHMON_ALLOW_REBOOT=0",
+		allowDocker && "PATCHMON_ALLOW_DOCKER=1",
+	].filter(Boolean);
+};
+
+export const installShellCommand = ({
+	platform,
+	allowReboot,
+	allowDocker,
+	force = false,
+}) => {
+	const env = installPolicyEnv({ platform, allowReboot, allowDocker });
+	const sh = env.length > 0 ? `env ${env.join(" ")} sh` : "sh";
+	const base = platform === "freebsd" ? sh : `sudo ${sh}`;
+	return force ? `${base} -s -- --force` : base;
+};
+
+const InstallPolicyToggles = ({
+	allowReboot,
+	setAllowReboot,
+	allowDocker,
+	setAllowDocker,
+	commandOnly = false,
+}) => (
+	<section className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 space-y-3">
+		<div>
+			<h4 className="text-sm font-semibold text-secondary-900 dark:text-white">
+				Host permissions
+			</h4>
+			<p className="text-xs text-secondary-600 dark:text-secondary-300 mt-1">
+				Written to the host's root-owned policy.yaml by the installer. PatchMon
+				cannot turn these on later; only someone with root on the host can.
+			</p>
+			{commandOnly && (
+				<p className="text-xs text-secondary-600 dark:text-secondary-300 mt-1">
+					These change the Terminal command below only, not the installer
+					package.
+				</p>
+			)}
+		</div>
+		<Toggle
+			size="sm"
+			checked={allowReboot}
+			onChange={setAllowReboot}
+			label="Allow reboot"
+			description={
+				allowReboot
+					? "On: PatchMon can reboot this host (PATCHMON_ALLOW_REBOOT=1)"
+					: "Off: PatchMon cannot reboot this host (PATCHMON_ALLOW_REBOOT=0)"
+			}
+		/>
+		<Toggle
+			size="sm"
+			checked={allowDocker}
+			onChange={setAllowDocker}
+			label="Allow Docker socket"
+			description={
+				allowDocker
+					? "On: the agent can read Docker for the Docker integration (PATCHMON_ALLOW_DOCKER=1)"
+					: "Off: no flag is added, so the host keeps its existing or default setting"
+			}
+		/>
+	</section>
+);
+
 const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const [step, setStep] = useState(1);
 	const [platform, setPlatform] = useState("linux"); // linux | freebsd | windows | macos
@@ -81,6 +149,9 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
 	const [macTools, setMacTools] = useState(true);
+	const [allowReboot, setAllowReboot] = useState(true);
+	const [allowDockerChoice, setAllowDocker] = useState(null);
+	const allowDocker = allowDockerChoice ?? Boolean(formData.docker_enabled);
 	const transitionTimeoutRef = useRef(null);
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
@@ -150,11 +221,17 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		return `${sslBlock}Invoke-WebRequest -Uri "${installUrl}" -Headers @{"X-API-ID"="${createdHost?.api_id}"; "X-API-KEY"="${plaintextApiKey}"} -UseBasicParsing -OutFile "$env:TEMP\\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1"`;
 	};
 
-	const getShellCommand = (force) => {
-		const use_sudo = platform !== "freebsd";
-		const base = use_sudo ? "sudo sh" : "sh";
-		return force ? `${base} -s -- --force` : base;
-	};
+	const getShellCommand = (force) =>
+		installShellCommand({ platform, allowReboot, allowDocker, force });
+
+	const policyToggles = (
+		<InstallPolicyToggles
+			allowReboot={allowReboot}
+			setAllowReboot={setAllowReboot}
+			allowDocker={allowDocker}
+			setAllowDocker={setAllowDocker}
+		/>
+	);
 
 	const pollFromStep = platform === MACOS_PLATFORM ? 3 : 4;
 
@@ -345,6 +422,8 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		setWindowsIgnoreSsl(false);
 		setWindowsUseCurl(false);
 		setMacTools(true);
+		setAllowReboot(true);
+		setAllowDocker(null);
 		setError("");
 		setLicenceLimitHit(false);
 	};
@@ -658,6 +737,14 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							/>
 						</section>
 
+						<InstallPolicyToggles
+							allowReboot={allowReboot}
+							setAllowReboot={setAllowReboot}
+							allowDocker={allowDocker}
+							setAllowDocker={setAllowDocker}
+							commandOnly
+						/>
+
 						<section className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 space-y-3">
 							<div className="flex items-center gap-2">
 								<Terminal className="h-5 w-5 text-secondary-600 dark:text-secondary-300" />
@@ -743,6 +830,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							. After copying, the wizard will wait for the connection.
 						</p>
 						<ServerUrlCorsWarning enabled={isOpen} />
+						{platform !== "windows" && policyToggles}
 						{platform === "windows" && (
 							<div className="flex flex-wrap items-center gap-4">
 								<Toggle

@@ -61,6 +61,7 @@ import {
 	packageCategoryLabel,
 	possibleAppStoreUpdate,
 } from "../utils/macosAgent";
+import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
@@ -415,7 +416,8 @@ const Packages = () => {
 			navigate(`/patching/runs/${immediate[0].runId}`);
 			return;
 		}
-		toast.success("Patch all queued. View progress in Patching.");
+		const t = patchRunsToast(runs);
+		toast[t.type](t.message);
 	};
 
 	const rememberMeta = (pkgs) => {

@@ -18,6 +18,7 @@ import (
 	"patchmon-agent/internal/macos"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/privileged"
+	"patchmon-agent/pkg/models"
 )
 
 func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun bool, scope packages.MacOSPatchScope) error {
@@ -63,7 +64,13 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	case plan.Empty():
 		sink.WriteString("Nothing to patch.\n")
 	default:
-		stepErr = runMacOSPlan(ctx, sink, mgr, plan, dryRun)
+		var confirmed []models.PatchRunItem
+		stepErr = runMacOSPlan(ctx, sink, mgr, plan, dryRun, func(it models.PatchRunItem) { confirmed = append(confirmed, it) })
+		if len(confirmed) > 0 {
+			if err := httpClient.SendPatchRunItems(ctx, patchRunID, confirmed); err != nil {
+				logger.WithError(err).Warn("Failed to send confirmed softwareupdate items to server")
+			}
+		}
 	}
 
 	sink.Flush()
@@ -71,6 +78,10 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	sink.WriteString(patchRunTrailer(wasStopped, stepErr, dryRun))
 	sink.Flush()
 
+	var verdict *bool
+	if !wasStopped && stepErr == nil && !dryRun {
+		verdict = postPatchRebootVerdict()
+	}
 	finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer finalCancel()
 	switch {
@@ -83,11 +94,7 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 			logger.WithError(err).Warn("Failed to send patch failed output to server")
 		}
 	default:
-		stage := "completed"
-		if dryRun {
-			stage = "dry_run_completed"
-		}
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, stage, fullOutput.String(), ""); err != nil {
+		if err := sendPatchSucceeded(finalCtx, httpClient, patchRunID, dryRun, fullOutput.String(), verdict); err != nil {
 			logger.WithError(err).Warn("Failed to send patch output to server")
 			return err
 		}
@@ -117,7 +124,8 @@ func runPatchMacOS(patchRunID, patchType string, packageNames []string, dryRun b
 	return nil
 }
 
-func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSManager, plan packages.MacOSPatchPlan, dryRun bool) error {
+// runMacOSPlan runs the plan; confirm gets each softwareupdate item InstallHistory.plist shows installed.
+func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSManager, plan packages.MacOSPatchPlan, dryRun bool, confirm func(models.PatchRunItem)) error {
 	var failures []string
 
 	runBrew := func(kind string, actions []packages.MacOSPatchAction) {
@@ -180,7 +188,7 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 			sink.WriteString(macPatchWouldInstall(a.ReportName, a.Version))
 			continue
 		}
-		if os.Geteuid() != 0 {
+		if geteuid() != 0 {
 			sink.WriteString(macPatchSkipped(a.ReportName, "softwareupdate needs the agent to run as root"))
 			failures = append(failures, "softwareupdate requires root")
 			continue
@@ -188,7 +196,8 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 		args := []string{"--install", a.Name, "--agree-to-license"}
 		sink.WriteString(formatCmd("softwareupdate", args...))
 		sink.Flush()
-		cmd := exec.CommandContext(ctx, macos.SoftwareUpdatePath, args...)
+		started := time.Now().Add(-time.Minute)
+		cmd := exec.CommandContext(ctx, softwareUpdateBin, args...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/var/root"}
 		if _, err := runStreamingPatchCmd(sink, cmd); err != nil {
 			sink.WriteString(macPatchSkipped(a.ReportName, "softwareupdate failed: "+err.Error()))
@@ -196,6 +205,12 @@ func runMacOSPlan(ctx context.Context, sink *streamSink, mgr *packages.MacOSMana
 			continue
 		}
 		sink.WriteString(macPatchInstalled(a.ReportName, a.Version))
+		if history, err := readInstallHistory(); err == nil && macos.InstalledSince(history, a.Title, a.Name, a.Version, started) {
+			sink.WriteString(macPatchConfirmed(a.ReportName, a.Version))
+			if confirm != nil {
+				confirm(models.PatchRunItem{Kind: softwareUpdateItemKind, ID: a.Name, Title: a.Title, Version: a.Version, Status: "confirmed"})
+			}
+		}
 	}
 
 	failures = append(failures, runMacOSAppStore(ctx, sink, mgr, plan.AppStore, dryRun)...)
@@ -210,6 +225,9 @@ const macPatchUnconfirmed = "could not confirm upgrade"
 
 var (
 	prepareAppStoreUpdates = macos.PrepareAppStoreUpdates
+	readInstallHistory     = macos.ReadInstallHistory
+	softwareUpdateBin      = macos.SoftwareUpdatePath
+	geteuid                = os.Geteuid
 	appStoreUpdateCommand  = macos.AppStoreUpdateCommand
 	appStoreAutoUpdate     = macos.AppStoreAutoUpdate
 	appStoreUnprivileged   = unprivilegedAppStoreCommand
@@ -481,6 +499,15 @@ func appStoreSkipReason(err error) string {
 // The server reads the last field of these lines as the version, so it is never empty.
 func macPatchInstalled(name, version string) string {
 	return fmt.Sprintf("PATCHMON: installed %s %s\n", logutil.Sanitize(name), macPatchVersion(version))
+}
+
+// softwareUpdateItemKind is the item kind of a softwareupdate install InstallHistory.plist confirmed;
+// the server verifies rollout rings from these items.
+const softwareUpdateItemKind = "softwareupdate"
+
+// macPatchConfirmed is the human-readable line for a confirmed softwareupdate install.
+func macPatchConfirmed(name, version string) string {
+	return fmt.Sprintf("PATCHMON: confirmed %s %s\n", logutil.Sanitize(name), macPatchVersion(version))
 }
 
 func macPatchWouldInstall(name, version string) string {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -17,6 +18,11 @@ import (
 const (
 	PatchItemKindWUA    = "wua"
 	PatchItemKindWinget = "winget"
+	// PatchItemKindSoftwareUpdate is a macOS softwareupdate install the agent confirmed in InstallHistory.plist.
+	PatchItemKindSoftwareUpdate = "softwareupdate"
+	// PatchItemStatusConfirmed is the only status a softwareupdate item takes.
+	PatchItemStatusConfirmed = "confirmed"
+	maxSoftwareUpdateLabel   = 255
 )
 
 // NewPatchRunItem is a target written to patch_run_items when a run is created.
@@ -88,9 +94,14 @@ func (s *PatchRunsStore) AbortPendingItems(ctx context.Context, ids []string, me
 
 // FailRun marks a run that never reached the agent as failed.
 func (s *PatchRunsStore) FailRun(ctx context.Context, id, errorMessage string) error {
-	d := s.db.DB(ctx)
-	_, err := d.Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{ID: id, ShellOutput: "", ErrorMessage: &errorMessage})
+	_, err := s.FailRunIfOpen(ctx, id, errorMessage)
 	return err
+}
+
+// FailRunIfOpen is FailRun reporting whether the run was still open and is now failed.
+func (s *PatchRunsStore) FailRunIfOpen(ctx context.Context, id, errorMessage string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{ID: id, ShellOutput: "", ErrorMessage: &errorMessage})
+	return n > 0, err
 }
 
 // Limits on agent item reports.
@@ -104,7 +115,7 @@ const (
 var patchItemStatuses = map[string]bool{
 	"pending": true, "would_install": true, "not_applicable": true, "installed": true,
 	"installed_with_errors": true, "installed_pending_reboot": true, "already_installed": true,
-	"failed": true, "aborted": true, "skipped": true,
+	"failed": true, "aborted": true, "skipped": true, PatchItemStatusConfirmed: true,
 }
 
 var hresultPattern = regexp.MustCompile(`^0x[0-9A-Fa-f]{1,8}$`)
@@ -125,6 +136,7 @@ type AgentItemReport struct {
 	Message        string  `json:"message"`
 	StartedAt      *string `json:"started_at"`
 	CompletedAt    *string `json:"completed_at"`
+	Version        string  `json:"version"`
 }
 
 type agentItemRow struct {
@@ -142,6 +154,7 @@ type agentItemRow struct {
 	Message        string  `json:"message"`
 	StartedAt      *string `json:"started_at"`
 	CompletedAt    *string `json:"completed_at"`
+	Version        string  `json:"version"`
 }
 
 // ItemReportError describes the first invalid item in an agent report.
@@ -172,10 +185,16 @@ func normaliseAgentItems(items []AgentItemReport) ([]agentItemRow, error) {
 			if !IsValidWingetID(id) {
 				return nil, &ItemReportError{Index: i, Reason: "invalid winget id"}
 			}
+		case PatchItemKindSoftwareUpdate:
+			version := strings.TrimSpace(it.Version)
+			if id == "" || utf8.RuneCountInString(id) > maxSoftwareUpdateLabel || strings.IndexFunc(id, unicode.IsControl) >= 0 || version == "" ||
+				utf8.RuneCountInString(version) > maxSoftwareUpdateLabel || strings.IndexFunc(version, unicode.IsControl) >= 0 || it.Status != PatchItemStatusConfirmed {
+				return nil, &ItemReportError{Index: i, Reason: "invalid softwareupdate item"}
+			}
 		default:
 			return nil, &ItemReportError{Index: i, Reason: "invalid kind"}
 		}
-		if !patchItemStatuses[it.Status] {
+		if !patchItemStatuses[it.Status] || (it.Status == PatchItemStatusConfirmed) != (it.Kind == PatchItemKindSoftwareUpdate) {
 			return nil, &ItemReportError{Index: i, Reason: "invalid status"}
 		}
 		row := agentItemRow{
@@ -190,6 +209,7 @@ func normaliseAgentItems(items []AgentItemReport) ([]agentItemRow, error) {
 			Message:        truncateRunes(sanitizeText(it.Message), maxItemMessageRunes),
 			StartedAt:      normaliseItemTime(it.StartedAt),
 			CompletedAt:    normaliseItemTime(it.CompletedAt),
+			Version:        strings.TrimSpace(it.Version),
 		}
 		if it.Revision != nil && *it.Revision > 0 {
 			row.RevisionNumber = *it.Revision
@@ -325,7 +345,7 @@ func splitItemRows(rows []agentItemRow, existing map[string]bool, allowInsert bo
 			known = append(known, r)
 			continue
 		}
-		if allowInsert && len(fresh) < room {
+		if (allowInsert || r.Kind == PatchItemKindSoftwareUpdate) && len(fresh) < room {
 			fresh = append(fresh, r)
 		}
 	}
@@ -336,6 +356,15 @@ func splitItemRows(rows []agentItemRow, existing map[string]bool, allowInsert bo
 func (s *PatchRunsStore) SetRebootRequired(ctx context.Context, runID string, required bool) error {
 	d := s.db.DB(ctx)
 	return d.Queries.SetPatchRunRebootRequired(ctx, db.SetPatchRunRebootRequiredParams{ID: runID, RebootRequired: &required})
+}
+
+// ResolvePendingReboot records the restart verdict of a completed if_required run that is still waiting for one.
+// A report whose collection began before the run completed is ignored.
+func (s *PatchRunsStore) ResolvePendingReboot(ctx context.Context, runID, hostID string, required bool, reportAge time.Duration) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.ResolvePatchRunPendingReboot(ctx, db.ResolvePatchRunPendingRebootParams{
+		ID: runID, HostID: hostID, RebootRequired: &required, ReportAgeSeconds: reportAge.Seconds(),
+	})
+	return n > 0, err
 }
 
 func windowsPackagesAffected(stage string, items []db.PatchRunItem) []string {
@@ -388,4 +417,9 @@ func (s *PatchRunsStore) PackageIDsByName(ctx context.Context, names []string) (
 		out[r.Name] = r.ID
 	}
 	return out, nil
+}
+
+// SecurityUpdateNames lists the host's pending security updates by package name.
+func (s *PatchRunsStore) SecurityUpdateNames(ctx context.Context, hostID string) ([]string, error) {
+	return s.db.DB(ctx).Queries.ListHostSecurityUpdateNames(ctx, hostID)
 }

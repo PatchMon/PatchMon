@@ -141,10 +141,6 @@ type Config struct {
 	HostPoolMinConns     int
 	HostCacheTTLMin      int
 
-	// RDP (guacd for in-browser RDP)
-	GuacdPath    string // Path to guacd binary, or empty for PATH
-	GuacdAddress string // Listen address for guacd, e.g. 127.0.0.1:4822
-
 	// OIDC (OpenID Connect / SSO)
 	OidcEnabled          bool
 	OidcIssuerURL        string
@@ -323,9 +319,6 @@ func Load() (*Config, error) {
 		HostPoolMaxConns:     getEnvInt("HOST_POOL_MAX_CONNS", 5),
 		HostPoolMinConns:     getEnvInt("HOST_POOL_MIN_CONNS", 1),
 		HostCacheTTLMin:      getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
-
-		GuacdPath:    getEnv("GUACD_PATH", ""),
-		GuacdAddress: getEnv("GUACD_ADDRESS", "127.0.0.1:4822"),
 	}
 
 	// Clamp pathologically aggressive timeouts: a sub-5 minute window will

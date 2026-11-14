@@ -13,6 +13,7 @@ import {
 	Eye,
 	Info,
 	RefreshCw,
+	RotateCcw,
 	Send,
 	Server,
 	Shield,
@@ -30,6 +31,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useAuthOptional } from "../contexts/AuthContext";
 import { useThemeOptional } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
 import { formatDate, packagesAPI } from "../utils/api";
@@ -41,11 +43,14 @@ import {
 	macosPatchAllSummary,
 } from "../utils/macosPatching";
 import {
+	awaitsSecondApprover,
+	FOUR_EYES_WAITING_LABEL,
 	patchingAPI,
 	pollDryRunUntilDone,
 	STILL_RUNNING_MESSAGE,
 } from "../utils/patchingApi";
 import { extraDependencies } from "../utils/patchRun";
+import { REBOOT_POLICY_OPTIONS } from "../utils/rebootApi";
 import {
 	DEFAULT_WINDOWS_SCOPE,
 	dryRunPackageLimit,
@@ -55,7 +60,7 @@ import {
 	isWindowsScopeValid,
 	partitionPatchableHosts,
 	patchErrorMessage,
-	RESTART_NOT_AUTOMATIC,
+	restartNote,
 	UNPATCHABLE_REASON_TEXT,
 	windowsPatchAllSummary,
 	windowsPatchInfo,
@@ -64,6 +69,15 @@ import ModalPortal from "./ui/ModalPortal";
 import TableShell from "./ui/TableShell";
 
 const VALIDATION_CONCURRENCY = 5;
+const DEFAULT_MAX_CONCURRENT = 5;
+const MAX_CONCURRENT_LIMIT = 50;
+const MAX_STAGGER_SECONDS = 3600;
+
+const clampInt = (value, min, max, fallback) => {
+	const n = Number.parseInt(value, 10);
+	if (!Number.isFinite(n)) return fallback;
+	return Math.min(Math.max(n, min), max);
+};
 
 // A timed-out validation is still pending_validation on the server, so it is
 // approved rather than re-triggered, which the one-active-run rule would refuse.
@@ -202,6 +216,8 @@ export default function PatchWizard({
 	const queryClient = useQueryClient();
 	const { warning: toastWarning } = useToast();
 	const isGlass = Boolean(useThemeOptional()?.isGlass);
+	const auth = useAuthOptional();
+	const canRebootHosts = Boolean(auth?.canRebootHosts?.());
 	const isApprove = mode === "approve";
 	const isPatchAll = patchType === "patch_all";
 	// "Packages are fixed" means the Select Packages step has no useful
@@ -307,6 +323,10 @@ export default function PatchWizard({
 	const [approvalDecision, setApprovalDecision] = useState("approve_now");
 	const [windowsScope, setWindowsScope] = useState(DEFAULT_WINDOWS_SCOPE);
 	const [macosScope, setMacosScope] = useState(DEFAULT_MACOS_SCOPE);
+	const [chosenRebootPolicy, setRebootPolicy] = useState("never");
+	const rebootPolicy = canRebootHosts ? chosenRebootPolicy : "never";
+	const [maxConcurrent, setMaxConcurrent] = useState(DEFAULT_MAX_CONCURRENT);
+	const [staggerSeconds, setStaggerSeconds] = useState(0);
 
 	// --- Host discovery (only used when !lockHosts) ---
 	// Fetch hosts for each package in parallel when we need to discover them.
@@ -463,9 +483,14 @@ export default function PatchWizard({
 		setApprovalDecision("approve_now");
 		setWindowsScope(DEFAULT_WINDOWS_SCOPE);
 		setMacosScope(DEFAULT_MACOS_SCOPE);
+		setRebootPolicy("never");
+		setMaxConcurrent(DEFAULT_MAX_CONCURRENT);
+		setStaggerSeconds(0);
 		setSubmitResultByTarget({});
 		setSubmitMode(null);
 		hasReported.current = false;
+		batchIdRef.current = null;
+		setBatchSettings(null);
 	}, [sessionKey, clampedInitialStep]);
 
 	// Pre-select everything we can — but only *once* per session. When hosts
@@ -543,6 +568,8 @@ export default function PatchWizard({
 	const [submitResultByTarget, setSubmitResultByTarget] = useState({});
 	const [submitMode, setSubmitMode] = useState(null);
 	const hasReported = useRef(false);
+	const batchIdRef = useRef(null);
+	const [batchSettings, setBatchSettings] = useState(null);
 
 	const submittedRuns = useMemo(
 		() =>
@@ -552,6 +579,7 @@ export default function PatchWizard({
 					hostId: r.hostId,
 					runId: r.runId,
 					immediate: !!r.immediate,
+					...(r.awaitingApproval ? { awaitingApproval: true } : {}),
 				})),
 		[submitResultByTarget],
 	);
@@ -584,6 +612,7 @@ export default function PatchWizard({
 						hostId: r.hostId,
 						runId: r.runId,
 						immediate: !!r.immediate,
+						...(r.awaitingApproval ? { awaitingApproval: true } : {}),
 					}));
 				const reported = modeOverride || submitMode;
 				onSuccess?.(reported === "approval" ? "approval" : "patch", {
@@ -811,6 +840,12 @@ export default function PatchWizard({
 		[validationByTarget, selectionKey],
 	);
 
+	const rebootMismatchCount = selectedTargets.filter(
+		(t) =>
+			reusableRunId(t) &&
+			(validationByTarget[t.id]?.rebootPolicy || "never") !== rebootPolicy,
+	).length;
+
 	const approvableRunCount = useMemo(
 		() => selectedTargets.filter((t) => reusableRunId(t)).length,
 		[selectedTargets, reusableRunId],
@@ -928,6 +963,7 @@ export default function PatchWizard({
 								null,
 								{
 									dry_run: true,
+									reboot_policy: rebootPolicy,
 									...windowsScopeBody(target),
 								},
 							)
@@ -936,7 +972,7 @@ export default function PatchWizard({
 								"patch_package",
 								null,
 								packagesForTarget(target),
-								{ dry_run: true },
+								{ dry_run: true, reboot_policy: rebootPolicy },
 							);
 					runId = res?.patch_run_id;
 					if (signal.aborted) {
@@ -966,6 +1002,7 @@ export default function PatchWizard({
 							...prev[target.id],
 							patch_run_id: runId,
 							selection,
+							rebootPolicy,
 						},
 					}));
 					const result = await pollDryRunUntilDone(runId, {
@@ -986,7 +1023,12 @@ export default function PatchWizard({
 					if (!result) return;
 					setValidationByTarget((prev) => ({
 						...prev,
-						[target.id]: { ...result, patch_run_id: runId, selection },
+						[target.id]: {
+							...result,
+							patch_run_id: runId,
+							selection,
+							rebootPolicy,
+						},
 					}));
 				} catch (err) {
 					if (signal.aborted) return;
@@ -1038,124 +1080,222 @@ export default function PatchWizard({
 			return;
 		}
 
-		// One target, one request. Throws on failure so the caller records the
-		// target as failed and carries on with the rest of the batch.
-		const submitTarget = async (target) => {
+		const immediateFrom = (runAt, override) => {
+			const runAtMs = runAt ? Date.parse(runAt) : Number.NaN;
+			return Number.isFinite(runAtMs)
+				? runAtMs - Date.now() <= 5000
+				: override === "immediate";
+		};
+		const rebootOpts = isApprove ? {} : { reboot_policy: rebootPolicy };
+
+		const planTarget = (target) => {
 			if (userChoseSubmit) {
 				// Reuse an existing pending validation run when we have one —
 				// otherwise we'd leave two pending rows on the same host (one
 				// from validation, one from pending_approval).
 				if (reusableRunId(target)) {
 					return {
-						runId: reusableRunId(target),
-						immediate: false,
+						run: async () => ({
+							runId: reusableRunId(target),
+							immediate: false,
+						}),
 					};
 				}
-				// Fresh pending run. patch_all has no package list;
-				// patch_package needs the same package set that would have
-				// been sent on a normal trigger — scoped to the packages this
-				// specific host actually has outdated.
-				const response = await patchingAPI.trigger(
-					target.hostId,
-					patchType,
-					null,
-					isPatchAll ? null : packagesForTarget(target),
-					{ pending_approval: true, ...windowsScopeBody(target) },
-				);
-				if (!response?.patch_run_id) {
-					throw new Error("The server did not return a run for this host");
-				}
-				return { runId: response.patch_run_id, immediate: false };
+				return {
+					trigger: {
+						patchType,
+						packages: isPatchAll ? null : packagesForTarget(target),
+						opts: {
+							pending_approval: true,
+							...windowsScopeBody(target),
+							...rebootOpts,
+						},
+						override: null,
+					},
+				};
 			}
 
 			const override = policyOverrides[target.id];
-			// The backend currently only recognises "immediate" as a valid
-			// schedule_override; any other value (including "default" or a
-			// policy ID) is silently ignored. Only send the override on the
-			// wire when it actually does something — sending "default" was a
-			// no-op but looked like an instruction.
+			// Only "immediate" is honoured by the backend; do not send other values.
 			const overrideBody =
 				override === "immediate" ? { schedule_override: "immediate" } : {};
 
-			let response;
-			if (isApprove) {
-				// Approve mode: the target *is* an existing validation run.
-				// Approving creates a linked execution run on the backend.
-				if (!target.runId) {
-					throw new Error("No validation run on file for this host");
-				}
-				response = await patchingAPI.approveRun(target.runId, overrideBody);
-			} else if (isPatchAll && !reusableRunId(target)) {
-				response = await patchingAPI.trigger(
-					target.hostId,
-					"patch_all",
-					null,
-					null,
-					{ ...overrideBody, ...windowsScopeBody(target) },
-				);
-			} else {
-				// Trigger mode, package patch. If a validation run exists from
-				// Step 2 we approve it (this marks the validation as
-				// "approved" and links a new execution run). Otherwise we fire
-				// a fresh trigger.
-				const validationRunId = reusableRunId(target);
-				if (validationRunId) {
-					response = await patchingAPI.approveRun(
-						validationRunId,
-						overrideBody,
-					);
-				} else {
-					response = await patchingAPI.trigger(
-						target.hostId,
-						"patch_package",
-						null,
-						packagesForTarget(target),
-						overrideBody,
-					);
-				}
-			}
+			const approve = (runId) => ({
+				run: async () => {
+					const response = await patchingAPI.approveRun(runId, {
+						...overrideBody,
+						...rebootOpts,
+					});
+					if (!response?.patch_run_id) {
+						throw new Error("The server did not return a run for this host");
+					}
+					return {
+						runId: response.patch_run_id,
+						immediate: immediateFrom(response.run_at, override),
+					};
+				},
+			});
 
+			if (isApprove) {
+				if (!target.runId) {
+					return {
+						run: async () => {
+							throw new Error("No validation run on file for this host");
+						},
+					};
+				}
+				return approve(target.runId);
+			}
+			const validationRunId = reusableRunId(target);
+			if (validationRunId) return approve(validationRunId);
+			return {
+				trigger: {
+					patchType: isPatchAll ? "patch_all" : "patch_package",
+					packages: isPatchAll ? null : packagesForTarget(target),
+					opts: {
+						...overrideBody,
+						...windowsScopeBody(target),
+						...rebootOpts,
+					},
+					override,
+				},
+			};
+		};
+
+		const triggerOne = async (target, trigger) => {
+			const response = await patchingAPI.trigger(
+				target.hostId,
+				trigger.patchType,
+				null,
+				trigger.packages,
+				trigger.opts,
+			);
 			if (!response?.patch_run_id) {
 				throw new Error("The server did not return a run for this host");
 			}
-
-			// Derive "immediate" from the server's run_at: the backend is the
-			// source of truth for when the run will fire, regardless of
-			// policy/override negotiation on the frontend. If the response
-			// carries run_at within ~5s of now we treat it as immediate;
-			// otherwise it's scheduled.
-			const runAtMs = response.run_at
-				? Date.parse(response.run_at)
-				: Number.NaN;
-			const immediate = Number.isFinite(runAtMs)
-				? runAtMs - Date.now() <= 5000
-				: override === "immediate";
-			return { runId: response.patch_run_id, immediate };
+			const awaitingApproval = awaitsSecondApprover(response);
+			return {
+				runId: response.patch_run_id,
+				awaitingApproval,
+				immediate:
+					userChoseSubmit || awaitingApproval
+						? false
+						: immediateFrom(response.run_at, trigger.override),
+			};
 		};
 
 		setError(null);
 		setSubmitMode(nextSubmitMode);
 		setIsPatching(true);
 
+		const plans = pending.map((target) => ({
+			target,
+			plan: planTarget(target),
+		}));
+		const groups = new Map();
+		for (const entry of plans) {
+			if (!entry.plan.trigger) continue;
+			const { patchType: pt, packages, opts, override } = entry.plan.trigger;
+			const key = JSON.stringify([pt, packages, opts, override || null]);
+			entry.groupKey = key;
+			if (!groups.has(key)) groups.set(key, []);
+			groups.get(key).push(entry);
+		}
+
 		const attempt = {};
-		for (const target of pending) {
+		const failTarget = (target, err) => {
+			attempt[target.id] = {
+				status: "failed",
+				hostId: target.hostId,
+				error:
+					(!isApprove &&
+						validationByTarget[target.id]?.status === "timeout" &&
+						approveRefusedMessage(err)) ||
+					patchErrorMessage(err),
+			};
+		};
+
+		const submitBulk = async (members) => {
+			const { trigger } = members[0].plan;
 			try {
-				const result = await submitTarget(target);
+				const result = await patchingAPI.triggerBulk(
+					members.map((m) => m.target.hostId),
+					trigger.patchType,
+					trigger.packages,
+					{
+						...trigger.opts,
+						max_concurrent: maxConcurrent,
+						stagger_seconds: staggerSeconds,
+						...(batchIdRef.current ? { batch_id: batchIdRef.current } : {}),
+					},
+				);
+				if (result.batch_id && !batchIdRef.current) {
+					batchIdRef.current = result.batch_id;
+				}
+				if (
+					result.batch &&
+					(result.batch.max_concurrent !== maxConcurrent ||
+						result.batch.stagger_seconds !== staggerSeconds)
+				) {
+					setBatchSettings(result.batch);
+				}
+				const created = new Map(result.created.map((c) => [c.host_id, c]));
+				const skipped = new Map(result.skipped.map((c) => [c.host_id, c]));
+				for (const { target } of members) {
+					const row = created.get(target.hostId);
+					if (row?.patch_run_id) {
+						const awaitingApproval = awaitsSecondApprover(row);
+						attempt[target.id] = {
+							status: "success",
+							hostId: target.hostId,
+							runId: row.patch_run_id,
+							awaitingApproval,
+							immediate:
+								userChoseSubmit || awaitingApproval
+									? false
+									: immediateFrom(
+											row.run_at,
+											staggerSeconds > 0 ? null : trigger.override,
+										),
+						};
+					} else {
+						failTarget(
+							target,
+							new Error(
+								skipped.get(target.hostId)?.reason ||
+									"The server did not return a run for this host",
+							),
+						);
+					}
+				}
+			} catch (err) {
+				for (const { target } of members) failTarget(target, err);
+			}
+		};
+
+		const triggerCount = plans.filter((e) => e.groupKey).length;
+		const useBulk = triggerCount > 1 || Boolean(batchIdRef.current);
+		const sentGroups = new Set();
+		for (const entry of plans) {
+			const { target, plan } = entry;
+			const members = entry.groupKey ? groups.get(entry.groupKey) : null;
+			if (members && useBulk) {
+				if (sentGroups.has(entry.groupKey)) continue;
+				sentGroups.add(entry.groupKey);
+				await submitBulk(members);
+				continue;
+			}
+			try {
+				const result = plan.run
+					? await plan.run()
+					: await triggerOne(target, plan.trigger);
 				attempt[target.id] = {
 					status: "success",
 					hostId: target.hostId,
 					...result,
 				};
 			} catch (err) {
-				attempt[target.id] = {
-					status: "failed",
-					hostId: target.hostId,
-					error:
-						(!isApprove &&
-							validationByTarget[target.id]?.status === "timeout" &&
-							approveRefusedMessage(err)) ||
-						patchErrorMessage(err),
-				};
+				failTarget(target, err);
 			}
 		}
 
@@ -1403,7 +1543,7 @@ export default function PatchWizard({
 			</div>
 			<p className="text-xs text-secondary-600 dark:text-secondary-400">
 				{windowsPatchAllSummary(windowsScope)}
-				{scopeValid ? ` ${RESTART_NOT_AUTOMATIC}` : ""}
+				{scopeValid ? ` ${restartNote(rebootPolicy)}` : ""}
 			</p>
 		</div>
 	);
@@ -2118,6 +2258,96 @@ export default function PatchWizard({
 								</div>
 							)}
 
+							{!isApprove && (
+								<div className="rounded-lg border border-secondary-200 dark:border-secondary-600 px-4 py-3 bg-white dark:bg-secondary-800 space-y-3">
+									<div>
+										<label
+											htmlFor="patch-wizard-reboot-policy"
+											className="block text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1"
+										>
+											Reboot after patching
+										</label>
+										<select
+											id="patch-wizard-reboot-policy"
+											value={rebootPolicy}
+											onChange={(e) => setRebootPolicy(e.target.value)}
+											disabled={!canRebootHosts}
+											className="disabled:opacity-50 disabled:cursor-not-allowed w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
+										>
+											{REBOOT_POLICY_OPTIONS.map((o) => (
+												<option key={o.value} value={o.value}>
+													{o.label}
+												</option>
+											))}
+										</select>
+										<p className="mt-1 text-[11px] text-secondary-500 dark:text-secondary-400">
+											{!canRebootHosts
+												? "Rebooting after patching needs the Reboot Hosts permission."
+												: rebootPolicy === "never"
+													? "Hosts are not rebooted by this run."
+													: "A successful run reboots the host one minute after it finishes. Hosts whose policy.yaml disallows reboots are left running. Dry runs and failed runs never reboot."}
+										</p>
+									</div>
+									{selectedTargets.filter((t) => !reusableRunId(t)).length >
+										1 && (
+										<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+											<div>
+												<label
+													htmlFor="patch-wizard-max-concurrent"
+													className="block text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1"
+												>
+													Hosts patching at once
+												</label>
+												<input
+													id="patch-wizard-max-concurrent"
+													type="number"
+													min={1}
+													max={MAX_CONCURRENT_LIMIT}
+													value={maxConcurrent}
+													onChange={(e) =>
+														setMaxConcurrent(
+															clampInt(
+																e.target.value,
+																1,
+																MAX_CONCURRENT_LIMIT,
+																DEFAULT_MAX_CONCURRENT,
+															),
+														)
+													}
+													className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
+												/>
+											</div>
+											<div>
+												<label
+													htmlFor="patch-wizard-stagger"
+													className="block text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1"
+												>
+													Seconds between host starts
+												</label>
+												<input
+													id="patch-wizard-stagger"
+													type="number"
+													min={0}
+													max={MAX_STAGGER_SECONDS}
+													value={staggerSeconds}
+													onChange={(e) =>
+														setStaggerSeconds(
+															clampInt(
+																e.target.value,
+																0,
+																MAX_STAGGER_SECONDS,
+																0,
+															),
+														)
+													}
+													className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
+												/>
+											</div>
+										</div>
+									)}
+								</div>
+							)}
+
 							{selectedTargets.map((target) => {
 								const preview = previewByTarget[target.id];
 								const override = policyOverrides[target.id] || "default";
@@ -2231,6 +2461,17 @@ export default function PatchWizard({
 											: "No validation was run, so submit will create pending approval runs directly."}
 								</div>
 							)}
+							{approvalDecision === "submit" && rebootMismatchCount > 0 && (
+								<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 text-sm text-warning-800 dark:text-warning-200">
+									<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 shrink-0" />
+									<p>
+										{rebootMismatchCount === 1
+											? "1 validated host keeps the reboot choice it was validated with."
+											: `${rebootMismatchCount} validated hosts keep the reboot choice they were validated with.`}{" "}
+										Re-run validation to change it, or choose Approve now.
+									</p>
+								</div>
+							)}
 							{isPatchAll && !dryRunPatchAll && (
 								<div className="text-xs text-secondary-500 dark:text-secondary-400">
 									Patch All doesn't use dry-run validation, so submit will
@@ -2306,6 +2547,23 @@ export default function PatchWizard({
 					{/* Submit step: final per-host summary + fire button. */}
 					{currentStepId === "submit" && (
 						<div className="space-y-4">
+							{batchSettings && (
+								<p className="text-xs text-secondary-600 dark:text-secondary-400">
+									This batch runs {batchSettings.max_concurrent} at once with{" "}
+									{batchSettings.stagger_seconds}s between host starts, as set
+									when it was created.
+								</p>
+							)}
+							{!isApprove && rebootPolicy !== "never" && (
+								<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700">
+									<RotateCcw className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 shrink-0" />
+									<p className="text-sm text-warning-800 dark:text-warning-200">
+										{rebootPolicy === "always"
+											? "Each host reboots after a successful patch run."
+											: "Each host reboots after a successful patch run if it reports that a reboot is required."}
+									</p>
+								</div>
+							)}
 							{/* Partial-failure outcome. Successful runs already exist on
 							    the backend, so we say so explicitly rather than showing a
 							    single error banner that implies nothing happened. */}
@@ -2561,12 +2819,18 @@ export default function PatchWizard({
 													Still validating
 												</span>
 											)}
-											{submitResult?.status === "success" && (
-												<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-													<Check className="h-3 w-3" />
-													{submitMode === "approval" ? "Submitted" : "Queued"}
-												</span>
-											)}
+											{submitResult?.status === "success" &&
+												(submitResult.awaitingApproval ? (
+													<span className="badge-warning gap-1">
+														<Clock className="h-3 w-3" />
+														{FOUR_EYES_WAITING_LABEL}
+													</span>
+												) : (
+													<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+														<Check className="h-3 w-3" />
+														{submitMode === "approval" ? "Submitted" : "Queued"}
+													</span>
+												))}
 											{submitResult?.status === "failed" && (
 												<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200">
 													<AlertTriangle className="h-3 w-3" />
@@ -2579,7 +2843,7 @@ export default function PatchWizard({
 										{hostIsPatchAll ? (
 											<div className="px-4 py-3 bg-white dark:bg-secondary-800 text-sm text-secondary-700 dark:text-secondary-300">
 												{runWindowsScope
-													? `${windowsPatchAllSummary(runWindowsScope)} ${RESTART_NOT_AUTOMATIC}`
+													? `${windowsPatchAllSummary(runWindowsScope)} ${restartNote(isApprove ? null : rebootPolicy)}`
 													: runMacosScope
 														? macosPatchAllSummary(runMacosScope)
 														: "All pending system package updates on this host will be installed."}

@@ -95,6 +95,49 @@ func RefusesSelectedPatch(packageManager *string, patchType string) bool {
 	return patchType == "patch_package" && packageManager != nil && *packageManager == "pacman"
 }
 
+// ZypperTransactional matches the OS names the agent reports for read-only-root SUSE releases, whose
+// agent refuses every patch run; the agent's own check reads the mounts instead.
+func ZypperTransactional(packageManager *string, osType string) bool {
+	return packageManager != nil && *packageManager == "zypper" && strings.Contains(strings.ToLower(osType), "micro")
+}
+
+// ZypperRolling matches rolling openSUSE releases, which are only updated with zypper dist-upgrade.
+func ZypperRolling(packageManager *string, osType string) bool {
+	if packageManager == nil || *packageManager != "zypper" {
+		return false
+	}
+	t := strings.ToLower(osType)
+	return strings.Contains(t, "tumbleweed") || strings.Contains(t, "slowroll")
+}
+
+// PinsVersions reports whether the agent installs an exact version for a selected package on this manager.
+func PinsVersions(packageManager *string) bool {
+	return packageManager != nil && (*packageManager == "apt" || *packageManager == "dnf" || *packageManager == "yum")
+}
+
+// PinSpec is the version as the agent pins it: dnf and yum always get an explicit epoch, so name-version
+// cannot match another package whose name continues with a hyphen.
+func PinSpec(packageManager *string, v string) string {
+	if packageManager != nil && (*packageManager == "dnf" || *packageManager == "yum") && !strings.Contains(v, ":") {
+		return "0:" + v
+	}
+	return v
+}
+
+var packageVersionPattern = regexp.MustCompile(`^(?:[0-9]+:)?[0-9][A-Za-z0-9.+~_-]{0,127}$`)
+
+// ValidPinnedVersion reports whether v may be pinned on the manager: it starts with a digit or an epoch,
+// and on dnf and yum it is version-release.
+func ValidPinnedVersion(packageManager *string, v string) bool {
+	if !packageVersionPattern.MatchString(v) {
+		return false
+	}
+	if packageManager != nil && (*packageManager == "dnf" || *packageManager == "yum") {
+		return strings.Count(v, "-") == 1
+	}
+	return true
+}
+
 const (
 	macOSInstalledMarker    = "PATCHMON: installed "
 	macOSWouldInstallMarker = "PATCHMON: would-install "
@@ -617,6 +660,110 @@ type CreateRunOpts struct {
 	WindowsIncludeUpdates *bool
 	WindowsIncludeApps    *bool
 	MacOSScope            []byte
+	RebootPolicy          string
+	BatchID               *string
+	// PolicyClaim makes the insert conditional on the scheduler's claim still naming this run.
+	PolicyClaim *PolicyClaim
+	// DispatchDeadline, when set, is when a run that has not started is timed out instead.
+	DispatchDeadline *time.Time
+	// RunOptions is the package manager options document sent to the agent with the run.
+	RunOptions []byte
+	// PackageVersions pins a selected-package run to these versions, name to version.
+	PackageVersions []byte
+	// ApprovalRequired pins approval.approver_must_differ as it was when the run was created.
+	ApprovalRequired *bool
+	// Requester is the requester snapshot; nil records triggeredByUserID.
+	Requester *string
+	// Audit, for ApproveAndCreateRun, is written in the same transaction as the approval.
+	Audit *AuditEntry
+}
+
+// Reasons a run's options were not sent to the agent.
+const (
+	RunOptionsAgentTooOld   = "agent_too_old"
+	RunOptionsNotOnPlatform = "not_supported_on_platform"
+)
+
+// ClearRunOptionsIgnored removes a run_options_ignored marker once the options have been sent.
+func (s *PatchRunsStore) ClearRunOptionsIgnored(ctx context.Context, id string) error {
+	return s.db.DB(ctx).Queries.ClearRunOptionsIgnored(ctx, id)
+}
+
+// MarkRunOptionsIgnored records in the run's snapshot why its options were not sent.
+func (s *PatchRunsStore) MarkRunOptionsIgnored(ctx context.Context, id, reason string) error {
+	return s.db.DB(ctx).Queries.MarkRunOptionsIgnored(ctx, db.MarkRunOptionsIgnoredParams{ID: id, Reason: reason})
+}
+
+// WindowClosedMessage is the error a run gets when its dispatch deadline passes before it starts.
+const WindowClosedMessage = "The maintenance window closed before the run could start"
+
+// CloseWindow times out the run if its dispatch deadline has passed and it has not started; nil when it was left alone.
+func (s *PatchRunsStore) CloseWindow(ctx context.Context, id string) (*db.CloseWindowForPatchRunRow, error) {
+	msg := WindowClosedMessage
+	row, err := s.db.DB(ctx).Queries.CloseWindowForPatchRun(ctx, db.CloseWindowForPatchRunParams{ID: id, ErrorMessage: &msg})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// PolicyClaim names the policy scheduler claim a run belongs to: a recurring fire when FireAt is set,
+// otherwise the host's on-available trigger row.
+type PolicyClaim struct {
+	PolicyID string
+	FireAt   *time.Time
+	// RolloutHostID names a rollout ring host claim instead.
+	RolloutHostID string
+}
+
+// ErrPolicyClaimLost is returned when the scheduler claim a run was created for no longer names it.
+var ErrPolicyClaimLost = errors.New("policy scheduler claim no longer names this run")
+
+func lockPolicyClaim(ctx context.Context, q *db.Queries, c *PolicyClaim, hostID, runID string) error {
+	var err error
+	if c.RolloutHostID != "" {
+		_, err = q.LockRolloutHostClaim(ctx, db.LockRolloutHostClaimParams{ID: c.RolloutHostID, PatchRunID: &runID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPolicyClaimLost
+		}
+		return err
+	}
+	if c.FireAt == nil {
+		_, err = q.LockPolicyTriggerClaim(ctx, db.LockPolicyTriggerClaimParams{HostID: hostID, PatchRunID: &runID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPolicyClaimLost
+		}
+		return err
+	}
+	if _, err = q.LockPolicyFireClaim(ctx, db.LockPolicyFireClaimParams{PolicyID: c.PolicyID, FireAt: pgtime.From(*c.FireAt), HostID: hostID, PatchRunID: &runID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPolicyClaimLost
+		}
+		return err
+	}
+	other, err := q.PolicyFireHasOtherRun(ctx, db.PolicyFireHasOtherRunParams{HostID: hostID, RunID: runID, PolicyID: c.PolicyID, FireAt: c.FireAt.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	if other {
+		return ErrPolicyClaimLost
+	}
+	return nil
+}
+
+// Reboot policies a patch run can carry.
+const (
+	RebootPolicyNever      = "never"
+	RebootPolicyIfRequired = "if_required"
+	RebootPolicyAlways     = "always"
+)
+
+// ValidRebootPolicy reports whether p is a reboot_policy value; empty is not.
+func ValidRebootPolicy(p string) bool {
+	return p == RebootPolicyNever || p == RebootPolicyIfRequired || p == RebootPolicyAlways
 }
 
 // ErrHostHasActivePatchRun is returned when a host already has a queued,
@@ -627,12 +774,21 @@ var ErrHostHasActivePatchRun = errors.New("host already has an active patch run"
 // by a concurrent request or is no longer awaiting approval.
 var ErrValidationNotApprovable = errors.New("validation run is no longer awaiting approval")
 
-const activePatchRunIndex = "patch_runs_one_active_per_host"
+const (
+	activePatchRunIndex = "patch_runs_one_active_per_host"
+	policyFireRunIndex  = "patch_runs_one_per_policy_fire"
+	rolloutRunIndex     = "patch_runs_one_per_rollout_host"
+)
 
 func mapActiveRunConflict(err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == activePatchRunIndex {
-		return ErrHostHasActivePatchRun
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch pgErr.ConstraintName {
+		case activePatchRunIndex:
+			return ErrHostHasActivePatchRun
+		case policyFireRunIndex, rolloutRunIndex:
+			return ErrPolicyClaimLost
+		}
 	}
 	return err
 }
@@ -650,7 +806,7 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		return "", err
 	}
 	d := s.db.DB(ctx)
-	if opts == nil || len(opts.Items) == 0 {
+	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil) {
 		if err := d.Queries.CreatePatchRun(ctx, params); err != nil {
 			return params.ID, mapActiveRunConflict(err)
 		}
@@ -664,6 +820,11 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 	}()
 	q := d.Queries.WithTx(tx)
+	if opts.PolicyClaim != nil {
+		if err := lockPolicyClaim(ctx, q, opts.PolicyClaim, hostID, params.ID); err != nil {
+			return params.ID, err
+		}
+	}
 	if err := q.CreatePatchRun(ctx, params); err != nil {
 		return params.ID, mapActiveRunConflict(err)
 	}
@@ -714,6 +875,11 @@ func (s *PatchRunsStore) ApproveAndCreateRun(ctx context.Context, validationRunI
 	if err := insertPatchRunItems(ctx, q, params.ID, hostID, runOpts.Items); err != nil {
 		return err
 	}
+	if runOpts.Audit != nil {
+		if err := insertAuditLog(ctx, q, *runOpts.Audit); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 
@@ -742,7 +908,25 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var approvedByUserID *string
 	var includeUpdates, includeApps *bool
 	var macOSScope []byte
+	rebootPolicy := RebootPolicyNever
+	var batchID *string
+	var deadline *time.Time
+	var runOptions []byte
+	var packageVersions []byte
+	var approvalRequired *bool
+	requester := triggeredByUserID
 	if opts != nil {
+		approvalRequired = opts.ApprovalRequired
+		if opts.Requester != nil {
+			requester = opts.Requester
+		}
+		if opts.RebootPolicy != "" {
+			rebootPolicy = opts.RebootPolicy
+		}
+		batchID = opts.BatchID
+		deadline = opts.DispatchDeadline
+		runOptions = opts.RunOptions
+		packageVersions = opts.PackageVersions
 		macOSScope = opts.MacOSScope
 		validationRunID = opts.ValidationRunID
 		approvedByUserID = opts.ApprovedByUserID
@@ -750,25 +934,32 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		includeApps = opts.WindowsIncludeApps
 	}
 	return db.CreatePatchRunParams{
-		ID:                    id,
-		HostID:                hostID,
-		JobID:                 jobID,
-		PatchType:             patchType,
-		PackageName:           packageName,
-		PackageNames:          pkgNames,
-		Status:                status,
-		ShellOutput:           "",
-		TriggeredByUserID:     triggeredByUserID,
-		DryRun:                dryRun,
-		ScheduledAt:           pgtime.FromPtr(scheduledAt),
-		PolicyID:              policyID,
-		PolicyName:            policyName,
-		PolicySnapshot:        policySnapshot,
-		ValidationRunID:       validationRunID,
-		ApprovedByUserID:      approvedByUserID,
-		WindowsIncludeUpdates: includeUpdates,
-		WindowsIncludeApps:    includeApps,
-		MacosScope:            macOSScope,
+		ID:                        id,
+		HostID:                    hostID,
+		JobID:                     jobID,
+		PatchType:                 patchType,
+		PackageName:               packageName,
+		PackageNames:              pkgNames,
+		Status:                    status,
+		ShellOutput:               "",
+		TriggeredByUserID:         triggeredByUserID,
+		DryRun:                    dryRun,
+		ScheduledAt:               pgtime.FromPtr(scheduledAt),
+		PolicyID:                  policyID,
+		PolicyName:                policyName,
+		PolicySnapshot:            policySnapshot,
+		ValidationRunID:           validationRunID,
+		ApprovedByUserID:          approvedByUserID,
+		WindowsIncludeUpdates:     includeUpdates,
+		WindowsIncludeApps:        includeApps,
+		MacosScope:                macOSScope,
+		RebootPolicy:              rebootPolicy,
+		BatchID:                   batchID,
+		DispatchDeadline:          pgtime.FromPtr(deadline),
+		RunOptions:                runOptions,
+		PackageVersions:           packageVersions,
+		ApprovalRequiredByPolicy:  approvalRequired,
+		RequestedByUserIDSnapshot: requester,
 	}, nil
 }
 
@@ -816,7 +1007,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 	case "completed":
 		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		if err != nil {
-			return false, err
+			return false, mapActiveRunConflict(err)
 		}
 		// Parse packages_affected from real run output for visibility.
 		// Uses a multi-format parser covering apt "Unpacking"/"Setting up" lines
@@ -940,7 +1131,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		return false, nil
 	}
 	if err != nil || rows == 0 {
-		return false, err
+		return false, mapActiveRunConflict(err)
 	}
 	b, err := affected()
 	if err != nil {
@@ -981,6 +1172,198 @@ func (s *PatchRunsStore) Requeue(ctx context.Context, id, status string) (bool, 
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// CreateBatch records a bulk patch trigger so its runs can share a concurrency limit.
+func (s *PatchRunsStore) CreateBatch(ctx context.Context, id string, createdBy *string, maxConcurrent, staggerSeconds int) error {
+	return s.db.DB(ctx).Queries.CreatePatchBatch(ctx, db.CreatePatchBatchParams{
+		ID:              id,
+		CreatedByUserID: createdBy,
+		MaxConcurrent:   safeconv.ClampToInt32(maxConcurrent),
+		StaggerSeconds:  safeconv.ClampToInt32(staggerSeconds),
+	})
+}
+
+// UndoDispatch returns a claimed run to status when the agent could not be sent the task.
+func (s *PatchRunsStore) UndoDispatch(ctx context.Context, id, status string) error {
+	_, err := s.db.DB(ctx).Queries.UndoPatchRunDispatch(ctx, db.UndoPatchRunDispatchParams{ID: id, Status: status})
+	return err
+}
+
+// DisruptionTx is what a dispatch reads and changes while it holds a host's disruption lock.
+type DisruptionTx interface {
+	HostHasActiveRun(ctx context.Context, hostID string) (bool, error)
+	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
+	BatchAtLimit(ctx context.Context, batchID string) (bool, error)
+	ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error)
+	MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error)
+	CoordinationHold(ctx context.Context, hostID string, reboot bool, dueAt time.Time) (*CoordinationHold, error)
+}
+
+// CoordinationHold is the coordination rule that holds a disruption back, and why.
+type CoordinationHold struct {
+	RuleID, RuleName, Reason string
+	// WaitMinutes is how long the rule lets a held job wait; nil leaves it to the default.
+	WaitMinutes *int32
+}
+
+type disruptionTx struct{ q *db.Queries }
+
+// Disrupt runs fn in one transaction holding hostID's advisory lock, so a patch run and a reboot
+// can never both be dispatched to the host.
+func (s *PatchRunsStore) Disrupt(ctx context.Context, hostID string, fn func(DisruptionTx) error) error {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+	q := d.Queries.WithTx(tx)
+	if err := q.LockHostForDisruption(ctx, hostID); err != nil {
+		return err
+	}
+	if err := fn(disruptionTx{q: q}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (t disruptionTx) HostHasActiveRun(ctx context.Context, hostID string) (bool, error) {
+	return t.q.HostHasActivePatchRun(ctx, hostID)
+}
+
+func (t disruptionTx) HostRebootInProgress(ctx context.Context, hostID string) (bool, error) {
+	return t.q.HostRebootInProgress(ctx, hostID)
+}
+
+func (t disruptionTx) BatchAtLimit(ctx context.Context, batchID string) (bool, error) {
+	b, err := t.q.GetPatchBatch(ctx, batchID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := t.q.CountBatchDisruptions(ctx, &batchID)
+	if err != nil {
+		return false, err
+	}
+	return int64(n) >= int64(b.MaxConcurrent), nil
+}
+
+// ClaimRun moves the run to running. A batch run also needs a free slot, checked under the batch row lock
+// so two hosts cannot take the last one; a batch host still restarting from its post-patch reboot holds a slot.
+func (t disruptionTx) ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error) {
+	if batchID != nil {
+		limit, err := t.q.LockPatchBatch(ctx, *batchID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return false, err
+		default:
+			n, err := t.q.CountBatchDisruptions(ctx, batchID)
+			if err != nil {
+				return false, err
+			}
+			if int64(n) >= int64(limit) {
+				return false, nil
+			}
+		}
+	}
+	n, err := t.q.MarkPatchRunDispatched(ctx, runID)
+	return n > 0, err
+}
+
+// CoordinationHold locks every enabled coordination rule the host is a member of, in ID order, and returns
+// the one holding the disruption back (the one with the shortest wait when several do), or nil. A rule with
+// reboots_only ignores patch runs: they neither count nor are held.
+func (t disruptionTx) CoordinationHold(ctx context.Context, hostID string, reboot bool, dueAt time.Time) (*CoordinationHold, error) {
+	rules, err := t.q.ListCoordinationRulesForHost(ctx, hostID)
+	if err != nil || len(rules) == 0 {
+		return nil, err
+	}
+	for _, r := range rules {
+		if err := t.q.LockCoordinationRule(ctx, r.ID); err != nil {
+			return nil, err
+		}
+	}
+	var hold *CoordinationHold
+	for _, r := range rules {
+		if r.RebootsOnly && !reboot {
+			continue
+		}
+		var why string
+		switch r.Kind {
+		case "max_concurrent", "mutually_exclusive":
+			n, err := t.q.CountCoordinationDisruptions(ctx, db.CountCoordinationDisruptionsParams{HostID: hostID, RebootsOnly: r.RebootsOnly, RuleID: r.ID,
+				IsReboot: reboot, DueAt: pgtime.From(dueAt)})
+			if err != nil {
+				return nil, err
+			}
+			limit := int32(1)
+			if r.Kind == "max_concurrent" && r.LimitCount != nil {
+				limit = *r.LimitCount
+			}
+			if n >= limit {
+				why = fmt.Sprintf("coordination rule %q allows %d disrupted at a time and %d other hosts are", r.Name, limit, n)
+				if r.Kind == "mutually_exclusive" {
+					why = fmt.Sprintf("coordination rule %q: another of its hosts is disrupted", r.Name)
+				}
+			}
+		case "after":
+			n, err := t.q.CountPendingPredecessors(ctx, db.CountPendingPredecessorsParams{HostID: hostID, RebootsOnly: r.RebootsOnly, DueAt: pgtime.From(dueAt), RuleID: r.ID})
+			if err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				why = fmt.Sprintf("coordination rule %q: %d hosts that go first have not finished", r.Name, n)
+			}
+		}
+		if why == "" {
+			continue
+		}
+		h := &CoordinationHold{RuleID: r.ID, RuleName: r.Name, Reason: why, WaitMinutes: r.WaitMinutes}
+		if hold == nil || (h.WaitMinutes != nil && (hold.WaitMinutes == nil || *h.WaitMinutes < *hold.WaitMinutes)) {
+			hold = h
+		}
+	}
+	return hold, nil
+}
+
+func (t disruptionTx) MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error) {
+	n, err := t.q.MarkHostRebootSent(ctx, db.MarkHostRebootSentParams{ID: id, BootTime: pgtime.FromPtrTz(bootTime)})
+	return n > 0, err
+}
+
+// GetBatch returns a patch batch, or nil when it does not exist.
+func (s *PatchRunsStore) GetBatch(ctx context.Context, id string) (*db.PatchBatch, error) {
+	b, err := s.db.DB(ctx).Queries.GetPatchBatch(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// ReserveBatchSlots reserves count stagger positions in the batch and returns the first.
+func (s *PatchRunsStore) ReserveBatchSlots(ctx context.Context, batchID string, count int) (int, error) {
+	first, err := s.db.DB(ctx).Queries.ReservePatchBatchSlots(ctx, db.ReservePatchBatchSlotsParams{ID: batchID, Count: safeconv.ClampToInt32(count)})
+	return int(first), err
+}
+
+// BatchHasOpenWork reports whether the batch has no runs yet or still has a run or post-patch reboot in progress.
+func (s *PatchRunsStore) BatchHasOpenWork(ctx context.Context, batchID string) (bool, error) {
+	open, err := s.db.DB(ctx).Queries.PatchBatchHasOpenWork(ctx, &batchID)
+	return open != nil && *open, err
+}
+
+// HostHasActiveRun reports whether the host has a queued, validating or running patch run.
+func (s *PatchRunsStore) HostHasActiveRun(ctx context.Context, hostID string) (bool, error) {
+	return s.db.DB(ctx).Queries.HostHasActivePatchRun(ctx, hostID)
 }
 
 // MarkDispatched moves a run to running only if it is still awaiting dispatch.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 
 	"patchmon-agent/internal/release"
@@ -26,10 +27,15 @@ const (
 	OpSSGUpdate         = "compliance.ssg_update"
 	OpDockerBench       = "compliance.docker_bench"
 	OpDockerGrant       = "docker.grant_socket"
+	OpDockerRevoke      = "docker.revoke_socket"
 	OpMachineID         = "system.machine_id"
 	OpTrustUpdate       = "trust.update"
 	OpVulnCollect       = "vuln.collect"
+	OpSystemReboot      = "system.reboot"
 )
+
+// MaxRebootDelaySeconds bounds system.reboot's delay_seconds.
+const MaxRebootDelaySeconds = 3600
 
 // Patch kinds for pkg.patch.
 const (
@@ -79,6 +85,68 @@ type Request struct {
 	Version           string   `json:"version,omitempty"`
 	PullOnly          bool     `json:"pull_only,omitempty"`
 	KeyBundle         string   `json:"key_bundle,omitempty"`
+	DelaySeconds      int      `json:"delay_seconds,omitempty"`
+	// Autoremove, Purge and CleanCache ask pkg.patch to clean up after a successful run.
+	Autoremove bool `json:"autoremove,omitempty"`
+	Purge      bool `json:"purge,omitempty"`
+	CleanCache bool `json:"clean_cache,omitempty"`
+	// AptLockWaitSeconds makes apt wait this long for the dpkg lock.
+	AptLockWaitSeconds int `json:"apt_lock_wait_seconds,omitempty"`
+	// Versions pins named packages to exact versions, package name to version (apt, dnf, yum).
+	Versions map[string]string `json:"versions,omitempty"`
+}
+
+var packageVersionPattern = regexp.MustCompile(`^(?:[0-9]+:)?[0-9][A-Za-z0-9.+~_-]{0,127}$`)
+
+// ValidPinnedVersion reports whether v may be pinned on manager: it starts with a digit or an epoch,
+// and on dnf and yum it is version-release.
+func ValidPinnedVersion(manager, v string) bool {
+	if !packageVersionPattern.MatchString(v) {
+		return false
+	}
+	if manager == "dnf" || manager == "yum" {
+		return strings.Count(v, "-") == 1
+	}
+	return true
+}
+
+// PinsVersions reports whether manager installs an exact version for a selected package.
+func PinsVersions(manager string) bool {
+	return manager == "apt" || manager == "dnf" || manager == "yum"
+}
+
+// MaxAptLockWaitSeconds caps AptLockWaitSeconds.
+const MaxAptLockWaitSeconds = 3600
+
+// WantsCleanup reports whether req asks for any cleanup that allow_package_cleanup governs.
+func (r *Request) WantsCleanup() bool {
+	return r.Autoremove || r.Purge || r.CleanCache
+}
+
+// CleanupVerdict is why policy refuses req's cleanup options and its purge option, empty when allowed.
+// enforceCleanup is false for an agent without the helper and without a policy.yaml; purge is always enforced.
+func CleanupVerdict(policy Policy, req *Request, enforceCleanup bool) (string, string) {
+	var cleanup, purge string
+	if req.WantsCleanup() && enforceCleanup {
+		if err := policy.CheckCleanup(); err != nil {
+			cleanup = err.Error()
+		}
+	}
+	if req.Purge && cleanup == "" {
+		err := policy.CheckPurge()
+		if !enforceCleanup && policy.PackagePurgeSet && policy.AllowPackagePurge {
+			err = nil
+		}
+		if err != nil {
+			purge = err.Error()
+		}
+	}
+	return cleanup, purge
+}
+
+// DropCleanup clears the cleanup options.
+func (r *Request) DropCleanup() {
+	r.Autoremove, r.Purge, r.CleanCache = false, false, false
 }
 
 // Event is one line of a helper response.
@@ -169,7 +237,7 @@ func ValidSSGVersion(v string) bool {
 func (r *Request) Validate() error {
 	allowed := map[string]bool{}
 	switch r.Op {
-	case OpVersion, OpAgentRestart, OpDockerGrant, OpMachineID, OpVulnCollect:
+	case OpVersion, OpAgentRestart, OpDockerGrant, OpDockerRevoke, OpMachineID, OpVulnCollect:
 	case OpPkgRefresh:
 		allowed["manager"] = true
 		switch r.Manager {
@@ -178,8 +246,21 @@ func (r *Request) Validate() error {
 			return badRequest("pkg.refresh: unsupported manager %q", r.Manager)
 		}
 	case OpPkgPatch:
-		for _, f := range []string{"manager", "kind", "packages", "dry_run", "apt_disable_retries"} {
+		for _, f := range []string{"manager", "kind", "packages", "dry_run", "apt_disable_retries", "autoremove", "purge", "clean_cache", "apt_lock_wait_seconds", "versions"} {
 			allowed[f] = true
+		}
+		if r.AptLockWaitSeconds < 0 || r.AptLockWaitSeconds > MaxAptLockWaitSeconds {
+			return badRequest("pkg.patch: apt_lock_wait_seconds must be between 0 and %d", MaxAptLockWaitSeconds)
+		}
+		if len(r.Versions) > 0 {
+			if r.Kind != KindNamed || !PinsVersions(r.Manager) {
+				return badRequest("pkg.patch: versions need named packages on apt, dnf or yum")
+			}
+			for name, v := range r.Versions {
+				if !slices.Contains(r.Packages, name) || !ValidPinnedVersion(r.Manager, v) {
+					return badRequest("pkg.patch: invalid pinned version")
+				}
+			}
 		}
 		switch r.Manager {
 		case "apt", "dnf", "yum", "pacman", "apk", "zypper":
@@ -247,6 +328,11 @@ func (r *Request) Validate() error {
 		}
 	case OpDockerBench:
 		allowed["pull_only"] = true
+	case OpSystemReboot:
+		allowed["delay_seconds"] = true
+		if r.DelaySeconds < 0 || r.DelaySeconds > MaxRebootDelaySeconds {
+			return badRequest("system.reboot: delay_seconds must be between 0 and %d", MaxRebootDelaySeconds)
+		}
 	default:
 		return badRequest("unknown op %q", r.Op)
 	}
@@ -255,21 +341,27 @@ func (r *Request) Validate() error {
 
 func (r *Request) rejectUnused(allowed map[string]bool) error {
 	set := map[string]bool{
-		"manager":             r.Manager != "",
-		"kind":                r.Kind != "",
-		"packages":            len(r.Packages) > 0,
-		"dry_run":             r.DryRun,
-		"apt_disable_retries": r.AptDisableRetries,
-		"signature":           r.Signature != "",
-		"scanner":             r.Scanner != "",
-		"profile":             r.Profile != "",
-		"rule":                r.Rule != "",
-		"remediate":           r.Remediate,
-		"fetch_remote":        r.FetchRemote,
-		"file":                r.File != "",
-		"version":             r.Version != "",
-		"pull_only":           r.PullOnly,
-		"key_bundle":          r.KeyBundle != "",
+		"manager":               r.Manager != "",
+		"kind":                  r.Kind != "",
+		"packages":              len(r.Packages) > 0,
+		"dry_run":               r.DryRun,
+		"apt_disable_retries":   r.AptDisableRetries,
+		"signature":             r.Signature != "",
+		"scanner":               r.Scanner != "",
+		"profile":               r.Profile != "",
+		"rule":                  r.Rule != "",
+		"remediate":             r.Remediate,
+		"fetch_remote":          r.FetchRemote,
+		"file":                  r.File != "",
+		"version":               r.Version != "",
+		"pull_only":             r.PullOnly,
+		"key_bundle":            r.KeyBundle != "",
+		"delay_seconds":         r.DelaySeconds != 0,
+		"autoremove":            r.Autoremove,
+		"purge":                 r.Purge,
+		"clean_cache":           r.CleanCache,
+		"apt_lock_wait_seconds": r.AptLockWaitSeconds != 0,
+		"versions":              len(r.Versions) > 0,
 	}
 	for field, isSet := range set {
 		if isSet && !allowed[field] {

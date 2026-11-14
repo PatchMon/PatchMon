@@ -143,12 +143,11 @@ func runHelper() error {
 
 func hardenOptions(noRestart bool) harden.Options {
 	return harden.Options{
-		NoRestart:         noRestart,
-		Version:           pkgversion.Version,
-		RunAsRootEnv:      os.Getenv("PATCHMON_RUN_AS_ROOT") == "1",
-		DockerIntegration: cfgManager != nil && cfgManager.IsIntegrationEnabled("docker"),
-		Logger:            logger,
-		MachineID:         system.New(logger).HostMachineID,
+		NoRestart:    noRestart,
+		Version:      pkgversion.Version,
+		RunAsRootEnv: os.Getenv("PATCHMON_RUN_AS_ROOT") == "1",
+		Logger:       logger,
+		MachineID:    system.New(logger).HostMachineID,
 	}
 }
 

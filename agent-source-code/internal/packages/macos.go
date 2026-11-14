@@ -295,6 +295,8 @@ type MacOSPatchAction struct {
 	ReportName string
 	Version    string
 	Kind       string
+	// Title is the softwareupdate item's title, matched against InstallHistory.plist after it installs.
+	Title string
 }
 
 // MacOSPatchPlan groups the work for one patch run.
@@ -487,7 +489,7 @@ func (p *MacOSPatchPlan) addSoftwareUpdate(u macos.SoftwareUpdate) {
 		p.Skipped = append(p.Skipped, MacOSSkip{Name: u.Label, Reason: "requires a restart; install it from System Settings", Kind: MacOSCategoryUpdate})
 		return
 	}
-	p.SoftwareUpdates = append(p.SoftwareUpdates, MacOSPatchAction{Name: u.Label, ReportName: u.Label, Version: u.Version, Kind: MacOSCategoryUpdate})
+	p.SoftwareUpdates = append(p.SoftwareUpdates, MacOSPatchAction{Name: u.Label, ReportName: u.Label, Version: u.Version, Kind: MacOSCategoryUpdate, Title: u.Title})
 }
 
 func (p *MacOSPatchPlan) addAppStore(inv MacOSInventory, e AppStoreEntry) {

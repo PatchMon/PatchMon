@@ -17,13 +17,13 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/guacd"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/rdpproxy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/sshproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/swagger"
@@ -35,12 +35,8 @@ import (
 )
 
 // NewRouter creates the HTTP router with all routes and middleware.
-// Returns (handler, guacdProcess) - guacdProcess should be stopped on shutdown.
 // frontendFS is the embedded frontend static files (static/frontend/dist); pass nil to disable SPA serving.
-// rdpTicketRateLimit is RDP ticket requests per user per minute.
-const rdpTicketRateLimit = 10
-
-func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) (http.Handler, *guacd.Process) {
+func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) http.Handler {
 	r := chi.NewRouter()
 
 	var dbProvider database.DBProvider
@@ -169,7 +165,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	tfaHandler := handler.NewTfaHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, dbProvider, notifyEmit, log)
 	trustedDevicesHandler := handler.NewTrustedDevicesHandler(trustedDevicesStore, log)
 	userPrefsHandler := handler.NewUserPreferencesHandler(usersStore)
-	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).WithPermissions(permissionsStore)
+	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).WithPermissions(permissionsStore).
+		WithAudit(store.NewAuditLogsStore(dbProvider))
 	// Registered here so every per-context cache exists and can be evicted.
 	if poolCache != nil && cfg.RegistryReloadSecret != "" {
 		r.Post("/internal/reload-tenant", hostctx.ReloadHandler(poolCache, redisCache, cfg.RegistryReloadSecret, cfgResolver, oidcHandler, lic))
@@ -187,7 +184,19 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		integrationStatusStore = store.NewIntegrationStatusStore(redisResolver)
 	}
 	pendingConfigStore := store.NewPendingConfigStore(dbProvider)
-	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector)
+	policyResolver := policy.NewResolver(store.NewPoliciesStore(dbProvider))
+	vulnFlips := handler.NewVulnScanFlips(policyResolver)
+	policyGuard := handler.NewPolicyGuard(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider))
+	if queueClient != nil && queue.HasModuleTask(queue.TypePolicyVulnScan) {
+		vulnFlips.SetQueue(queueClient)
+	}
+	vulnFlips.UseStore(store.NewPoliciesStore(dbProvider))
+	vulnFlips.UseRegistry(registry)
+	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard).WithPolicies(store.NewPoliciesStore(dbProvider)).WithAudit(store.NewAuditLogsStore(dbProvider))
+	hostsHandler.WithDefaultRedis(rdb)
+	if queueClient != nil {
+		hostsHandler.WithApplyQueue(queueClient)
+	}
 	packagesHandler := handler.NewPackagesHandler(store.NewPackagesStore(dbProvider))
 	repositoriesHandler := handler.NewRepositoriesHandler(store.NewRepositoriesStore(dbProvider))
 	dockerStore := store.NewDockerStore(dbProvider)
@@ -202,7 +211,20 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		agentActivityStore,
 		queueInspector,
 	).WithConnectedAgents(registry)
-	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore)
+	rebootAvail := handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), nil)
+	if registry != nil {
+		rebootAvail = handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), registry)
+	}
+	dashboardHandler.WithRebootAvailability(rebootAvail)
+	hostsHandler.WithRebootAvailability(rebootAvail)
+	var loopQueue handler.PendingApplyEnqueuer
+	if queueClient != nil {
+		loopQueue = queueClient
+	}
+	loopNotes := handler.NewCoordinationLoopNotifier(store.NewCoordinationStore(dbProvider), loopQueue)
+	hostsHandler.WithCoordinationLoops(loopNotes)
+	hostGroupsHandler := handler.NewHostGroupsHandler(hostGroupsStore, hostsStore).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard).
+		WithCoordinationLoops(loopNotes)
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
 	dockerHandler := handler.NewDockerHandler(dockerStore, registry)
 	reportStore := store.NewReportStore(dbProvider)
@@ -210,7 +232,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	complianceStore := store.NewComplianceStore(dbProvider)
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
-	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg)
+	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard).
+		WithCoordinationLoops(loopNotes)
 
 	var bootstrapStore *store.BootstrapStore
 	var sshTicketStore *store.SshTicketStore
@@ -220,21 +243,23 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	if rdb != nil {
 		sshTicketStore = store.NewSshTicketStore(redisResolver)
 	}
-	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic)
+	policiesHandler := handler.NewPoliciesHandler(store.NewPoliciesStore(dbProvider), policyResolver, store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithPermissions(permissionsStore)
+	hostRebootsHandler := handler.NewHostRebootsHandler(store.NewHostRebootsStore(dbProvider), hostsStore, queueClient, notifyEmit, log).WithAgents(registry).
+		WithRebootsEnabled(handler.RebootsEnabledFunc(settingsStore))
+	if queueInspector != nil {
+		hostRebootsHandler.WithTaskInspector(queueInspector)
+	}
+	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin)
+	if queueClient != nil {
+		installHandler.WithPolicyScheduler(queueClient)
+	}
 	sshProxySessions := sshproxy.NewSessions()
+	terminalConns := handler.NewTerminalConns()
+	usersHandler.WithTerminalConns(terminalConns)
+	authHandler.WithTerminalConns(terminalConns)
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
 	var sshTerminalWSHandler *handler.SshTerminalWSHandler
-	var rdpHandler *handler.RDPHandler
-	if rdb != nil && cfg.GuacdAddress != "" {
-		rdpTicketStore := store.NewRDPTicketStore(redisResolver, enc)
-		rdpSessions := rdpproxy.NewSessions(log, registry)
-		rdpSessions.SetCapEmptyScope(poolCache != nil)
-		rdpHandler = handler.NewRDPHandler(
-			rdpTicketStore, rdpSessions, hostsStore, usersStore, permissionsStore,
-			registry, cfg.GuacdAddress, resolved.CORSOrigin, corsOriginResolver(ctxRegistry), log, dbProvider, notifyEmit,
-		)
-	}
 	// Patch run store is needed by the agent-disconnect handler (to mark
 	// in-flight runs as agent_disconnected) so it must be constructed before
 	// the AgentWSHandler is wired up.
@@ -242,19 +267,13 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	var agentWsHandler *handler.AgentWSHandler
 	agentOpts := []handler.AgentWSHandlerOption{
 		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
-		handler.WithOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log)),
-	}
-	if rdpHandler != nil {
-		agentOpts = append(agentOpts,
-			handler.WithOnRDPProxyMessage(rdpHandler.HandleRDPProxyMessage),
-			handler.WithOnAgentConnClosed(rdpHandler.OnAgentConnClosed),
-		)
+		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, hostsHandler.DeliverOnReconnect)),
 	}
 	if sshTicketStore != nil {
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
-			sshTicketStore, hostsStore, usersStore, permissionsStore,
+			sshTicketStore, hostsStore, usersStore, store.NewSessionsStore(dbProvider), permissionsStore,
 			registry, sshProxySessions, log,
-		)
+		).WithTerminalConns(terminalConns)
 		agentWsHandler = handler.NewAgentWSHandler(
 			hostsStore, registry, sshTerminalWSHandler.HandleAgentMessage,
 			agentOpts...,
@@ -282,11 +301,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	patchPoliciesStore := store.NewPatchPoliciesStore(dbProvider)
 	patchAssignmentsStore := store.NewPatchPolicyAssignmentsStore(dbProvider)
 	patchExclusionsStore := store.NewPatchPolicyExclusionsStore(dbProvider)
-	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log)
+	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider)).WithPolicies(policyResolver)
 	// Wire up the live patch-run stream hub and the agent WebSocket registry
 	// for the stop-run endpoint. Kept as optional dependencies so unrelated
 	// call-sites don't need to thread them.
 	patchingHandler.SetStreamDependencies(patchstream.NewHub(), registry)
+	installHandler.WithPostPatch(patchingHandler)
 	windowsUpdatesHandler := handler.NewWindowsUpdatesHandler(hostsStore, dbProvider)
 
 	aiSvc := ai.NewService(enc)
@@ -299,16 +319,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	communityHandler := handler.NewCommunityHandler(cfg)
 
 	r.Get("/health", healthHandler(db, rdb))
-
-	// Start guacd subprocess if RDP enabled and address is localhost. In Docker the
-	// image has no guacd binary and the sidecar shares this network namespace instead.
-	var guacdProc *guacd.Process
-	rdpEnabled := rdpHandler != nil
-	if rdpEnabled && !guacd.IsRemoteAddress(cfg.GuacdAddress) {
-		guacdProc = guacd.Start(ctx, cfg.GuacdPath, cfg.GuacdAddress, log)
-	} else if rdpEnabled && guacd.IsRemoteAddress(cfg.GuacdAddress) && log != nil {
-		log.Warn("GUACD_ADDRESS is not a loopback address; RDP sessions will fail unless guacd shares this server's network namespace. Use 127.0.0.1:4822.", "addr", cfg.GuacdAddress)
-	}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
@@ -337,11 +347,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.Get("/hosts/integrations", integrationsHandler.AgentGetIntegrationStatus)
 		r.Post("/integrations/docker", integrationsHandler.ReceiveDockerData)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentUpdateBodyLimitBytes })).Post("/integrations/docker/image-checks", integrationsHandler.ReceiveDockerImageChecks)
-		r.Post("/hosts/integration-status", integrationsHandler.ReceiveIntegrationStatus)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/hosts/integration-status", integrationsHandler.ReceiveIntegrationStatus)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.ComplianceBodyLimitBytes })).Post("/compliance/scans", complianceHandler.ReceiveScans)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
-		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), Log: log}
+		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), Log: log, VulnScanGate: policyResolver}
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {
 				m.Agent(r, modDeps)
@@ -350,6 +360,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		// Patching agent output (API key auth)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/patching/runs/{id}/output", patchingHandler.ServePatchOutput)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/patching/runs/{id}/items", patchingHandler.ServePatchItems)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/hosts/reboots/{rebootId}/status", hostRebootsHandler.AgentStatus)
 		// Auto-enrollment (public, token in headers for enroll, query params for script)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/auto-enrollment/script", autoEnrollmentHandler.ServeScript)
@@ -358,11 +369,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		// SSH terminal WebSocket (ticket auth via query param).
 		if sshTerminalWSHandler != nil {
 			r.Get("/ssh-terminal/{hostId}", sshTerminalWSHandler.ServeWS)
-		}
-		// RDP WebSocket tunnel (ticket auth via query param).
-		// Gated by the rdp licence module.
-		if rdpEnabled {
-			r.With(lic.RequireModule("rdp")).Handle("/rdp/websocket-tunnel", rdpHandler.WebsocketTunnelHandler())
 		}
 
 		r.Get("/auth/signup-enabled", authHandler.SignupEnabled)
@@ -507,14 +513,6 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			if sshTicketHandler != nil {
 				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore)).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
 			}
-			if rdpEnabled {
-				// Gated by the rdp licence module.
-				r.With(
-					middleware.RequirePermission("can_use_remote_access", permissionsStore),
-					lic.RequireModule("rdp"),
-					middleware.RateLimitPerUser(redisResolver, "rdp-ticket", rdpTicketRateLimit, time.Minute),
-				).Post("/auth/rdp-ticket", rdpHandler.ServeCreateTicket)
-			}
 			r.Get("/user/preferences", userPrefsHandler.Get)
 			r.Patch("/user/preferences", userPrefsHandler.Update)
 			r.Get("/permissions/user-permissions", permissionsHandler.UserPermissions)
@@ -572,6 +570,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/compliance/scanners", hostsHandler.SetComplianceScanners)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/compliance/default-profile", hostsHandler.SetComplianceDefaultProfile)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/apply-pending-config", hostsHandler.ApplyPendingConfig)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/apply-pending", hostsHandler.BulkApplyPending)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/policies/{policyId}/apply-pending", hostsHandler.PolicyApplyPending)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/integrations/{integrationName}/toggle", hostsHandler.ToggleIntegration)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}", hostsHandler.GetByID)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/create", hostsHandler.Create)
@@ -592,6 +592,10 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/refresh-docker", hostsHandler.RefreshDocker)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), middleware.RateLimitPerContext(redisResolver, "docker-image-check", 6, time.Minute)).Post("/hosts/{hostId}/docker-image-check", hostsHandler.DockerImageCheck)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/force-agent-update", hostsHandler.ForceAgentUpdate)
+			r.With(middleware.RequirePermission("can_reboot_hosts", permissionsStore)).Post("/hosts/{hostId}/reboot", hostRebootsHandler.Reboot)
+			r.With(middleware.RequirePermission("can_reboot_hosts", permissionsStore)).Post("/hosts/bulk/reboot", hostRebootsHandler.BulkReboot)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/reboots", hostRebootsHandler.List)
+			r.With(middleware.RequirePermission("can_reboot_hosts", permissionsStore)).Post("/hosts/reboots/{rebootId}/cancel", hostRebootsHandler.Cancel)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Delete("/hosts/{hostId}", hostsHandler.Delete)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Delete("/hosts/bulk", hostsHandler.BulkDelete)
 			r.With(middleware.RequirePermission("can_view_packages", permissionsStore)).Get("/packages/categories/list", packagesHandler.GetCategories)
@@ -669,17 +673,51 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/runs/{id}/stop", patchingHandler.StopRun)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/runs/{id}", patchingHandler.DeleteRun)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/trigger", patchingHandler.Trigger)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/trigger/bulk", patchingHandler.TriggerBulk)
 			// Policies + approval workflow: patching_policies module.
+			viewPolicies := middleware.RequirePermission("can_view_hosts", permissionsStore)
+			managePolicies := middleware.RequirePermission("can_manage_policies", permissionsStore)
+			coordinationHandler := handler.NewCoordinationHandler(store.NewCoordinationStore(dbProvider), store.NewAuditLogsStore(dbProvider), permissionsStore).WithLoops(loopNotes)
+			r.With(viewPolicies).Get("/coordination-rules", coordinationHandler.List)
+			r.With(managePolicies).Post("/coordination-rules", coordinationHandler.Create)
+			r.With(viewPolicies).Get("/coordination-rules/{ruleId}", coordinationHandler.Get)
+			r.With(managePolicies).Put("/coordination-rules/{ruleId}", coordinationHandler.Update)
+			r.With(managePolicies).Delete("/coordination-rules/{ruleId}", coordinationHandler.Delete)
+			r.With(viewPolicies).Get("/policies", policiesHandler.List)
+			r.With(managePolicies).Post("/policies", policiesHandler.Create)
+			r.With(managePolicies).Post("/policies/reorder", policiesHandler.Reorder)
+			r.With(viewPolicies).Get("/policies/upgrade-notes", policiesHandler.ListUpgradeNotes)
+			r.With(managePolicies).Post("/policies/upgrade-notes/acknowledge", policiesHandler.AcknowledgeUpgradeNotes)
+			r.With(viewPolicies).Get("/policies/{policyId}", policiesHandler.Get)
+			r.With(managePolicies).Put("/policies/{policyId}", policiesHandler.Update)
+			r.With(managePolicies).Delete("/policies/{policyId}", policiesHandler.Delete)
+			r.With(viewPolicies).Get("/policies/{policyId}/assignments", policiesHandler.ListAssignments)
+			r.With(viewPolicies).Get("/policies/{policyId}/hosts", policiesHandler.Hosts)
+			r.With(viewPolicies).Get("/policy-overrides", policiesHandler.Overrides)
+			r.With(managePolicies).Post("/policies/{policyId}/assignments", policiesHandler.AddAssignment)
+			r.With(managePolicies).Delete("/policies/{policyId}/assignments/{assignmentId}", policiesHandler.RemoveAssignment)
+			r.With(viewPolicies).Get("/policies/{policyId}/rings", policiesHandler.ListRings)
+			r.With(managePolicies).Put("/policies/{policyId}/rings", policiesHandler.PutRings)
+			r.With(viewPolicies).Get("/policies/{policyId}/rollouts", policiesHandler.ListRollouts)
+			r.With(viewPolicies).Get("/rollouts/{rolloutId}", policiesHandler.GetRollout)
+			r.With(managePolicies).Post("/rollouts/{rolloutId}/resume", policiesHandler.ResumeRollout)
+			r.With(managePolicies).Post("/rollouts/{rolloutId}/skip-host", policiesHandler.SkipRolloutHost)
+			r.With(managePolicies).Post("/rollouts/{rolloutId}/override", policiesHandler.OverrideRollout)
+			r.With(managePolicies).Post("/rollouts/{rolloutId}/cancel", policiesHandler.CancelRollout)
+			r.With(viewPolicies).Get("/hosts/{hostId}/policy-override", policiesHandler.GetOverride)
+			r.With(managePolicies).Put("/hosts/{hostId}/policy-override", policiesHandler.PutOverride)
+			r.With(managePolicies).Delete("/hosts/{hostId}/policy-override", policiesHandler.DeleteOverride)
+			r.With(viewPolicies).Get("/hosts/{hostId}/effective-policy", policiesHandler.EffectivePolicy)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies", patchingHandler.ListPolicies)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies", patchingHandler.CreatePolicy)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies", handler.LegacyPatchPoliciesReadOnly)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies/{id}", patchingHandler.GetPolicy)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Put("/patching/policies/{id}", patchingHandler.UpdatePolicy)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}", patchingHandler.DeletePolicy)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Put("/patching/policies/{id}", handler.LegacyPatchPoliciesReadOnly)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}", handler.LegacyPatchPoliciesReadOnly)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies/{id}/assignments", patchingHandler.ListPolicyAssignments)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies/{id}/assignments", patchingHandler.AddPolicyAssignment)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}/assignments/{assignmentId}", patchingHandler.RemovePolicyAssignment)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies/{id}/exclusions", patchingHandler.AddPolicyExclusion)
-			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}/exclusions/{hostId}", patchingHandler.RemovePolicyExclusion)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies/{id}/assignments", handler.LegacyPatchPoliciesReadOnly)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}/assignments/{assignmentId}", handler.LegacyPatchPoliciesReadOnly)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies/{id}/exclusions", handler.LegacyPatchPoliciesReadOnly)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/patching/policies/{id}/exclusions/{hostId}", handler.LegacyPatchPoliciesReadOnly)
 			// Windows Update metadata for a host (UI-facing). Part of the patching feature set.
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/windows-updates/{hostId}", windowsUpdatesHandler.ListForHost)
 
@@ -773,7 +811,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		}
 	}
 
-	return r, guacdProc
+	return r
 }
 
 func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {

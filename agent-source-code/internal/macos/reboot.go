@@ -58,6 +58,30 @@ func ReadInstallHistory() ([]InstallRecord, error) {
 	return ParseInstallHistory(v), nil
 }
 
+// InstalledSince reports whether the history has an install of the softwareupdate item, in exactly this
+// version at or after since. The record's name must be the item's title, or the label must be that name
+// plus "-" and the version; an OS release is recorded as "macOS <version>", without the title's codename.
+func InstalledSince(history []InstallRecord, title, label, version string, since time.Time) bool {
+	if version == "" {
+		return false
+	}
+	title = strings.TrimSpace(title)
+	for _, r := range history {
+		if r.Version != version || r.Date.Before(since) {
+			continue
+		}
+		name := strings.TrimSpace(r.DisplayName)
+		switch {
+		case name == "":
+		case strings.EqualFold(name, title), label == name+"-"+version:
+			return true
+		case strings.HasPrefix(strings.ToLower(title), "macos ") && strings.EqualFold(name, "macOS "+version):
+			return true
+		}
+	}
+	return false
+}
+
 // needsRestartRecord picks out OS releases; softwareupdated also installs
 // XProtect, MRT and Gatekeeper data every few days, which never need a restart.
 func needsRestartRecord(r InstallRecord) bool {

@@ -155,6 +155,28 @@ type ComplianceScan struct {
 	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
 }
 
+type CoordinationRule struct {
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	LimitCount   *int32           `json:"limit_count"`
+	RebootsOnly  bool             `json:"reboots_only"`
+	WaitMinutes  *int32           `json:"wait_minutes"`
+	Enabled      bool             `json:"enabled"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+	UpdatedAt    pgtype.Timestamp `json:"updated_at"`
+	CycleWarning *bool            `json:"cycle_warning"`
+}
+
+type CoordinationRuleTarget struct {
+	ID         string           `json:"id"`
+	RuleID     string           `json:"rule_id"`
+	TargetType string           `json:"target_type"`
+	TargetID   string           `json:"target_id"`
+	Role       string           `json:"role"`
+	CreatedAt  pgtype.Timestamp `json:"created_at"`
+}
+
 type DashboardLayout struct {
 	UserID        string           `json:"user_id"`
 	StatsColumns  int32            `json:"stats_columns"`
@@ -344,6 +366,10 @@ type Host struct {
 	EnrolmentMachineID           *string            `json:"enrolment_machine_id"`
 	InstallWarning               *string            `json:"install_warning"`
 	LicenseRefusedPlatform       *string            `json:"license_refused_platform"`
+	AgentPermissions             []byte             `json:"agent_permissions"`
+	AgentPermissionsUpdatedAt    pgtype.Timestamptz `json:"agent_permissions_updated_at"`
+	VulnScanEnabledAt            pgtype.Timestamptz `json:"vuln_scan_enabled_at"`
+	IntegrationsReapplyAt        pgtype.Timestamptz `json:"integrations_reapply_at"`
 }
 
 type HostGroup struct {
@@ -395,14 +421,44 @@ type HostPackage struct {
 }
 
 type HostPendingConfig struct {
-	HostID                       string           `json:"host_id"`
-	DockerEnabled                *bool            `json:"docker_enabled"`
-	ComplianceEnabled            *bool            `json:"compliance_enabled"`
-	ComplianceOnDemandOnly       *bool            `json:"compliance_on_demand_only"`
-	ComplianceOpenscapEnabled    *bool            `json:"compliance_openscap_enabled"`
-	ComplianceDockerBenchEnabled *bool            `json:"compliance_docker_bench_enabled"`
-	CreatedAt                    pgtype.Timestamp `json:"created_at"`
-	UpdatedAt                    pgtype.Timestamp `json:"updated_at"`
+	HostID                       string             `json:"host_id"`
+	DockerEnabled                *bool              `json:"docker_enabled"`
+	ComplianceEnabled            *bool              `json:"compliance_enabled"`
+	ComplianceOnDemandOnly       *bool              `json:"compliance_on_demand_only"`
+	ComplianceOpenscapEnabled    *bool              `json:"compliance_openscap_enabled"`
+	ComplianceDockerBenchEnabled *bool              `json:"compliance_docker_bench_enabled"`
+	CreatedAt                    pgtype.Timestamp   `json:"created_at"`
+	UpdatedAt                    pgtype.Timestamp   `json:"updated_at"`
+	ApplyRequestedAt             pgtype.Timestamptz `json:"apply_requested_at"`
+	ApplySnapshot                []byte             `json:"apply_snapshot"`
+}
+
+type HostPolicyOverride struct {
+	HostID     string           `json:"host_id"`
+	Settings   []byte           `json:"settings"`
+	LegacyCopy bool             `json:"legacy_copy"`
+	UpdatedAt  pgtype.Timestamp `json:"updated_at"`
+}
+
+type HostReboot struct {
+	ID                string             `json:"id"`
+	HostID            string             `json:"host_id"`
+	Status            string             `json:"status"`
+	Source            string             `json:"source"`
+	PatchRunID        *string            `json:"patch_run_id"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
+	DelaySeconds      int32              `json:"delay_seconds"`
+	ScheduledAt       pgtype.Timestamp   `json:"scheduled_at"`
+	SentAt            pgtype.Timestamp   `json:"sent_at"`
+	RebootingAt       pgtype.Timestamp   `json:"rebooting_at"`
+	CompletedAt       pgtype.Timestamp   `json:"completed_at"`
+	BootTimeBefore    pgtype.Timestamptz `json:"boot_time_before"`
+	BootTimeAfter     pgtype.Timestamptz `json:"boot_time_after"`
+	ErrorMessage      *string            `json:"error_message"`
+	CreatedAt         pgtype.Timestamp   `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp   `json:"updated_at"`
+	Reason            *string            `json:"reason"`
+	CancelRequestedAt pgtype.Timestamptz `json:"cancel_requested_at"`
 }
 
 type HostRepository struct {
@@ -576,6 +632,15 @@ type Package struct {
 	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
 }
 
+type PatchBatch struct {
+	ID              string           `json:"id"`
+	CreatedByUserID *string          `json:"created_by_user_id"`
+	MaxConcurrent   int32            `json:"max_concurrent"`
+	StaggerSeconds  int32            `json:"stagger_seconds"`
+	ReservedSlots   int32            `json:"reserved_slots"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+}
+
 type PatchPolicy struct {
 	ID             string           `json:"id"`
 	Name           string           `json:"name"`
@@ -606,32 +671,40 @@ type PatchPolicyExclusion struct {
 }
 
 type PatchRun struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
-	MacosScope            []byte           `json:"macos_scope"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
 }
 
 type PatchRunItem struct {
@@ -654,6 +727,70 @@ type PatchRunItem struct {
 	CompletedAt    pgtype.Timestamp `json:"completed_at"`
 	CreatedAt      pgtype.Timestamp `json:"created_at"`
 	UpdatedAt      pgtype.Timestamp `json:"updated_at"`
+	Version        *string          `json:"version"`
+}
+
+type Policy struct {
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Description *string          `json:"description"`
+	Priority    int32            `json:"priority"`
+	IsDefault   bool             `json:"is_default"`
+	Settings    []byte           `json:"settings"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+}
+
+type PolicyAssignment struct {
+	ID         string           `json:"id"`
+	PolicyID   string           `json:"policy_id"`
+	TargetType string           `json:"target_type"`
+	TargetID   string           `json:"target_id"`
+	CreatedAt  pgtype.Timestamp `json:"created_at"`
+}
+
+type PolicyFire struct {
+	PolicyID  string           `json:"policy_id"`
+	FireAt    pgtype.Timestamp `json:"fire_at"`
+	RolloutID *string          `json:"rollout_id"`
+	CreatedAt pgtype.Timestamp `json:"created_at"`
+	BatchID   *string          `json:"batch_id"`
+}
+
+type PolicyFireHost struct {
+	PolicyID   string           `json:"policy_id"`
+	FireAt     pgtype.Timestamp `json:"fire_at"`
+	HostID     string           `json:"host_id"`
+	PatchRunID *string          `json:"patch_run_id"`
+	Refusal    *string          `json:"refusal"`
+	ClaimedAt  pgtype.Timestamp `json:"claimed_at"`
+}
+
+type PolicyHostTrigger struct {
+	HostID      string           `json:"host_id"`
+	PolicyID    string           `json:"policy_id"`
+	Fingerprint string           `json:"fingerprint"`
+	Attempts    int32            `json:"attempts"`
+	AttemptedAt pgtype.Timestamp `json:"attempted_at"`
+	PatchRunID  *string          `json:"patch_run_id"`
+	Refusal     *string          `json:"refusal"`
+}
+
+type PolicySchedulerLease struct {
+	Name      string           `json:"name"`
+	Holder    string           `json:"holder"`
+	ExpiresAt pgtype.Timestamp `json:"expires_at"`
+}
+
+type PolicyUpgradeNote struct {
+	ID               string           `json:"id"`
+	HostID           string           `json:"host_id"`
+	PolicyID         *string          `json:"policy_id"`
+	PolicyName       string           `json:"policy_name"`
+	LegacyTimingKept bool             `json:"legacy_timing_kept"`
+	Kind             string           `json:"kind"`
+	CreatedAt        pgtype.Timestamp `json:"created_at"`
+	AcknowledgedAt   pgtype.Timestamp `json:"acknowledged_at"`
 }
 
 type ReleaseNotesAcceptance struct {
@@ -702,8 +839,69 @@ type RolePermission struct {
 	CanUseRemoteAccess      bool             `json:"can_use_remote_access"`
 	CanManageBilling        bool             `json:"can_manage_billing"`
 	CanManageLicense        bool             `json:"can_manage_license"`
+	CanRebootHosts          bool             `json:"can_reboot_hosts"`
+	CanManagePolicies       bool             `json:"can_manage_policies"`
+	CanManageApprovalRules  bool             `json:"can_manage_approval_rules"`
 	CreatedAt               pgtype.Timestamp `json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
+}
+
+type Rollout struct {
+	ID              string           `json:"id"`
+	PolicyID        *string          `json:"policy_id"`
+	PolicyName      string           `json:"policy_name"`
+	TriggerRef      *string          `json:"trigger_ref"`
+	Status          string           `json:"status"`
+	CurrentRing     int32            `json:"current_ring"`
+	PackageSet      []byte           `json:"package_set"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
+	Trigger         *string          `json:"trigger"`
+	FireAt          pgtype.Timestamp `json:"fire_at"`
+	RingStartedAt   pgtype.Timestamp `json:"ring_started_at"`
+	SoakUntil       pgtype.Timestamp `json:"soak_until"`
+	HaltedReason    *string          `json:"halted_reason"`
+	Rings           []byte           `json:"rings"`
+	RingWindowAt    pgtype.Timestamp `json:"ring_window_at"`
+	RingRequestedBy *string          `json:"ring_requested_by"`
+}
+
+type RolloutEvent struct {
+	ID        string           `json:"id"`
+	RolloutID string           `json:"rollout_id"`
+	Event     string           `json:"event"`
+	HostID    *string          `json:"host_id"`
+	UserID    *string          `json:"user_id"`
+	Detail    []byte           `json:"detail"`
+	CreatedAt pgtype.Timestamp `json:"created_at"`
+}
+
+type RolloutRing struct {
+	ID          string           `json:"id"`
+	PolicyID    string           `json:"policy_id"`
+	Ordinal     int32            `json:"ordinal"`
+	SoakMinutes int32            `json:"soak_minutes"`
+	WaitMinutes *int32           `json:"wait_minutes"`
+	Targets     []byte           `json:"targets"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+}
+
+type RolloutRingHost struct {
+	ID          string           `json:"id"`
+	RolloutID   string           `json:"rollout_id"`
+	RingOrdinal int32            `json:"ring_ordinal"`
+	RingID      *string          `json:"ring_id"`
+	HostID      string           `json:"host_id"`
+	Status      string           `json:"status"`
+	PatchRunID  *string          `json:"patch_run_id"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+	ClaimedAt   pgtype.Timestamp `json:"claimed_at"`
+	Platform    *string          `json:"platform"`
+	Planned     []byte           `json:"planned"`
+	Detail      *string          `json:"detail"`
 }
 
 type ScheduledReport struct {
@@ -808,6 +1006,7 @@ type Setting struct {
 	PasswordRequireNumber           *bool            `json:"password_require_number"`
 	PasswordRequireSpecial          *bool            `json:"password_require_special"`
 	EnableHsts                      *bool            `json:"enable_hsts"`
+	RebootsEnabled                  *bool            `json:"reboots_enabled"`
 	JsonBodyLimit                   *string          `json:"json_body_limit"`
 	AgentUpdateBodyLimit            *string          `json:"agent_update_body_limit"`
 	ComplianceBodyLimit             *string          `json:"compliance_body_limit"`

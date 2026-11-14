@@ -119,6 +119,14 @@ func (d *DB) DB(ctx context.Context) *DB {
 	return d
 }
 
+// MaxConns is the pool's connection limit, or 0 when there is no pool.
+func (d *DB) MaxConns() int {
+	if d == nil || d.pool == nil {
+		return 0
+	}
+	return int(d.pool.Config().MaxConns)
+}
+
 // Health checks database and returns nil if healthy.
 func (d *DB) Health(ctx context.Context) error {
 	return d.pool.Ping(ctx)

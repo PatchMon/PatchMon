@@ -5,6 +5,8 @@ package commands
 import (
 	"context"
 	"errors"
+
+	"patchmon-agent/internal/privileged"
 )
 
 func installStagedAgent(context.Context, string, string) (any, error) {
@@ -18,3 +20,5 @@ func scheduleAgentRestart() error {
 }
 
 func refuseRootOnConvertedHost(bool) error { return nil }
+
+func reportedPrivsep(privileged.Policy) bool { return useHelper() }

@@ -8,6 +8,8 @@ import {
 	isWindowsScopeValid,
 	partitionPatchableHosts,
 	patchErrorMessage,
+	RESTART_NOT_AUTOMATIC,
+	restartNote,
 	runItemResultCode,
 	runItemResultParts,
 	runItemStatus,
@@ -469,5 +471,16 @@ describe("Microsoft Store apps", () => {
 		expect(info.reason).toBeNull();
 		expect(windowsSourceLabel(info)).toBe("winget");
 		expect(windowsBadges(info)).toEqual([]);
+	});
+});
+
+describe("restartNote", () => {
+	it("matches the reboot choice", () => {
+		expect(restartNote("never")).toBe(RESTART_NOT_AUTOMATIC);
+		expect(restartNote("always")).toBe(
+			"PatchMon restarts the host after patching.",
+		);
+		expect(restartNote("if_required")).toMatch(/if a restart is needed/);
+		expect(restartNote(null)).toBe("The host may need a restart afterwards.");
 	});
 });

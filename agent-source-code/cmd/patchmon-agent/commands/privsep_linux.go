@@ -61,6 +61,14 @@ func convertedOnStart() (bool, error) {
 	return true, nil
 }
 
+var privsepMarked = func() bool { return harden.Marked(hardenOptions(true)) }
+
+// reportedPrivsep is whether the host runs the agent as the patchmon user, so a root run by hand reports
+// what the service does.
+func reportedPrivsep(pol privileged.Policy) bool {
+	return useHelper() || (privsepMarked() && !pol.RunAsRoot)
+}
+
 func refusedRootError(err error) error {
 	return &exitError{code: ExitRefusedRoot, err: err}
 }
@@ -78,35 +86,91 @@ func reconversionOutcome(marked, runAsRoot bool, res harden.Result, err error) (
 }
 
 func ensureDockerAccess() {
-	if !useHelper() || !cfgManager.IsIntegrationEnabled("docker") {
-		return
-	}
-	if _, err := os.Stat(dockerSocket); err != nil {
-		return
-	}
-	conn, err := net.DialTimeout("unix", dockerSocket, 2*time.Second)
-	if err == nil {
-		_ = conn.Close()
-		return
-	}
-	if !errors.Is(err, syscall.EACCES) {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := privRunner().Run(ctx, &privileged.Request{Op: privileged.OpDockerGrant}, nil, nil)
+	noteDockerAccess(checkDockerAccess(ctx))
+}
+
+// checkDockerAccess makes the patchmon user's docker group membership match policy.yaml and returns
+// the status to report while the Docker integration is on ("none" otherwise).
+func checkDockerAccess(ctx context.Context) (string, string) {
+	if !useHelper() {
+		return dockerAccessNone, ""
+	}
+	enabled := cfgManager.IsIntegrationEnabled("docker")
+	report := func(status, message string) (string, string) {
+		if !enabled {
+			return dockerAccessNone, ""
+		}
+		return status, message
+	}
+	if _, err := os.Stat(dockerSocket); err != nil {
+		return dockerAccessNone, ""
+	}
+	conn, dialErr := net.DialTimeout("unix", dockerSocket, 2*time.Second)
+	accessible := dialErr == nil
+	if accessible {
+		_ = conn.Close()
+	}
+	pol, _ := loadHostPolicy()
+	if refusal := pol.Check(&privileged.Request{Op: privileged.OpDockerGrant}); refusal != nil {
+		msg := refusal.Error() + ". Set allow_docker_socket: true in " + privileged.PolicyPath + " (or re-run the installer with PATCHMON_ALLOW_DOCKER=1)"
+		if accessible {
+			changed, err := runDockerOp(ctx, privileged.OpDockerRevoke)
+			switch {
+			case err != nil:
+				msg += "; removing patchmon from the docker group failed: " + err.Error()
+			case changed:
+				logger.Info("Removed patchmon from the docker group because policy.yaml refuses the Docker socket; restarting to drop the group")
+				if restartWhenIdle() {
+					msg += ". Access ends when the agent restarts after the current patch run, reboot or update"
+				}
+			}
+		}
+		return report(dockerAccessBlocked, msg)
+	}
+	if accessible {
+		return report(dockerAccessReady, "")
+	}
+	if !errors.Is(dialErr, syscall.EACCES) {
+		return report(dockerAccessUnavailable, "the Docker socket did not answer: "+dialErr.Error())
+	}
+	changed, err := runDockerOp(ctx, privileged.OpDockerGrant)
 	if err != nil {
-		logger.WithError(err).Warn("Docker socket is not accessible and the privileged helper did not grant access")
-		return
+		return report(dockerAccessUnavailable, "the privileged helper did not grant Docker access: "+err.Error())
+	}
+	if changed {
+		logger.Info("Added patchmon to the docker group; restarting to pick up the new group")
+		if restartWhenIdle() {
+			return report(dockerAccessUnavailable, "restart pending: patchmon was added to the docker group, and the agent restarts when the current patch run, reboot or update finishes")
+		}
+		return "", ""
+	}
+	return report(dockerAccessUnavailable, "patchmon is in the docker group but cannot open the Docker socket; restart the agent")
+}
+
+func runDockerOp(ctx context.Context, op string) (bool, error) {
+	res, err := privRunner().Run(ctx, &privileged.Request{Op: op}, nil, nil)
+	if err != nil {
+		return false, err
 	}
 	var out struct {
 		Changed bool `json:"changed"`
 	}
-	if json.Unmarshal(res, &out) != nil || !out.Changed {
-		return
+	return json.Unmarshal(res, &out) == nil && out.Changed, nil
+}
+
+func dockerAccessFingerprint() string {
+	_, sockErr := os.Stat(dockerSocket)
+	fp := fmt.Sprintf("helper=%t docker=%t socket=%t", useHelper(), cfgManager.IsIntegrationEnabled("docker"), sockErr == nil)
+	if info, err := os.Stat(privileged.PolicyPath); err == nil {
+		fp += fmt.Sprintf(" policy=%d/%d", info.ModTime().UnixNano(), info.Size())
 	}
-	logger.Info("Added patchmon to the docker group; restarting to pick up the new group")
-	restartViaHelper(ctx)
+	return fp
+}
+
+func startDockerAccessWatch(done <-chan struct{}) {
+	go watchDockerAccess(time.Minute, dockerAccessFingerprint, ensureDockerAccess, done)
 }
 
 func startedByServiceManager(o harden.Options) (bool, string) {

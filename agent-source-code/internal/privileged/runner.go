@@ -19,6 +19,11 @@ type Runner interface {
 // Grant carries what the host policy adds to a permitted request.
 type Grant struct {
 	SecurityOnly bool
+	// PolicyPath is the policy file the helper checked; empty for an in-process request.
+	PolicyPath string
+	// CleanupRefusal and PurgeRefusal are why the helper's policy refuses the request's cleanup options
+	// and its purge option, or empty.
+	CleanupRefusal, PurgeRefusal string
 }
 
 // Handler performs one permitted request in the calling process.
@@ -72,6 +77,15 @@ func (e *RemoteError) Error() string {
 // ErrUntrustedContent marks SCAP content the helper will not use until a signed update replaces it.
 var ErrUntrustedContent = errors.New("untrusted SCAP content")
 
+// ErrHelperDisconnected marks a helper connection that ended before the exit event arrived.
+var ErrHelperDisconnected = errors.New("privileged helper closed the connection")
+
+// ErrRebootCancelled marks a system.reboot stopped before its reboot command ran.
+var ErrRebootCancelled = errors.New("reboot cancelled before it started")
+
+// ErrRefusedByPolicy marks a request the host policy refused while the handler was running.
+var ErrRefusedByPolicy = errors.New("refused by host policy")
+
 // ErrHelperUnavailable wraps a failure to reach the helper socket.
 var ErrHelperUnavailable = errors.New("privileged helper unavailable")
 
@@ -100,6 +114,9 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 	}
 	defer func() { _ = conn.Close() }()
 	if err := WriteRequest(conn, req); err != nil {
+		if remote := earlyExit(conn); remote != nil {
+			return nil, remote
+		}
 		return nil, fmt.Errorf("sending %s to the privileged helper: %w", req.Op, err)
 	}
 	stop := context.AfterFunc(ctx, func() {
@@ -117,7 +134,7 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, fmt.Errorf("privileged helper closed the connection before %s finished: %w", req.Op, err)
+			return nil, fmt.Errorf("%w before %s finished: %w", ErrHelperDisconnected, req.Op, err)
 		}
 		var ev Event
 		if err := json.Unmarshal(line, &ev); err != nil {
@@ -139,6 +156,20 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 			return ev.Result, nil
 		}
 	}
+}
+
+// earlyExit returns the refusal a helper sent before closing on a request it never read, or nil.
+func earlyExit(conn net.Conn) *RemoteError {
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	line, err := readLine(bufio.NewReader(conn), maxEventLineLen)
+	if err != nil {
+		return nil
+	}
+	var ev Event
+	if json.Unmarshal(line, &ev) != nil || ev.T != EventExit || ev.Code == 0 {
+		return nil
+	}
+	return &RemoteError{Code: ev.Code, Msg: ev.Error}
 }
 
 func readLine(br *bufio.Reader, limit int) ([]byte, error) {

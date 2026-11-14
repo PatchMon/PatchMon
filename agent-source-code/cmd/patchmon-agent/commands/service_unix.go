@@ -14,6 +14,9 @@ func runAsService() error {
 		return err
 	}
 	ensureDockerAccess()
+	done := make(chan struct{})
+	defer close(done)
+	startDockerAccessWatch(done)
 	installGroupStopHook()
 	// On Unix, we don't need Windows Service wrapper
 	// Just run the service loop with no stop channel (runs forever)

@@ -225,6 +225,12 @@ func (s *HostsStore) ListExistingApiIDs(ctx context.Context, apiIDs []string) (m
 
 // Create creates a new host.
 func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
+	return s.CreateWithGroups(ctx, h, nil, nil)
+}
+
+// CreateWithGroups creates the host and its group memberships in one transaction. With a check it runs
+// the policy write check around the memberships, so a refused group leaves no host behind.
+func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check PolicyWriteCheck) error {
 	d := s.db.DB(ctx)
 	if h.ID == "" {
 		h.ID = uuid.New().String()
@@ -257,19 +263,57 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 		EnrolmentTokenID:       h.EnrolmentTokenID,
 		EnrolmentMachineID:     h.EnrolmentMachineID,
 	}
-	if s.seats == nil {
+	if s.seats == nil && len(groupIDs) == 0 {
 		return d.Queries.CreateHost(ctx, params)
 	}
-	check, err := s.seats.SeatCheck(ctx, h)
+	var seatCheck func(context.Context, SeatTx) error
+	if s.seats != nil {
+		c, err := s.seats.SeatCheck(ctx, h)
+		if err != nil {
+			return err
+		}
+		seatCheck = c
+	}
+	tx, err := d.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	return withSeatLock(ctx, d, func(q *db.Queries) error {
-		if err := check(ctx, SeatTx{q: q}); err != nil {
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if check != nil && len(groupIDs) > 0 {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('policies_write'))"); err != nil {
 			return err
 		}
-		return q.CreateHost(ctx, params)
-	})
+	}
+	if seatCheck != nil {
+		if err := q.LicenseSeatLock(ctx); err != nil {
+			return err
+		}
+		if err := seatCheck(ctx, SeatTx{q: q}); err != nil {
+			return err
+		}
+	}
+	if err := q.CreateHost(ctx, params); err != nil {
+		return err
+	}
+	if len(groupIDs) > 0 {
+		if check != nil {
+			if err := check.Before(ctx, q); err != nil {
+				return err
+			}
+		}
+		for _, gid := range groupIDs {
+			if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: h.ID, HostGroupID: gid}); err != nil {
+				return err
+			}
+		}
+		if check != nil {
+			if err := check.After(ctx, q); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // ReissueApiKey replaces the API key of a host that no agent has ever reported
@@ -461,6 +505,12 @@ func (s *HostsStore) SetAwaitingPostPatchReport(ctx context.Context, hostID stri
 	})
 }
 
+// RestoreAwaitingPostPatchReport marks the host as awaiting runID's post-patch report unless it already awaits one or runID no longer waits for a verdict.
+func (s *HostsStore) RestoreAwaitingPostPatchReport(ctx context.Context, hostID, runID string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.RestoreHostAwaitingPostPatchReport(ctx, db.RestoreHostAwaitingPostPatchReportParams{HostID: hostID, RunID: &runID})
+	return n > 0, err
+}
+
 // UpdateApiCredentials updates api_id and api_key for a host.
 func (s *HostsStore) UpdateApiCredentials(ctx context.Context, id, apiID, apiKeyHash string) error {
 	d := s.db.DB(ctx)
@@ -504,6 +554,7 @@ type HostCheckin struct {
 	ReportedHostID    *string
 	Identity          IdentityFingerprintState
 	Seat              models.Host
+	AgentPermissions  []byte
 }
 
 // IdentityFingerprintState is the stored clone-detection state for a host.
@@ -537,7 +588,8 @@ func (s *HostsStore) GetCheckin(ctx context.Context, apiID string) (*HostCheckin
 			DockerHash:     row.DockerHash,
 			ComplianceHash: row.ComplianceHash,
 		},
-		ReportedHostID: row.ReportedHostID,
+		ReportedHostID:   row.ReportedHostID,
+		AgentPermissions: row.AgentPermissions,
 		Identity: IdentityFingerprintState{
 			Fingerprint:     row.IdentityFingerprint,
 			PrevFingerprint: row.IdentityPrevFingerprint,
@@ -580,6 +632,8 @@ type HostMetricsParams struct {
 	// ConfigVersion and ReportedHostID must already be validated.
 	ConfigVersion  *string
 	ReportedHostID *string
+	// AgentPermissions is the agent's reported host policy, already normalised; nil leaves it unchanged.
+	AgentPermissions []byte
 }
 
 // UpdateMetrics writes ping-side volatile metrics. Every column is guarded so a
@@ -587,21 +641,27 @@ type HostMetricsParams struct {
 func (s *HostsStore) UpdateMetrics(ctx context.Context, id string, m HostMetricsParams) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateHostMetrics(ctx, db.UpdateHostMetricsParams{
-		CpuCores:       m.CPUCores,
-		CpuModel:       m.CPUModel,
-		RamInstalled:   m.RAMInstalled,
-		SwapSize:       m.SwapSize,
-		DiskDetails:    m.DiskDetails,
-		SystemUptime:   m.SystemUptime,
-		BootTime:       pgtime.FromPtrTz(m.BootTime),
-		LoadAverage:    m.LoadAverage,
-		NeedsReboot:    m.NeedsReboot,
-		RebootReason:   m.RebootReason,
-		AgentVersion:   m.AgentVersion,
-		ConfigVersion:  m.ConfigVersion,
-		ReportedHostID: m.ReportedHostID,
-		ID:             id,
+		CpuCores:         m.CPUCores,
+		CpuModel:         m.CPUModel,
+		RamInstalled:     m.RAMInstalled,
+		SwapSize:         m.SwapSize,
+		DiskDetails:      m.DiskDetails,
+		SystemUptime:     m.SystemUptime,
+		BootTime:         pgtime.FromPtrTz(m.BootTime),
+		LoadAverage:      m.LoadAverage,
+		NeedsReboot:      m.NeedsReboot,
+		RebootReason:     m.RebootReason,
+		AgentVersion:     m.AgentVersion,
+		ConfigVersion:    m.ConfigVersion,
+		ReportedHostID:   m.ReportedHostID,
+		AgentPermissions: m.AgentPermissions,
+		ID:               id,
 	})
+}
+
+// SetAgentPermissions stores the host policy an agent reported on a full report.
+func (s *HostsStore) SetAgentPermissions(ctx context.Context, id string, perms []byte) error {
+	return s.db.DB(ctx).Queries.SetHostAgentPermissions(ctx, db.SetHostAgentPermissionsParams{ID: id, AgentPermissions: perms})
 }
 
 // SetInstallWarning stores the agent's install-integrity warning; nil leaves it unchanged.
@@ -720,6 +780,24 @@ func (s *HostsStore) SetHostGroups(ctx context.Context, hostID string, groupIDs 
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// SetHostGroupsChecked replaces the group memberships of every host in one transaction, with the
+// policy write check run before and after.
+func (s *HostsStore) SetHostGroupsChecked(ctx context.Context, hostIDs, groupIDs []string, check PolicyWriteCheck) error {
+	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+		for _, hid := range hostIDs {
+			if err := q.DeleteHostGroupMemberships(ctx, hid); err != nil {
+				return err
+			}
+			for _, gid := range groupIDs {
+				if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: hid, HostGroupID: gid}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // SetHostGroupsBulk updates group memberships for multiple hosts, one

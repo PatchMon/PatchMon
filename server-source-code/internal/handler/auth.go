@@ -35,6 +35,7 @@ type AuthHandler struct {
 	resolved               *config.ResolvedConfig
 	users                  *store.UsersStore
 	sessions               *store.SessionsStore
+	terminals              *TerminalConns
 	trustedDevices         *store.TrustedDevicesStore
 	settings               *store.SettingsStore
 	tfaLockout             *store.TfaLockoutStore
@@ -165,6 +166,12 @@ func (h *AuthHandler) resolvedFor(ctx context.Context) *config.ResolvedConfig {
 		return rc
 	}
 	return h.resolved
+}
+
+// WithTerminalConns lets ending a session close the SSH terminals opened from it.
+func (h *AuthHandler) WithTerminalConns(t *TerminalConns) *AuthHandler {
+	h.terminals = t
+	return h
 }
 
 // WithPermissions attaches a PermissionsStore to the handler. Returns the handler
@@ -1096,18 +1103,26 @@ func parseTfaRememberDuration(s string) time.Duration {
 func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
-	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
-	var sessionID string
+	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("oidc token creation failed", "user_id", user.ID, "error", err)
+		}
+		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
+		return
+	}
 	fingerprint := util.GenerateDeviceFingerprint(r)
 	deviceID := r.Header.Get("X-Device-ID")
 	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	if sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil); err != nil {
+	sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
+	if err != nil || sess == nil || sess.ID == "" {
 		if h.log != nil {
 			h.log.Error("oidc session creation failed", "user_id", user.ID, "error", err)
 		}
-	} else if sess != nil {
-		sessionID = sess.ID
+		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
+		return
 	}
+	sessionID := sess.ID
 	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
 	if err != nil {
 		if h.log != nil {
@@ -1427,59 +1442,60 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	username := extractStr("username")
-	email := extractStr("email")
-	firstName := extractName("first_name", "firstName")
-	lastName := extractName("last_name", "lastName")
-	u := *user
-	if username != nil {
-		if len(*username) < 3 {
-			Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
-			return
-		}
-		u.Username = *username
+	ch := store.ProfileChanges{Username: extractStr("username"), Email: extractStr("email")}
+	if ch.Username != nil && len(*ch.Username) < 3 {
+		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
+		return
 	}
-	if email != nil {
-		lower := strings.ToLower(*email)
+	if ch.Email != nil {
+		lower := strings.ToLower(*ch.Email)
 		if lower == "" {
 			Error(w, http.StatusBadRequest, "Valid email is required")
 			return
 		}
-		u.Email = lower
+		ch.Email = &lower
 	}
-	// firstName/lastName: extractName returns nil if key present but empty (clear), or key not present (no change)
-	if _, hasFirst := req["first_name"]; hasFirst {
-		u.FirstName = firstName
-	} else if _, hasFirst := req["firstName"]; hasFirst {
-		u.FirstName = firstName
+	_, hasFirst := req["first_name"]
+	_, hasFirstCamel := req["firstName"]
+	if hasFirst || hasFirstCamel {
+		ch.SetFirstName, ch.FirstName = true, extractName("first_name", "firstName")
 	}
-	if _, hasLast := req["last_name"]; hasLast {
-		u.LastName = lastName
-	} else if _, hasLast := req["lastName"]; hasLast {
-		u.LastName = lastName
+	_, hasLast := req["last_name"]
+	_, hasLastCamel := req["lastName"]
+	if hasLast || hasLastCamel {
+		ch.SetLastName, ch.LastName = true, extractName("last_name", "lastName")
 	}
-	// Check username/email uniqueness excluding current user
-	checkUsername := u.Username
-	checkEmail := u.Email
-	if username != nil {
-		checkUsername = *username
+	checkUsername, checkEmail := user.Username, user.Email
+	if ch.Username != nil {
+		checkUsername = *ch.Username
 	}
-	if email != nil {
-		checkEmail = strings.ToLower(*email)
+	if ch.Email != nil {
+		checkEmail = *ch.Email
 	}
 	exists, _ := h.users.ExistsByUsernameOrEmail(r.Context(), checkUsername, checkEmail, userID)
 	if exists {
 		Error(w, http.StatusConflict, "Username or email already exists")
 		return
 	}
-	if err := h.users.Update(r.Context(), &u); err != nil {
+	if err := h.users.UpdateProfile(r.Context(), userID, ch); err != nil {
+		if errors.Is(err, store.ErrProfileManagedByOidc) {
+			Error(w, http.StatusForbidden, "Profile information is managed by your OIDC provider and cannot be modified here")
+			return
+		}
+		if errors.Is(err, store.ErrUserNotFound) {
+			Error(w, http.StatusNotFound, "User not found")
+			return
+		}
+		if errors.Is(err, store.ErrUsernameOrEmailTaken) {
+			Error(w, http.StatusConflict, "Username or email already exists")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update profile")
 		return
 	}
-	// Fetch fresh user for response
 	updated, _ := h.users.GetByID(r.Context(), userID)
 	if updated == nil {
-		updated = &u
+		updated = user
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Profile updated successfully",
@@ -1623,6 +1639,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			h.log.Error("change password revoke sessions failed", "user_id", userID, "error", err)
 		}
 	}
+	h.terminals.CloseOtherSessions(r.Context(), userID, currentSessionID, TerminalCloseSessionEnded)
 	clearDeviceTrustCookie(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Password changed successfully"})
 }
@@ -1642,6 +1659,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		if err := h.sessions.RevokeByID(r.Context(), sessionID, userID); err != nil && h.log != nil {
 			h.log.Error("logout revoke session failed", "user_id", userID, "session_id", sessionID, "error", err)
 		}
+		h.terminals.CloseSession(r.Context(), userID, sessionID, TerminalCloseSessionEnded)
 	}
 	clearAuthCookies(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Logged out"})
@@ -1867,6 +1885,7 @@ func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Session not found")
 		return
 	}
+	h.terminals.CloseSession(r.Context(), userID, sessionIDParam, TerminalCloseSessionEnded)
 	JSON(w, http.StatusOK, map[string]string{"message": "Session revoked successfully"})
 }
 
@@ -1885,6 +1904,7 @@ func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusInternalServerError, "Failed to revoke sessions")
 		return
 	}
+	h.terminals.CloseOtherSessions(r.Context(), userID, currentSessionID, TerminalCloseSessionEnded)
 	JSON(w, http.StatusOK, map[string]string{"message": "All other sessions revoked successfully"})
 }
 
