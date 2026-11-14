@@ -4252,6 +4252,7 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `user_tfa_disabled` | system | A user's two-factor authentication is removed, by the user or by an administrator's reset |
 | `sso_fallback_login` | system | A superadmin signs in with a password because the SSO provider is unreachable (see **Superadmin password login if SSO is down**) |
 | `sso_fallback_refused` | system | A superadmin without two-factor authentication gives the correct password while the SSO provider is unreachable, and is refused |
+| `oidc_role_sync_refused` | system | An SSO sign-in with role sync on would have demoted the last active superadmin, or the last active administrator, so the user kept their role |
 
 If a type listed in the release notes is not in this table, it is not implemented in the server. Anything absent from the `alert_config` table is treated as enabled by default for backwards compatibility, but only types with emitters in the server code actually fire.
 
@@ -4927,6 +4928,8 @@ Web SSH is shipped in PatchMon from 1.4.0 onwards; in 2.0 it is provided under t
 
 Users without `can_use_remote_access` attempting to open the terminal are rejected with HTTP `403 Access denied` during the WebSocket handshake.
 
+Removing `can_use_remote_access` from a role closes every web SSH terminal that users of that role have open. A user whose role changes when they sign in through SSO with role sync on has their open terminals closed too.
+
 The **Terminal** tab on the host detail page is only shown to users whose role has `can_use_remote_access`.
 
 ### Opening a terminal
@@ -5062,7 +5065,7 @@ Terminal output is also captured in a rolling 5 000-character buffer for the [AI
 - **Ticket TTL**: 30 seconds. A session that takes longer than that to start must re-request a ticket.
 - **Idle disconnect**: after **15 minutes** with no terminal activity the session is closed automatically. A visible warning appears 1 minute before the disconnect. Any input or output resets the timer.
 - **Manual disconnect**: click **Disconnect** in the toolbar or close the terminal panel. Credentials are wiped from browser state on disconnect.
-- **Ending the sign-in session**: each terminal belongs to the sign-in session that opened it. Signing out, revoking that session from your profile, revoking all your other sessions, or changing your own password (which signs out your other sessions) closes the terminals those sessions opened. Terminals opened from the session you are still using stay open.
+- **Ending the sign-in session**: each terminal belongs to the sign-in session that opened it. Signing out, revoking that session from your profile, revoking all your other sessions, or changing your own password (which signs out your other sessions) closes the terminals those sessions opened. Terminals opened from the session you are still using stay open. Signing out works the same way after a long idle spell, when the browser's short-lived access token has already expired.
 
 ### What happens when the WebSocket drops
 
@@ -5779,7 +5782,8 @@ The reset:
 
 - removes the user's authenticator secret and backup codes;
 - revokes every trusted ("Remember me") device for that user;
-- signs the user out of every session, so they have to sign in again.
+- signs the user out of every session, so they have to sign in again;
+- closes any web SSH terminal they have open.
 
 On their next sign-in the user enters their password and is taken straight to a **Set up two-factor authentication** screen. They cannot reach any other page, and the server refuses every other API call from that session, until they scan the new QR code, enter a code and save their new backup codes. They can also sign out from that screen.
 

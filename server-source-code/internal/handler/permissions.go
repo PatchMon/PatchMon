@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -12,6 +14,15 @@ import (
 // PermissionsHandler handles permissions routes.
 type PermissionsHandler struct {
 	permissions *store.PermissionsStore
+	terminals   *TerminalConns
+	log         *slog.Logger
+}
+
+// WithTerminalConns lets removing can_use_remote_access from a role close its users' SSH terminals.
+func (h *PermissionsHandler) WithTerminalConns(t *TerminalConns, log *slog.Logger) *PermissionsHandler {
+	h.terminals = t
+	h.log = log
+	return h
 }
 
 // NewPermissionsHandler creates a new permissions handler.
@@ -178,6 +189,9 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusInternalServerError, "Failed to update role permissions")
 		return
 	}
+	if !p.CanUseRemoteAccess {
+		h.closeRoleTerminals(r, role)
+	}
 	updated, _ := h.permissions.GetByRole(r.Context(), role)
 	if updated != nil {
 		JSON(w, http.StatusOK, map[string]interface{}{
@@ -186,6 +200,26 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		})
 	} else {
 		JSON(w, http.StatusOK, map[string]interface{}{"message": "Role permissions updated successfully"})
+	}
+}
+
+func (h *PermissionsHandler) closeRoleTerminals(r *http.Request, role string) {
+	if h.terminals == nil {
+		return
+	}
+	ids, err := h.permissions.ListUserIDsByRole(context.WithoutCancel(r.Context()), role)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("listing a role's users to close their SSH terminals failed", "role", role, "error", err)
+		}
+		return
+	}
+	n := 0
+	for _, id := range ids {
+		n += h.terminals.CloseUser(r.Context(), id, TerminalCloseAccessRemoved)
+	}
+	if n > 0 && h.log != nil {
+		h.log.Info("closed SSH terminals after remote access was removed from a role", "role", role, "terminals", n)
 	}
 }
 

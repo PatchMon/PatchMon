@@ -91,6 +91,10 @@ const EVENT_TYPES = [
 		value: "sso_fallback_refused",
 		label: "Password login refused during SSO outage",
 	},
+	{
+		value: "oidc_role_sync_refused",
+		label: "SSO role change refused",
+	},
 	{ value: "user_created", label: "User created" },
 	{ value: "user_role_changed", label: "User role changed" },
 	{ value: "user_tfa_disabled", label: "2FA disabled" },

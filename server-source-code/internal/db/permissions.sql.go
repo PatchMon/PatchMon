@@ -69,6 +69,46 @@ func (q *Queries) GetRolePermissions(ctx context.Context, role string) (RolePerm
 	return i, err
 }
 
+const getRolePermissionsForShare = `-- name: GetRolePermissionsForShare :one
+SELECT id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, can_manage_license, can_reboot_hosts, can_manage_policies, can_manage_approval_rules, created_at, updated_at FROM role_permissions WHERE role = $1 FOR SHARE
+`
+
+func (q *Queries) GetRolePermissionsForShare(ctx context.Context, role string) (RolePermission, error) {
+	row := q.db.QueryRow(ctx, getRolePermissionsForShare, role)
+	var i RolePermission
+	err := row.Scan(
+		&i.ID,
+		&i.Role,
+		&i.CanViewDashboard,
+		&i.CanViewHosts,
+		&i.CanManageHosts,
+		&i.CanViewPackages,
+		&i.CanManagePackages,
+		&i.CanViewUsers,
+		&i.CanManageUsers,
+		&i.CanManageSuperusers,
+		&i.CanViewReports,
+		&i.CanExportData,
+		&i.CanManageSettings,
+		&i.CanManageNotifications,
+		&i.CanViewNotificationLogs,
+		&i.CanManagePatching,
+		&i.CanManageCompliance,
+		&i.CanManageDocker,
+		&i.CanManageAlerts,
+		&i.CanManageAutomation,
+		&i.CanUseRemoteAccess,
+		&i.CanManageBilling,
+		&i.CanManageLicense,
+		&i.CanRebootHosts,
+		&i.CanManagePolicies,
+		&i.CanManageApprovalRules,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const listRoles = `-- name: ListRoles :many
 SELECT id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, can_manage_license, can_reboot_hosts, can_manage_policies, can_manage_approval_rules, created_at, updated_at FROM role_permissions ORDER BY role
 `
@@ -115,6 +155,30 @@ func (q *Queries) ListRoles(ctx context.Context) ([]RolePermission, error) {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserIDsByRole = `-- name: ListUserIDsByRole :many
+SELECT id FROM users WHERE role = $1
+`
+
+func (q *Queries) ListUserIDsByRole(ctx context.Context, role string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUserIDsByRole, role)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

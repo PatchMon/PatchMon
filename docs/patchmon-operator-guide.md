@@ -1876,7 +1876,7 @@ Keep at least one `superadmin`: only a `superadmin` can make someone an `admin`,
 
 In **Settings → Users**, and through the matching user-management API calls, PatchMon refuses to let you deactivate your own account. It also refuses to deactivate, demote or delete an active `superadmin` when no other active `superadmin` would remain, or an active `admin` when that would leave no active `admin` or `superadmin`.
 
-With `OIDC_SYNC_ROLES=true`, SSO sign-in sets each user's role from their identity provider groups, under the same checks. If `OIDC_SUPERADMIN_GROUP` is not set, SSO sign-in never demotes an existing `superadmin`; if it is set, a `superadmin` who is no longer in that group is demoted at their next SSO sign-in, unless they are the last active `superadmin`. When a sign-in would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, the user still signs in, keeps their current role, and PatchMon logs the warning `oidc role sync kept the stored role` and writes an `oidc_role_sync_refused` audit record. To remove the last `superadmin` from the identity provider's superadmin group, first add another user to that group and have them sign in; for the last `admin`, do the same with the admin group. Then remove the first user from the group. Keep at least one `superadmin` who signs in with a local password rather than through SSO.
+With `OIDC_SYNC_ROLES=true`, SSO sign-in sets each user's role from their identity provider groups, under the same checks. If `OIDC_SUPERADMIN_GROUP` is not set, SSO sign-in never demotes an existing `superadmin`; if it is set, a `superadmin` who is no longer in that group is demoted at their next SSO sign-in, unless they are the last active `superadmin`. When a sign-in would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, the user still signs in, keeps their current role, and PatchMon logs the warning `oidc role sync kept the stored role`, writes an `oidc_role_sync_refused` audit record and raises the `oidc_role_sync_refused` notification event, so an alert route for **SSO role change refused** tells you about it. To remove the last `superadmin` from the identity provider's superadmin group, first add another user to that group and have them sign in; for the last `admin`, do the same with the admin group. Then remove the first user from the group. Keep at least one `superadmin` who signs in with a local password rather than through SSO.
 
 #### Recovering administrator access {#recovering-administrator-access}
 
@@ -3026,6 +3026,7 @@ On every OIDC login, PatchMon automatically syncs the following from your Identi
 The following is **only synced when `OIDC_SYNC_ROLES=true`:**
 
 - **Role:** based on group membership. When sync is off, roles are managed locally in PatchMon and OIDC login does not change them. You can use OIDC for authentication while still managing roles manually.
+- When a sign-in changes the user's role, any web SSH terminal they already have open is closed.
 
 #### Account Linking
 

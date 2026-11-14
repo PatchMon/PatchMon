@@ -20,6 +20,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
@@ -519,7 +520,12 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 		effectiveRole = role
 	} else {
-		_ = h.users.UpdateOidcProfileKeepRole(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName))
+		role, failURL := h.recordOidcLoginKeepRole(r, user, userInfo, now)
+		if failURL != "" {
+			http.Redirect(w, r, failURL, http.StatusFound)
+			return
+		}
+		effectiveRole = role
 	}
 	user.LastLogin = &now
 	user.AvatarURL = strPtr(userInfo.Picture)
@@ -547,6 +553,9 @@ func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo 
 				"stored_role", role, "mapped_role", mapped, "reason", err.Error(),
 				"hint", "give another user the "+role+" role and have them sign in before removing this user from the IdP group for that role")
 		}
+		if res.IsActive && h.auth != nil {
+			h.auth.emitEventAsync(r, roleSyncRefusedEvent(r, h.auth.clientIP(r), user, role, mapped, err))
+		}
 	default:
 		if h.log != nil {
 			h.log.Error("oidc role sync failed", "user_id", user.ID, "error", err)
@@ -559,7 +568,54 @@ func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo 
 		}
 		return "", "/login?error=Account+disabled"
 	}
+	if role != res.PreviousRole && h.auth != nil {
+		if n := h.auth.terminals.CloseUser(r.Context(), user.ID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
+			h.log.Info("closed SSH terminals after SSO role sync changed the role", "user_id", user.ID, "terminals", n)
+		}
+	}
 	return role, ""
+}
+
+func roleSyncRefusedEvent(r *http.Request, ip string, user *models.User, stored, mapped string, reason error) notifications.Event {
+	which := "administrator"
+	if errors.Is(reason, store.ErrLastSuperadmin) {
+		which = "superadmin"
+	}
+	return notifications.Event{
+		Type:          auditEventOidcRoleSyncRefused,
+		Severity:      "warning",
+		Title:         "SSO Role Change Refused",
+		Message:       "SSO sign-in for " + user.Username + " would have changed their role from " + stored + " to " + mapped + ", leaving no active " + which + ". They kept the " + stored + " role. Give another user that role before removing this user from the identity provider group.",
+		ReferenceType: "user",
+		ReferenceID:   user.ID,
+		Metadata: map[string]interface{}{
+			"user_id":     user.ID,
+			"username":    user.Username,
+			"stored_role": stored,
+			"mapped_role": mapped,
+			"reason":      reason.Error(),
+			"ip_address":  ip,
+			"user_agent":  r.UserAgent(),
+		},
+	}
+}
+
+func (h *OidcHandler) recordOidcLoginKeepRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, now time.Time) (string, string) {
+	p := store.OidcLoginProfile{LastLogin: now, AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
+	res, err := h.users.RecordOidcLoginKeepRole(r.Context(), user.ID, p)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("oidc login record failed", "user_id", user.ID, "error", err)
+		}
+		return "", "/login?error=Authentication+failed"
+	}
+	if !res.IsActive {
+		if h.log != nil {
+			h.log.Error("oidc login inactive user", "user_id", user.ID)
+		}
+		return "", "/login?error=Account+disabled"
+	}
+	return res.Role, ""
 }
 
 func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserInfo) (*models.User, string) {

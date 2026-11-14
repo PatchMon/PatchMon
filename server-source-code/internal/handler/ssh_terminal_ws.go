@@ -124,14 +124,10 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SSH terminal requires can_use_remote_access (admin/superadmin always have access)
-	if user.Role != "admin" && user.Role != "superadmin" {
-		perm, err := h.permissions.GetByRole(r.Context(), user.Role)
-		if err != nil || perm == nil || !perm.CanUseRemoteAccess {
-			h.log.Info("ssh-terminal access denied", "user_id", userID, "role", user.Role)
-			h.rejectUpgrade(w, r, 403, "Access denied")
-			return
-		}
+	if !h.remoteAccessAllowed(r, user.Role) {
+		h.log.Info("ssh-terminal access denied", "user_id", userID, "role", user.Role)
+		h.rejectUpgrade(w, r, 403, "Access denied")
+		return
 	}
 
 	conn, err := h.upgrader.Upgrade(w, r, nil)
@@ -152,9 +148,21 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		closeWith(TerminalCloseAccountChanged)
 		return
 	}
+	if !h.remoteAccessAllowed(r, user.Role) {
+		closeWith(TerminalCloseAccessRemoved)
+		return
+	}
 
 	h.log.Info("ssh-terminal connected", "user", user.Username, "host", host.FriendlyName, "host_id", hostID)
 	h.handleConnection(conn, host, user, tenantKey)
+}
+
+func (h *SshTerminalWSHandler) remoteAccessAllowed(r *http.Request, role string) bool {
+	if role == "admin" || role == "superadmin" {
+		return true
+	}
+	perm, err := h.permissions.GetByRole(r.Context(), role)
+	return err == nil && perm != nil && perm.CanUseRemoteAccess
 }
 
 func (h *SshTerminalWSHandler) sessionLive(r *http.Request, sessionID, userID string) bool {

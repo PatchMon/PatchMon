@@ -46,3 +46,44 @@ func TestCompleteOidcLoginRefusesWithoutSession(t *testing.T) {
 		t.Fatalf("existing user got no token cookie: %v", ok.Header().Values("Set-Cookie"))
 	}
 }
+
+func TestPasswordAndDiscordLoginsRefuseWithoutSession(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.Open(t)
+	users := store.NewUsersStore(d)
+	h := &AuthHandler{cfg: &config.Config{JWTSecret: jtiTestSecret, JWTExpiresIn: "15m"}, sessions: store.NewSessionsStore(d), users: users}
+	gone := &models.User{ID: uuid.New().String(), Username: "gone", Role: "superadmin", IsActive: true}
+
+	w := httptest.NewRecorder()
+	h.completeLogin(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil), gone, false)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("password login without a session: %d, want 500", w.Code)
+	}
+	if c := w.Header().Values("Set-Cookie"); len(c) != 0 {
+		t.Fatalf("password login without a session got cookies: %v", c)
+	}
+
+	w = httptest.NewRecorder()
+	h.CompleteDiscordLogin(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/discord/callback", nil), gone, "")
+	if w.Code != http.StatusFound || w.Header().Get("Location") != "/login?error=Authentication+failed" {
+		t.Fatalf("discord login without a session: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	if c := w.Header().Values("Set-Cookie"); len(c) != 0 {
+		t.Fatalf("discord login without a session got cookies: %v", c)
+	}
+
+	u := &models.User{ID: uuid.New().String(), Username: "p" + uuid.New().String()[:12], Email: "p" + uuid.New().String()[:8] + "@example.com", Role: "user", IsActive: true}
+	if err := users.Create(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	h.completeLogin(w, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil), u, false)
+	if w.Code != http.StatusOK || !strings.Contains(strings.Join(w.Header().Values("Set-Cookie"), "\n"), "token=") {
+		t.Fatalf("password login: %d %v", w.Code, w.Header().Values("Set-Cookie"))
+	}
+	w = httptest.NewRecorder()
+	h.CompleteDiscordLogin(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/discord/callback", nil), u, "")
+	if w.Code != http.StatusFound || strings.HasPrefix(w.Header().Get("Location"), "/login?error") {
+		t.Fatalf("discord login: %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
