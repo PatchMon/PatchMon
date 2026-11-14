@@ -1040,9 +1040,7 @@ func (s *sweep) reportedSinceConnect(h db.ListRolloutRingHostsRow) bool {
 	return !ok || h.LastFullReportAt.Time.After(at)
 }
 
-// healDisconnected revisits ring hosts failed because their agent's result was lost, once the run has ended.
-// A completed run returns the host to the ring, and a rollout halted only by such hosts runs again; a failed
-// run keeps the host failed under its real reason.
+// healDisconnected revisits ring hosts failed because their agent's result was lost, once their run has ended.
 func (s *sweep) healDisconnected(ctx context.Context) error {
 	detail := agentDisconnectedDetail
 	rows, err := s.q.ListRecoveredDisconnectedRingHosts(ctx, &detail)
