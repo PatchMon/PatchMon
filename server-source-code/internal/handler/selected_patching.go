@@ -245,6 +245,7 @@ func (w *selectedWindow) lateRefusal(runAt time.Time, patchPolicy []byte) string
 		DelayType    string  `json:"patch_delay_type"`
 		DelayMinutes *int32  `json:"delay_minutes"`
 		FixedTimeUTC *string `json:"fixed_time_utc"`
+		ScheduleTZ   string  `json:"schedule_timezone"`
 	}
 	_ = json.Unmarshal(patchPolicy, &p)
 	delay := p.DelayType
@@ -252,7 +253,10 @@ func (w *selectedWindow) lateRefusal(runAt time.Time, patchPolicy []byte) string
 	case p.DelayType == "delayed" && p.DelayMinutes != nil:
 		delay = fmt.Sprintf("a delay of %d minutes", *p.DelayMinutes)
 	case p.DelayType == "fixed_time" && p.FixedTimeUTC != nil:
-		delay = "a fixed time of " + *p.FixedTimeUTC + " UTC"
+		delay = "a fixed time of " + *p.FixedTimeUTC
+		if p.ScheduleTZ != "" {
+			delay += " (" + p.ScheduleTZ + ")"
+		}
 	}
 	return "No run was created: the host's patch policy sets " + delay + ", which would start the run at " + runAt.In(w.loc).Format(time.RFC3339) + ", after the host policy's maintenance window ends at " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + "). Patch policies are read-only, so the delay cannot be changed there; a user whose role has the can_manage_policies permission can lengthen the window in Host Policies. Patch policy: " + p.Name + ". Host policy: " + w.policyName
 }

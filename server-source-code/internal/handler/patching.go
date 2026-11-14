@@ -951,7 +951,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		}
 		msg := "The maintenance window for this run has closed. This run is not retried; start a new one when the window is open"
 		if _, _, fromPolicy := policyRunTiming(valRun.PolicySnapshot); fromPolicy {
-			msg = "The maintenance window for this run has closed; the policy starts a new run in its next window"
+			msg = "The maintenance window for this run has closed; if the host is still on a recurring policy, the policy starts a new run in its next window"
 		}
 		JSON(w, http.StatusConflict, map[string]string{"error": msg, "code": "window_closed"})
 		return
@@ -1115,7 +1115,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if valRun.DispatchDeadline.Valid && runAt.After(valRun.DispatchDeadline.Time) {
 		JSON(w, http.StatusConflict, map[string]string{
-			"error": "Approving now would start this run at " + runAt.UTC().Format(time.RFC3339) + ", after its maintenance window ends at " + valRun.DispatchDeadline.Time.UTC().Format(time.RFC3339) + ", so it was not approved. Approve it with the Immediate schedule to start it now, or start a new run in a later window",
+			"error": "Approving now would start this run at " + runAt.UTC().Format(time.RFC3339) + ", after its maintenance window ends at " + valRun.DispatchDeadline.Time.UTC().Format(time.RFC3339) + ", so it was not approved. Approve it from the Patching page with the Immediate schedule to start it now, or start a new run in a later window",
 			"code":  "window_ends_first",
 		})
 		return

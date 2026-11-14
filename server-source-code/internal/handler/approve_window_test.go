@@ -91,3 +91,15 @@ func TestApproveAfterTheWindowSaysWhetherTheRunComesBack(t *testing.T) {
 		t.Fatalf("closed window on a policy run: %d %s", code, body)
 	}
 }
+
+func TestLateRefusalNamesAFixedTimeInItsZone(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/London")
+	if err != nil {
+		t.Skip(err)
+	}
+	w := &selectedWindow{policyName: "Night shift", loc: loc, end: time.Date(2026, 7, 1, 2, 0, 0, 0, time.UTC)}
+	msg := w.lateRefusal(time.Date(2026, 7, 1, 3, 0, 0, 0, time.UTC), []byte(`{"name":"Early","patch_delay_type":"fixed_time","fixed_time_utc":"04:00","schedule_timezone":"Europe/London"}`))
+	if !strings.Contains(msg, "a fixed time of 04:00 (Europe/London)") || strings.Contains(msg, "UTC") || !strings.Contains(msg, "Patch policy: Early") {
+		t.Fatalf("message: %s", msg)
+	}
+}
