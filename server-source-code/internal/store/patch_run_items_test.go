@@ -190,7 +190,7 @@ func TestRunAcceptsFinalItemReports(t *testing.T) {
 		{"running", "completed", true},
 		{"pending_validation", "dry_run_completed", true},
 		{"agent_disconnected", "completed", true},
-		{"agent_disconnected", "dry_run_completed", false},
+		{"agent_disconnected", "dry_run_completed", true},
 		{"timed_out", "failed", true},
 		{"cancelled", "cancelled", true},
 		{"cancelled", "completed", false},

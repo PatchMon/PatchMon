@@ -1043,20 +1043,24 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		// Parse packages_affected from real run output for visibility.
 		// Uses a multi-format parser covering apt "Unpacking"/"Setting up" lines
 		// and dnf/yum "Upgrading:"/"Installing:" lines.
+		if rows == 0 {
+			return false, nil
+		}
 		if pkgs := parsePackagesAffectedFromRealOutput(osType, output); len(pkgs) > 0 {
 			b, _ := json.Marshal(pkgs)
 			_ = d.Queries.UpdatePatchRunPackagesAffected(ctx, db.UpdatePatchRunPackagesAffectedParams{ID: id, PackagesAffected: b})
 		}
-		return rows > 0, nil
+		return true, nil
 	case "dry_run_completed":
 		pkgs := parsePackagesAffectedFromDryRunOutput(osType, output)
 		var b []byte
 		if len(pkgs) > 0 {
 			b, _ = json.Marshal(pkgs)
 		}
-		return false, d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
+		_, err := d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
+		return false, err
 	case "failed":
-		rows, err := d.Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{
+		rows, err := d.Queries.UpdatePatchRunFailedByAgent(ctx, db.UpdatePatchRunFailedByAgentParams{
 			ID:           id,
 			ShellOutput:  output,
 			ErrorMessage: &errorMessage,
@@ -1144,11 +1148,12 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		if err != nil {
 			return false, err
 		}
-		return false, d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b, ErrorMessage: nonEmpty(errorMessage)})
+		_, err = d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b, ErrorMessage: nonEmpty(errorMessage)})
+		return false, err
 	case "completed":
 		rows, err = d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output, ErrorMessage: nonEmpty(errorMessage)})
 	case "failed":
-		rows, err = d.Queries.UpdatePatchRunFailed(ctx, db.UpdatePatchRunFailedParams{ID: id, ShellOutput: output, ErrorMessage: &errorMessage})
+		rows, err = d.Queries.UpdatePatchRunFailedByAgent(ctx, db.UpdatePatchRunFailedByAgentParams{ID: id, ShellOutput: output, ErrorMessage: &errorMessage})
 	case "cancelled":
 		errPtr := &errorMessage
 		if errorMessage == "" {

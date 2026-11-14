@@ -276,7 +276,7 @@ func RunAcceptsFinalItemReports(status, stage string) bool {
 	case "queued", "running", "pending_validation":
 		return true
 	case "timed_out", "agent_disconnected":
-		return stage == "completed" || stage == "failed" || stage == "cancelled"
+		return stage == "completed" || stage == "failed" || stage == "cancelled" || stage == "dry_run_completed"
 	case "cancelled":
 		return stage == "cancelled"
 	}
