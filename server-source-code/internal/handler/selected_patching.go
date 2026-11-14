@@ -66,6 +66,9 @@ func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string
 		if !sameSnapshot(plan, snapshot) {
 			return badRunRequest("Host inventory, targets, policy or approval rule changed; preview again")
 		}
+		if deadline != nil && rv.policyRunAt.After(*deadline) {
+			return badRunRequest(w.lateRefusal(rv.policyRunAt))
+		}
 		return nil
 	})
 	if e != nil {
@@ -232,5 +235,9 @@ func (w *selectedWindow) refusal() string {
 	if w.known {
 		when = "The next window is " + w.start.In(w.loc).Format(time.RFC3339) + " to " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + ")"
 	}
-	return "This host's policy \"" + w.policyName + "\" only allows patching during its maintenance window, so no run was created. " + when + ". A user whose role has the can_manage_policies permission can change the window in Host Policies."
+	return "No run was created: this host only allows patching during its policy's maintenance window. " + when + ". A user whose role has the can_manage_policies permission can change the window in Host Policies. Policy: " + w.policyName
+}
+
+func (w *selectedWindow) lateRefusal(runAt time.Time) string {
+	return "No run was created: the host's patch delay would start it at " + runAt.In(w.loc).Format(time.RFC3339) + ", after its policy's maintenance window ends at " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + "). A user whose role has the can_manage_policies permission can change the window in Host Policies. Policy: " + w.policyName
 }

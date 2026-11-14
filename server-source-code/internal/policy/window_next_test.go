@@ -18,8 +18,12 @@ func TestNextWindowMatchesOpenWindow(t *testing.T) {
 	offset := int32(2)
 	pt := policy.ScheduleSettings{Trigger: "recurring", Recurrence: &tuesday, OffsetDays: &offset}
 	cases = append(cases, pt)
+	cases = append(cases, sched("daily", "01:30", 60, nil, 0))
+	nth, weekday := policy.NthLast, int32(0)
+	monthlyNth := "monthly_nth_weekday"
+	cases = append(cases, policy.ScheduleSettings{Trigger: "recurring", Recurrence: &monthlyNth, Nth: &nth, Weekday: &weekday})
 	from := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
-	to := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for _, s := range cases {
 		want := starts(s, london, from, to)
 		var got []time.Time

@@ -1743,6 +1743,7 @@ type runReview struct {
 	policyErr        error
 	scheduleErr      error
 	approvalRequired bool
+	policyRunAt      time.Time
 }
 
 type fixedRunTiming struct {
@@ -1873,6 +1874,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		policy, policyErr = h.patchPolicies.ResolveEffectivePolicy(ctx, host.ID)
 		runAt, schedMeta = h.patchPolicies.ComputeRunAtWithMeta(policy, h.resolveOrgTimezone(ctx))
 	}
+	policyRunAt := runAt
 	if schedMeta.Err != nil {
 		h.log.Warn("patching: fixed_time_utc parse failed - running immediately",
 			"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
@@ -1932,7 +1934,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		})
 	}
 	if origin.review != nil {
-		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != ""}); e != nil {
+		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
 			return nil, e
 		}
 	}
