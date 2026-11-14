@@ -132,6 +132,21 @@ func (f *firstLinkFixture) reload(u *models.User) *models.User {
 	return after
 }
 
+// auditCounts polls because audit rows are written asynchronously.
+func (f *firstLinkFixture) auditCounts(expr, want string) string {
+	f.t.Helper()
+	var got string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := f.d.RawQueryRow(f.ctx, `SELECT `+expr+` FROM audit_logs`).Scan(&got); err != nil {
+			f.t.Fatal(err)
+		}
+		if got == want {
+			break
+		}
+	}
+	return got
+}
+
 func (f *firstLinkFixture) code() string {
 	f.t.Helper()
 	c, err := totp.GenerateCode(f.secret, time.Now().UTC())
@@ -183,6 +198,9 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 		if err := f.d.RawQueryRow(f.ctx, `SELECT count(*) FROM users WHERE LOWER(email) = 'ceo@corp.test'`).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("accounts with the email: %d %v", n, err)
 		}
+		if got := f.auditCounts(`count(*) FILTER (WHERE event = 'oidc_link_pending')||':'||count(*) FILTER (WHERE event = 'oidc_link_refused' AND NOT success)`, "1:3"); got != "1:3" {
+			t.Fatalf("audit pending:refused = %s", got)
+		}
 	})
 
 	t.Run("the owner confirms once with the password and is signed in", func(t *testing.T) {
@@ -190,7 +208,7 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 		u := f.create("owner", "owner@corp.test", true, false, true)
 		_, _, cookie := f.signIn("owner-sub", "Owner@corp.test")
 		rec := f.call(http.MethodGet, cookie, nil)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"requiresPassword":true`) || !strings.Contains(rec.Body.String(), `"requiresTfa":false`) {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"requiresPassword":true`) || !strings.Contains(rec.Body.String(), `"requiresTfa":false`) || !strings.Contains(rec.Body.String(), `"username":"owner"`) {
 			t.Fatalf("pending: %d %s", rec.Code, rec.Body.String())
 		}
 		if rec := f.call(http.MethodPost, cookie, map[string]string{"password": ""}); rec.Code != http.StatusBadRequest {
@@ -216,9 +234,8 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 		if got, failURL, _ := f.signIn("owner-sub", "owner@corp.test"); got == nil || got.ID != u.ID || failURL != "" {
 			t.Fatalf("next SSO sign-in: %v %q", got, failURL)
 		}
-		var audited int
-		if err := f.d.RawQueryRow(f.ctx, `SELECT count(*) FROM audit_logs WHERE event = 'oidc_link_confirmed'`).Scan(&audited); err != nil || audited != 1 {
-			t.Errorf("audit rows: %d %v", audited, err)
+		if got := f.auditCounts(`count(*) FILTER (WHERE event = 'oidc_link_confirmed')::text`, "1"); got != "1" {
+			t.Errorf("confirmed audit rows: %s", got)
 		}
 	})
 

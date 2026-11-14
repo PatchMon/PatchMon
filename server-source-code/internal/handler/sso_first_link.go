@@ -10,6 +10,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -19,6 +20,8 @@ const (
 	oidcPendingLinkPath     = "/api/v1/auth/oidc/link"
 	oidcPendingLinkTTL      = 10 * time.Minute
 	auditEventOidcLinkByPwd = "oidc_link_confirmed"
+	auditEventOidcLinkWait  = "oidc_link_pending"
+	auditEventOidcLinkFail  = "oidc_link_refused"
 	pendingLinkGoneMessage  = "This SSO sign-in has expired. Sign in with SSO again."
 )
 
@@ -49,6 +52,7 @@ func (h *OidcHandler) startPendingLink(w http.ResponseWriter, r *http.Request, u
 		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
 		return
 	}
+	h.auth.recordAuditAsync(r, auditEventOidcLinkWait, user, true, map[string]any{"issuer": info.Issuer, "sub": info.Sub})
 	h.setPendingLinkCookie(w, r, token, int(oidcPendingLinkTTL.Seconds()))
 	http.Redirect(w, r, oidcConfirmLinkPath, http.StatusFound)
 }
@@ -85,6 +89,7 @@ func (h *OidcHandler) PendingLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	JSON(w, http.StatusOK, map[string]any{
+		"username":         user.Username,
 		"email":            pending.Email,
 		"requiresPassword": user.PasswordHash != nil,
 		"requiresTfa":      user.TfaEnabled,
@@ -129,13 +134,16 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 				a.writeLoginBusy(w, r, user.Username)
 				return
 			}
+			a.recordAuditAsync(r, auditEventOidcLinkFail, user, false, map[string]any{"reason": "invalid_password", "issuer": pending.Issuer, "sub": pending.Sub})
 			if identifier != "" {
 				if _, locked := a.loginLockout.RecordFailedAttempt(ctx, identifier); locked {
+					a.emitLinkFailure(r, user, "account_locked")
 					a.logLoginFailure(r, "sso_link_invalid_password", user.Username, user.ID, "locked", true)
 					writeLoginLockedResponse(w, a.lockoutRemaining(ctx, identifier))
 					return
 				}
 			}
+			a.emitLinkFailure(r, user, "user_login_failed")
 			a.logLoginFailure(r, "sso_link_invalid_password", user.Username, user.ID)
 			Error(w, http.StatusUnauthorized, "Incorrect password")
 			return
@@ -155,6 +163,7 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !verified {
+			a.recordAuditAsync(r, auditEventOidcLinkFail, user, false, map[string]any{"reason": "invalid_tfa_code", "issuer": pending.Issuer, "sub": pending.Sub})
 			if a.tfaLockout != nil {
 				if _, locked := a.tfaLockout.RecordFailedAttempt(ctx, user.ID); locked {
 					a.logLoginFailure(r, "sso_link_invalid_tfa_code", user.Username, user.ID, "locked", true)
@@ -184,7 +193,10 @@ func (h *OidcHandler) ConfirmPendingLink(w http.ResponseWriter, r *http.Request)
 	info := &oidc.UserInfo{Sub: pending.Sub, Issuer: pending.Issuer, Email: pending.Email, EmailVerified: true, Groups: pending.Groups,
 		Picture: pending.Picture, GivenName: pending.GivenName, FamilyName: pending.FamilyName, IDToken: pending.IDToken}
 	if failURL := h.finishOidcSignIn(r, user, info); failURL != "" {
-		JSON(w, http.StatusForbidden, map[string]any{"error": "Your SSO sign-in is connected, but signing in failed. Sign in with SSO again.", "redirect": failURL})
+		if a.log != nil {
+			a.log.Warn("oidc sign-in after a confirmed link failed", "user_id", user.ID, "fail_url", failURL)
+		}
+		Error(w, http.StatusForbidden, "Your SSO sign-in is connected, but signing in failed. Sign in with SSO again.")
 		return
 	}
 	if !a.startOidcSession(w, r, user) {
@@ -223,4 +235,16 @@ func (h *OidcHandler) linkPending(w http.ResponseWriter, r *http.Request, token 
 	sub, issuer := pending.Sub, pending.Issuer
 	user.OidcSub, user.OidcProvider = &sub, &issuer
 	return true
+}
+
+func (h *AuthHandler) emitLinkFailure(r *http.Request, user *models.User, eventType string) {
+	title, severity, msg := "Failed Login Attempt", "warning", "Failed attempt to connect an SSO sign-in to user "+user.Username+"."
+	if eventType == "account_locked" {
+		title, severity, msg = "Account Locked", "error", "Account locked after failed attempts to connect an SSO sign-in to user "+user.Username+"."
+	}
+	h.emitEventAsync(r, notifications.Event{
+		Type: eventType, Severity: severity, Title: title, Message: msg, ReferenceType: "user", ReferenceID: user.ID,
+		Metadata: map[string]interface{}{"user_id": user.ID, "username": user.Username, "ip_address": h.clientIP(r),
+			"user_agent": r.UserAgent(), "reason": "sso_link_invalid_password"},
+	})
 }

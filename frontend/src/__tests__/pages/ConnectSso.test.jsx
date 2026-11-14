@@ -35,6 +35,7 @@ describe("ConnectSso", () => {
 	it("asks for the password and signs in after confirming", async () => {
 		oidcAPI.pendingLink.mockResolvedValue({
 			data: {
+				username: "owner",
 				email: "owner@corp.test",
 				requiresPassword: true,
 				requiresTfa: false,
@@ -45,6 +46,8 @@ describe("ConnectSso", () => {
 		});
 		renderPage();
 		expect(await screen.findByText("owner@corp.test")).toBeInTheDocument();
+		expect(screen.getByText("owner")).toBeInTheDocument();
+		expect(screen.getByText(/If this is not your account/)).toBeInTheDocument();
 		expect(screen.queryByLabelText("Authenticator code")).toBeNull();
 		fireEvent.click(
 			screen.getByRole("button", { name: "Connect and sign in" }),

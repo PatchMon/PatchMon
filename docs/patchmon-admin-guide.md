@@ -5469,9 +5469,9 @@ Open the user with the **Edit** (pencil) icon, turn off **Account active**, and 
 When someone signs in with SSO for the first time and PatchMon already has an account with the same verified email, what happens depends on that account:
 
 - **No PatchMon password and no two-factor authentication:** the SSO sign-in is linked to it straight away.
-- **A PatchMon password or two-factor authentication:** PatchMon shows a **Connect your SSO sign-in** page. The user enters the account's PatchMon password once, and the code from their authenticator app if the account uses two-factor authentication. After that, SSO signs them straight in. This stops anyone who sets an account's email address to someone else's from receiving that person's SSO sign-in.
+- **A PatchMon password or two-factor authentication:** PatchMon shows a **Connect your SSO sign-in** page naming the account and its email. The user enters the account's PatchMon password once, and the code from their authenticator app if the account uses two-factor authentication. After that, SSO signs them straight in. This stops anyone who sets an account's email address to someone else's from receiving that person's SSO sign-in.
 
-The page works even when password sign-in is turned off for SSO, expires after 10 minutes, and wrong passwords count towards the normal sign-in lockout. If a user has forgotten their password, reset it for them (**Reset password** on their row) and ask them to sign in with SSO again.
+The page works even when **Disable local auth** is on, expires after 10 minutes, and wrong passwords count towards the normal sign-in lockout and raise the usual failed-login notifications. If a user reports that the page names an account that is not theirs, someone has set that account's email to theirs: do not reset that account's password for them; correct the other account's email instead. If a user has forgotten their password, reset it for them (**Reset password** on their row) and ask them to sign in with SSO again.
 
 #### Unlinking a User's SSO Identity
 

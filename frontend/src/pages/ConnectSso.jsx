@@ -107,7 +107,7 @@ const ConnectSso = () => {
 				</div>
 
 				{loading && (
-					<div className="flex justify-center py-6">
+					<div className="page-fallback-delayed flex justify-center py-6">
 						<RefreshCw className="h-6 w-6 animate-spin text-secondary-400" />
 					</div>
 				)}
@@ -126,12 +126,20 @@ const ConnectSso = () => {
 				{!loading && !expired && pending && (
 					<form className="space-y-5" onSubmit={handleSubmit} noValidate>
 						<p className="text-sm text-secondary-700 dark:text-secondary-200">
-							A PatchMon account with the email{" "}
+							The PatchMon account{" "}
+							<span className="font-medium [overflow-wrap:anywhere]">
+								{pending.username}
+							</span>{" "}
+							already uses the email{" "}
 							<span className="font-medium [overflow-wrap:anywhere]">
 								{pending.email}
-							</span>{" "}
-							already exists. To connect your SSO sign-in to it, confirm it is
-							yours once with {proof}. After that, SSO signs you straight in.
+							</span>
+							. To connect your SSO sign-in to it, confirm it is yours once with{" "}
+							{proof}. After that, SSO signs you straight in.
+						</p>
+						<p className="text-xs text-secondary-500 dark:text-secondary-400">
+							If this is not your account, do not enter a password someone else
+							gave you. Go back and tell your PatchMon administrator.
 						</p>
 
 						{pending.requiresPassword && (
