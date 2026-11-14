@@ -55,6 +55,18 @@ func TestUpdateProfileRefusesOidcLinkedUser(t *testing.T) {
 	}
 }
 
+func TestUpdateProfileMapsUniqueViolation(t *testing.T) {
+	ctx := context.Background()
+	s := NewUsersStore(pgtest.Open(t))
+	a := seedUser(t, s, "user", true)
+	b := seedUser(t, s, "user", true)
+	for _, ch := range []ProfileChanges{{Username: strp(a.Username)}, {Email: strp(a.Email)}} {
+		if err := s.UpdateProfile(ctx, b.ID, ch); !errors.Is(err, ErrUsernameOrEmailTaken) {
+			t.Fatalf("%+v: err = %v, want ErrUsernameOrEmailTaken", ch, err)
+		}
+	}
+}
+
 func TestUpdateProfileMissingUser(t *testing.T) {
 	s := NewUsersStore(pgtest.Open(t))
 	if err := s.UpdateProfile(context.Background(), uuid.New().String(), ProfileChanges{Username: strp("nobody")}); !errors.Is(err, ErrUserNotFound) {

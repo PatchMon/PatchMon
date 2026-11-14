@@ -5667,7 +5667,7 @@ Restrictions:
 
 - You cannot deactivate your own account.
 - You cannot deactivate or demote the last active `superadmin`, and if there are no active superadmins you cannot deactivate or demote the last active `admin` (`Cannot deactivate or demote the last active superadmin` / `... admin`).
-- These checks cover changes made here and through the user-management API. When SSO role sync is on, a user's role follows their identity provider groups at each SSO sign-in instead; see the operator guide's *Group-to-Role Mapping* section.
+- These checks cover changes made here, through the user-management API and by SSO role sync. When SSO role sync is on, a user's role follows their identity provider groups at each SSO sign-in, except that a sign-in which would demote the last active administrator keeps that user's current role and records an `oidc_role_sync_refused` audit entry; see the operator guide's *Group-to-Role Mapping* section.
 
 To re-enable: edit and tick **Active** again.
 
@@ -5704,7 +5704,7 @@ If **Settings → OIDC / SSO → Sync roles from IdP** is on, PatchMon stops let
 - The **Add User** and **Add Role** buttons disappear.
 - The Users tab shows a read-only list.
 - The Roles tab shows a banner reminding you that group membership in your IdP drives role assignment via environment variables: `OIDC_SUPERADMIN_GROUP`, `OIDC_ADMIN_GROUP`, `OIDC_HOST_MANAGER_GROUP`, `OIDC_USER_GROUP`, `OIDC_READONLY_GROUP`.
-- Users' roles are re-evaluated on every login based on their current IdP group membership.
+- Users' roles are re-evaluated on every login based on their current IdP group membership. A login that would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, keeps that user's current role. Before removing the last `superadmin` from the IdP superadmin group, add another user to that group and have them sign in; do the same with the admin group for the last `admin`.
 
 If you want to use OIDC for authentication but still manage roles locally in PatchMon, leave **Sync roles from IdP** off. See Setting Up OIDC / Single Sign-On for the full toggle reference.
 

@@ -3,12 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 )
 
 var (
@@ -18,8 +20,10 @@ var (
 	ErrLastSuperadmin = errors.New("change would leave no active superadmin")
 	// ErrLastAdmin means the change would leave no active admin or superadmin.
 	ErrLastAdmin = errors.New("change would leave no active admin")
-	// ErrUserChanged means the user's role or activation changed after the edit was authorised.
+	// ErrUserChanged means the target's role or activation changed after the request was authorised.
 	ErrUserChanged = errors.New("user was changed concurrently")
+	// ErrCallerChanged means the caller is no longer active with the role the request was authorised with.
+	ErrCallerChanged = errors.New("caller's role or activation changed")
 	// ErrUsernameOrEmailTaken means another user already has the username or email.
 	ErrUsernameOrEmailTaken = errors.New("username or email already exists")
 )
@@ -98,10 +102,8 @@ type AdminUserChanges struct {
 	IsActive  *bool
 }
 
-// ApplyAdminEdit writes only the columns in ch to a locked row, returning
-// ErrUserChanged if the target no longer matches expect or the caller is no
-// longer active with caller.Role, and ErrLastSuperadmin or ErrLastAdmin if it
-// removes the last active administrator.
+// ApplyAdminEdit writes only the columns in ch to a locked row, refusing with
+// ErrUserChanged, ErrCallerChanged, ErrLastSuperadmin or ErrLastAdmin.
 func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect AdminEditExpect, caller CallerExpect, ch AdminUserChanges) (before, after *models.User, err error) {
 	var b, a db.User
 	err = s.inAdminTx(ctx, func(q *db.Queries) error {
@@ -120,8 +122,7 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 			ID:        id,
 		})
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if isUniqueViolation(err) {
 				return ErrUsernameOrEmailTaken
 			}
 			return err
@@ -153,8 +154,7 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 	return &bm, &am, nil
 }
 
-// DeleteKeepingAdmin deletes a user, refusing with ErrUserChanged, ErrLastSuperadmin
-// or ErrLastAdmin under the same lock and checks as ApplyAdminEdit.
+// DeleteKeepingAdmin deletes a user under the same lock and checks as ApplyAdminEdit.
 func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect AdminEditExpect, caller CallerExpect) error {
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
 		target, err := lockExpected(ctx, q, id, expect, caller)
@@ -191,6 +191,102 @@ func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect A
 	})
 }
 
+// OidcLoginProfile is what an SSO login records on the user's row.
+type OidcLoginProfile struct {
+	LastLogin time.Time
+	AvatarURL *string
+	FirstName *string
+	LastName  *string
+}
+
+// OidcRoleSyncResult is the user's role and activation as stored under the lock.
+type OidcRoleSyncResult struct {
+	Role     string
+	IsActive bool
+}
+
+// ApplyOidcRoleSync records an SSO login and sets the user's role to role. It
+// writes nothing for an inactive user. When the change would remove the last
+// active superadmin or administrator it records the login with the stored role
+// kept, writes refused as an audit record, and returns ErrLastSuperadmin or ErrLastAdmin.
+func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLoginProfile, role string, refused AuditEntry) (OidcRoleSyncResult, error) {
+	var stored OidcRoleSyncResult
+	var guard error
+	err := s.inAdminTx(ctx, func(q *db.Queries) error {
+		b, err := q.GetUserByIDForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		stored = OidcRoleSyncResult{Role: b.Role, IsActive: b.IsActive}
+		if !b.IsActive {
+			return nil
+		}
+		guard, err = oidcRoleSyncGuard(ctx, q, b, role)
+		if err != nil {
+			return err
+		}
+		if guard == nil {
+			return q.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
+				LastLogin: pgtime.From(p.LastLogin),
+				AvatarUrl: p.AvatarURL,
+				FirstName: p.FirstName,
+				LastName:  p.LastName,
+				Role:      role,
+				ID:        id,
+			})
+		}
+		if err := q.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
+			LastLogin: pgtime.From(p.LastLogin),
+			AvatarUrl: p.AvatarURL,
+			FirstName: p.FirstName,
+			LastName:  p.LastName,
+			ID:        id,
+		}); err != nil {
+			return err
+		}
+		md := map[string]any{}
+		for k, v := range refused.Metadata {
+			md[k] = v
+		}
+		md["stored_role"], md["mapped_role"], md["reason"] = b.Role, role, guard.Error()
+		refused.Metadata = md
+		refused.TargetUserID = id
+		return insertAuditLog(ctx, q, refused)
+	})
+	if err != nil {
+		return OidcRoleSyncResult{}, err
+	}
+	if guard != nil {
+		return stored, guard
+	}
+	if stored.IsActive {
+		stored.Role = role
+	}
+	return stored, nil
+}
+
+func oidcRoleSyncGuard(ctx context.Context, q *db.Queries, b db.User, role string) (refusal, err error) {
+	if b.Role == "superadmin" && role != "superadmin" {
+		n, cerr := q.CountSuperadmins(ctx)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if n <= 1 {
+			return ErrLastSuperadmin, nil
+		}
+	}
+	if isAdminRole(b.Role) && !isAdminRole(role) {
+		n, cerr := q.CountAdmins(ctx)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if n <= 1 {
+			return ErrLastAdmin, nil
+		}
+	}
+	return nil, nil
+}
+
 func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEditExpect, caller CallerExpect) (db.User, error) {
 	target, err := q.GetUserByIDForUpdate(ctx, id)
 	if err != nil {
@@ -201,15 +297,20 @@ func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEdi
 	}
 	c, err := q.GetUserRoleForShare(ctx, caller.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.User{}, ErrUserChanged
+		return db.User{}, ErrCallerChanged
 	}
 	if err != nil {
 		return db.User{}, err
 	}
 	if !c.IsActive || c.Role != caller.Role {
-		return db.User{}, ErrUserChanged
+		return db.User{}, ErrCallerChanged
 	}
 	return target, nil
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 func isAdminRole(role string) bool {

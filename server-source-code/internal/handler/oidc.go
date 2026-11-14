@@ -511,7 +511,12 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	if syncRole {
-		_ = h.users.UpdateOidcProfile(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName), effectiveRole)
+		role, failURL := h.syncOidcRole(r, user, userInfo, now, effectiveRole)
+		if failURL != "" {
+			http.Redirect(w, r, failURL, http.StatusFound)
+			return
+		}
+		effectiveRole = role
 	} else {
 		_ = h.users.UpdateOidcProfileKeepRole(r.Context(), user.ID, now, strPtr(userInfo.Picture), strPtr(userInfo.GivenName), strPtr(userInfo.FamilyName))
 	}
@@ -524,6 +529,36 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		_ = h.oidcStore.StoreIDToken(r.Context(), user.ID, userInfo.IDToken)
 	}
 	h.auth.CompleteOidcLogin(w, r, user)
+}
+
+const auditEventOidcRoleSyncRefused = "oidc_role_sync_refused"
+
+func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, now time.Time, mapped string) (string, string) {
+	p := store.OidcLoginProfile{LastLogin: now, AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName)}
+	refused := newAuditEntry(r, auditEventOidcRoleSyncRefused, user.ID, user.ID, false, nil)
+	res, err := h.users.ApplyOidcRoleSync(r.Context(), user.ID, p, mapped, refused)
+	role := res.Role
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrLastSuperadmin), errors.Is(err, store.ErrLastAdmin):
+		if h.log != nil {
+			h.log.Warn("oidc role sync kept the stored role", "user_id", user.ID, "email", userInfo.Email,
+				"stored_role", role, "mapped_role", mapped, "reason", err.Error(),
+				"hint", "give another user the "+role+" role and have them sign in before removing this user from the IdP group for that role")
+		}
+	default:
+		if h.log != nil {
+			h.log.Error("oidc role sync failed", "user_id", user.ID, "error", err)
+		}
+		return "", "/login?error=Authentication+failed"
+	}
+	if !res.IsActive {
+		if h.log != nil {
+			h.log.Error("oidc login inactive user", "user_id", user.ID)
+		}
+		return "", "/login?error=Account+disabled"
+	}
+	return role, ""
 }
 
 func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserInfo) (*models.User, string) {

@@ -6,8 +6,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 )
@@ -283,7 +281,7 @@ func TestApplyAdminEditConcurrentMutualDeactivationKeepsOneAdmin(t *testing.T) {
 				}(i, pair[0], pair[1])
 			}
 			wg.Wait()
-			assertOneSucceeded(t, errs, c.want, ErrUserChanged)
+			assertOneSucceeded(t, errs, c.want, ErrCallerChanged)
 			if n, err := c.counter(ctx); err != nil || n != 1 {
 				t.Fatalf("%s %+v: remaining = %d, %v; want 1", c.role, c.ch, n, err)
 			}
@@ -301,11 +299,11 @@ func TestApplyAdminEditRefusesStaleCaller(t *testing.T) {
 		if _, err := d.Exec(ctx, change, caller.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := adminEdit(ctx, s, caller, u, AdminUserChanges{Username: strp(u.Username + "x")}); !errors.Is(err, ErrUserChanged) {
-			t.Fatalf("%s: edit err = %v, want ErrUserChanged", change, err)
+		if err := adminEdit(ctx, s, caller, u, AdminUserChanges{Username: strp(u.Username + "x")}); !errors.Is(err, ErrCallerChanged) {
+			t.Fatalf("%s: edit err = %v, want ErrCallerChanged", change, err)
 		}
-		if err := deleteAs(ctx, s, caller, u); !errors.Is(err, ErrUserChanged) {
-			t.Fatalf("%s: delete err = %v, want ErrUserChanged", change, err)
+		if err := deleteAs(ctx, s, caller, u); !errors.Is(err, ErrCallerChanged) {
+			t.Fatalf("%s: delete err = %v, want ErrCallerChanged", change, err)
 		}
 		got, err := s.GetByID(ctx, u.ID)
 		if err != nil {
@@ -364,7 +362,7 @@ func TestMutualAdminActionsWithSpareSuperadminAllowAtMostOne(t *testing.T) {
 				}(i, pair[0], pair[1])
 			}
 			wg.Wait()
-			assertOneSucceeded(t, errs, ErrUserChanged, pgx.ErrNoRows)
+			assertOneSucceeded(t, errs, ErrCallerChanged)
 			if n, err := s.CountSuperadmins(ctx); err != nil || n != 2 {
 				t.Fatalf("%s: active superadmins = %d, %v; want 2", name, n, err)
 			}

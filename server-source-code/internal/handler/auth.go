@@ -1096,18 +1096,26 @@ func parseTfaRememberDuration(s string) time.Duration {
 func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
-	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
-	var sessionID string
+	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("oidc token creation failed", "user_id", user.ID, "error", err)
+		}
+		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
+		return
+	}
 	fingerprint := util.GenerateDeviceFingerprint(r)
 	deviceID := r.Header.Get("X-Device-ID")
 	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	if sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil); err != nil {
+	sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
+	if err != nil || sess == nil || sess.ID == "" {
 		if h.log != nil {
 			h.log.Error("oidc session creation failed", "user_id", user.ID, "error", err)
 		}
-	} else if sess != nil {
-		sessionID = sess.ID
+		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
+		return
 	}
+	sessionID := sess.ID
 	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
 	if err != nil {
 		if h.log != nil {
@@ -1469,6 +1477,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, store.ErrUserNotFound) {
 			Error(w, http.StatusNotFound, "User not found")
+			return
+		}
+		if errors.Is(err, store.ErrUsernameOrEmailTaken) {
+			Error(w, http.StatusConflict, "Username or email already exists")
 			return
 		}
 		Error(w, http.StatusInternalServerError, "Failed to update profile")

@@ -192,8 +192,8 @@ func TestAdminUserEditAndDeleteRefuseCallerChangedAfterAuthorisation(t *testing.
 				fn, body = h.Delete, ""
 			}
 			got := callAdmin(t, fn, method, caller, target.ID, body)
-			if got.code != http.StatusConflict || got.body["error"] != "User was changed by someone else; reload and try again" {
-				t.Fatalf("%s %s: %d %v, want 409 user changed", method, change, got.code, got.body)
+			if got.code != http.StatusConflict || got.body["error"] != "Your role or account status has changed since you signed in; sign in again and retry" {
+				t.Fatalf("%s %s: %d %v, want 409 caller changed", method, change, got.code, got.body)
 			}
 			stored, err := users.GetByID(ctx, target.ID)
 			if err != nil || stored.Username != target.Username {

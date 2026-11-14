@@ -355,6 +355,8 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, store.ErrUserChanged):
 			Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
+		case errors.Is(err, store.ErrCallerChanged):
+			Error(w, http.StatusConflict, "Your role or account status has changed since you signed in; sign in again and retry")
 		case errors.Is(err, store.ErrUsernameOrEmailTaken):
 			Error(w, http.StatusConflict, "Username or email already exists")
 		case errors.Is(err, store.ErrLastSuperadmin):
@@ -452,6 +454,8 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, store.ErrUserChanged):
 			Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
+		case errors.Is(err, store.ErrCallerChanged):
+			Error(w, http.StatusConflict, "Your role or account status has changed since you signed in; sign in again and retry")
 		case errors.Is(err, store.ErrLastSuperadmin):
 			Error(w, http.StatusBadRequest, "Cannot delete the last superadmin user")
 		case errors.Is(err, store.ErrLastAdmin):

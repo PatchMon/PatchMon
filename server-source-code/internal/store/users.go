@@ -174,19 +174,6 @@ func (s *UsersStore) ClearOidcLink(ctx context.Context, userID string) error {
 	return d.Queries.ClearUserOidcLink(ctx, userID)
 }
 
-// UpdateOidcProfile updates user profile from OIDC (last_login, avatar, name, role).
-func (s *UsersStore) UpdateOidcProfile(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string, role string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
-		ID:        userID,
-		LastLogin: pgtime.From(lastLogin),
-		AvatarUrl: avatarURL,
-		FirstName: firstName,
-		LastName:  lastName,
-		Role:      role,
-	})
-}
-
 // List returns all users (for admin).
 func (s *UsersStore) List(ctx context.Context, limit, offset int) ([]models.User, error) {
 	d := s.db.DB(ctx)
@@ -274,12 +261,6 @@ func (s *UsersStore) UpdateLastLogin(ctx context.Context, userID string, at time
 		LastLogin: pgtime.From(at),
 		ID:        userID,
 	})
-}
-
-// Delete deletes a user.
-func (s *UsersStore) Delete(ctx context.Context, id string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.DeleteUser(ctx, id)
 }
 
 // UpdatePreferences updates user preferences (theme_preference, color_theme, ui_preferences).
@@ -505,6 +486,9 @@ func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch Profil
 		ID:           userID,
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			return ErrUsernameOrEmailTaken
+		}
 		return err
 	}
 	if n == 0 {
@@ -520,7 +504,7 @@ func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch Profil
 	return nil
 }
 
-// UpdateOidcProfileKeepRole is UpdateOidcProfile without touching the stored role.
+// UpdateOidcProfileKeepRole records an SSO login without touching the stored role.
 func (s *UsersStore) UpdateOidcProfileKeepRole(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string) error {
 	return s.db.DB(ctx).Queries.UpdateUserOidcProfileKeepRole(ctx, db.UpdateUserOidcProfileKeepRoleParams{
 		ID:        userID,
