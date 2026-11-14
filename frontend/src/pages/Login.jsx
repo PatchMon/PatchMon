@@ -22,6 +22,7 @@ import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
 import { leaveForReturnTo, safeReturnTo } from "../utils/returnTo";
 import { prefetchRoute } from "../utils/routePrefetch";
+import { usernameAtError } from "../utils/username";
 import { compareVersions, isUpdateAvailable } from "../utils/version";
 
 const Login = () => {
@@ -361,6 +362,11 @@ const Login = () => {
 	const handleSignupSubmit = async (e) => {
 		e.preventDefault();
 		if (leaving) return;
+		const atError = usernameAtError(formData.username);
+		if (atError) {
+			setError(atError);
+			return;
+		}
 		setIsLoading(true);
 		setError("");
 

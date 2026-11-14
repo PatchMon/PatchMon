@@ -162,6 +162,10 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
 		return
 	}
+	if usernameHasAt(req.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
 	if req.Email == "" {
 		Error(w, http.StatusBadRequest, "Valid email is required")
 		return
@@ -308,6 +312,10 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if req.Username != nil && *req.Username != existing.Username && usernameHasAt(*req.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
 	ch := store.AdminUserChanges{Username: req.Username, Email: req.Email, FirstName: req.FirstName, LastName: req.LastName}
 	if req.Role != nil {
 		trimmed := strings.TrimSpace(*req.Role)
