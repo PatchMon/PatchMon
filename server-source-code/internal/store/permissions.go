@@ -86,22 +86,6 @@ func upsertRoleParams(p, existing *models.RolePermission) db.UpsertRolePermissio
 	}
 }
 
-// DeleteRole removes a role's permissions.
-func (s *PermissionsStore) DeleteRole(ctx context.Context, role string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.DeleteRolePermissions(ctx, role)
-}
-
-// CountUsersByRole returns the number of users with the given role.
-func (s *PermissionsStore) CountUsersByRole(ctx context.Context, role string) (int, error) {
-	d := s.db.DB(ctx)
-	n, err := d.Queries.CountUsersByRole(ctx, role)
-	if err != nil {
-		return 0, err
-	}
-	return int(n), nil
-}
-
 // ListUserIDsByRole returns the IDs of every user with the given role.
 func (s *PermissionsStore) ListUserIDsByRole(ctx context.Context, role string) ([]string, error) {
 	return s.db.DB(ctx).Queries.ListUserIDsByRole(ctx, role)
