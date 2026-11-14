@@ -431,6 +431,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.Get("/auth/oidc/config", oidcHandler.Config)
 			r.Get("/auth/oidc/login", oidcHandler.Login)
 			r.Get("/auth/oidc/callback", oidcHandler.Callback)
+			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Get("/auth/oidc/link", oidcHandler.PendingLink)
+			r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/oidc/link", oidcHandler.ConfirmPendingLink)
 			r.With(middleware.OptionalAuth(cfg)).Get("/auth/oidc/logout", oidcHandler.Logout)
 		} else {
 			// Redis unavailable: still serve the config endpoint so the frontend

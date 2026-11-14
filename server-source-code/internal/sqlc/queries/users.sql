@@ -212,3 +212,8 @@ RETURNING tfa_enrolment_required;
 -- name: ConsumeTfaBackupCode :execrows
 UPDATE users SET tfa_backup_codes = sqlc.arg(new_codes), updated_at = NOW()
 WHERE id = sqlc.arg(id) AND tfa_backup_codes = sqlc.arg(old_codes)::TEXT;
+
+-- name: LinkUserOidcIfUnlinked :execrows
+UPDATE users SET
+    oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url), updated_at = NOW()
+WHERE id = $4 AND oidc_sub IS NULL;

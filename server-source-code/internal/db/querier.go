@@ -658,6 +658,7 @@ type Querier interface {
 	InvalidateMCPOAuthCode(ctx context.Context, signature string) (int64, error)
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	LicenseSeatLock(ctx context.Context) error
+	LinkUserOidcIfUnlinked(ctx context.Context, arg LinkUserOidcIfUnlinkedParams) (int64, error)
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)

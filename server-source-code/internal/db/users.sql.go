@@ -663,6 +663,32 @@ func (q *Queries) GetUserRoleForShare(ctx context.Context, id string) (GetUserRo
 	return i, err
 }
 
+const linkUserOidcIfUnlinked = `-- name: LinkUserOidcIfUnlinked :execrows
+UPDATE users SET
+    oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url), updated_at = NOW()
+WHERE id = $4 AND oidc_sub IS NULL
+`
+
+type LinkUserOidcIfUnlinkedParams struct {
+	OidcSub      *string `json:"oidc_sub"`
+	OidcProvider *string `json:"oidc_provider"`
+	AvatarUrl    *string `json:"avatar_url"`
+	ID           string  `json:"id"`
+}
+
+func (q *Queries) LinkUserOidcIfUnlinked(ctx context.Context, arg LinkUserOidcIfUnlinkedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, linkUserOidcIfUnlinked,
+		arg.OidcSub,
+		arg.OidcProvider,
+		arg.AvatarUrl,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listActiveUsers = `-- name: ListActiveUsers :many
 SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE is_active = true ORDER BY username
 `

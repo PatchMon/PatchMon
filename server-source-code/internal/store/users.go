@@ -178,6 +178,17 @@ func (s *UsersStore) UpdateOidcLink(ctx context.Context, userID, oidcSub, oidcPr
 	})
 }
 
+// LinkOidcIfUnlinked links an OIDC subject to a user that has none yet, and reports whether it did.
+func (s *UsersStore) LinkOidcIfUnlinked(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.LinkUserOidcIfUnlinked(ctx, db.LinkUserOidcIfUnlinkedParams{
+		ID:           userID,
+		OidcSub:      &oidcSub,
+		OidcProvider: &oidcProvider,
+		AvatarUrl:    avatarURL,
+	})
+	return n == 1, err
+}
+
 // UpdateOidcProvider records the issuer a user's OIDC subject belongs to.
 func (s *UsersStore) UpdateOidcProvider(ctx context.Context, userID, oidcProvider string) error {
 	d := s.db.DB(ctx)

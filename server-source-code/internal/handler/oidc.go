@@ -483,10 +483,23 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, failURL := h.resolveOidcUser(r.Context(), userInfo)
+	if user != nil && failURL == oidcConfirmLinkPath {
+		h.startPendingLink(w, r, user, userInfo, sessionData.ReturnTo)
+		return
+	}
 	if user == nil {
 		http.Redirect(w, r, failURL, http.StatusFound)
 		return
 	}
+	if failURL := h.finishOidcSignIn(r, user, userInfo); failURL != "" {
+		http.Redirect(w, r, failURL, http.StatusFound)
+		return
+	}
+	h.auth.CompleteOidcLogin(w, r, user, sessionData.ReturnTo)
+}
+
+// finishOidcSignIn applies role sync and records the login for a resolved user; a non-empty result is where to send the browser instead.
+func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userInfo *oidc.UserInfo) string {
 	effectiveRole := user.Role // preserve existing role by default
 	syncRole := false
 	if h.oidcSyncRoles(r.Context()) {
@@ -515,15 +528,13 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	if syncRole {
 		role, failURL := h.syncOidcRole(r, user, userInfo, now, effectiveRole)
 		if failURL != "" {
-			http.Redirect(w, r, failURL, http.StatusFound)
-			return
+			return failURL
 		}
 		effectiveRole = role
 	} else {
 		role, failURL := h.recordOidcLoginKeepRole(r, user, userInfo, now)
 		if failURL != "" {
-			http.Redirect(w, r, failURL, http.StatusFound)
-			return
+			return failURL
 		}
 		effectiveRole = role
 	}
@@ -532,10 +543,10 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	user.FirstName = strPtr(userInfo.GivenName)
 	user.LastName = strPtr(userInfo.FamilyName)
 	user.Role = effectiveRole
-	if userInfo.IDToken != "" {
+	if userInfo.IDToken != "" && h.oidcStore != nil {
 		_ = h.oidcStore.StoreIDToken(r.Context(), user.ID, userInfo.IDToken)
 	}
-	h.auth.CompleteOidcLogin(w, r, user, sessionData.ReturnTo)
+	return ""
 }
 
 const auditEventOidcRoleSyncRefused = "oidc_role_sync_refused"
@@ -698,10 +709,10 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 		}
 		if hasOwnCredential(user) {
 			if h.log != nil {
-				h.log.Warn("oidc email link refused: account already has its own credential",
+				h.log.Info("oidc email match needs the account owner to confirm the link",
 					"user_id", user.ID, "sub", userInfo.Sub, "issuer", userInfo.Issuer)
 			}
-			return nil, oidcFirstLinkRefusedURL
+			return user, oidcConfirmLinkPath
 		}
 		existing, _ := h.users.GetByOidcSub(ctx, userInfo.Sub)
 		if existing != nil && existing.ID != user.ID {

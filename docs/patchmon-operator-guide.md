@@ -3030,9 +3030,18 @@ The following is **only synced when `OIDC_SYNC_ROLES=true`:**
 - **Role:** based on group membership. When sync is off, roles are managed locally in PatchMon and OIDC login does not change them. You can use OIDC for authentication while still managing roles manually.
 - When a sign-in changes the user's role, any web SSH terminal they already have open is closed.
 
-#### Account Linking
+#### Account Linking {#account-linking}
 
-If a local PatchMon user already exists with the same email as the OIDC user, PatchMon will automatically link the accounts, but only if the IdP marks that email as verified. See [The verified email requirement](#the-verified-email-requirement) below, which applies to new accounts too, not only to linking.
+If a local PatchMon user already exists with the same email as the OIDC user, and the IdP marks that email as verified, PatchMon links the accounts. See [The verified email requirement](#the-verified-email-requirement) below, which applies to new accounts too, not only to linking.
+
+How the link is made depends on whether the account can already sign in on its own:
+
+- **The account has no password and no two-factor authentication** (for example one that was created by SSO and later unlinked): PatchMon links it straight away and signs the user in.
+- **The account has a PatchMon password or two-factor authentication**: the first SSO sign-in does not link it automatically. PatchMon shows a **Connect your SSO sign-in** page that names the email address and asks for the account's PatchMon password once, plus the authenticator code if the account uses two-factor authentication. When they are correct, PatchMon links the SSO identity, applies role sync if it is on, and signs the user in. From then on SSO signs them straight in.
+
+The confirmation page works when **Disable local authentication** is on, because the password only proves the account is theirs alongside the SSO sign-in; it does not allow password sign-in. Wrong passwords count towards the normal sign-in lockout (`MAX_LOGIN_ATTEMPTS`, `LOCKOUT_DURATION_MINUTES`) and wrong codes towards the two-factor lockout. The page expires 10 minutes after the SSO sign-in; after that the user signs in with SSO again. Until the link is made, PatchMon does not change the account's role, name or avatar, and it does not create a second account with the same email. Each confirmed link is recorded in the audit log as `oidc_link_confirmed`.
+
+When you move existing local users to SSO, tell them to expect this page once and to have their PatchMon password ready. A user who no longer knows it needs an admin to reset it first (**Settings > Users > Reset password**).
 
 #### The Verified Email Requirement {#the-verified-email-requirement}
 
@@ -3299,7 +3308,7 @@ If the new identity is a different IdP, or the user was re-created, and you are 
 
 1. Sign in as an admin, go to **Settings > Users** and click **Edit** on the user
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm
-3. Ask the user to sign in with SSO again. PatchMon links the account to the new identity, keeping its role and settings. The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
+3. Ask the user to sign in with SSO again. PatchMon links the account to the new identity, keeping its role and settings. If the account has a PatchMon password or two-factor authentication, the user confirms the link once with them on the **Connect your SSO sign-in** page (see [Account Linking](#account-linking)). The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
 
 You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. The rule is stricter than for other user changes because, where SSO is the only way to sign in, unlinking an account and changing its email address hands it to whoever owns the new address.
 
