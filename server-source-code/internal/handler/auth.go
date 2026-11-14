@@ -2014,6 +2014,10 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, setupCompletedMessage)
 			return
 		}
+		if store.IsUserIdentityConflict(err) {
+			Error(w, http.StatusBadRequest, "Username or email already exists")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create admin")
 		return
 	}
@@ -2116,6 +2120,10 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		LastName:     &req.LastName,
 	}
 	if err := h.users.Create(r.Context(), u); err != nil {
+		if store.IsUserIdentityConflict(err) {
+			Error(w, http.StatusConflict, "Username or email already exists")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create account")
 		return
 	}

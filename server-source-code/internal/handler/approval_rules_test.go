@@ -164,6 +164,11 @@ func TestRemovingFourEyesNeedsTheApprovalRulesPermission(t *testing.T) {
 			if code, body := p.write(f, "superadmin"); code >= 300 {
 				t.Errorf("superadmin holds can_manage_approval_rules: %d %s", code, body)
 			}
+			a := newApprovalFixture(t, false)
+			p.setup(a)
+			if code, body := p.write(a, "admin"); code >= 300 {
+				t.Errorf("admin holds can_manage_approval_rules: %d %s", code, body)
+			}
 		})
 	}
 }
@@ -196,7 +201,7 @@ func TestEnrolmentIntoAGroupThatDropsFourEyesIsRefused(t *testing.T) {
 	}
 }
 
-func TestOnlySuperadminHoldsTheApprovalRulesPermission(t *testing.T) {
+func TestOnlySuperadminAndAdminHoldTheApprovalRulesPermission(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	rows, err := d.Raw(context.Background(), `SELECT role, can_manage_approval_rules FROM role_permissions`)
 	if err != nil {
@@ -209,7 +214,7 @@ func TestOnlySuperadminHoldsTheApprovalRulesPermission(t *testing.T) {
 		if err := rows.Scan(&role, &has); err != nil {
 			t.Fatal(err)
 		}
-		if has != (role == "superadmin") {
+		if has != (role == "superadmin" || role == "admin") {
 			t.Errorf("%s: can_manage_approval_rules = %v", role, has)
 		}
 	}
@@ -280,5 +285,21 @@ func TestTheRefusalListsHostsOnlyToThoseWhoMaySeeThem(t *testing.T) {
 	var details string
 	if err := f.d.RawQueryRow(context.Background(), `SELECT details FROM audit_logs WHERE event = 'approval_rules_change_refused'`).Scan(&details); err != nil || !strings.Contains(details, `"h"`) {
 		t.Fatalf("the audit row keeps the hosts: %s %v", details, err)
+	}
+}
+
+func TestAdminWithoutARoleRowGetsTheApprovalRulesPermission(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := d.Exec(context.Background(), `DELETE FROM role_permissions WHERE role IN ('admin', 'superadmin')`); err != nil {
+		t.Fatal(err)
+	}
+	h := NewPermissionsHandler(store.NewPermissionsStore(&hostctx.DBResolver{Default: d}))
+	for _, role := range []string{"admin", "superadmin"} {
+		rec := httptest.NewRecorder()
+		ctx := context.WithValue(hostctx.WithDB(context.Background(), d), middleware.UserRoleKey, role)
+		h.UserPermissions(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"can_manage_approval_rules":true`) {
+			t.Errorf("%s: %d %s", role, rec.Code, rec.Body.String())
+		}
 	}
 }

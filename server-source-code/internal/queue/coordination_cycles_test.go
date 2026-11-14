@@ -180,7 +180,7 @@ func TestHeldRebootsBackOff(t *testing.T) {
 }
 
 func TestACoordinationTimeoutNotifies(t *testing.T) {
-	d := pgtest.Open(t)
+	d := pgtest.OpenEmpty(t)
 	mr := miniredis.RunT(t)
 	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
 	client := asynq.NewClient(opt)

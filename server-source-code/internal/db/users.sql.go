@@ -237,7 +237,8 @@ func (q *Queries) DisableTfa(ctx context.Context, id string) error {
 
 const existsByUsernameOrEmail = `-- name: ExistsByUsernameOrEmail :one
 SELECT COUNT(*) > 0 FROM users
-WHERE (LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($2))
+WHERE (LOWER(username) IN (LOWER($1), LOWER($2))
+    OR LOWER(email) IN (LOWER($1), LOWER($2)))
 AND ($3::text IS NULL OR id != $3)
 `
 

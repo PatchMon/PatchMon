@@ -32,7 +32,7 @@ type postPatchFixture struct {
 }
 
 func newPostPatchFixture(t *testing.T) *postPatchFixture {
-	d := pgtest.Open(t)
+	d := pgtest.OpenEmpty(t)
 	mr := miniredis.RunT(t)
 	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
 	client := asynq.NewClient(opt)

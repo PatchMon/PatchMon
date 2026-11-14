@@ -625,6 +625,7 @@ type Querier interface {
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
+	ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error)
 	ListActiveUsers(ctx context.Context) ([]User, error)
 	ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error)
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)

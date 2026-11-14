@@ -205,6 +205,45 @@ func (q *Queries) IncrementAutoEnrollmentHostsCreated(ctx context.Context, id st
 	return err
 }
 
+const listActiveTokensCreatedByUser = `-- name: ListActiveTokensCreatedByUser :many
+SELECT id, token_name, metadata, expires_at
+FROM auto_enrollment_tokens
+WHERE created_by_user_id = $1 AND is_active AND (expires_at IS NULL OR expires_at > NOW())
+ORDER BY created_at, id
+`
+
+type ListActiveTokensCreatedByUserRow struct {
+	ID        string           `json:"id"`
+	TokenName string           `json:"token_name"`
+	Metadata  []byte           `json:"metadata"`
+	ExpiresAt pgtype.Timestamp `json:"expires_at"`
+}
+
+func (q *Queries) ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error) {
+	rows, err := q.db.Query(ctx, listActiveTokensCreatedByUser, createdByUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveTokensCreatedByUserRow
+	for rows.Next() {
+		var i ListActiveTokensCreatedByUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TokenName,
+			&i.Metadata,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAutoEnrollmentTokens = `-- name: ListAutoEnrollmentTokens :many
 SELECT
     t.id, t.token_name, t.token_key, t.is_active,

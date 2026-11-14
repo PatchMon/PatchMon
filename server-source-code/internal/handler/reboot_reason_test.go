@@ -207,7 +207,7 @@ func TestRebootAvailabilityOnHostDetail(t *testing.T) {
 }
 
 func TestRebootReasonsAndAgentActivity(t *testing.T) {
-	d := pgtest.Open(t)
+	d := pgtest.OpenEmpty(t)
 	mr := miniredis.RunT(t)
 	client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })

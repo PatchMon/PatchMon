@@ -64,3 +64,9 @@ UPDATE auto_enrollment_tokens SET
     last_reset_date = CASE WHEN last_reset_date::date < CURRENT_DATE THEN CURRENT_DATE ELSE last_reset_date END,
     last_used_at = NOW()
 WHERE id = $1;
+
+-- name: ListActiveTokensCreatedByUser :many
+SELECT id, token_name, metadata, expires_at
+FROM auto_enrollment_tokens
+WHERE created_by_user_id = $1 AND is_active AND (expires_at IS NULL OR expires_at > NOW())
+ORDER BY created_at, id;

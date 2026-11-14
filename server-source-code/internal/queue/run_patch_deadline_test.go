@@ -34,7 +34,7 @@ type deadlineFixture struct {
 }
 
 func newDeadlineFixture(t *testing.T) *deadlineFixture {
-	d := pgtest.Open(t)
+	d := pgtest.OpenEmpty(t)
 	mr := miniredis.RunT(t)
 	client := asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })

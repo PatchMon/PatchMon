@@ -231,6 +231,10 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		LastName:     req.LastName,
 	}
 	if err := h.users.Create(r.Context(), u); err != nil {
+		if store.IsUserIdentityConflict(err) {
+			Error(w, http.StatusConflict, "Username or email already exists")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create user")
 		return
 	}
@@ -668,4 +672,29 @@ func userToAdminResponse(u *models.User) map[string]interface{} {
 		res["oidc_provider"] = *u.OidcProvider
 	}
 	return res
+}
+
+// CreatedTokens lists the active API and enrolment tokens a user created, so disabling them can warn first.
+func (h *UsersHandler) CreatedTokens(w http.ResponseWriter, r *http.Request) {
+	userID := chi.URLParam(r, "userId")
+	target, err := h.users.GetByID(r.Context(), userID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && target == nil) {
+		Error(w, http.StatusNotFound, "User not found")
+		return
+	}
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to load user")
+		return
+	}
+	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if !roleCovers(r.Context(), h.permissions, callerRole, target.Role) {
+		Error(w, http.StatusForbidden, "Cannot view the tokens of a user with a higher-privilege role")
+		return
+	}
+	tokens, err := h.users.ActiveTokensCreatedBy(r.Context(), userID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to list the user's tokens")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"tokens": tokens})
 }
