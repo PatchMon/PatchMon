@@ -57,6 +57,10 @@ func AuthWithSessionCheck(cfg *config.Config, sessionsStore *store.SessionsStore
 				http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
 				return
 			}
+			if source == "cookie" && changesState(r.Method) && !sameOrigin(r) {
+				writeOriginMismatch(w)
+				return
+			}
 
 			if log != nil {
 				log.Debug("auth validating token", "path", r.URL.Path, "source", source, "token_len", len(token))

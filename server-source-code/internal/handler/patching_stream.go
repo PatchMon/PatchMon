@@ -6,18 +6,17 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 )
 
 // patchStreamUpgrader is the WebSocket upgrader used for patch-run live streams.
-// CheckOrigin returns true because CORS enforcement is handled by the router
-// middleware before this handler is reached.
 var patchStreamUpgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 4096,
-	CheckOrigin:     func(r *http.Request) bool { return true },
+	CheckOrigin:     middleware.SameOrigin,
 }
 
 // patchStreamWriteTimeout bounds any single write to a connected browser so a

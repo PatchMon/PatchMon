@@ -100,3 +100,26 @@ func TestRequireSameOriginRefusesASiblingContext(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireSameOriginOpaqueOriginNeedsFetchMetadata(t *testing.T) {
+	t.Parallel()
+	h := RequireSameOrigin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	for site, want := range map[string]int{
+		"same-origin": http.StatusNoContent,
+		"same-site":   http.StatusForbidden,
+		"cross-site":  http.StatusForbidden,
+		"":            http.StatusForbidden,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/host-groups", nil)
+		req.Host = "a.example.com"
+		req.Header.Set("Origin", "null")
+		if site != "" {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("Origin null, Sec-Fetch-Site %q: got %d, want %d", site, rec.Code, want)
+		}
+	}
+}
