@@ -8,7 +8,13 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hibiken/asynq"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -221,4 +227,12 @@ func withSnapshotKeys(snapshot []byte, extra map[string]any) []byte {
 // PolicySchedulerOrgTimezone returns the organisation timezone the scheduler falls back to.
 func (h *PatchingHandler) PolicySchedulerOrgTimezone(ctx context.Context) string {
 	return h.resolveOrgTimezone(ctx)
+}
+
+// NewSchedulerPatchingHandler is the patching handler the policy scheduler creates runs through; it applies
+// host policies so a run a person led to (rollout resume or override) follows four-eyes like a manual trigger.
+func NewSchedulerPatchingHandler(d database.DBProvider, cfg *config.Config, queueClient *asynq.Client, queueInspector *asynq.Inspector, notify *notifications.Emitter, log *slog.Logger) *PatchingHandler {
+	return NewPatchingHandler(store.NewPatchRunsStore(d), store.NewPatchPoliciesStore(d), store.NewPatchPolicyAssignmentsStore(d),
+		store.NewPatchPolicyExclusionsStore(d), store.NewHostsStore(d), store.NewSettingsStore(d), cfg, queueClient, queueInspector, notify, log).
+		WithPolicies(policy.NewResolver(store.NewPoliciesStore(d)))
 }
