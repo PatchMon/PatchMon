@@ -21,6 +21,7 @@ type OidcSessionData struct {
 	Nonce        string `json:"nonce"`
 	State        string `json:"state"`
 	CreatedAt    int64  `json:"createdAt"`
+	ReturnTo     string `json:"returnTo,omitempty"`
 }
 
 // OidcSessionStore stores OIDC flow state and ID tokens in Redis.

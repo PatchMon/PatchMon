@@ -577,6 +577,90 @@ type LicenseState struct {
 	UpdatedByUserID       *string          `json:"updated_by_user_id"`
 }
 
+type McpOauthActivity struct {
+	ID        int64              `json:"id"`
+	UserID    string             `json:"user_id"`
+	ClientID  string             `json:"client_id"`
+	Tool      string             `json:"tool"`
+	Allowed   bool               `json:"allowed"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type McpOauthAudit struct {
+	ID        int64              `json:"id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UserID    *string            `json:"user_id"`
+	ActorID   *string            `json:"actor_id"`
+	ClientID  *string            `json:"client_id"`
+	Event     string             `json:"event"`
+	Detail    string             `json:"detail"`
+	Ip        *string            `json:"ip"`
+}
+
+type McpOauthClient struct {
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
+	RedirectUris      []byte             `json:"redirect_uris"`
+	Enabled           bool               `json:"enabled"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	Source            string             `json:"source"`
+	MetadataFetchedAt pgtype.Timestamptz `json:"metadata_fetched_at"`
+	MetadataExpiresAt pgtype.Timestamptz `json:"metadata_expires_at"`
+}
+
+type McpOauthConsent struct {
+	ID           string             `json:"id"`
+	UserID       string             `json:"user_id"`
+	SessionID    string             `json:"session_id"`
+	RequestQuery string             `json:"request_query"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+}
+
+type McpOauthGrant struct {
+	ID         string             `json:"id"`
+	UserID     string             `json:"user_id"`
+	ClientID   string             `json:"client_id"`
+	Resource   string             `json:"resource"`
+	Scopes     []byte             `json:"scopes"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type McpOauthSession struct {
+	Kind      string             `json:"kind"`
+	Signature string             `json:"signature"`
+	GrantID   string             `json:"grant_id"`
+	Request   []byte             `json:"request"`
+	Active    bool               `json:"active"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+type McpPatchRequest struct {
+	ID           string             `json:"id"`
+	UserID       string             `json:"user_id"`
+	ClientID     string             `json:"client_id"`
+	GrantID      string             `json:"grant_id"`
+	HostID       string             `json:"host_id"`
+	PackageNames []byte             `json:"package_names"`
+	Snapshot     []byte             `json:"snapshot"`
+	RunID        string             `json:"run_id"`
+	State        string             `json:"state"`
+	Result       []byte             `json:"result"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type McpSetting struct {
+	ID                   int16              `json:"id"`
+	Enabled              bool               `json:"enabled"`
+	PatchingWriteEnabled bool               `json:"patching_write_enabled"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	UpdatedBy            *string            `json:"updated_by"`
+}
+
 type MvPackageStat struct {
 	PackageID       string `json:"package_id"`
 	TotalInstalls   int32  `json:"total_installs"`

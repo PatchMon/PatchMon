@@ -5,6 +5,8 @@ import {
 	hostFilterOptionsQuery,
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
+	mcpSettingsQuery,
+	mcpStatusQuery,
 	policiesListQuery,
 	policyUpgradeNotesQuery,
 	vulnActionsQuery,
@@ -33,6 +35,7 @@ export const pageLoaders = {
 	SettingsMetrics: () => import("../pages/settings/SettingsMetrics"),
 	EnvironmentSettings: () => import("../pages/settings/EnvironmentSettings"),
 	AiSettings: () => import("../pages/settings/AiSettings"),
+	McpSettings: () => import("../pages/settings/McpSettings"),
 	DiscordSettings: () => import("../pages/settings/DiscordSettings"),
 	OidcSettings: () => import("../pages/settings/OidcSettings"),
 	Billing: () => import("../pages/Billing"),
@@ -61,6 +64,10 @@ const pagePrefetchers = {
 		qc.prefetchQuery(policiesListQuery),
 		qc.prefetchQuery(policyUpgradeNotesQuery),
 		qc.prefetchQuery(coordinationRulesQuery),
+	],
+	"/settings/mcp": (qc) => [
+		qc.prefetchQuery(mcpStatusQuery),
+		qc.prefetchQuery(mcpSettingsQuery),
 	],
 	"/settings/licence": (qc) => [
 		qc.prefetchQuery(licenseStatusQuery),

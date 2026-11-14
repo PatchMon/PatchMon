@@ -1787,20 +1787,30 @@ func (s *PatchPoliciesStore) ResolveEffectivePolicy(ctx context.Context, hostID 
 		return &policy, nil
 	}
 
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+
 	// 2. Group assignments - exclusions apply.
 	groupIDs, err := d.Queries.GetHostGroupMemberships(ctx, hostID)
-	if err != nil || len(groupIDs) == 0 {
-		return nil, nil
+	if err != nil {
+		return nil, err
 	}
 	for _, gid := range groupIDs {
 		policy, err := d.Queries.GetPatchPolicyByGroupAssignment(ctx, gid)
-		if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
-		excluded, _ := d.Queries.ExistsPatchPolicyExclusion(ctx, db.ExistsPatchPolicyExclusionParams{
+		if err != nil {
+			return nil, err
+		}
+		excluded, err := d.Queries.ExistsPatchPolicyExclusion(ctx, db.ExistsPatchPolicyExclusionParams{
 			PatchPolicyID: policy.ID,
 			HostID:        hostID,
 		})
+		if err != nil {
+			return nil, err
+		}
 		if !excluded {
 			return &policy, nil
 		}

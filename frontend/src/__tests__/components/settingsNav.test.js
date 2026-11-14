@@ -104,6 +104,35 @@ describe("buildSettingsNavigation", () => {
 			nav.flatMap((s) => s.items).some((i) => i.href === "/settings/licence"),
 		).toBe(false);
 	});
+
+	it("shows AI assistants (MCP) only to settings managers when MCP is configured", () => {
+		const hasMcp = (nav) =>
+			nav.flatMap((s) => s.items).some((i) => i.href === "/settings/mcp");
+		expect(
+			hasMcp(buildSettingsNavigation(flags({ canManageSettings: true }))),
+		).toBe(false);
+		expect(
+			hasMcp(
+				buildSettingsNavigation(
+					flags({ canManageSettings: true, mcpConfigured: true }),
+				),
+			),
+		).toBe(true);
+		expect(
+			hasMcp(
+				buildSettingsNavigation(
+					flags({ canViewUsers: true, mcpConfigured: true }),
+				),
+			),
+		).toBe(false);
+		expect(
+			names(
+				buildSettingsNavigation(
+					flags({ canManageSettings: true, mcpConfigured: true }),
+				),
+			).Integrations,
+		).toEqual(["API integrations", "AI Terminal", "AI assistants (MCP)"]);
+	});
 });
 
 describe("settingsActiveHref", () => {

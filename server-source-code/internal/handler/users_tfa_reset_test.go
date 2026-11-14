@@ -103,7 +103,7 @@ func (x *tfaResetHarness) mkUser(ctx context.Context, role string, withTfa bool)
 			hashed[i] = string(h)
 		}
 		js := util.EncodeBackupCodesJSON(hashed)
-		if err := x.users.UpdateTfaEnabled(ctx, u.ID, &js); err != nil {
+		if err := x.users.UpdateTfaEnabledRevoking(ctx, u.ID, &js, store.AccessRevocation{}); err != nil {
 			x.t.Fatal(err)
 		}
 		out.secret, out.backupCodes = secret, codes
@@ -215,7 +215,7 @@ func TestAdminResetTfa(t *testing.T) {
 			t.Fatalf("response does not report enrolment: %s", rec.Body.String())
 		}
 		js := `[]`
-		if err := x.users.UpdateTfaEnabled(ctx, target.ID, &js); err != nil {
+		if err := x.users.UpdateTfaEnabledRevoking(ctx, target.ID, &js, store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}
 		if x.reload(ctx, target.ID).TfaEnrolmentRequired {
@@ -316,7 +316,7 @@ func TestAdminResetTfa(t *testing.T) {
 		if n := x.count(ctx, `SELECT count(*) FROM audit_logs WHERE target_user_id=$1 AND success AND details LIKE '%"temporary_password":true%'`, target.ID); n != 1 {
 			t.Fatalf("want an audit row recording the temporary password, got %d", n)
 		}
-		if err := x.users.UpdatePassword(ctx, target.ID, *u.PasswordHash); err != nil {
+		if err := x.users.UpdatePasswordRevoking(ctx, target.ID, *u.PasswordHash, store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}
 		if x.reload(ctx, target.ID).PasswordChangeRequired {

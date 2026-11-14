@@ -295,31 +295,6 @@ func (s *UsersStore) UpdateTfaSecret(ctx context.Context, userID string, secret 
 	return d.Queries.UpdateTfaSecret(ctx, db.UpdateTfaSecretParams{ID: userID, TfaSecret: secret})
 }
 
-// UpdateTfaEnabled enables TFA and sets backup codes.
-func (s *UsersStore) UpdateTfaEnabled(ctx context.Context, userID string, backupCodesJSON *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateTfaEnabled(ctx, db.UpdateTfaEnabledParams{
-		ID:             userID,
-		TfaEnabled:     true,
-		TfaBackupCodes: backupCodesJSON,
-	})
-}
-
-// UpdateTfaBackupCodes replaces backup codes (e.g. after regeneration or one-time use).
-func (s *UsersStore) UpdateTfaBackupCodes(ctx context.Context, userID string, backupCodesJSON *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateTfaBackupCodes(ctx, db.UpdateTfaBackupCodesParams{
-		ID:             userID,
-		TfaBackupCodes: backupCodesJSON,
-	})
-}
-
-// DisableTfa turns off TFA and clears secret and backup codes.
-func (s *UsersStore) DisableTfa(ctx context.Context, userID string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.DisableTfa(ctx, userID)
-}
-
 // GetByDiscordID returns a user by Discord ID.
 func (s *UsersStore) GetByDiscordID(ctx context.Context, discordID string) (*models.User, error) {
 	d := s.db.DB(ctx)
@@ -432,6 +407,9 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 		return false, false, err
 	}
 	if err := q.RevokeAllSessionsForUser(ctx, userID); err != nil {
+		return false, false, err
+	}
+	if _, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: userID, ActorID: audit.ActorUserID, Detail: "tfa_reset", IP: audit.IPAddress}); err != nil {
 		return false, false, err
 	}
 	if audit.Metadata == nil {

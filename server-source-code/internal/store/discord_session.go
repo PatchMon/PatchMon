@@ -21,6 +21,7 @@ type DiscordSessionData struct {
 	Mode         string `json:"mode"` // "login" or "link"
 	UserID       string `json:"userId,omitempty"`
 	CreatedAt    int64  `json:"createdAt"`
+	ReturnTo     string `json:"returnTo,omitempty"`
 }
 
 // DiscordSessionStore stores Discord OAuth flow state in Redis.

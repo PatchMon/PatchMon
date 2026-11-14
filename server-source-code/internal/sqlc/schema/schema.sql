@@ -1036,6 +1036,93 @@ FROM host_packages hp
 GROUP BY hp.package_id;
 CREATE UNIQUE INDEX IF NOT EXISTS mv_package_stats_pkey ON mv_package_stats (package_id);
 
+-- MCP (migrations 000089-000093)
+CREATE TABLE IF NOT EXISTS mcp_oauth_grants (
+ id TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ client_id TEXT NOT NULL,
+ resource TEXT NOT NULL,
+ scopes JSONB NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ expires_at TIMESTAMPTZ NOT NULL,
+ revoked_at TIMESTAMPTZ,
+ last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mcp_oauth_grants_user ON mcp_oauth_grants(user_id);
+CREATE INDEX IF NOT EXISTS mcp_oauth_grants_expiry ON mcp_oauth_grants(expires_at);
+CREATE TABLE IF NOT EXISTS mcp_oauth_sessions (
+ kind TEXT NOT NULL CONSTRAINT mcp_oauth_sessions_kind_check CHECK (kind IN ('code','pkce','access','refresh')),
+ signature TEXT NOT NULL,
+ grant_id TEXT NOT NULL REFERENCES mcp_oauth_grants(id) ON DELETE CASCADE,
+ request JSONB NOT NULL,
+ active BOOLEAN NOT NULL DEFAULT true,
+ expires_at TIMESTAMPTZ NOT NULL,
+ PRIMARY KEY(kind,signature)
+);
+CREATE INDEX IF NOT EXISTS mcp_oauth_sessions_grant ON mcp_oauth_sessions(grant_id);
+CREATE TABLE IF NOT EXISTS mcp_oauth_consents (
+ id TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ session_id TEXT NOT NULL,
+ request_query TEXT NOT NULL,
+ expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mcp_oauth_consents_expiry ON mcp_oauth_consents(expires_at);
+CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ redirect_uris JSONB NOT NULL,
+ enabled BOOLEAN NOT NULL DEFAULT true,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ source TEXT NOT NULL DEFAULT 'database' CONSTRAINT mcp_oauth_clients_source_check CHECK (source IN ('database','metadata_document')),
+ metadata_fetched_at TIMESTAMPTZ,
+ metadata_expires_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS mcp_oauth_activity (
+ id BIGSERIAL PRIMARY KEY,
+ user_id TEXT NOT NULL,
+ client_id TEXT NOT NULL,
+ tool TEXT NOT NULL,
+ allowed BOOLEAN NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS mcp_oauth_activity_time ON mcp_oauth_activity(created_at);
+CREATE TABLE IF NOT EXISTS mcp_patch_requests (
+ id TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL,
+ client_id TEXT NOT NULL,
+ grant_id TEXT NOT NULL,
+ host_id TEXT NOT NULL,
+ package_names JSONB NOT NULL,
+ snapshot JSONB NOT NULL,
+ run_id TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL DEFAULT 'preview' CHECK (state IN ('preview','submitting','submitted','failed')),
+ result JSONB,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ expires_at TIMESTAMPTZ NOT NULL DEFAULT now()+interval '10 minutes',
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS mcp_patch_requests_owner ON mcp_patch_requests(user_id,client_id,created_at);
+CREATE INDEX IF NOT EXISTS mcp_patch_requests_updated ON mcp_patch_requests(updated_at);
+CREATE TABLE IF NOT EXISTS mcp_settings (
+ id SMALLINT PRIMARY KEY DEFAULT 1 CONSTRAINT mcp_settings_single_row CHECK (id = 1),
+ enabled BOOLEAN NOT NULL DEFAULT false,
+ patching_write_enabled BOOLEAN NOT NULL DEFAULT false,
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ updated_by TEXT
+);
+CREATE TABLE IF NOT EXISTS mcp_oauth_audit (
+ id BIGSERIAL PRIMARY KEY,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ user_id TEXT,
+ actor_id TEXT,
+ client_id TEXT,
+ event TEXT NOT NULL,
+ detail TEXT NOT NULL DEFAULT '',
+ ip TEXT
+);
+CREATE INDEX IF NOT EXISTS mcp_oauth_audit_time ON mcp_oauth_audit(created_at);
+
 -- CVE threat map (EE migration 000005)
 CREATE TABLE IF NOT EXISTS vuln_inventories (
     host_id TEXT PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,

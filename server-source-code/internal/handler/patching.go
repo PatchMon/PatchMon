@@ -327,7 +327,14 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 		return nil, false
 	}
 	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
-	if err != nil || run == nil {
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("agent patch run lookup failed", "patch_run_id", patchRunID, "error", err)
+		}
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
+		return nil, false
+	}
+	if run == nil {
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Patch run not found"})
 		return nil, false
 	}
@@ -1681,6 +1688,20 @@ type runOrigin struct {
 	by          *string
 	contextHost string
 	fixed       *fixedRunTiming
+	runID       string
+	review      func(runReview) *runRequestError
+}
+
+type runReview struct {
+	host             *models.Host
+	body             *triggerBody
+	pkgNames         []string
+	opts             *store.CreateRunOpts
+	policyID         *string
+	policySnapshot   []byte
+	policyErr        error
+	scheduleErr      error
+	approvalRequired bool
 }
 
 type fixedRunTiming struct {
@@ -1790,12 +1811,13 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 
 	var policy *db.PatchPolicy
+	var policyErr error
 	var runAt time.Time
 	var schedMeta store.ScheduleMeta
 	if origin.fixed != nil {
 		runAt = time.Now().Add(origin.fixed.delay)
 	} else {
-		policy, _ = h.patchPolicies.ResolveEffectivePolicy(ctx, host.ID)
+		policy, policyErr = h.patchPolicies.ResolveEffectivePolicy(ctx, host.ID)
 		runAt, schedMeta = h.patchPolicies.ComputeRunAtWithMeta(policy, h.resolveOrgTimezone(ctx))
 	}
 	if schedMeta.Err != nil {
@@ -1821,6 +1843,8 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	patchRunID := uuid.New().String()
 	if origin.fixed != nil && origin.fixed.runID != "" {
 		patchRunID = origin.fixed.runID
+	} else if origin.runID != "" {
+		patchRunID = origin.runID
 	}
 	jobID := patchRunJobIDPrefix + patchRunID
 	var scheduledAt *time.Time
@@ -1853,6 +1877,11 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		policySnapshot, _ = json.Marshal(map[string]interface{}{
 			"patch_delay_type": "immediate",
 		})
+	}
+	if origin.review != nil {
+		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != ""}); e != nil {
+			return nil, e
+		}
 	}
 	status := "queued"
 	switch {

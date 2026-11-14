@@ -1100,7 +1100,7 @@ func parseTfaRememberDuration(s string) time.Duration {
 
 // CompleteOidcLogin creates tokens, sets cookies (SameSite=Lax for IdP redirects), and redirects to success.
 // Used by OIDC callback after successful authentication.
-func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
+func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
@@ -1159,12 +1159,12 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 	// via /auth/profile and renders the dashboard directly. Going to /login would force the
 	// Login page to mount first and flash before a second full reload. Relative redirect
 	// avoids ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
-	http.Redirect(w, r, "/?oidc=success", http.StatusFound)
+	http.Redirect(w, r, loginRedirect(returnTo, "/?oidc=success"), http.StatusFound)
 }
 
 // CompleteDiscordLogin creates tokens, sets cookies, and redirects to /?discord=success.
 // Used by Discord OAuth callback after successful authentication.
-func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
+func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
@@ -1214,7 +1214,7 @@ func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Reques
 	// Redirect to root (not /login) so the SPA auth bootstrap validates the fresh cookie
 	// via /auth/profile and renders the dashboard directly. Relative redirect avoids
 	// ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
-	http.Redirect(w, r, "/?discord=success", http.StatusFound)
+	http.Redirect(w, r, loginRedirect(returnTo, "/?discord=success"), http.StatusFound)
 }
 
 // isSecureRequest returns true if the request is over HTTPS (TLS or X-Forwarded-Proto).
@@ -1618,26 +1618,14 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to hash password")
 		return
 	}
-	if err := h.users.UpdatePassword(r.Context(), userID, string(newHash)); err != nil {
+	currentSessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: currentSessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_changed")}
+	if err := h.users.UpdatePasswordRevoking(r.Context(), userID, string(newHash), revoke); err != nil {
+		if h.log != nil {
+			h.log.Error("change password failed", "user_id", userID, "error", err)
+		}
 		Error(w, http.StatusInternalServerError, "Failed to change password")
 		return
-	}
-	// Security baseline: invalidate everything that grants access without
-	// re-entering the new password on another browser.
-	//   * Trusted-device rows → attacker with a trust cookie cannot skip MFA.
-	//   * Other sessions     → attacker with a refresh_token cannot keep a live session.
-	// We keep the caller's own session alive so the UI doesn't log them out
-	// mid-action after a successful password change.
-	if h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("change password revoke trusted devices failed", "user_id", userID, "error", err)
-		}
-	}
-	currentSessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
-	if h.sessions != nil {
-		if err := h.sessions.RevokeAllForUser(r.Context(), userID, currentSessionID); err != nil && h.log != nil {
-			h.log.Error("change password revoke sessions failed", "user_id", userID, "error", err)
-		}
 	}
 	h.terminals.CloseOtherSessions(r.Context(), userID, currentSessionID, TerminalCloseSessionEnded)
 	clearDeviceTrustCookie(w, r)
@@ -1897,7 +1885,8 @@ func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	if err := h.sessions.RevokeAllForUser(r.Context(), userID, currentSessionID); err != nil {
+	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: currentSessionID, MCP: mcpRevocation(r, "sessions_revoked")}
+	if err := h.users.RevokeAccess(r.Context(), userID, revoke); err != nil {
 		if h.log != nil {
 			h.log.Error("revoke all sessions failed", "user_id", userID, "error", err)
 		}

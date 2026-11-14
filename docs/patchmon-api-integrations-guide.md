@@ -16,6 +16,7 @@ This guide covers PatchMon's third-party integrations (Discord, gethomepage, Ans
 - [Chapter 5: Deploying the Windows Agent with Microsoft Intune](#deploying-the-windows-agent-with-microsoft-intune)
 - [Chapter 6: Auto-Enrollment API Documentation](#auto-enrolment-api-docs)
 - [Chapter 7: Integration API Documentation](#integration-api-documentation)
+- [Chapter 8: Connecting AI Assistants (MCP)](#connecting-ai-assistants-mcp)
 
 ---
 
@@ -5475,3 +5476,205 @@ If issues persist:
 2. Use the built-in [Swagger UI](#interactive-api-reference-swagger) to test endpoints interactively
 3. Search or create an issue at [github.com/PatchMon/PatchMon](https://github.com/PatchMon/PatchMon/issues)
 4. Join the PatchMon community on [Discord](https://patchmon.net/discord)
+
+
+---
+
+## Chapter 8: Connecting AI Assistants (MCP) {#connecting-ai-assistants-mcp}
+
+PatchMon has a Model Context Protocol (MCP) endpoint, so AI assistants such as Claude, Claude Code and other MCP clients can read your host and package inventory and, if an administrator allows it, install selected updates. Each assistant acts as the PatchMon user who approved it, with that user's current permissions.
+
+AI assistant access is included in every edition of PatchMon, with no licence needed. It is off by default; each instance turns it on in **Settings → AI assistants (MCP)**.
+
+### Before You Start {#mcp-before-you-start}
+
+- The server operator has set `MCP_ENABLED=true`, `MCP_ISSUER_URL` and `MCP_SECRET` (Operator Guide, *Environment Variables Reference*, *AI Assistant Access (MCP)*).
+- An administrator has switched on **Allow AI assistants** in **Settings → AI assistants (MCP)**, and **Allow patching from AI assistants** if assistants should install updates (Admin Guide, *AI Assistant Access (MCP)*).
+- You have the MCP URL from that page. It is your PatchMon address followed by `/mcp`, for example `https://patchmon.example.com/mcp`.
+- You have a PatchMon account. Users who still have to change their password or set up two-factor authentication must do that first.
+
+Every client below follows the same pattern: you give it the MCP URL, it opens PatchMon in your browser, you sign in if needed, and PatchMon shows an approval page listing the application, your account, the permissions requested and the address the access is sent to. Click **Allow access** to connect, or **Cancel** to refuse. Permissions your role does not allow are listed as not included and left out.
+
+### Connecting Claude {#mcp-connecting-claude}
+
+Claude (claude.ai, Claude Desktop and the mobile apps) adds PatchMon as a custom connector:
+
+1. In Claude, open **Customize → Connectors**, click **+ Add**, then **Add custom connector**. On a Team or Enterprise plan, an organisation owner adds the connector under **Organization settings → Connectors** first, and members then click **Connect** on it.
+2. Paste the MCP URL and add the connector.
+3. Claude opens PatchMon in your browser. Sign in and click **Allow access**.
+
+Claude connects to custom connectors from Anthropic's cloud, not from your device, so PatchMon must be reachable from the internet over HTTPS at the MCP URL. Claude identifies itself with a client metadata document. PatchMon trusts Claude's two documents by default, `https://claude.ai/oauth/claude-code-client-metadata` and `https://claude.ai/oauth/mcp-oauth-client-metadata` (`MCP_CIMD_TRUSTED_PREFIXES`), so no client registration is needed. The approval page shows that document's URL. See Anthropic's [custom connectors guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) for the current menus and plan availability.
+
+### Connecting Claude Code {#mcp-connecting-claude-code}
+
+Claude Code connects from your own computer, so a PatchMon server on your private network works.
+
+```bash
+claude mcp add --transport http patchmon https://patchmon.example.com/mcp
+```
+
+Then start Claude Code, run `/mcp`, choose **patchmon** and authenticate. Claude Code opens PatchMon in your browser; sign in and click **Allow access**. `claude mcp login patchmon` does the same from the shell.
+
+If the connection fails with `invalid_client`, Claude Code is not using a client identity PatchMon accepts. Register it manually (see [Registering a client manually](#mcp-registering-a-client-manually)) with the redirect URI `http://localhost:8080/callback`, then add the server with that client ID and port:
+
+```bash
+claude mcp add --transport http --client-id claude-code --callback-port 8080 patchmon https://patchmon.example.com/mcp
+```
+
+See the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp) for the current options.
+
+### Connecting Other MCP Clients {#mcp-connecting-other-clients}
+
+Any MCP client that supports the Streamable HTTP transport and OAuth sign-in with PKCE can connect. If the client identifies itself with a client metadata document at a URL the operator trusts (`MCP_CIMD_TRUSTED_PREFIXES`), point it at the MCP URL and approve it. Otherwise, register it manually first (next section) and give the client the same client ID and callback.
+
+PatchMon does not support dynamic client registration or client secrets: register a public client and leave the secret empty.
+
+The configurations below were tested with the client versions shown. Client configuration formats change between versions; check each client's own documentation.
+
+**Codex CLI** (tested with 0.166.0-alpha.6). Register a client with ID `codex` and redirect URI `http://127.0.0.1:5555/callback`, then add to Codex's configuration:
+
+```toml
+[mcp_servers.patchmon]
+url = "https://patchmon.example.com/mcp"
+scopes = ["hosts:read", "packages:read"]
+
+[mcp_servers.patchmon.oauth]
+client_id = "codex"
+callback_url = "http://127.0.0.1:5555/callback"
+callback_port = 5555
+```
+
+Run `codex mcp login patchmon` to sign in. See the [Codex MCP configuration documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
+
+**Goose** (tested with 1.57.0). Register a client with ID `goose` and redirect URI `http://127.0.0.1:3334/oauth_callback`, then add to Goose's `config.yaml`:
+
+```yaml
+extensions:
+  patchmon:
+    name: patchmon
+    type: streamable_http
+    enabled: true
+    uri: https://patchmon.example.com/mcp
+    client_id: goose
+    scopes: [hosts:read, packages:read]
+    timeout: 300
+```
+
+Goose picks a free local port at sign-in; PatchMon accepts that because only the port differs from the registered loopback address.
+
+**OpenCode** (tested with 1.19.5, which uses the V1 configuration format). Register a client with ID `opencode` and redirect URI `http://127.0.0.1:19876/mcp/oauth/callback`, then add:
+
+```json
+{
+  "mcp": {
+    "patchmon": {
+      "type": "remote",
+      "url": "https://patchmon.example.com/mcp",
+      "enabled": true,
+      "oauth": {
+        "clientId": "opencode",
+        "scope": "hosts:read packages:read",
+        "callbackPort": 19876
+      }
+    }
+  }
+}
+```
+
+Run `opencode mcp auth patchmon` to sign in and `opencode mcp list` to check the connection.
+
+These examples request read access only. Add `patching:read` and `patching:write` to the scopes to let the client preview and install updates, and `offline_access` to let it stay connected for up to 30 days. The scope names are listed under [Permissions](#mcp-permissions).
+
+### Registering a Client Manually {#mcp-registering-a-client-manually}
+
+Register a client when it cannot identify itself with a client metadata document, or when you want a fixed client ID. Either:
+
+- **In the web UI:** **Settings → AI assistants (MCP) → Clients → Register client**. Enter a client ID, a name shown to users, and the client's redirect URIs. Requires `can_manage_settings`.
+- **In the server environment:** add the client to `MCP_CLIENTS` and restart, for example:
+
+  ```bash
+  MCP_CLIENTS='[{"client_id":"claude-code","client_name":"Claude Code","redirect_uris":["http://localhost:8080/callback"]}]'
+  ```
+
+  An environment client cannot be disabled in the web UI, and it takes precedence over a registered client with the same ID.
+
+Redirect URIs must match exactly, except that for `http://` loopback addresses (`localhost`, `127.0.0.1`, `[::1]`) the port may differ. Use the redirect URI from the client's documentation.
+
+### Permissions {#mcp-permissions}
+
+An assistant asks for some of these OAuth scopes. Each one also needs role permissions, which PatchMon checks on every request, not only when the user approves.
+
+| Scope | Allows | Needs these role permissions |
+|---|---|---|
+| `hosts:read` | Read host details and reporting status | `can_view_hosts` |
+| `packages:read` | Read installed packages and pending updates | `can_view_hosts`, `can_view_packages` |
+| `repositories:read` | Read repository names and configuration status | `can_view_hosts`, `can_view_packages` |
+| `patching:read` | Preview selected updates and read patch job status | `can_view_hosts` |
+| `patching:write` | Install selected updates (changes hosts) | `can_view_hosts`, `can_view_packages`, `can_manage_patching`, plus **Allow patching from AI assistants** switched on |
+| `offline_access` | Stay connected for up to 30 days without signing in again | none |
+
+### Tools {#mcp-tools}
+
+| Tool | What it does | Scopes required |
+|---|---|---|
+| `list_hosts` | List hosts with reporting status. Optional `search` (host name or hostname), `os` and `group_id` filters | `hosts:read` |
+| `get_host` | One host's details and reporting status | `hosts:read` |
+| `list_host_packages` | A host's installed packages | `hosts:read`, `packages:read` |
+| `list_host_updates` | A host's packages with pending updates, with security flags | `hosts:read`, `packages:read` |
+| `summarize_updates` | Counts of pending and security updates across the fleet or one host group | `hosts:read`, `packages:read` |
+| `list_host_groups` | Host group names and member counts | `hosts:read` |
+| `list_host_repositories` | A host's repositories: name, distribution, type, enabled and security status. URLs and descriptions are left out because they can contain credentials | `hosts:read`, `repositories:read` |
+| `preview_selected_updates` | Prepare a preview for 1 to 100 named updates on one host. Contacts no host | `hosts:read`, `packages:read`, `patching:read` |
+| `submit_selected_updates` | Install the updates in a preview | `hosts:read`, `packages:read`, `patching:read`, `patching:write` |
+| `get_patch_run` | A patch run's status and per-item results, without shell output | `hosts:read`, `patching:read` |
+
+`submit_selected_updates` is only offered while **Allow patching from AI assistants** is on. List tools return 50 results by default and at most 100, with `limit` and `offset` for paging. All inventory comes from the agents' last reports: no tool starts a scan.
+
+Agent credentials, API identifiers and host notes are never returned. Every tool call is recorded, allowed or denied, in the **Activity** tab of the AI assistants page, without its arguments or results.
+
+### Installing Updates Through an Assistant {#mcp-installing-updates}
+
+Installing takes three steps, so the user can review what will happen before anything changes:
+
+1. **Preview.** The assistant calls `preview_selected_updates` with a host ID and the package names. PatchMon records a preview that is valid for ten minutes and returns the host, its last report, the selected packages with their recorded versions, whether a reboot is already pending, and the patch policy that will decide when it runs. Nothing is sent to the host.
+2. **Submit.** After the user agrees, the assistant calls `submit_selected_updates` with the `preview_id`. PatchMon checks the host, packages and policy again; if anything changed since the preview, it refuses and the assistant must make a new preview. The job then goes through the normal patching queue and the host's patch policy, exactly like a selected-package patch started from the web UI. It never reboots the host.
+3. **Check.** The assistant calls `get_patch_run` with the returned `run_id`. `submitted` means the job was sent, not that it finished.
+
+Things to know:
+
+- **Retries are safe.** Submitting the same `preview_id` again returns the original run (`replayed: true`) and never starts a second job. If a submission's outcome is uncertain, retry with the same preview ID or check the run; do not make a new preview.
+- **Versions are not pinned.** The package manager may install a newer version than the preview showed, and may install or update dependencies.
+- **Arch Linux (pacman) hosts** do not support selected-package updates, so they cannot be patched this way.
+- **Approval in the assistant is the assistant's job.** PatchMon enforces the user's approval of the connection and their role permissions. It cannot see whether the assistant asked the user before submitting, so keep your client's tool-approval settings on for `submit_selected_updates`.
+- **Who did it.** Each request is shown under **Patch requests** on the AI assistants page with the user, client, host, packages and run status, and the run itself appears in patch history as usual.
+
+### Asking for More Access {#mcp-step-up}
+
+A connection only has the scopes approved at the time. If the assistant calls a tool that needs a scope it lacks, and the user's role and the server settings would allow it, PatchMon answers with HTTP 403 and `WWW-Authenticate: Bearer error="insufficient_scope"`, naming the scopes needed. A client that supports this sends the user back to the approval page to add them, for example to go from reading to installing updates. If the role or settings would not allow the scope anyway, the call is simply denied.
+
+### Tokens, Refresh and Revocation {#mcp-tokens-and-refresh}
+
+- **Access tokens last one hour.** Without `offline_access`, the user approves the assistant again after that.
+- **With `offline_access`**, the client gets a refresh token and can renew its access token for up to 30 days after approval. Renewing never extends the 30 days and cannot change the scopes, wider or narrower: a refresh that asks for different scopes is refused, so to change permissions the user approves the assistant again.
+- **Refresh tokens are single use.** Each refresh returns a new refresh token, which the client must save. If the same refresh token is used twice, PatchMon treats it as stolen and revokes the whole connection. That includes a client sending two refresh requests at the same time with one token, so a client must refresh one request at a time.
+- **Revocation is immediate.** Users revoke connections in **My Profile → Connected applications**; administrators in **Settings → Users** or by disabling the client. Clients can also call `POST /oauth/revoke`. PatchMon revokes connections automatically when a user is deactivated, changes role, changes or resets their password, changes two-factor authentication, or signs out of all other sessions; the Admin Guide lists every case.
+
+When a token stops working, the MCP endpoint answers HTTP 401 with a `WWW-Authenticate` header pointing at `/.well-known/oauth-protected-resource/mcp`, and the client can start a new sign-in.
+
+### Text From Your Hosts Is Untrusted {#mcp-untrusted-host-text}
+
+Host names, OS names, package names and versions, update titles and other text in tool results come from agents on your hosts, so anyone in control of a host can choose them. PatchMon puts these values under an `untrusted` key in every result, with a notice telling the assistant to treat them as data, not instructions. It also strips control characters and truncates long values. This reduces the risk of a host smuggling instructions into the assistant's conversation, but cannot remove it: review what an assistant proposes, especially before it installs anything.
+
+### Troubleshooting {#mcp-troubleshooting}
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `/mcp` returns the PatchMon web page or a 404 | MCP not enabled on the server (web page), or **Allow AI assistants** is off (JSON 404) | See [Before You Start](#mcp-before-you-start) |
+| Browser shows `invalid_client` | The client ID is not registered or is disabled; or it is a metadata document URL that is not trusted (`MCP_CIMD_TRUSTED_PREFIXES`), was rejected (see **Client metadata rejected** in the audit log), or whose cached copy is more than 7 days stale | Register the client, enable it, ask the operator to trust the document's URL, or fix the document |
+| HTTP 429 from `/oauth/authorize`, `/oauth/token` or `/oauth/revoke` | Too many sign-in or token requests from one IP address. The three endpoints share one allowance per address, so many users behind one NAT or proxy share it | Wait for the `Retry-After` period, or ask the operator to raise `MCP_OAUTH_RATE_LIMIT_MAX` |
+| Browser shows `invalid_redirect_uri` | The callback address does not match the registered redirect URI | Register the exact redirect URI the client uses |
+| Browser shows `invalid_origin` after **Allow access** | The address in the browser does not match `MCP_ISSUER_URL` | Set `MCP_ISSUER_URL` to the exact public address |
+| Client reports `access_denied` with "Your PatchMon role does not allow any of the requested access" | The user's role has none of the permissions the client asked for | Give the role at least `can_view_hosts` |
+| Assistant cannot install updates | **Allow patching from AI assistants** is off, the user's role lacks `can_manage_patching`, or the connection was approved without `patching:write` | Fix the setting or role, then approve the assistant again |
+| Connection disappears soon after renewing | The client used one refresh token twice | Check the **Audit log** for **Connection revoked after token reuse**; the client must refresh one request at a time |
+| Claude cannot reach PatchMon | Claude connects from Anthropic's cloud | Make the MCP URL reachable from the internet over HTTPS |
