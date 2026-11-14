@@ -945,6 +945,9 @@ CREATE TABLE IF NOT EXISTS patch_runs (
 CREATE INDEX IF NOT EXISTS patch_runs_batch_status
     ON patch_runs (batch_id, status) WHERE batch_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS patch_runs_validation_run_id
+    ON patch_runs (validation_run_id, created_at DESC, id DESC) WHERE validation_run_id IS NOT NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS patch_runs_one_active_per_host
     ON patch_runs (host_id)
     WHERE status IN ('queued', 'pending_validation', 'running');
