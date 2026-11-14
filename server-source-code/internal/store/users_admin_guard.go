@@ -201,8 +201,9 @@ type OidcLoginProfile struct {
 
 // OidcRoleSyncResult is the user's role and activation as stored under the lock.
 type OidcRoleSyncResult struct {
-	Role     string
-	IsActive bool
+	Role         string
+	IsActive     bool
+	PreviousRole string
 }
 
 // ApplyOidcRoleSync records an SSO login and sets the user's role to role. It
@@ -217,7 +218,7 @@ func (s *UsersStore) ApplyOidcRoleSync(ctx context.Context, id string, p OidcLog
 		if err != nil {
 			return err
 		}
-		stored = OidcRoleSyncResult{Role: b.Role, IsActive: b.IsActive}
+		stored = OidcRoleSyncResult{Role: b.Role, IsActive: b.IsActive, PreviousRole: b.Role}
 		if !b.IsActive {
 			return nil
 		}

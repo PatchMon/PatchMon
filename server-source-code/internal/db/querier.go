@@ -749,6 +749,7 @@ type Querier interface {
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
 	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
+	ListUserIDsByRole(ctx context.Context, role string) ([]string, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
 	ListVolumes(ctx context.Context, arg ListVolumesParams) ([]DockerVolume, error)
 	ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVulnCveInfoRow, error)

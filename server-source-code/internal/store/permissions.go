@@ -98,3 +98,8 @@ func (s *PermissionsStore) CountUsersByRole(ctx context.Context, role string) (i
 	}
 	return int(n), nil
 }
+
+// ListUserIDsByRole returns the IDs of every user with the given role.
+func (s *PermissionsStore) ListUserIDsByRole(ctx context.Context, role string) ([]string, error) {
+	return s.db.DB(ctx).Queries.ListUserIDsByRole(ctx, role)
+}

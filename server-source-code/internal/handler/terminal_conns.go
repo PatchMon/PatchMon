@@ -27,6 +27,9 @@ type terminalConn struct {
 // TerminalCloseAccountChanged is the close reason sent when an admin changes or removes the account.
 const TerminalCloseAccountChanged = "Account changed by an administrator"
 
+// TerminalCloseAccessRemoved is the close reason sent when remote access is removed from the user's role.
+const TerminalCloseAccessRemoved = "Remote access removed from the role"
+
 // TerminalCloseSessionEnded is the close reason sent when the user ends the session that opened the terminal.
 const TerminalCloseSessionEnded = "Session ended"
 

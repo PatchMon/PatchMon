@@ -122,6 +122,30 @@ func (q *Queries) ListRoles(ctx context.Context) ([]RolePermission, error) {
 	return items, nil
 }
 
+const listUserIDsByRole = `-- name: ListUserIDsByRole :many
+SELECT id FROM users WHERE role = $1
+`
+
+func (q *Queries) ListUserIDsByRole(ctx context.Context, role string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUserIDsByRole, role)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertRolePermissions = `-- name: UpsertRolePermissions :one
 INSERT INTO role_permissions (
     id, role, can_view_dashboard, can_view_hosts, can_manage_hosts,

@@ -257,6 +257,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	terminalConns := handler.NewTerminalConns()
 	usersHandler.WithTerminalConns(terminalConns)
 	authHandler.WithTerminalConns(terminalConns)
+	permissionsHandler.WithTerminalConns(terminalConns, log)
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
 	var sshTerminalWSHandler *handler.SshTerminalWSHandler

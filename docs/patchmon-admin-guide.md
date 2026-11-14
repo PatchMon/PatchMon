@@ -4918,6 +4918,8 @@ Web SSH is shipped in PatchMon from 1.4.0 onwards; in 2.0 it is provided under t
 
 Users without `can_use_remote_access` attempting to open the terminal are rejected with HTTP `403 Access denied` during the WebSocket handshake.
 
+Removing `can_use_remote_access` from a role closes every web SSH terminal that users of that role have open. A user whose role changes when they sign in through SSO with role sync on has their open terminals closed too.
+
 The **Terminal** tab on the host detail page is only shown to users whose role has `can_use_remote_access`.
 
 ### Opening a terminal

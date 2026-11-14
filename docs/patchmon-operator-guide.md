@@ -2969,6 +2969,7 @@ On every OIDC login, PatchMon automatically syncs the following from your Identi
 The following is **only synced when `OIDC_SYNC_ROLES=true`:**
 
 - **Role:** based on group membership. When sync is off, roles are managed locally in PatchMon and OIDC login does not change them. You can use OIDC for authentication while still managing roles manually.
+- When a sign-in changes the user's role, any web SSH terminal they already have open is closed.
 
 #### Account Linking
 

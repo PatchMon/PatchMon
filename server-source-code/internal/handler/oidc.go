@@ -558,6 +558,11 @@ func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo 
 		}
 		return "", "/login?error=Account+disabled"
 	}
+	if role != res.PreviousRole && h.auth != nil {
+		if n := h.auth.terminals.CloseUser(r.Context(), user.ID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
+			h.log.Info("closed SSH terminals after SSO role sync changed the role", "user_id", user.ID, "terminals", n)
+		}
+	}
 	return role, ""
 }
 

@@ -10,10 +10,13 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -194,4 +197,92 @@ func TestLogoutWithAnExpiredAccessTokenEndsTheSession(t *testing.T) {
 	if live(b.sessionID) {
 		t.Fatal("live-token sign-out did not revoke the session")
 	}
+}
+
+func TestSsoRoleSyncChangingTheRoleClosesTerminals(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	users := store.NewUsersStore(d)
+	tc := NewTerminalConns()
+	h := &OidcHandler{users: users, auth: (&AuthHandler{}).WithTerminalConns(tc), log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	rec := newCloseRecorder(t)
+	a := hostctx.WithEntry(ctx, &hostctx.Entry{ID: "ctx-a", Host: "a.example"})
+	b := hostctx.WithEntry(ctx, &hostctx.Entry{ID: "ctx-b", Host: "b.example"})
+	info := &oidc.UserInfo{Email: "x@example.com"}
+	sync := func(u *models.User, mapped string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback", nil).WithContext(a)
+		if _, fail := h.syncOidcRole(r, u, info, time.Now(), mapped); fail != "" {
+			t.Fatalf("sync: %s", fail)
+		}
+	}
+
+	u := seedEditUser(t, users, "user")
+	rec.open(tc, a, u.ID, "a")
+	rec.open(tc, b, u.ID, "b")
+	sync(u, "user")
+	rec.expect()
+	stale := *u
+	stale.Role = "admin"
+	sync(&stale, "admin")
+	rec.expect("a:" + TerminalCloseAccountChanged)
+	if n := tc.CloseUser(b, u.ID, "x"); n != 1 {
+		t.Fatalf("terminals left in the other context: %d, want 1", n)
+	}
+	rec.expect("b:x")
+
+	if _, err := d.Exec(ctx, `UPDATE users SET is_active = false WHERE role = 'superadmin'`); err != nil {
+		t.Fatal(err)
+	}
+	last := seedEditUser(t, users, "superadmin")
+	rec.open(tc, a, last.ID, "last")
+	sync(last, "user")
+	rec.expect()
+}
+
+func TestRemovingRemoteAccessFromARoleClosesItsUsersTerminals(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.Open(t)
+	users := store.NewUsersStore(d)
+	perms := store.NewPermissionsStore(d)
+	tc := NewTerminalConns()
+	ph := NewPermissionsHandler(perms).WithTerminalConns(tc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rec := newCloseRecorder(t)
+	a := hostctx.WithEntry(ctx, &hostctx.Entry{ID: "ctx-a", Host: "a.example"})
+	b := hostctx.WithEntry(ctx, &hostctx.Entry{ID: "ctx-b", Host: "b.example"})
+
+	role := "ra_" + uuid.New().String()[:8]
+	other := "rb_" + uuid.New().String()[:8]
+	for _, rl := range []string{role, other} {
+		if err := perms.UpsertRole(ctx, &models.RolePermission{ID: uuid.New().String(), Role: rl, CanViewHosts: true, CanUseRemoteAccess: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u1, u2, o := seedEditUser(t, users, role), seedEditUser(t, users, role), seedEditUser(t, users, other)
+	rec.open(tc, a, u1.ID, "u1")
+	rec.open(tc, a, u2.ID, "u2")
+	rec.open(tc, a, o.ID, "other-role")
+	rec.open(tc, b, u1.ID, "u1-b")
+
+	update := func(body string) {
+		t.Helper()
+		req := roleRequest(http.MethodPut, role, "superadmin", body)
+		w := httptest.NewRecorder()
+		ph.UpdateRole(w, req.WithContext(hostctx.WithEntry(req.Context(), &hostctx.Entry{ID: "ctx-a", Host: "a.example"})))
+		if w.Code != http.StatusOK {
+			t.Fatalf("update role: %d %s", w.Code, w.Body.String())
+		}
+	}
+	update(`{"can_view_hosts":true,"can_use_remote_access":true,"can_view_reports":true}`)
+	rec.expect()
+	update(`{"can_view_hosts":true}`)
+	rec.expect("u1:"+TerminalCloseAccessRemoved, "u2:"+TerminalCloseAccessRemoved)
+	if n := tc.CloseUser(b, u1.ID, "x"); n != 1 {
+		t.Fatalf("terminals left in the other context: %d, want 1", n)
+	}
+	rec.expect("u1-b:x")
+	if n := tc.CloseUser(a, o.ID, "x"); n != 1 {
+		t.Fatalf("other role's terminal: %d, want 1", n)
+	}
+	rec.expect("other-role:x")
 }
