@@ -468,7 +468,7 @@ func TestMCPPatchMaintenanceWindow(t *testing.T) {
 	g.exec(`INSERT INTO patch_policies (id, name, patch_delay_type, delay_minutes, updated_at) VALUES ($1, 'Two hours later', 'delayed', 120, now())`, delayed)
 	g.exec(`INSERT INTO patch_policy_assignments (id, patch_policy_id, target_type, target_id, updated_at) VALUES ($1, $2, 'host', $3, now())`, uuid.NewString(), delayed, g.host)
 	late := g.submit(g.preview())
-	if b := late.Body.String(); !strings.Contains(b, `"isError":true`) || !strings.Contains(b, "after its policy") || !strings.Contains(b, "can_manage_policies") || strings.Contains(b, "run_id") {
+	if b := late.Body.String(); !strings.Contains(b, `"isError":true`) || !strings.Contains(b, "a delay of 120 minutes") || !strings.Contains(b, "Patch policy: Two hours later") || !strings.Contains(b, "read-only") || !strings.Contains(b, "can_manage_policies") || strings.Contains(b, "run_id") {
 		t.Fatalf("a run delayed past the window: %s", b)
 	}
 	var open int

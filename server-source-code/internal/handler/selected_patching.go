@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -67,7 +68,7 @@ func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string
 			return badRunRequest("Host inventory, targets, policy or approval rule changed; preview again")
 		}
 		if deadline != nil && rv.policyRunAt.After(*deadline) {
-			return badRunRequest(w.lateRefusal(rv.policyRunAt))
+			return badRunRequest(w.lateRefusal(rv.policyRunAt, rv.policySnapshot))
 		}
 		return nil
 	})
@@ -238,6 +239,20 @@ func (w *selectedWindow) refusal() string {
 	return "No run was created: this host only allows patching during its policy's maintenance window. " + when + ". A user whose role has the can_manage_policies permission can change the window in Host Policies. Policy: " + w.policyName
 }
 
-func (w *selectedWindow) lateRefusal(runAt time.Time) string {
-	return "No run was created: the host's patch delay would start it at " + runAt.In(w.loc).Format(time.RFC3339) + ", after its policy's maintenance window ends at " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + "). A user whose role has the can_manage_policies permission can change the window or the patch delay in Host Policies. Policy: " + w.policyName
+func (w *selectedWindow) lateRefusal(runAt time.Time, patchPolicy []byte) string {
+	var p struct {
+		Name         string  `json:"name"`
+		DelayType    string  `json:"patch_delay_type"`
+		DelayMinutes *int32  `json:"delay_minutes"`
+		FixedTimeUTC *string `json:"fixed_time_utc"`
+	}
+	_ = json.Unmarshal(patchPolicy, &p)
+	delay := p.DelayType
+	switch {
+	case p.DelayType == "delayed" && p.DelayMinutes != nil:
+		delay = fmt.Sprintf("a delay of %d minutes", *p.DelayMinutes)
+	case p.DelayType == "fixed_time" && p.FixedTimeUTC != nil:
+		delay = "a fixed time of " + *p.FixedTimeUTC + " UTC"
+	}
+	return "No run was created: the host's patch policy sets " + delay + ", which would start the run at " + runAt.In(w.loc).Format(time.RFC3339) + ", after the host policy's maintenance window ends at " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + "). Patch policies are read-only, so the delay cannot be changed there; a user whose role has the can_manage_policies permission can lengthen the window in Host Policies. Patch policy: " + p.Name + ". Host policy: " + w.policyName
 }
