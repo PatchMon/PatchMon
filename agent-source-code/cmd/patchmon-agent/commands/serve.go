@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -765,28 +764,6 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				if wsConn != nil {
 					handleSSHProxyDisconnect(m, wsConn)
 				}
-			case "rdp_proxy":
-				logger.WithField("session_id", logutil.Sanitize(m.rdpProxySessionID)).Info("Handling RDP proxy connection request")
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleRDPProxy(m, wsConn)
-				}
-			case "rdp_proxy_input":
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleRDPProxyInput(m, wsConn)
-				}
-			case "rdp_proxy_disconnect":
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleRDPProxyDisconnect(m, wsConn)
-				}
 			}
 		}
 	}
@@ -1495,11 +1472,6 @@ type wsMsg struct {
 	sshProxyData       string // SSH input data
 	rebootID           string
 	rebootDelaySeconds int
-	// RDP proxy fields
-	rdpProxySessionID string // Unique session ID for RDP proxy
-	rdpProxyHost      string // RDP target host (default localhost)
-	rdpProxyPort      int    // RDP target port (default 3389)
-	rdpProxyData      string // RDP input data (base64)
 }
 
 // Input validation patterns for WebSocket message fields
@@ -1834,10 +1806,8 @@ func dispatchWSMessage(out chan<- wsMsg, m wsMsg) {
 func wsLoop(out chan<- wsMsg) {
 	backoff := time.Second
 	for {
-		// connectOnce resets backoff to 1s on successful dial so a long-lived
-		// agent that drops its WS (e.g. Windows bouncing TermService/firewall
-		// when RDP settings change) reconnects fast instead of waiting out the
-		// escalated backoff from its prior drops.
+		// connectOnce resets backoff to 1s on a successful dial so a long-lived
+		// agent reconnects fast instead of waiting out the escalated backoff.
 		connected, err := connectOnce(out, &backoff)
 		if err != nil {
 			logger.WithError(err).Warn("ws disconnected; retrying")
@@ -1936,7 +1906,6 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		globalWsConnMu.Lock()
 		globalWsConn = nil
 		globalWsConnMu.Unlock()
-		closeRDPProxySessionsForConn(conn)
 		statusSetConnected(false)
 	}()
 
@@ -2332,76 +2301,6 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			dispatchWSMessage(out, wsMsg{
 				kind:              "ssh_proxy_disconnect",
 				sshProxySessionID: payload.SessionID,
-			})
-		case "rdp_proxy":
-			if !cfgManager.IsIntegrationEnabled("rdp-proxy-enabled") {
-				logger.Warn("RDP proxy requested but not enabled in config.yml")
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					// Resolve the config path per-OS so Windows hosts see
-					// C:\ProgramData\PatchMon\config.yml, not the Linux path.
-					errorMsg := "RDP proxy is not enabled.\n\n" +
-						"To enable RDP proxy, edit the file " + cfgManager.GetConfigFile() + " and add:\n\n" +
-						"integrations:\n" +
-						"    rdp-proxy-enabled: true\n\n" +
-						"Note: This cannot be pushed from the server and requires manual configuration for security."
-					sendRDPProxyError(wsConn, payload.SessionID, errorMsg)
-				}
-				continue
-			}
-			if payload.SessionID == "" {
-				logger.Warn("rdp_proxy request missing session_id")
-				continue
-			}
-			rdpHost := payload.Host
-			if rdpHost == "" {
-				rdpHost = "localhost"
-			}
-			if err := validateSSHProxyHost(rdpHost); err != nil {
-				logger.WithError(err).WithField("host", logutil.Sanitize(payload.Host)).Warn("Invalid RDP proxy host")
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					sendRDPProxyError(wsConn, payload.SessionID, fmt.Sprintf("Invalid host: %v", err))
-				}
-				continue
-			}
-			port := payload.Port
-			if port < 1 || port > 65535 {
-				port = 3389
-			}
-			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-				"session_id": payload.SessionID,
-				"host":       rdpHost,
-				"port":       port,
-			})).Info("rdp_proxy received")
-			dispatchWSMessage(out, wsMsg{
-				kind:              "rdp_proxy",
-				rdpProxySessionID: payload.SessionID,
-				rdpProxyHost:      rdpHost,
-				rdpProxyPort:      port,
-			})
-		case "rdp_proxy_input":
-			if payload.SessionID == "" {
-				logger.Warn("rdp_proxy_input missing session_id")
-				continue
-			}
-			dispatchWSMessage(out, wsMsg{
-				kind:              "rdp_proxy_input",
-				rdpProxySessionID: payload.SessionID,
-				rdpProxyData:      payload.Data,
-			})
-		case "rdp_proxy_disconnect":
-			if payload.SessionID == "" {
-				logger.Warn("rdp_proxy_disconnect missing session_id")
-				continue
-			}
-			dispatchWSMessage(out, wsMsg{
-				kind:              "rdp_proxy_disconnect",
-				rdpProxySessionID: payload.SessionID,
 			})
 		default:
 			if payload.Type != "" && payload.Type != "connected" {
@@ -4099,231 +3998,4 @@ func handleSSHProxyDisconnect(m wsMsg, conn *websocket.Conn) {
 
 	// Send closed message
 	sendSSHProxyClosed(conn, m.sshProxySessionID)
-}
-
-// RDP proxy session management (raw TCP stream to localhost:3389)
-type rdpProxySession struct {
-	// tcp is read without mu so a close never waits behind a blocked Write.
-	tcp       atomic.Pointer[net.Conn]
-	conn      *websocket.Conn
-	sessionID string
-	mu        sync.Mutex
-}
-
-func (ps *rdpProxySession) tcpConnection() net.Conn {
-	if c := ps.tcp.Load(); c != nil {
-		return *c
-	}
-	return nil
-}
-
-var rdpProxySessions = make(map[string]*rdpProxySession)
-var rdpProxySessionsMu sync.RWMutex
-
-func sendRDPProxyMessage(conn *websocket.Conn, msgType string, sessionID string, data interface{}) {
-	msg := map[string]interface{}{
-		"type":       msgType,
-		"session_id": sessionID,
-	}
-	if data != nil {
-		msg["data"] = data
-	}
-	if msgType == "rdp_proxy_error" {
-		if errMsg, ok := data.(string); ok {
-			msg["message"] = errMsg
-		}
-	}
-	msgJSON, err := json.Marshal(msg)
-	if err != nil {
-		logger.WithError(err).Error("Failed to marshal RDP proxy message")
-		return
-	}
-	if err := writeWebSocketTextMessage(conn, msgJSON); err != nil {
-		logger.WithError(err).Error("Failed to send RDP proxy message")
-	}
-}
-
-func sendRDPProxyError(conn *websocket.Conn, sessionID string, message string) {
-	sendRDPProxyMessage(conn, "rdp_proxy_error", sessionID, message)
-}
-
-func sendRDPProxyData(conn *websocket.Conn, sessionID string, data string) {
-	sendRDPProxyMessage(conn, "rdp_proxy_data", sessionID, data)
-}
-
-func sendRDPProxyConnected(conn *websocket.Conn, sessionID string) {
-	sendRDPProxyMessage(conn, "rdp_proxy_connected", sessionID, nil)
-}
-
-func sendRDPProxyClosed(conn *websocket.Conn, sessionID string) {
-	sendRDPProxyMessage(conn, "rdp_proxy_closed", sessionID, nil)
-}
-
-func handleRDPProxy(m wsMsg, conn *websocket.Conn) {
-	sessionID := m.rdpProxySessionID
-	host := m.rdpProxyHost
-	if host == "" {
-		host = "localhost"
-	}
-	port := m.rdpProxyPort
-	if port <= 0 {
-		port = 3389
-	}
-
-	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-		"session_id": sessionID,
-		"host":       host,
-		"port":       port,
-	})).Info("Establishing RDP proxy connection")
-
-	// Registered synchronously, before the dial goroutine, so an rdp_proxy_disconnect
-	// processed right after this message is not lost.
-	proxySession := &rdpProxySession{
-		conn:      conn,
-		sessionID: sessionID,
-	}
-	rdpProxySessionsMu.Lock()
-	rdpProxySessions[sessionID] = proxySession
-	rdpProxySessionsMu.Unlock()
-
-	go dialRDPProxy(proxySession, host, port)
-}
-
-func dialRDPProxy(proxySession *rdpProxySession, host string, port int) {
-	sessionID := proxySession.sessionID
-	conn := proxySession.conn
-	// Dial localhost:3389. Kept at 8s so the server's 12s handshake budget has
-	// room for the WebSocket round trip; a slow-to-accept TermService still gets
-	// through, and an actually-closed port fails fast with a specific error
-	// (rdp_port_unreachable) instead of a generic agent-timeout.
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	tcpConn, err := net.DialTimeout("tcp", address, 8*time.Second)
-	if err != nil {
-		rdpProxySessionsMu.Lock()
-		if rdpProxySessions[sessionID] == proxySession {
-			delete(rdpProxySessions, sessionID)
-		}
-		rdpProxySessionsMu.Unlock()
-		logger.WithError(err).Error("Failed to connect to RDP server")
-		sendRDPProxyError(conn, sessionID, fmt.Sprintf("Failed to connect: %v", err))
-		return
-	}
-
-	rdpProxySessionsMu.Lock()
-	if rdpProxySessions[sessionID] != proxySession {
-		rdpProxySessionsMu.Unlock()
-		_ = tcpConn.Close()
-		logger.WithField("session_id", logutil.Sanitize(sessionID)).Info("RDP proxy session cancelled before it connected")
-		return
-	}
-	proxySession.tcp.Store(&tcpConn)
-	rdpProxySessionsMu.Unlock()
-
-	sendRDPProxyConnected(conn, sessionID)
-
-	// Forward TCP -> WebSocket (base64)
-	go func() {
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := tcpConn.Read(buf)
-			if n > 0 {
-				sendRDPProxyData(conn, sessionID, base64.StdEncoding.EncodeToString(buf[:n]))
-			}
-			if err != nil {
-				if err != io.EOF {
-					logger.WithError(err).Debug("RDP proxy TCP read error")
-				}
-				break
-			}
-		}
-		handleRDPProxyDisconnect(wsMsg{rdpProxySessionID: sessionID}, conn)
-	}()
-
-	// Wait for disconnect
-	go func() {
-		// Keep session alive until explicitly disconnected
-		rdpProxySessionsMu.RLock()
-		_, exists := rdpProxySessions[sessionID]
-		rdpProxySessionsMu.RUnlock()
-		for exists {
-			time.Sleep(1 * time.Second)
-			rdpProxySessionsMu.RLock()
-			_, exists = rdpProxySessions[sessionID]
-			rdpProxySessionsMu.RUnlock()
-		}
-	}()
-}
-
-func handleRDPProxyInput(m wsMsg, _ *websocket.Conn) {
-	rdpProxySessionsMu.RLock()
-	proxySession, exists := rdpProxySessions[m.rdpProxySessionID]
-	rdpProxySessionsMu.RUnlock()
-
-	if !exists {
-		logger.WithField("session_id", logutil.Sanitize(m.rdpProxySessionID)).Warn("RDP proxy session not found for input")
-		return
-	}
-
-	decoded, err := base64.StdEncoding.DecodeString(m.rdpProxyData)
-	if err != nil {
-		logger.WithError(err).Warn("Failed to decode RDP proxy input")
-		return
-	}
-
-	proxySession.mu.Lock()
-	defer proxySession.mu.Unlock()
-
-	if tcpConn := proxySession.tcpConnection(); tcpConn != nil {
-		if _, err := tcpConn.Write(decoded); err != nil {
-			logger.WithError(err).Error("Failed to write to RDP TCP connection")
-		}
-	}
-}
-
-func handleRDPProxyDisconnect(m wsMsg, conn *websocket.Conn) {
-	sessionID := m.rdpProxySessionID
-
-	rdpProxySessionsMu.Lock()
-	proxySession, exists := rdpProxySessions[sessionID]
-	if exists {
-		delete(rdpProxySessions, sessionID)
-	}
-	rdpProxySessionsMu.Unlock()
-
-	if !exists {
-		logger.WithField("session_id", logutil.Sanitize(sessionID)).Debug("RDP proxy session already closed")
-		return
-	}
-
-	logger.WithField("session_id", logutil.Sanitize(sessionID)).Info("Closing RDP proxy session")
-
-	if tcpConn := proxySession.tcpConnection(); tcpConn != nil {
-		if err := tcpConn.Close(); err != nil {
-			logger.WithError(err).Warn("Failed to close RDP proxy TCP connection")
-		}
-	}
-
-	sendRDPProxyClosed(conn, sessionID)
-}
-
-// closeRDPProxySessionsForConn closes every RDP session bound to a WebSocket
-// that has gone away; their data can no longer reach the server.
-func closeRDPProxySessionsForConn(conn *websocket.Conn) {
-	rdpProxySessionsMu.Lock()
-	var stale []*rdpProxySession
-	for id, ps := range rdpProxySessions {
-		if ps.conn == conn {
-			stale = append(stale, ps)
-			delete(rdpProxySessions, id)
-		}
-	}
-	rdpProxySessionsMu.Unlock()
-	for _, ps := range stale {
-		if tcpConn := ps.tcpConnection(); tcpConn != nil {
-			_ = tcpConn.Close()
-		}
-	}
-	if len(stale) > 0 {
-		logger.WithField("sessions", len(stale)).Info("Closed RDP proxy sessions after WebSocket disconnect")
-	}
 }

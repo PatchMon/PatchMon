@@ -126,7 +126,6 @@ integrations:
     openscap_enabled: true
     docker_bench_enabled: false
   ssh-proxy-enabled: false
-  rdp-proxy-enabled: false
 ```
 
 | Field | Description |
@@ -191,7 +190,7 @@ The `serve` command is how the agent is intended to run in production. It:
 - **Syncs configuration** (report interval, integration status) from the server on startup
 - Streams **Docker container events** in real-time when Docker integration is enabled
 - Handles **auto-updates** with SHA256 binary integrity verification
-- Supports **SSH proxy** and **RDP proxy** sessions when enabled in config
+- Supports **SSH proxy** sessions when enabled in config
 
 ### Service Management
 
@@ -249,15 +248,6 @@ Enables browser-based SSH sessions through the agent. Must be enabled manually i
 ```yaml
 integrations:
   ssh-proxy-enabled: true
-```
-
-### RDP Proxy
-
-Enables browser-based RDP sessions through the agent (relaying traffic via the `guacd` sidecar on the server). Must be enabled manually in `config.yml`.
-
-```yaml
-integrations:
-  rdp-proxy-enabled: true
 ```
 
 ## Agent Updates

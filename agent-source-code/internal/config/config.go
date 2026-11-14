@@ -82,7 +82,6 @@ var AvailableIntegrations = []string{
 	"docker",
 	"compliance",
 	"ssh-proxy-enabled",
-	"rdp-proxy-enabled",
 	// Future: "proxmox", "kubernetes", etc.
 }
 
@@ -516,6 +515,7 @@ func (m *Manager) saveConfigLocked() error {
 		m.config.Integrations = make(map[string]interface{})
 	}
 	m.ensureComplianceNestedLocked()
+	delete(m.config.Integrations, "rdp-proxy-enabled")
 	for _, integrationName := range AvailableIntegrations {
 		if _, exists := m.config.Integrations[integrationName]; !exists {
 			switch integrationName {
@@ -524,8 +524,6 @@ func (m *Manager) saveConfigLocked() error {
 					"enabled": "on-demand", "openscap_enabled": true, "docker_bench_enabled": false,
 				}
 			case "ssh-proxy-enabled":
-				m.config.Integrations[integrationName] = false
-			case "rdp-proxy-enabled":
 				m.config.Integrations[integrationName] = false
 			default:
 				m.config.Integrations[integrationName] = false
