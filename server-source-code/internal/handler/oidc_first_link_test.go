@@ -338,6 +338,93 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 		}
 	})
 
+	t.Run("an admin unlink lets the next SSO sign-in relink once within 24 hours", func(t *testing.T) {
+		f := newFirstLinkFixture(t)
+		hash := hardeningHash()
+		u := &models.User{Username: "moved", Email: "moved@corp.test", Role: "user", IsActive: true, PasswordHash: &hash}
+		if err := f.users.CreateOidcUser(f.ctx, u, "old-idp-sub", testIssuer, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.d.Exec(f.ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, u.ID, hash); err != nil {
+			t.Fatal(err)
+		}
+		until, err := f.users.ClearOidcLinkRevoking(f.ctx, u.ID, store.AccessRevocation{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Until(until); d < 23*time.Hour || d > 25*time.Hour {
+			t.Fatalf("allowance ends in %v, want about 24h", d)
+		}
+		got, failURL, cookie := f.signIn("new-idp-sub", "moved@corp.test")
+		if got == nil || got.ID != u.ID || failURL != "" || cookie != nil {
+			t.Fatalf("relink within the allowance: %v %q %v", got, failURL, cookie)
+		}
+		after := f.reload(u)
+		if after.OidcSub == nil || *after.OidcSub != "new-idp-sub" {
+			t.Fatalf("not relinked: %v", after.OidcSub)
+		}
+		var left string
+		if err := f.d.RawQueryRow(f.ctx, `SELECT coalesce(oidc_relink_allowed_until::text, '')||'|'||coalesce(oidc_relink_email, '') FROM users WHERE id = $1`, u.ID).Scan(&left); err != nil || left != "|" {
+			t.Fatalf("allowance not consumed: %q %v", left, err)
+		}
+		if got := f.auditCounts(`count(*) FILTER (WHERE event = 'oidc_relink_allowance_used')::text`, "1"); got != "1" {
+			t.Errorf("relink audit rows: %s", got)
+		}
+
+		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, u.ID, store.AccessRevocation{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.d.Exec(f.ctx, `UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = $1`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, failURL, cookie := f.signIn("third-sub", "moved@corp.test"); got == nil || failURL != oidcConfirmLinkPath || cookie == nil {
+			t.Fatalf("expired allowance should fall back to confirmation: %v %q", got, failURL)
+		}
+		if f.reload(u).OidcSub != nil {
+			t.Fatal("linked with an expired allowance")
+		}
+	})
+
+	t.Run("the allowance does not follow an email change", func(t *testing.T) {
+		f := newFirstLinkFixture(t)
+		hash := hardeningHash()
+		u := &models.User{Username: "renamer", Email: "renamer@corp.test", Role: "user", IsActive: true, PasswordHash: &hash}
+		if err := f.users.CreateOidcUser(f.ctx, u, "renamer-sub", testIssuer, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.d.Exec(f.ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, u.ID, hash); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, u.ID, store.AccessRevocation{}); err != nil {
+			t.Fatal(err)
+		}
+		if rec := putProfile(&AuthHandler{users: f.users, cfg: &config.Config{}}, u.ID, map[string]any{"email": "victim@corp.test"}); rec.Code != http.StatusOK {
+			t.Fatalf("profile email change: %d %s", rec.Code, rec.Body.String())
+		}
+		if got, failURL, _ := f.signIn("victim-sub", "victim@corp.test"); got == nil || failURL != oidcConfirmLinkPath {
+			t.Fatalf("a changed email must not use the allowance: %v %q", got, failURL)
+		}
+		if f.reload(u).OidcSub != nil {
+			t.Fatal("victim's identity linked to the renamed account")
+		}
+	})
+
+	t.Run("confirming with the password clears an allowance", func(t *testing.T) {
+		f := newFirstLinkFixture(t)
+		u := f.create("both", "both@corp.test", true, false, true)
+		if _, err := f.d.Exec(f.ctx, `UPDATE users SET oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') - interval '1 minute', oidc_relink_email = email WHERE id = $1`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		_, _, cookie := f.signIn("both-sub", "both@corp.test")
+		if rec := f.call(http.MethodPost, cookie, map[string]string{"password": hardeningPassword}); rec.Code != http.StatusOK {
+			t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
+		}
+		var left string
+		if err := f.d.RawQueryRow(f.ctx, `SELECT coalesce(oidc_relink_allowed_until::text, '') FROM users WHERE id = $1`, u.ID).Scan(&left); err != nil || left != "" {
+			t.Fatalf("allowance left after linking: %q %v", left, err)
+		}
+	})
+
 	t.Run("accounts without their own credential, linked accounts and new emails are unchanged", func(t *testing.T) {
 		f := newFirstLinkFixture(t)
 		nocred := f.create("nocred", "nocred@corp.test", false, false, true)

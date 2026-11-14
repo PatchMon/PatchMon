@@ -114,16 +114,20 @@ RETURNING *;
 
 -- name: UpdateUserOidcLink :exec
 UPDATE users SET
-    oidc_sub = $1, oidc_provider = $2, avatar_url = $3, updated_at = NOW()
+    oidc_sub = $1, oidc_provider = $2, avatar_url = $3,
+    oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
 WHERE id = $4;
 
 -- name: UpdateUserOidcProvider :exec
 UPDATE users SET oidc_provider = $1, updated_at = NOW()
 WHERE id = $2;
 
--- name: ClearUserOidcLink :exec
-UPDATE users SET oidc_sub = NULL, oidc_provider = NULL, updated_at = NOW()
-WHERE id = $1;
+-- name: ClearUserOidcLinkAllowRelink :one
+UPDATE users SET oidc_sub = NULL, oidc_provider = NULL,
+    oidc_relink_allowed_until = (NOW() AT TIME ZONE 'UTC') + make_interval(secs => sqlc.arg(allow_seconds)::int),
+    oidc_relink_email = email, updated_at = NOW()
+WHERE id = sqlc.arg(id)
+RETURNING oidc_relink_allowed_until;
 
 -- name: UpdateUserOidcProfile :exec
 UPDATE users SET
@@ -215,5 +219,14 @@ WHERE id = sqlc.arg(id) AND tfa_backup_codes = sqlc.arg(old_codes)::TEXT;
 
 -- name: LinkUserOidcIfUnlinked :execrows
 UPDATE users SET
-    oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url), updated_at = NOW()
+    oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url),
+    oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
 WHERE id = $4 AND oidc_sub IS NULL;
+
+-- name: LinkUserOidcByRelinkAllowance :execrows
+UPDATE users SET
+    oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url),
+    oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
+WHERE id = $4 AND oidc_sub IS NULL
+  AND oidc_relink_allowed_until > (NOW() AT TIME ZONE 'UTC')
+  AND LOWER(email) = LOWER(oidc_relink_email);

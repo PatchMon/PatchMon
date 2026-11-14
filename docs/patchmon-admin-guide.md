@@ -5480,11 +5480,12 @@ When a user signs in with OIDC / SSO, PatchMon binds their account to that ident
 1. Click the **Edit** (pencil) icon on the user's row.
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm.
 
-Their next SSO login links the account to the new identity, keeping their role and settings, provided the identity provider sends a verified email address that matches the account. If the account has a PatchMon password or two-factor authentication, that sign-in first shows a **Connect your SSO sign-in** page where the user confirms the account is theirs once with its password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
+Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time, with a verified email address that matches the account, links the account to the new identity straight away, keeping their role and settings, without asking for the account's PatchMon password. The window is used up by that sign-in. It does not move with the account: if the account's email address is changed after the unlink, the window no longer applies. Once it has expired, the account behaves like any other: if it has a PatchMon password or two-factor authentication, the next SSO sign-in shows the **Connect your SSO sign-in** page and the user confirms once with the password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
 
 - You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. This is stricter than editing, because unlinking and then changing the email address would hand an SSO-only account to someone else.
 - Unlinking signs the user out everywhere: their sessions and remembered devices end, their AI assistant (MCP) connections are revoked and any open SSH terminals close.
-- Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`).
+- Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`, with the end of the 24-hour window as `relink_allowed_until`). The sign-in that uses the window is recorded as `oidc_relink_allowance_used`.
+- During the window, whoever signs in with SSO using the account's email address gets the account, so unlink only when you are ready for the user to sign in, and ask them to do it straight away.
 - If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped, so whoever next signs in with that address claims the account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
 
 ---

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
@@ -82,9 +83,16 @@ func (s *UsersStore) DisableTfaRevoking(ctx context.Context, userID string, a Ac
 	})
 }
 
-// ClearOidcLinkRevoking removes a user's OIDC subject binding plus a revocation in one transaction.
-func (s *UsersStore) ClearOidcLinkRevoking(ctx context.Context, userID string, a AccessRevocation) error {
-	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
-		return q.ClearUserOidcLink(ctx, userID)
+// OidcRelinkAllowance is how long, after an admin unlink, the next verified SSO sign-in with the account's email links without the owner's confirmation.
+const OidcRelinkAllowance = 24 * time.Hour
+
+// ClearOidcLinkRevoking removes a user's OIDC subject binding, grants the one-time relink allowance and applies a revocation, in one transaction.
+func (s *UsersStore) ClearOidcLinkRevoking(ctx context.Context, userID string, a AccessRevocation) (time.Time, error) {
+	var until time.Time
+	err := s.revoking(ctx, userID, a, func(q *db.Queries) error {
+		ts, err := q.ClearUserOidcLinkAllowRelink(ctx, db.ClearUserOidcLinkAllowRelinkParams{ID: userID, AllowSeconds: int32(OidcRelinkAllowance / time.Second)})
+		until = ts.Time
+		return err
 	})
+	return until, err
 }

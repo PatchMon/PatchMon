@@ -708,6 +708,15 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
 		if hasOwnCredential(user) {
+			if linked, err := h.users.LinkOidcByRelinkAllowance(ctx, user.ID, userInfo.Sub, userInfo.Issuer, strPtr(userInfo.Picture)); err == nil && linked {
+				if h.log != nil {
+					h.log.Info("oidc identity linked with the relink allowance from an admin unlink", "user_id", user.ID, "issuer", userInfo.Issuer)
+				}
+				h.auditRelinkUsed(ctx, user, userInfo)
+				sub, issuer := userInfo.Sub, userInfo.Issuer
+				user.OidcSub, user.OidcProvider = &sub, &issuer
+				return user, ""
+			}
 			if h.log != nil {
 				h.log.Info("oidc email match needs the account owner to confirm the link",
 					"user_id", user.ID, "sub", userInfo.Sub, "issuer", userInfo.Issuer)
