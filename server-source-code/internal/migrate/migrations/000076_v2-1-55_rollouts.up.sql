@@ -15,7 +15,7 @@ ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS package_versions JSONB;
 CREATE UNIQUE INDEX IF NOT EXISTS patch_runs_one_per_rollout_host
     ON patch_runs (host_id, (policy_snapshot ->> 'rollout_id'))
     WHERE policy_snapshot ->> 'source' = 'policy' AND policy_snapshot ->> 'rollout_id' IS NOT NULL AND validation_run_id IS NULL
-      AND status NOT IN ('failed', 'timed_out', 'cancelled', 'skipped');
+      AND status NOT IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected');
 
 INSERT INTO alert_config (id, alert_type, is_enabled, default_severity, auto_assign_enabled, notification_enabled, cleanup_resolved_only, category, created_at, updated_at)
 VALUES (gen_random_uuid()::TEXT, 'rollout_halted', true, 'error', false, true, true, 'patching', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)

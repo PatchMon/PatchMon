@@ -1218,3 +1218,38 @@ func TestADisconnectedRunWaitsForAReportAfterTheReconnect(t *testing.T) {
 		t.Errorf("a report from before the reconnect does not count: %s", status)
 	}
 }
+
+func TestResumeRetriesAHostWhoseAgentDisconnected(t *testing.T) {
+	for name, halt := range map[string]func(f *fixture, sweep func(time.Time, bool)){
+		"after the disconnect failure": func(f *fixture, sweep func(time.Time, bool)) {
+			f.exec(`UPDATE hosts SET last_full_report_at = LOCALTIMESTAMP WHERE id = 'a'`)
+			sweep(window.Add(time.Minute), true)
+		},
+		"after the disconnect timeout": func(f *fixture, sweep func(time.Time, bool)) {
+			sweep(window.Add(policysched.DefaultRingWait+time.Minute), false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, sweep := disconnectedRollout(t, "a")
+			f.finishRuns("agent_disconnected", "a")
+			halt(f, sweep)
+			id, status, _, reason := f.rollout("nightly")
+			if status != policysched.RolloutHalted {
+				t.Fatalf("halt: %s %q", status, reason)
+			}
+			if err := store.NewPoliciesStore(f.d).ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if st, _ := f.ringHost(id, "a"); st != policysched.RingHostPending {
+				t.Fatalf("one resume resets the host: %s", st)
+			}
+			sweep(nextDay, true)
+			if runs := f.take(); len(runs) != 1 || runs[0].HostID != "a" {
+				t.Fatalf("the retry run is created: %+v", runs)
+			}
+			if n := f.count(`SELECT count(*) FROM patch_runs WHERE host_id = 'a'`); n != 2 {
+				t.Errorf("the retry run is stored beside the disconnected one: %d runs", n)
+			}
+		})
+	}
+}
