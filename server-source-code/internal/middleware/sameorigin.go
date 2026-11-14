@@ -33,8 +33,16 @@ func changesState(method string) bool {
 	return true
 }
 
+// SameOrigin reports whether the request's Origin, else Referer, is the app's own origin, as RequireSameOrigin checks.
+func SameOrigin(r *http.Request) bool {
+	return sameOrigin(r)
+}
+
 func sameOrigin(r *http.Request) bool {
 	source := r.Header.Get("Origin")
+	if source == "null" && r.Header.Get("Sec-Fetch-Site") == "same-origin" {
+		return true
+	}
 	if source == "" {
 		source = r.Header.Get("Referer")
 		if source == "" {
