@@ -444,6 +444,13 @@ func (s *DockerBenchScanner) getSectionFromID(ruleID string, currentSection stri
 
 // EnsureInstalled pre-pulls the Docker Bench image if Docker is available
 func (s *DockerBenchScanner) EnsureInstalled() error {
+	ops := privilegedOps()
+	if ops == nil {
+		if err := checkLocal(&privileged.Request{Op: privileged.OpDockerBench}); err != nil {
+			return err
+		}
+	}
+
 	// Re-check availability
 	s.checkAvailability()
 
@@ -456,11 +463,8 @@ func (s *DockerBenchScanner) EnsureInstalled() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	if ops := privilegedOps(); ops != nil {
+	if ops != nil {
 		_, err := ops.DockerBench(ctx, true)
-		return err
-	}
-	if err := checkLocal(&privileged.Request{Op: privileged.OpDockerBench}); err != nil {
 		return err
 	}
 

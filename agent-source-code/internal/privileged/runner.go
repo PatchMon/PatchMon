@@ -114,6 +114,9 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 	}
 	defer func() { _ = conn.Close() }()
 	if err := WriteRequest(conn, req); err != nil {
+		if remote := earlyExit(conn); remote != nil {
+			return nil, remote
+		}
 		return nil, fmt.Errorf("sending %s to the privileged helper: %w", req.Op, err)
 	}
 	stop := context.AfterFunc(ctx, func() {
@@ -153,6 +156,20 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 			return ev.Result, nil
 		}
 	}
+}
+
+// earlyExit returns the refusal a helper sent before closing on a request it never read, or nil.
+func earlyExit(conn net.Conn) *RemoteError {
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	line, err := readLine(bufio.NewReader(conn), maxEventLineLen)
+	if err != nil {
+		return nil
+	}
+	var ev Event
+	if json.Unmarshal(line, &ev) != nil || ev.T != EventExit || ev.Code == 0 {
+		return nil
+	}
+	return &RemoteError{Code: ev.Code, Msg: ev.Error}
 }
 
 func readLine(br *bufio.Reader, limit int) ([]byte, error) {
