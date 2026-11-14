@@ -302,16 +302,19 @@ func TestUsersUpdateRefusesLosingTheLastAdministrator(t *testing.T) {
 	a := mk("superadmin")
 	b := mk("superadmin")
 	h := &UsersHandler{users: f.users, sessions: store.NewSessionsStore(f.db), permissions: store.NewPermissionsStore(f.db)}
-	patch := func(callerID, targetID string, body string) *httptest.ResponseRecorder {
+	patchAs := func(callerID, callerRole, targetID string, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/auth/admin/users/"+targetID, strings.NewReader(body))
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("userId", targetID)
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, callerID)
-		c = context.WithValue(c, middleware.UserRoleKey, "superadmin")
+		c = context.WithValue(c, middleware.UserRoleKey, callerRole)
 		rec := httptest.NewRecorder()
 		h.Update(rec, req.WithContext(c))
 		return rec
+	}
+	patch := func(callerID, targetID string, body string) *httptest.ResponseRecorder {
+		return patchAs(callerID, "superadmin", targetID, body)
 	}
 	if rec := patch(a.ID, a.ID, `{"is_active":false}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("self-deactivation: %d, want 400", rec.Code)
@@ -319,8 +322,17 @@ func TestUsersUpdateRefusesLosingTheLastAdministrator(t *testing.T) {
 	if rec := patch(a.ID, b.ID, `{"is_active":false}`); rec.Code != http.StatusOK {
 		t.Fatalf("deactivate other superadmin: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := patch(b.ID, a.ID, `{"is_active":false}`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("deactivate last active superadmin: %d, want 400", rec.Code)
+	if rec := patch(b.ID, a.ID, `{"is_active":false}`); rec.Code != http.StatusConflict {
+		t.Fatalf("deactivated caller: %d, want 409", rec.Code)
+	}
+	rec := httptest.NewRecorder()
+	NewPermissionsHandler(store.NewPermissionsStore(f.db)).UpdateRole(rec, roleRequest(http.MethodPut, "la_ops", "superadmin", allPermsJSON))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create role: %d", rec.Code)
+	}
+	c := mk("la_ops")
+	if rec := patchAs(c.ID, "la_ops", a.ID, `{"is_active":false}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("deactivate last active superadmin: %d %s, want 400", rec.Code, rec.Body.String())
 	}
 	got, err := f.users.GetByID(ctx, a.ID)
 	if err != nil || !got.IsActive {

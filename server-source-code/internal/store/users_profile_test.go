@@ -20,7 +20,7 @@ func TestUpdateProfileWritesOnlyProfileColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := "First"
-	if err := s.UpdateProfile(ctx, u.ID, u.Username+"x", "new-"+u.Email, &first, nil); err != nil {
+	if err := s.UpdateProfile(ctx, u.ID, ProfileChanges{Username: strp(u.Username + "x"), Email: strp("new-" + u.Email), SetFirstName: true, FirstName: &first, SetLastName: true}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.GetByID(ctx, u.ID)
@@ -43,7 +43,7 @@ func TestUpdateProfileRefusesOidcLinkedUser(t *testing.T) {
 	if _, err := d.Exec(ctx, `UPDATE users SET oidc_sub = $2 WHERE id = $1`, u.ID, "sub-"+u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdateProfile(ctx, u.ID, "changed"+u.Username, u.Email, nil, nil); !errors.Is(err, ErrProfileManagedByOidc) {
+	if err := s.UpdateProfile(ctx, u.ID, ProfileChanges{Username: strp("changed" + u.Username)}); !errors.Is(err, ErrProfileManagedByOidc) {
 		t.Fatalf("err = %v, want ErrProfileManagedByOidc", err)
 	}
 	got, err := s.GetByID(ctx, u.ID)
@@ -57,7 +57,7 @@ func TestUpdateProfileRefusesOidcLinkedUser(t *testing.T) {
 
 func TestUpdateProfileMissingUser(t *testing.T) {
 	s := NewUsersStore(pgtest.Open(t))
-	if err := s.UpdateProfile(context.Background(), uuid.New().String(), "nobody", "nobody@example.com", nil, nil); !errors.Is(err, ErrUserNotFound) {
+	if err := s.UpdateProfile(context.Background(), uuid.New().String(), ProfileChanges{Username: strp("nobody")}); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("err = %v, want ErrUserNotFound", err)
 	}
 }

@@ -250,27 +250,6 @@ func userParams(u *models.User) db.CreateUserParams {
 	}
 }
 
-// Update updates a user.
-func (s *UsersStore) Update(ctx context.Context, u *models.User) error {
-	return s.db.DB(ctx).Queries.UpdateUser(ctx, updateUserParams(u))
-}
-
-func updateUserParams(u *models.User) db.UpdateUserParams {
-	u.UpdatedAt = time.Now()
-	return db.UpdateUserParams{
-		Username:        u.Username,
-		Email:           u.Email,
-		Role:            u.Role,
-		IsActive:        u.IsActive,
-		UpdatedAt:       pgtime.From(u.UpdatedAt),
-		FirstName:       u.FirstName,
-		LastName:        u.LastName,
-		ThemePreference: u.ThemePreference,
-		ColorTheme:      u.ColorTheme,
-		ID:              u.ID,
-	}
-}
-
 // UpdatePassword updates a user's password hash.
 func (s *UsersStore) UpdatePassword(ctx context.Context, userID, hash string) error {
 	d := s.db.DB(ctx)
@@ -503,14 +482,27 @@ var (
 	ErrUserNotFound = errors.New("user not found")
 )
 
-// UpdateProfile writes only the self-editable profile columns, leaving role and is_active untouched.
-func (s *UsersStore) UpdateProfile(ctx context.Context, userID, username, email string, firstName, lastName *string) error {
+// ProfileChanges holds the self-service profile columns to write; nil
+// Username or Email and unset name flags leave the stored value.
+type ProfileChanges struct {
+	Username     *string
+	Email        *string
+	SetFirstName bool
+	FirstName    *string
+	SetLastName  bool
+	LastName     *string
+}
+
+// UpdateProfile writes only the profile columns present in ch, leaving role and is_active untouched.
+func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch ProfileChanges) error {
 	n, err := s.db.DB(ctx).Queries.UpdateUserProfile(ctx, db.UpdateUserProfileParams{
-		Username:  username,
-		Email:     email,
-		FirstName: firstName,
-		LastName:  lastName,
-		ID:        userID,
+		Username:     ch.Username,
+		Email:        ch.Email,
+		SetFirstName: ch.SetFirstName,
+		FirstName:    ch.FirstName,
+		SetLastName:  ch.SetLastName,
+		LastName:     ch.LastName,
+		ID:           userID,
 	})
 	if err != nil {
 		return err

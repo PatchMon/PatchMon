@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -81,6 +82,12 @@ type AdminEditExpect struct {
 	IsActive bool
 }
 
+// CallerExpect is the acting user and the role their request was authorised with.
+type CallerExpect struct {
+	ID   string
+	Role string
+}
+
 // AdminUserChanges holds the columns an admin edit sets; nil fields are left as stored.
 type AdminUserChanges struct {
 	Username  *string
@@ -92,18 +99,16 @@ type AdminUserChanges struct {
 }
 
 // ApplyAdminEdit writes only the columns in ch to a locked row, returning
-// ErrUserChanged if its role or activation no longer match expect, and
-// ErrLastSuperadmin or ErrLastAdmin if it removes the last active administrator.
-func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect AdminEditExpect, ch AdminUserChanges) (before, after *models.User, err error) {
+// ErrUserChanged if the target no longer matches expect or the caller is no
+// longer active with caller.Role, and ErrLastSuperadmin or ErrLastAdmin if it
+// removes the last active administrator.
+func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect AdminEditExpect, caller CallerExpect, ch AdminUserChanges) (before, after *models.User, err error) {
 	var b, a db.User
 	err = s.inAdminTx(ctx, func(q *db.Queries) error {
 		var err error
-		b, err = q.GetUserByIDForUpdate(ctx, id)
+		b, err = lockExpected(ctx, q, id, expect, caller)
 		if err != nil {
 			return err
-		}
-		if b.Role != expect.Role || b.IsActive != expect.IsActive {
-			return ErrUserChanged
 		}
 		a, err = q.UpdateUserAdminFields(ctx, db.UpdateUserAdminFieldsParams{
 			Username:  ch.Username,
@@ -148,11 +153,11 @@ func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect Admin
 	return &bm, &am, nil
 }
 
-// DeleteKeepingAdmin deletes a user, refusing with ErrLastSuperadmin or
-// ErrLastAdmin under the same lock as ApplyAdminEdit.
-func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string) error {
+// DeleteKeepingAdmin deletes a user, refusing with ErrUserChanged, ErrLastSuperadmin
+// or ErrLastAdmin under the same lock and checks as ApplyAdminEdit.
+func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect AdminEditExpect, caller CallerExpect) error {
 	return s.inAdminTx(ctx, func(q *db.Queries) error {
-		target, err := q.GetUserByID(ctx, id)
+		target, err := lockExpected(ctx, q, id, expect, caller)
 		if err != nil {
 			return err
 		}
@@ -184,6 +189,27 @@ func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string) error {
 		}
 		return q.DeleteUser(ctx, id)
 	})
+}
+
+func lockExpected(ctx context.Context, q *db.Queries, id string, expect AdminEditExpect, caller CallerExpect) (db.User, error) {
+	target, err := q.GetUserByIDForUpdate(ctx, id)
+	if err != nil {
+		return db.User{}, err
+	}
+	if target.Role != expect.Role || target.IsActive != expect.IsActive {
+		return db.User{}, ErrUserChanged
+	}
+	c, err := q.GetUserRoleForShare(ctx, caller.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.User{}, ErrUserChanged
+	}
+	if err != nil {
+		return db.User{}, err
+	}
+	if !c.IsActive || c.Role != caller.Role {
+		return db.User{}, ErrUserChanged
+	}
+	return target, nil
 }
 
 func isAdminRole(role string) bool {

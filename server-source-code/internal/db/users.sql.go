@@ -646,6 +646,22 @@ func (q *Queries) GetUserByUsernameOrEmail(ctx context.Context, lower string) (U
 	return i, err
 }
 
+const getUserRoleForShare = `-- name: GetUserRoleForShare :one
+SELECT role, is_active FROM users WHERE id = $1 FOR SHARE
+`
+
+type GetUserRoleForShareRow struct {
+	Role     string `json:"role"`
+	IsActive bool   `json:"is_active"`
+}
+
+func (q *Queries) GetUserRoleForShare(ctx context.Context, id string) (GetUserRoleForShareRow, error) {
+	row := q.db.QueryRow(ctx, getUserRoleForShare, id)
+	var i GetUserRoleForShareRow
+	err := row.Scan(&i.Role, &i.IsActive)
+	return i, err
+}
+
 const listActiveUsers = `-- name: ListActiveUsers :many
 SELECT id, username, email, password_hash, role, is_active, last_login, created_at, updated_at, tfa_backup_codes, tfa_enabled, tfa_secret, first_name, last_name, theme_preference, color_theme, ui_preferences, oidc_sub, oidc_provider, avatar_url, discord_id, discord_username, discord_avatar, discord_linked_at, newsletter_subscribed, newsletter_subscribed_at, tfa_enrolment_required, password_change_required, previous_password_hash FROM users WHERE is_active = true ORDER BY username
 `
@@ -864,43 +880,6 @@ type UpdateTfaSecretParams struct {
 
 func (q *Queries) UpdateTfaSecret(ctx context.Context, arg UpdateTfaSecretParams) error {
 	_, err := q.db.Exec(ctx, updateTfaSecret, arg.TfaSecret, arg.ID)
-	return err
-}
-
-const updateUser = `-- name: UpdateUser :exec
-UPDATE users SET
-    username = $1, email = $2, role = $3, is_active = $4,
-    updated_at = $5, first_name = $6, last_name = $7,
-    theme_preference = $8, color_theme = $9
-WHERE id = $10
-`
-
-type UpdateUserParams struct {
-	Username        string           `json:"username"`
-	Email           string           `json:"email"`
-	Role            string           `json:"role"`
-	IsActive        bool             `json:"is_active"`
-	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
-	FirstName       *string          `json:"first_name"`
-	LastName        *string          `json:"last_name"`
-	ThemePreference *string          `json:"theme_preference"`
-	ColorTheme      *string          `json:"color_theme"`
-	ID              string           `json:"id"`
-}
-
-func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) error {
-	_, err := q.db.Exec(ctx, updateUser,
-		arg.Username,
-		arg.Email,
-		arg.Role,
-		arg.IsActive,
-		arg.UpdatedAt,
-		arg.FirstName,
-		arg.LastName,
-		arg.ThemePreference,
-		arg.ColorTheme,
-		arg.ID,
-	)
 	return err
 }
 
@@ -1159,25 +1138,31 @@ func (q *Queries) UpdateUserPreferences(ctx context.Context, arg UpdateUserPrefe
 
 const updateUserProfile = `-- name: UpdateUserProfile :execrows
 UPDATE users SET
-    username = $1, email = $2,
-    first_name = $3, last_name = $4,
+    username = COALESCE($1::text, username),
+    email = COALESCE($2::text, email),
+    first_name = CASE WHEN $3::boolean THEN $4::text ELSE first_name END,
+    last_name = CASE WHEN $5::boolean THEN $6::text ELSE last_name END,
     updated_at = NOW()
-WHERE id = $5 AND oidc_sub IS NULL AND oidc_provider IS NULL
+WHERE id = $7 AND oidc_sub IS NULL AND oidc_provider IS NULL
 `
 
 type UpdateUserProfileParams struct {
-	Username  string  `json:"username"`
-	Email     string  `json:"email"`
-	FirstName *string `json:"first_name"`
-	LastName  *string `json:"last_name"`
-	ID        string  `json:"id"`
+	Username     *string `json:"username"`
+	Email        *string `json:"email"`
+	SetFirstName bool    `json:"set_first_name"`
+	FirstName    *string `json:"first_name"`
+	SetLastName  bool    `json:"set_last_name"`
+	LastName     *string `json:"last_name"`
+	ID           string  `json:"id"`
 }
 
 func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateUserProfile,
 		arg.Username,
 		arg.Email,
+		arg.SetFirstName,
 		arg.FirstName,
+		arg.SetLastName,
 		arg.LastName,
 		arg.ID,
 	)

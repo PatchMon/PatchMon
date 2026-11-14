@@ -293,13 +293,21 @@ func TestUserManagementRespectsRoleCoverage(t *testing.T) {
 	viewer := mk("um_viewer_user", "um_viewer")
 	viewerForDelete := mk("um_viewer_user2", "um_viewer")
 
+	callers := map[string]string{}
+	callerFor := func(role string) string {
+		if id, ok := callers[role]; ok {
+			return id
+		}
+		callers[role] = mk("um_caller_"+role, role)
+		return callers[role]
+	}
 	call := func(h http.HandlerFunc, method, userID, callerRole, body string) int {
 		req := httptest.NewRequest(method, "/auth/admin/users/"+userID, strings.NewReader(body))
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("userId", userID)
 		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		ctx = context.WithValue(ctx, middleware.UserRoleKey, callerRole)
-		ctx = context.WithValue(ctx, middleware.UserIDKey, "someone-else")
+		ctx = context.WithValue(ctx, middleware.UserIDKey, callerFor(callerRole))
 		rec := httptest.NewRecorder()
 		h(rec, req.WithContext(ctx))
 		return rec.Code

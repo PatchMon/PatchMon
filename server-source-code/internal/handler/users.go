@@ -347,7 +347,10 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	before, after, err := h.users.ApplyAdminEdit(r.Context(), userID, store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive}, ch)
+	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	before, after, err := h.users.ApplyAdminEdit(r.Context(), userID,
+		store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive},
+		store.CallerExpect{ID: callerID, Role: callerRole}, ch)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrUserChanged):
@@ -443,8 +446,12 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.users.DeleteKeepingAdmin(r.Context(), userID); err != nil {
+	if err := h.users.DeleteKeepingAdmin(r.Context(), userID,
+		store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive},
+		store.CallerExpect{ID: currentUserID, Role: callerRole}); err != nil {
 		switch {
+		case errors.Is(err, store.ErrUserChanged):
+			Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
 		case errors.Is(err, store.ErrLastSuperadmin):
 			Error(w, http.StatusBadRequest, "Cannot delete the last superadmin user")
 		case errors.Is(err, store.ErrLastAdmin):

@@ -43,25 +43,25 @@ type adminEditCall struct {
 	body map[string]any
 }
 
-func putAdminEdit(t *testing.T, h *UsersHandler, targetID, callerRole, body string) adminEditCall {
+func callAdmin(t *testing.T, fn http.HandlerFunc, method string, caller *models.User, targetID, body string) adminEditCall {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/users/"+targetID, strings.NewReader(body))
+	req := httptest.NewRequest(method, "/api/v1/users/"+targetID, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("userId", targetID)
 	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
-	ctx = context.WithValue(ctx, middleware.UserIDKey, "caller-"+uuid.New().String())
-	ctx = context.WithValue(ctx, middleware.UserRoleKey, callerRole)
+	ctx = context.WithValue(ctx, middleware.UserIDKey, caller.ID)
+	ctx = context.WithValue(ctx, middleware.UserRoleKey, caller.Role)
 	rec := httptest.NewRecorder()
-	h.Update(rec, req.WithContext(ctx))
+	fn(rec, req.WithContext(ctx))
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return adminEditCall{code: rec.Code, body: out}
 }
 
-func seedEditTarget(t *testing.T, users *store.UsersStore) *models.User {
+func seedEditUser(t *testing.T, users *store.UsersStore, role string) *models.User {
 	t.Helper()
-	u := &models.User{Username: "ae" + uuid.New().String()[:12], Email: uuid.New().String()[:12] + "@ex.test", Role: "user", IsActive: true}
+	u := &models.User{Username: "ae" + uuid.New().String()[:12], Email: uuid.New().String()[:12] + "@ex.test", Role: role, IsActive: true}
 	if err := users.Create(context.Background(), u); err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +79,13 @@ func TestAdminUserUpdateRefusesTargetChangedAfterAuthorisation(t *testing.T) {
 	for _, change := range []string{`role = 'admin'`, `is_active = false`} {
 		perms := &hookProvider{d: d, at: 1}
 		h, users := newAdminEditHandler(d, d, perms)
-		target := seedEditTarget(t, users)
+		target := seedEditUser(t, users, "user")
 		perms.hook = func() {
 			if _, err := d.Exec(ctx, `UPDATE users SET `+change+` WHERE id = $1`, target.ID); err != nil {
 				t.Error(err)
 			}
 		}
-		got := putAdminEdit(t, h, target.ID, "admin", `{"username":"`+target.Username+`x"}`)
+		got := callAdmin(t, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+target.Username+`x"}`)
 		if got.code != http.StatusConflict || got.body["error"] != "User was changed by someone else; reload and try again" {
 			t.Fatalf("%s: %d %v, want 409 user changed", change, got.code, got.body)
 		}
@@ -104,15 +104,15 @@ func TestAdminUserUpdateMapsUniqueViolationTo409(t *testing.T) {
 	d := pgtest.Open(t)
 	usersProv := &hookProvider{d: d, at: 3}
 	h, users := newAdminEditHandler(d, usersProv, d)
-	target := seedEditTarget(t, users)
-	other := seedEditTarget(t, users)
+	target := seedEditUser(t, users, "user")
+	other := seedEditUser(t, users, "user")
 	wanted := "ae-taken-" + uuid.New().String()[:8]
 	usersProv.hook = func() {
 		if _, err := d.Exec(ctx, `UPDATE users SET username = $2 WHERE id = $1`, other.ID, wanted); err != nil {
 			t.Error(err)
 		}
 	}
-	got := putAdminEdit(t, h, target.ID, "admin", `{"username":"`+wanted+`"}`)
+	got := callAdmin(t, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+wanted+`"}`)
 	if got.code != http.StatusConflict || got.body["error"] != "Username or email already exists" {
 		t.Fatalf("%d %v, want 409 username taken", got.code, got.body)
 	}
@@ -126,14 +126,14 @@ func TestAdminUserUpdateRespondsWithStoredRow(t *testing.T) {
 	d := pgtest.Open(t)
 	perms := &hookProvider{d: d, at: 1}
 	h, users := newAdminEditHandler(d, d, perms)
-	target := seedEditTarget(t, users)
+	target := seedEditUser(t, users, "user")
 	perms.hook = func() {
 		if _, err := d.Exec(ctx, `UPDATE users SET first_name = 'Concurrent', theme_preference = 'light' WHERE id = $1`, target.ID); err != nil {
 			t.Error(err)
 		}
 	}
 	name := target.Username + "x"
-	got := putAdminEdit(t, h, target.ID, "admin", `{"username":"`+name+`"}`)
+	got := callAdmin(t, h.Update, http.MethodPut, seedEditUser(t, users, "admin"), target.ID, `{"username":"`+name+`"}`)
 	if got.code != http.StatusOK {
 		t.Fatalf("%d %v", got.code, got.body)
 	}
@@ -147,5 +147,58 @@ func TestAdminUserUpdateRespondsWithStoredRow(t *testing.T) {
 	}
 	if stored.Username != name || stored.FirstName == nil || *stored.FirstName != "Concurrent" || stored.ThemePreference == nil || *stored.ThemePreference != "light" {
 		t.Fatalf("stored = %+v", stored)
+	}
+}
+
+func TestAdminUserDeleteRefusesTargetChangedAfterAuthorisation(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.Open(t)
+	for _, change := range []string{`role = 'superadmin'`, `is_active = false`} {
+		perms := &hookProvider{d: d, at: 1}
+		h, users := newAdminEditHandler(d, d, perms)
+		caller := seedEditUser(t, users, "admin")
+		target := seedEditUser(t, users, "user")
+		perms.hook = func() {
+			if _, err := d.Exec(ctx, `UPDATE users SET `+change+` WHERE id = $1`, target.ID); err != nil {
+				t.Error(err)
+			}
+		}
+		got := callAdmin(t, h.Delete, http.MethodDelete, caller, target.ID, "")
+		if got.code != http.StatusConflict || got.body["error"] != "User was changed by someone else; reload and try again" {
+			t.Fatalf("%s: %d %v, want 409 user changed", change, got.code, got.body)
+		}
+		if _, err := users.GetByID(ctx, target.ID); err != nil {
+			t.Fatalf("%s: refused delete removed the user: %v", change, err)
+		}
+	}
+}
+
+func TestAdminUserEditAndDeleteRefuseCallerChangedAfterAuthorisation(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.Open(t)
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		for _, change := range []string{`role = 'user'`, `is_active = false`} {
+			perms := &hookProvider{d: d, at: 1}
+			h, users := newAdminEditHandler(d, d, perms)
+			caller := seedEditUser(t, users, "admin")
+			target := seedEditUser(t, users, "user")
+			perms.hook = func() {
+				if _, err := d.Exec(ctx, `UPDATE users SET `+change+` WHERE id = $1`, caller.ID); err != nil {
+					t.Error(err)
+				}
+			}
+			fn, body := h.Update, `{"username":"`+target.Username+`x"}`
+			if method == http.MethodDelete {
+				fn, body = h.Delete, ""
+			}
+			got := callAdmin(t, fn, method, caller, target.ID, body)
+			if got.code != http.StatusConflict || got.body["error"] != "User was changed by someone else; reload and try again" {
+				t.Fatalf("%s %s: %d %v, want 409 user changed", method, change, got.code, got.body)
+			}
+			stored, err := users.GetByID(ctx, target.ID)
+			if err != nil || stored.Username != target.Username {
+				t.Fatalf("%s %s: refused request changed the target: %+v %v", method, change, stored, err)
+			}
+		}
 	}
 }

@@ -1427,52 +1427,42 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	username := extractStr("username")
-	email := extractStr("email")
-	firstName := extractName("first_name", "firstName")
-	lastName := extractName("last_name", "lastName")
-	u := *user
-	if username != nil {
-		if len(*username) < 3 {
-			Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
-			return
-		}
-		u.Username = *username
+	ch := store.ProfileChanges{Username: extractStr("username"), Email: extractStr("email")}
+	if ch.Username != nil && len(*ch.Username) < 3 {
+		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
+		return
 	}
-	if email != nil {
-		lower := strings.ToLower(*email)
+	if ch.Email != nil {
+		lower := strings.ToLower(*ch.Email)
 		if lower == "" {
 			Error(w, http.StatusBadRequest, "Valid email is required")
 			return
 		}
-		u.Email = lower
+		ch.Email = &lower
 	}
-	// firstName/lastName: extractName returns nil if key present but empty (clear), or key not present (no change)
-	if _, hasFirst := req["first_name"]; hasFirst {
-		u.FirstName = firstName
-	} else if _, hasFirst := req["firstName"]; hasFirst {
-		u.FirstName = firstName
+	_, hasFirst := req["first_name"]
+	_, hasFirstCamel := req["firstName"]
+	if hasFirst || hasFirstCamel {
+		ch.SetFirstName, ch.FirstName = true, extractName("first_name", "firstName")
 	}
-	if _, hasLast := req["last_name"]; hasLast {
-		u.LastName = lastName
-	} else if _, hasLast := req["lastName"]; hasLast {
-		u.LastName = lastName
+	_, hasLast := req["last_name"]
+	_, hasLastCamel := req["lastName"]
+	if hasLast || hasLastCamel {
+		ch.SetLastName, ch.LastName = true, extractName("last_name", "lastName")
 	}
-	// Check username/email uniqueness excluding current user
-	checkUsername := u.Username
-	checkEmail := u.Email
-	if username != nil {
-		checkUsername = *username
+	checkUsername, checkEmail := user.Username, user.Email
+	if ch.Username != nil {
+		checkUsername = *ch.Username
 	}
-	if email != nil {
-		checkEmail = strings.ToLower(*email)
+	if ch.Email != nil {
+		checkEmail = *ch.Email
 	}
 	exists, _ := h.users.ExistsByUsernameOrEmail(r.Context(), checkUsername, checkEmail, userID)
 	if exists {
 		Error(w, http.StatusConflict, "Username or email already exists")
 		return
 	}
-	if err := h.users.UpdateProfile(r.Context(), userID, u.Username, u.Email, u.FirstName, u.LastName); err != nil {
+	if err := h.users.UpdateProfile(r.Context(), userID, ch); err != nil {
 		if errors.Is(err, store.ErrProfileManagedByOidc) {
 			Error(w, http.StatusForbidden, "Profile information is managed by your OIDC provider and cannot be modified here")
 			return
@@ -1484,10 +1474,9 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to update profile")
 		return
 	}
-	// Fetch fresh user for response
 	updated, _ := h.users.GetByID(r.Context(), userID)
 	if updated == nil {
-		updated = &u
+		updated = user
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Profile updated successfully",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -167,4 +168,105 @@ func TestUpdateProfileParallelRacesAdminDeactivate(t *testing.T) {
 	if clobbered.Load() != 0 {
 		t.Fatalf("%d of %d rounds lost the admin deactivation", clobbered.Load(), rounds)
 	}
+}
+
+func TestUpdateProfileWritesOnlySentKeys(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.Open(t)
+	users := store.NewUsersStore(d)
+	h := &AuthHandler{users: users}
+	u := mkProfileUser(t, users, "user")
+	if _, err := d.Exec(ctx, `UPDATE users SET first_name = 'F', last_name = 'L' WHERE id = $1`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		body        map[string]any
+		first, last *string
+	}{
+		{map[string]any{"username": u.Username + "x"}, strPtr("F"), strPtr("L")},
+		{map[string]any{"first_name": ""}, nil, strPtr("L")},
+		{map[string]any{"firstName": "Camel", "lastName": nil}, strPtr("Camel"), nil},
+		{map[string]any{"last_name": "  Spaced  "}, strPtr("Camel"), strPtr("Spaced")},
+	}
+	for i, c := range cases {
+		if rec := putProfile(h, u.ID, c.body); rec.Code != http.StatusOK {
+			t.Fatalf("case %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+		got, err := users.GetByID(ctx, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameStr(got.FirstName, c.first) || !sameStr(got.LastName, c.last) || got.Email != u.Email || got.Username != u.Username+"x" {
+			t.Fatalf("case %d: username=%q email=%q first=%v last=%v", i, got.Username, got.Email, got.FirstName, got.LastName)
+		}
+	}
+}
+
+func TestUpdateProfileRacingAdminEditOverlappingColumns(t *testing.T) {
+	ctx := context.Background()
+	d := openProfileRaceDB(t)
+	users := store.NewUsersStore(d)
+	h := &AuthHandler{users: users}
+	admin := mkProfileUser(t, users, "admin")
+	adminEdit := func(id string, ch store.AdminUserChanges) error {
+		for {
+			cur, err := users.GetByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			_, _, err = users.ApplyAdminEdit(ctx, id, store.AdminEditExpect{Role: cur.Role, IsActive: cur.IsActive}, store.CallerExpect{ID: admin.ID, Role: admin.Role}, ch)
+			if !errors.Is(err, store.ErrUserChanged) {
+				return err
+			}
+		}
+	}
+	for round := 0; round < 50; round++ {
+		for _, adminSetsEmail := range []bool{true, false} {
+			u := mkProfileUser(t, users, "user")
+			adminEmail, selfEmail := "admin-"+u.Email, "self-"+u.Email
+			adminFirst, selfFirst := "AdminFirst", "SelfFirst"
+			var wg sync.WaitGroup
+			var adminErr error
+			var rec *httptest.ResponseRecorder
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				if adminSetsEmail {
+					adminErr = adminEdit(u.ID, store.AdminUserChanges{Email: &adminEmail})
+				} else {
+					adminErr = adminEdit(u.ID, store.AdminUserChanges{FirstName: &adminFirst})
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				if adminSetsEmail {
+					rec = putProfile(h, u.ID, map[string]any{"first_name": selfFirst})
+				} else {
+					rec = putProfile(h, u.ID, map[string]any{"email": selfEmail})
+				}
+			}()
+			wg.Wait()
+			if adminErr != nil || rec.Code != http.StatusOK {
+				t.Fatalf("admin err=%v profile=%d %s", adminErr, rec.Code, rec.Body.String())
+			}
+			got, err := users.GetByID(ctx, u.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEmail, wantFirst := adminEmail, selfFirst
+			if !adminSetsEmail {
+				wantEmail, wantFirst = selfEmail, adminFirst
+			}
+			if got.Email != wantEmail || got.FirstName == nil || *got.FirstName != wantFirst {
+				t.Fatalf("round %d adminSetsEmail=%v: email=%q first_name=%v, want %q %q", round, adminSetsEmail, got.Email, got.FirstName, wantEmail, wantFirst)
+			}
+		}
+	}
+}
+
+func sameStr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
