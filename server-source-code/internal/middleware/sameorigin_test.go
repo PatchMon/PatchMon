@@ -77,3 +77,26 @@ func TestRequireSameOriginAcceptsAListedOriginBehindAHostRewritingProxy(t *testi
 		t.Errorf("wildcard CORS_ORIGIN let another origin through: %d", rec.Code)
 	}
 }
+
+func TestRequireSameOriginRefusesASiblingContext(t *testing.T) {
+	t.Parallel()
+	perContext := func(r *http.Request) (string, bool) {
+		return EffectiveOrigin(r, forwardedHost(r)), forwardedHost(r) != ""
+	}
+	h := CORS("https://default.example.com", perContext)(RequireSameOrigin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })))
+	for origin, want := range map[string]int{
+		"https://a.example.com": http.StatusNoContent,
+		"https://b.example.com": http.StatusForbidden,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+		req.Host = "127.0.0.1:3000"
+		req.Header.Set("X-Forwarded-Host", "a.example.com")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("context a.example.com, origin %s: got %d, want %d", origin, rec.Code, want)
+		}
+	}
+}
