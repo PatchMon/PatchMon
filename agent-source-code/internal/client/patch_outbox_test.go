@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,8 +51,7 @@ func TestPatchResultSurvivesClientRestart(t *testing.T) {
 			if strings.Contains(string(data), "test-api-key") {
 				t.Fatal("credential in receipt")
 			}
-			info, _ := os.Stat(files[0])
-			if info.Mode().Perm()&0077 != 0 {
+			if info, _ := os.Stat(files[0]); runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 				t.Fatal("receipt is not private")
 			}
 			fresh := newTestClient(t, srv.URL)
