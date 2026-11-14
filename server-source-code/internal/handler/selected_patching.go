@@ -10,6 +10,7 @@ import (
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -18,7 +19,7 @@ var errPreviewOnly = &runRequestError{Status: http.StatusOK}
 // PreviewSelectedPatch runs the same checks as the UI trigger, including the host's approval rule, and creates nothing.
 func (h *PatchingHandler) PreviewSelectedPatch(ctx context.Context, hostID string, names []string) (map[string]interface{}, error) {
 	var plan map[string]interface{}
-	_, e := h.selectedRun(ctx, hostID, names, "", func(rv runReview) *runRequestError {
+	_, e := h.selectedRun(ctx, hostID, names, "", nil, func(rv runReview) *runRequestError {
 		p, e := h.selectedPlan(ctx, rv, names)
 		if e != nil {
 			return e
@@ -26,10 +27,15 @@ func (h *PatchingHandler) PreviewSelectedPatch(ctx context.Context, hostID strin
 		plan = p
 		return errPreviewOnly
 	})
-	if e == errPreviewOnly {
-		return plan, nil
+	if e != errPreviewOnly {
+		return nil, selectedError(e)
 	}
-	return nil, selectedError(e)
+	w, err := h.maintenanceWindow(ctx, hostID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	plan["maintenance_window"] = w.view()
+	return plan, nil
 }
 
 // SubmitSelectedPatch creates the run through createRun, refusing when the host no longer matches snapshot.
@@ -38,7 +44,21 @@ func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string
 	if !isValidPatchUUID(runID) || len(snapshot) == 0 {
 		return nil, errors.New("invalid patch submission")
 	}
-	out, e := h.selectedRun(ctx, hostID, names, runID, func(rv runReview) *runRequestError {
+	if !isValidPatchUUID(hostID) {
+		return nil, selectedError(badRunRequest("Valid host_id is required"))
+	}
+	w, err := h.maintenanceWindow(ctx, hostID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if w.restricted && !w.open {
+		return nil, errors.New(w.refusal())
+	}
+	var deadline *time.Time
+	if w.restricted {
+		deadline = &w.end
+	}
+	out, e := h.selectedRun(ctx, hostID, names, runID, deadline, func(rv runReview) *runRequestError {
 		plan, e := h.selectedPlan(ctx, rv, names)
 		if e != nil {
 			return e
@@ -52,12 +72,13 @@ func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string
 		return nil, selectedError(e)
 	}
 	result := map[string]interface{}{
-		"patch_run_id":     out.PatchRunID,
-		"job_id":           out.JobID,
-		"run_at":           out.RunAt.UTC().Format(time.RFC3339),
-		"status":           out.Status,
-		"queued":           !out.PendingApproval,
-		"pending_approval": out.PendingApproval,
+		"patch_run_id":       out.PatchRunID,
+		"job_id":             out.JobID,
+		"run_at":             out.RunAt.UTC().Format(time.RFC3339),
+		"status":             out.Status,
+		"queued":             !out.PendingApproval,
+		"pending_approval":   out.PendingApproval,
+		"maintenance_window": w.view(),
 	}
 	switch {
 	case out.FourEyes != "":
@@ -71,7 +92,7 @@ func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string
 	return result, nil
 }
 
-func (h *PatchingHandler) selectedRun(ctx context.Context, hostID string, names []string, runID string, review func(runReview) *runRequestError) (*triggerOutcome, *runRequestError) {
+func (h *PatchingHandler) selectedRun(ctx context.Context, hostID string, names []string, runID string, deadline *time.Time, review func(runReview) *runRequestError) (*triggerOutcome, *runRequestError) {
 	if !isValidPatchUUID(hostID) {
 		return nil, badRunRequest("Valid host_id is required")
 	}
@@ -87,7 +108,7 @@ func (h *PatchingHandler) selectedRun(ctx context.Context, hostID string, names 
 	if err != nil || host == nil {
 		return nil, &runRequestError{Status: http.StatusNotFound, Body: map[string]interface{}{"error": "Host not found"}}
 	}
-	return h.createRun(ctx, host, body, nil, 0, runOrigin{by: &userID, contextHost: hostctx.TenantHostKey(ctx), runID: runID, review: review})
+	return h.createRun(ctx, host, body, nil, 0, runOrigin{by: &userID, contextHost: hostctx.TenantHostKey(ctx), runID: runID, review: review, deadline: deadline})
 }
 
 func (h *PatchingHandler) selectedPlan(ctx context.Context, rv runReview, names []string) (map[string]interface{}, *runRequestError) {
@@ -134,8 +155,10 @@ func sameSnapshot(plan map[string]interface{}, snapshot json.RawMessage) bool {
 	if json.Unmarshal(current, &a) != nil || json.Unmarshal(snapshot, &b) != nil {
 		return false
 	}
-	delete(a, "last_report")
-	delete(b, "last_report")
+	for _, k := range []string{"last_report", "maintenance_window"} {
+		delete(a, k)
+		delete(b, k)
+	}
 	ca, err1 := json.Marshal(a)
 	cb, err2 := json.Marshal(b)
 	return err1 == nil && err2 == nil && bytes.Equal(ca, cb)
@@ -150,4 +173,64 @@ func selectedError(e *runRequestError) error {
 		message = "Patch request refused"
 	}
 	return errors.New(message)
+}
+
+type selectedWindow struct {
+	restricted bool
+	open       bool
+	known      bool
+	trigger    string
+	policyName string
+	loc        *time.Location
+	start, end time.Time
+}
+
+func (h *PatchingHandler) maintenanceWindow(ctx context.Context, hostID string, now time.Time) (*selectedWindow, error) {
+	if h.policies == nil {
+		return &selectedWindow{}, nil
+	}
+	eff, err := h.policies.ForHost(ctx, hostID)
+	if errors.Is(err, policy.ErrHostNotFound) {
+		return &selectedWindow{}, nil
+	}
+	if err != nil {
+		return nil, selectedError(serverRunError("Unable to read the host policy's maintenance window"))
+	}
+	w := &selectedWindow{trigger: eff.Schedule.Trigger}
+	if eff.Schedule.Trigger != "recurring" {
+		return w, nil
+	}
+	w.restricted = true
+	w.policyName = eff.Sources["schedule.trigger"].PolicyName
+	if w.policyName == "" {
+		w.policyName = eff.WinningPolicy.Name
+	}
+	w.loc = policy.Location(eff.Schedule.Timezone, h.resolveOrgTimezone(ctx))
+	length := policy.WindowLength(eff.Schedule)
+	if at, ok := policy.OpenWindow(eff.Schedule, now, w.loc); ok {
+		w.open, w.known, w.start, w.end = true, true, at, at.Add(length)
+	} else if at, ok := policy.NextWindow(eff.Schedule, now, w.loc); ok {
+		w.known, w.start, w.end = true, at, at.Add(length)
+	}
+	return w, nil
+}
+
+func (w *selectedWindow) view() map[string]interface{} {
+	if !w.restricted {
+		return map[string]interface{}{"restricted": false, "trigger": w.trigger}
+	}
+	out := map[string]interface{}{"restricted": true, "open": w.open, "policy_name": w.policyName, "timezone": w.loc.String()}
+	if w.known {
+		out["start"] = w.start.In(w.loc).Format(time.RFC3339)
+		out["end"] = w.end.In(w.loc).Format(time.RFC3339)
+	}
+	return out
+}
+
+func (w *selectedWindow) refusal() string {
+	when := "PatchMon could not work out its next window"
+	if w.known {
+		when = "The next window is " + w.start.In(w.loc).Format(time.RFC3339) + " to " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + ")"
+	}
+	return "This host's policy \"" + w.policyName + "\" only allows patching during its maintenance window, so no run was created. " + when + ". A user whose role has the can_manage_policies permission can change the window in Host Policies."
 }

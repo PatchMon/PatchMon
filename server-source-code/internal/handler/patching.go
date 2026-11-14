@@ -1730,6 +1730,7 @@ type runOrigin struct {
 	fixed       *fixedRunTiming
 	runID       string
 	review      func(runReview) *runRequestError
+	deadline    *time.Time
 }
 
 type runReview struct {
@@ -1835,6 +1836,8 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		createOpts.DispatchDeadline = origin.fixed.deadline
 		createOpts.RunOptions = origin.fixed.runOptions
 		createOpts.PackageVersions = origin.fixed.packageVersions
+	} else if origin.deadline != nil {
+		createOpts.DispatchDeadline = origin.deadline
 	}
 	fourEyes := ""
 	if origin.by != nil && *origin.by != "" {

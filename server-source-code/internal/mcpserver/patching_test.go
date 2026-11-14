@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -382,5 +383,98 @@ func TestMCPPatchHostPolicyApprovalGate(t *testing.T) {
 	var n int
 	if err := f.db.RawQueryRow(ctx, `SELECT count(*) FROM patch_runs WHERE host_id=$1 AND status <> 'cancelled'`, f.host).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("runs=%d err=%v", n, err)
+	}
+}
+
+type windowPolicies struct {
+	host     string
+	schedule *atomic.Pointer[policy.ScheduleSettings]
+	must     bool
+}
+
+func (w windowPolicies) ForHost(_ context.Context, hostID string) (*policy.Effective, error) {
+	e := &policy.Effective{Sources: map[string]policy.Source{"schedule.trigger": {Kind: "policy", PolicyName: "Night shift"}}}
+	if hostID == w.host {
+		e.Schedule = *w.schedule.Load()
+		e.Approval.ApproverMustDiffer = w.must
+	}
+	return e, nil
+}
+
+func dailyWindow(start time.Time, minutes int32) *policy.ScheduleSettings {
+	daily, tz := "daily", "UTC"
+	at := start.UTC().Format("15:04")
+	return &policy.ScheduleSettings{Trigger: "recurring", Recurrence: &daily, WindowStart: &at, WindowMinutes: &minutes, Timezone: &tz}
+}
+
+func TestMCPPatchMaintenanceWindow(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Minute)
+	runs := func(f *patchFixture) int {
+		var n int
+		if err := f.db.RawQueryRow(ctx, `SELECT count(*) FROM patch_runs WHERE host_id=$1`, f.host).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	f := newPatchFixture(t)
+	schedule := &atomic.Pointer[policy.ScheduleSettings]{}
+	schedule.Store(dailyWindow(now.Add(3*time.Hour), 60))
+	f.patching.WithPolicies(windowPolicies{host: f.host, schedule: schedule})
+	preview := patchData(t, f.callWithArgs(f.token, "preview_selected_updates", map[string]any{"host_id": f.host, "package_names": []string{f.names}}))
+	p, _ := preview["preview"].(map[string]any)
+	w, _ := p["untrusted"].(map[string]any)["maintenance_window"].(map[string]any)
+	if w["restricted"] != true || w["open"] != false || w["timezone"] != "UTC" || w["policy_name"] != "Night shift" ||
+		w["start"] != now.Add(3*time.Hour).Format(time.RFC3339) || w["end"] != now.Add(4*time.Hour).Format(time.RFC3339) {
+		t.Fatalf("closed window in preview: %v", w)
+	}
+	if !strings.Contains(preview["execution_note"].(string), "closed now") {
+		t.Fatalf("note: %v", preview["execution_note"])
+	}
+	r := f.submit(preview["preview_id"].(string))
+	body := r.Body.String()
+	if !strings.Contains(body, `"isError":true`) || !strings.Contains(body, "maintenance window") || !strings.Contains(body, "can_manage_policies") || !strings.Contains(body, "Host Policies") || strings.Contains(body, "run_id") {
+		t.Fatalf("submit outside the window: %s", body)
+	}
+	if n := runs(f); n != 0 {
+		t.Fatalf("a run was created outside the window: %d", n)
+	}
+
+	schedule.Store(dailyWindow(now.Add(-10*time.Minute), 60))
+	out := patchData(t, f.submit(f.preview()))
+	var deadline time.Time
+	var status string
+	if err := f.db.RawQueryRow(ctx, `SELECT status, dispatch_deadline FROM patch_runs WHERE id=$1`, out["run_id"]).Scan(&status, &deadline); err != nil {
+		t.Fatal(err)
+	}
+	if want := now.Add(50 * time.Minute); status != "queued" || !deadline.Equal(want) {
+		t.Fatalf("run in an open window: status=%q deadline=%v want %v", status, deadline, want)
+	}
+	f.exec(`UPDATE patch_runs SET status='cancelled' WHERE host_id=$1`, f.host)
+
+	g := newPatchFixture(t)
+	g.patching.WithPolicies(windowPolicies{host: g.host, schedule: schedule, must: true})
+	out = patchData(t, g.submit(g.preview()))
+	if out["awaiting_approval"] != true {
+		t.Fatalf("four-eyes inside the window: %v", out)
+	}
+	if err := g.db.RawQueryRow(ctx, `SELECT status, dispatch_deadline FROM patch_runs WHERE id=$1`, out["run_id"]).Scan(&status, &deadline); err != nil || status != "pending_approval" || !deadline.Equal(now.Add(50*time.Minute)) {
+		t.Fatalf("pending run: status=%q deadline=%v err=%v", status, deadline, err)
+	}
+	g.exec(`UPDATE patch_runs SET status='cancelled' WHERE host_id=$1`, g.host)
+
+	for _, trigger := range []string{"manual", "on_available", "on_available_delay"} {
+		schedule.Store(&policy.ScheduleSettings{Trigger: trigger})
+		pv := patchData(t, g.callWithArgs(g.token, "preview_selected_updates", map[string]any{"host_id": g.host, "package_names": []string{g.names}}))
+		if mw := pv["preview"].(map[string]any)["untrusted"].(map[string]any)["maintenance_window"].(map[string]any); mw["restricted"] != false {
+			t.Fatalf("%s: %v", trigger, mw)
+		}
+		res := patchData(t, g.submit(pv["preview_id"].(string)))
+		var dl *time.Time
+		if err := g.db.RawQueryRow(ctx, `SELECT dispatch_deadline FROM patch_runs WHERE id=$1`, res["run_id"]).Scan(&dl); err != nil || dl != nil {
+			t.Fatalf("%s: deadline %v err %v", trigger, dl, err)
+		}
+		g.exec(`UPDATE patch_runs SET status='cancelled' WHERE host_id=$1`, g.host)
 	}
 }
