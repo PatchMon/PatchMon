@@ -42,6 +42,13 @@ type UsersHandler struct {
 	tfaLockout           *store.TfaLockoutStore
 	audit                *store.AuditLogsStore
 	tfaReplay            *store.TfaReplayStore
+	terminals            *TerminalConns
+}
+
+// WithTerminalConns lets disabling or deleting a user close the SSH terminals they opened.
+func (h *UsersHandler) WithTerminalConns(t *TerminalConns) *UsersHandler {
+	h.terminals = t
+	return h
 }
 
 // WithConfigResolver wires the per-context config resolver.
@@ -406,6 +413,11 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 			h.log.Error("failed to revoke sessions after user update", "user_id", userID, "error", err)
 		}
 	}
+	if roleChanged || deactivated {
+		if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
+			h.log.Info("closed SSH terminals after a user's role or status changed", "user_id", userID, "terminals", n)
+		}
+	}
 	if deactivated && h.trustedDevices != nil {
 		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
 			h.log.Error("failed to revoke trusted devices after deactivation", "user_id", userID, "error", err)
@@ -466,6 +478,10 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusInternalServerError, "Failed to delete user")
 		}
 		return
+	}
+
+	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
+		h.log.Info("closed SSH terminals of a deleted user", "user_id", userID, "terminals", n)
 	}
 
 	JSON(w, http.StatusOK, map[string]string{"message": "User deleted successfully"})
@@ -620,6 +636,9 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
 			h.log.Error("failed to revoke trusted devices after password reset", "user_id", userID, "error", err)
 		}
+	}
+	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
+		h.log.Info("closed SSH terminals after a password reset", "user_id", userID, "terminals", n)
 	}
 
 	JSON(w, http.StatusOK, map[string]interface{}{

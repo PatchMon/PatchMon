@@ -37,6 +37,7 @@ type SshTerminalWSHandler struct {
 	users       *store.UsersStore
 	permissions *store.PermissionsStore
 	registry    *agentregistry.Registry
+	conns       *TerminalConns
 	proxySess   *sshproxy.Sessions
 	upgrader    websocket.Upgrader
 	log         *slog.Logger
@@ -72,6 +73,12 @@ func NewSshTerminalWSHandler(
 			},
 		},
 	}
+}
+
+// WithTerminalConns registers each open terminal so disabling its user closes it.
+func (h *SshTerminalWSHandler) WithTerminalConns(c *TerminalConns) *SshTerminalWSHandler {
+	h.conns = c
+	return h
 }
 
 // ServeWS handles GET /api/v1/ssh-terminal/:hostId?ticket=xxx
@@ -127,8 +134,26 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	tenantKey := hostctx.TenantHostKey(r.Context())
 
+	closeWith := func(reason string) {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
+		_ = conn.Close()
+	}
+	remove := h.conns.add(r.Context(), user.ID, closeWith)
+	defer remove()
+	if current, err := h.users.GetByID(r.Context(), user.ID); err != nil || current == nil || !current.IsActive || current.Role != user.Role || !sameHash(current.PasswordHash, user.PasswordHash) {
+		closeWith(TerminalCloseAccountChanged)
+		return
+	}
+
 	h.log.Info("ssh-terminal connected", "user", user.Username, "host", host.FriendlyName, "host_id", hostID)
 	h.handleConnection(conn, host, user, tenantKey)
+}
+
+func sameHash(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (h *SshTerminalWSHandler) rejectUpgrade(w http.ResponseWriter, r *http.Request, code int, msg string) {

@@ -5432,7 +5432,7 @@ A sign-up link now appears on the login page. Anyone who can reach the login pag
 
 Important side effects:
 
-- **Sessions are revoked.** When a user's role changes, all of their existing JWT sessions are invalidated on the server. They must sign in again. This ensures the old role's privileges cannot be replayed from an existing browser tab.
+- **Sessions are revoked.** When a user's role changes, all of their existing JWT sessions are invalidated on the server. They must sign in again. This ensures the old role's privileges cannot be replayed from an existing browser tab. Any web SSH terminal they have open is closed too.
 - **You cannot change your own role.** The API rejects a self-role change with "Cannot change your own role".
 - **You can only change the role of a user whose current role is strictly below yours.** An admin cannot change another admin's role, so one admin cannot demote another and then take over the account. Only a superadmin can change an admin's role. A superadmin can change anyone's role except their own.
 - **You cannot promote a user above yourself.** You can only assign a role whose permissions are all held by your own role, so an `admin` cannot promote a user to `superadmin`. Only a `superadmin` can assign the `admin` role.
@@ -5443,7 +5443,7 @@ Important side effects:
 2. Enter a new password.
 3. Click **Reset password**. The dialog lists the password requirements under the field and ticks them off as you type.
 
-After a reset, all of that user's sessions and trusted-device records are revoked. This is the standard post-compromise response. The user must sign in with the new password on every device.
+After a reset, all of that user's sessions and trusted-device records are revoked, and any web SSH terminal they have open is closed. This is the standard post-compromise response. The user must sign in with the new password on every device.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
@@ -5478,6 +5478,7 @@ Disabling is the safer alternative to deletion. The user record, their history, 
 Effects:
 
 - All their sessions are revoked immediately.
+- Any web SSH terminal they have open is closed straight away.
 - All their trusted devices are revoked (so re-activating them later cannot reuse a "remember this device" cookie that predates the deactivation window).
 - The user's row is shown with a red **Inactive** badge in the users table.
 - A sign-in attempt with a wrong password gets the usual `Invalid credentials` message. Only someone who enters the account's correct password is told `Account is disabled`, so the message cannot be used to find out which accounts exist.
@@ -5492,7 +5493,7 @@ To re-enable: edit and tick **Active** again.
 
 #### Deleting a User
 
-Deletion is permanent and removes the user record and their associated dashboard preferences, sessions, trusted devices and notification preferences.
+Deletion is permanent and removes the user record and their associated dashboard preferences, sessions, trusted devices and notification preferences. Any web SSH terminal they have open is closed straight away.
 
 1. Click the **Delete** (trash) icon on the user's row.
 2. Confirm.

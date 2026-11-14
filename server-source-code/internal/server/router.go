@@ -254,6 +254,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		installHandler.WithPolicyScheduler(queueClient)
 	}
 	sshProxySessions := sshproxy.NewSessions()
+	terminalConns := handler.NewTerminalConns()
+	usersHandler.WithTerminalConns(terminalConns)
 	alertsStore := store.NewAlertsStore(dbProvider)
 	alertConfigStore := store.NewAlertConfigStore(dbProvider)
 	var sshTerminalWSHandler *handler.SshTerminalWSHandler
@@ -270,7 +272,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
 			sshTicketStore, hostsStore, usersStore, permissionsStore,
 			registry, sshProxySessions, log,
-		)
+		).WithTerminalConns(terminalConns)
 		agentWsHandler = handler.NewAgentWSHandler(
 			hostsStore, registry, sshTerminalWSHandler.HandleAgentMessage,
 			agentOpts...,
