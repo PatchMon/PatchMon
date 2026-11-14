@@ -348,3 +348,32 @@ func TestPinnedVersionsGoOnlyToAgentsThatPin(t *testing.T) {
 		t.Errorf("an agent that pins: %s %s", msg, status)
 	}
 }
+
+func TestAClaimAfterTheDeadlineIsRefused(t *testing.T) {
+	f := newDeadlineFixture(t)
+	later := time.Now().Add(time.Hour)
+	hostID, runID := f.run(nil, &later)
+	f.closeWindow(runID)
+	var claimed bool
+	if err := f.runs.Disrupt(f.ctx, hostID, func(tx store.DisruptionTx) error {
+		var err error
+		claimed, err = tx.ClaimRun(f.ctx, runID, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed {
+		t.Fatal("a run was claimed after its dispatch deadline")
+	}
+	if st, _ := f.status(runID); st != "queued" {
+		t.Fatalf("status %s", st)
+	}
+	noDeadlineHost, noDeadlineRun := f.run(nil, nil)
+	if err := f.runs.Disrupt(f.ctx, noDeadlineHost, func(tx store.DisruptionTx) error {
+		var err error
+		claimed, err = tx.ClaimRun(f.ctx, noDeadlineRun, nil)
+		return err
+	}); err != nil || !claimed {
+		t.Fatalf("a run with no deadline was not claimed: %v %v", claimed, err)
+	}
+}

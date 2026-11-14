@@ -2263,6 +2263,7 @@ func (q *Queries) MarkPatchRunCancelledByUser(ctx context.Context, arg MarkPatch
 const markPatchRunDispatched = `-- name: MarkPatchRunDispatched :execrows
 UPDATE patch_runs SET status = 'running', updated_at = NOW()
 WHERE id = $1 AND status IN ('queued', 'pending_validation')
+  AND (dispatch_deadline IS NULL OR dispatch_deadline >= LOCALTIMESTAMP)
 `
 
 func (q *Queries) MarkPatchRunDispatched(ctx context.Context, id string) (int64, error) {

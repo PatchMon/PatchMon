@@ -1053,6 +1053,11 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	if err != nil {
 		return err
 	}
+	if !claimed {
+		if closed, err := h.windowClosed(ctx, p); err != nil || closed {
+			return err
+		}
+	}
 	if hold != nil {
 		return h.holdForCoordination(ctx, p, run, hold)
 	}
