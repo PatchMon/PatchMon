@@ -56,10 +56,22 @@ LEFT JOIN LATERAL (
 -- name: ListUnacknowledgedPolicyUpgradeNotes :many
 SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name
 FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
-WHERE n.acknowledged_at IS NULL ORDER BY n.created_at, n.host_id;
+WHERE n.acknowledged_at IS NULL
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+ORDER BY n.created_at, n.host_id;
 
 -- name: CountUnacknowledgedPolicyUpgradeNotes :one
-SELECT count(*) FROM policy_upgrade_notes WHERE acknowledged_at IS NULL;
+SELECT count(*) FROM policy_upgrade_notes n
+WHERE n.acknowledged_at IS NULL
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb));
+
+-- name: AcknowledgePolicyUpgradeNotesOfKind :execrows
+UPDATE policy_upgrade_notes n SET acknowledged_at = CURRENT_TIMESTAMP
+WHERE n.acknowledged_at IS NULL AND n.kind = @kind
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb));
 
 -- name: AcknowledgePolicyUpgradeNotes :execrows
 UPDATE policy_upgrade_notes SET acknowledged_at = CURRENT_TIMESTAMP

@@ -52,14 +52,31 @@ const TABS = [
 	{ id: "overrides", label: "Host overrides", icon: Server },
 ];
 
-const UpgradeNotes = ({ canWrite }) => {
-	const { data: notes } = useQuery(policyUpgradeNotesQuery);
+const NOTE_KINDS = {
+	multi_group: {
+		title: (n) =>
+			`${n} ${n === 1 ? "host" : "hosts"} changed policy in the upgrade`,
+		body: "These hosts were in several groups whose patch policies differed. Each now follows the group policy with the lowest priority number. Where that would have changed its timing, the old timing is kept as a host override.",
+		detail: (note) =>
+			`Now follows ${note.policy_name || "its group policy"}${note.legacy_timing_kept ? ", old timing kept" : ""}`,
+	},
+	legacy_integrations: {
+		title: (n) =>
+			`${n} ${n === 1 ? "host keeps its" : "hosts keep their"} integration settings from before the upgrade`,
+		body: "The upgrade copied each host's Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so nothing changed on the host. While the override sets them, the integration settings of the host's policies do not apply to it. To let a host follow its policy, remove those settings from its override, or remove the override.",
+		detail: () => "Integration settings kept in its host override",
+	},
+};
+
+const NOTE_LIST_LIMIT = 50;
+
+const UpgradeNoteGroup = ({ kind, notes, canWrite }) => {
 	const toast = useToast();
 	const queryClient = useQueryClient();
 	const [open, setOpen] = useState(false);
 	const listId = useId();
 	const ack = useMutation({
-		mutationFn: (ids) => policiesAPI.acknowledgeUpgradeNotes(ids),
+		mutationFn: () => policiesAPI.acknowledgeUpgradeNotesOfKind(kind),
 		onSuccess: (data) =>
 			toast.success(
 				`${data?.acknowledged ?? 0} ${data?.acknowledged === 1 ? "note" : "notes"} acknowledged`,
@@ -69,25 +86,26 @@ const UpgradeNotes = ({ canWrite }) => {
 		onSettled: () =>
 			queryClient.invalidateQueries({ queryKey: policyKeys.upgradeNotes }),
 	});
-	if (!notes || notes.length === 0) return null;
+	const titleId = useId();
+	const text = NOTE_KINDS[kind];
 	const n = notes.length;
 	return (
 		<section
-			aria-label="Upgrade notes"
+			aria-labelledby={titleId}
 			className="card p-4 border-l-4 border-l-warning-500 space-y-3"
 		>
 			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
 				<div className="flex items-start gap-3">
 					<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
 					<div>
-						<p className="text-sm font-medium text-secondary-900 dark:text-white">
-							{n} {n === 1 ? "host" : "hosts"} changed policy in the upgrade
+						<p
+							id={titleId}
+							className="text-sm font-medium text-secondary-900 dark:text-white"
+						>
+							{text.title(n)}
 						</p>
 						<p className="text-sm text-secondary-600 dark:text-secondary-300">
-							These hosts were in several groups whose patch policies differed.
-							Each now follows the group policy with the lowest priority number.
-							Where that would have changed its timing, the old timing is kept
-							as a host override.
+							{text.body}
 						</p>
 					</div>
 				</div>
@@ -107,7 +125,7 @@ const UpgradeNotes = ({ canWrite }) => {
 					{canWrite && (
 						<button
 							type="button"
-							onClick={() => ack.mutate(notes.map((x) => x.id))}
+							onClick={() => ack.mutate()}
 							disabled={ack.isPending}
 							className="btn-primary gap-2 min-h-[44px] md:min-h-0"
 						>
@@ -122,7 +140,7 @@ const UpgradeNotes = ({ canWrite }) => {
 					id={listId}
 					className="divide-y divide-secondary-200 dark:divide-secondary-600 rounded-md border border-secondary-200 dark:border-secondary-600"
 				>
-					{notes.map((note) => (
+					{notes.slice(0, NOTE_LIST_LIMIT).map((note) => (
 						<li
 							key={note.id}
 							className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-3 py-2 text-sm"
@@ -134,14 +152,49 @@ const UpgradeNotes = ({ canWrite }) => {
 								{note.friendly_name || note.host_id}
 							</Link>
 							<span className="text-secondary-600 dark:text-secondary-300">
-								Now follows {note.policy_name || "its group policy"}
-								{note.legacy_timing_kept ? ", old timing kept" : ""}
+								{text.detail(note)}
 							</span>
 						</li>
 					))}
+					{n > NOTE_LIST_LIMIT && (
+						<li className="px-3 py-2 text-sm text-secondary-600 dark:text-secondary-300">
+							And {n - NOTE_LIST_LIMIT} more.{" "}
+							<Link
+								to="/policies?tab=overrides"
+								className="text-primary-600 hover:underline dark:text-primary-400"
+							>
+								See all host overrides
+							</Link>
+						</li>
+					)}
 				</ul>
 			)}
 		</section>
+	);
+};
+
+const UpgradeNotes = ({ canWrite }) => {
+	const { data: notes } = useQuery(policyUpgradeNotesQuery);
+	if (!notes || notes.length === 0) return null;
+	const byKind = new Map();
+	for (const note of notes) {
+		if (!NOTE_KINDS[note.kind]) continue;
+		if (!byKind.has(note.kind)) byKind.set(note.kind, []);
+		byKind.get(note.kind).push(note);
+	}
+	return (
+		<div className="flex flex-col gap-4">
+			{Object.keys(NOTE_KINDS)
+				.filter((kind) => byKind.has(kind))
+				.map((kind) => (
+					<UpgradeNoteGroup
+						key={kind}
+						kind={kind}
+						notes={byKind.get(kind)}
+						canWrite={canWrite}
+					/>
+				))}
+		</div>
 	);
 };
 

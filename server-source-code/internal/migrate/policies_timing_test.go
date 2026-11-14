@@ -3,6 +3,7 @@ package migrate_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -189,10 +190,21 @@ func TestPoliciesCopyReportsAmbiguousHosts(t *testing.T) {
 	}
 	defer d.Close()
 	st := store.NewPoliciesStore(d)
-	open, err := st.UnacknowledgedUpgradeNotes(ctx)
-	if err != nil {
-		t.Fatal(err)
+	multiGroup := func() []db.ListUnacknowledgedPolicyUpgradeNotesRow {
+		t.Helper()
+		all, err := st.UnacknowledgedUpgradeNotes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []db.ListUnacknowledgedPolicyUpgradeNotesRow
+		for _, n := range all {
+			if n.Kind == "multi_group" {
+				out = append(out, n)
+			}
+		}
+		return out
 	}
+	open := multiGroup()
 	if len(open) != 1 {
 		t.Fatalf("want one upgrade note after running the copy twice, got %+v", open)
 	}
@@ -201,17 +213,28 @@ func TestPoliciesCopyReportsAmbiguousHosts(t *testing.T) {
 		t.Errorf("note = %+v", n)
 	}
 
+	all, err := st.UnacknowledgedUpgradeNotes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var logs bytes.Buffer
 	database.LogPolicyUpgradeNotes(ctx, d, slog.New(slog.NewTextHandler(&logs, nil)))
-	if !strings.Contains(logs.String(), "count=1") {
-		t.Errorf("startup log = %q, want a count of 1", logs.String())
+	if want := fmt.Sprintf("count=%d", len(all)); !strings.Contains(logs.String(), want) {
+		t.Errorf("startup log = %q, want %s", logs.String(), want)
 	}
 
 	if changed, err := st.AcknowledgeUpgradeNotes(ctx, []string{n.ID}); err != nil || changed != 1 {
 		t.Fatalf("acknowledge = %d, %v", changed, err)
 	}
-	if open, err := st.UnacknowledgedUpgradeNotes(ctx); err != nil || len(open) != 0 {
-		t.Errorf("after acknowledging: %+v, %v", open, err)
+	if open := multiGroup(); len(open) != 0 {
+		t.Errorf("after acknowledging: %+v", open)
+	}
+	ids := make([]string, 0, len(all))
+	for _, x := range all {
+		ids = append(ids, x.ID)
+	}
+	if _, err := st.AcknowledgeUpgradeNotes(ctx, ids); err != nil {
+		t.Fatal(err)
 	}
 	logs.Reset()
 	database.LogPolicyUpgradeNotes(ctx, d, slog.New(slog.NewTextHandler(&logs, nil)))

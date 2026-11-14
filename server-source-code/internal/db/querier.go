@@ -13,6 +13,7 @@ import (
 type Querier interface {
 	AbortPendingPatchRunItems(ctx context.Context, arg AbortPendingPatchRunItemsParams) error
 	AcknowledgePolicyUpgradeNotes(ctx context.Context, ids []string) (int64, error)
+	AcknowledgePolicyUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error)
 	ActivateScheduledPatchRun(ctx context.Context, id string) (int64, error)
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
