@@ -36,6 +36,7 @@ import {
 	settingsAPI,
 } from "../../utils/api";
 import { isRenderableAvatarSrc } from "../../utils/avatar";
+import { emailError } from "../../utils/email";
 import { usernameAtError } from "../../utils/username";
 import UserMcpConnectionsModal from "../mcp/UserMcpConnectionsModal";
 import ModalPortal from "../ui/ModalPortal";
@@ -222,8 +223,6 @@ const passwordRules = (policy) =>
 			test: (v) => /[^A-Za-z0-9]/.test(v),
 		},
 	].filter(Boolean);
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const ModalShell = ({
 	title,
@@ -1239,9 +1238,7 @@ const AddUserForm = ({ onClose, onUserCreated, roles }) => {
 		username: usernameError(formData.username),
 		email: !formData.email.trim()
 			? "Enter an email address"
-			: EMAIL_PATTERN.test(formData.email.trim())
-				? ""
-				: "Enter a valid email address",
+			: emailError(formData.email),
 		password: rules.every((r) => r.test(formData.password))
 			? ""
 			: "The password does not meet the requirements below",
@@ -1455,9 +1452,7 @@ const EditUserModal = ({
 		username: usernameError(formData.username, user?.username),
 		email: !formData.email.trim()
 			? "Enter an email address"
-			: EMAIL_PATTERN.test(formData.email.trim())
-				? ""
-				: "Enter a valid email address",
+			: emailError(formData.email, user?.email),
 	};
 	const shown = (key) => (submitted ? errors[key] : "");
 

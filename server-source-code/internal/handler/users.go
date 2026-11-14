@@ -170,6 +170,11 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Valid email is required")
 		return
 	}
+	req.Email = strings.TrimSpace(req.Email)
+	if !validEmail(req.Email) {
+		Error(w, http.StatusBadRequest, emailInvalidMessage)
+		return
+	}
 	if req.Password == "" {
 		Error(w, http.StatusBadRequest, "Password is required")
 		return
@@ -314,6 +319,10 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	if req.Username != nil && !sameUsername(*req.Username, existing.Username) && usernameHasAt(*req.Username) {
 		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
+	if req.Email != nil && emailChangeInvalid(*req.Email, existing.Email) {
+		Error(w, http.StatusBadRequest, emailInvalidMessage)
 		return
 	}
 	ch := store.AdminUserChanges{Username: req.Username, Email: req.Email, FirstName: req.FirstName, LastName: req.LastName}
