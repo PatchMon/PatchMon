@@ -257,9 +257,7 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 	if err != nil || p == nil {
 		// Admin/superadmin without explicit permissions - return full access
 		if role == "admin" || role == "superadmin" {
-			full := fullPermissions()
-			full["can_manage_approval_rules"] = role == "superadmin"
-			JSON(w, http.StatusOK, full)
+			JSON(w, http.StatusOK, fullPermissions())
 			return
 		}
 		Error(w, http.StatusForbidden, "No permissions found")
@@ -303,9 +301,10 @@ func fullPermissions() map[string]bool {
 		"can_manage_patching": true, "can_manage_compliance": true,
 		"can_manage_docker": true, "can_manage_alerts": true,
 		"can_manage_automation": true, "can_use_remote_access": true,
-		"can_manage_billing":  true,
-		"can_manage_license":  true,
-		"can_reboot_hosts":    true,
-		"can_manage_policies": true,
+		"can_manage_billing":        true,
+		"can_manage_license":        true,
+		"can_reboot_hosts":          true,
+		"can_manage_policies":       true,
+		"can_manage_approval_rules": true,
 	}
 }
