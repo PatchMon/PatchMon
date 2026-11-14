@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,5 +167,15 @@ func TestApplyOidcRoleSyncSignsOutEverywhereOnRoleChange(t *testing.T) {
 	u, err := s.GetByID(ctx, a.user)
 	if err != nil || u.Role != "admin" {
 		t.Fatalf("role %v %v", u, err)
+	}
+}
+
+func TestUsersStoreHasNoPasswordWriteThatSkipsRevocation(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeOf(&UsersStore{})
+	for i := 0; i < typ.NumMethod(); i++ {
+		if name := typ.Method(i).Name; strings.Contains(name, "Password") && !strings.HasSuffix(name, "Revoking") && name != "UpgradePasswordHash" {
+			t.Errorf("UsersStore.%s writes a password without revoking access", name)
+		}
 	}
 }

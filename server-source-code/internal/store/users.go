@@ -247,12 +247,6 @@ func userParams(u *models.User) db.CreateUserParams {
 	}
 }
 
-// UpdatePassword updates a user's password hash.
-func (s *UsersStore) UpdatePassword(ctx context.Context, userID, hash string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdatePassword(ctx, db.UpdatePasswordParams{PasswordHash: &hash, ID: userID})
-}
-
 // UpgradePasswordHash replaces oldHash only if it is still the stored hash, so a
 // rehash cannot overwrite a password changed in the meantime.
 func (s *UsersStore) UpgradePasswordHash(ctx context.Context, userID, oldHash, newHash string) (bool, error) {

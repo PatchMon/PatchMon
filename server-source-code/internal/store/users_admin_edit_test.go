@@ -189,7 +189,7 @@ func TestApplyAdminEditWritesOnlyGivenColumns(t *testing.T) {
 	if err := s.UpdatePreferences(ctx, u.ID, &theme, &colour, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdatePassword(ctx, u.ID, "hash-kept"); err != nil {
+	if err := s.UpdatePasswordRevoking(ctx, u.ID, "hash-kept", AccessRevocation{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(ctx, `UPDATE users SET first_name = 'Keep', tfa_enabled = true, tfa_secret = 'sec', oidc_sub = $2 WHERE id = $1`, u.ID, "sub-"+u.ID); err != nil {
