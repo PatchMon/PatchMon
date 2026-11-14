@@ -696,6 +696,13 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			}
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
+		if hasOwnCredential(user) {
+			if h.log != nil {
+				h.log.Warn("oidc email link refused: account already has its own credential",
+					"user_id", user.ID, "sub", userInfo.Sub, "issuer", userInfo.Issuer)
+			}
+			return nil, oidcFirstLinkRefusedURL
+		}
 		existing, _ := h.users.GetByOidcSub(ctx, userInfo.Sub)
 		if existing != nil && existing.ID != user.ID {
 			if h.log != nil {
