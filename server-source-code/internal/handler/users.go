@@ -312,7 +312,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if req.Username != nil && *req.Username != existing.Username && usernameHasAt(*req.Username) {
+	if req.Username != nil && !sameUsername(*req.Username, existing.Username) && usernameHasAt(*req.Username) {
 		Error(w, http.StatusBadRequest, usernameAtMessage)
 		return
 	}

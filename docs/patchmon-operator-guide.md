@@ -1847,7 +1847,7 @@ The first screen collects the superadmin's name, username, email, and password.
 |---|---|
 | **First name** | Required |
 | **Last name** | Required |
-| **Username** | Required, at least 2 characters. Used to log in. |
+| **Username** | Required, at least 2 characters, and no `@` (use the Email field for an email address). Used to log in. |
 | **Email** | Required, valid email format |
 | **Password** | Must satisfy the active password policy (see below) |
 | **Confirm password** | Must match the password |

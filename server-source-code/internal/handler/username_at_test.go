@@ -57,7 +57,8 @@ func TestAdminAndProfileRefuseANewUsernameWithAt(t *testing.T) {
 	admin := &models.User{Username: "boss", Email: "boss@example.com", Role: "superadmin", IsActive: true}
 	legacy := &models.User{Username: "old@corp.test", Email: "old@example.com", Role: "user", IsActive: true}
 	plain := &models.User{Username: "plain", Email: "plain@example.com", Role: "user", IsActive: true}
-	for _, u := range []*models.User{admin, legacy, plain} {
+	spaced := &models.User{Username: "spaced@corp.test ", Email: "spaced@example.com", Role: "user", IsActive: true}
+	for _, u := range []*models.User{admin, legacy, plain, spaced} {
 		if err := f.users.Create(ctx, u); err != nil {
 			t.Fatal(err)
 		}
@@ -78,6 +79,10 @@ func TestAdminAndProfileRefuseANewUsernameWithAt(t *testing.T) {
 	wantAtRefusal(t, "admin case change of an @ username", call(uh.Update, http.MethodPut, legacy.ID, `{"username":"OLD@corp.test"}`))
 	if rec := call(uh.Update, http.MethodPut, legacy.ID, `{"username":"old@corp.test","first_name":"Kept"}`); rec.Code != http.StatusOK {
 		t.Errorf("admin edit resending an existing @ username: %d %s", rec.Code, rec.Body.String())
+	}
+
+	if rec := call(uh.Update, http.MethodPut, spaced.ID, `{"username":"spaced@corp.test","email":"spaced2@example.com"}`); rec.Code != http.StatusOK {
+		t.Errorf("admin edit resending a stored @ username that had stray spaces: %d %s", rec.Code, rec.Body.String())
 	}
 
 	wantAtRefusal(t, "profile rename to @", putProfile(f.auth, plain.ID, map[string]any{"username": "plain@corp.test"}))

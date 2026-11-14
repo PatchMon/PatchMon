@@ -8,3 +8,7 @@ const usernameAtMessage = "Username cannot contain @. Use the email field for an
 func usernameHasAt(username string) bool {
 	return strings.Contains(username, "@")
 }
+
+func sameUsername(requested, stored string) bool {
+	return strings.TrimSpace(requested) == strings.TrimSpace(stored)
+}

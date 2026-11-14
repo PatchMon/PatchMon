@@ -276,7 +276,10 @@ const FirstTimeWizard = () => {
 		if (!u) next.username = "Username is required";
 		else if (u.length < USERNAME_MIN_LENGTH)
 			next.username = `Username must be at least ${USERNAME_MIN_LENGTH} characters`;
-		else if (usernameAtError(u)) next.username = usernameAtError(u);
+		else {
+			const atError = usernameAtError(u);
+			if (atError) next.username = atError;
+		}
 		const em = d.email.trim();
 		if (!em) next.email = "Email address is required";
 		else if (!EMAIL_REGEX.test(em))

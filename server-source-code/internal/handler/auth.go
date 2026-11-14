@@ -1505,7 +1505,7 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
 		return
 	}
-	if ch.Username != nil && *ch.Username != user.Username && usernameHasAt(*ch.Username) {
+	if ch.Username != nil && !sameUsername(*ch.Username, user.Username) && usernameHasAt(*ch.Username) {
 		Error(w, http.StatusBadRequest, usernameAtMessage)
 		return
 	}
