@@ -5636,8 +5636,8 @@ Agent credentials, API identifiers and host notes are never returned. Every tool
 
 Installing takes three steps, so the user can review what will happen before anything changes:
 
-1. **Preview.** The assistant calls `preview_selected_updates` with a host ID and the package names. PatchMon records a preview that is valid for ten minutes and returns the host, its last report, the selected packages with their recorded versions, whether a reboot is already pending, and the patch policy that will decide when it runs. Nothing is sent to the host.
-2. **Submit.** After the user agrees, the assistant calls `submit_selected_updates` with the `preview_id`. PatchMon checks the host, packages and policy again; if anything changed since the preview, it refuses and the assistant must make a new preview. The job then goes through the normal patching queue and the host's patch policy, exactly like a selected-package patch started from the web UI. It never reboots the host.
+1. **Preview.** The assistant calls `preview_selected_updates` with a host ID and the package names. PatchMon records a preview that is valid for ten minutes and returns the host, its last report, the selected packages with their recorded versions, whether a reboot is already pending, the patch policy that will decide when it runs, and whether the host's policy needs a second person to approve the run (`approval_required`). Nothing is sent to the host.
+2. **Submit.** After the user agrees, the assistant calls `submit_selected_updates` with the `preview_id`. PatchMon checks the host, packages, policy and approval rule again; if anything changed since the preview, it refuses and the assistant must make a new preview. The run is then created exactly like a selected-package patch started from the web UI by the same user: the same checks, the host's policy, and the normal patching queue. It never reboots the host.
 3. **Check.** The assistant calls `get_patch_run` with the returned `run_id`. `submitted` means the job was sent, not that it finished.
 
 Things to know:
@@ -5646,6 +5646,7 @@ Things to know:
 - **Versions are not pinned.** The package manager may install a newer version than the preview showed, and may install or update dependencies.
 - **Arch Linux (pacman) hosts** do not support selected-package updates, so they cannot be patched this way.
 - **Approval in the assistant is the assistant's job.** PatchMon enforces the user's approval of the connection and their role permissions. It cannot see whether the assistant asked the user before submitting, so keep your client's tool-approval settings on for `submit_selected_updates`.
+- **Four-eyes approval applies.** If the host's policy requires a different user to approve runs (`approval.approver_must_differ`, see **Host Policies** in the admin guide), the run waits for approval instead of being queued. The result says `awaiting_approval: true`, and `get_patch_run` shows `pending_approval` until another user approves it in PatchMon. The assistant cannot approve runs, and the user who connected it cannot approve their own.
 - **Who did it.** Each request is shown under **Patch requests** on the AI assistants page with the user, client, host, packages and run status, and the run itself appears in patch history as usual.
 
 ### Asking for More Access {#mcp-step-up}

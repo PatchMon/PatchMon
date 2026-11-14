@@ -5933,7 +5933,7 @@ The **Access** section has two switches. Both are off until you turn them on.
 | Switch | What it does |
 |---|---|
 | **Allow AI assistants** | Lets users connect assistants. While it is off, assistants cannot connect or use existing connections. Connections are kept, and work again when you switch it back on. |
-| **Allow patching from AI assistants** | Lets connected assistants install selected updates, but only for users whose role already has `can_manage_patching`. While it is off, assistants can only read, the install tool is not offered to them, and new approvals do not include the permission to install. |
+| **Allow patching from AI assistants** | Lets connected assistants install selected updates, but only for users whose role already has `can_manage_patching`. Runs they start follow the host's policy like runs started in the web UI, including [four-eyes approval](#host-policies): on such a host the run waits for another user to approve it. While the switch is off, assistants can only read, the install tool is not offered to them, and new approvals do not include the permission to install. |
 
 The badge beside **Access** shows **On** or **Off**.
 
