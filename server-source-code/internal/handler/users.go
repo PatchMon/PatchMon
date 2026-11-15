@@ -424,6 +424,11 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if before.IsActive && !after.IsActive {
+		if err := h.users.ClearOidcRelinkAllowance(r.Context(), userID); err != nil && h.log != nil {
+			h.log.Error("failed to clear the SSO relink allowance after deactivation", "user_id", userID, "error", err)
+		}
+	}
 	if roleChanged || (before.IsActive && !after.IsActive) {
 		if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
 			h.log.Info("closed SSH terminals after a user's role or status changed", "user_id", userID, "terminals", n)
@@ -532,7 +537,8 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "oidc_unlinked")}
-	if err := h.users.ClearOidcLinkRevoking(r.Context(), userID, revoke); err != nil {
+	relinkUntil, err := h.users.ClearOidcLinkRevoking(r.Context(), userID, revoke)
+	if err != nil {
 		if h.log != nil {
 			h.log.Error("oidc unlink failed", "user_id", userID, "error", err)
 		}
@@ -549,10 +555,11 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 			"previous_sub", strVal(existing.OidcSub, ""), "previous_provider", strVal(existing.OidcProvider, ""))
 	}
 	h.recordUnlinkAudit(r, callerID, existing.ID, true, map[string]any{
-		"previous_sub":      strVal(existing.OidcSub, ""),
-		"previous_provider": strVal(existing.OidcProvider, ""),
+		"previous_sub":         strVal(existing.OidcSub, ""),
+		"previous_provider":    strVal(existing.OidcProvider, ""),
+		"relink_allowed_until": relinkUntil.UTC().Format(time.RFC3339),
 	})
-	JSON(w, http.StatusOK, map[string]interface{}{"message": "SSO identity unlinked"})
+	JSON(w, http.StatusOK, map[string]interface{}{"message": "SSO identity unlinked", "relink_allowed_until": relinkUntil.UTC().Format(time.RFC3339)})
 }
 
 func (h *UsersHandler) recordUnlinkAudit(r *http.Request, actorID, targetID string, success bool, metadata map[string]any) {

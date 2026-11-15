@@ -5464,6 +5464,15 @@ After a reset, all of that user's sessions and trusted-device records are revoke
 
 Open the user with the **Edit** (pencil) icon, turn off **Account active**, and click **Save changes**. Inactive users cannot sign in. If the user created API tokens that are still active (integrations, gethomepage, auto-enrolment), PatchMon lists them and asks you to confirm first: those tokens keep working after the account is disabled, until they expire or you disable them in **Settings > API integrations**. In the users table the **Status** column shows a green tick for active accounts and a grey crossed circle for inactive ones; hover the icon to see which.
 
+#### First SSO Sign-in to an Existing Account {#first-sso-sign-in-to-an-existing-account}
+
+When someone signs in with SSO for the first time and PatchMon already has an account with the same verified email, what happens depends on that account:
+
+- **No PatchMon password and no two-factor authentication:** the SSO sign-in is linked to it straight away.
+- **A PatchMon password or two-factor authentication:** PatchMon shows a **Connect your SSO sign-in** page naming the account and its email. The user enters the account's PatchMon password once, and the code from their authenticator app if the account uses two-factor authentication. After that, SSO signs them straight in. This stops anyone who sets an account's email address to someone else's from receiving that person's SSO sign-in.
+
+The page works even when **Disable local auth** is on, expires after 10 minutes, and wrong passwords count towards the normal sign-in lockout and raise the usual failed-login notifications. If a user reports that the page names an account that is not theirs, someone has set that account's email to theirs: do not reset that account's password for them; correct the other account's email instead. If a user has forgotten their password, reset it for them (**Reset password** on their row) and ask them to sign in with SSO again.
+
 #### Unlinking a User's SSO Identity
 
 When a user signs in with OIDC / SSO, PatchMon binds their account to that identity at that provider. If the identity changes, for example because the user was deleted and re-created at the provider, or you moved to a different provider (including a different realm or application on the same server), their SSO login is refused with "Unable to sign in with this account". After a provider migration, unlink each existing SSO user so they can sign in through the new provider.
@@ -5471,12 +5480,14 @@ When a user signs in with OIDC / SSO, PatchMon binds their account to that ident
 1. Click the **Edit** (pencil) icon on the user's row.
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm.
 
-Their next SSO login links the account to the new identity, keeping their role and settings, provided the identity provider sends a verified email address that matches the account. The section only appears for accounts that are linked.
+Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time, with a verified email address that matches the account, links the account to the new identity straight away, keeping their role and settings, without asking for the account's PatchMon password. The window is used up by that sign-in, applies only while the account's email address is the one it had at the unlink, is closed if the account is deactivated, and needs an email address the identity provider has verified (even if **Trust unverified email** is on). Once it has expired, the account behaves like any other: if it has a PatchMon password or two-factor authentication, the next SSO sign-in shows the **Connect your SSO sign-in** page and the user confirms once with the password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
 
 - You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. This is stricter than editing, because unlinking and then changing the email address would hand an SSO-only account to someone else.
 - Unlinking signs the user out everywhere: their sessions and remembered devices end, their AI assistant (MCP) connections are revoked and any open SSH terminals close.
-- Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`).
-- If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped, so whoever next signs in with that address claims the account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
+- Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`, with the end of the 24-hour window as `relink_allowed_until`). The sign-in that uses the window is recorded as `oidc_relink_allowance_used`.
+- During the window, whoever signs in with SSO using the account's email address gets the account, so unlink only when you are ready for the user to sign in, and ask them to do it straight away.
+- Unlinking does not lock out the SSO identity that was linked: within the window it can sign in again and relink. To keep a suspected compromised identity out, deactivate the account instead (deactivation also removes the window).
+- If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped for accounts with no PatchMon password and no two-factor authentication, so whoever next signs in with that address claims such an account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
 
 ---
 

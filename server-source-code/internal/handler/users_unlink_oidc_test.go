@@ -161,15 +161,15 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 			if code := unlink(u.ID, tc.caller); code != tc.want {
 				t.Fatalf("status %d, want %d", code, tc.want)
 			}
-			want := `true {"previous_provider":"idp.example.com","previous_sub":"` + sub + `"}`
+			want := `true {"previous_provider":"idp.example.com","previous_sub":"` + sub + `","relink_allowed_until":"`
 			if tc.want != http.StatusOK {
 				if s := storedSub(u.ID); s == nil || *s != sub {
 					t.Fatal("refused unlink changed the stored subject")
 				}
 				want = `false {"reason":"insufficient_role"}`
 			}
-			if got := auditRows(u.ID); got != want {
-				t.Fatalf("audit: got %q, want %q", got, want)
+			if got := auditRows(u.ID); !strings.HasPrefix(got, want) {
+				t.Fatalf("audit: got %q, want prefix %q", got, want)
 			}
 		})
 	}

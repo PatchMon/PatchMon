@@ -371,8 +371,7 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	// would otherwise be enough to take it over, and PatchMon has no
 	// self-service password reset. Those users link from Settings instead.
 	if user != nil && user.DiscordID == nil && discordUser.Verified && discordUser.Email != "" {
-		hasOtherCredential := user.TfaEnabled || user.PasswordHash != nil
-		if hasOtherCredential {
+		if hasOwnCredential(user) {
 			if h.log != nil {
 				h.log.Warn("discord auto-link refused: account already has its own credential",
 					"user_id", user.ID, "discord_id", discordUser.ID)

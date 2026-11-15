@@ -197,6 +197,8 @@ CREATE TABLE IF NOT EXISTS users (
     ui_preferences JSONB,
     oidc_sub TEXT UNIQUE,
     oidc_provider TEXT,
+    oidc_relink_allowed_until TIMESTAMP(3),
+    oidc_relink_email TEXT,
     avatar_url TEXT,
     discord_id TEXT UNIQUE,
     discord_username TEXT,

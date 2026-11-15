@@ -90,7 +90,9 @@ api.interceptors.response.use(
 		const config = error.config;
 		const requestUrl = config?.url || "";
 		const isTfaError =
-			requestUrl.includes("/verify-tfa") || requestUrl.includes("/tfa/");
+			requestUrl.includes("/verify-tfa") ||
+			requestUrl.includes("/tfa/") ||
+			requestUrl.includes("/auth/oidc/link");
 
 		if (currentPath === "/login" || isTfaError) {
 			return Promise.reject(error);
@@ -834,6 +836,9 @@ export const discordAPI = {
 
 // OIDC / SSO API
 export const oidcAPI = {
+	pendingLink: () => api.get("/auth/oidc/link"),
+	confirmLink: (password, token) =>
+		api.post("/auth/oidc/link", { password, token }),
 	getSettings: () => api.get("/auth/oidc/settings"),
 	updateSettings: (data) => api.put("/auth/oidc/settings", data),
 	importFromEnv: () => api.post("/auth/oidc/settings/import-from-env"),

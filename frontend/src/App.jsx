@@ -20,6 +20,7 @@ import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext
 import { useSessionHeartbeat } from "./hooks/useSessionHeartbeat";
 import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
+import ConnectSso from "./pages/ConnectSso";
 // Eager load main nav pages for instant navigation (no loading flash)
 import Dashboard from "./pages/Dashboard";
 import Docker from "./pages/Docker";
@@ -128,6 +129,7 @@ function AppRoutes() {
 		<Suspense fallback={<LoadingFallback />}>
 			<Routes>
 				<Route path="/login" element={<Login />} />
+				<Route path="/login/connect-sso" element={<ConnectSso />} />
 				<Route
 					element={
 						<ProtectedRoute>

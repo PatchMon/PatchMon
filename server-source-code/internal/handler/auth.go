@@ -1152,6 +1152,19 @@ func parseTfaRememberDuration(s string) time.Duration {
 // CompleteOidcLogin creates tokens, sets cookies (SameSite=Lax for IdP redirects), and redirects to success.
 // Used by OIDC callback after successful authentication.
 func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
+	if !h.startOidcSession(w, r, user) {
+		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
+		return
+	}
+	// Redirect to root (not /login) so the SPA auth bootstrap validates the fresh cookie
+	// via /auth/profile and renders the dashboard directly. Going to /login would force the
+	// Login page to mount first and flash before a second full reload. Relative redirect
+	// avoids ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
+	http.Redirect(w, r, loginRedirect(returnTo, "/?oidc=success"), http.StatusFound)
+}
+
+// startOidcSession creates the session and sets the auth cookies for an SSO sign-in.
+func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, user *models.User) bool {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
 	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
@@ -1159,8 +1172,7 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 		if h.log != nil {
 			h.log.Error("oidc token creation failed", "user_id", user.ID, "error", err)
 		}
-		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
-		return
+		return false
 	}
 	fingerprint := util.GenerateDeviceFingerprint(r)
 	deviceID := r.Header.Get("X-Device-ID")
@@ -1170,8 +1182,7 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 		if h.log != nil {
 			h.log.Error("oidc session creation failed", "user_id", user.ID, "error", err)
 		}
-		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
-		return
+		return false
 	}
 	sessionID := sess.ID
 	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
@@ -1179,8 +1190,7 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 		if h.log != nil {
 			h.log.Error("oidc token creation failed", "user_id", user.ID, "error", err)
 		}
-		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
-		return
+		return false
 	}
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
 
@@ -1206,11 +1216,7 @@ func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	// Redirect to root (not /login) so the SPA auth bootstrap validates the fresh cookie
-	// via /auth/profile and renders the dashboard directly. Going to /login would force the
-	// Login page to mount first and flash before a second full reload. Relative redirect
-	// avoids ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
-	http.Redirect(w, r, loginRedirect(returnTo, "/?oidc=success"), http.StatusFound)
+	return true
 }
 
 // CompleteDiscordLogin creates tokens, sets cookies, and redirects to /?discord=success.

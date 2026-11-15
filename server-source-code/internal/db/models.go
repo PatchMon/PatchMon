@@ -1164,6 +1164,8 @@ type User struct {
 	UiPreferences          []byte           `json:"ui_preferences"`
 	OidcSub                *string          `json:"oidc_sub"`
 	OidcProvider           *string          `json:"oidc_provider"`
+	OidcRelinkAllowedUntil pgtype.Timestamp `json:"oidc_relink_allowed_until"`
+	OidcRelinkEmail        *string          `json:"oidc_relink_email"`
 	AvatarUrl              *string          `json:"avatar_url"`
 	DiscordID              *string          `json:"discord_id"`
 	DiscordUsername        *string          `json:"discord_username"`
