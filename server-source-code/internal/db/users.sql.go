@@ -705,7 +705,7 @@ const linkUserOidcByRelinkAllowance = `-- name: LinkUserOidcByRelinkAllowance :e
 UPDATE users SET
     oidc_sub = $1, oidc_provider = $2, avatar_url = COALESCE($3, avatar_url),
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
-WHERE id = $4 AND oidc_sub IS NULL
+WHERE id = $4 AND oidc_sub IS NULL AND is_active
   AND oidc_relink_allowed_until > (NOW() AT TIME ZONE 'UTC')
   AND LOWER(email) = LOWER(oidc_relink_email)
   AND LOWER(oidc_relink_email) = LOWER($5::text)

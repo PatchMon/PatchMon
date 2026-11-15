@@ -5487,7 +5487,7 @@ Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time,
 - Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`, with the end of the 24-hour window as `relink_allowed_until`). The sign-in that uses the window is recorded as `oidc_relink_allowance_used`.
 - During the window, whoever signs in with SSO using the account's email address gets the account, so unlink only when you are ready for the user to sign in, and ask them to do it straight away.
 - Unlinking does not lock out the SSO identity that was linked: within the window it can sign in again and relink. To keep a suspected compromised identity out, deactivate the account instead (deactivation also removes the window).
-- If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped, so whoever next signs in with that address claims the account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
+- If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped for accounts with no PatchMon password and no two-factor authentication, so whoever next signs in with that address claims such an account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
 
 ---
 
