@@ -131,6 +131,7 @@ type Querier interface {
 	ClearRunOptionsIgnored(ctx context.Context, id string) error
 	ClearScheduledAt(ctx context.Context, id string) error
 	ClearUserOidcLinkAllowRelink(ctx context.Context, arg ClearUserOidcLinkAllowRelinkParams) (pgtype.Timestamp, error)
+	ClearUserOidcRelinkAllowance(ctx context.Context, id string) error
 	// Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
 	CloseWindowForPatchRun(ctx context.Context, arg CloseWindowForPatchRunParams) (CloseWindowForPatchRunRow, error)
 	CloseWindowForPatchRuns(ctx context.Context, errorMessage *string) ([]CloseWindowForPatchRunsRow, error)

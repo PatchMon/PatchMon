@@ -31,6 +31,16 @@ func (q *Queries) ClearUserOidcLinkAllowRelink(ctx context.Context, arg ClearUse
 	return oidc_relink_allowed_until, err
 }
 
+const clearUserOidcRelinkAllowance = `-- name: ClearUserOidcRelinkAllowance :exec
+UPDATE users SET oidc_relink_allowed_until = NULL, oidc_relink_email = NULL
+WHERE id = $1 AND oidc_relink_allowed_until IS NOT NULL
+`
+
+func (q *Queries) ClearUserOidcRelinkAllowance(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, clearUserOidcRelinkAllowance, id)
+	return err
+}
+
 const consumeTfaBackupCode = `-- name: ConsumeTfaBackupCode :execrows
 UPDATE users SET tfa_backup_codes = $1, updated_at = NOW()
 WHERE id = $2 AND tfa_backup_codes = $3::TEXT
@@ -698,6 +708,7 @@ UPDATE users SET
 WHERE id = $4 AND oidc_sub IS NULL
   AND oidc_relink_allowed_until > (NOW() AT TIME ZONE 'UTC')
   AND LOWER(email) = LOWER(oidc_relink_email)
+  AND LOWER(oidc_relink_email) = LOWER($5::text)
 `
 
 type LinkUserOidcByRelinkAllowanceParams struct {
@@ -705,6 +716,7 @@ type LinkUserOidcByRelinkAllowanceParams struct {
 	OidcProvider *string `json:"oidc_provider"`
 	AvatarUrl    *string `json:"avatar_url"`
 	ID           string  `json:"id"`
+	ClaimEmail   string  `json:"claim_email"`
 }
 
 func (q *Queries) LinkUserOidcByRelinkAllowance(ctx context.Context, arg LinkUserOidcByRelinkAllowanceParams) (int64, error) {
@@ -713,6 +725,7 @@ func (q *Queries) LinkUserOidcByRelinkAllowance(ctx context.Context, arg LinkUse
 		arg.OidcProvider,
 		arg.AvatarUrl,
 		arg.ID,
+		arg.ClaimEmail,
 	)
 	if err != nil {
 		return 0, err

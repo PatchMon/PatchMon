@@ -229,4 +229,9 @@ UPDATE users SET
     oidc_relink_allowed_until = NULL, oidc_relink_email = NULL, updated_at = NOW()
 WHERE id = $4 AND oidc_sub IS NULL
   AND oidc_relink_allowed_until > (NOW() AT TIME ZONE 'UTC')
-  AND LOWER(email) = LOWER(oidc_relink_email);
+  AND LOWER(email) = LOWER(oidc_relink_email)
+  AND LOWER(oidc_relink_email) = LOWER(sqlc.arg(claim_email)::text);
+
+-- name: ClearUserOidcRelinkAllowance :exec
+UPDATE users SET oidc_relink_allowed_until = NULL, oidc_relink_email = NULL
+WHERE id = $1 AND oidc_relink_allowed_until IS NOT NULL;

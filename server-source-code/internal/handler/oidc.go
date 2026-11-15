@@ -487,6 +487,9 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		h.startPendingLink(w, r, user, userInfo, sessionData.ReturnTo)
 		return
 	}
+	if user != nil && failURL == oidcRelinkUsedMarker {
+		h.auth.recordAuditAsync(r, auditEventOidcRelinkUse, user, true, map[string]any{"issuer": userInfo.Issuer, "sub": userInfo.Sub})
+	}
 	if user == nil {
 		http.Redirect(w, r, failURL, http.StatusFound)
 		return
@@ -708,14 +711,20 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 			return nil, "/login?error=Unable+to+sign+in+with+this+account"
 		}
 		if hasOwnCredential(user) {
-			if linked, err := h.users.LinkOidcByRelinkAllowance(ctx, user.ID, userInfo.Sub, userInfo.Issuer, strPtr(userInfo.Picture)); err == nil && linked {
-				if h.log != nil {
-					h.log.Info("oidc identity linked with the relink allowance from an admin unlink", "user_id", user.ID, "issuer", userInfo.Issuer)
+			// Only a claim the IdP itself verified may skip the owner's confirmation, whatever trust_unverified_email says.
+			if userInfo.EmailVerified {
+				linked, err := h.users.LinkOidcByRelinkAllowance(ctx, user.ID, userInfo.Sub, userInfo.Issuer, userInfo.Email, strPtr(userInfo.Picture))
+				if err != nil && h.log != nil {
+					h.log.Warn("oidc relink allowance check failed", "user_id", user.ID, "error", err)
 				}
-				h.auditRelinkUsed(ctx, user, userInfo)
-				sub, issuer := userInfo.Sub, userInfo.Issuer
-				user.OidcSub, user.OidcProvider = &sub, &issuer
-				return user, ""
+				if err == nil && linked {
+					if h.log != nil {
+						h.log.Info("oidc identity linked with the relink allowance from an admin unlink", "user_id", user.ID, "issuer", userInfo.Issuer)
+					}
+					sub, issuer := userInfo.Sub, userInfo.Issuer
+					user.OidcSub, user.OidcProvider, user.AvatarURL = &sub, &issuer, strPtr(userInfo.Picture)
+					return user, oidcRelinkUsedMarker
+				}
 			}
 			if h.log != nil {
 				h.log.Info("oidc email match needs the account owner to confirm the link",

@@ -415,6 +415,11 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if before.IsActive && !after.IsActive {
+		if err := h.users.ClearOidcRelinkAllowance(r.Context(), userID); err != nil && h.log != nil {
+			h.log.Error("failed to clear the SSO relink allowance after deactivation", "user_id", userID, "error", err)
+		}
+	}
 	if roleChanged || (before.IsActive && !after.IsActive) {
 		if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
 			h.log.Info("closed SSH terminals after a user's role or status changed", "user_id", userID, "terminals", n)

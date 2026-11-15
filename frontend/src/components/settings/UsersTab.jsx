@@ -1518,9 +1518,9 @@ const EditUserModal = ({
 		const confirmed = await confirm({
 			title: "Unlink SSO identity",
 			subtitle: null,
-			message: `Unlink "${user.username}" from their SSO identity? For the next 24 hours, their next SSO sign-in with the verified email address on this account links it again without asking for its PatchMon password. After that, they confirm the link once with their PatchMon password.`,
+			message: `Unlink "${user.username}" from their SSO identity? For the next 24 hours, their next SSO sign-in with the verified email address on this account links it again without asking for its PatchMon password. After that, if the account has a PatchMon password or two-factor authentication, they confirm the link once with it.`,
 			warning:
-				"Whoever next signs in with SSO using this account's email address in the next 24 hours gets the account, and if Trust unverified email is on in Settings > OIDC that includes addresses the provider has not verified. Ask the user to sign in straight after you unlink.",
+				"Whoever next signs in with SSO using this account's email address in the next 24 hours, verified by your identity provider, gets the account. Ask the user to sign in straight after you unlink.",
 			confirmLabel: "Unlink SSO identity",
 		});
 		if (!confirmed) return;

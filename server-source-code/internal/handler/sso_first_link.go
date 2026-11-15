@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -17,6 +16,7 @@ import (
 
 const (
 	oidcConfirmLinkPath     = "/login/connect-sso"
+	oidcRelinkUsedMarker    = "relink-allowance-used"
 	oidcPendingLinkCookie   = "patchmon_sso_link"
 	oidcPendingLinkPath     = "/api/v1/auth/oidc/link"
 	oidcPendingLinkTTL      = 10 * time.Minute
@@ -249,15 +249,4 @@ func (h *AuthHandler) emitLinkFailure(r *http.Request, user *models.User, eventT
 		Metadata: map[string]interface{}{"user_id": user.ID, "username": user.Username, "ip_address": h.clientIP(r),
 			"user_agent": r.UserAgent(), "reason": "sso_link_invalid_password"},
 	})
-}
-
-func (h *OidcHandler) auditRelinkUsed(ctx context.Context, user *models.User, info *oidc.UserInfo) {
-	if h.auth == nil || h.auth.audit == nil {
-		return
-	}
-	entry := store.AuditEntry{Event: auditEventOidcRelinkUse, ActorUserID: user.ID, TargetUserID: user.ID, RequestID: requestIDFrom(ctx), Success: true,
-		Metadata: map[string]any{"issuer": info.Issuer, "sub": info.Sub}}
-	if err := h.auth.audit.Record(context.WithoutCancel(ctx), entry); err != nil && h.log != nil {
-		h.log.Error("oidc relink audit write failed", "user_id", user.ID, "error", err)
-	}
 }

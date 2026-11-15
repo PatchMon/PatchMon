@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/go-chi/chi/v5"
 	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -356,7 +358,7 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 			t.Fatalf("allowance ends in %v, want about 24h", d)
 		}
 		got, failURL, cookie := f.signIn("new-idp-sub", "moved@corp.test")
-		if got == nil || got.ID != u.ID || failURL != "" || cookie != nil {
+		if got == nil || got.ID != u.ID || failURL != oidcRelinkUsedMarker || cookie != nil {
 			t.Fatalf("relink within the allowance: %v %q %v", got, failURL, cookie)
 		}
 		after := f.reload(u)
@@ -367,10 +369,6 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 		if err := f.d.RawQueryRow(f.ctx, `SELECT coalesce(oidc_relink_allowed_until::text, '')||'|'||coalesce(oidc_relink_email, '') FROM users WHERE id = $1`, u.ID).Scan(&left); err != nil || left != "|" {
 			t.Fatalf("allowance not consumed: %q %v", left, err)
 		}
-		if got := f.auditCounts(`count(*) FILTER (WHERE event = 'oidc_relink_allowance_used')::text`, "1"); got != "1" {
-			t.Errorf("relink audit rows: %s", got)
-		}
-
 		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, u.ID, store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}
@@ -406,6 +404,52 @@ func TestFirstSsoSignInNeedsTheAccountOwnerToConfirm(t *testing.T) {
 		}
 		if f.reload(u).OidcSub != nil {
 			t.Fatal("victim's identity linked to the renamed account")
+		}
+	})
+
+	t.Run("an unverified email never uses the allowance, even when unverified emails are trusted", func(t *testing.T) {
+		f := newFirstLinkFixture(t)
+		f.oh.entries[""].resolved.TrustUnverifiedEmail = true
+		u := f.create("unv", "unv@corp.test", true, false, true)
+		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, u.ID, store.AccessRevocation{}); err != nil {
+			t.Fatal(err)
+		}
+		info := f.info("unv-sub", "unv@corp.test")
+		info.EmailVerified = false
+		if got, failURL := f.oh.resolveOidcUser(f.ctx, info); got == nil || failURL != oidcConfirmLinkPath {
+			t.Fatalf("unverified claim: %v %q", got, failURL)
+		}
+		if f.reload(u).OidcSub != nil {
+			t.Fatal("linked by an unverified claim")
+		}
+		if got, failURL, _ := f.signIn("unv-verified-sub", "unv@corp.test"); got == nil || failURL != oidcRelinkUsedMarker {
+			t.Fatalf("the verified claim still uses the allowance: %v %q", got, failURL)
+		}
+	})
+
+	t.Run("deactivating the account removes the allowance", func(t *testing.T) {
+		f := newFirstLinkFixture(t)
+		boss := &models.User{Username: "boss", Email: "boss@corp.test", Role: "superadmin", IsActive: true}
+		if err := f.users.Create(f.ctx, boss); err != nil {
+			t.Fatal(err)
+		}
+		u := f.create("leaver", "leaver@corp.test", true, false, true)
+		if _, err := f.users.ClearOidcLinkRevoking(f.ctx, u.ID, store.AccessRevocation{}); err != nil {
+			t.Fatal(err)
+		}
+		uh := &UsersHandler{users: f.users, sessions: store.NewSessionsStore(f.d), permissions: store.NewPermissionsStore(f.d)}
+		req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"is_active":false}`))
+		rc := chi.NewRouteContext()
+		rc.URLParams.Add("userId", u.ID)
+		c := context.WithValue(context.WithValue(context.WithValue(req.Context(), chi.RouteCtxKey, rc), middleware.UserRoleKey, "superadmin"), middleware.UserIDKey, boss.ID)
+		rec := httptest.NewRecorder()
+		uh.Update(rec, req.WithContext(c))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deactivate: %d %s", rec.Code, rec.Body.String())
+		}
+		var left string
+		if err := f.d.RawQueryRow(f.ctx, `SELECT coalesce(oidc_relink_allowed_until::text, '') FROM users WHERE id = $1`, u.ID).Scan(&left); err != nil || left != "" {
+			t.Fatalf("allowance after deactivation: %q %v", left, err)
 		}
 	})
 
