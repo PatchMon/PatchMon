@@ -229,8 +229,8 @@ func (bd *build) scheduledReports() error {
 				loc = l
 			}
 		}
-		if sched != nil && next.Before(from) {
-			next = sched.Next(from.Add(-time.Second).In(loc)).UTC()
+		if start := maxTime(from, bd.now); sched != nil && next.Before(start) {
+			next = sched.Next(start.Add(-time.Second).In(loc)).UTC()
 		}
 		emitted := 0
 		for next.Before(to) {
@@ -253,6 +253,13 @@ func (bd *build) scheduledReports() error {
 		}
 	}
 	return nil
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 type cronJob struct {
@@ -438,7 +445,6 @@ func (bd *build) policyWindows() error {
 	merged := map[windowKey]*Event{}
 	var keys []windowKey
 	hostGroups := map[windowKey]map[string]bool{}
-groups:
 	for _, k := range order {
 		g := groups[k]
 		length := policy.WindowLength(g.sched)
@@ -470,10 +476,6 @@ groups:
 				for _, gid := range members[h] {
 					hostGroups[wk][gid] = true
 				}
-			}
-			if len(merged) > maxOccurrences*4 {
-				bd.truncated = true
-				break groups
 			}
 		}
 	}

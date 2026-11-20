@@ -370,4 +370,76 @@ func TestBuildScheduledReportStaleNextRun(t *testing.T) {
 	if err != nil || len(res.Events) != maxReportRepeats || !res.Truncated {
 		t.Errorf("hourly report: %d events truncated=%v %v", len(res.Events), res.Truncated, err)
 	}
+	feed := Query{From: testNow.Add(-FeedPast), To: testNow.Add(72 * time.Hour), Kinds: []Kind{KindScheduledReport}}
+	src.reports[0].CronExpr = "0 8 * * *"
+	res, err = newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, feed)
+	if err != nil || len(res.Events) != 3 || res.Events[0].Start.Before(testNow) {
+		t.Errorf("feed range with stale next_run_at must start at now: %+v %v", res.Events, err)
+	}
+	src.reports[0].CronExpr = "0 * * * *"
+	feed.To = testNow.Add(10 * 24 * time.Hour)
+	res, err = newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, feed)
+	if err != nil || len(res.Events) != maxReportRepeats || !res.Truncated || res.Events[0].Start.Before(testNow) {
+		t.Errorf("stalled hourly report in a feed: %d events, first %v, truncated=%v %v", len(res.Events), res.Events[0].Start, res.Truncated, err)
+	}
+}
+
+func TestBuildManyPolicyWindowsKeepTomorrowForLastPolicy(t *testing.T) {
+	settings := []byte(`{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC"}}`)
+	var layers []db.ListPolicyScheduleLayersRow
+	const policies = 18
+	for i := 0; i < policies; i++ {
+		layers = append(layers, db.ListPolicyScheduleLayersRow{HostID: fmt.Sprintf("h%02d", i), HostStatus: "active", PolicyID: fmt.Sprintf("pol%02d", i),
+			PolicyName: "P", PolicySettings: settings, OverrideSettings: []byte(`{}`), TargetType: "group"})
+	}
+	q := Query{From: testNow.Add(-60 * 24 * time.Hour), To: testNow.Add(61 * 24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
+	res, err := newTestBuilder(&fakeSource{layers: layers}).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || len(res.Events) != MaxEvents {
+		t.Fatalf("got %d events truncated=%v", len(res.Events), res.Truncated)
+	}
+	tomorrow := time.Date(2026, 11, 21, 2, 0, 0, 0, time.UTC)
+	last := fmt.Sprintf("pol%02d", policies-1)
+	if !slices.ContainsFunc(res.Events, func(e Event) bool { return e.Refs.PolicyID == last && e.Start.Equal(tomorrow) }) {
+		t.Errorf("tomorrow's window for %s was dropped", last)
+	}
+	if !slices.IsSortedFunc(res.Events, func(a, b Event) int { return a.Start.Compare(b.Start) }) {
+		t.Errorf("output not ascending")
+	}
+}
+
+func TestKeepNearFutureTreatsInProgressAsCurrent(t *testing.T) {
+	ev := func(uid string, start, end time.Duration) Event {
+		e := Event{UID: uid, Start: testNow.Add(start)}
+		if end != 0 {
+			e.End = testNow.Add(end)
+		}
+		return e
+	}
+	sorted := []Event{
+		ev("running", -5*time.Hour, time.Hour),
+		ev("past1", -3*time.Hour, -2*time.Hour),
+		ev("past2", -2*time.Hour, -time.Hour),
+		ev("open-ended-past", -30*time.Minute, 0),
+		ev("future1", time.Hour, 2*time.Hour),
+		ev("future2", 2*time.Hour, 3*time.Hour),
+	}
+	uids := func(es []Event) []string {
+		var out []string
+		for _, e := range es {
+			out = append(out, e.UID)
+		}
+		return out
+	}
+	if got := uids(keepNearFuture(sorted, testNow, 3)); !slices.Equal(got, []string{"running", "future1", "future2"}) {
+		t.Errorf("limit 3 = %v", got)
+	}
+	if got := uids(keepNearFuture(sorted, testNow, 4)); !slices.Equal(got, []string{"running", "open-ended-past", "future1", "future2"}) {
+		t.Errorf("limit 4 = %v", got)
+	}
+	if got := uids(keepNearFuture(sorted, testNow, 5)); !slices.Equal(got, []string{"running", "past2", "open-ended-past", "future1", "future2"}) {
+		t.Errorf("limit 5 = %v", got)
+	}
 }

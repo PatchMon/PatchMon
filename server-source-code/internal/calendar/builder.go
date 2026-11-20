@@ -115,12 +115,7 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 		}
 	}
 	events := bd.filter(bd.events)
-	sort.SliceStable(events, func(i, j int) bool {
-		if !events[i].Start.Equal(events[j].Start) {
-			return events[i].Start.Before(events[j].Start)
-		}
-		return events[i].UID < events[j].UID
-	})
+	sort.SliceStable(events, func(i, j int) bool { return eventLess(events[i], events[j]) })
 	if len(events) > q.Limit {
 		events = keepNearFuture(events, bd.now, q.Limit)
 		bd.truncated = true
@@ -139,13 +134,45 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 	return res, nil
 }
 
+func current(e Event, now time.Time) bool {
+	if e.End.IsZero() {
+		return !e.Start.Before(now)
+	}
+	return !e.End.Before(now)
+}
+
 func keepNearFuture(sorted []Event, now time.Time, limit int) []Event {
-	split := sort.Search(len(sorted), func(i int) bool { return !sorted[i].Start.Before(now) })
-	past, future := sorted[:split], sorted[split:]
+	var past, future []Event
+	for _, e := range sorted {
+		if current(e, now) {
+			future = append(future, e)
+		} else {
+			past = append(past, e)
+		}
+	}
 	if len(future) >= limit {
 		return future[:limit]
 	}
-	return append(slices.Clone(past[len(past)-(limit-len(future)):]), future...)
+	return mergeByStart(past[len(past)-(limit-len(future)):], future)
+}
+
+func mergeByStart(a, b []Event) []Event {
+	out := make([]Event, 0, len(a)+len(b))
+	for len(a) > 0 && len(b) > 0 {
+		if eventLess(b[0], a[0]) {
+			out, b = append(out, b[0]), b[1:]
+		} else {
+			out, a = append(out, a[0]), a[1:]
+		}
+	}
+	return append(append(out, a...), b...)
+}
+
+func eventLess(a, b Event) bool {
+	if !a.Start.Equal(b.Start) {
+		return a.Start.Before(b.Start)
+	}
+	return a.UID < b.UID
 }
 
 func selectKinds(permitted, requested []Kind) []Kind {
