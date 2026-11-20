@@ -12,7 +12,10 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
-const FeedHostNameLimit = 20
+const (
+	FeedHostNameLimit = 20
+	maxNoteRunes      = 1000
+)
 
 type ICSOptions struct {
 	Name    string
@@ -82,8 +85,8 @@ func Description(e Event, detail, baseURL string) string {
 			lines = append(lines, "Host names: "+names)
 		}
 		if n := strings.TrimSpace(cleanText(e.Notes)); n != "" {
-			if len(n) > 1000 {
-				n = n[:1000] + "..."
+			if r := []rune(n); len(r) > maxNoteRunes {
+				n = string(r[:maxNoteRunes]) + "..."
 			}
 			lines = append(lines, "Notes: "+n)
 		}

@@ -7,6 +7,9 @@ import {
 	filtersFromSaved,
 	filtersFromSearchParams,
 	filtersToPrefs,
+	HIDDEN_LABEL_MAX,
+	HIDDEN_MAX,
+	hiddenFull,
 	initialFilters,
 	isHidden,
 	removeHidden,
@@ -99,7 +102,7 @@ describe("calendar filters", () => {
 	it("round-trips the default through the server's saved shape", () => {
 		const wire = filtersToPrefs(EMPTY_FILTERS);
 		expect(wire).toEqual({
-			kinds: [],
+			kinds: null,
 			host_group_id: null,
 			policy_id: null,
 			status: null,
@@ -110,6 +113,25 @@ describe("calendar filters", () => {
 				filtersToPrefs({ ...EMPTY_FILTERS, kinds: ["reboot"], policyId: "p1" }),
 			),
 		).toEqual({ ...EMPTY_FILTERS, kinds: ["reboot"], policyId: "p1" });
+	});
+
+	it("keeps every kind switched off across a reload", () => {
+		const none = { ...EMPTY_FILTERS, kinds: [] };
+		expect(filtersFromSaved(filtersToPrefs(none))).toEqual(none);
+		expect(filtersFromSaved({ kinds: [] }).kinds).toEqual([]);
+		expect(filtersFromSaved({}).kinds).toBeNull();
+		expect(filtersFromSaved({ kinds: null }).kinds).toBeNull();
+		const sp = writeFiltersToSearchParams(new URLSearchParams(), none);
+		expect(sp.get("kinds")).toBe("");
+		expect(filtersFromSearchParams(sp).kinds).toEqual([]);
+		expect(filtersFromSearchParams(new URLSearchParams()).kinds).toBeNull();
+	});
+
+	it("falls back to the defaults when every saved kind is unknown", () => {
+		expect(filtersFromSaved({ kinds: ["bogus"] }).kinds).toBeNull();
+		expect(
+			filtersFromSearchParams(new URLSearchParams("kinds=bogus")).kinds,
+		).toBeNull();
 	});
 
 	it("toggles a kind on and off from the default set", () => {
@@ -158,6 +180,26 @@ describe("hidden items", () => {
 		const once = addHidden(addHidden([], item), item);
 		expect(once).toHaveLength(1);
 		expect(removeHidden(once, { type: "kind", value: "reboot" })).toEqual([]);
+	});
+
+	it("truncates labels by code point, not UTF-16 unit", () => {
+		const label = "\u{1F600}".repeat(HIDDEN_LABEL_MAX + 5);
+		const [added] = addHidden([], { type: "uid", value: "u1", label });
+		expect(Array.from(added.label)).toHaveLength(HIDDEN_LABEL_MAX);
+		expect(added.label.length).toBe(HIDDEN_LABEL_MAX * 2);
+	});
+
+	it("stops adding at the server's limit", () => {
+		const full = Array.from({ length: HIDDEN_MAX }, (_, i) => ({
+			type: "uid",
+			value: `u${i}`,
+			label: "",
+		}));
+		const extra = { type: "uid", value: "new", label: "" };
+		expect(hiddenFull(full, extra)).toBe(true);
+		expect(addHidden(full, extra)).toBe(full);
+		expect(hiddenFull(full, full[0])).toBe(false);
+		expect(hiddenFull(full.slice(1), extra)).toBe(false);
 	});
 
 	it("discards malformed saved entries", () => {

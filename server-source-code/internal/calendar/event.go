@@ -114,11 +114,11 @@ func kindAllowed(k Kind, p *models.RolePermission, env Env) bool {
 	case KindPolicyWindow, KindPatchRun, KindApprovalDeadline, KindReboot, KindRolloutRing:
 		return p.CanViewHosts
 	case KindScheduledReport:
-		return p.CanViewReports
+		return p.CanManageNotifications
 	case KindAlert:
 		return p.CanViewReports && env.AlertsEnabled
 	case KindServerJob:
-		return p.CanViewDashboard
+		return p.CanViewDashboard && !env.AdminMode
 	}
 	return false
 }

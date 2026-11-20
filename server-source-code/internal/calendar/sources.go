@@ -229,9 +229,18 @@ func (bd *build) scheduledReports() error {
 				loc = l
 			}
 		}
-		for i := 0; i < maxReportRepeats && next.Before(to); i++ {
+		if sched != nil && next.Before(from) {
+			next = sched.Next(from.Add(-time.Second).In(loc)).UTC()
+		}
+		emitted := 0
+		for next.Before(to) {
 			if !next.Before(from) && !next.Equal(last) {
+				if emitted == maxReportRepeats {
+					bd.truncated = true
+					break
+				}
 				emit(next, StatusScheduled)
+				emitted++
 			}
 			if sched == nil {
 				break
@@ -288,7 +297,7 @@ func (bd *build) serverJobs() error {
 			Title: fmt.Sprintf("Job: %s (%s)", r.JobName, count), Start: start, End: ts(r.EndAt), Status: status, Link: "/automation",
 			Refs: Refs{HostCount: int(r.HostCount), HostIDs: r.HostIds}})
 	}
-	if bd.env.AdminMode || len(bd.rng.GroupIDs) > 0 {
+	if len(bd.rng.GroupIDs) > 0 {
 		return nil
 	}
 	byHour := map[int][]string{}
@@ -429,10 +438,16 @@ func (bd *build) policyWindows() error {
 	merged := map[windowKey]*Event{}
 	var keys []windowKey
 	hostGroups := map[windowKey]map[string]bool{}
+groups:
 	for _, k := range order {
 		g := groups[k]
 		length := policy.WindowLength(g.sched)
-		for _, at := range policy.WindowOccurrences(g.sched, bd.rng.From, bd.rng.To, g.loc, maxOccurrences) {
+		occurrences := policy.WindowOccurrences(g.sched, bd.rng.From, bd.rng.To, g.loc, maxOccurrences+1)
+		if len(occurrences) > maxOccurrences {
+			occurrences = occurrences[:maxOccurrences]
+			bd.truncated = true
+		}
+		for _, at := range occurrences {
 			wk := windowKey{g.policyID, at.Unix()}
 			ev := merged[wk]
 			if ev == nil {
@@ -458,7 +473,7 @@ func (bd *build) policyWindows() error {
 			}
 			if len(merged) > maxOccurrences*4 {
 				bd.truncated = true
-				break
+				break groups
 			}
 		}
 	}

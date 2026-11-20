@@ -2,7 +2,10 @@ package calendar
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ type fakeSource struct {
 	runs    []db.CalendarPatchRunGroupsRow
 	reports []db.CalendarScheduledReportsRow
 	alerts  []db.CalendarAlertsRow
+	jobs    []db.CalendarJobHistoryGroupsRow
 	layers  []db.ListPolicyScheduleLayersRow
 	members map[string][]string
 	calls   []string
@@ -44,7 +48,7 @@ func (f *fakeSource) ScheduledReports(context.Context, store.CalendarRange) ([]d
 }
 func (f *fakeSource) JobHistoryGroups(context.Context, store.CalendarRange) ([]db.CalendarJobHistoryGroupsRow, error) {
 	f.calls = append(f.calls, "jobs")
-	return nil, nil
+	return f.jobs, nil
 }
 func (f *fakeSource) Alerts(context.Context, store.CalendarRange) ([]db.CalendarAlertsRow, error) {
 	f.calls = append(f.calls, "alerts")
@@ -61,6 +65,7 @@ func (f *fakeSource) HostGroupMemberships(context.Context) (map[string][]string,
 	return f.members, nil
 }
 func (f *fakeSource) HostNames(_ context.Context, ids []string) (map[string]string, error) {
+	f.calls = append(f.calls, "host_names")
 	out := map[string]string{}
 	for _, id := range ids {
 		out[id] = "name-" + id
@@ -70,7 +75,7 @@ func (f *fakeSource) HostNames(_ context.Context, ids []string) (map[string]stri
 
 var (
 	testNow  = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	allPerms = &models.RolePermission{CanViewHosts: true, CanViewReports: true, CanViewDashboard: true}
+	allPerms = &models.RolePermission{CanViewHosts: true, CanViewReports: true, CanViewDashboard: true, CanManageNotifications: true}
 )
 
 func newTestBuilder(src Source) *Builder {
@@ -100,9 +105,11 @@ func TestPermittedKindsFollowPermissions(t *testing.T) {
 	}{
 		{"hosts only", &models.RolePermission{CanViewHosts: true}, Env{AlertsEnabled: true},
 			[]Kind{KindPolicyWindow, KindPatchRun, KindApprovalDeadline, KindReboot, KindRolloutRing}},
-		{"reports with alerts off", &models.RolePermission{CanViewReports: true}, Env{}, []Kind{KindScheduledReport}},
-		{"reports with alerts on", &models.RolePermission{CanViewReports: true}, Env{AlertsEnabled: true}, []Kind{KindScheduledReport, KindAlert}},
+		{"reports with alerts off", &models.RolePermission{CanViewReports: true}, Env{}, []Kind{}},
+		{"reports with alerts on", &models.RolePermission{CanViewReports: true}, Env{AlertsEnabled: true}, []Kind{KindAlert}},
+		{"notifications only", &models.RolePermission{CanManageNotifications: true}, Env{}, []Kind{KindScheduledReport}},
 		{"dashboard only", &models.RolePermission{CanViewDashboard: true}, Env{}, []Kind{KindServerJob}},
+		{"dashboard in admin mode", &models.RolePermission{CanViewDashboard: true}, Env{AdminMode: true}, []Kind{}},
 		{"nothing", &models.RolePermission{}, Env{AlertsEnabled: true}, []Kind{}},
 	}
 	for _, c := range cases {
@@ -129,7 +136,7 @@ func TestBuildSkipsUnpermittedSourcesAndDefaultsAlertOff(t *testing.T) {
 	if slices.Contains(src.calls, "alerts") {
 		t.Errorf("alerts read without being asked for")
 	}
-	if !slices.Equal(res.KindsAvailable, []Kind{KindScheduledReport, KindAlert}) {
+	if !slices.Equal(res.KindsAvailable, []Kind{KindAlert}) {
 		t.Errorf("kinds_available = %v", res.KindsAvailable)
 	}
 	res, err = newTestBuilder(src).Build(context.Background(), Viewer{Perms: &models.RolePermission{CanViewReports: true}}, Env{AlertsEnabled: true},
@@ -258,5 +265,109 @@ func TestBuildDefaultKindsExcludeAlertsAndServerJobs(t *testing.T) {
 	}
 	if !slices.Contains(res.KindsAvailable, KindServerJob) || !slices.Contains(res.KindsAvailable, KindAlert) {
 		t.Errorf("opt-in kinds must still be listed as available: %v", res.KindsAvailable)
+	}
+}
+
+func TestBuildHostRefsNeedViewHosts(t *testing.T) {
+	jobs := []db.CalendarJobHistoryGroupsRow{{QueueName: "agent-commands", JobName: "report_now", HourAt: pgtime.From(testNow.Add(-time.Hour)),
+		JobCount: 2, HostCount: 2, StartAt: pgtime.From(testNow.Add(-time.Hour)), EndAt: pgtime.From(testNow.Add(-50 * time.Minute)), HostIds: []string{"h1", "h2"}}}
+	q := Query{From: testNow.Add(-24 * time.Hour), To: testNow, Kinds: []Kind{KindServerJob}}
+	src := &fakeSource{jobs: jobs}
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: &models.RolePermission{CanViewDashboard: true}}, Env{}, q)
+	if err != nil || len(res.Events) != 1 {
+		t.Fatalf("events = %+v %v", res.Events, err)
+	}
+	if e := res.Events[0]; e.Refs.HostIDs != nil || e.Refs.HostNames != nil || e.Refs.HostCount != 2 {
+		t.Errorf("dashboard-only viewer got host refs %+v", e.Refs)
+	}
+	if slices.Contains(src.calls, "host_names") {
+		t.Errorf("host names resolved for a viewer without can_view_hosts")
+	}
+	out, err := json.Marshal(res)
+	if err != nil || strings.Contains(string(out), "host_ids") || strings.Contains(string(out), "host_names") {
+		t.Errorf("JSON carries host refs: %s %v", out, err)
+	}
+	res, err = newTestBuilder(&fakeSource{jobs: jobs}).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if err != nil || len(res.Events) != 1 || !slices.Equal(res.Events[0].Refs.HostNames, []string{"name-h1", "name-h2"}) {
+		t.Errorf("host viewer should get names: %+v %v", res.Events, err)
+	}
+}
+
+func TestBuildTruncationKeepsFutureFirst(t *testing.T) {
+	var runs []db.CalendarPatchRunGroupsRow
+	for i := -10; i < 10; i++ {
+		runs = append(runs, db.CalendarPatchRunGroupsRow{GroupID: fmt.Sprintf("g%03d", i+10), FirstRunID: "r", HostCount: 1,
+			StartAt: pgtime.From(testNow.Add(time.Duration(i)*time.Hour + time.Minute)), Statuses: []string{"completed"}})
+	}
+	slices.Reverse(runs)
+	q := Query{From: testNow.Add(-24 * time.Hour), To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPatchRun}, Limit: 5}
+	src := &fakeSource{runs: runs}
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !src.lastRng.Now.Equal(testNow) {
+		t.Errorf("sources not given now: %v", src.lastRng.Now)
+	}
+	if !res.Truncated || len(res.Events) != 5 || res.Events[0].Start.Before(testNow) {
+		t.Fatalf("future must win the budget: truncated=%v %+v", res.Truncated, res.Events)
+	}
+	if want := testNow.Add(time.Minute); !res.Events[0].Start.Equal(want) {
+		t.Errorf("first kept event %v, want the nearest future %v", res.Events[0].Start, want)
+	}
+	q.Limit = 13
+	res, err = newTestBuilder(&fakeSource{runs: runs}).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if err != nil || len(res.Events) != 13 || !res.Truncated {
+		t.Fatalf("got %d events truncated=%v %v", len(res.Events), res.Truncated, err)
+	}
+	if want := testNow.Add(-3*time.Hour + time.Minute); !res.Events[0].Start.Equal(want) {
+		t.Errorf("past remainder should be the most recent: first %v, want %v", res.Events[0].Start, want)
+	}
+	if !slices.IsSortedFunc(res.Events, func(a, b Event) int { return a.Start.Compare(b.Start) }) {
+		t.Errorf("output not ascending")
+	}
+}
+
+func TestBuildPolicyWindowOccurrenceCapTruncates(t *testing.T) {
+	settings := []byte(`{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC"}}`)
+	src := &fakeSource{layers: []db.ListPolicyScheduleLayersRow{{HostID: "h1", HostStatus: "active", PolicyID: "pol", PolicyName: "P",
+		PolicySettings: settings, OverrideSettings: []byte(`{}`), TargetType: "group"}}}
+	q := Query{From: testNow, To: testNow.Add(time.Duration(maxOccurrences+10) * 24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || len(res.Events) != maxOccurrences {
+		t.Errorf("occurrence cap: %d events truncated=%v", len(res.Events), res.Truncated)
+	}
+}
+
+func TestBuildServerJobsSkippedEntirelyInAdminMode(t *testing.T) {
+	src := &fakeSource{jobs: []db.CalendarJobHistoryGroupsRow{{QueueName: "q", JobName: "j", HourAt: pgtime.From(testNow), JobCount: 1,
+		StartAt: pgtime.From(testNow), EndAt: pgtime.From(testNow)}}}
+	q := Query{From: testNow.Add(-time.Hour), To: testNow.Add(time.Hour), Kinds: []Kind{KindServerJob}}
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{AdminMode: true}, q)
+	if err != nil || len(res.Events) != 0 || slices.Contains(src.calls, "jobs") || slices.Contains(res.KindsAvailable, KindServerJob) {
+		t.Errorf("admin mode: events=%+v calls=%v kinds=%v err=%v", res.Events, src.calls, res.KindsAvailable, err)
+	}
+}
+
+func TestBuildScheduledReportStaleNextRun(t *testing.T) {
+	stale := testNow.AddDate(-1, 0, 0)
+	src := &fakeSource{reports: []db.CalendarScheduledReportsRow{{ID: "rep", Name: "Daily", CronExpr: "0 8 * * *", Enabled: true, Timezone: "UTC",
+		NextRunAt: pgtime.From(stale)}}}
+	q := Query{From: testNow, To: testNow.Add(72 * time.Hour), Kinds: []Kind{KindScheduledReport}}
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if err != nil || len(res.Events) != 3 || res.Truncated {
+		t.Fatalf("stale next_run_at: want 3 in-range runs, got %+v truncated=%v %v", res.Events, res.Truncated, err)
+	}
+	if !res.Events[0].Start.Equal(time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)) {
+		t.Errorf("first run %v", res.Events[0].Start)
+	}
+	src.reports[0].CronExpr = "0 * * * *"
+	q.To = testNow.Add(10 * 24 * time.Hour)
+	res, err = newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if err != nil || len(res.Events) != maxReportRepeats || !res.Truncated {
+		t.Errorf("hourly report: %d events truncated=%v %v", len(res.Events), res.Truncated, err)
 	}
 }

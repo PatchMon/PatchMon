@@ -71,7 +71,7 @@ func decodeStrict(raw json.RawMessage, v any) bool {
 }
 
 func validPrefText(s string, allowEmpty bool) bool {
-	return (allowEmpty || s != "") && len(s) <= maxCalendarPrefText && utf8.ValidString(s)
+	return (allowEmpty || s != "") && utf8.ValidString(s) && utf8.RuneCountInString(s) <= maxCalendarPrefText
 }
 
 func validateCalendarFilters(raw json.RawMessage) string {
@@ -238,9 +238,6 @@ func uiPreferencesPatch(req *preferencesUpdate) ([]byte, error) {
 		var f *calendarFiltersPref
 		if !isJSONNull(req.CalendarFilters) && json.Unmarshal(req.CalendarFilters, &f) != nil {
 			return nil, errInvalidCalendarPrefs
-		}
-		if f != nil && f.Kinds == nil {
-			f.Kinds = []string{}
 		}
 		patch["calendar_filters"] = f
 	}

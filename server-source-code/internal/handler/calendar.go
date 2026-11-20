@@ -237,6 +237,11 @@ func (h *CalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusForbidden, "Insufficient permissions")
 		return
 	}
+	if h.modules != nil && h.modules.Has(r.Context(), "core") == license.ModuleAbsent {
+		license.WriteRefusal(w, &license.Refusal{Body: map[string]any{"error": "module not available in your plan",
+			"code": "module_not_available", "module": "core", "state": "unlicensed"}})
+		return
+	}
 	qv := r.URL.Query()
 	from, errFrom := time.Parse(time.RFC3339, qv.Get("from"))
 	to, errTo := time.Parse(time.RFC3339, qv.Get("to"))
@@ -345,19 +350,27 @@ func (h *CalendarHandler) detailAllowed(detail string, s *models.Settings) bool 
 	return detail != store.CalendarDetailFull || (s != nil && s.CalendarFeedMaxDetail == store.CalendarDetailFull)
 }
 
+func (h *CalendarHandler) feedsEnabled(w http.ResponseWriter, r *http.Request) (*models.Settings, bool) {
+	s, err := h.settingsFor(r.Context())
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to load settings")
+		return nil, false
+	}
+	if s == nil || !s.CalendarFeedsEnabled {
+		errorCode(w, http.StatusForbidden, "Calendar subscriptions are turned off", "calendar_feeds_disabled")
+		return nil, false
+	}
+	return s, true
+}
+
 func (h *CalendarHandler) CreateFeed(w http.ResponseWriter, r *http.Request) {
 	v, ok := h.sessionViewer(r)
 	if !ok || !calendar.CanSeeCalendar(v.Perms) {
 		Error(w, http.StatusForbidden, "Insufficient permissions")
 		return
 	}
-	s, err := h.settingsFor(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	if s == nil || !s.CalendarFeedsEnabled {
-		errorCode(w, http.StatusForbidden, "Calendar subscriptions are turned off", "calendar_feeds_disabled")
+	s, ok := h.feedsEnabled(w, r)
+	if !ok {
 		return
 	}
 	var req feedWriteRequest
@@ -425,6 +438,10 @@ func (h *CalendarHandler) UpdateFeed(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	s, ok := h.feedsEnabled(w, r)
+	if !ok {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	cur, err := h.store.GetOwnedFeed(r.Context(), id, v.UserID)
 	if err != nil {
@@ -464,11 +481,6 @@ func (h *CalendarHandler) UpdateFeed(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "detail_level must be minimal or full")
 			return
 		}
-		s, err := h.settingsFor(r.Context())
-		if err != nil {
-			Error(w, http.StatusInternalServerError, "Failed to load settings")
-			return
-		}
 		if !h.detailAllowed(detail, s) {
 			errorCode(w, http.StatusBadRequest, "Your administrator does not allow full detail feeds", "detail_level_not_allowed")
 			return
@@ -495,6 +507,9 @@ func (h *CalendarHandler) RegenerateFeed(w http.ResponseWriter, r *http.Request)
 	v, ok := h.sessionViewer(r)
 	if !ok {
 		Error(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	if _, ok := h.feedsEnabled(w, r); !ok {
 		return
 	}
 	id := chi.URLParam(r, "id")

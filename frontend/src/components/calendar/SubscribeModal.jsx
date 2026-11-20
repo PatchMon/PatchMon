@@ -351,7 +351,7 @@ const FeedForm = ({
 												setHidden((prev) => removeHidden(prev, item))
 											}
 											aria-label={`Include ${label} in this feed`}
-											className="ml-0.5 rounded p-0.5 hover:bg-secondary-200 dark:hover:bg-secondary-600 min-h-[28px] min-w-[28px] flex items-center justify-center"
+											className="ml-0.5 rounded p-0.5 hover:bg-secondary-200 dark:hover:bg-secondary-600 min-h-[44px] min-w-[44px] md:min-h-[28px] md:min-w-[28px] flex items-center justify-center"
 										>
 											<X className="h-3 w-3" />
 										</button>

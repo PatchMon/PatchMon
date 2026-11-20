@@ -70,17 +70,18 @@ func rateLimitSecurityCritical(typ RateLimitType) bool {
 	return typ == RateLimitAuth || typ == RateLimitPassword
 }
 
-func rateLimitUnavailable(w http.ResponseWriter, r *http.Request, typ RateLimitType) {
+func rateLimitUnavailable(w http.ResponseWriter, r *http.Request, typ RateLimitType) bool {
 	if rateLimitSecurityCritical(typ) {
 		slog.Warn("rate limiter unavailable, blocking security-critical request", "path", LogPath(r), "type", typ)
 		w.Header().Set("Retry-After", "30")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"Service temporarily unavailable. Please try again shortly."}`))
-		return
+		return true
 	}
 	// Non-security rate limits degrade gracefully: allow through but log.
 	slog.Warn("rate limiter unavailable, allowing request (non-critical)", "path", LogPath(r), "type", typ)
+	return false
 }
 
 // RateLimit returns middleware that limits requests per client by type.
@@ -89,8 +90,7 @@ func RateLimit(rdb *hostctx.RedisResolver, cfgResolver *hostctx.ConfigResolver, 
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			resolved := cfgResolver.Resolve(r.Context())
 			if rdb == nil || resolved == nil {
-				rateLimitUnavailable(w, r, typ)
-				if rateLimitSecurityCritical(typ) {
+				if rateLimitUnavailable(w, r, typ) {
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -98,8 +98,7 @@ func RateLimit(rdb *hostctx.RedisResolver, cfgResolver *hostctx.ConfigResolver, 
 			}
 			client := rdb.RDB(r.Context())
 			if client == nil {
-				rateLimitUnavailable(w, r, typ)
-				if rateLimitSecurityCritical(typ) {
+				if rateLimitUnavailable(w, r, typ) {
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -137,8 +136,7 @@ func RateLimit(rdb *hostctx.RedisResolver, cfgResolver *hostctx.ConfigResolver, 
 			ctx := r.Context()
 			count, ttl, err := rateLimitHit(ctx, client, key, windowMs)
 			if err != nil {
-				rateLimitUnavailable(w, r, typ)
-				if rateLimitSecurityCritical(typ) {
+				if rateLimitUnavailable(w, r, typ) {
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -267,13 +265,13 @@ func RateLimitPerUser(rdb *hostctx.RedisResolver, name string, max int, window t
 				return
 			}
 			if rdb == nil || rdb.RDB(r.Context()) == nil {
-				rateLimitUnavailable(w, r, RateLimitPassword)
+				_ = rateLimitUnavailable(w, r, RateLimitPassword)
 				return
 			}
 			key := hostctx.TenantKey(r.Context(), "ratelimit:user:"+name+":"+userID)
 			count, ttl, err := rateLimitHit(r.Context(), rdb.RDB(r.Context()), key, int(window.Milliseconds()))
 			if err != nil {
-				rateLimitUnavailable(w, r, RateLimitPassword)
+				_ = rateLimitUnavailable(w, r, RateLimitPassword)
 				return
 			}
 			if count > int64(max) {
@@ -298,14 +296,18 @@ func RateLimitPerContext(rdb *hostctx.RedisResolver, name string, max int, windo
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			client := rdb.RDB(r.Context())
 			if client == nil {
-				rateLimitUnavailable(w, r, RateLimitGeneral)
+				if rateLimitUnavailable(w, r, RateLimitGeneral) {
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
 			key := hostctx.TenantKey(r.Context(), "ratelimit:context:"+name)
 			count, ttl, err := rateLimitHit(r.Context(), client, key, int(window.Milliseconds()))
 			if err != nil {
-				rateLimitUnavailable(w, r, RateLimitGeneral)
+				if rateLimitUnavailable(w, r, RateLimitGeneral) {
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -336,7 +338,9 @@ func RateLimitByKey(rdb *hostctx.RedisResolver, name string, max int, window tim
 			bucket := hostctx.TenantKey(r.Context(), "ratelimit:key:"+name+":"+k)
 			count, ttl, err := rateLimitHit(r.Context(), rdb.RDB(r.Context()), bucket, int(window.Milliseconds()))
 			if err != nil {
-				rateLimitUnavailable(w, r, RateLimitGeneral)
+				if rateLimitUnavailable(w, r, RateLimitGeneral) {
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}

@@ -9,9 +9,6 @@ import {
 	hiddenLabel,
 } from "./calendarModel";
 
-const SELECT_CLASS =
-	"w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0";
-
 const HIDDEN_TYPE_LABEL = { policy: "Policy", kind: "Type", uid: "Event" };
 
 const FilterSelect = ({ label, value, onChange, options, allLabel }) => {
@@ -28,7 +25,7 @@ const FilterSelect = ({ label, value, onChange, options, allLabel }) => {
 				id={id}
 				value={value}
 				onChange={(e) => onChange(e.target.value)}
-				className={SELECT_CLASS}
+				className="input text-sm py-2.5 sm:py-2 min-h-[44px] sm:min-h-0"
 			>
 				<option value="">{allLabel}</option>
 				{options.map((opt) => (
@@ -154,7 +151,7 @@ const CalendarFilters = ({
 											type="button"
 											onClick={() => onUnhide(item)}
 											aria-label={`Show ${label} again`}
-											className="ml-0.5 rounded p-0.5 hover:bg-secondary-200 dark:hover:bg-secondary-600 min-h-[28px] min-w-[28px] flex items-center justify-center"
+											className="ml-0.5 rounded p-0.5 hover:bg-secondary-200 dark:hover:bg-secondary-600 min-h-[44px] min-w-[44px] md:min-h-[28px] md:min-w-[28px] flex items-center justify-center"
 										>
 											<X className="h-3 w-3" />
 										</button>

@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -179,6 +181,12 @@ func TestCalendarFeedLifecycle(t *testing.T) {
 	if code, out := f.as("u-owner", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", `{"name":"x"}`); code != http.StatusForbidden || !strings.Contains(out, "calendar_feeds_disabled") {
 		t.Errorf("create while disabled = %d %s", code, out)
 	}
+	if code, out := f.as("u-owner", "cal_viewer", f.h.RegenerateFeed, http.MethodPost, "/", ``, "id", id); code != http.StatusForbidden || !strings.Contains(out, "calendar_feeds_disabled") {
+		t.Errorf("regenerate while disabled = %d %s", code, out)
+	}
+	if code, out := f.as("u-owner", "cal_viewer", f.h.UpdateFeed, http.MethodPatch, "/", `{"name":"y"}`, "id", id); code != http.StatusForbidden || !strings.Contains(out, "calendar_feeds_disabled") {
+		t.Errorf("update while disabled = %d %s", code, out)
+	}
 	f.exec(`UPDATE settings SET calendar_feeds_enabled = true`)
 	if code, _, _ := f.fetch(path); code != http.StatusOK {
 		t.Errorf("re-enabling should restore the feed, got %d", code)
@@ -269,7 +277,7 @@ func TestCalendarSourcesAllKindsExecute(t *testing.T) {
 	f.exec(`INSERT INTO alerts (id, type, severity, title, message, updated_at) VALUES ('al-cal', 'host_down', 'critical', 'Host ` + calendarNastyHost + ` down', 'm', NOW())`)
 	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, next_run_at) VALUES ('rep-cal', 'Weekly', '0 8 * * *', NOW() + interval '1 day')`)
 	f.exec(`UPDATE settings SET alerts_enabled = true`)
-	f.exec(`INSERT INTO role_permissions (id, role, can_view_hosts, can_view_reports, can_view_dashboard, updated_at) VALUES ('r-all', 'cal_all', true, true, true, NOW())`)
+	f.exec(`INSERT INTO role_permissions (id, role, can_view_hosts, can_view_reports, can_view_dashboard, can_manage_notifications, updated_at) VALUES ('r-all', 'cal_all', true, true, true, true, NOW())`)
 	from := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339)
 	to := time.Now().UTC().Add(72 * time.Hour).Format(time.RFC3339)
 	code, out := f.as("u-owner", "cal_all", f.h.Events, http.MethodGet,
@@ -291,5 +299,69 @@ func TestPublicSettingsCarryCalendarFeedSettings(t *testing.T) {
 	code, out := f.as("u-other", "cal_viewer", sh.GetPublic, http.MethodGet, "/", "")
 	if code != http.StatusOK || !strings.Contains(out, `"calendar_feeds_enabled":false`) || !strings.Contains(out, `"calendar_feed_max_detail":"full"`) {
 		t.Errorf("public settings = %d %s", code, out)
+	}
+}
+
+func TestCalendarFeedCapHoldsUnderParallelCreates(t *testing.T) {
+	f := newCalendarFixture(t)
+	const workers = 60
+	var wg sync.WaitGroup
+	codes := make(chan int, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			code, _ := f.as("u-owner", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", `{"name":"race"}`)
+			codes <- code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	byCode := map[int]int{}
+	for c := range codes {
+		byCode[c]++
+	}
+	var n int
+	if err := f.d.RawQueryRow(context.Background(), `SELECT COUNT(*) FROM calendar_feeds WHERE user_id = 'u-owner'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != maxCalendarFeedsPerUser || byCode[http.StatusCreated] != maxCalendarFeedsPerUser || byCode[http.StatusConflict] != workers-maxCalendarFeedsPerUser {
+		t.Errorf("rows = %d, codes = %v; want exactly %d created", n, byCode, maxCalendarFeedsPerUser)
+	}
+}
+
+func TestCalendarEventsHideHostRefsWithoutViewHosts(t *testing.T) {
+	f := newCalendarFixture(t)
+	if err := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d}).UpsertRole(context.Background(),
+		&models.RolePermission{ID: "r-dash", Role: "cal_dash", CanViewDashboard: true}); err != nil {
+		t.Fatal(err)
+	}
+	from := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
+	to := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	code, out := f.as("u-owner", "cal_dash", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+to+"&kinds=server_job", "")
+	if code != http.StatusOK || !strings.Contains(out, `"kind":"server_job"`) || !strings.Contains(out, `"host_count":1`) {
+		t.Fatalf("events = %d %s", code, out)
+	}
+	if strings.Contains(out, "host_ids") || strings.Contains(out, "host_names") || strings.Contains(out, "h-cal") || strings.Contains(out, "edge") {
+		t.Errorf("dashboard-only viewer received host refs: %s", out)
+	}
+}
+
+type absentModules struct{}
+
+func (absentModules) Has(context.Context, string) license.ModuleState { return license.ModuleAbsent }
+
+func TestCalendarEventsAndFeedRefusedWithoutCoreModule(t *testing.T) {
+	f := newCalendarFixture(t)
+	_, path := f.create(`{"name":"Ops"}`)
+	f.h.modules = absentModules{}
+	from := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	to := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	code, out := f.as("u-owner", "cal_viewer", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+to, "")
+	if code != http.StatusPaymentRequired || !strings.Contains(out, `"code":"module_not_available"`) || strings.Contains(out, "events") {
+		t.Errorf("events without core = %d %s", code, out)
+	}
+	if code, _, _ := f.fetch(path); code != http.StatusNotFound {
+		t.Errorf("feed without core = %d, want the uniform 404", code)
 	}
 }

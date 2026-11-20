@@ -1,3 +1,6 @@
+-- name: LockCalendarFeedsForUser :exec
+SELECT pg_advisory_xact_lock(hashtextextended('patchmon.calendar-feeds:' || @user_id::text, 0));
+
 -- name: CreateCalendarFeed :one
 INSERT INTO calendar_feeds (id, user_id, name, secret_hash, filter, detail_level)
 SELECT @id::TEXT, @user_id::TEXT, @name::TEXT, @secret_hash::BYTEA, @filter::JSONB, @detail_level::TEXT
@@ -85,7 +88,7 @@ SELECT COALESCE(r.batch_id, r.id)::TEXT AS group_id,
 FROM runs r
 JOIN hosts h ON h.id = r.host_id
 GROUP BY COALESCE(r.batch_id, r.id)
-ORDER BY MIN(r.start_at)
+ORDER BY (MIN(r.start_at) < @now_at::TIMESTAMP), CASE WHEN MIN(r.start_at) >= @now_at::TIMESTAMP THEN MIN(r.start_at) END, MIN(r.start_at) DESC
 LIMIT @max_rows::INT;
 
 -- name: CalendarApprovalDeadlineGroups :many
@@ -118,7 +121,7 @@ SELECT COALESCE(r.batch_id, r.id)::TEXT AS group_id,
 FROM runs r
 JOIN hosts h ON h.id = r.host_id
 GROUP BY COALESCE(r.batch_id, r.id)
-ORDER BY MIN(r.dispatch_deadline)
+ORDER BY (MIN(r.dispatch_deadline) < @now_at::TIMESTAMP), CASE WHEN MIN(r.dispatch_deadline) >= @now_at::TIMESTAMP THEN MIN(r.dispatch_deadline) END, MIN(r.dispatch_deadline) DESC
 LIMIT @max_rows::INT;
 
 -- name: CalendarRebootGroups :many
@@ -159,7 +162,7 @@ SELECT r.grp::TEXT AS group_id,
 FROM reboots r
 JOIN hosts h ON h.id = r.host_id
 GROUP BY r.grp
-ORDER BY MIN(r.start_at)
+ORDER BY (MIN(r.start_at) < @now_at::TIMESTAMP), CASE WHEN MIN(r.start_at) >= @now_at::TIMESTAMP THEN MIN(r.start_at) END, MIN(r.start_at) DESC
 LIMIT @max_rows::INT;
 
 -- name: CalendarRolloutRings :many
@@ -195,7 +198,7 @@ WHERE r.created_at < @to_at
        SELECT 1 FROM host_group_memberships m
        WHERE m.host_id = rh.host_id AND m.host_group_id = ANY(sqlc.narg(group_ids)::TEXT[])))
 GROUP BY r.id, rh.ring_ordinal
-ORDER BY r.created_at, r.id, rh.ring_ordinal
+ORDER BY (r.created_at < @now_at::TIMESTAMP), CASE WHEN r.created_at >= @now_at::TIMESTAMP THEN r.created_at END, r.created_at DESC, r.id, rh.ring_ordinal
 LIMIT @max_rows::INT;
 
 -- name: CalendarScheduledReports :many
@@ -223,14 +226,14 @@ WHERE jh.created_at >= @from_at AND jh.created_at < @to_at
        SELECT 1 FROM host_group_memberships m
        WHERE m.host_id = jh.host_id AND m.host_group_id = ANY(sqlc.narg(group_ids)::TEXT[])))
 GROUP BY jh.queue_name, jh.job_name, date_trunc('hour', jh.created_at)
-ORDER BY date_trunc('hour', jh.created_at), jh.job_name
+ORDER BY (date_trunc('hour', jh.created_at) < @now_at::TIMESTAMP), CASE WHEN date_trunc('hour', jh.created_at) >= @now_at::TIMESTAMP THEN date_trunc('hour', jh.created_at) END, date_trunc('hour', jh.created_at) DESC, jh.job_name
 LIMIT @max_rows::INT;
 
 -- name: CalendarAlerts :many
 SELECT id, type, severity, title, is_active, created_at, resolved_at, updated_at
 FROM alerts
 WHERE created_at >= @from_at AND created_at < @to_at
-ORDER BY created_at, id
+ORDER BY (created_at < @now_at::TIMESTAMP), CASE WHEN created_at >= @now_at::TIMESTAMP THEN created_at END, created_at DESC, id
 LIMIT @max_rows::INT;
 
 -- name: CalendarHostGroupMemberships :many

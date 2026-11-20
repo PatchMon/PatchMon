@@ -38,6 +38,8 @@ func TestValidateCalendarPreferences(t *testing.T) {
 		{"hidden bad kind value", "", `[{"type":"kind","value":"nope","label":""}]`, false},
 		{"hidden empty value", "", `[{"type":"uid","value":"","label":""}]`, false},
 		{"hidden label too long", "", `[{"type":"uid","value":"u","label":"` + longVal + `"}]`, false},
+		{"hidden label 200 multibyte runes", "", `[{"type":"uid","value":"u","label":"` + strings.Repeat("日", 200) + `"}]`, true},
+		{"hidden label 201 multibyte runes", "", `[{"type":"uid","value":"u","label":"` + strings.Repeat("日", 201) + `"}]`, false},
 		{"hidden too many", "", many, false},
 		{"hidden extra field", "", `[{"type":"uid","value":"u","label":"","x":1}]`, false},
 		{"hidden not an array", "", `{"type":"uid"}`, false},
@@ -101,5 +103,29 @@ func TestCalendarPreferencesRoundTrip(t *testing.T) {
 	}
 	if out["ui_style"] != "classic" || ui["hosts_column_config"] == nil {
 		t.Errorf("calendar patch clobbered other keys: %v", out)
+	}
+
+	kindsAfter := func(body string) (any, bool) {
+		t.Helper()
+		if code, out := do(h.Update, http.MethodPatch, body); code != http.StatusOK {
+			t.Fatalf("patch %s = %d %v", body, code, out)
+		}
+		_, out := do(h.Get, http.MethodGet, "")
+		ui, _ := out["ui_preferences"].(map[string]any)
+		filters, _ := ui["calendar_filters"].(map[string]any)
+		k, present := filters["kinds"]
+		return k, present
+	}
+	if k, _ := kindsAfter(`{"calendar_filters":{"kinds":[]}}`); k == nil || len(k.([]any)) != 0 {
+		t.Errorf("[] kinds must round-trip as [], got %#v", k)
+	}
+	if k, _ := kindsAfter(`{"calendar_filters":{"kinds":null}}`); k != nil {
+		t.Errorf("null kinds must round-trip as null, got %#v", k)
+	}
+	if k, _ := kindsAfter(`{"calendar_filters":{"host_group_id":"g1"}}`); k != nil {
+		t.Errorf("missing kinds must mean defaults (null), got %#v", k)
+	}
+	if k, _ := kindsAfter(`{"calendar_filters":{"kinds":["alert","reboot"]}}`); len(k.([]any)) != 2 {
+		t.Errorf("explicit kinds = %#v", k)
 	}
 }

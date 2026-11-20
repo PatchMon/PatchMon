@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	ics "github.com/arran4/golang-ical"
 
@@ -124,5 +125,42 @@ func TestEffectiveDetail(t *testing.T) {
 		if got := EffectiveDetail(c.feed, c.max); got != c.want {
 			t.Errorf("EffectiveDetail(%q, %q) = %q, want %q", c.feed, c.max, got, c.want)
 		}
+	}
+}
+
+func TestWriteICSMultibyteEscapingFoldingAndTruncation(t *testing.T) {
+	start := time.Date(2026, 11, 20, 22, 0, 0, 0, time.UTC)
+	note := strings.Repeat("日本語é", 400)
+	ev := Event{UID: "patch_run-mb@ctx.example.com", Kind: KindPatchRun, Title: "Patch run: Prod; 東京, ünïcode\\ 🚀 " + strings.Repeat("ß", 60),
+		Start: start, End: start.Add(time.Hour), Status: StatusFailed, Link: "/patching/runs/r1",
+		Refs: Refs{PolicyName: "Prod; 東京, ünïcode", HostCount: 1, HostNames: []string{"ホスト,1"}}, Notes: note}
+	ev.Minimal = ev.Title
+	var buf bytes.Buffer
+	if err := WriteICS(&buf, []Event{ev}, ICSOptions{Name: "日本", Detail: store.CalendarDetailFull, Now: start}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\r\n"), "\r\n") {
+		if len(line) > 75 {
+			t.Errorf("line longer than 75 octets (%d): %q", len(line), line)
+		}
+		if !utf8.ValidString(line) {
+			t.Errorf("fold split a rune: %q", line)
+		}
+	}
+	flat := unfold(out)
+	for _, want := range []string{`SUMMARY:Patch run: Prod\; 東京\, ünïcode\\ 🚀`, `Policy: Prod\; 東京\, ünïcode`, `Host names: ホスト\,1`} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("missing %q in\n%s", want, flat)
+		}
+	}
+	desc := Description(ev, store.CalendarDetailFull, "")
+	if !utf8.ValidString(desc) {
+		t.Fatalf("description is not valid UTF-8")
+	}
+	i := strings.Index(desc, "Notes: ")
+	got := strings.TrimSuffix(desc[i+len("Notes: "):], "...")
+	if utf8.RuneCountInString(got) != maxNoteRunes || !strings.HasSuffix(desc, "...") || !strings.HasPrefix(note, got) {
+		t.Errorf("notes cut to %d runes, want %d", utf8.RuneCountInString(got), maxNoteRunes)
 	}
 }

@@ -93,8 +93,9 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 			kinds = slices.DeleteFunc(kinds, func(k Kind) bool { return string(k) == h.Value })
 		}
 	}
-	bd := &build{ctx: ctx, src: b.src, env: env, q: q, now: b.now().UTC(),
-		rng: store.CalendarRange{From: q.From.UTC(), To: q.To.UTC(), PolicyIDs: nilIfEmpty(q.PolicyIDs), GroupIDs: nilIfEmpty(q.HostGroupIDs), MaxRows: int32(q.Limit + 1)}}
+	now := b.now().UTC()
+	bd := &build{ctx: ctx, src: b.src, env: env, q: q, now: now,
+		rng: store.CalendarRange{From: q.From.UTC(), To: q.To.UTC(), Now: now, PolicyIDs: nilIfEmpty(q.PolicyIDs), GroupIDs: nilIfEmpty(q.HostGroupIDs), MaxRows: int32(q.Limit + 1)}}
 	steps := map[Kind]func() error{
 		KindPolicyWindow:     bd.policyWindows,
 		KindPatchRun:         bd.patchRuns,
@@ -121,15 +122,30 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 		return events[i].UID < events[j].UID
 	})
 	if len(events) > q.Limit {
-		events = events[:q.Limit]
+		events = keepNearFuture(events, bd.now, q.Limit)
 		bd.truncated = true
 	}
-	if err := bd.fillHostNames(events); err != nil {
-		return res, err
+	if v.Perms != nil && v.Perms.CanViewHosts {
+		if err := bd.fillHostNames(events); err != nil {
+			return res, err
+		}
+	} else {
+		for i := range events {
+			events[i].Refs.HostIDs, events[i].Refs.HostNames = nil, nil
+		}
 	}
 	res.Events = events
 	res.Truncated = bd.truncated
 	return res, nil
+}
+
+func keepNearFuture(sorted []Event, now time.Time, limit int) []Event {
+	split := sort.Search(len(sorted), func(i int) bool { return !sorted[i].Start.Before(now) })
+	past, future := sorted[:split], sorted[split:]
+	if len(future) >= limit {
+		return future[:limit]
+	}
+	return append(slices.Clone(past[len(past)-(limit-len(future)):]), future...)
 }
 
 func selectKinds(permitted, requested []Kind) []Kind {

@@ -55,6 +55,7 @@ type CalendarFeedAuth struct {
 
 type CalendarRange struct {
 	From, To  time.Time
+	Now       time.Time
 	PolicyIDs []string
 	GroupIDs  []string
 	MaxRows   int32
@@ -83,12 +84,25 @@ func feedFromRow(id, userID, username, name string, filter []byte, detail string
 }
 
 func (s *CalendarStore) CreateFeed(ctx context.Context, id, userID, name string, secretHash, filter []byte, detail string, maxFeeds int32) (*CalendarFeed, error) {
-	row, err := s.q(ctx).CreateCalendarFeed(ctx, db.CreateCalendarFeedParams{ID: id, UserID: userID, Name: name, SecretHash: secretHash,
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
+		return nil, err
+	}
+	row, err := q.CreateCalendarFeed(ctx, db.CreateCalendarFeedParams{ID: id, UserID: userID, Name: name, SecretHash: secretHash,
 		Filter: filter, DetailLevel: detail, MaxFeeds: maxFeeds})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrCalendarFeedLimit
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	f := feedFromRow(row.ID, row.UserID, "", row.Name, row.Filter, row.DetailLevel, row.CreatedAt, row.UpdatedAt, row.LastFetchedAt, row.FetchCount, row.LastUserAgent)
@@ -176,28 +190,35 @@ func (s *CalendarStore) TouchFeed(ctx context.Context, id string, userAgent *str
 	return s.q(ctx).TouchCalendarFeed(ctx, db.TouchCalendarFeedParams{ID: id, UserAgent: userAgent})
 }
 
+func (r CalendarRange) nowAt() pgtype.Timestamp {
+	if r.Now.IsZero() {
+		return pgtime.From(time.Now())
+	}
+	return pgtime.From(r.Now)
+}
+
 func (r CalendarRange) lookback() pgtype.Timestamp {
 	return pgtime.From(r.From.Add(-100 * 24 * time.Hour))
 }
 
 func (s *CalendarStore) PatchRunGroups(ctx context.Context, r CalendarRange) ([]db.CalendarPatchRunGroupsRow, error) {
 	return s.q(ctx).CalendarPatchRunGroups(ctx, db.CalendarPatchRunGroupsParams{MaxRows: r.MaxRows, LookbackAt: r.lookback(),
-		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), NowAt: r.nowAt(), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
 }
 
 func (s *CalendarStore) ApprovalDeadlineGroups(ctx context.Context, r CalendarRange) ([]db.CalendarApprovalDeadlineGroupsRow, error) {
 	return s.q(ctx).CalendarApprovalDeadlineGroups(ctx, db.CalendarApprovalDeadlineGroupsParams{MaxRows: r.MaxRows,
-		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), NowAt: r.nowAt(), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
 }
 
 func (s *CalendarStore) RebootGroups(ctx context.Context, r CalendarRange) ([]db.CalendarRebootGroupsRow, error) {
 	return s.q(ctx).CalendarRebootGroups(ctx, db.CalendarRebootGroupsParams{MaxRows: r.MaxRows, LookbackAt: r.lookback(),
-		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), NowAt: r.nowAt(), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
 }
 
 func (s *CalendarStore) RolloutRings(ctx context.Context, r CalendarRange) ([]db.CalendarRolloutRingsRow, error) {
 	return s.q(ctx).CalendarRolloutRings(ctx, db.CalendarRolloutRingsParams{MaxRows: r.MaxRows,
-		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), NowAt: r.nowAt(), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
 }
 
 func (s *CalendarStore) ScheduledReports(ctx context.Context, r CalendarRange) ([]db.CalendarScheduledReportsRow, error) {
@@ -207,11 +228,11 @@ func (s *CalendarStore) ScheduledReports(ctx context.Context, r CalendarRange) (
 
 func (s *CalendarStore) JobHistoryGroups(ctx context.Context, r CalendarRange) ([]db.CalendarJobHistoryGroupsRow, error) {
 	return s.q(ctx).CalendarJobHistoryGroups(ctx, db.CalendarJobHistoryGroupsParams{MaxRows: r.MaxRows,
-		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), GroupIds: r.GroupIDs})
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), NowAt: r.nowAt(), GroupIds: r.GroupIDs})
 }
 
 func (s *CalendarStore) Alerts(ctx context.Context, r CalendarRange) ([]db.CalendarAlertsRow, error) {
-	return s.q(ctx).CalendarAlerts(ctx, db.CalendarAlertsParams{MaxRows: r.MaxRows, FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To)})
+	return s.q(ctx).CalendarAlerts(ctx, db.CalendarAlertsParams{MaxRows: r.MaxRows, FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), NowAt: r.nowAt()})
 }
 
 func (s *CalendarStore) ScheduleLayers(ctx context.Context) ([]db.ListPolicyScheduleLayersRow, error) {

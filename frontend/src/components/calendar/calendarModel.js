@@ -61,8 +61,8 @@ const FILTER_PARAMS = ["kinds", "group", "policy", "status"];
 
 const cleanKinds = (list) => {
 	if (!Array.isArray(list)) return null;
-	const known = list.filter((k) => KIND_MAP.has(k));
-	return [...new Set(known)];
+	const known = [...new Set(list.filter((k) => KIND_MAP.has(k)))];
+	return list.length > 0 && known.length === 0 ? null : known;
 };
 
 export const hasFilterParams = (searchParams) =>
@@ -82,7 +82,7 @@ export const filtersFromSearchParams = (searchParams) => ({
 export const filtersFromSaved = (saved) => {
 	if (!saved || typeof saved !== "object") return { ...EMPTY_FILTERS };
 	return {
-		kinds: cleanKinds(saved.kinds)?.length ? cleanKinds(saved.kinds) : null,
+		kinds: cleanKinds(saved.kinds),
 		hostGroupId:
 			typeof saved.host_group_id === "string" ? saved.host_group_id : "",
 		policyId: typeof saved.policy_id === "string" ? saved.policy_id : "",
@@ -103,7 +103,7 @@ export const filtersToSaved = (filters) => ({
 });
 
 export const filtersToPrefs = (filters) => ({
-	kinds: filters.kinds ?? [],
+	kinds: filters.kinds,
 	host_group_id: filters.hostGroupId || null,
 	policy_id: filters.policyId || null,
 	status: filters.status || null,
@@ -220,13 +220,25 @@ export const isHidden = (event, hidden) =>
 	});
 
 export const HIDDEN_LABEL_MAX = 200;
+export const HIDDEN_MAX = 200;
+
+const truncateCodePoints = (value, max) =>
+	Array.from(String(value ?? ""))
+		.slice(0, max)
+		.join("");
+
+const hasHidden = (hidden, item) =>
+	hidden.some((h) => hiddenKey(h) === hiddenKey(item));
+
+export const hiddenFull = (hidden, item) =>
+	!hasHidden(hidden, item) && hidden.length >= HIDDEN_MAX;
 
 export const addHidden = (hidden, item) =>
-	hidden.some((h) => hiddenKey(h) === hiddenKey(item))
+	hasHidden(hidden, item) || hidden.length >= HIDDEN_MAX
 		? hidden
 		: [
 				...hidden,
-				{ ...item, label: String(item.label ?? "").slice(0, HIDDEN_LABEL_MAX) },
+				{ ...item, label: truncateCodePoints(item.label, HIDDEN_LABEL_MAX) },
 			];
 
 export const removeHidden = (hidden, item) =>

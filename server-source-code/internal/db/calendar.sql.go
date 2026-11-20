@@ -15,13 +15,14 @@ const calendarAlerts = `-- name: CalendarAlerts :many
 SELECT id, type, severity, title, is_active, created_at, resolved_at, updated_at
 FROM alerts
 WHERE created_at >= $1 AND created_at < $2
-ORDER BY created_at, id
-LIMIT $3::INT
+ORDER BY (created_at < $3::TIMESTAMP), CASE WHEN created_at >= $3::TIMESTAMP THEN created_at END, created_at DESC, id
+LIMIT $4::INT
 `
 
 type CalendarAlertsParams struct {
 	FromAt  pgtype.Timestamp `json:"from_at"`
 	ToAt    pgtype.Timestamp `json:"to_at"`
+	NowAt   pgtype.Timestamp `json:"now_at"`
 	MaxRows int32            `json:"max_rows"`
 }
 
@@ -37,7 +38,12 @@ type CalendarAlertsRow struct {
 }
 
 func (q *Queries) CalendarAlerts(ctx context.Context, arg CalendarAlertsParams) ([]CalendarAlertsRow, error) {
-	rows, err := q.db.Query(ctx, calendarAlerts, arg.FromAt, arg.ToAt, arg.MaxRows)
+	rows, err := q.db.Query(ctx, calendarAlerts,
+		arg.FromAt,
+		arg.ToAt,
+		arg.NowAt,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -73,13 +79,13 @@ WITH runs AS (
     FROM patch_runs pr
     WHERE NOT pr.dry_run
       AND pr.dispatch_deadline IS NOT NULL
-      AND pr.dispatch_deadline >= $2 AND pr.dispatch_deadline < $3
+      AND pr.dispatch_deadline >= $3 AND pr.dispatch_deadline < $4
       AND pr.status IN ('pending_validation', 'validated', 'pending_approval')
-      AND ($4::TEXT[] IS NULL
-           OR COALESCE(pr.policy_snapshot ->> 'policy_id', pr.policy_id) = ANY($4::TEXT[]))
-      AND ($5::TEXT[] IS NULL OR EXISTS (
+      AND ($5::TEXT[] IS NULL
+           OR COALESCE(pr.policy_snapshot ->> 'policy_id', pr.policy_id) = ANY($5::TEXT[]))
+      AND ($6::TEXT[] IS NULL OR EXISTS (
            SELECT 1 FROM host_group_memberships m
-           WHERE m.host_id = pr.host_id AND m.host_group_id = ANY($5::TEXT[])))
+           WHERE m.host_id = pr.host_id AND m.host_group_id = ANY($6::TEXT[])))
 )
 SELECT COALESCE(r.batch_id, r.id)::TEXT AS group_id,
        MIN(r.id)::TEXT AS first_run_id,
@@ -95,11 +101,12 @@ SELECT COALESCE(r.batch_id, r.id)::TEXT AS group_id,
 FROM runs r
 JOIN hosts h ON h.id = r.host_id
 GROUP BY COALESCE(r.batch_id, r.id)
-ORDER BY MIN(r.dispatch_deadline)
-LIMIT $1::INT
+ORDER BY (MIN(r.dispatch_deadline) < $1::TIMESTAMP), CASE WHEN MIN(r.dispatch_deadline) >= $1::TIMESTAMP THEN MIN(r.dispatch_deadline) END, MIN(r.dispatch_deadline) DESC
+LIMIT $2::INT
 `
 
 type CalendarApprovalDeadlineGroupsParams struct {
+	NowAt     pgtype.Timestamp `json:"now_at"`
 	MaxRows   int32            `json:"max_rows"`
 	FromAt    pgtype.Timestamp `json:"from_at"`
 	ToAt      pgtype.Timestamp `json:"to_at"`
@@ -122,6 +129,7 @@ type CalendarApprovalDeadlineGroupsRow struct {
 
 func (q *Queries) CalendarApprovalDeadlineGroups(ctx context.Context, arg CalendarApprovalDeadlineGroupsParams) ([]CalendarApprovalDeadlineGroupsRow, error) {
 	rows, err := q.db.Query(ctx, calendarApprovalDeadlineGroups,
+		arg.NowAt,
 		arg.MaxRows,
 		arg.FromAt,
 		arg.ToAt,
@@ -234,14 +242,15 @@ WHERE jh.created_at >= $1 AND jh.created_at < $2
        SELECT 1 FROM host_group_memberships m
        WHERE m.host_id = jh.host_id AND m.host_group_id = ANY($3::TEXT[])))
 GROUP BY jh.queue_name, jh.job_name, date_trunc('hour', jh.created_at)
-ORDER BY date_trunc('hour', jh.created_at), jh.job_name
-LIMIT $4::INT
+ORDER BY (date_trunc('hour', jh.created_at) < $4::TIMESTAMP), CASE WHEN date_trunc('hour', jh.created_at) >= $4::TIMESTAMP THEN date_trunc('hour', jh.created_at) END, date_trunc('hour', jh.created_at) DESC, jh.job_name
+LIMIT $5::INT
 `
 
 type CalendarJobHistoryGroupsParams struct {
 	FromAt   pgtype.Timestamp `json:"from_at"`
 	ToAt     pgtype.Timestamp `json:"to_at"`
 	GroupIds []string         `json:"group_ids"`
+	NowAt    pgtype.Timestamp `json:"now_at"`
 	MaxRows  int32            `json:"max_rows"`
 }
 
@@ -263,6 +272,7 @@ func (q *Queries) CalendarJobHistoryGroups(ctx context.Context, arg CalendarJobH
 		arg.FromAt,
 		arg.ToAt,
 		arg.GroupIds,
+		arg.NowAt,
 		arg.MaxRows,
 	)
 	if err != nil {
@@ -303,14 +313,14 @@ WITH runs AS (
            COALESCE(pr.policy_snapshot ->> 'rollout_id', '') AS run_rollout_id
     FROM patch_runs pr
     WHERE NOT pr.dry_run
-      AND pr.created_at >= $2
-      AND COALESCE(pr.started_at, pr.scheduled_at, pr.created_at) < $3
-      AND COALESCE(pr.completed_at, pr.started_at, pr.scheduled_at, pr.created_at) >= $4
-      AND ($5::TEXT[] IS NULL
-           OR COALESCE(pr.policy_snapshot ->> 'policy_id', pr.policy_id) = ANY($5::TEXT[]))
-      AND ($6::TEXT[] IS NULL OR EXISTS (
+      AND pr.created_at >= $3
+      AND COALESCE(pr.started_at, pr.scheduled_at, pr.created_at) < $4
+      AND COALESCE(pr.completed_at, pr.started_at, pr.scheduled_at, pr.created_at) >= $5
+      AND ($6::TEXT[] IS NULL
+           OR COALESCE(pr.policy_snapshot ->> 'policy_id', pr.policy_id) = ANY($6::TEXT[]))
+      AND ($7::TEXT[] IS NULL OR EXISTS (
            SELECT 1 FROM host_group_memberships m
-           WHERE m.host_id = pr.host_id AND m.host_group_id = ANY($6::TEXT[])))
+           WHERE m.host_id = pr.host_id AND m.host_group_id = ANY($7::TEXT[])))
 )
 SELECT COALESCE(r.batch_id, r.id)::TEXT AS group_id,
        MIN(r.id)::TEXT AS first_run_id,
@@ -331,11 +341,12 @@ SELECT COALESCE(r.batch_id, r.id)::TEXT AS group_id,
 FROM runs r
 JOIN hosts h ON h.id = r.host_id
 GROUP BY COALESCE(r.batch_id, r.id)
-ORDER BY MIN(r.start_at)
-LIMIT $1::INT
+ORDER BY (MIN(r.start_at) < $1::TIMESTAMP), CASE WHEN MIN(r.start_at) >= $1::TIMESTAMP THEN MIN(r.start_at) END, MIN(r.start_at) DESC
+LIMIT $2::INT
 `
 
 type CalendarPatchRunGroupsParams struct {
+	NowAt      pgtype.Timestamp `json:"now_at"`
 	MaxRows    int32            `json:"max_rows"`
 	LookbackAt pgtype.Timestamp `json:"lookback_at"`
 	ToAt       pgtype.Timestamp `json:"to_at"`
@@ -364,6 +375,7 @@ type CalendarPatchRunGroupsRow struct {
 
 func (q *Queries) CalendarPatchRunGroups(ctx context.Context, arg CalendarPatchRunGroupsParams) ([]CalendarPatchRunGroupsRow, error) {
 	rows, err := q.db.Query(ctx, calendarPatchRunGroups,
+		arg.NowAt,
 		arg.MaxRows,
 		arg.LookbackAt,
 		arg.ToAt,
@@ -415,14 +427,14 @@ WITH reboots AS (
            COALESCE(hr.patch_run_id, '') AS patch_run_id
     FROM host_reboots hr
     LEFT JOIN patch_runs pr ON pr.id = hr.patch_run_id
-    WHERE hr.created_at >= $2
-      AND COALESCE(hr.scheduled_at, hr.sent_at, hr.created_at) < $3
-      AND COALESCE(hr.completed_at, hr.scheduled_at, hr.sent_at, hr.created_at) >= $4
-      AND ($5::TEXT[] IS NULL
-           OR COALESCE(pr.policy_snapshot ->> 'policy_id', pr.policy_id) = ANY($5::TEXT[]))
-      AND ($6::TEXT[] IS NULL OR EXISTS (
+    WHERE hr.created_at >= $3
+      AND COALESCE(hr.scheduled_at, hr.sent_at, hr.created_at) < $4
+      AND COALESCE(hr.completed_at, hr.scheduled_at, hr.sent_at, hr.created_at) >= $5
+      AND ($6::TEXT[] IS NULL
+           OR COALESCE(pr.policy_snapshot ->> 'policy_id', pr.policy_id) = ANY($6::TEXT[]))
+      AND ($7::TEXT[] IS NULL OR EXISTS (
            SELECT 1 FROM host_group_memberships m
-           WHERE m.host_id = hr.host_id AND m.host_group_id = ANY($6::TEXT[])))
+           WHERE m.host_id = hr.host_id AND m.host_group_id = ANY($7::TEXT[])))
 )
 SELECT r.grp::TEXT AS group_id,
        MIN(r.id)::TEXT AS first_reboot_id,
@@ -443,11 +455,12 @@ SELECT r.grp::TEXT AS group_id,
 FROM reboots r
 JOIN hosts h ON h.id = r.host_id
 GROUP BY r.grp
-ORDER BY MIN(r.start_at)
-LIMIT $1::INT
+ORDER BY (MIN(r.start_at) < $1::TIMESTAMP), CASE WHEN MIN(r.start_at) >= $1::TIMESTAMP THEN MIN(r.start_at) END, MIN(r.start_at) DESC
+LIMIT $2::INT
 `
 
 type CalendarRebootGroupsParams struct {
+	NowAt      pgtype.Timestamp `json:"now_at"`
 	MaxRows    int32            `json:"max_rows"`
 	LookbackAt pgtype.Timestamp `json:"lookback_at"`
 	ToAt       pgtype.Timestamp `json:"to_at"`
@@ -476,6 +489,7 @@ type CalendarRebootGroupsRow struct {
 
 func (q *Queries) CalendarRebootGroups(ctx context.Context, arg CalendarRebootGroupsParams) ([]CalendarRebootGroupsRow, error) {
 	rows, err := q.db.Query(ctx, calendarRebootGroups,
+		arg.NowAt,
 		arg.MaxRows,
 		arg.LookbackAt,
 		arg.ToAt,
@@ -550,8 +564,8 @@ WHERE r.created_at < $1
        SELECT 1 FROM host_group_memberships m
        WHERE m.host_id = rh.host_id AND m.host_group_id = ANY($4::TEXT[])))
 GROUP BY r.id, rh.ring_ordinal
-ORDER BY r.created_at, r.id, rh.ring_ordinal
-LIMIT $5::INT
+ORDER BY (r.created_at < $5::TIMESTAMP), CASE WHEN r.created_at >= $5::TIMESTAMP THEN r.created_at END, r.created_at DESC, r.id, rh.ring_ordinal
+LIMIT $6::INT
 `
 
 type CalendarRolloutRingsParams struct {
@@ -559,6 +573,7 @@ type CalendarRolloutRingsParams struct {
 	FromAt    pgtype.Timestamp `json:"from_at"`
 	PolicyIds []string         `json:"policy_ids"`
 	GroupIds  []string         `json:"group_ids"`
+	NowAt     pgtype.Timestamp `json:"now_at"`
 	MaxRows   int32            `json:"max_rows"`
 }
 
@@ -590,6 +605,7 @@ func (q *Queries) CalendarRolloutRings(ctx context.Context, arg CalendarRolloutR
 		arg.FromAt,
 		arg.PolicyIds,
 		arg.GroupIds,
+		arg.NowAt,
 		arg.MaxRows,
 	)
 	if err != nil {
@@ -942,6 +958,15 @@ func (q *Queries) ListCalendarFeedsByUser(ctx context.Context, userID string) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockCalendarFeedsForUser = `-- name: LockCalendarFeedsForUser :exec
+SELECT pg_advisory_xact_lock(hashtextextended('patchmon.calendar-feeds:' || $1::text, 0))
+`
+
+func (q *Queries) LockCalendarFeedsForUser(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, lockCalendarFeedsForUser, userID)
+	return err
 }
 
 const regenerateCalendarFeedSecret = `-- name: RegenerateCalendarFeedSecret :execrows

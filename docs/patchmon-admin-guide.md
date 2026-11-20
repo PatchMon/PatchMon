@@ -6082,7 +6082,7 @@ The calendar shows what is planned and what has happened:
 | Server jobs | Background jobs the server runs on a timer. Off by default, because they run several times a day |
 | Alerts | Alerts raised and resolved. Off by default, because it is busy |
 
-You only see the types your role allows: patching, reboots and policies need `can_view_hosts`, reports and alerts need `can_view_reports`, and server jobs need `can_view_dashboard`. Each type has its own colour, shown on its filter button.
+You only see the types your role allows, using the same permission as each type's own page: patching, reboots and policies need `can_view_hosts`, alerts need `can_view_reports`, scheduled reports need `can_manage_notifications`, and server jobs need `can_view_dashboard`. Host names appear only if you also have `can_view_hosts`. Each type has its own colour, shown on its filter button.
 
 ### Views and navigation
 

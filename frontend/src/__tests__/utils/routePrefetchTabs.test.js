@@ -8,6 +8,7 @@ import {
 	complianceDashboardQuery,
 	dashboardStatsQuery,
 	patchingDashboardQuery,
+	userPreferencesQuery,
 } from "../../queries/pageQueries";
 import {
 	prefetchRoute,
@@ -59,6 +60,30 @@ describe("dashboard tab prefetch", () => {
 
 	it("skips Vulnerabilities without a cached pmvas entitlement", () => {
 		prefetchRoute("/?tab=vulnerabilities");
+		expect(spy).not.toHaveBeenCalled();
+	});
+});
+
+describe("calendar prefetch", () => {
+	let client;
+	let spy;
+
+	beforeEach(() => {
+		client = new QueryClient();
+		spy = vi.spyOn(client, "prefetchQuery").mockResolvedValue(undefined);
+		registerPrefetchClient(client);
+	});
+
+	it("prefetches the default month when nothing is saved", () => {
+		prefetchRoute("/calendar");
+		expect(spy).toHaveBeenCalledTimes(1);
+	});
+
+	it("skips the request when every kind is switched off", () => {
+		client.setQueryData(userPreferencesQuery.queryKey, {
+			ui_preferences: { calendar_filters: { kinds: [] } },
+		});
+		prefetchRoute("/calendar");
 		expect(spy).not.toHaveBeenCalled();
 	});
 });

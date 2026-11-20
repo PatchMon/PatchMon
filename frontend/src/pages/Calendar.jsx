@@ -20,7 +20,9 @@ import {
 	filtersToPrefs,
 	filtersToSaved,
 	formatDateParam,
+	HIDDEN_MAX,
 	hasFilterParams,
+	hiddenFull,
 	initialFilters,
 	isHidden,
 	parseDateParam,
@@ -43,6 +45,7 @@ import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import { LoadingBlock } from "../components/vulnerabilities/shared";
 import { useAuth } from "../contexts/AuthContext";
+import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import {
 	calendarEventsQuery,
@@ -184,7 +187,14 @@ const CalendarPage = ({ prefs }) => {
 	const closePopover = useCallback(() => setSelected(null), []);
 
 	const { updateHidden } = prefs;
+	const toast = useToast();
 	const hideItem = (item) => {
+		if (hiddenFull(hidden, item)) {
+			toast.warning(
+				`You can hide up to ${HIDDEN_MAX} items. Show some again before hiding more.`,
+			);
+			return;
+		}
 		updateHidden((current) => addHidden(current, item));
 		setSelected(null);
 	};

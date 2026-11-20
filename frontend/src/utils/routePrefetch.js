@@ -61,13 +61,16 @@ export const pageLoaders = {
 	SettingsCalendar: () => import("../pages/settings/SettingsCalendar"),
 };
 
-export const defaultCalendarEventsQuery = (qc, now = new Date()) => {
-	const prefs = qc.getQueryData(userPreferencesQuery.queryKey);
-	const filters = filtersFromSaved(prefs?.ui_preferences?.calendar_filters);
-	return calendarEventsQuery(
-		eventQueryParams(viewRange("month", now), filters),
+const savedCalendarFilters = (qc) =>
+	filtersFromSaved(
+		qc.getQueryData(userPreferencesQuery.queryKey)?.ui_preferences
+			?.calendar_filters,
 	);
-};
+
+export const defaultCalendarEventsQuery = (qc, now = new Date()) =>
+	calendarEventsQuery(
+		eventQueryParams(viewRange("month", now), savedCalendarFilters(qc)),
+	);
 
 const hasCachedModule = (qc, key) =>
 	moduleStatePresent(
@@ -109,7 +112,10 @@ const pagePrefetchers = {
 		qc.prefetchQuery(mcpStatusQuery),
 		qc.prefetchQuery(mcpSettingsQuery),
 	],
-	"/calendar": (qc) => [qc.prefetchQuery(defaultCalendarEventsQuery(qc))],
+	"/calendar": (qc) =>
+		savedCalendarFilters(qc).kinds?.length === 0
+			? []
+			: [qc.prefetchQuery(defaultCalendarEventsQuery(qc))],
 	"/settings/licence": (qc) => [
 		qc.prefetchQuery(licenseStatusQuery),
 		qc.prefetchQuery(licenseEntitlementsQuery),

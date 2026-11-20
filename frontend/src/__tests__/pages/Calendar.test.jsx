@@ -243,7 +243,7 @@ describe("Calendar page", () => {
 		state.prefs = {
 			ui_preferences: {
 				calendar_filters: {
-					kinds: [],
+					kinds: null,
 					host_group_id: null,
 					policy_id: null,
 					status: "done",
@@ -253,6 +253,24 @@ describe("Calendar page", () => {
 		renderAt();
 		await screen.findByText("Patch run on web");
 		expect(lastParams().status).toBe("done");
+	});
+
+	it("keeps every kind switched off when that was the saved choice", async () => {
+		state.prefs = {
+			ui_preferences: {
+				calendar_filters: {
+					kinds: [],
+					host_group_id: null,
+					policy_id: null,
+					status: null,
+				},
+			},
+		};
+		renderAt();
+		const chip = await screen.findByRole("button", { name: /Patch runs/ });
+		expect(chip).toHaveAttribute("aria-pressed", "false");
+		expect(api.events).not.toHaveBeenCalled();
+		expect(screen.getByTestId("location").textContent).toContain("kinds=");
 	});
 
 	it("opens event details and closes them on Escape and click-away", async () => {
@@ -310,6 +328,27 @@ describe("Calendar page", () => {
 		await waitFor(() =>
 			expect(api.updatePrefs).toHaveBeenLastCalledWith({ calendar_hidden: [] }),
 		);
+	});
+
+	it("refuses to hide more once the limit is reached", async () => {
+		state.prefs = {
+			ui_preferences: {
+				calendar_hidden: Array.from({ length: 200 }, (_, i) => ({
+					type: "uid",
+					value: `other-${i}`,
+					label: "",
+				})),
+			},
+		};
+		renderAt();
+		fireEvent.click(await screen.findByText("Patch run on web"));
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Hide this kind" }),
+		);
+		expect(
+			await screen.findByText(/You can hide up to 200 items/),
+		).toBeInTheDocument();
+		expect(api.updatePrefs).not.toHaveBeenCalled();
 	});
 
 	it("filters out items already hidden in preferences", async () => {

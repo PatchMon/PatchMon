@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -948,5 +950,6 @@ func calendarFeedRateKey(r *http.Request) string {
 	if _, err := uuid.Parse(id); err != nil {
 		return ""
 	}
-	return id
+	sum := sha256.Sum256([]byte(chi.URLParam(r, "secret")))
+	return id + ":" + hex.EncodeToString(sum[:8])
 }
