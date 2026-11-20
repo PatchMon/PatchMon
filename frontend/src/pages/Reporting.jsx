@@ -12,13 +12,10 @@ import {
 	Bell,
 	BookOpen,
 	Calendar,
-	CheckCircle,
 	CheckSquare,
 	ChevronLeft,
 	ChevronRight,
 	GitBranch,
-	Info,
-	LayoutDashboard,
 	MoreVertical,
 	RefreshCw,
 	RotateCcw,
@@ -27,31 +24,21 @@ import {
 	Square,
 	Trash2,
 	X,
-	XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
-import {
-	AlertResponderWorkload,
-	AlertSeverityDoughnut,
-	AlertsByType,
-	AlertVolumeTrend,
-	DeliveryByDestination,
-	RecentAlerts,
-} from "../components/alerting/widgets";
-import CountUp from "../components/glass/CountUp";
+import AlertStats from "../components/alerting/AlertStats";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../components/layout/PageHeader";
-import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
-import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
+import { alertAssigneesQuery, alertStatsQuery } from "../queries/pageQueries";
 import { formatAlertType } from "../utils/alertLabels";
 
 const FORMATTED_ALERT_TYPES = new Set(["host_reenrolled"]);
@@ -60,12 +47,7 @@ const alertTypeLabel = (type) =>
 		? formatAlertType(type)
 		: type.replace("_", " ");
 
-import {
-	adminUsersAPI,
-	alertsAPI,
-	formatDate,
-	formatRelativeTime,
-} from "../utils/api";
+import { alertsAPI, formatDate, formatRelativeTime } from "../utils/api";
 import { anchorVertically } from "../utils/popoverPosition";
 import { NotificationPanel } from "./settings/AlertChannels";
 import { AlertSettings } from "./settings/AlertSettings";
@@ -97,7 +79,6 @@ const userDisplayName = (user) =>
 	"Unknown user";
 
 const VALID_TABS = new Set([
-	"overview",
 	"alerts",
 	"alert-settings",
 	"destinations",
@@ -152,7 +133,7 @@ const Reporting = () => {
 	const menuButtonRefs = useRef({});
 	const [selectedAlerts, setSelectedAlerts] = useState(new Set());
 	const [activeTab, setActiveTab] = useState(
-		VALID_TABS.has(urlTab) ? urlTab : "overview",
+		VALID_TABS.has(urlTab) ? urlTab : "alerts",
 	);
 	const [currentPage, setCurrentPage] = useState(1);
 	const [pageSize, setPageSize] = useState(readStoredPageSize);
@@ -187,7 +168,6 @@ const Reporting = () => {
 	}, [filterSearch]);
 
 	const tabs = [
-		{ id: "overview", name: "Overview", icon: LayoutDashboard },
 		{ id: "alerts", name: "Alerts", icon: AlertTriangle },
 		{ id: "alert-settings", name: "Alert Lifecycle", icon: Settings },
 		{ id: "destinations", name: "Destinations", icon: Bell },
@@ -195,22 +175,6 @@ const Reporting = () => {
 		{ id: "reports", name: "Scheduled Reports", icon: Calendar },
 		{ id: "log", name: "Delivery Log", icon: BookOpen },
 	];
-
-	// Fetch ALL alerts (unfiltered) for the overview widgets, which aggregate
-	// across every alert. Only runs on the overview tab so the alerts table
-	// never pays for it.
-	const { data: allAlertsData, isFetching: isFetchingAllAlerts } = useQuery({
-		queryKey: ["alerts", "all"],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlerts();
-			return response.data.data || [];
-		},
-		enabled: activeTab === "overview",
-		refetchInterval: 30000,
-		refetchOnWindowFocus: true,
-		refetchOnMount: true,
-		staleTime: 0,
-	});
 
 	// Server-side filtering, sorting and pagination for the alerts table.
 	const alertsQueryParams = useMemo(() => {
@@ -273,18 +237,8 @@ const Reporting = () => {
 		staleTime: 5 * 60 * 1000,
 	});
 
-	// Fetch alert stats - polling for updates
-	const { data: statsData, isLoading: statsLoading } = useQuery({
-		queryKey: ["alert-stats"],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlertStats();
-			return response.data.data || {};
-		},
-		refetchInterval: 30000, // Refresh every 30 seconds to reduce API load
-		refetchOnWindowFocus: true, // Refetch when user returns to tab
-		refetchOnMount: true, // Always refetch on mount
-		staleTime: 0, // Data is immediately stale, always refetch
-	});
+	const { data: statsData, isLoading: statsLoading } =
+		useQuery(alertStatsQuery);
 
 	// Fetch available actions
 	const { data: availableActions } = useQuery({
@@ -295,30 +249,7 @@ const Reporting = () => {
 		},
 	});
 
-	// Fetch users for assignment (use public endpoint that works for all authenticated users)
-	const { data: usersData } = useQuery({
-		queryKey: ["users", "for-assignment"],
-		queryFn: async () => {
-			try {
-				// Try public assignment endpoint first (available to all authenticated users)
-				const response = await adminUsersAPI.listForAssignment();
-				return response.data.data || [];
-			} catch (error) {
-				// Fallback to admin endpoint if user has permissions
-				if (error.response?.status === 403 || error.response?.status === 401) {
-					try {
-						const response = await adminUsersAPI.list();
-						return response.data.data || [];
-					} catch (_e) {
-						// If both fail, return empty array
-						return [];
-					}
-				}
-				// For other errors, return empty array
-				return [];
-			}
-		},
-	});
+	const { data: usersData } = useQuery(alertAssigneesQuery);
 
 	// Fetch alert history when modal is open
 	const { data: alertHistory } = useQuery({
@@ -419,11 +350,10 @@ const Reporting = () => {
 		}
 	}, [statsData]);
 
-	const allAlerts = allAlertsData || [];
 	const alerts = alertsResponse?.data || [];
 	const stats = statsData || {};
 
-	const isRefreshing = isFetchingAllAlerts || isFetchingAlerts;
+	const isRefreshing = isFetchingAlerts;
 
 	// Derive the row range from the response rather than local state so the
 	// count stays in step with the rows on screen while a new page loads.
@@ -814,83 +744,16 @@ const Reporting = () => {
 				}
 			/>
 
-			<PageStats count={5}>
-				{[
-					{
-						label: "Informational",
-						short: "Info",
-						icon: Info,
-						color: "text-blue-600",
-						value: stats.informational || 0,
-						filter: "informational",
-					},
-					{
-						label: "Warning",
-						icon: AlertTriangle,
-						color: "text-yellow-600",
-						value: stats.warning || 0,
-						filter: "warning",
-					},
-					{
-						label: "Error",
-						icon: XCircle,
-						color: "text-orange-600",
-						value: stats.error || 0,
-						filter: "error",
-					},
-					{
-						label: "Critical",
-						icon: AlertTriangle,
-						color: "text-red-600",
-						value: stats.critical || 0,
-						filter: "critical",
-					},
-					{
-						label: "Total Active",
-						short: "Total",
-						icon: CheckCircle,
-						color: "text-secondary-600",
-						value:
-							(stats.informational || 0) +
-							(stats.warning || 0) +
-							(stats.error || 0) +
-							(stats.critical || 0),
-						filter: "all",
-					},
-				].map((card) => {
-					const selected =
-						activeTab === "alerts" && severityFilter === card.filter;
-					return (
-						<StatPill
-							key={card.label}
-							icon={card.icon}
-							iconClass={card.color}
-							label={card.label}
-							short={card.short}
-							value={statsLoading ? "..." : <CountUp value={card.value} />}
-							aria-pressed={selected}
-							className={selected ? "ring-2 ring-primary-500" : ""}
-							onClick={() => {
-								setActiveTab("alerts");
-								setSeverityFilter(card.filter);
-								setStatusFilter("open");
-							}}
-						/>
-					);
-				})}
-			</PageStats>
-
-			{/* Overview Tab */}
-			{activeTab === "overview" && (
-				<div className="motion-stagger grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 auto-rows-[320px]">
-					<DeliveryByDestination />
-					<AlertSeverityDoughnut stats={stats} />
-					<AlertVolumeTrend alerts={allAlerts} />
-					<AlertsByType alerts={allAlerts} />
-					<RecentAlerts alerts={allAlerts} />
-					<AlertResponderWorkload alerts={allAlerts} users={usersData} />
-				</div>
-			)}
+			<AlertStats
+				stats={stats}
+				loading={statsLoading}
+				selectedFilter={activeTab === "alerts" ? severityFilter : null}
+				onSelect={(filter) => {
+					setActiveTab("alerts");
+					setSeverityFilter(filter);
+					setStatusFilter("open");
+				}}
+			/>
 
 			{/* Alerts Tab */}
 			{activeTab === "alerts" && (

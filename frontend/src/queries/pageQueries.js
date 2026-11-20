@@ -1,5 +1,13 @@
-import { dashboardAPI, hostGroupsAPI, licenseAPI } from "../utils/api";
+import {
+	adminUsersAPI,
+	alertsAPI,
+	dashboardAPI,
+	hostGroupsAPI,
+	licenseAPI,
+} from "../utils/api";
+import { complianceAPI } from "../utils/complianceApi";
 import { fetchMcpStatus, mcpAPI, mcpKeys } from "../utils/mcpApi";
+import { patchingAPI } from "../utils/patchingApi";
 import { coordinationAPI, policiesAPI, policyKeys } from "../utils/policiesApi";
 import { vulnAPI, vulnKeys } from "../utils/vulnApi";
 
@@ -151,4 +159,70 @@ export const mcpActivityQuery = {
 export const mcpConnectionsQuery = {
 	queryKey: mcpKeys.connections,
 	queryFn: () => mcpAPI.listConnections().then((res) => res.data ?? []),
+};
+
+export const patchingDashboardQuery = {
+	queryKey: ["patching-dashboard"],
+	queryFn: () => patchingAPI.getDashboard(),
+	staleTime: 30 * 1000,
+	refetchInterval: 30 * 1000,
+};
+
+export const complianceActiveScansQuery = {
+	queryKey: ["compliance-active-scans"],
+	queryFn: () => complianceAPI.getActiveScans().then((res) => res.data),
+	staleTime: 30 * 1000,
+	refetchInterval: (query) =>
+		query.state?.data?.activeScans?.length > 0 ? 30000 : 120000,
+};
+
+export const complianceDashboardQuery = {
+	queryKey: ["compliance-dashboard"],
+	queryFn: () => complianceAPI.getDashboard().then((res) => res.data),
+	staleTime: 60 * 1000,
+};
+
+export const alertsAllQuery = {
+	queryKey: ["alerts", "all"],
+	queryFn: async () => {
+		const response = await alertsAPI.getAlerts();
+		return response.data.data || [];
+	},
+	refetchInterval: 30000,
+	refetchOnWindowFocus: true,
+	refetchOnMount: true,
+	staleTime: 0,
+};
+
+export const alertStatsQuery = {
+	queryKey: ["alert-stats"],
+	queryFn: async () => {
+		const response = await alertsAPI.getAlertStats();
+		return response.data.data || {};
+	},
+	refetchInterval: 30000,
+	refetchOnWindowFocus: true,
+	refetchOnMount: true,
+	staleTime: 0,
+};
+
+export const alertAssigneesQuery = {
+	queryKey: ["users", "for-assignment"],
+	queryFn: async () => {
+		try {
+			const response = await adminUsersAPI.listForAssignment();
+			return response.data.data || [];
+		} catch (error) {
+			if (error.response?.status === 403 || error.response?.status === 401) {
+				try {
+					const response = await adminUsersAPI.list();
+					return response.data.data || [];
+				} catch (_e) {
+					return [];
+				}
+			}
+			return [];
+		}
+	},
+	staleTime: 5 * 60 * 1000,
 };

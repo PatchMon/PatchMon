@@ -217,8 +217,12 @@ const decoratePackageTrends = (d) =>
 				},
 			}
 		: d;
-const Dashboard = () => {
+const Dashboard = ({ onEditModeChange }) => {
 	const [dashboard_edit_mode, set_dashboard_edit_mode] = useState(false);
+	useEffect(() => {
+		onEditModeChange?.(dashboard_edit_mode);
+		return () => onEditModeChange?.(false);
+	}, [dashboard_edit_mode, onEditModeChange]);
 	const [edit_mode_order, set_edit_mode_order] = useState(null);
 	const [edit_mode_layout, set_edit_mode_layout] = useState(null);
 	const [cardPreferences, setCardPreferences] = useState([]);

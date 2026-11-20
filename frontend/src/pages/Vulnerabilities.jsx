@@ -1,53 +1,41 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	BarChart3,
 	Bug,
-	Gauge,
 	History,
 	ListTodo,
 	Network,
 	Package,
 	RefreshCw,
-	ScanSearch,
 	Server,
-	ShieldAlert,
-	Siren,
-	Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import CountUp from "../components/glass/CountUp";
+import { useSearchParams } from "react-router-dom";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../components/layout/PageHeader";
-import PageStats from "../components/layout/PageStats";
 import ModuleGate from "../components/ModuleGate";
-import StatPill from "../components/ui/StatPill";
-import Tooltip from "../components/ui/Tooltip";
 import ActionsTab from "../components/vulnerabilities/ActionsTab";
 import CveDrawer from "../components/vulnerabilities/CveDrawer";
 import CvesTab from "../components/vulnerabilities/CvesTab";
 import ExposureTab from "../components/vulnerabilities/ExposureTab";
 import HostsTab from "../components/vulnerabilities/HostsTab";
-import OverviewTab from "../components/vulnerabilities/OverviewTab";
 import PackagesTab from "../components/vulnerabilities/PackagesTab";
 import PatchActionWizard from "../components/vulnerabilities/PatchActionWizard";
 import ScansTab from "../components/vulnerabilities/ScansTab";
-import {
-	EmptyState,
-	ErrorPanel,
-	LoadingBlock,
-} from "../components/vulnerabilities/shared";
+import { ErrorPanel, LoadingBlock } from "../components/vulnerabilities/shared";
 import { useVulnScan } from "../components/vulnerabilities/useVulnScan";
+import VulnScanButton from "../components/vulnerabilities/VulnScanButton";
+import VulnSetupState, {
+	vulnSetupNeeded,
+} from "../components/vulnerabilities/VulnSetupState";
+import VulnStats from "../components/vulnerabilities/VulnStats";
 import { useAuth } from "../contexts/AuthContext";
 import { useTabParam } from "../hooks/useTabParam";
 import { vulnActionsQuery, vulnSummaryQuery } from "../queries/pageQueries";
 import { invalidateVulnData } from "../utils/vulnApi";
-import { riskMeta } from "../utils/vulnerabilities";
 
 export const VULN_TABS = [
-	{ id: "overview", label: "Overview", icon: BarChart3 },
 	{ id: "actions", label: "Actions", icon: ListTodo },
 	{ id: "cves", label: "CVEs", icon: Bug },
 	{ id: "packages", label: "Packages", icon: Package },
@@ -66,7 +54,7 @@ const VulnerabilitiesPage = () => {
 	const canScan = canManage && !readOnly;
 	const [sp, setSp] = useSearchParams();
 	const urlTab = sp.get("tab");
-	const activeTab = TAB_IDS.has(urlTab) ? urlTab : "overview";
+	const activeTab = TAB_IDS.has(urlTab) ? urlTab : "actions";
 	useTabParam(activeTab);
 	const [patchTarget, setPatchTarget] = useState(null);
 
@@ -122,41 +110,6 @@ const VulnerabilitiesPage = () => {
 			: t,
 	);
 
-	const scanButton = canManage ? (
-		readOnly ? (
-			<Tooltip
-				content="Your licence for vulnerability scanning is read-only"
-				side="bottom"
-			>
-				<span className="inline-flex">
-					<button
-						type="button"
-						disabled
-						className="btn-primary flex items-center gap-2 min-h-[44px] md:min-h-0 pointer-events-none disabled:opacity-50"
-					>
-						<ScanSearch className="h-4 w-4" />
-						<span className="hidden md:inline">Scan now</span>
-					</button>
-				</span>
-			</Tooltip>
-		) : (
-			<button
-				type="button"
-				onClick={() => runScan({ all: true })}
-				disabled={scan.isPending}
-				aria-label="Scan all hosts now"
-				className="btn-primary flex items-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
-			>
-				{scan.isPending ? (
-					<RefreshCw className="h-4 w-4 animate-spin" />
-				) : (
-					<ScanSearch className="h-4 w-4" />
-				)}
-				<span className="hidden md:inline">Scan now</span>
-			</button>
-		)
-	) : null;
-
 	const header = (
 		<PageHeader
 			tabs={
@@ -176,73 +129,17 @@ const VulnerabilitiesPage = () => {
 						disabled={fetching}
 						spinning={fetching}
 					/>
-					{scanButton}
+					<VulnScanButton
+						canManage={canManage}
+						readOnly={readOnly}
+						scan={scan}
+					/>
 				</>
 			}
 		/>
 	);
 
-	const risk = Math.round(Number(summary?.risk?.score) || 0);
-	const rm = riskMeta(risk);
-	const stats = summary ? (
-		<PageStats count={6}>
-			<StatPill
-				icon={Gauge}
-				iconClass={rm.text}
-				label="Risk score"
-				short="Risk"
-				value={<CountUp value={risk} />}
-				valueClass={rm.text}
-				suffix="of 100"
-				onClick={() => goTo("hosts")}
-			/>
-			<StatPill
-				icon={Bug}
-				iconClass="text-primary-600"
-				label="Open CVEs"
-				short="CVEs"
-				value={<CountUp value={totals.cves ?? 0} />}
-				onClick={() => goTo("cves")}
-			/>
-			<StatPill
-				icon={ShieldAlert}
-				iconClass="text-danger-600"
-				label="Critical"
-				value={<CountUp value={totals.critical ?? 0} />}
-				suffix={totals.high ? `${totals.high} high` : undefined}
-				onClick={() => goTo("cves", { severity: "critical" })}
-			/>
-			<StatPill
-				icon={Siren}
-				iconClass="text-danger-700"
-				label="Known exploited"
-				short="KEV"
-				value={<CountUp value={totals.kev ?? 0} />}
-				onClick={() => goTo("cves", { kev: "1" })}
-			/>
-			<StatPill
-				icon={Wrench}
-				iconClass="text-success-600"
-				label="Fixable now"
-				short="Fixable"
-				value={<CountUp value={totals.fixable ?? 0} />}
-				suffix={totals.no_fix ? `${totals.no_fix} no fix` : undefined}
-				onClick={() => goTo("cves", { status: "fixable" })}
-			/>
-			<StatPill
-				icon={Server}
-				iconClass="text-secondary-600"
-				label="Hosts scanned"
-				short="Scanned"
-				value={
-					<CountUp
-						value={`${totals.hosts_scanned ?? 0}/${totals.hosts_total ?? 0}`}
-					/>
-				}
-				onClick={() => goTo("scans")}
-			/>
-		</PageStats>
-	) : null;
+	const stats = <VulnStats summary={summary} goTo={goTo} />;
 
 	const overlays = (
 		<>
@@ -285,83 +182,19 @@ const VulnerabilitiesPage = () => {
 		);
 	}
 
-	const noHosts = (totals.hosts_total ?? 0) === 0;
-	const neverScanned = !noHosts && (totals.hosts_scanned ?? 0) === 0;
-	const blocking =
-		(noHosts || neverScanned) &&
-		(activeTab === "overview" || activeTab === "actions");
+	const blocking = vulnSetupNeeded(totals).blocked && activeTab === "actions";
 
 	return (
 		<div className="flex flex-col gap-4 sm:gap-6">
 			{header}
 			{stats}
 
-			{blocking && noHosts && (
-				<div className="card">
-					<EmptyState
-						icon={Server}
-						title="Enrol a host to start"
-						action={
-							<Link
-								to="/hosts"
-								className="btn-primary inline-flex items-center gap-2 min-h-[44px]"
-							>
-								<Server className="h-4 w-4" />
-								Go to Hosts
-							</Link>
-						}
-					>
-						Vulnerability scanning runs on hosts with the PatchMon agent. Add a
-						host, then its packages, ports and users are checked here
-						automatically.
-					</EmptyState>
-				</div>
-			)}
-
-			{blocking && neverScanned && (
-				<div className="card">
-					<EmptyState
-						icon={ScanSearch}
-						title="Run your first vulnerability scan"
-						action={
-							canScan ? (
-								<button
-									type="button"
-									onClick={() => runScan({ all: true })}
-									disabled={scan.isPending}
-									className="btn-primary inline-flex items-center gap-2 min-h-[44px] disabled:opacity-50"
-								>
-									<ScanSearch className="h-4 w-4" />
-									Scan {totals.hosts_total}{" "}
-									{totals.hosts_total === 1 ? "host" : "hosts"} now
-								</button>
-							) : null
-						}
-					>
-						{totals.hosts_total}{" "}
-						{totals.hosts_total === 1 ? "host is" : "hosts are"} enrolled but
-						none has been scanned yet. Agents collect an inventory once a day
-						{canScan
-							? ", or start one now."
-							: readOnly
-								? ". Your licence for vulnerability scanning is read-only, so new scans cannot start."
-								: ". Ask an administrator to start a scan now."}
-					</EmptyState>
-				</div>
-			)}
-
-			{!blocking && activeTab === "overview" && (
-				<OverviewTab
-					summary={summary}
-					actions={actionsQ.data}
-					actionsLoading={actionsQ.isLoading}
-					actionsError={actionsQ.error}
-					refetchActions={actionsQ.refetch}
-					canManage={canManage}
-					onPatch={setPatchTarget}
-					goTo={(tab, params) =>
-						params?.cve ? openCve(params.cve) : goTo(tab, params)
-					}
+			{blocking && (
+				<VulnSetupState
+					totals={totals}
+					canScan={canScan}
+					readOnly={readOnly}
+					scan={scan}
 				/>
 			)}
 

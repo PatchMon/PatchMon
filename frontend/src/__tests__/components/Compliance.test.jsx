@@ -3,9 +3,16 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
-import { BrowserRouter } from "react-router-dom";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { BrowserRouter, MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import ComplianceOverview from "../../components/compliance/ComplianceOverview";
 import { ThemeProvider } from "../../contexts/ThemeContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import Compliance from "../../pages/Compliance";
@@ -227,14 +234,20 @@ describe("Compliance Dashboard", () => {
 			});
 		});
 
-		it("should display tab navigation", async () => {
+		it("should open on the Hosts tab without an Overview tab", async () => {
 			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
 
 			renderComponent();
 
-			await waitFor(() => {
-				expect(screen.getByText("Overview")).toBeInTheDocument();
+			const nav = await screen.findByRole("navigation", {
+				name: "Compliance sections",
 			});
+			expect(
+				within(nav).queryByRole("button", { name: /overview/i }),
+			).not.toBeInTheDocument();
+			expect(
+				within(nav).getByRole("button", { name: /hosts/i }),
+			).toHaveAttribute("aria-current", "page");
 		});
 
 		it("should display dashboard summary cards when data is loaded", async () => {
@@ -351,6 +364,45 @@ describe("Compliance Dashboard", () => {
 				).toBeInTheDocument();
 				expect(screen.getByText("Hosts")).toBeInTheDocument();
 			});
+		});
+	});
+
+	describe("Dashboard Compliance tab", () => {
+		const renderOverview = () =>
+			render(
+				<QueryClientProvider client={queryClient}>
+					<ThemeProvider>
+						<ToastProvider>
+							<MemoryRouter initialEntries={["/?tab=compliance"]}>
+								<Routes>
+									<Route path="/" element={<ComplianceOverview />} />
+									<Route path="/compliance" element={<Compliance />} />
+								</Routes>
+							</MemoryRouter>
+						</ToastProvider>
+					</ThemeProvider>
+				</QueryClientProvider>,
+			);
+
+		it("renders the overview stats and widgets", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
+			renderOverview();
+			await waitFor(() => {
+				expect(screen.getByText("14")).toBeInTheDocument();
+			});
+			expect(screen.getAllByText("Never scanned").length).toBeGreaterThan(0);
+		});
+
+		it("opens the never-scanned host list on the Compliance page", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
+			renderOverview();
+			const pill = await screen.findByRole("button", {
+				name: /never scanned/i,
+			});
+			fireEvent.click(pill);
+			expect(
+				await screen.findByText(/Showing never-scanned hosts only/i),
+			).toBeInTheDocument();
 		});
 	});
 });

@@ -6,8 +6,9 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import VulnerabilitiesOverview from "../../components/vulnerabilities/VulnerabilitiesOverview";
 import Vulnerabilities from "../../pages/Vulnerabilities";
 import {
 	scanErrorMessage,
@@ -92,6 +93,22 @@ const renderPage = (url = "/vulnerabilities") => {
 	);
 };
 
+const renderOverview = () => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	return render(
+		<QueryClientProvider client={client}>
+			<MemoryRouter initialEntries={["/?tab=vulnerabilities"]}>
+				<Routes>
+					<Route path="/" element={<VulnerabilitiesOverview />} />
+					<Route path="/vulnerabilities" element={<Vulnerabilities />} />
+				</Routes>
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+};
+
 describe("Vulnerabilities page", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -112,7 +129,7 @@ describe("Vulnerabilities page", () => {
 	});
 
 	it("leads the overview with ranked actions and their impact", async () => {
-		renderPage();
+		renderOverview();
 		const next = await screen.findByRole("region", {
 			name: /what to do next/i,
 		});
@@ -262,7 +279,7 @@ describe("Vulnerabilities page", () => {
 	});
 
 	it("filters CVEs by fix status from the donut legend", async () => {
-		renderPage();
+		renderOverview();
 		fireEvent.click(
 			await screen.findByRole("button", { name: /reboot to apply: 12/i }),
 		);
@@ -275,7 +292,7 @@ describe("Vulnerabilities page", () => {
 
 	it("shows an error, not an all-clear, when the action plan fails", async () => {
 		vulnAPI.getActions.mockRejectedValue(new Error("boom"));
-		renderPage();
+		renderOverview();
 		expect(
 			await screen.findByText("Could not load the action plan"),
 		).toBeInTheDocument();
@@ -299,7 +316,7 @@ describe("Vulnerabilities page", () => {
 			...summaryFixture,
 			severity_by_host: [{ ...summaryFixture.severity_by_host[0], unknown: 7 }],
 		});
-		renderPage();
+		renderOverview();
 		expect(
 			await screen.findByRole("button", { name: "web-01: 7 unknown CVEs" }),
 		).toBeInTheDocument();
@@ -333,6 +350,39 @@ describe("Vulnerabilities page", () => {
 			expect(vulnAPI.scan).toHaveBeenCalledWith({ all: true }),
 		);
 		expect(toast.success).toHaveBeenCalled();
+	});
+
+	it("opens on the Actions tab now the overview lives on the dashboard", async () => {
+		renderPage();
+		const nav = await screen.findByRole("navigation", {
+			name: "Vulnerability sections",
+		});
+		expect(
+			within(nav).queryByRole("button", { name: /overview/i }),
+		).not.toBeInTheDocument();
+		expect(
+			within(nav).getByRole("button", { name: /actions/i }),
+		).toHaveAttribute("aria-current", "page");
+	});
+
+	it("shows the enrol prompt on the dashboard tab when no host exists", async () => {
+		vulnAPI.getSummary.mockResolvedValue({
+			...summaryFixture,
+			totals: { ...summaryFixture.totals, hosts_total: 0, hosts_scanned: 0 },
+		});
+		renderOverview();
+		expect(
+			await screen.findByText("Enrol a host to start"),
+		).toBeInTheDocument();
+	});
+
+	it("shows the licence wall on the dashboard tab without the pmvas module", () => {
+		auth.module = false;
+		renderOverview();
+		expect(
+			screen.getByText(/needs a licence that includes/i),
+		).toBeInTheDocument();
+		expect(vulnAPI.getSummary).not.toHaveBeenCalled();
 	});
 
 	it("shows the upgrade screen without the pmvas module", () => {

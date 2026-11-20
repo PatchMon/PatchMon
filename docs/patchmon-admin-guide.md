@@ -100,6 +100,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 
 - **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages**, and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
+- **Dashboard tabs**: the **Dashboard** has tabs for **Overview** (your customisable card grid), **Patching**, **Compliance**, **Vulnerabilities** and **Alerts**. Each module tab is the fleet-wide overview that used to open first on that module's own page; the module pages now open on their first working tab (for example **Patching** opens on **Runs & History**). You only see the tabs your role can view, and the **Alerts** tab is hidden when alerting is turned off. The selected tab is kept in the address (for example `/?tab=compliance`), and old links to a module's Overview tab open the matching Dashboard tab.
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
@@ -991,7 +992,7 @@ On a Mac the tab shows NIST mSCP results. There is no scanner to install, the pr
 
 Appears on Linux and macOS hosts when the licence includes CVE scanning. Shows the host's CVEs with the package or program each one is in, the fixed version and whether this host can install it, plus the host's findings: firewall state, open ports, local accounts (empty passwords, unused administrators, accounts that never logged in), expiring certificates and running programs that no package manager updates.
 
-The fleet view is the **Vulnerabilities** page in the sidebar, next to Compliance. Its **Actions** tab is the recommended order of work: which package upgrades, reboots and settings changes close the most CVEs, starting with known exploited and exposed ones. Upgrade actions on installable packages can be sent straight to patching.
+The fleet overview (risk score, what to do next, threat map, fixability and top packages) is the **Dashboard → Vulnerabilities** tab. The **Vulnerabilities** page in the sidebar, next to Compliance, opens on its **Actions** tab, which lists the recommended order of work: which package upgrades, reboots and settings changes close the most CVEs, starting with known exploited and exposed ones. Upgrade actions on installable packages can be sent straight to patching.
 
 Each CVE on a host has one status:
 
@@ -2073,7 +2074,7 @@ There are two ways into patching from the left-hand navigation:
 You can also enter the Patching UI from:
 
 - A package link in the Packages page. "Patch this package" starts a `patch_package` wizard pre-loaded with the selected package and the hosts it is installed on.
-- The Dashboard patching cards (queued/running counts), which deep-link into the Runs & History tab with the appropriate status filter applied.
+- The **Dashboard → Patching** tab: the fleet patching overview (run status, outcomes, recent runs, pending approval, runs by type, active policies). Its cards deep-link into the Runs & History tab with the appropriate status filter applied.
 
 ---
 
@@ -2846,7 +2847,7 @@ Filters reset the pagination to page 1. Click **Clear filters** to remove both. 
 #### Empty states
 
 - If the filters match nothing, the table shows "No runs match your filters" with a prompt to adjust the filter.
-- If there are no runs at all (fresh install), the table shows "No patch runs yet. Patch runs triggered from the Overview tab or from host detail pages will appear here."
+- If there are no runs at all (fresh install), the table shows "No patch runs yet. Patch runs started from host detail pages or the Packages page will appear here."
 
 ---
 
@@ -3634,7 +3635,7 @@ Both endpoints accept agent API-key authentication.
 
 There are three ways in:
 
-1. **Security Compliance** (top-level sidebar): the fleet-wide view. Five tabs: Overview (dashboard), Hosts (per-host table with scan controls), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content).
+1. **Security Compliance** (top-level sidebar): the fleet-wide view. Four tabs: Hosts (per-host table with scan controls, the tab it opens on), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content). The compliance overview charts are on the **Dashboard → Compliance** tab.
 2. **Hosts → select a host → Compliance tab**: per-host drill-down with the same scan controls, latest scan summary, rule breakdown by status / severity / section, and a per-rule remediation action.
 3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied.
 
@@ -3736,7 +3737,7 @@ There is no live log stream for compliance scans (unlike patch runs). Instead, t
 
 #### The active-scans widget
 
-On the Compliance page Overview tab, when any scan is running, a blue **Scans in Progress** card appears with a spinner. Each running scan is shown as a pill with:
+On the **Dashboard → Compliance** tab, when any scan is running, a blue **Scans in Progress** card appears with a spinner. Each running scan is shown as a pill with:
 
 - Host name (link to Compliance Host Detail).
 - Profile type badge (OpenSCAP or Docker Bench) and started-at timestamp.
@@ -3971,11 +3972,11 @@ You need `can_view_reports` to see any of this; `can_manage_compliance` to trigg
 
 ### Fleet-Wide Dashboard
 
-The **Security Compliance** landing page opens on the **Overview** tab, which is the fleet-wide dashboard. It's designed to answer "how is my overall compliance posture, and where do I look first?" in a single glance.
+The fleet-wide compliance dashboard is the **Compliance** tab on the main **Dashboard** (`/?tab=compliance`). The **Security Compliance** page itself opens on its **Hosts** tab. The dashboard tab is designed to answer "how is my overall compliance posture, and where do I look first?" in a single glance.
 
 #### The five summary cards
 
-Across the top of every Compliance page view sit five identical cards:
+Across the top of the Dashboard's Compliance tab and of every Security Compliance page view sit five identical cards:
 
 | Card | What it counts | Derived from |
 |---|---|---|
@@ -3987,11 +3988,11 @@ Across the top of every Compliance page view sit five identical cards:
 
 A host is placed by its worst scan, so a host with a compliant OpenSCAP scan and a low Docker Bench scan counts as Warning or Critical. Warnings lower the score but never make a host Critical on their own: a Docker Bench scan that reports only warnings is counted as Warning, however low its score. The **Hosts** tab uses the same rule: each row's status icon and its Passed, Failed and Skipped counts come from that worst scan, and hovering the icon names it. Clicking a count opens **Scan Results** for that host; on a host that runs both OpenSCAP and Docker Bench it also sets the tab's **Scan Type** filter to the worst scan's type, which you can change back to **All Scan Types**. The Passed, Failed and Skipped cards on a host's **Compliance** tab do the same for the scan they show. **Last activity** still shows the host's most recent scan of any type.
 
-The Never scanned card is clickable, it toggles a filter on the **Hosts** tab to show only never-scanned hosts, which is the fastest way to find coverage gaps.
+The Never scanned card is clickable, it toggles a filter on the **Hosts** tab (from the Dashboard it opens the Hosts tab with that filter on) to show only never-scanned hosts, which is the fastest way to find coverage gaps.
 
 #### Six charts
 
-The Overview tab grid has five charts:
+The Dashboard's Compliance tab has five charts:
 
 - **Failures by Severity**: stacked doughnut of critical / high / medium / low failed rules across the fleet. Clicking a slice deep-links into the Scan Results tab filtered to that severity.
 - **OpenSCAP Distribution**: split of pass / fail rules across OpenSCAP scans.
@@ -4186,7 +4187,7 @@ A separate `compliance_scan_failed` event is emitted for each sub-scan that erro
 A typical compliance cycle in PatchMon looks like:
 
 1. **Baseline**, turn compliance on across the fleet (`Default Compliance Mode = On-Demand`, then enable per host) and bulk-scan everything once to build the baseline. Expect a lot of failures; that's the starting point.
-2. **Triage**, open the Overview tab. Use **Failures by Severity** to find critical failures; click through to the Scan Results tab filtered to critical.
+2. **Triage**, open the **Dashboard → Compliance** tab. Use **Failures by Severity** to find critical failures; click through to the Scan Results tab filtered to critical.
 3. **Investigate**, on each rule, open Rule Detail. Read the rationale, read the remediation, pick a handful of identical-finding hosts and fix them manually or via per-rule remediation.
 4. **Rescan**, on each fixed host, click Run Scan. Confirm the rule flipped to Pass.
 5. **Enable scheduling**, once the baseline is clean, switch `compliance_mode=enabled` on the hosts that care, set the scan interval to 24h (or whatever suits your SLO), and leave it running. The dashboard becomes your ongoing signal for drift.
@@ -4258,13 +4259,12 @@ If a type listed in the release notes is not in this table, it is not implemente
 
 ### The Reporting page
 
-Alerts are managed from **Reporting** in the main navigation. The page has a fixed header with four severity cards (Informational, Warning, Error, Critical) plus a **Total Active** card, and a tab bar underneath.
+Alerts are managed from **Reporting** in the main navigation. The page has a fixed header with four severity cards (Informational, Warning, Error, Critical) plus a **Total Active** card, and a tab bar underneath. The page opens on the **Alerts** tab. The alert charts (severity, volume trend, alerts by type, recent alerts, responder workload, deliveries by destination) are on the **Dashboard → Alerts** tab.
 
 #### Tabs
 
 | Tab | Purpose |
 |-----|---------|
-| **Overview** | Dashboards: alerts by severity, volume trend, alerts by type, recent alerts, responder workload, deliveries by destination |
 | **Alerts** | The filterable table of open and historical alerts |
 | **Alert Lifecycle** | Per-type configuration |
 | **Destinations** | Notification destinations (SMTP, webhook, ntfy, internal) |

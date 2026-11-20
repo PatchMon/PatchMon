@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ArrowLeft,
-	BarChart3,
 	Bell,
 	BookOpen,
 	Bug,
@@ -382,11 +381,6 @@ const Layout = ({ children }) => {
 
 			if (canViewHosts()) {
 				const patchingChildren = [
-					{
-						name: "Overview",
-						href: "/patching?tab=overview",
-						icon: LayoutDashboard,
-					},
 					{ name: "Runs & History", href: "/patching?tab=runs", icon: History },
 				];
 				opsItems.push({
@@ -425,11 +419,6 @@ const Layout = ({ children }) => {
 					href: "/compliance",
 					icon: Shield,
 					children: [
-						{
-							name: "Overview",
-							href: "/compliance?tab=overview",
-							icon: BarChart3,
-						},
 						{ name: "Hosts", href: "/compliance?tab=hosts", icon: Users },
 						{
 							name: "Scan Results",
@@ -453,11 +442,6 @@ const Layout = ({ children }) => {
 					icon: ShieldAlert,
 					module: "pmvas",
 					children: [
-						{
-							name: "Overview",
-							href: "/vulnerabilities?tab=overview",
-							icon: BarChart3,
-						},
 						{
 							name: "Actions",
 							href: "/vulnerabilities?tab=actions",
@@ -490,11 +474,6 @@ const Layout = ({ children }) => {
 
 			if (canViewReports() && settings?.alerts_enabled !== false) {
 				const reportingChildren = [
-					{
-						name: "Overview",
-						href: "/reporting?tab=overview",
-						icon: LayoutDashboard,
-					},
 					{
 						name: "Alerts",
 						href: "/reporting?tab=alerts",

@@ -1,0 +1,149 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
+import { vulnActionsQuery, vulnSummaryQuery } from "../../queries/pageQueries";
+import { invalidateVulnData } from "../../utils/vulnApi";
+import PageHeader, { HeaderIconButton } from "../layout/PageHeader";
+import ModuleGate from "../ModuleGate";
+import CveDrawer from "./CveDrawer";
+import OverviewTab from "./OverviewTab";
+import PatchActionWizard from "./PatchActionWizard";
+import { ErrorPanel, LoadingBlock } from "./shared";
+import { useVulnScan } from "./useVulnScan";
+import VulnScanButton from "./VulnScanButton";
+import VulnSetupState, { vulnSetupNeeded } from "./VulnSetupState";
+import VulnStats from "./VulnStats";
+
+const VulnerabilitiesOverviewContent = () => {
+	const queryClient = useQueryClient();
+	const navigate = useNavigate();
+	const { canManageHosts, entitlements } = useAuth();
+	const canManage = canManageHosts();
+	const readOnly = entitlements?.modules?.pmvas === "read_only";
+	const canScan = canManage && !readOnly;
+	const [sp, setSp] = useSearchParams();
+	const [patchTarget, setPatchTarget] = useState(null);
+
+	const summaryQ = useQuery(vulnSummaryQuery);
+	const actionsQ = useQuery(vulnActionsQuery);
+	const summary = summaryQ.data;
+	const totals = summary?.totals || {};
+	const scan = useVulnScan();
+
+	const goTo = (tab, params = {}) => {
+		const next = new URLSearchParams({ tab });
+		for (const [k, v] of Object.entries(params)) {
+			if (v !== undefined && v !== null && v !== "" && v !== "all")
+				next.set(k, String(v));
+		}
+		navigate(`/vulnerabilities?${next.toString()}`);
+	};
+
+	const setCve = (id) =>
+		setSp(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				if (id) next.set("cve", id);
+				else next.delete("cve");
+				return next;
+			},
+			{ replace: true },
+		);
+	const cveId = sp.get("cve");
+	const fetching = summaryQ.isFetching || actionsQ.isFetching;
+
+	const header = (
+		<PageHeader
+			actions={
+				<>
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh vulnerability data"
+						onClick={() => invalidateVulnData(queryClient)}
+						disabled={fetching}
+						spinning={fetching}
+					/>
+					<VulnScanButton
+						canManage={canManage}
+						readOnly={readOnly}
+						scan={scan}
+					/>
+				</>
+			}
+		/>
+	);
+
+	if (summaryQ.isLoading) {
+		return (
+			<>
+				{header}
+				<LoadingBlock />
+			</>
+		);
+	}
+
+	if (summaryQ.error) {
+		return (
+			<>
+				{header}
+				<ErrorPanel
+					error={summaryQ.error}
+					onRetry={summaryQ.refetch}
+					title="Could not load vulnerability data"
+				/>
+			</>
+		);
+	}
+
+	return (
+		<div className="flex flex-col gap-4 sm:gap-6">
+			{header}
+			<VulnStats summary={summary} goTo={goTo} />
+			{vulnSetupNeeded(totals).blocked ? (
+				<VulnSetupState
+					totals={totals}
+					canScan={canScan}
+					readOnly={readOnly}
+					scan={scan}
+				/>
+			) : (
+				<OverviewTab
+					summary={summary}
+					actions={actionsQ.data}
+					actionsLoading={actionsQ.isLoading}
+					actionsError={actionsQ.error}
+					refetchActions={actionsQ.refetch}
+					canManage={canManage}
+					onPatch={setPatchTarget}
+					goTo={(tab, params) =>
+						params?.cve ? setCve(params.cve) : goTo(tab, params)
+					}
+				/>
+			)}
+			<CveDrawer
+				key={cveId || "none"}
+				cveId={cveId}
+				onClose={() => setCve(null)}
+				canManage={canManage}
+				onPatch={(target) => {
+					setCve(null);
+					setPatchTarget(target);
+				}}
+			/>
+			<PatchActionWizard
+				target={patchTarget}
+				onClose={() => setPatchTarget(null)}
+			/>
+		</div>
+	);
+};
+
+const VulnerabilitiesOverview = () => (
+	<ModuleGate module="pmvas">
+		<VulnerabilitiesOverviewContent />
+	</ModuleGate>
+);
+
+export default VulnerabilitiesOverview;

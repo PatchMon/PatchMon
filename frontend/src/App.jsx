@@ -1,6 +1,8 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import AccountSetupRequired from "./components/AccountSetupRequired";
+import DashboardTabs from "./components/dashboard/DashboardTabs";
+import OverviewRedirect from "./components/dashboard/OverviewRedirect";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FirstTimeWizard from "./components/FirstTimeWizard";
 import Layout from "./components/Layout";
@@ -22,7 +24,6 @@ import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
 import ConnectSso from "./pages/ConnectSso";
 // Eager load main nav pages for instant navigation (no loading flash)
-import Dashboard from "./pages/Dashboard";
 import Docker from "./pages/Docker";
 import Hosts from "./pages/Hosts";
 import Login from "./pages/Login";
@@ -147,7 +148,7 @@ function AppRoutes() {
 						path="/"
 						element={
 							<ProtectedRoute requirePermission="can_view_dashboard">
-								<Dashboard />
+								<DashboardTabs />
 							</ProtectedRoute>
 						}
 					/>
@@ -179,7 +180,9 @@ function AppRoutes() {
 						path="/reporting"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<Reporting />
+								<OverviewRedirect tab="alerts">
+									<Reporting />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -211,7 +214,9 @@ function AppRoutes() {
 						path="/patching"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<Patching />
+								<OverviewRedirect tab="patching">
+									<Patching />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -227,7 +232,9 @@ function AppRoutes() {
 						path="/compliance"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<Compliance />
+								<OverviewRedirect tab="compliance">
+									<Compliance />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -267,7 +274,9 @@ function AppRoutes() {
 						path="/vulnerabilities"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<Vulnerabilities />
+								<OverviewRedirect tab="vulnerabilities">
+									<Vulnerabilities />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>

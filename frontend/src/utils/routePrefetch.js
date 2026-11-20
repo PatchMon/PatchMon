@@ -1,4 +1,8 @@
 import {
+	alertStatsQuery,
+	alertsAllQuery,
+	complianceActiveScansQuery,
+	complianceDashboardQuery,
 	coordinationRulesQuery,
 	dashboardStatsQuery,
 	hostCountsQuery,
@@ -7,6 +11,7 @@ import {
 	licenseStatusQuery,
 	mcpSettingsQuery,
 	mcpStatusQuery,
+	patchingDashboardQuery,
 	policiesListQuery,
 	policyUpgradeNotesQuery,
 	vulnActionsQuery,
@@ -41,6 +46,8 @@ export const pageLoaders = {
 	Billing: () => import("../pages/Billing"),
 	SettingsLicence: () => import("../pages/settings/SettingsLicence"),
 	Vulnerabilities: () => import("../pages/Vulnerabilities"),
+	VulnerabilitiesOverview: () =>
+		import("../components/vulnerabilities/VulnerabilitiesOverview"),
 	Policies: () => import("../pages/Policies"),
 	PolicyEditor: () => import("../pages/policies/PolicyEditor"),
 };
@@ -50,16 +57,32 @@ const hasCachedModule = (qc, key) =>
 		qc.getQueryData(licenseEntitlementsQuery.queryKey)?.modules?.[key],
 	);
 
+const vulnPrefetch = (qc) =>
+	hasCachedModule(qc, "pmvas")
+		? [qc.prefetchQuery(vulnSummaryQuery), qc.prefetchQuery(vulnActionsQuery)]
+		: [];
+
+const dashboardTabPrefetchers = {
+	overview: (qc) => [qc.prefetchQuery(dashboardStatsQuery)],
+	patching: (qc) => [qc.prefetchQuery(patchingDashboardQuery)],
+	compliance: (qc) => [
+		qc.prefetchQuery(complianceDashboardQuery),
+		qc.prefetchQuery(complianceActiveScansQuery),
+	],
+	vulnerabilities: vulnPrefetch,
+	alerts: (qc) => [
+		qc.prefetchQuery({ ...alertsAllQuery, staleTime: 30 * 1000 }),
+		qc.prefetchQuery({ ...alertStatsQuery, staleTime: 30 * 1000 }),
+	],
+};
+
 const pagePrefetchers = {
-	"/": (qc) => [qc.prefetchQuery(dashboardStatsQuery)],
+	"/": dashboardTabPrefetchers.overview,
 	"/hosts": (qc) => [
 		qc.prefetchQuery(hostCountsQuery),
 		qc.prefetchQuery(hostFilterOptionsQuery),
 	],
-	"/vulnerabilities": (qc) =>
-		hasCachedModule(qc, "pmvas")
-			? [qc.prefetchQuery(vulnSummaryQuery), qc.prefetchQuery(vulnActionsQuery)]
-			: [],
+	"/vulnerabilities": vulnPrefetch,
 	"/policies": (qc) => [
 		qc.prefetchQuery(policiesListQuery),
 		qc.prefetchQuery(policyUpgradeNotesQuery),
@@ -81,8 +104,17 @@ export const registerPrefetchClient = (client) => {
 	queryClient = client;
 };
 
+const resolvePrefetcher = (path) => {
+	const [pathname, search = ""] = String(path).split("?");
+	if (pathname === "/") {
+		const tab = new URLSearchParams(search).get("tab");
+		return dashboardTabPrefetchers[tab] || dashboardTabPrefetchers.overview;
+	}
+	return pagePrefetchers[pathname];
+};
+
 export const prefetchRoute = (path) => {
-	const prefetcher = pagePrefetchers[String(path).split("?")[0]];
+	const prefetcher = resolvePrefetcher(path);
 	if (!prefetcher || !queryClient) return;
 	Promise.all(prefetcher(queryClient)).catch(() => {});
 };
