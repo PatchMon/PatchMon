@@ -259,6 +259,16 @@ describe("Dashboard tabs", () => {
 		expect(tabButton("Vulnerabilities")).toBeInTheDocument();
 	});
 
+	it("opens the first module tab and hides Overview without the dashboard permission", async () => {
+		access.dashboard = false;
+		renderAt("/");
+		expect(await screen.findByText("Patching overview")).toBeInTheDocument();
+		expect(screen.queryByText("Overview grid")).not.toBeInTheDocument();
+		expect(
+			within(tabStrip()).queryByRole("button", { name: /^overview$/i }),
+		).not.toBeInTheDocument();
+	});
+
 	it("renders no tab strip when only Overview is visible", () => {
 		access.hosts = false;
 		access.reports = false;
@@ -327,10 +337,11 @@ describe("Module overview redirects", () => {
 		);
 	});
 
-	it("leaves the page alone for users without the dashboard", () => {
+	it("redirects users without the dashboard permission too", async () => {
 		access.dashboard = false;
 		renderAt("/patching?tab=overview");
-		expect(screen.getByText("Patching page")).toBeInTheDocument();
+		expect(await screen.findByText("Patching overview")).toBeInTheDocument();
+		expect(screen.getByTestId("location")).toHaveTextContent("/?tab=patching");
 	});
 
 	it("does not redirect other tabs", () => {

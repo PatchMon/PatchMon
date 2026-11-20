@@ -357,8 +357,7 @@ const Layout = ({ children }) => {
 	const buildNavigation = () => {
 		const nav = [];
 
-		// Dashboard - only show if user can view dashboard
-		if (canViewDashboard()) {
+		if (canViewDashboard() || canViewHosts() || canViewReports()) {
 			nav.push({ name: "Dashboard", href: "/", icon: LayoutDashboard });
 		}
 

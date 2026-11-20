@@ -9,16 +9,26 @@ import {
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
 
-const DEFAULT_DASHBOARD_TAB = "overview";
+export const DASHBOARD_PERMISSIONS = [
+	"can_view_dashboard",
+	"can_view_hosts",
+	"can_view_reports",
+];
 
 export const useDashboardTabs = () => {
-	const { canViewHosts, canViewReports, hasModule } = useAuth();
+	const { canViewDashboard, canViewHosts, canViewReports, hasModule } =
+		useAuth();
 	const { settings, error } = useSettings();
 	const ready = settings !== undefined || Boolean(error);
 	const alertsEnabled = settings?.alerts_enabled !== false;
 
 	const tabs = [
-		{ id: "overview", label: "Overview", icon: LayoutDashboard, visible: true },
+		{
+			id: "overview",
+			label: "Overview",
+			icon: LayoutDashboard,
+			visible: canViewDashboard(),
+		},
 		{
 			id: "patching",
 			label: "Patching",
@@ -51,4 +61,6 @@ export const useDashboardTabs = () => {
 };
 
 export const resolveDashboardTab = (tabs, requested) =>
-	tabs.some((tab) => tab.id === requested) ? requested : DEFAULT_DASHBOARD_TAB;
+	tabs.some((tab) => tab.id === requested)
+		? requested
+		: (tabs[0]?.id ?? "overview");

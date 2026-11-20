@@ -51,7 +51,7 @@ const DashboardTabs = () => {
 
 	return (
 		<>
-			{ready && !editingOverview && tabs.length > 1 && (
+			{!editingOverview && tabs.length > 1 && (
 				<PageHeader
 					toolbar={
 						<HeaderTabs

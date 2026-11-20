@@ -1,13 +1,11 @@
 import { Navigate, useSearchParams } from "react-router-dom";
-import { useAuth } from "../../contexts/AuthContext";
 import { useDashboardTabs } from "./useDashboardTabs";
 
 const OverviewRedirect = ({ tab, children }) => {
 	const [searchParams] = useSearchParams();
-	const { canViewDashboard } = useAuth();
 	const { tabs, ready } = useDashboardTabs();
 
-	if (searchParams.get("tab") !== "overview" || !canViewDashboard()) {
+	if (searchParams.get("tab") !== "overview") {
 		return children;
 	}
 	if (!ready) return null;

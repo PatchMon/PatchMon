@@ -3,6 +3,7 @@ import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import AccountSetupRequired from "./components/AccountSetupRequired";
 import DashboardTabs from "./components/dashboard/DashboardTabs";
 import OverviewRedirect from "./components/dashboard/OverviewRedirect";
+import { DASHBOARD_PERMISSIONS } from "./components/dashboard/useDashboardTabs";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FirstTimeWizard from "./components/FirstTimeWizard";
 import Layout from "./components/Layout";
@@ -147,7 +148,7 @@ function AppRoutes() {
 					<Route
 						path="/"
 						element={
-							<ProtectedRoute requirePermission="can_view_dashboard">
+							<ProtectedRoute requireAnyPermissions={DASHBOARD_PERMISSIONS}>
 								<DashboardTabs />
 							</ProtectedRoute>
 						}

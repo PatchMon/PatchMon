@@ -52,9 +52,7 @@ const PatchingOverview = () => {
 		return (
 			<>
 				{header}
-				<div className="p-4 bg-red-900/50 border border-red-700 rounded-lg">
-					<p className="text-red-200">Failed to load patching dashboard</p>
-				</div>
+				<ErrorPanel title="Could not load patching dashboard" error={error} />
 			</>
 		);
 	}
