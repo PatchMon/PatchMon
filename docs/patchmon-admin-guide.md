@@ -6079,7 +6079,7 @@ The calendar shows what is planned and what has happened:
 | Reboots | Scheduled and completed reboots |
 | Rollout rings | When each ring of a rollout starts and finishes |
 | Scheduled reports | When each scheduled report next runs |
-| Server jobs | Background jobs the server runs on a timer |
+| Server jobs | Background jobs the server runs on a timer. Off by default, because they run several times a day |
 | Alerts | Alerts raised and resolved. Off by default, because it is busy |
 
 You only see the types your role allows: patching, reboots and policies need `can_view_hosts`, reports and alerts need `can_view_reports`, and server jobs need `can_view_dashboard`. Each type has its own colour, shown on its filter button.
@@ -6088,7 +6088,8 @@ You only see the types your role allows: patching, reboots and policies need `ca
 
 - **Month**, **Week**, **Day** and **List** switch the view. List shows the month as an agenda.
 - **Today**, and the arrows either side of the title, move between periods.
-- Times are shown in your browser's time zone, which is named under the calendar.
+- Times are shown in your browser's time zone, which is named under the calendar. Dates use the UK format (3 November 2026) and weeks start on Monday.
+- A short event that runs past midnight, such as a policy window from 23:00 to 01:00, is shown on the day it starts in the month and list views. The week and day views show it running across midnight.
 - The view and date are kept in the address, so a bookmark or a shared link opens the same place.
 - If a period has more events than the calendar can show at once, a note says so. Narrow the filters or pick a shorter view to see the rest.
 
@@ -6098,7 +6099,7 @@ Click an event to see its type, status, time, policy, host count and, where Patc
 
 - **Event types**: click a type to turn it on or off.
 - **Host group**, **Policy** and **Status** narrow the calendar further. Host group and policy need `can_view_hosts`.
-- **Clear filters** goes back to the default (every type except alerts).
+- **Clear filters** goes back to the default (every type except server jobs and alerts).
 
 Filters are kept in the address, so you can share a filtered view. PatchMon also remembers your last choice and uses it the next time you open the calendar without filters in the address.
 
@@ -6111,7 +6112,7 @@ On an event, choose **Hide this policy**, **Hide this kind** (every event of tha
 Click **Subscribe** in the top bar. A feed is a saved filter that your calendar app fetches by URL; you can create several (for example "Production patch windows" and "My approvals").
 
 1. Click **New feed** and give it a name.
-2. Choose the event types, host groups and policies. They start from what the calendar page is showing, including your hidden items, which are left out of the feed. Leaving host groups or policies empty includes all of them.
+2. Choose the event types, host groups and policies. They start from what the calendar page is showing (so server jobs and alerts are left out unless you have turned them on), including your hidden items, which are left out of the feed. Leaving host groups or policies empty includes all of them.
 3. Choose a detail level: **Minimal** (type, policy or group name, time, host count, status and link; no host names) or **Full** (adds host names and run notes). **Full** is greyed out when your administrator only allows Minimal.
 4. Click **Create feed** and copy the URL. **It is shown only once.** Anyone with the URL can read the feed, so treat it like a password.
 

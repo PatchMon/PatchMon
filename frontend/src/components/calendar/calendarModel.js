@@ -26,12 +26,14 @@ export const CALENDAR_VIEWS = [
 	{ id: "list", label: "List", fc: "listMonth" },
 ];
 
-export const DEFAULT_OFF_KINDS = ["alert"];
+export const DEFAULT_OFF_KINDS = ["server_job", "alert"];
 export const ALL_KIND_IDS = CALENDAR_KINDS.map((k) => k.id);
 export const DEFAULT_KIND_IDS = ALL_KIND_IDS.filter(
 	(id) => !DEFAULT_OFF_KINDS.includes(id),
 );
 export const FIRST_DAY = 1;
+export const DATE_LOCALE = "en-GB";
+export const NEXT_DAY_THRESHOLD = "09:00:00";
 
 const KIND_MAP = new Map(CALENDAR_KINDS.map((k) => [k.id, k]));
 const STATUS_MAP = new Map(CALENDAR_STATUSES.map((s) => [s.id, s]));

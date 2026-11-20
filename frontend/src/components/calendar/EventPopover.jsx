@@ -8,16 +8,17 @@ import {
 	contentLeftEdge,
 } from "../../utils/popoverPosition";
 import { useDialogFocus } from "../ui/useDialogFocus";
-import { kindInfo, statusInfo } from "./calendarModel";
+import { DATE_LOCALE, kindInfo, statusInfo } from "./calendarModel";
 
 const WIDTH = 320;
 const HOST_NAME_LIMIT = 10;
 
-const dateTime = new Intl.DateTimeFormat(undefined, {
-	dateStyle: "medium",
+const dateTime = new Intl.DateTimeFormat(DATE_LOCALE, {
+	dateStyle: "long",
 	timeStyle: "short",
+	hourCycle: "h23",
 });
-const dateOnly = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const dateOnly = new Intl.DateTimeFormat(DATE_LOCALE, { dateStyle: "long" });
 
 export const formatEventTime = (event) => {
 	const fmt = event.all_day ? dateOnly : dateTime;

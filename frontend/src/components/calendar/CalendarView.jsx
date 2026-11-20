@@ -1,6 +1,7 @@
 import FullCalendar, { useCalendarController } from "@fullcalendar/react";
 import dayGridPlugin from "@fullcalendar/react/daygrid";
 import listPlugin from "@fullcalendar/react/list";
+import enGbLocale from "@fullcalendar/react/locales/en-gb";
 import classicThemePlugin from "@fullcalendar/react/themes/classic";
 import timeGridPlugin from "@fullcalendar/react/timegrid";
 import "@fullcalendar/react/skeleton.css";
@@ -13,7 +14,7 @@ import {
 	useImperativeHandle,
 	useRef,
 } from "react";
-import { FIRST_DAY } from "./calendarModel";
+import { FIRST_DAY, NEXT_DAY_THRESHOLD } from "./calendarModel";
 
 const PLUGINS = [classicThemePlugin, dayGridPlugin, timeGridPlugin, listPlugin];
 const TIME_FORMAT = { hour: "2-digit", minute: "2-digit", hour12: false };
@@ -67,7 +68,9 @@ const CalendarView = forwardRef(
 					initialDate={initialDate}
 					headerToolbar={false}
 					timeZone="local"
+					locale={enGbLocale}
 					firstDay={FIRST_DAY}
+					nextDayThreshold={NEXT_DAY_THRESHOLD}
 					height="100%"
 					nowIndicator
 					dayMaxEvents

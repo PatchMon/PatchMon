@@ -167,7 +167,7 @@ describe("Calendar page", () => {
 		state.prefs = { ui_preferences: {} };
 		state.response = {
 			events: [EVENT],
-			kinds_available: ["patch_run", "reboot", "alert"],
+			kinds_available: ["patch_run", "reboot", "server_job", "alert"],
 			truncated: false,
 		};
 		api.events.mockReset();
@@ -188,21 +188,26 @@ describe("Calendar page", () => {
 		expect(params.from).toBe(new Date(2026, 9, 26).toISOString());
 		expect(params.to).toBe(new Date(2026, 11, 7).toISOString());
 		expect(params.kinds.split(",")).not.toContain("alert");
+		expect(params.kinds.split(",")).not.toContain("server_job");
 		expect(params.kinds.split(",")).toContain("patch_run");
 	});
 
-	it("shows only the kinds the server offers, alerts off", async () => {
+	it("shows only the kinds the server offers, server jobs and alerts off", async () => {
 		renderAt();
 		const group = await screen.findByRole("group", { name: "Event types" });
 		const chips = within(group).getAllByRole("button");
 		expect(chips.map((c) => c.textContent)).toEqual([
 			"Patch runs",
 			"Reboots",
+			"Server jobs",
 			"Alerts",
 		]);
-		expect(
-			within(group).getByRole("button", { name: "Alerts" }),
-		).toHaveAttribute("aria-pressed", "false");
+		expect(chips.map((c) => c.getAttribute("aria-pressed"))).toEqual([
+			"true",
+			"true",
+			"false",
+			"false",
+		]);
 	});
 
 	it("maps filter changes to query params and the URL", async () => {

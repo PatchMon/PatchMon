@@ -134,7 +134,7 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 
 func selectKinds(permitted, requested []Kind) []Kind {
 	if requested == nil {
-		return slices.DeleteFunc(slices.Clone(permitted), func(k Kind) bool { return k == KindAlert })
+		return slices.DeleteFunc(slices.Clone(permitted), func(k Kind) bool { return k == KindAlert || k == KindServerJob })
 	}
 	var out []Kind
 	for _, k := range permitted {

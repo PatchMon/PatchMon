@@ -243,3 +243,20 @@ func TestBuildScheduledReportRepeats(t *testing.T) {
 		t.Errorf("reports have no policy and must drop out under a policy filter: %+v", res.Events)
 	}
 }
+
+func TestBuildDefaultKindsExcludeAlertsAndServerJobs(t *testing.T) {
+	src := &fakeSource{alerts: []db.CalendarAlertsRow{{ID: "a1", Type: "host_down", Severity: "critical", Title: "x", CreatedAt: pgtime.From(testNow)}}}
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{AlertsEnabled: true}, Query{From: testNow, To: testNow.Add(48 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(src.calls, "jobs") || slices.Contains(src.calls, "alerts") {
+		t.Errorf("opt-in sources read by default: %v", src.calls)
+	}
+	if got := kindsOf(res.Events); slices.Contains(got, KindServerJob) || slices.Contains(got, KindAlert) {
+		t.Errorf("default build returned %v", got)
+	}
+	if !slices.Contains(res.KindsAvailable, KindServerJob) || !slices.Contains(res.KindsAvailable, KindAlert) {
+		t.Errorf("opt-in kinds must still be listed as available: %v", res.KindsAvailable)
+	}
+}

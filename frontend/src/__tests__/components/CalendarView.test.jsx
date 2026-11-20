@@ -86,4 +86,30 @@ describe("CalendarView with FullCalendar", () => {
 			expect(start.getDay()).toBe(1);
 		});
 	});
+
+	it("keeps a short overnight event on its start day and uses UK dates", async () => {
+		const onDatesSet = vi.fn();
+		const { container } = render(
+			<CalendarView
+				ref={createRef()}
+				fcView="listMonth"
+				initialDate={new Date(2026, 10, 3)}
+				events={[
+					{
+						id: "w1",
+						title: "Overnight window",
+						start: new Date(2026, 10, 3, 23, 0).toISOString(),
+						end: new Date(2026, 10, 4, 1, 0).toISOString(),
+						extendedProps: { source: {} },
+					},
+				]}
+				onDatesSet={onDatesSet}
+				onEventClick={() => {}}
+			/>,
+		);
+		await waitFor(() => expect(onDatesSet).toHaveBeenCalled());
+		expect(await screen.findAllByText("Overnight window")).toHaveLength(1);
+		expect(container.textContent).toMatch(/3 November 2026/);
+		expect(container.textContent).not.toMatch(/4 November 2026/);
+	});
 });

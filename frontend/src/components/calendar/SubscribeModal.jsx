@@ -32,12 +32,13 @@ import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import {
 	CALENDAR_KINDS,
+	DATE_LOCALE,
 	hiddenKey,
 	hiddenLabel,
 	removeHidden,
 } from "./calendarModel";
 
-const dateFmt = new Intl.DateTimeFormat(undefined, {
+const dateFmt = new Intl.DateTimeFormat(DATE_LOCALE, {
 	dateStyle: "medium",
 	timeStyle: "short",
 });

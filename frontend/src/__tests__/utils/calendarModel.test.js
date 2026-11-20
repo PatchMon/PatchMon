@@ -23,8 +23,10 @@ const range = {
 };
 
 describe("calendar filters", () => {
-	it("leaves alerts out of the default kinds", () => {
+	it("leaves server jobs and alerts out of the default kinds", () => {
 		expect(DEFAULT_KIND_IDS).not.toContain("alert");
+		expect(DEFAULT_KIND_IDS).not.toContain("server_job");
+		expect(DEFAULT_KIND_IDS).toContain("patch_run");
 		expect(eventQueryParams(range, EMPTY_FILTERS)).toEqual({
 			...range,
 			kinds: DEFAULT_KIND_IDS.join(","),
