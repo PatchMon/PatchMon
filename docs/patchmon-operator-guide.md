@@ -1452,6 +1452,12 @@ A client that connects to PatchMon directly from any other address cannot change
 
 `X-Forwarded-Proto` handling is not affected by these settings. See the [Environment Variables Reference](#patchmon-environment-variables-reference) for `TRUST_PROXY` and `TRUSTED_PROXY_RANGES`.
 
+#### Calendar feed URLs in proxy access logs
+
+Calendar subscription URLs (`/api/v1/calendar-feed/<id>/<secret>.ics`) carry their secret in the path, because Google Calendar, Outlook and Apple Calendar cannot send a login cookie or header. PatchMon redacts these paths from its own logs, but your reverse proxy's access log (for example Nginx Proxy Manager's per-host logs, or a CDN's request logs) will record the full URL. Treat those logs as sensitive, or exclude `/api/v1/calendar-feed/` from access logging if your proxy allows it.
+
+If a feed URL may have been exposed, the owner can open the calendar's subscription settings and choose **Regenerate**: the old URL stops working at once and the calendar app needs the new one. An administrator can turn off calendar subscriptions for everyone in **Settings**, which makes every feed URL stop working immediately without deleting the feeds.
+
 ---
 
 ### WebSocket endpoints to verify

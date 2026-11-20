@@ -30,6 +30,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/swagger"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	redisclient "github.com/redis/go-redis/v9"
 	httpSwagger "github.com/swaggo/http-swagger"
@@ -319,6 +320,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	searchStore := store.NewSearchStore(dbProvider)
 	searchHandler := handler.NewSearchHandler(searchStore, permissionsStore)
 	communityHandler := handler.NewCommunityHandler(cfg)
+	calendarHandler := handler.NewCalendarHandler(store.NewCalendarStore(dbProvider), usersStore, permissionsStore, settingsStore, auditLogsStore, lic, cfg, log)
 
 	r.Get("/health", healthHandler(db, rdb))
 
@@ -409,6 +411,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		// Auto-enrollment (public, token in headers for enroll, query params for script)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/auto-enrollment/script", autoEnrollmentHandler.ServeScript)
+		// Feed secret in the path: inside context resolution, outside session auth. Do not move under the auth group.
+		r.With(
+			middleware.RateLimitByKey(redisResolver, "calendar-feed-ip", 600, time.Hour, middleware.ClientIPKey),
+			middleware.RateLimitByKey(redisResolver, "calendar-feed", 120, time.Hour, calendarFeedRateKey),
+		).Get("/calendar-feed/{feedId}/{secret}.ics", calendarHandler.ServeFeed)
 		// Agent WebSocket (GET with Upgrade: websocket)
 		r.Get("/agents/ws", agentWsHandler.ServeWS)
 		// SSH terminal WebSocket (ticket auth via query param).
@@ -680,6 +687,14 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_users", permissionsStore)).Get("/dashboard/recent-users", dashboardHandler.RecentUsers)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/recent-collection", dashboardHandler.RecentCollection)
 
+			viewCalendar := middleware.RequireAnyPermission(permissionsStore, "can_view_hosts", "can_view_reports", "can_view_dashboard")
+			r.With(viewCalendar).Get("/calendar/events", calendarHandler.Events)
+			r.Get("/calendar/feeds", calendarHandler.ListFeeds)
+			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/calendar/feeds/all", calendarHandler.ListAllFeeds)
+			r.With(viewCalendar, middleware.RateLimitPerUser(redisResolver, "calendar-feed-create", 30, time.Hour)).Post("/calendar/feeds", calendarHandler.CreateFeed)
+			r.Patch("/calendar/feeds/{id}", calendarHandler.UpdateFeed)
+			r.With(middleware.RateLimitPerUser(redisResolver, "calendar-feed-regenerate", 30, time.Hour)).Post("/calendar/feeds/{id}/regenerate", calendarHandler.RegenerateFeed)
+			r.Delete("/calendar/feeds/{id}", calendarHandler.DeleteFeed)
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/automation/overview", automationHandler.Overview)
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/automation/stats", automationHandler.Stats)
 			r.With(middleware.RequirePermission("can_view_dashboard", permissionsStore)).Get("/automation/jobs/{queueName}", automationHandler.Jobs)
@@ -926,4 +941,12 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		}
 		return middleware.EffectiveOrigin(r, host), true
 	}
+}
+
+func calendarFeedRateKey(r *http.Request) string {
+	id := chi.URLParam(r, "feedId")
+	if _, err := uuid.Parse(id); err != nil {
+		return ""
+	}
+	return id
 }

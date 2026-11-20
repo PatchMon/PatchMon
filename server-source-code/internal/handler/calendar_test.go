@@ -1,0 +1,295 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/go-chi/chi/v5"
+)
+
+const calendarNastyHost = `db,01;edge\west`
+
+type calendarFixture struct {
+	t      *testing.T
+	d      *database.DB
+	h      *CalendarHandler
+	router chi.Router
+}
+
+func newCalendarFixture(t *testing.T) *calendarFixture {
+	t.Helper()
+	d := pgtest.OpenEmpty(t)
+	p := &hostctx.DBResolver{Default: d}
+	perms := store.NewPermissionsStore(p)
+	ctx := context.Background()
+	for _, rp := range []*models.RolePermission{
+		{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true},
+		{ID: "r-cal-none", Role: "cal_none"},
+		{ID: "r-cal-admin", Role: "cal_admin", CanViewHosts: true, CanManageUsers: true},
+	} {
+		if err := perms.UpsertRole(ctx, rp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &calendarFixture{t: t, d: d}
+	f.exec(`INSERT INTO settings (id, updated_at) SELECT 'cal-settings', NOW() WHERE NOT EXISTS (SELECT 1 FROM settings)`)
+	for _, u := range [][2]string{{"u-owner", "cal_viewer"}, {"u-other", "cal_viewer"}, {"u-admin", "cal_admin"}} {
+		f.exec(`INSERT INTO users (id, username, email, role, updated_at) VALUES ('` + u[0] + `', '` + u[0] + `', '` + u[0] + `@example.test', '` + u[1] + `', NOW())`)
+	}
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ('h-cal', '` + calendarNastyHost + `', 'linux', '1', NOW(), 'h-cal', 'h-cal')`)
+	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at, created_at, started_at, completed_at, policy_name)
+		VALUES ('run-cal', 'h-cal', 'job', 'patch_all', 'completed', NOW(), NOW() - interval '2 hours', NOW() - interval '2 hours', NOW() - interval '1 hour', 'Nightly; core')`)
+	f.exec(`INSERT INTO host_reboots (id, host_id, status, source, created_at, updated_at) VALUES ('rb-cal', 'h-cal', 'completed', 'manual', NOW() - interval '3 hours', NOW())`)
+	f.exec(`INSERT INTO job_history (id, job_id, queue_name, job_name, host_id, status, updated_at, created_at, completed_at)
+		VALUES ('jh-cal', 'j', 'agent-commands', 'report_now', 'h-cal', 'completed', NOW(), NOW() - interval '4 hours', NOW() - interval '4 hours')`)
+	f.h = NewCalendarHandler(store.NewCalendarStore(p), store.NewUsersStore(p), perms, store.NewSettingsStore(p), store.NewAuditLogsStore(p), nil, &config.Config{}, nil)
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(hostctx.WithDB(r.Context(), d)))
+		})
+	})
+	r.Get("/api/v1/calendar-feed/{feedId}/{secret}.ics", f.h.ServeFeed)
+	f.router = r
+	return f
+}
+
+func (f *calendarFixture) exec(sql string) {
+	f.t.Helper()
+	if _, err := f.d.Exec(context.Background(), sql); err != nil {
+		f.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (f *calendarFixture) as(userID, role string, fn http.HandlerFunc, method, target, body string, params ...string) (int, string) {
+	f.t.Helper()
+	rc := chi.NewRouteContext()
+	for i := 0; i+1 < len(params); i += 2 {
+		rc.URLParams.Add(params[i], params[i+1])
+	}
+	ctx := context.WithValue(context.WithValue(context.WithValue(hostctx.WithDB(context.Background(), f.d), chi.RouteCtxKey, rc),
+		middleware.UserRoleKey, role), middleware.UserIDKey, userID)
+	rec := httptest.NewRecorder()
+	fn(rec, httptest.NewRequest(method, target, strings.NewReader(body)).WithContext(ctx))
+	return rec.Code, rec.Body.String()
+}
+
+func (f *calendarFixture) fetch(path string) (int, string, http.Header) {
+	f.t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Host = "cal.example.test"
+	f.router.ServeHTTP(rec, req)
+	return rec.Code, strings.ReplaceAll(rec.Body.String(), "\r\n ", ""), rec.Header()
+}
+
+func (f *calendarFixture) create(body string) (string, string) {
+	f.t.Helper()
+	code, out := f.as("u-owner", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", body)
+	if code != http.StatusCreated {
+		f.t.Fatalf("create = %d %s", code, out)
+	}
+	var res struct {
+		Feed feedResponse `json:"feed"`
+		Path string       `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		f.t.Fatal(err)
+	}
+	return res.Feed.ID, res.Path
+}
+
+func TestCalendarFeedLifecycle(t *testing.T) {
+	f := newCalendarFixture(t)
+	id, path := f.create(`{"name":"Ops","filter":{"kinds":["patch_run","reboot"]}}`)
+	if !strings.HasPrefix(path, "/api/v1/calendar-feed/"+id+"/") || !strings.HasSuffix(path, ".ics") {
+		t.Fatalf("path = %q", path)
+	}
+
+	code, body, hdr := f.fetch(path)
+	if code != http.StatusOK {
+		t.Fatalf("fetch = %d %s", code, body)
+	}
+	if hdr.Get("Content-Type") != "text/calendar; charset=utf-8" || hdr.Get("Cache-Control") != "private, max-age=300" || hdr.Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("headers = %v", hdr)
+	}
+	if !strings.Contains(body, `SUMMARY:Patch run: Nightly\; core (1 host)`) || !strings.Contains(body, "UID:patch_run-run-cal@cal.example.test") {
+		t.Errorf("feed missing the run:\n%s", body)
+	}
+	if strings.Contains(body, "db\\,01") || strings.Contains(body, "edge") {
+		t.Errorf("minimal feed leaked the host name:\n%s", body)
+	}
+
+	var fetchCount int64
+	if err := f.d.RawQueryRow(context.Background(), `SELECT fetch_count FROM calendar_feeds WHERE id = $1`, id).Scan(&fetchCount); err != nil || fetchCount != 1 {
+		t.Errorf("fetch_count = %d, %v", fetchCount, err)
+	}
+
+	code, out := f.as("u-owner", "cal_viewer", f.h.UpdateFeed, http.MethodPatch, "/", `{"detail_level":"full"}`, "id", id)
+	if code != http.StatusBadRequest || !strings.Contains(out, "detail_level_not_allowed") {
+		t.Errorf("full detail above the admin max = %d %s", code, out)
+	}
+	f.exec(`UPDATE settings SET calendar_feed_max_detail = 'full'`)
+	if code, out := f.as("u-owner", "cal_viewer", f.h.UpdateFeed, http.MethodPatch, "/", `{"detail_level":"full"}`, "id", id); code != http.StatusOK {
+		t.Fatalf("patch = %d %s", code, out)
+	}
+	if _, body, _ := f.fetch(path); !strings.Contains(body, `Host names: db\,01\;edge\\west`) {
+		t.Errorf("full feed should list escaped host names:\n%s", body)
+	}
+	f.exec(`UPDATE settings SET calendar_feed_max_detail = 'minimal'`)
+	if _, body, _ := f.fetch(path); strings.Contains(body, "Host names") {
+		t.Errorf("lowering the admin max must make full feeds serve minimal:\n%s", body)
+	}
+
+	_, notFound, _ := f.fetch("/api/v1/calendar-feed/00000000-0000-0000-0000-000000000000/" + strings.Repeat("A", 43) + ".ics")
+	expect404 := func(label, p string) {
+		t.Helper()
+		code, body, _ := f.fetch(p)
+		if code != http.StatusNotFound || body != notFound {
+			t.Errorf("%s: got %d %q, want the uniform 404 %q", label, code, body, notFound)
+		}
+	}
+	secret := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/calendar-feed/"+id+"/"), ".ics")
+	expect404("wrong secret", "/api/v1/calendar-feed/"+id+"/"+strings.Repeat("B", 43)+".ics")
+	expect404("garbage id", "/api/v1/calendar-feed/not-a-uuid/"+secret+".ics")
+	expect404("short secret", "/api/v1/calendar-feed/"+id+"/abc.ics")
+
+	f.exec(`UPDATE users SET is_active = false WHERE id = 'u-owner'`)
+	expect404("inactive owner", path)
+	f.exec(`UPDATE users SET is_active = true WHERE id = 'u-owner'`)
+
+	f.exec(`UPDATE users SET role = 'cal_none' WHERE id = 'u-owner'`)
+	expect404("demoted owner", path)
+	f.exec(`UPDATE users SET role = 'cal_viewer' WHERE id = 'u-owner'`)
+
+	f.exec(`UPDATE settings SET calendar_feeds_enabled = false`)
+	expect404("feeds disabled", path)
+	if code, out := f.as("u-owner", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", `{"name":"x"}`); code != http.StatusForbidden || !strings.Contains(out, "calendar_feeds_disabled") {
+		t.Errorf("create while disabled = %d %s", code, out)
+	}
+	f.exec(`UPDATE settings SET calendar_feeds_enabled = true`)
+	if code, _, _ := f.fetch(path); code != http.StatusOK {
+		t.Errorf("re-enabling should restore the feed, got %d", code)
+	}
+
+	code, out = f.as("u-owner", "cal_viewer", f.h.RegenerateFeed, http.MethodPost, "/", ``, "id", id)
+	if code != http.StatusOK {
+		t.Fatalf("regenerate = %d %s", code, out)
+	}
+	var regen struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &regen); err != nil || regen.Path == path {
+		t.Fatalf("regenerate path %q %v", regen.Path, err)
+	}
+	expect404("old secret after regenerate", path)
+	if code, _, _ := f.fetch(regen.Path); code != http.StatusOK {
+		t.Errorf("new secret = %d", code)
+	}
+
+	if code, _ := f.as("u-other", "cal_viewer", f.h.DeleteFeed, http.MethodDelete, "/", ``, "id", id); code != http.StatusNotFound {
+		t.Errorf("another user deleted the feed: %d", code)
+	}
+	if code, out := f.as("u-admin", "cal_admin", f.h.ListAllFeeds, http.MethodGet, "/", ``); code != http.StatusOK || !strings.Contains(out, `"username":"u-owner"`) {
+		t.Errorf("admin list = %d %s", code, out)
+	}
+	if code, _ := f.as("u-admin", "cal_admin", f.h.DeleteFeed, http.MethodDelete, "/", ``, "id", id); code != http.StatusNoContent {
+		t.Errorf("admin delete = %d", code)
+	}
+	expect404("deleted feed", regen.Path)
+
+	var audits int
+	if err := f.d.RawQueryRow(context.Background(), `SELECT COUNT(*) FROM audit_logs WHERE event LIKE 'calendar_feed_%'`).Scan(&audits); err != nil || audits != 3 {
+		t.Errorf("audit rows = %d, %v; want created, regenerated, deleted", audits, err)
+	}
+}
+
+func TestCalendarEventsEndpoint(t *testing.T) {
+	f := newCalendarFixture(t)
+	from := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
+	to := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	code, out := f.as("u-owner", "cal_viewer", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+to, "")
+	if code != http.StatusOK {
+		t.Fatalf("events = %d %s", code, out)
+	}
+	var res struct {
+		Events []struct {
+			Kind string `json:"kind"`
+			Refs struct {
+				HostNames []string `json:"host_names"`
+			} `json:"refs"`
+		} `json:"events"`
+		KindsAvailable []string `json:"kinds_available"`
+		Truncated      bool     `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	for _, e := range res.Events {
+		kinds[e.Kind] = true
+		if e.Kind == "patch_run" && (len(e.Refs.HostNames) != 1 || e.Refs.HostNames[0] != calendarNastyHost) {
+			t.Errorf("JSON should carry full host names: %+v", e.Refs)
+		}
+	}
+	if !kinds["patch_run"] || !kinds["reboot"] || kinds["server_job"] || kinds["scheduled_report"] {
+		t.Errorf("kinds returned = %v from %s", kinds, out)
+	}
+	if strings.Join(res.KindsAvailable, ",") != "policy_window,patch_run,approval_deadline,reboot,rollout_ring" {
+		t.Errorf("kinds_available = %v", res.KindsAvailable)
+	}
+
+	all := "&kinds=policy_window,patch_run,approval_deadline,reboot,rollout_ring,scheduled_report,server_job,alert"
+	if code, out := f.as("u-admin", "cal_admin", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+to+all+"&status=done&host_group_id=g&policy_id=p", ""); code != http.StatusOK {
+		t.Errorf("filtered events = %d %s", code, out)
+	}
+	wide := time.Now().UTC().Add(101 * 24 * time.Hour).Format(time.RFC3339)
+	if code, out := f.as("u-owner", "cal_viewer", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+wide, ""); code != http.StatusBadRequest || !strings.Contains(out, "range_too_large") {
+		t.Errorf("wide range = %d %s", code, out)
+	}
+	if code, _ := f.as("u-none", "cal_none", f.h.Events, http.MethodGet, "/calendar/events?from="+from+"&to="+to, ""); code != http.StatusForbidden {
+		t.Errorf("no permission = %d", code)
+	}
+}
+
+func TestCalendarSourcesAllKindsExecute(t *testing.T) {
+	f := newCalendarFixture(t)
+	f.exec(`INSERT INTO alerts (id, type, severity, title, message, updated_at) VALUES ('al-cal', 'host_down', 'critical', 'Host ` + calendarNastyHost + ` down', 'm', NOW())`)
+	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, next_run_at) VALUES ('rep-cal', 'Weekly', '0 8 * * *', NOW() + interval '1 day')`)
+	f.exec(`UPDATE settings SET alerts_enabled = true`)
+	f.exec(`INSERT INTO role_permissions (id, role, can_view_hosts, can_view_reports, can_view_dashboard, updated_at) VALUES ('r-all', 'cal_all', true, true, true, NOW())`)
+	from := time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339)
+	to := time.Now().UTC().Add(72 * time.Hour).Format(time.RFC3339)
+	code, out := f.as("u-owner", "cal_all", f.h.Events, http.MethodGet,
+		"/calendar/events?from="+from+"&to="+to+"&kinds=policy_window,patch_run,approval_deadline,reboot,rollout_ring,scheduled_report,server_job,alert", "")
+	if code != http.StatusOK {
+		t.Fatalf("all kinds = %d %s", code, out)
+	}
+	for _, k := range []string{`"kind":"alert"`, `"kind":"scheduled_report"`, `"kind":"server_job"`, `"kind":"patch_run"`} {
+		if !strings.Contains(out, k) {
+			t.Errorf("missing %s in %s", k, out)
+		}
+	}
+}
+
+func TestPublicSettingsCarryCalendarFeedSettings(t *testing.T) {
+	f := newCalendarFixture(t)
+	sh := NewSettingsHandler(store.NewSettingsStore(&hostctx.DBResolver{Default: f.d}), nil, nil, nil, "")
+	f.exec(`UPDATE settings SET calendar_feeds_enabled = false, calendar_feed_max_detail = 'full'`)
+	code, out := f.as("u-other", "cal_viewer", sh.GetPublic, http.MethodGet, "/", "")
+	if code != http.StatusOK || !strings.Contains(out, `"calendar_feeds_enabled":false`) || !strings.Contains(out, `"calendar_feed_max_detail":"full"`) {
+		t.Errorf("public settings = %d %s", code, out)
+	}
+}

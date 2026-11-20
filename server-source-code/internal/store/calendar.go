@@ -1,0 +1,251 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+const (
+	CalendarDetailMinimal = "minimal"
+	CalendarDetailFull    = "full"
+)
+
+var ErrCalendarFeedLimit = errors.New("calendar feed limit reached")
+
+func ValidCalendarDetail(v string) bool {
+	return v == CalendarDetailMinimal || v == CalendarDetailFull
+}
+
+func calendarMaxDetailOrDefault(v string) string {
+	if ValidCalendarDetail(v) {
+		return v
+	}
+	return CalendarDetailMinimal
+}
+
+type CalendarFeed struct {
+	ID            string
+	UserID        string
+	Username      string
+	Name          string
+	Filter        []byte
+	DetailLevel   string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	LastFetchedAt *time.Time
+	FetchCount    int64
+	LastUserAgent *string
+}
+
+type CalendarFeedAuth struct {
+	ID          string
+	UserID      string
+	Name        string
+	SecretHash  []byte
+	Filter      []byte
+	DetailLevel string
+}
+
+type CalendarRange struct {
+	From, To  time.Time
+	PolicyIDs []string
+	GroupIDs  []string
+	MaxRows   int32
+}
+
+type CalendarStore struct {
+	db database.DBProvider
+}
+
+func NewCalendarStore(db database.DBProvider) *CalendarStore {
+	return &CalendarStore{db: db}
+}
+
+func (s *CalendarStore) q(ctx context.Context) *db.Queries {
+	return s.db.DB(ctx).Queries
+}
+
+func feedFromRow(id, userID, username, name string, filter []byte, detail string, created, updated, fetched pgtype.Timestamp, count int64, ua *string) CalendarFeed {
+	f := CalendarFeed{ID: id, UserID: userID, Username: username, Name: name, Filter: filter, DetailLevel: detail,
+		CreatedAt: created.Time.UTC(), UpdatedAt: updated.Time.UTC(), FetchCount: count, LastUserAgent: ua}
+	if fetched.Valid {
+		t := fetched.Time.UTC()
+		f.LastFetchedAt = &t
+	}
+	return f
+}
+
+func (s *CalendarStore) CreateFeed(ctx context.Context, id, userID, name string, secretHash, filter []byte, detail string, maxFeeds int32) (*CalendarFeed, error) {
+	row, err := s.q(ctx).CreateCalendarFeed(ctx, db.CreateCalendarFeedParams{ID: id, UserID: userID, Name: name, SecretHash: secretHash,
+		Filter: filter, DetailLevel: detail, MaxFeeds: maxFeeds})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrCalendarFeedLimit
+	}
+	if err != nil {
+		return nil, err
+	}
+	f := feedFromRow(row.ID, row.UserID, "", row.Name, row.Filter, row.DetailLevel, row.CreatedAt, row.UpdatedAt, row.LastFetchedAt, row.FetchCount, row.LastUserAgent)
+	return &f, nil
+}
+
+func (s *CalendarStore) ListFeeds(ctx context.Context, userID string) ([]CalendarFeed, error) {
+	rows, err := s.q(ctx).ListCalendarFeedsByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CalendarFeed, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, feedFromRow(r.ID, r.UserID, "", r.Name, r.Filter, r.DetailLevel, r.CreatedAt, r.UpdatedAt, r.LastFetchedAt, r.FetchCount, r.LastUserAgent))
+	}
+	return out, nil
+}
+
+func (s *CalendarStore) ListAllFeeds(ctx context.Context) ([]CalendarFeed, error) {
+	rows, err := s.q(ctx).ListAllCalendarFeeds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CalendarFeed, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, feedFromRow(r.ID, r.UserID, r.Username, r.Name, r.Filter, r.DetailLevel, r.CreatedAt, r.UpdatedAt, r.LastFetchedAt, r.FetchCount, r.LastUserAgent))
+	}
+	return out, nil
+}
+
+func (s *CalendarStore) GetOwnedFeed(ctx context.Context, id, userID string) (*CalendarFeed, error) {
+	r, err := s.q(ctx).GetCalendarFeedOwned(ctx, db.GetCalendarFeedOwnedParams{ID: id, UserID: userID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	f := feedFromRow(r.ID, r.UserID, "", r.Name, r.Filter, r.DetailLevel, r.CreatedAt, r.UpdatedAt, r.LastFetchedAt, r.FetchCount, r.LastUserAgent)
+	return &f, nil
+}
+
+func (s *CalendarStore) GetFeedForAuth(ctx context.Context, id string) (*CalendarFeedAuth, error) {
+	r, err := s.q(ctx).GetCalendarFeedForAuth(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &CalendarFeedAuth{ID: r.ID, UserID: r.UserID, Name: r.Name, SecretHash: r.SecretHash, Filter: r.Filter, DetailLevel: r.DetailLevel}, nil
+}
+
+func (s *CalendarStore) UpdateFeed(ctx context.Context, id, userID, name string, filter []byte, detail string) (*CalendarFeed, error) {
+	r, err := s.q(ctx).UpdateCalendarFeed(ctx, db.UpdateCalendarFeedParams{ID: id, UserID: userID, Name: name, Filter: filter, DetailLevel: detail})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	f := feedFromRow(r.ID, r.UserID, "", r.Name, r.Filter, r.DetailLevel, r.CreatedAt, r.UpdatedAt, r.LastFetchedAt, r.FetchCount, r.LastUserAgent)
+	return &f, nil
+}
+
+func (s *CalendarStore) RegenerateSecret(ctx context.Context, id, userID string, secretHash []byte) (bool, error) {
+	n, err := s.q(ctx).RegenerateCalendarFeedSecret(ctx, db.RegenerateCalendarFeedSecretParams{SecretHash: secretHash, ID: id, UserID: userID})
+	return n > 0, err
+}
+
+func (s *CalendarStore) DeleteOwnedFeed(ctx context.Context, id, userID string) (bool, error) {
+	n, err := s.q(ctx).DeleteCalendarFeedOwned(ctx, db.DeleteCalendarFeedOwnedParams{ID: id, UserID: userID})
+	return n > 0, err
+}
+
+func (s *CalendarStore) DeleteAnyFeed(ctx context.Context, id string) (string, error) {
+	owner, err := s.q(ctx).DeleteCalendarFeedAny(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return owner, err
+}
+
+func (s *CalendarStore) TouchFeed(ctx context.Context, id string, userAgent *string) error {
+	return s.q(ctx).TouchCalendarFeed(ctx, db.TouchCalendarFeedParams{ID: id, UserAgent: userAgent})
+}
+
+func (r CalendarRange) lookback() pgtype.Timestamp {
+	return pgtime.From(r.From.Add(-100 * 24 * time.Hour))
+}
+
+func (s *CalendarStore) PatchRunGroups(ctx context.Context, r CalendarRange) ([]db.CalendarPatchRunGroupsRow, error) {
+	return s.q(ctx).CalendarPatchRunGroups(ctx, db.CalendarPatchRunGroupsParams{MaxRows: r.MaxRows, LookbackAt: r.lookback(),
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
+}
+
+func (s *CalendarStore) ApprovalDeadlineGroups(ctx context.Context, r CalendarRange) ([]db.CalendarApprovalDeadlineGroupsRow, error) {
+	return s.q(ctx).CalendarApprovalDeadlineGroups(ctx, db.CalendarApprovalDeadlineGroupsParams{MaxRows: r.MaxRows,
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
+}
+
+func (s *CalendarStore) RebootGroups(ctx context.Context, r CalendarRange) ([]db.CalendarRebootGroupsRow, error) {
+	return s.q(ctx).CalendarRebootGroups(ctx, db.CalendarRebootGroupsParams{MaxRows: r.MaxRows, LookbackAt: r.lookback(),
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
+}
+
+func (s *CalendarStore) RolloutRings(ctx context.Context, r CalendarRange) ([]db.CalendarRolloutRingsRow, error) {
+	return s.q(ctx).CalendarRolloutRings(ctx, db.CalendarRolloutRingsParams{MaxRows: r.MaxRows,
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), PolicyIds: r.PolicyIDs, GroupIds: r.GroupIDs})
+}
+
+func (s *CalendarStore) ScheduledReports(ctx context.Context, r CalendarRange) ([]db.CalendarScheduledReportsRow, error) {
+	return s.q(ctx).CalendarScheduledReports(ctx, db.CalendarScheduledReportsParams{MaxRows: r.MaxRows,
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To)})
+}
+
+func (s *CalendarStore) JobHistoryGroups(ctx context.Context, r CalendarRange) ([]db.CalendarJobHistoryGroupsRow, error) {
+	return s.q(ctx).CalendarJobHistoryGroups(ctx, db.CalendarJobHistoryGroupsParams{MaxRows: r.MaxRows,
+		FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To), GroupIds: r.GroupIDs})
+}
+
+func (s *CalendarStore) Alerts(ctx context.Context, r CalendarRange) ([]db.CalendarAlertsRow, error) {
+	return s.q(ctx).CalendarAlerts(ctx, db.CalendarAlertsParams{MaxRows: r.MaxRows, FromAt: pgtime.From(r.From), ToAt: pgtime.From(r.To)})
+}
+
+func (s *CalendarStore) ScheduleLayers(ctx context.Context) ([]db.ListPolicyScheduleLayersRow, error) {
+	return s.q(ctx).ListPolicyScheduleLayers(ctx, nil)
+}
+
+func (s *CalendarStore) DefaultPolicySettings(ctx context.Context) (*db.GetDefaultPolicySettingsRow, error) {
+	row, err := s.q(ctx).GetDefaultPolicySettings(ctx)
+	return nilIfNoRows(&row, err)
+}
+
+func (s *CalendarStore) HostGroupMemberships(ctx context.Context) (map[string][]string, error) {
+	rows, err := s.q(ctx).CalendarHostGroupMemberships(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(rows))
+	for _, r := range rows {
+		out[r.HostID] = append(out[r.HostID], r.HostGroupID)
+	}
+	return out, nil
+}
+
+func (s *CalendarStore) HostNames(ctx context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.q(ctx).CalendarHostNames(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Name
+	}
+	return out, nil
+}

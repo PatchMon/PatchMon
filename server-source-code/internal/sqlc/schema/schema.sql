@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS settings (
     package_cache_refresh_mode TEXT NOT NULL DEFAULT 'always',
     package_cache_refresh_max_age INTEGER NOT NULL DEFAULT 60,
     apt_disable_retries BOOLEAN NOT NULL DEFAULT true,
+    calendar_feeds_enabled BOOLEAN NOT NULL DEFAULT true,
+    calendar_feed_max_detail TEXT NOT NULL DEFAULT 'minimal' CHECK (calendar_feed_max_detail IN ('minimal', 'full')),
     github_repo_url TEXT NOT NULL DEFAULT 'https://github.com/PatchMon/PatchMon.git',
     ssh_key_path TEXT,
     repository_type TEXT NOT NULL DEFAULT 'public',
@@ -1545,3 +1547,19 @@ CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
 );
 
 CREATE INDEX IF NOT EXISTS policy_upgrade_notes_open ON policy_upgrade_notes (created_at) WHERE acknowledged_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS calendar_feeds (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    secret_hash BYTEA NOT NULL,
+    filter JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(filter) = 'object'),
+    detail_level TEXT NOT NULL DEFAULT 'minimal' CHECK (detail_level IN ('minimal', 'full')),
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_fetched_at TIMESTAMP(3),
+    fetch_count BIGINT NOT NULL DEFAULT 0,
+    last_user_agent TEXT
+);
+
+CREATE INDEX IF NOT EXISTS calendar_feeds_user_id ON calendar_feeds (user_id);

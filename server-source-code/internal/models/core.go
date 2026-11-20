@@ -129,6 +129,8 @@ type Settings struct {
 	PackageCacheRefreshMode         string     `db:"package_cache_refresh_mode"`
 	PackageCacheRefreshMaxAge       int        `db:"package_cache_refresh_max_age"`
 	AptDisableRetries               bool       `db:"apt_disable_retries"`
+	CalendarFeedsEnabled            bool       `db:"calendar_feeds_enabled"`
+	CalendarFeedMaxDetail           string     `db:"calendar_feed_max_detail"`
 	GithubRepoURL                   string     `db:"github_repo_url"`
 	SSHKeyPath                      *string    `db:"ssh_key_path"`
 	RepositoryType                  string     `db:"repository_type"`

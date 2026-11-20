@@ -72,7 +72,7 @@ func rateLimitSecurityCritical(typ RateLimitType) bool {
 
 func rateLimitUnavailable(w http.ResponseWriter, r *http.Request, typ RateLimitType) {
 	if rateLimitSecurityCritical(typ) {
-		slog.Warn("rate limiter unavailable, blocking security-critical request", "path", r.URL.Path, "type", typ)
+		slog.Warn("rate limiter unavailable, blocking security-critical request", "path", LogPath(r), "type", typ)
 		w.Header().Set("Retry-After", "30")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -80,7 +80,7 @@ func rateLimitUnavailable(w http.ResponseWriter, r *http.Request, typ RateLimitT
 		return
 	}
 	// Non-security rate limits degrade gracefully: allow through but log.
-	slog.Warn("rate limiter unavailable, allowing request (non-critical)", "path", r.URL.Path, "type", typ)
+	slog.Warn("rate limiter unavailable, allowing request (non-critical)", "path", LogPath(r), "type", typ)
 }
 
 // RateLimit returns middleware that limits requests per client by type.
@@ -200,13 +200,13 @@ func RateLimitAgentByAPIID(rdb *hostctx.RedisResolver, cfgResolver *hostctx.Conf
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			resolved := cfgResolver.Resolve(r.Context())
 			if rdb == nil || resolved == nil {
-				slog.Warn("agent rate limiter unavailable, allowing request", "path", r.URL.Path)
+				slog.Warn("agent rate limiter unavailable, allowing request", "path", LogPath(r))
 				next.ServeHTTP(w, r)
 				return
 			}
 			client := rdb.RDB(r.Context())
 			if client == nil {
-				slog.Warn("agent rate limiter unavailable, allowing request", "path", r.URL.Path)
+				slog.Warn("agent rate limiter unavailable, allowing request", "path", LogPath(r))
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -224,7 +224,7 @@ func RateLimitAgentByAPIID(rdb *hostctx.RedisResolver, cfgResolver *hostctx.Conf
 			ctx := r.Context()
 			count, ttl, err := rateLimitHit(ctx, client, key, windowMs)
 			if err != nil {
-				slog.Warn("agent rate limiter redis error, allowing request", "error", err, "path", r.URL.Path)
+				slog.Warn("agent rate limiter redis error, allowing request", "error", err, "path", LogPath(r))
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -323,4 +323,39 @@ func RateLimitPerContext(rdb *hostctx.RedisResolver, name string, max int, windo
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func RateLimitByKey(rdb *hostctx.RedisResolver, name string, max int, window time.Duration, key func(*http.Request) string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			k := key(r)
+			if k == "" || rdb == nil || rdb.RDB(r.Context()) == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			bucket := hostctx.TenantKey(r.Context(), "ratelimit:key:"+name+":"+k)
+			count, ttl, err := rateLimitHit(r.Context(), rdb.RDB(r.Context()), bucket, int(window.Milliseconds()))
+			if err != nil {
+				rateLimitUnavailable(w, r, RateLimitGeneral)
+				next.ServeHTTP(w, r)
+				return
+			}
+			if count > int64(max) {
+				remainingSec := int(ttl.Seconds())
+				if remainingSec <= 0 {
+					remainingSec = int(window.Seconds())
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(remainingSec))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"message":"Too many requests. Try again later."}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func ClientIPKey(r *http.Request) string {
+	return rateLimitClientIP(r)
 }

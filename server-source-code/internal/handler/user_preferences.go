@@ -1,9 +1,13 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"unicode/utf8"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/calendar"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -12,6 +16,9 @@ import (
 const (
 	uiStyleClassic = "classic"
 	uiStyleGlass   = "glass"
+
+	maxCalendarHiddenPrefs = 200
+	maxCalendarPrefText    = 200
 )
 
 // UserPreferencesHandler handles /user/preferences routes.
@@ -25,11 +32,107 @@ func NewUserPreferencesHandler(users *store.UsersStore) *UserPreferencesHandler 
 }
 
 type preferencesUpdate struct {
-	ThemePreference   *string     `json:"theme_preference"`
-	ColorTheme        *string     `json:"color_theme"`
-	HostsColumnConfig interface{} `json:"hosts_column_config"`
-	UIStyle           *string     `json:"ui_style"`
-	ReduceMotion      *bool       `json:"reduce_motion"`
+	ThemePreference   *string         `json:"theme_preference"`
+	ColorTheme        *string         `json:"color_theme"`
+	HostsColumnConfig interface{}     `json:"hosts_column_config"`
+	UIStyle           *string         `json:"ui_style"`
+	ReduceMotion      *bool           `json:"reduce_motion"`
+	CalendarFilters   json.RawMessage `json:"calendar_filters"`
+	CalendarHidden    json.RawMessage `json:"calendar_hidden"`
+}
+
+type calendarFiltersPref struct {
+	Kinds       []string `json:"kinds"`
+	HostGroupID *string  `json:"host_group_id"`
+	PolicyID    *string  `json:"policy_id"`
+	Status      *string  `json:"status"`
+}
+
+type calendarHiddenPref struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+var errInvalidCalendarPrefs = errors.New("invalid calendar preferences")
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func decodeStrict(raw json.RawMessage, v any) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(v) != nil {
+		return false
+	}
+	_, err := dec.Token()
+	return err != nil
+}
+
+func validPrefText(s string, allowEmpty bool) bool {
+	return (allowEmpty || s != "") && len(s) <= maxCalendarPrefText && utf8.ValidString(s)
+}
+
+func validateCalendarFilters(raw json.RawMessage) string {
+	if raw == nil || isJSONNull(raw) {
+		return ""
+	}
+	var f calendarFiltersPref
+	if !decodeStrict(raw, &f) {
+		return "Invalid calendar_filters"
+	}
+	if len(f.Kinds) > len(calendar.AllKinds) {
+		return "Invalid calendar_filters.kinds"
+	}
+	seen := map[string]bool{}
+	for _, k := range f.Kinds {
+		if !calendar.ValidKind(calendar.Kind(k)) || seen[k] {
+			return "Invalid calendar_filters.kinds"
+		}
+		seen[k] = true
+	}
+	for _, v := range []*string{f.HostGroupID, f.PolicyID} {
+		if v != nil && !validPrefText(*v, true) {
+			return "Invalid calendar_filters id"
+		}
+	}
+	if f.Status != nil {
+		if !validPrefText(*f.Status, true) {
+			return "Invalid calendar_filters.status"
+		}
+		for _, st := range splitList(*f.Status) {
+			if !calendar.ValidStatus(calendar.Status(st)) {
+				return "Invalid calendar_filters.status"
+			}
+		}
+	}
+	return ""
+}
+
+func validateCalendarHidden(raw json.RawMessage) string {
+	if raw == nil || isJSONNull(raw) {
+		return ""
+	}
+	var items []calendarHiddenPref
+	if !decodeStrict(raw, &items) || len(items) > maxCalendarHiddenPrefs {
+		return "Invalid calendar_hidden"
+	}
+	for _, it := range items {
+		switch it.Type {
+		case calendar.HideByPolicy, calendar.HideByUID:
+		case calendar.HideByKind:
+			if !calendar.ValidKind(calendar.Kind(it.Value)) {
+				return "Invalid calendar_hidden"
+			}
+		default:
+			return "Invalid calendar_hidden"
+		}
+		if !validPrefText(it.Value, false) || !validPrefText(it.Label, true) {
+			return "Invalid calendar_hidden"
+		}
+	}
+	return ""
 }
 
 var validColorThemes = map[string]bool{
@@ -95,8 +198,14 @@ func (h *UserPreferencesHandler) Update(w http.ResponseWriter, r *http.Request) 
 
 func validatePreferencesUpdate(req *preferencesUpdate) string {
 	if req.ThemePreference == nil && req.ColorTheme == nil && req.HostsColumnConfig == nil &&
-		req.UIStyle == nil && req.ReduceMotion == nil {
+		req.UIStyle == nil && req.ReduceMotion == nil && req.CalendarFilters == nil && req.CalendarHidden == nil {
 		return "No preferences provided to update"
+	}
+	if msg := validateCalendarFilters(req.CalendarFilters); msg != "" {
+		return msg
+	}
+	if msg := validateCalendarHidden(req.CalendarHidden); msg != "" {
+		return msg
 	}
 	if req.ThemePreference != nil && *req.ThemePreference != "light" && *req.ThemePreference != "dark" {
 		return "Invalid theme preference. Must be 'light' or 'dark'"
@@ -112,7 +221,7 @@ func validatePreferencesUpdate(req *preferencesUpdate) string {
 
 // uiPreferencesPatch returns nil when no ui_preferences key changes; the store merges a non-nil patch into the column.
 func uiPreferencesPatch(req *preferencesUpdate) ([]byte, error) {
-	if req.HostsColumnConfig == nil && req.UIStyle == nil && req.ReduceMotion == nil {
+	if req.HostsColumnConfig == nil && req.UIStyle == nil && req.ReduceMotion == nil && req.CalendarFilters == nil && req.CalendarHidden == nil {
 		return nil, nil
 	}
 	patch := map[string]interface{}{}
@@ -124,6 +233,26 @@ func uiPreferencesPatch(req *preferencesUpdate) ([]byte, error) {
 	}
 	if req.ReduceMotion != nil {
 		patch["reduce_motion"] = *req.ReduceMotion
+	}
+	if req.CalendarFilters != nil {
+		var f *calendarFiltersPref
+		if !isJSONNull(req.CalendarFilters) && json.Unmarshal(req.CalendarFilters, &f) != nil {
+			return nil, errInvalidCalendarPrefs
+		}
+		if f != nil && f.Kinds == nil {
+			f.Kinds = []string{}
+		}
+		patch["calendar_filters"] = f
+	}
+	if req.CalendarHidden != nil {
+		var items []calendarHiddenPref
+		if !isJSONNull(req.CalendarHidden) && json.Unmarshal(req.CalendarHidden, &items) != nil {
+			return nil, errInvalidCalendarPrefs
+		}
+		if items == nil {
+			items = []calendarHiddenPref{}
+		}
+		patch["calendar_hidden"] = items
 	}
 	return json.Marshal(patch)
 }

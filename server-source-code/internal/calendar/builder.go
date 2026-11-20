@@ -1,0 +1,257 @@
+package calendar
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+const (
+	MaxPageSpan  = 100 * 24 * time.Hour
+	FeedPast     = 30 * 24 * time.Hour
+	FeedFuture   = 90 * 24 * time.Hour
+	MaxEvents    = 2000
+	refHostLimit = 50
+)
+
+var ErrInvalidRange = errors.New("invalid_range")
+
+type Source interface {
+	PatchRunGroups(ctx context.Context, r store.CalendarRange) ([]db.CalendarPatchRunGroupsRow, error)
+	ApprovalDeadlineGroups(ctx context.Context, r store.CalendarRange) ([]db.CalendarApprovalDeadlineGroupsRow, error)
+	RebootGroups(ctx context.Context, r store.CalendarRange) ([]db.CalendarRebootGroupsRow, error)
+	RolloutRings(ctx context.Context, r store.CalendarRange) ([]db.CalendarRolloutRingsRow, error)
+	ScheduledReports(ctx context.Context, r store.CalendarRange) ([]db.CalendarScheduledReportsRow, error)
+	JobHistoryGroups(ctx context.Context, r store.CalendarRange) ([]db.CalendarJobHistoryGroupsRow, error)
+	Alerts(ctx context.Context, r store.CalendarRange) ([]db.CalendarAlertsRow, error)
+	ScheduleLayers(ctx context.Context) ([]db.ListPolicyScheduleLayersRow, error)
+	DefaultPolicySettings(ctx context.Context) (*db.GetDefaultPolicySettingsRow, error)
+	HostGroupMemberships(ctx context.Context) (map[string][]string, error)
+	HostNames(ctx context.Context, ids []string) (map[string]string, error)
+}
+
+type Query struct {
+	From, To     time.Time
+	Kinds        []Kind
+	HostGroupIDs []string
+	PolicyIDs    []string
+	Statuses     []Status
+	Hidden       []Hidden
+	Limit        int
+}
+
+type Result struct {
+	Events         []Event `json:"events"`
+	KindsAvailable []Kind  `json:"kinds_available"`
+	Truncated      bool    `json:"truncated"`
+}
+
+type Builder struct {
+	src Source
+	now func() time.Time
+}
+
+func NewBuilder(src Source) *Builder {
+	return &Builder{src: src, now: time.Now}
+}
+
+func (b *Builder) WithClock(now func() time.Time) *Builder {
+	b.now = now
+	return b
+}
+
+type build struct {
+	ctx       context.Context
+	src       Source
+	env       Env
+	q         Query
+	rng       store.CalendarRange
+	now       time.Time
+	truncated bool
+	events    []Event
+}
+
+func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result, error) {
+	permitted := Permitted(v, env)
+	res := Result{Events: []Event{}, KindsAvailable: permitted}
+	if !q.To.After(q.From) {
+		return res, ErrInvalidRange
+	}
+	if q.Limit <= 0 || q.Limit > MaxEvents {
+		q.Limit = MaxEvents
+	}
+	kinds := selectKinds(permitted, q.Kinds)
+	for _, h := range q.Hidden {
+		if h.Type == HideByKind {
+			kinds = slices.DeleteFunc(kinds, func(k Kind) bool { return string(k) == h.Value })
+		}
+	}
+	bd := &build{ctx: ctx, src: b.src, env: env, q: q, now: b.now().UTC(),
+		rng: store.CalendarRange{From: q.From.UTC(), To: q.To.UTC(), PolicyIDs: nilIfEmpty(q.PolicyIDs), GroupIDs: nilIfEmpty(q.HostGroupIDs), MaxRows: int32(q.Limit + 1)}}
+	steps := map[Kind]func() error{
+		KindPolicyWindow:     bd.policyWindows,
+		KindPatchRun:         bd.patchRuns,
+		KindApprovalDeadline: bd.approvalDeadlines,
+		KindReboot:           bd.reboots,
+		KindRolloutRing:      bd.rolloutRings,
+		KindScheduledReport:  bd.scheduledReports,
+		KindServerJob:        bd.serverJobs,
+		KindAlert:            bd.alerts,
+	}
+	for _, k := range kinds {
+		if !bd.applies(k) {
+			continue
+		}
+		if err := steps[k](); err != nil {
+			return res, fmt.Errorf("calendar %s: %w", k, err)
+		}
+	}
+	events := bd.filter(bd.events)
+	sort.SliceStable(events, func(i, j int) bool {
+		if !events[i].Start.Equal(events[j].Start) {
+			return events[i].Start.Before(events[j].Start)
+		}
+		return events[i].UID < events[j].UID
+	})
+	if len(events) > q.Limit {
+		events = events[:q.Limit]
+		bd.truncated = true
+	}
+	if err := bd.fillHostNames(events); err != nil {
+		return res, err
+	}
+	res.Events = events
+	res.Truncated = bd.truncated
+	return res, nil
+}
+
+func selectKinds(permitted, requested []Kind) []Kind {
+	if requested == nil {
+		return slices.DeleteFunc(slices.Clone(permitted), func(k Kind) bool { return k == KindAlert })
+	}
+	var out []Kind
+	for _, k := range permitted {
+		if slices.Contains(requested, k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func (bd *build) applies(k Kind) bool {
+	byPolicy := len(bd.rng.PolicyIDs) > 0
+	byGroup := len(bd.rng.GroupIDs) > 0
+	switch k {
+	case KindScheduledReport, KindAlert:
+		return !byPolicy && !byGroup
+	case KindServerJob:
+		return !byPolicy
+	}
+	return true
+}
+
+func (bd *build) filter(in []Event) []Event {
+	out := in[:0]
+	for _, e := range in {
+		if len(bd.q.Statuses) > 0 && !slices.Contains(bd.q.Statuses, e.Status) {
+			continue
+		}
+		if hidden(e, bd.q.Hidden) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func hidden(e Event, list []Hidden) bool {
+	for _, h := range list {
+		switch h.Type {
+		case HideByPolicy:
+			if h.Value != "" && e.Refs.PolicyID == h.Value {
+				return true
+			}
+		case HideByKind:
+			if string(e.Kind) == h.Value {
+				return true
+			}
+		case HideByUID:
+			if e.UID == h.Value {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (bd *build) add(e Event) {
+	if e.End.Sub(e.Start) < minDuration {
+		e.End = e.Start.Add(minDuration)
+	}
+	e.Start, e.End = e.Start.UTC(), e.End.UTC()
+	if e.Minimal == "" {
+		e.Minimal = e.Title
+	}
+	bd.events = append(bd.events, e)
+}
+
+func (bd *build) noteRows(n int) {
+	if n > int(bd.rng.MaxRows)-1 {
+		bd.truncated = true
+	}
+}
+
+func (bd *build) uid(parts ...string) string {
+	return strings.Join(parts, "-") + "@" + bd.env.ContextHost
+}
+
+func (bd *build) fillHostNames(events []Event) error {
+	var missing []string
+	seen := map[string]bool{}
+	for _, e := range events {
+		if len(e.Refs.HostIDs) > 0 && len(e.Refs.HostNames) == 0 {
+			for _, id := range e.Refs.HostIDs {
+				if !seen[id] {
+					seen[id] = true
+					missing = append(missing, id)
+				}
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	names, err := bd.src.HostNames(bd.ctx, missing)
+	if err != nil {
+		return fmt.Errorf("calendar host names: %w", err)
+	}
+	for i := range events {
+		if len(events[i].Refs.HostIDs) == 0 || len(events[i].Refs.HostNames) > 0 {
+			continue
+		}
+		ns := make([]string, 0, len(events[i].Refs.HostIDs))
+		for _, id := range events[i].Refs.HostIDs {
+			if n, ok := names[id]; ok {
+				ns = append(ns, n)
+			} else {
+				ns = append(ns, id)
+			}
+		}
+		events[i].Refs.HostNames = ns
+	}
+	return nil
+}
+
+func nilIfEmpty(s []string) []string {
+	if len(s) == 0 {
+		return nil
+	}
+	return s
+}

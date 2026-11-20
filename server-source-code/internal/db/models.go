@@ -100,6 +100,20 @@ type AutoEnrollmentToken struct {
 	Scopes             []byte           `json:"scopes"`
 }
 
+type CalendarFeed struct {
+	ID            string           `json:"id"`
+	UserID        string           `json:"user_id"`
+	Name          string           `json:"name"`
+	SecretHash    []byte           `json:"secret_hash"`
+	Filter        []byte           `json:"filter"`
+	DetailLevel   string           `json:"detail_level"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	LastFetchedAt pgtype.Timestamp `json:"last_fetched_at"`
+	FetchCount    int64            `json:"fetch_count"`
+	LastUserAgent *string          `json:"last_user_agent"`
+}
+
 type ComplianceProfile struct {
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
@@ -1028,6 +1042,8 @@ type Setting struct {
 	PackageCacheRefreshMode         string           `json:"package_cache_refresh_mode"`
 	PackageCacheRefreshMaxAge       int32            `json:"package_cache_refresh_max_age"`
 	AptDisableRetries               bool             `json:"apt_disable_retries"`
+	CalendarFeedsEnabled            bool             `json:"calendar_feeds_enabled"`
+	CalendarFeedMaxDetail           string           `json:"calendar_feed_max_detail"`
 	GithubRepoUrl                   string           `json:"github_repo_url"`
 	SshKeyPath                      *string          `json:"ssh_key_path"`
 	RepositoryType                  string           `json:"repository_type"`
