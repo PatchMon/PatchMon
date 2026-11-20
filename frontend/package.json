@@ -18,6 +18,7 @@
 		"@dnd-kit/core": "6.3.1",
 		"@dnd-kit/sortable": "10.0.0",
 		"@dnd-kit/utilities": "3.2.2",
+		"@fullcalendar/react": "7.1.5",
 		"@tanstack/react-query": "^5.105.0",
 		"@xterm/addon-fit": "^0.11.0",
 		"@xterm/xterm": "^6.0.0",
@@ -35,7 +36,8 @@
 		"react-markdown": "9.1.0",
 		"react-router-dom": "7.18.5",
 		"recharts": "2.15.4",
-		"remark-gfm": "^4.0.1"
+		"remark-gfm": "^4.0.1",
+		"temporal-polyfill": "1.0.8"
 	},
 	"devDependencies": {
 		"@testing-library/jest-dom": "6.9.1",

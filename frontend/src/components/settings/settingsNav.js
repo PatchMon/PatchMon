@@ -3,6 +3,7 @@ import {
 	BadgeCheck,
 	BarChart3,
 	Bot,
+	CalendarDays,
 	Code,
 	Folder,
 	Image,
@@ -101,6 +102,11 @@ export const buildSettingsNavigation = ({
 				icon: Wrench,
 			},
 			{ name: "AI Terminal", href: "/settings/ai-terminal", icon: Bot },
+			{
+				name: "Calendar feeds",
+				href: "/settings/calendar",
+				icon: CalendarDays,
+			},
 		];
 		if (mcpConfigured) {
 			integrationItems.push({

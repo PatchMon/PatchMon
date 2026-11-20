@@ -1,0 +1,75 @@
+:root {
+	--fc-classic-button: #475569;
+	--fc-classic-button-border: #475569;
+	--fc-classic-button-strong: #334155;
+	--fc-classic-button-strong-border: #1e293b;
+	--fc-classic-button-outline: rgba(37, 99, 235, 0.5);
+	--fc-classic-button-foreground: #ffffff;
+	--fc-classic-primary: #2563eb;
+	--fc-classic-primary-foreground: #ffffff;
+	--fc-classic-event: var(--fc-classic-primary);
+	--fc-classic-event-contrast: #ffffff;
+	--fc-classic-background-event: #22c55e;
+	--fc-classic-background-event-opacity: 15%;
+	--fc-classic-background-event-foreground-opacity: 50%;
+	--fc-classic-highlight: rgba(59, 130, 246, 0.12);
+	--fc-classic-today: rgba(59, 130, 246, 0.08);
+	--fc-classic-now: #ef4444;
+	--fc-classic-small-dot-width: 8px;
+	--fc-classic-large-dot-width: 10px;
+	--fc-classic-background: var(--card-bg, #ffffff);
+	--fc-classic-faint: rgba(15, 23, 42, 0.03);
+	--fc-classic-muted: rgba(15, 23, 42, 0.05);
+	--fc-classic-strong: rgba(15, 23, 42, 0.1);
+	--fc-classic-foreground: #0f172a;
+	--fc-classic-faint-foreground: #94a3b8;
+	--fc-classic-muted-foreground: #475569;
+	--fc-classic-border: #e2e8f0;
+	--fc-classic-strong-border: #cbd5e1;
+}
+
+html.dark {
+	--fc-classic-highlight: rgba(59, 130, 246, 0.2);
+	--fc-classic-today: rgba(96, 165, 250, 0.12);
+	--fc-classic-background: var(--card-bg, #1e293b);
+	--fc-classic-faint: rgba(255, 255, 255, 0.03);
+	--fc-classic-muted: rgba(255, 255, 255, 0.06);
+	--fc-classic-strong: rgba(255, 255, 255, 0.12);
+	--fc-classic-foreground: #ffffff;
+	--fc-classic-faint-foreground: #64748b;
+	--fc-classic-muted-foreground: #cbd5e1;
+	--fc-classic-border: var(--card-border, #334155);
+	--fc-classic-strong-border: #475569;
+}
+
+html[data-ui-style="glass"] {
+	--fc-classic-background: var(--glass-surface-strong, #ffffff);
+	--fc-classic-border: rgba(15, 23, 42, 0.08);
+}
+
+html[data-ui-style="glass"].dark {
+	--fc-classic-background: var(--glass-surface-strong, #0f172a);
+	--fc-classic-border: rgba(255, 255, 255, 0.1);
+}
+
+.pm-calendar {
+	color: var(--fc-classic-foreground);
+	font-size: 0.875rem;
+}
+
+.pm-cal-event {
+	cursor: pointer;
+}
+
+.pm-cal-status-cancelled {
+	text-decoration: line-through;
+	opacity: 0.6;
+}
+
+.pm-cal-status-failed {
+	box-shadow: inset 3px 0 0 #b91c1c;
+}
+
+.pm-cal-hidden {
+	opacity: 0.4;
+}

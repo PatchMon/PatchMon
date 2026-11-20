@@ -1,5 +1,6 @@
 import {
 	AlertTriangle,
+	CalendarDays,
 	LayoutDashboard,
 	Lock,
 	Shield,
@@ -15,9 +16,24 @@ export const DASHBOARD_PERMISSIONS = [
 	"can_view_reports",
 ];
 
+export const CALENDAR_TAB_ID = "calendar";
+
+const CALENDAR_TAB = {
+	id: CALENDAR_TAB_ID,
+	label: "Calendar",
+	icon: CalendarDays,
+	iconOnly: true,
+};
+
+export const canSeeCalendar = ({
+	canViewHosts,
+	canViewReports,
+	canViewDashboard,
+}) => canViewHosts() || canViewReports() || canViewDashboard();
+
 export const useDashboardTabs = () => {
-	const { canViewDashboard, canViewHosts, canViewReports, hasModule } =
-		useAuth();
+	const auth = useAuth();
+	const { canViewDashboard, canViewHosts, canViewReports, hasModule } = auth;
 	const { settings, error } = useSettings();
 	const ready = settings !== undefined || Boolean(error);
 	const alertsEnabled = settings?.alerts_enabled !== false;
@@ -57,7 +73,10 @@ export const useDashboardTabs = () => {
 		.filter((tab) => tab.visible)
 		.map(({ visible: _visible, ...tab }) => tab);
 
-	return { tabs, ready };
+	const showCalendar = canSeeCalendar(auth);
+	const stripTabs = showCalendar ? [...tabs, CALENDAR_TAB] : tabs;
+
+	return { tabs, stripTabs, showCalendar, ready };
 };
 
 export const resolveDashboardTab = (tabs, requested) =>

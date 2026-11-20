@@ -205,11 +205,13 @@ export const HeaderTabs = ({
 				{tabs.map((tab) => {
 					const isActive = tab.id === active;
 					const Icon = tab.icon;
-					return (
+					const iconOnly = Boolean(tab.iconOnly && Icon);
+					const button = (
 						<button
 							key={tab.id}
 							type="button"
 							aria-current={isActive ? "page" : undefined}
+							aria-label={iconOnly ? tab.label : undefined}
 							onClick={() => onChange(tab.id)}
 							onMouseEnter={onPrefetch ? () => onPrefetch(tab.id) : undefined}
 							onFocus={onPrefetch ? () => onPrefetch(tab.id) : undefined}
@@ -231,14 +233,31 @@ export const HeaderTabs = ({
 										}`
 							}
 						>
-							{Icon && <Icon className="h-4 w-4 flex-shrink-0" />}
-							{tab.label}
+							{Icon && (
+								<Icon
+									className="h-4 w-4 flex-shrink-0"
+									aria-hidden={iconOnly || undefined}
+								/>
+							)}
+							{!iconOnly && tab.label}
 							{tab.badge != null && tab.badge !== "" && (
 								<span className="ml-0.5 inline-flex items-center justify-center rounded px-1.5 text-xs font-medium bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-100">
 									{tab.badge}
 								</span>
 							)}
 						</button>
+					);
+					return iconOnly ? (
+						<Tooltip
+							key={tab.id}
+							content={tab.label}
+							side="bottom"
+							variant="label"
+						>
+							{button}
+						</Tooltip>
+					) : (
+						button
 					);
 				})}
 			</nav>

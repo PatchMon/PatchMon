@@ -1,6 +1,12 @@
 import {
+	eventQueryParams,
+	filtersFromSaved,
+	viewRange,
+} from "../components/calendar/calendarModel";
+import {
 	alertStatsQuery,
 	alertsAllQuery,
+	calendarEventsQuery,
 	complianceActiveScansQuery,
 	complianceDashboardQuery,
 	coordinationRulesQuery,
@@ -14,6 +20,7 @@ import {
 	patchingDashboardQuery,
 	policiesListQuery,
 	policyUpgradeNotesQuery,
+	userPreferencesQuery,
 	vulnActionsQuery,
 	vulnSummaryQuery,
 } from "../queries/pageQueries";
@@ -50,6 +57,16 @@ export const pageLoaders = {
 		import("../components/vulnerabilities/VulnerabilitiesOverview"),
 	Policies: () => import("../pages/Policies"),
 	PolicyEditor: () => import("../pages/policies/PolicyEditor"),
+	Calendar: () => import("../pages/Calendar"),
+	SettingsCalendar: () => import("../pages/settings/SettingsCalendar"),
+};
+
+export const defaultCalendarEventsQuery = (qc, now = new Date()) => {
+	const prefs = qc.getQueryData(userPreferencesQuery.queryKey);
+	const filters = filtersFromSaved(prefs?.ui_preferences?.calendar_filters);
+	return calendarEventsQuery(
+		eventQueryParams(viewRange("month", now), filters),
+	);
 };
 
 const hasCachedModule = (qc, key) =>
@@ -92,6 +109,7 @@ const pagePrefetchers = {
 		qc.prefetchQuery(mcpStatusQuery),
 		qc.prefetchQuery(mcpSettingsQuery),
 	],
+	"/calendar": (qc) => [qc.prefetchQuery(defaultCalendarEventsQuery(qc))],
 	"/settings/licence": (qc) => [
 		qc.prefetchQuery(licenseStatusQuery),
 		qc.prefetchQuery(licenseEntitlementsQuery),

@@ -184,17 +184,18 @@ describe("Dashboard tabs", () => {
 		expect(tabStrip()).toBeInTheDocument();
 	});
 
-	it("lists the five tabs in order", () => {
+	it("lists the five tabs in order, then the Calendar icon", () => {
 		renderAt("/");
 		const labels = within(tabStrip())
 			.getAllByRole("button")
-			.map((b) => b.textContent);
+			.map((b) => b.getAttribute("aria-label") || b.textContent);
 		expect(labels).toEqual([
 			"Overview",
 			"Patching",
 			"Compliance",
 			"Vulnerabilities",
 			"Alerts",
+			"Calendar",
 		]);
 	});
 
@@ -269,12 +270,15 @@ describe("Dashboard tabs", () => {
 		).not.toBeInTheDocument();
 	});
 
-	it("renders no tab strip when only Overview is visible", () => {
+	it("keeps the strip for Calendar when only Overview is visible", () => {
 		access.hosts = false;
 		access.reports = false;
 		renderAt("/");
 		expect(screen.getByText("Overview grid")).toBeInTheDocument();
-		expect(tabStrip()).not.toBeInTheDocument();
+		const labels = within(tabStrip())
+			.getAllByRole("button")
+			.map((b) => b.getAttribute("aria-label") || b.textContent);
+		expect(labels).toEqual(["Overview", "Calendar"]);
 	});
 });
 

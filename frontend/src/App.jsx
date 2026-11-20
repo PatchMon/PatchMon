@@ -64,6 +64,8 @@ const SettingsLicence = lazy(pageLoaders.SettingsLicence);
 const Vulnerabilities = lazy(pageLoaders.Vulnerabilities);
 const Policies = lazy(pageLoaders.Policies);
 const PolicyEditor = lazy(pageLoaders.PolicyEditor);
+const Calendar = lazy(pageLoaders.Calendar);
+const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
 
 // Full-screen loading fallback (for initial app load / auth check)
 const LoadingFallback = () => (
@@ -150,6 +152,20 @@ function AppRoutes() {
 						element={
 							<ProtectedRoute requireAnyPermissions={DASHBOARD_PERMISSIONS}>
 								<DashboardTabs />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/calendar"
+						element={
+							<ProtectedRoute
+								requireAnyPermissions={[
+									"can_view_hosts",
+									"can_view_reports",
+									"can_view_dashboard",
+								]}
+							>
+								<Calendar />
 							</ProtectedRoute>
 						}
 					/>
@@ -452,6 +468,14 @@ function AppRoutes() {
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
 									<Integrations />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="calendar"
+							element={
+								<ProtectedRoute requirePermission="can_manage_settings">
+									<SettingsCalendar />
 								</ProtectedRoute>
 							}
 						/>

@@ -1,13 +1,18 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import Dashboard from "../../pages/Dashboard";
-import { pageLoaders, prefetchRoute } from "../../utils/routePrefetch";
+import { pageLoaders } from "../../utils/routePrefetch";
 import AlertsOverview from "../alerting/AlertsOverview";
 import ComplianceOverview from "../compliance/ComplianceOverview";
-import PageHeader, { HeaderTabs } from "../layout/PageHeader";
+import PageHeader from "../layout/PageHeader";
 import PatchingOverview from "../patching/PatchingOverview";
 import { LoadingBlock } from "../vulnerabilities/shared";
-import { resolveDashboardTab, useDashboardTabs } from "./useDashboardTabs";
+import DashboardTabStrip, { tabPath } from "./DashboardTabStrip";
+import {
+	CALENDAR_TAB_ID,
+	resolveDashboardTab,
+	useDashboardTabs,
+} from "./useDashboardTabs";
 
 const VulnerabilitiesOverview = lazy(pageLoaders.VulnerabilitiesOverview);
 
@@ -19,7 +24,7 @@ const TAB_CONTENT = {
 };
 
 const DashboardTabs = () => {
-	const { tabs, ready } = useDashboardTabs();
+	const { tabs, stripTabs, ready } = useDashboardTabs();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const navigate = useNavigate();
 	const [editing, setEditing] = useState(false);
@@ -41,6 +46,10 @@ const DashboardTabs = () => {
 
 	const selectTab = (id) => {
 		if (id === activeTab) return;
+		if (id === CALENDAR_TAB_ID) {
+			navigate(tabPath(id));
+			return;
+		}
 		navigate({ search: `?tab=${id}` });
 	};
 
@@ -51,16 +60,13 @@ const DashboardTabs = () => {
 
 	return (
 		<>
-			{!editingOverview && tabs.length > 1 && (
+			{ready && !editingOverview && stripTabs.length > 1 && (
 				<PageHeader
 					toolbar={
-						<HeaderTabs
-							variant="underline"
-							tabs={tabs}
+						<DashboardTabStrip
+							tabs={stripTabs}
 							active={activeTab}
-							onChange={selectTab}
-							onPrefetch={(id) => prefetchRoute(`/?tab=${id}`)}
-							label="Dashboard sections"
+							onSelect={selectTab}
 						/>
 					}
 				/>

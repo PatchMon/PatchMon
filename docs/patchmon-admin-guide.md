@@ -35,6 +35,7 @@ This is the day-to-day usage guide for PatchMon administrators and operators wor
 - [Chapter 24: Two-Factor Authentication](#two-factor-authentication)
 - [Chapter 25: Metrics and Telemetry](#metrics-and-telemetry)
 - [Chapter 26: AI Assistant Access (MCP)](#ai-assistant-access-mcp)
+- [Chapter 27: Calendar and Subscriptions](#calendar)
 
 ---
 
@@ -100,7 +101,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 
 - **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages**, and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
 - **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
-- **Dashboard tabs**: the **Dashboard** has tabs for **Overview** (your customisable card grid), **Patching**, **Compliance**, **Vulnerabilities** and **Alerts**. Each module tab is the fleet-wide overview that used to open first on that module's own page; the module pages now open on their first working tab (for example **Patching** opens on **Runs & History**). You only see the tabs your role can view, and the **Alerts** tab is hidden when alerting is turned off. The **Overview** tab needs the dashboard permission; a role that can view hosts or reports but not the dashboard still gets the Dashboard, opening on its first module tab. The selected tab is kept in the address (for example `/?tab=compliance`), and old links to a module's Overview tab open the matching Dashboard tab.
+- **Dashboard tabs**: the **Dashboard** has tabs for **Overview** (your customisable card grid), **Patching**, **Compliance**, **Vulnerabilities** and **Alerts**. Each module tab is the fleet-wide overview that used to open first on that module's own page; the module pages now open on their first working tab (for example **Patching** opens on **Runs & History**). You only see the tabs your role can view, and the **Alerts** tab is hidden when alerting is turned off. The **Overview** tab needs the dashboard permission; a role that can view hosts or reports but not the dashboard still gets the Dashboard, opening on its first module tab. The selected tab is kept in the address (for example `/?tab=compliance`), and old links to a module's Overview tab open the matching Dashboard tab. The calendar icon at the end of the tabs opens the [Calendar](#calendar).
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
@@ -198,6 +199,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | API integrations | `/settings/integrations` | Auto-enrolment tokens, Proxmox LXC, getHomepage, etc. | `can_manage_settings` |
 | AI Terminal | `/settings/ai-terminal` | Configure AI provider for SSH terminal assist | `can_manage_settings` |
 | AI assistants (MCP) | `/settings/mcp` | Let AI assistants such as Claude connect to PatchMon; clients and activity. Shown only when the server has MCP enabled | `can_manage_settings` |
+| Calendar feeds | `/settings/calendar` | Allow calendar subscriptions and set the highest detail level a feed may use | `can_manage_settings` |
 | Server URL | `/settings/server-url` | Protocol, host, and port agents use to connect back | `can_manage_settings` |
 | Environment | `/settings/environment` | Read and edit server environment variables from the UI | `can_manage_settings` |
 | Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
@@ -349,6 +351,18 @@ Configure the AI provider used by the in-browser SSH terminal's assist feature. 
 **Requires:** `can_manage_settings`
 
 Lets users connect AI assistants such as Claude and Claude Code to PatchMon, controls whether they may patch, and lists clients and activity. The page appears only when the server operator has set `MCP_ENABLED=true`. See [Chapter 26: AI Assistant Access (MCP)](#ai-assistant-access-mcp).
+
+#### Calendar feeds
+
+**Path:** `/settings/calendar`
+**Requires:** `can_manage_settings`
+
+Controls whether users can subscribe to their PatchMon calendar from an external calendar app. A subscription copies PatchMon data onto the calendar provider's servers (Google, Microsoft, Apple) and onto every device that syncs that calendar, so decide how much of it you are happy to leave your install.
+
+- **Allow calendar subscriptions** (on by default): turning it off stops every feed straight away. Feeds are kept, and work again if you turn it back on.
+- **Highest detail level allowed** (Minimal by default): **Minimal** feeds carry the event type, the policy or group name, the time, the host count, the status and a link. **Full** also allows host names and run notes. Users choose a level per feed, up to this limit.
+
+These are stored in the database for this PatchMon instance. See [Calendar and Subscriptions](#calendar).
 
 ---
 
@@ -6046,3 +6060,77 @@ For a client added from a metadata document, PatchMon fetches the document again
 - If the document breaks another rule, for example a redirect URI PatchMon refuses, a bad name, no `authorization_code` grant, another token authentication method such as `private_key_jwt` or an empty one, or an empty client secret field, new connections to that client are refused and existing ones are kept. The audit log shows **Client metadata rejected** with the reason, at most once a day per client.
 - If the document's address answers 404 or 410, new connections to that client are refused until it is back, and existing connections are kept.
 - Any other problem, such as an error page, a redirect, an outage, or a response that is not this client's document, leaves everything working on the cached copy for up to 7 days past its expiry. After that, new connections are refused until the document can be fetched again; existing connections are kept.
+
+---
+
+## Chapter 27: Calendar and Subscriptions {#calendar}
+
+### Opening the calendar
+
+Click the calendar icon at the end of the **Dashboard** tabs in the top bar, or go to `/calendar`. You need at least one of `can_view_hosts`, `can_view_reports` or `can_view_dashboard`. On the calendar page the same tabs stay in the top bar, so you can go straight back to any Dashboard tab.
+
+The calendar shows what is planned and what has happened:
+
+| Type | What it shows |
+|---|---|
+| Policy windows | The next maintenance windows of each host policy, with the number of hosts it covers |
+| Patch runs | Scheduled, running, finished and failed patch runs |
+| Approval deadlines | When a run waiting for approval has to be approved |
+| Reboots | Scheduled and completed reboots |
+| Rollout rings | When each ring of a rollout starts and finishes |
+| Scheduled reports | When each scheduled report next runs |
+| Server jobs | Background jobs the server runs on a timer |
+| Alerts | Alerts raised and resolved. Off by default, because it is busy |
+
+You only see the types your role allows: patching, reboots and policies need `can_view_hosts`, reports and alerts need `can_view_reports`, and server jobs need `can_view_dashboard`. Each type has its own colour, shown on its filter button.
+
+### Views and navigation
+
+- **Month**, **Week**, **Day** and **List** switch the view. List shows the month as an agenda.
+- **Today**, and the arrows either side of the title, move between periods.
+- Times are shown in your browser's time zone, which is named under the calendar.
+- The view and date are kept in the address, so a bookmark or a shared link opens the same place.
+- If a period has more events than the calendar can show at once, a note says so. Narrow the filters or pick a shorter view to see the rest.
+
+Click an event to see its type, status, time, policy, host count and, where PatchMon has them, the host names. **Open in PatchMon** goes to the patch run, policy or report it belongs to. Press **Esc** or click elsewhere to close it.
+
+### Filters
+
+- **Event types**: click a type to turn it on or off.
+- **Host group**, **Policy** and **Status** narrow the calendar further. Host group and policy need `can_view_hosts`.
+- **Clear filters** goes back to the default (every type except alerts).
+
+Filters are kept in the address, so you can share a filtered view. PatchMon also remembers your last choice and uses it the next time you open the calendar without filters in the address.
+
+### Hiding things
+
+On an event, choose **Hide this policy**, **Hide this kind** (every event of that type) or **Hide this event**. Hidden items are listed above the calendar. Click the cross on one to show it again, or turn on **Show hidden** to see hidden events faded without removing them from the list. Hidden items are saved to your account and only affect your own calendar.
+
+### Subscribing from Google, Outlook or Apple
+
+Click **Subscribe** in the top bar. A feed is a saved filter that your calendar app fetches by URL; you can create several (for example "Production patch windows" and "My approvals").
+
+1. Click **New feed** and give it a name.
+2. Choose the event types, host groups and policies. They start from what the calendar page is showing, including your hidden items, which are left out of the feed. Leaving host groups or policies empty includes all of them.
+3. Choose a detail level: **Minimal** (type, policy or group name, time, host count, status and link; no host names) or **Full** (adds host names and run notes). **Full** is greyed out when your administrator only allows Minimal.
+4. Click **Create feed** and copy the URL. **It is shown only once.** Anyone with the URL can read the feed, so treat it like a password.
+
+Then add it to your calendar app:
+
+- **Google Calendar**: next to **Other calendars**, click **+** (Add other calendars), then **From URL**, and paste the URL.
+- **Outlook or Microsoft 365**: **Add calendar**, then **Subscribe from web**, and paste the URL.
+- **Apple Calendar**: **File**, then **New Calendar Subscription**, and paste the URL.
+
+Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. A feed follows your account: if your account is disabled, or your role loses access to a type of event, the feed stops showing it on the next fetch.
+
+### Managing feeds
+
+The **Subscribe** window lists your feeds with when they were created, when a calendar app last fetched them, how many times, and which app it was.
+
+- Click a feed's name to rename it.
+- **Regenerate URL** creates a new URL and asks you to confirm first. The old URL stops working straight away, so update every calendar that uses it. Use this if a URL may have leaked.
+- **Delete** removes the feed. Calendars subscribed to it stop updating.
+
+Users with `can_manage_users` also get an **All feeds** view listing everyone's feeds with their owner, and can delete any of them.
+
+If your administrator has turned subscriptions off, the window says so instead of offering **New feed**. Existing feeds stop updating until subscriptions are turned back on. Administrators control this in **Settings → Calendar feeds** (see [Settings in the Web UI](#settings-in-the-web-ui)).

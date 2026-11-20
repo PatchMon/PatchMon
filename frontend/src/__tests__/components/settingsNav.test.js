@@ -18,7 +18,7 @@ const flags = (overrides) => ({
 });
 
 describe("buildSettingsNavigation", () => {
-	it("gives a full admin all 15 items in 4 sections", () => {
+	it("gives a full admin all 16 items in 4 sections", () => {
 		const nav = buildSettingsNavigation(
 			flags({
 				canManageSettings: true,
@@ -32,7 +32,7 @@ describe("buildSettingsNavigation", () => {
 			"Integrations",
 			"Server",
 		]);
-		expect(nav.flatMap((s) => s.items)).toHaveLength(15);
+		expect(nav.flatMap((s) => s.items)).toHaveLength(16);
 	});
 
 	it("shows Host Groups to a host manager without settings rights", () => {
@@ -42,6 +42,13 @@ describe("buildSettingsNavigation", () => {
 			"User Management": ["My Profile"],
 			"Host Management": ["Host Groups"],
 		});
+	});
+
+	it("lists Calendar feeds under Integrations for can_manage_settings", () => {
+		const nav = names(
+			buildSettingsNavigation(flags({ canManageSettings: true })),
+		);
+		expect(nav.Integrations).toContain("Calendar feeds");
 	});
 
 	it("keeps agent items on can_manage_settings", () => {

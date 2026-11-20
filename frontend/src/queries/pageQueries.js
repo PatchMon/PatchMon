@@ -4,7 +4,9 @@ import {
 	dashboardAPI,
 	hostGroupsAPI,
 	licenseAPI,
+	userPreferencesAPI,
 } from "../utils/api";
+import { calendarAPI, calendarKeys } from "../utils/calendarApi";
 import { complianceAPI } from "../utils/complianceApi";
 import { fetchMcpStatus, mcpAPI, mcpKeys } from "../utils/mcpApi";
 import { patchingAPI } from "../utils/patchingApi";
@@ -225,4 +227,28 @@ export const alertAssigneesQuery = {
 		}
 	},
 	staleTime: 5 * 60 * 1000,
+};
+
+export const userPreferencesQuery = {
+	queryKey: ["userPreferences"],
+	queryFn: () => userPreferencesAPI.get().then((res) => res.data),
+	staleTime: 2 * 60 * 1000,
+};
+
+export const calendarEventsQuery = (params) => ({
+	queryKey: calendarKeys.events(params),
+	queryFn: ({ signal }) => calendarAPI.events(params, { signal }),
+	staleTime: 30 * 1000,
+});
+
+export const calendarFeedsQuery = {
+	queryKey: calendarKeys.feeds,
+	queryFn: calendarAPI.feeds,
+	retry: false,
+};
+
+export const calendarAllFeedsQuery = {
+	queryKey: calendarKeys.allFeeds,
+	queryFn: calendarAPI.allFeeds,
+	retry: false,
 };
