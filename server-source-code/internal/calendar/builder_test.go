@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
+	"reflect"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -535,5 +539,244 @@ func TestBuildScheduledReportBadCronStaleNextRun(t *testing.T) {
 	res, err = newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, feed)
 	if err != nil || len(res.Events) != 1 || !res.Events[0].Start.Equal(next) || res.Events[0].Status != StatusScheduled {
 		t.Errorf("future next_run_at with an unparseable cron: %+v %v", res.Events, err)
+	}
+}
+
+func naivePolicyWindows(layers []db.ListPolicyScheduleLayersRow, members map[string][]string, env Env, q Query, now time.Time) ([]Event, bool) {
+	type merged struct {
+		ev        Event
+		hosts     []string
+		groups    map[string]bool
+		firstHost string
+		loc       *time.Location
+	}
+	byKey := map[string]*merged{}
+	for _, row := range layers {
+		if row.HostStatus == "pending" {
+			continue
+		}
+		e, pid, name, err := policy.FromScheduleLayers(row, nil, policy.Source{Kind: policy.SourceDefault})
+		if err != nil || pid == "" || e.Schedule.Trigger != "recurring" {
+			continue
+		}
+		if len(q.PolicyIDs) > 0 && !slices.Contains(q.PolicyIDs, pid) {
+			continue
+		}
+		if len(q.HostGroupIDs) > 0 && !slices.ContainsFunc(members[row.HostID], func(g string) bool { return slices.Contains(q.HostGroupIDs, g) }) {
+			continue
+		}
+		loc := location(e.Schedule.Timezone, env.OrgTimezone)
+		length := policy.WindowLength(e.Schedule)
+		for _, at := range policy.WindowOccurrences(e.Schedule, q.From, q.To, loc, 100000) {
+			key := pid + "|" + at.String()
+			m := byKey[key]
+			if m == nil {
+				m = &merged{ev: Event{UID: "policy_window-" + pid + "-" + fmt.Sprint(at.Unix()) + "@" + env.ContextHost, Kind: KindPolicyWindow,
+					Start: at, End: at.Add(length), Link: "/policies/" + pid, Refs: Refs{PolicyID: pid, PolicyName: name}}, groups: map[string]bool{}, firstHost: row.HostID, loc: loc}
+				byKey[key] = m
+			}
+			if at.Add(length).After(m.ev.End) {
+				m.ev.End = at.Add(length)
+			}
+			if row.HostID < m.firstHost {
+				m.firstHost, m.loc = row.HostID, loc
+			}
+			m.hosts = append(m.hosts, row.HostID)
+			for _, g := range members[row.HostID] {
+				m.groups[g] = true
+			}
+		}
+	}
+	var out []Event
+	for _, m := range byKey {
+		ev := m.ev
+		switch {
+		case now.Before(ev.Start):
+			ev.Status = StatusScheduled
+		case now.Before(ev.End):
+			ev.Status = StatusRunning
+		default:
+			ev.Status = StatusDone
+		}
+		if len(q.Statuses) > 0 && !slices.Contains(q.Statuses, ev.Status) {
+			continue
+		}
+		if slices.ContainsFunc(q.Hidden, func(h Hidden) bool {
+			return (h.Type == HideByPolicy && h.Value == ev.Refs.PolicyID) || (h.Type == HideByUID && h.Value == ev.UID) || (h.Type == HideByKind && h.Value == string(ev.Kind))
+		}) {
+			continue
+		}
+		sort.Strings(m.hosts)
+		ev.Refs.HostCount = len(m.hosts)
+		ev.Refs.HostIDs = m.hosts[:min(len(m.hosts), refHostLimit)]
+		for _, id := range ev.Refs.HostIDs {
+			ev.Refs.HostNames = append(ev.Refs.HostNames, "name-"+id)
+		}
+		for g := range m.groups {
+			ev.Refs.HostGroupIDs = append(ev.Refs.HostGroupIDs, g)
+		}
+		sort.Strings(ev.Refs.HostGroupIDs)
+		ev.Title = fmt.Sprintf("Patch window: %s (%s)", policyLabel(ev.Refs.PolicyName), hostsLabel(ev.Refs.HostCount))
+		ev.Minimal = ev.Title
+		ev.Detail = "Window opens " + ev.Start.In(m.loc).Format("Mon 2 Jan 2006 15:04") + " " + m.loc.String() + "."
+		if ev.End.Sub(ev.Start) < 15*time.Minute {
+			ev.End = ev.Start.Add(15 * time.Minute)
+		}
+		out = append(out, ev)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Start.Equal(out[j].Start) {
+			return out[i].Start.Before(out[j].Start)
+		}
+		return out[i].UID < out[j].UID
+	})
+	limit := q.Limit
+	if limit <= 0 || limit > MaxEvents {
+		limit = MaxEvents
+	}
+	if len(out) <= limit {
+		return out, false
+	}
+	var upcoming, past []Event
+	for _, e := range out {
+		if e.End.Before(now) {
+			past = append(past, e)
+		} else {
+			upcoming = append(upcoming, e)
+		}
+	}
+	if len(upcoming) >= limit {
+		return upcoming[:limit], true
+	}
+	keep := append(past[len(past)-(limit-len(upcoming)):], upcoming...)
+	sort.Slice(keep, func(i, j int) bool {
+		if !keep[i].Start.Equal(keep[j].Start) {
+			return keep[i].Start.Before(keep[j].Start)
+		}
+		return keep[i].UID < keep[j].UID
+	})
+	return keep, true
+}
+
+type windowCase struct {
+	layers  []db.ListPolicyScheduleLayersRow
+	members map[string][]string
+	q       Query
+	now     time.Time
+}
+
+func randomWindowCase(rng *rand.Rand, base time.Time, uidOf func(windowCase) []string) windowCase {
+	tzs := []string{"UTC", "Europe/London", "America/New_York", "Asia/Kolkata"}
+	mins := []int{1, 5, 10, 14, 15, 16, 30, 60, 120, 600, 1440}
+	recs := []string{`"recurrence":"daily"`, `"recurrence":"weekly","weekdays":[1,3,5]`, `"recurrence":"weekly","weekdays":[4]`}
+	npol := 1 + rng.Intn(3)
+	nhost := 1 + rng.Intn(12)
+	c := windowCase{members: map[string][]string{}}
+	for i := 0; i < nhost; i++ {
+		tz := tzs[rng.Intn(len(tzs))]
+		if rng.Intn(2) == 0 {
+			tz = "UTC"
+		}
+		start := fmt.Sprintf("%02d:%02d", 9+rng.Intn(5), []int{0, 30, 45, 50, 55}[rng.Intn(5)])
+		if rng.Intn(3) == 0 {
+			start = "11:50"
+		}
+		if rng.Intn(3) == 0 {
+			start = []string{"01:30", "02:30", "00:50", "05:50", "06:55"}[rng.Intn(5)]
+		}
+		settings := fmt.Sprintf(`{"version":1,"schedule":{"trigger":"recurring",%s,"window_start":"%s","window_minutes":%d,"timezone":"%s"}}`, recs[rng.Intn(len(recs))], start, mins[rng.Intn(len(mins))], tz)
+		override := `{}`
+		if rng.Intn(4) == 0 {
+			override = fmt.Sprintf(`{"version":1,"schedule":{"window_start":"%02d:15"}}`, rng.Intn(24))
+		}
+		status := "active"
+		if rng.Intn(10) == 0 {
+			status = "pending"
+		}
+		id := fmt.Sprintf("h%02d", i)
+		c.layers = append(c.layers, db.ListPolicyScheduleLayersRow{HostID: id, HostStatus: status, PolicyID: fmt.Sprintf("p%d", rng.Intn(npol)), PolicyName: "P",
+			PolicySettings: []byte(settings), OverrideSettings: []byte(override), TargetType: "group"})
+		if rng.Intn(2) == 0 {
+			c.members[id] = []string{fmt.Sprintf("g%d", rng.Intn(3))}
+		}
+	}
+	c.now = base.Add(time.Duration(rng.Intn(240)-60) * time.Minute)
+	from := c.now.Add(-time.Duration(rng.Intn(10*24*60)) * time.Minute)
+	to := c.now.Add(time.Duration(rng.Intn(10*24*60)-5*24*60) * time.Minute)
+	if !to.After(from) {
+		to = from.Add(time.Duration(1+rng.Intn(3000)) * time.Minute)
+	}
+	c.q = Query{From: from, To: to, Limit: 1 + rng.Intn(15), Kinds: []Kind{KindPolicyWindow}}
+	switch rng.Intn(4) {
+	case 0:
+		c.q.Statuses = []Status{[]Status{StatusDone, StatusRunning, StatusScheduled}[rng.Intn(3)]}
+	case 1:
+		c.q.Statuses = []Status{StatusDone, StatusRunning}
+	}
+	if rng.Intn(3) == 0 {
+		c.q.Hidden = append(c.q.Hidden, Hidden{Type: HideByPolicy, Value: fmt.Sprintf("p%d", rng.Intn(npol))})
+	}
+	if rng.Intn(3) == 0 && uidOf != nil {
+		if uids := uidOf(c); len(uids) > 0 {
+			c.q.Hidden = append(c.q.Hidden, Hidden{Type: HideByUID, Value: uids[rng.Intn(len(uids))]})
+		}
+	}
+	if rng.Intn(4) == 0 {
+		c.q.HostGroupIDs = []string{"g1"}
+	}
+	if rng.Intn(5) == 0 {
+		c.q.PolicyIDs = []string{"p0"}
+	}
+	return c
+}
+
+var windowCaseBases = []time.Time{testNow, time.Date(2026, 3, 29, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC), time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC)}
+
+func naiveUIDs(c windowCase) []string {
+	q := c.q
+	q.Limit, q.Statuses, q.Hidden = MaxEvents, nil, nil
+	evs, _ := naivePolicyWindows(c.layers, c.members, Env{ContextHost: "ctx"}, q, c.now)
+	out := make([]string, 0, len(evs))
+	for _, e := range evs {
+		out = append(out, e.UID)
+	}
+	return out
+}
+
+func diffEvents(t *testing.T, label string, want, got []Event, wantTrunc, gotTrunc bool) bool {
+	t.Helper()
+	if (len(want) == 0 && len(got) == 0 || reflect.DeepEqual(want, got)) && wantTrunc == gotTrunc {
+		return false
+	}
+	t.Errorf("%s: truncated want %v got %v; %d vs %d events", label, wantTrunc, gotTrunc, len(want), len(got))
+	for i := 0; i < max(len(want), len(got)); i++ {
+		var a, b Event
+		if i < len(want) {
+			a = want[i]
+		}
+		if i < len(got) {
+			b = got[i]
+		}
+		if !reflect.DeepEqual(a, b) {
+			t.Logf("  [%d]\n   want %+v\n   got  %+v", i, a, b)
+		}
+	}
+	return true
+}
+
+func TestPolicyWindowsMatchNaiveReference(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	fails := 0
+	for iter := 0; iter < 20000 && fails < 3; iter++ {
+		c := randomWindowCase(rng, windowCaseBases[iter%len(windowCaseBases)], naiveUIDs)
+		env := Env{ContextHost: "ctx"}
+		want, wantTrunc := naivePolicyWindows(c.layers, c.members, env, c.q, c.now)
+		res, err := NewBuilder(&fakeSource{layers: c.layers, members: c.members}).WithClock(func() time.Time { return c.now }).Build(context.Background(), Viewer{Perms: allPerms}, env, c.q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diffEvents(t, fmt.Sprintf("iter %d now=%v q=%+v", iter, c.now, c.q), want, res.Events, wantTrunc, res.Truncated) {
+			fails++
+		}
 	}
 }

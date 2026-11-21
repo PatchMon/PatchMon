@@ -589,7 +589,9 @@ func (bd *build) windowVisible(s *windowSlot, f windowFlags) bool {
 	if len(bd.q.Hidden) == 0 {
 		return true
 	}
-	bd.windowUID(s)
+	if bd.hidesUID {
+		bd.windowUID(s)
+	}
 	return !hidden(Event{UID: s.uid, Kind: KindPolicyWindow, Refs: Refs{PolicyID: s.key.policyID}}, bd.q.Hidden)
 }
 

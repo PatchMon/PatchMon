@@ -17,8 +17,10 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/hibiken/asynq"
 )
 
 const calendarNastyHost = `db,01;edge\west`
@@ -363,5 +365,102 @@ func TestCalendarEventsAndFeedRefusedWithoutCoreModule(t *testing.T) {
 	}
 	if code, _, _ := f.fetch(path); code != http.StatusNotFound {
 		t.Errorf("feed without core = %d, want the uniform 404", code)
+	}
+}
+
+func (f *calendarFixture) fetchIfNoneMatch(path, etag string) (int, string, http.Header) {
+	f.t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Host = "cal.example.test"
+	req.Header.Set("If-None-Match", etag)
+	f.router.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String(), rec.Header()
+}
+
+func TestCalendarFeedNotModifiedUntilSomethingChanges(t *testing.T) {
+	f := newCalendarFixture(t)
+	_, path := f.create(`{"name":"Ops","filter":{"kinds":["patch_run","reboot","policy_window"]}}`)
+	code, body, hdr := f.fetch(path)
+	etag := hdr.Get("ETag")
+	if code != http.StatusOK || !strings.HasPrefix(etag, `W/"`) || !strings.Contains(body, "BEGIN:VEVENT") {
+		t.Fatalf("first fetch = %d etag %q", code, etag)
+	}
+	code, body, hdr = f.fetchIfNoneMatch(path, etag)
+	if code != http.StatusNotModified || body != "" || hdr.Get("ETag") != etag || hdr.Get("Content-Type") != "" {
+		t.Fatalf("unchanged feed = %d %q %v", code, body, hdr)
+	}
+	if code, _, _ := f.fetchIfNoneMatch(path, `W/"other", `+strings.TrimPrefix(etag, "W/")); code != http.StatusNotModified {
+		t.Errorf("a strong copy in a list = %d", code)
+	}
+	f.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at, created_at, started_at, policy_name)
+		VALUES ('run-new', 'h-cal', 'job2', 'patch_all', 'running', NOW(), NOW() - interval '10 minutes', NOW() - interval '10 minutes', 'Fresh')`)
+	code, body, hdr = f.fetchIfNoneMatch(path, etag)
+	if code != http.StatusOK || hdr.Get("ETag") == etag || !strings.Contains(body, "patch_run-run-new@") {
+		t.Fatalf("after a new patch run = %d etag %q", code, hdr.Get("ETag"))
+	}
+}
+
+type recordingEnqueuer struct {
+	mu    sync.Mutex
+	tasks []*asynq.Task
+}
+
+func (r *recordingEnqueuer) EnqueueContext(_ context.Context, task *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tasks = append(r.tasks, task)
+	return &asynq.TaskInfo{}, nil
+}
+
+func (r *recordingEnqueuer) settled(want int) []*asynq.Task {
+	deadline, quiet := time.Now().Add(2*time.Second), time.Now().Add(300*time.Millisecond)
+	for {
+		r.mu.Lock()
+		got := append([]*asynq.Task(nil), r.tasks...)
+		r.mu.Unlock()
+		if (len(got) >= want && time.Now().After(quiet)) || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestCalendarRebuildQueuedAfterWrites(t *testing.T) {
+	f := newCalendarFixture(t)
+	f.exec(`DELETE FROM calendar_changes`)
+	q := &recordingEnqueuer{}
+	n := NewCalendarRebuildNotifier(store.NewCalendarStore(&hostctx.DBResolver{Default: f.d}), q, nil)
+	write := func(method string, status int, sql string) {
+		h := n.AfterWrite(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if sql != "" {
+				f.exec(sql)
+			}
+			w.WriteHeader(status)
+		}))
+		req := httptest.NewRequest(method, "/", nil).WithContext(hostctx.WithDB(context.Background(), f.d))
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	write(http.MethodPost, http.StatusOK, "")
+	if got := q.settled(0); len(got) != 0 {
+		t.Fatalf("queued %d rebuilds with nothing changed", len(got))
+	}
+	write(http.MethodGet, http.StatusOK, `INSERT INTO policies (id, name, settings) VALUES ('p-get', 'p', '{}')`)
+	if got := q.settled(0); len(got) != 0 {
+		t.Fatalf("a GET queued a rebuild")
+	}
+	write(http.MethodPut, http.StatusOK, `UPDATE policies SET settings = '{"version":1}' WHERE id = 'p-get'`)
+	got := q.settled(1)
+	if len(got) != 1 || got[0].Type() != queue.TypeCalendarRebuild {
+		t.Fatalf("policy update queued %d tasks", len(got))
+	}
+	var p queue.CalendarRebuildPayload
+	if err := json.Unmarshal(got[0].Payload(), &p); err != nil || p.Full || p.Host != "" {
+		t.Fatalf("payload %s %v", got[0].Payload(), err)
+	}
+	f.exec(`DELETE FROM calendar_changes`)
+	write(http.MethodDelete, http.StatusBadRequest, `INSERT INTO host_group_memberships (id, host_id, host_group_id) SELECT 'm', 'h-cal', id FROM host_groups LIMIT 0`)
+	if got := q.settled(1); len(got) != 1 {
+		t.Fatalf("a failed write queued a rebuild")
 	}
 }

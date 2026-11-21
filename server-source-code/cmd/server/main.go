@@ -13,6 +13,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/calendar"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -236,6 +237,24 @@ func main() {
 	if queueClient != nil {
 		applyHosts.WithApplyQueue(queueClient)
 	}
+	calendarSettings := store.NewSettingsStore(schedDB)
+	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(ctx context.Context) (string, error) {
+		st, err := calendarSettings.GetFirst(ctx)
+		if err != nil {
+			return "", err
+		}
+		if st == nil {
+			return config.ResolveTimezone(nil, cfg), nil
+		}
+		return config.ResolveTimezone(st.Timezone, cfg), nil
+	})
+	calendarRebuild := func(ctx context.Context, _ *database.DB, full bool) error {
+		stats, err := calendarGen.Rebuild(ctx, full)
+		if err == nil && !stats.Skipped {
+			slog.Debug("calendar rebuild", "context", hostctx.TenantHostKey(ctx), "full", stats.Full, "sets", stats.Sets, "windows", stats.Windows, "reports", stats.Reports)
+		}
+		return err
+	}
 	queueMux := queue.Mux(queue.MuxOpts{
 		Registry:                     registry,
 		DB:                           db,
@@ -254,6 +273,7 @@ func main() {
 		LicenseRefresh:               licSvc.RefreshIfDue,
 		PolicySweep:                  policySweep,
 		PendingApply:                 applyHosts.RunPendingApply,
+		CalendarRebuild:              calendarRebuild,
 		RebootsEnabled:               rebootsCheck,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)

@@ -53,9 +53,19 @@ type Result struct {
 	Truncated      bool    `json:"truncated"`
 }
 
+type Materialised interface {
+	BuildState(ctx context.Context) (*store.CalendarBuildState, error)
+	WindowSetIDs(ctx context.Context, policyIDs, hiddenPolicies, groupIDs []string) ([]string, error)
+	WindowRows(ctx context.Context, p store.CalendarWindowScan) ([]store.CalendarWindowOccurrence, error)
+	WindowSets(ctx context.Context, ids, groupIDs []string) (map[string]store.CalendarWindowSet, error)
+	ReportOccurrences(ctx context.Context, r store.CalendarRange, perReport int32) ([]db.CalendarReportOccurrencesRow, error)
+	ReportCoverageShort(ctx context.Context, to time.Time) (bool, error)
+}
+
 type Builder struct {
-	src Source
-	now func() time.Time
+	src     Source
+	now     func() time.Time
+	rebuild func(context.Context)
 }
 
 func NewBuilder(src Source) *Builder {
@@ -67,6 +77,17 @@ func (b *Builder) WithClock(now func() time.Time) *Builder {
 	return b
 }
 
+func (b *Builder) WithRebuildRequest(fn func(context.Context)) *Builder {
+	b.rebuild = fn
+	return b
+}
+
+func (b *Builder) requestRebuild(ctx context.Context) {
+	if b.rebuild != nil {
+		b.rebuild(ctx)
+	}
+}
+
 type build struct {
 	ctx       context.Context
 	src       Source
@@ -76,6 +97,9 @@ type build struct {
 	now       time.Time
 	truncated bool
 	events    []Event
+	hidesUID  bool
+	mat       Materialised
+	state     *store.CalendarBuildState
 }
 
 func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result, error) {
@@ -95,14 +119,22 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 	}
 	now := b.now().UTC()
 	bd := &build{ctx: ctx, src: b.src, env: env, q: q, now: now,
-		rng: store.CalendarRange{From: q.From.UTC(), To: q.To.UTC(), Now: now, PolicyIDs: nilIfEmpty(q.PolicyIDs), GroupIDs: nilIfEmpty(q.HostGroupIDs), MaxRows: int32(q.Limit + 1)}}
+		rng:      store.CalendarRange{From: q.From.UTC(), To: q.To.UTC(), Now: now, PolicyIDs: nilIfEmpty(q.PolicyIDs), GroupIDs: nilIfEmpty(q.HostGroupIDs), MaxRows: int32(q.Limit + 1)},
+		hidesUID: slices.ContainsFunc(q.Hidden, func(h Hidden) bool { return h.Type == HideByUID })}
+	if err := b.useMaterialised(ctx, bd, kinds); err != nil {
+		return res, err
+	}
+	windows, reports := bd.policyWindows, bd.scheduledReports
+	if bd.mat != nil {
+		windows, reports = bd.policyWindowsMaterialised, bd.scheduledReportsMaterialised
+	}
 	steps := map[Kind]func() error{
-		KindPolicyWindow:     bd.policyWindows,
+		KindPolicyWindow:     windows,
 		KindPatchRun:         bd.patchRuns,
 		KindApprovalDeadline: bd.approvalDeadlines,
 		KindReboot:           bd.reboots,
 		KindRolloutRing:      bd.rolloutRings,
-		KindScheduledReport:  bd.scheduledReports,
+		KindScheduledReport:  reports,
 		KindServerJob:        bd.serverJobs,
 		KindAlert:            bd.alerts,
 	}

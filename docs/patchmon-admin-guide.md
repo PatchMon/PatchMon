@@ -6092,6 +6092,7 @@ You only see the types your role allows, using the same permission as each type'
 - A short event that runs past midnight, such as a policy window from 23:00 to 01:00, is shown on the day it starts in the month and list views. The week and day views show it running across midnight.
 - The view and date are kept in the address, so a bookmark or a shared link opens the same place.
 - If a period has more events than the calendar can show at once, a note says so. Narrow the filters or pick a shorter view to see the rest.
+- Policy windows and scheduled report runs are worked out ahead of time. After you change a policy, an override, a host group or a scheduled report, the calendar shows the change within a few seconds.
 
 Click an event to see its type, status, time, policy, host count and, where PatchMon has them, the host names. **Open in PatchMon** goes to the patch run, policy or report it belongs to. Press **Esc** or click elsewhere to close it.
 
@@ -6122,7 +6123,7 @@ Then add it to your calendar app:
 - **Outlook or Microsoft 365**: **Add calendar**, then **Subscribe from web**, and paste the URL.
 - **Apple Calendar**: **File**, then **New Calendar Subscription**, and paste the URL.
 
-Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. A feed follows your account: if your account is disabled, or your role loses access to a type of event, the feed stops showing it on the next fetch.
+Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account: if your account is disabled, or your role loses access to a type of event, the feed stops showing it on the next fetch.
 
 ### Managing feeds
 

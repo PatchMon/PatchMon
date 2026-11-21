@@ -100,33 +100,40 @@ func windowStart(s ScheduleSettings) (int, int, int, error) {
 }
 
 func WindowOccurrences(s ScheduleSettings, from, to time.Time, loc *time.Location, limit int) []time.Time {
-	if s.Trigger != "recurring" || s.Recurrence == nil || !from.Before(to) || limit <= 0 {
+	if limit <= 0 {
 		return nil
+	}
+	var out []time.Time
+	EachWindowOccurrence(s, from, to, loc, func(at time.Time) bool {
+		out = append(out, at)
+		return len(out) < limit
+	})
+	return out
+}
+
+func EachWindowOccurrence(s ScheduleSettings, from, to time.Time, loc *time.Location, fn func(time.Time) bool) {
+	if s.Trigger != "recurring" || s.Recurrence == nil || !from.Before(to) {
+		return
 	}
 	if loc == nil {
 		loc = time.UTC
 	}
 	hh, mm, ss, err := windowStart(s)
 	if err != nil {
-		return nil
+		return
 	}
 	length := WindowLength(s)
 	first := from.Add(-length).In(loc)
 	last := to.In(loc)
-	var out []time.Time
 	for day := time.Date(first.Year(), first.Month(), first.Day()-1, 12, 0, 0, 0, loc); !day.After(last.AddDate(0, 0, 1)); day = time.Date(day.Year(), day.Month(), day.Day()+1, 12, 0, 0, 0, loc) {
 		if !runsOn(s, day) {
 			continue
 		}
 		at := laterOccurrence(wallTime(day, hh, mm, ss, loc))
-		if at.Before(to) && at.Add(length).After(from) {
-			out = append(out, at.UTC())
-			if len(out) >= limit {
-				break
-			}
+		if at.Before(to) && at.Add(length).After(from) && !fn(at.UTC()) {
+			return
 		}
 	}
-	return out
 }
 
 // wallTime is hh:mm:ss on day in loc. A time skipped by a spring-forward change moves forward by the gap

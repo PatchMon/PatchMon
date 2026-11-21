@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -60,6 +59,17 @@ type CalendarHandler struct {
 	cfg         *config.Config
 	log         *slog.Logger
 	now         func() time.Time
+}
+
+func (h *CalendarHandler) WithRebuild(n *CalendarRebuildNotifier) *CalendarHandler {
+	if n != nil {
+		h.builder.WithRebuildRequest(func(ctx context.Context) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			n.Request(ctx)
+		})
+	}
+	return h
 }
 
 func NewCalendarHandler(cs *store.CalendarStore, users *store.UsersStore, permissions *store.PermissionsStore, settings *store.SettingsStore,
@@ -635,13 +645,9 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to build calendar")
 		return
 	}
-	var buf bytes.Buffer
-	if err := calendar.WriteICS(&buf, res.Events, calendar.ICSOptions{Name: feed.Name, Detail: calendar.EffectiveDetail(feed.DetailLevel, s.CalendarFeedMaxDetail),
-		BaseURL: middleware.EffectiveOrigin(r, requestHost(r)), Now: now}); err != nil {
-		h.log.Error("calendar feed: serialise failed", "feed_id", feed.ID, "error", err)
-		Error(w, http.StatusInternalServerError, "Failed to build calendar")
-		return
-	}
+	opts := calendar.ICSOptions{Name: feed.Name, Detail: calendar.EffectiveDetail(feed.DetailLevel, s.CalendarFeedMaxDetail),
+		BaseURL: middleware.EffectiveOrigin(r, requestHost(r)), Now: now}
+	etag := calendar.FeedETag(res.Events, opts)
 	ua := truncateForLog(strings.ToValidUTF8(r.UserAgent(), ""), feedUserAgentMax)
 	var uaPtr *string
 	if ua != "" {
@@ -653,11 +659,32 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 	for _, k := range []string{"Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Allow-Credentials", "Vary"} {
 		w.Header().Del(k)
 	}
-	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("ETag", etag)
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	if err := calendar.WriteICS(w, res.Events, opts); err != nil {
+		h.log.Warn("calendar feed: write failed", "feed_id", feed.ID, "error", err)
+	}
+}
+
+func etagMatches(header, etag string) bool {
+	if header == "" {
+		return false
+	}
+	want := strings.TrimPrefix(etag, "W/")
+	for _, t := range strings.Split(header, ",") {
+		t = strings.TrimSpace(t)
+		if t == "*" || strings.TrimPrefix(t, "W/") == want {
+			return true
+		}
+	}
+	return false
 }
 
 func requestHost(r *http.Request) string {

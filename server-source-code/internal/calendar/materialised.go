@@ -1,0 +1,262 @@
+package calendar
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+func (b *Builder) useMaterialised(ctx context.Context, bd *build, kinds []Kind) error {
+	m, ok := b.src.(Materialised)
+	if !ok || !slices.ContainsFunc(kinds, func(k Kind) bool { return k == KindPolicyWindow || k == KindScheduledReport }) {
+		return nil
+	}
+	st, err := m.BuildState(ctx)
+	if err != nil {
+		return fmt.Errorf("calendar state: %w", err)
+	}
+	if st == nil || st.OrgTimezone != bd.env.OrgTimezone {
+		b.requestRebuild(ctx)
+		return nil
+	}
+	if st.Pending {
+		b.requestRebuild(ctx)
+	}
+	if !bd.rng.From.Before(st.BuiltFrom) && !bd.rng.To.After(st.BuiltThrough) {
+		bd.mat, bd.state = m, st
+	}
+	return nil
+}
+
+type windowGroupRows struct {
+	policyID   string
+	start      time.Time
+	until, end time.Time
+	sets       []string
+}
+
+func (bd *build) windowStatus(start, until time.Time) Status {
+	switch {
+	case bd.now.Before(start):
+		return StatusScheduled
+	case bd.now.Before(until):
+		return StatusRunning
+	}
+	return StatusDone
+}
+
+func (bd *build) scanWindows(desc bool, low, high time.Time, setIDs []string, hiddenUIDs map[string]bool, want int) ([]windowGroupRows, error) {
+	var out []windowGroupRows
+	if want <= 0 || !low.Before(high) {
+		return out, nil
+	}
+	scan := store.CalendarWindowScan{Low: low, High: high, From: bd.rng.From, SetIDs: setIDs, Desc: desc, MaxRows: 256}
+	if desc {
+		scan.AfterStart = high
+	}
+	var cur *windowGroupRows
+	flush := func() bool {
+		if cur == nil {
+			return false
+		}
+		g := cur
+		cur = nil
+		if g.end.Before(bd.now) != desc {
+			return false
+		}
+		if len(bd.q.Statuses) > 0 && !slices.Contains(bd.q.Statuses, bd.windowStatus(g.start, g.until)) {
+			return false
+		}
+		if len(hiddenUIDs) > 0 && hiddenUIDs[string(KindPolicyWindow)+"-"+g.policyID+"-"+strconv.FormatInt(g.start.Unix(), 10)] {
+			return false
+		}
+		out = append(out, *g)
+		return len(out) >= want
+	}
+	for {
+		rows, err := bd.mat.WindowRows(bd.ctx, scan)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if cur != nil && (r.PolicyID != cur.policyID || !r.Start.Equal(cur.start)) && flush() {
+				return out, nil
+			}
+			if cur == nil {
+				cur = &windowGroupRows{policyID: r.PolicyID, start: r.Start, until: r.ActiveUntil, end: r.End}
+			}
+			cur.until, cur.end = maxTime(cur.until, r.ActiveUntil), maxTime(cur.end, r.End)
+			cur.sets = append(cur.sets, r.SetID)
+		}
+		if len(rows) < int(scan.MaxRows) {
+			flush()
+			return out, nil
+		}
+		last := rows[len(rows)-1]
+		scan.AfterStart, scan.AfterPolicy, scan.AfterSet = last.Start, last.PolicyID, last.SetID
+		scan.MaxRows = min(scan.MaxRows*2, 4096)
+	}
+}
+
+func (bd *build) policyWindowsMaterialised() error {
+	limit := bd.q.Limit
+	var hiddenPolicies []string
+	hiddenUIDs := map[string]bool{}
+	suffix := "@" + bd.env.ContextHost
+	for _, h := range bd.q.Hidden {
+		switch h.Type {
+		case HideByPolicy:
+			if h.Value != "" {
+				hiddenPolicies = append(hiddenPolicies, h.Value)
+			}
+		case HideByUID:
+			if base, ok := strings.CutSuffix(h.Value, suffix); ok {
+				hiddenUIDs[base] = true
+			}
+		}
+	}
+	var setIDs []string
+	if len(bd.rng.PolicyIDs) > 0 || len(bd.rng.GroupIDs) > 0 || len(hiddenPolicies) > 0 {
+		ids, err := bd.mat.WindowSetIDs(bd.ctx, bd.rng.PolicyIDs, hiddenPolicies, bd.rng.GroupIDs)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		setIDs = ids
+	}
+	wants := func(s Status) bool { return len(bd.q.Statuses) == 0 || slices.Contains(bd.q.Statuses, s) }
+	scanFrom := bd.rng.From.Add(-bd.state.MaxWindow - time.Second)
+	low := maxTime(scanFrom, bd.now.Add(-max(bd.state.MaxWindow, minDuration)-time.Second))
+	high := bd.rng.To
+	if !wants(StatusScheduled) {
+		high = minTime(high, bd.now.Add(time.Millisecond))
+	}
+	groups, err := bd.scanWindows(false, low, high, setIDs, hiddenUIDs, limit+1)
+	if err != nil {
+		return err
+	}
+	full := len(groups) > limit
+	if full {
+		groups, bd.truncated = groups[:limit], true
+	}
+	if rest := limit - len(groups); !full && wants(StatusDone) {
+		past, err := bd.scanWindows(true, scanFrom, minTime(bd.rng.To, bd.now.Add(time.Millisecond)), setIDs, hiddenUIDs, rest+1)
+		if err != nil {
+			return err
+		}
+		if len(past) > rest {
+			past, bd.truncated = past[:rest], true
+		}
+		groups = append(groups, past...)
+	}
+	var ids []string
+	seen := map[string]bool{}
+	for _, g := range groups {
+		for _, id := range g.sets {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	sets, err := bd.mat.WindowSets(bd.ctx, ids, bd.rng.GroupIDs)
+	if err != nil {
+		return err
+	}
+	locs := map[string]*time.Location{}
+	for _, g := range groups {
+		sort.Slice(g.sets, func(i, j int) bool {
+			a, b := sets[g.sets[i]], sets[g.sets[j]]
+			if a.FirstHostID != b.FirstHostID {
+				return a.FirstHostID < b.FirstHostID
+			}
+			return g.sets[i] < g.sets[j]
+		})
+		first := sets[g.sets[0]]
+		loc := locs[first.Timezone]
+		if loc == nil {
+			if loc, err = time.LoadLocation(first.Timezone); err != nil {
+				loc = time.UTC
+			}
+			locs[first.Timezone] = loc
+		}
+		ev := Event{UID: bd.uid(string(KindPolicyWindow), g.policyID, strconv.FormatInt(g.start.Unix(), 10)), Kind: KindPolicyWindow,
+			Start: g.start, End: g.until, Link: "/policies/" + g.policyID, Refs: Refs{PolicyID: g.policyID, PolicyName: first.PolicyName},
+			Detail: "Window opens " + g.start.In(loc).Format("Mon 2 Jan 2006 15:04") + " " + loc.String() + ".", Status: bd.windowStatus(g.start, g.until)}
+		groupIDs := map[string]bool{}
+		for _, id := range g.sets {
+			s := sets[id]
+			ev.Refs.HostCount += s.HostCount
+			for _, h := range s.HostIDs {
+				if len(ev.Refs.HostIDs) < refHostLimit {
+					ev.Refs.HostIDs = append(ev.Refs.HostIDs, h)
+				}
+			}
+			for _, gid := range s.GroupIDs {
+				groupIDs[gid] = true
+			}
+		}
+		for gid := range groupIDs {
+			ev.Refs.HostGroupIDs = append(ev.Refs.HostGroupIDs, gid)
+		}
+		sort.Strings(ev.Refs.HostGroupIDs)
+		sort.Strings(ev.Refs.HostIDs)
+		ev.Title = fmt.Sprintf("Patch window: %s (%s)", policyLabel(first.PolicyName), hostsLabel(ev.Refs.HostCount))
+		bd.add(ev)
+	}
+	return nil
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (bd *build) scheduledReportsMaterialised() error {
+	short, err := bd.mat.ReportCoverageShort(bd.ctx, bd.rng.To)
+	if err != nil {
+		return err
+	}
+	if short {
+		return bd.scheduledReports()
+	}
+	rows, err := bd.src.ScheduledReports(bd.ctx, bd.rng)
+	if err != nil {
+		return err
+	}
+	bd.noteRows(len(rows))
+	for _, r := range rows {
+		if last := ts(r.LastRunAt); r.LastRunAt.Valid && !last.Before(bd.rng.From) && last.Before(bd.rng.To) {
+			bd.add(Event{UID: bd.uid(string(KindScheduledReport), r.ID, strconv.FormatInt(last.Unix(), 10)), Kind: KindScheduledReport,
+				Title: "Scheduled report: " + r.Name, Start: last, End: last.Add(minDuration), Status: StatusDone, Link: "/reporting", Updated: ts(r.UpdatedAt)})
+		}
+	}
+	occ, err := bd.mat.ReportOccurrences(bd.ctx, bd.rng, maxReportRepeats+1)
+	if err != nil {
+		return err
+	}
+	bd.noteRows(len(occ))
+	for i, r := range occ {
+		if i == int(bd.rng.MaxRows)-1 {
+			break
+		}
+		if r.Rn > maxReportRepeats {
+			bd.truncated = true
+			continue
+		}
+		at := ts(r.StartsAt)
+		bd.add(Event{UID: bd.uid(string(KindScheduledReport), r.ID, strconv.FormatInt(at.Unix(), 10)), Kind: KindScheduledReport,
+			Title: "Scheduled report: " + r.Name, Start: at, End: at.Add(minDuration), Status: StatusScheduled, Link: "/reporting", Updated: ts(r.UpdatedAt)})
+	}
+	return nil
+}

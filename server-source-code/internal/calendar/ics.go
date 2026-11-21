@@ -1,8 +1,13 @@
 package calendar
 
 import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -136,9 +141,15 @@ func WriteICS(w io.Writer, events []Event, o ICSOptions) error {
 	cal.SetXWRCalName(oneLine(o.Name))
 	cal.SetRefreshInterval("PT1H")
 	cal.SetXPublishedTTL("PT1H")
+	head := cal.Serialize(ics.WithNewLineWindows)
+	bw := bufio.NewWriterSize(w, 32<<10)
+	if _, err := io.WriteString(bw, strings.TrimSuffix(head, icsEnd)); err != nil {
+		return err
+	}
+	cfg := &ics.SerializationConfiguration{MaxLength: 75, PropertyMaxLength: 75, NewLine: string(ics.WithNewLineWindows)}
 	now := o.Now.UTC()
 	for _, e := range events {
-		ev := cal.AddEvent(oneLine(e.UID))
+		ev := ics.NewEvent(oneLine(e.UID))
 		ev.SetDtStampTime(now)
 		if !e.Updated.IsZero() {
 			ev.SetLastModifiedAt(e.Updated)
@@ -157,6 +168,50 @@ func WriteICS(w io.Writer, events []Event, o ICSOptions) error {
 		if o.BaseURL != "" && e.Link != "" {
 			ev.SetURL(o.BaseURL + e.Link)
 		}
+		if err := ev.SerializeTo(bw, cfg); err != nil {
+			return err
+		}
 	}
-	return cal.SerializeTo(w, ics.WithNewLineWindows)
+	if _, err := io.WriteString(bw, icsEnd); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+const icsEnd = "END:VCALENDAR\r\n"
+
+func FeedETag(events []Event, o ICSOptions) string {
+	h := sha256.New()
+	field := func(s string) {
+		_, _ = io.WriteString(h, s)
+		_, _ = h.Write([]byte{0})
+	}
+	stamp := func(t time.Time) {
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], uint64(t.UnixNano()))
+		_, _ = h.Write(b[:])
+	}
+	field(o.Name)
+	field(o.Detail)
+	field(o.BaseURL)
+	for _, e := range events {
+		field(e.UID)
+		field(string(e.Kind))
+		field(string(e.Status))
+		field(e.Title)
+		field(e.Minimal)
+		field(e.Detail)
+		field(e.Notes)
+		field(e.Link)
+		field(e.Refs.PolicyName)
+		field(strconv.Itoa(e.Refs.HostCount))
+		for _, n := range e.Refs.HostNames {
+			field(n)
+		}
+		field(strconv.FormatBool(e.AllDay))
+		stamp(e.Start)
+		stamp(e.End)
+		stamp(e.Updated)
+	}
+	return `W/"` + hex.EncodeToString(h.Sum(nil)[:16]) + `"`
 }

@@ -1563,3 +1563,59 @@ CREATE TABLE IF NOT EXISTS calendar_feeds (
 );
 
 CREATE INDEX IF NOT EXISTS calendar_feeds_user_id ON calendar_feeds (user_id);
+
+CREATE TABLE IF NOT EXISTS calendar_window_sets (
+    id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    policy_name TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    first_host_id TEXT NOT NULL,
+    host_count INTEGER NOT NULL,
+    host_ids TEXT[] NOT NULL DEFAULT '{}',
+    group_ids TEXT[] NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS calendar_window_sets_policy ON calendar_window_sets (policy_id);
+
+CREATE TABLE IF NOT EXISTS calendar_window_set_hosts (
+    set_id TEXT NOT NULL REFERENCES calendar_window_sets(id) ON DELETE CASCADE,
+    host_id TEXT NOT NULL,
+    PRIMARY KEY (set_id, host_id)
+);
+
+CREATE INDEX IF NOT EXISTS calendar_window_set_hosts_host ON calendar_window_set_hosts (host_id);
+
+CREATE TABLE IF NOT EXISTS calendar_occurrences (
+    kind TEXT NOT NULL CHECK (kind IN ('policy_window', 'scheduled_report')),
+    source_id TEXT COLLATE "C" NOT NULL,
+    set_id TEXT COLLATE "C" NOT NULL DEFAULT '',
+    starts_at TIMESTAMP(3) NOT NULL,
+    active_until TIMESTAMP(3) NOT NULL,
+    ends_at TIMESTAMP(3) NOT NULL,
+    capped BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (kind, source_id, set_id, starts_at)
+);
+
+CREATE INDEX IF NOT EXISTS calendar_occurrences_kind_start ON calendar_occurrences (kind, starts_at, source_id, set_id);
+
+CREATE TABLE IF NOT EXISTS calendar_build_state (
+    id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
+    built_from TIMESTAMP(3) NOT NULL,
+    built_through TIMESTAMP(3) NOT NULL,
+    max_window_minutes INTEGER NOT NULL DEFAULT 0,
+    org_timezone TEXT NOT NULL,
+    version BIGINT NOT NULL DEFAULT 1,
+    last_full_build_at TIMESTAMP(3) NOT NULL,
+    updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS calendar_changes (
+    id BIGSERIAL PRIMARY KEY,
+    scope TEXT NOT NULL CHECK (scope IN ('windows', 'policy', 'report')),
+    source_id TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS job_history_created_at ON job_history (created_at);
+CREATE INDEX IF NOT EXISTS host_reboots_created_at ON host_reboots (created_at);
+CREATE INDEX IF NOT EXISTS patch_runs_dispatch_deadline ON patch_runs (dispatch_deadline) WHERE dispatch_deadline IS NOT NULL AND NOT dry_run;

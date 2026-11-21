@@ -111,13 +111,21 @@ type Querier interface {
 	BulkUpsertPackages(ctx context.Context, payload []byte) ([]BulkUpsertPackagesRow, error)
 	CalendarAlerts(ctx context.Context, arg CalendarAlertsParams) ([]CalendarAlertsRow, error)
 	CalendarApprovalDeadlineGroups(ctx context.Context, arg CalendarApprovalDeadlineGroupsParams) ([]CalendarApprovalDeadlineGroupsRow, error)
+	CalendarHasChanges(ctx context.Context) (bool, error)
 	CalendarHostGroupMemberships(ctx context.Context) ([]CalendarHostGroupMembershipsRow, error)
 	CalendarHostNames(ctx context.Context, ids []string) ([]CalendarHostNamesRow, error)
 	CalendarJobHistoryGroups(ctx context.Context, arg CalendarJobHistoryGroupsParams) ([]CalendarJobHistoryGroupsRow, error)
 	CalendarPatchRunGroups(ctx context.Context, arg CalendarPatchRunGroupsParams) ([]CalendarPatchRunGroupsRow, error)
 	CalendarRebootGroups(ctx context.Context, arg CalendarRebootGroupsParams) ([]CalendarRebootGroupsRow, error)
+	CalendarReportCoverageShort(ctx context.Context, toAt pgtype.Timestamp) (bool, error)
+	CalendarReportOccurrences(ctx context.Context, arg CalendarReportOccurrencesParams) ([]CalendarReportOccurrencesRow, error)
 	CalendarRolloutRings(ctx context.Context, arg CalendarRolloutRingsParams) ([]CalendarRolloutRingsRow, error)
 	CalendarScheduledReports(ctx context.Context, arg CalendarScheduledReportsParams) ([]CalendarScheduledReportsRow, error)
+	CalendarWindowRowsAsc(ctx context.Context, arg CalendarWindowRowsAscParams) ([]CalendarWindowRowsAscRow, error)
+	CalendarWindowRowsDesc(ctx context.Context, arg CalendarWindowRowsDescParams) ([]CalendarWindowRowsDescRow, error)
+	CalendarWindowSetIDs(ctx context.Context, arg CalendarWindowSetIDsParams) ([]string, error)
+	CalendarWindowSets(ctx context.Context, setIds []string) ([]CalendarWindowSetsRow, error)
+	CalendarWindowSetsInGroups(ctx context.Context, arg CalendarWindowSetsInGroupsParams) ([]CalendarWindowSetsInGroupsRow, error)
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
@@ -260,8 +268,12 @@ type Querier interface {
 	DeleteAlert(ctx context.Context, id string) error
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
+	DeleteCalendarChanges(ctx context.Context) error
 	DeleteCalendarFeedAny(ctx context.Context, id string) (string, error)
 	DeleteCalendarFeedOwned(ctx context.Context, arg DeleteCalendarFeedOwnedParams) (int64, error)
+	DeleteCalendarReportOccurrences(ctx context.Context, reportID *string) error
+	DeleteCalendarWindowOccurrences(ctx context.Context, policyID *string) error
+	DeleteCalendarWindowSets(ctx context.Context, policyID *string) error
 	DeleteComplianceResultsByScan(ctx context.Context, scanID string) error
 	DeleteContainer(ctx context.Context, id string) error
 	DeleteContainersByIDs(ctx context.Context, dollar_1 []string) error
@@ -357,6 +369,7 @@ type Querier interface {
 	GetAutoEnrollmentTokenByID(ctx context.Context, id string) (GetAutoEnrollmentTokenByIDRow, error)
 	GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey string) (AutoEnrollmentToken, error)
 	GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (AutoEnrollmentToken, error)
+	GetCalendarBuildState(ctx context.Context) (GetCalendarBuildStateRow, error)
 	GetCalendarFeedForAuth(ctx context.Context, id string) (GetCalendarFeedForAuthRow, error)
 	GetCalendarFeedOwned(ctx context.Context, arg GetCalendarFeedOwnedParams) (GetCalendarFeedOwnedRow, error)
 	GetCategories(ctx context.Context) ([]*string, error)
@@ -689,7 +702,9 @@ type Querier interface {
 	ListAllHostIDs(ctx context.Context) ([]string, error)
 	ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error)
 	ListAutoEnrollmentTokens(ctx context.Context) ([]ListAutoEnrollmentTokensRow, error)
+	ListCalendarChangeScopes(ctx context.Context) ([]ListCalendarChangeScopesRow, error)
 	ListCalendarFeedsByUser(ctx context.Context, userID string) ([]ListCalendarFeedsByUserRow, error)
+	ListCalendarReportSchedules(ctx context.Context, reportID *string) ([]ListCalendarReportSchedulesRow, error)
 	ListComplianceProfiles(ctx context.Context) ([]ComplianceProfile, error)
 	ListComplianceResultsByScan(ctx context.Context, arg ListComplianceResultsByScanParams) ([]ListComplianceResultsByScanRow, error)
 	ListComplianceRulesByProfile(ctx context.Context, profileID string) ([]ComplianceRule, error)
@@ -926,6 +941,7 @@ type Querier interface {
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
+	SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBuildStateParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
 	SetHostAgentPermissions(ctx context.Context, arg SetHostAgentPermissionsParams) error

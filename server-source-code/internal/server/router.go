@@ -322,7 +322,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	searchStore := store.NewSearchStore(dbProvider)
 	searchHandler := handler.NewSearchHandler(searchStore, permissionsStore)
 	communityHandler := handler.NewCommunityHandler(cfg)
-	calendarHandler := handler.NewCalendarHandler(store.NewCalendarStore(dbProvider), usersStore, permissionsStore, settingsStore, auditLogsStore, lic, cfg, log)
+	calendarStore := store.NewCalendarStore(dbProvider)
+	var calendarRebuild *handler.CalendarRebuildNotifier
+	if queueClient != nil {
+		calendarRebuild = handler.NewCalendarRebuildNotifier(calendarStore, queueClient, log)
+	}
+	calendarHandler := handler.NewCalendarHandler(calendarStore, usersStore, permissionsStore, settingsStore, auditLogsStore, lic, cfg, log).WithRebuild(calendarRebuild)
 
 	r.Get("/health", healthHandler(db, rdb))
 
@@ -411,7 +416,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/patching/runs/{id}/items", patchingHandler.ServePatchItems)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/hosts/reboots/{rebootId}/status", hostRebootsHandler.AgentStatus)
 		// Auto-enrollment (public, token in headers for enroll, query params for script)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), calendarRebuild.AfterWrite).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/auto-enrollment/script", autoEnrollmentHandler.ServeScript)
 		// Feed secret in the path: inside context resolution, outside session auth. Do not move under the auth group.
 		r.With(
@@ -476,6 +481,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		// Scoped API (Basic Auth with auto_enrollment_tokens, integration_type "api")
 		r.Route("/api", func(r chi.Router) {
 			r.Use(middleware.ApiAuth(autoEnrollmentStore, log))
+			r.Use(calendarRebuild.AfterWrite)
 			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts", apiHostsHandler.ListHosts)
 			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/stats", apiHostsHandler.GetHostStats)
 			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/info", apiHostsHandler.GetHostInfo)
@@ -500,6 +506,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 			r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+			r.Use(calendarRebuild.AfterWrite)
 			// Swagger UI - JWT protected, documents integration API endpoints only
 			r.Get("/api-docs", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)

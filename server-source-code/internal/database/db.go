@@ -171,6 +171,19 @@ func (d *DB) BeginLong(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
+// BeginRepeatableRead starts a REPEATABLE READ transaction, so every read in it sees one snapshot.
+func (d *DB) BeginRepeatableRead(ctx context.Context, statementTimeout time.Duration) (pgx.Tx, error) {
+	tx, err := d.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = "+strconv.FormatInt(statementTimeout.Milliseconds(), 10)); err != nil {
+		_ = tx.Rollback(ctx)
+		return d.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	}
+	return tx, nil
+}
+
 // Raw executes a raw query using the pgx pool (for information_schema, etc).
 func (d *DB) Raw(ctx context.Context, query string, args ...interface{}) (pgx.Rows, error) {
 	return d.pool.Query(ctx, query, args...)
