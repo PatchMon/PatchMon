@@ -1,6 +1,7 @@
 package calendar
 
 import (
+	"container/heap"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -232,6 +233,9 @@ func (bd *build) scheduledReports() error {
 		if start := maxTime(from, bd.now); sched != nil && next.Before(start) {
 			next = sched.Next(start.Add(-time.Second).In(loc)).UTC()
 		}
+		if sched == nil && next.Before(bd.now) {
+			continue
+		}
 		emitted := 0
 		for next.Before(to) {
 			if !next.Before(from) && !next.Equal(last) {
@@ -442,9 +446,29 @@ func (bd *build) policyWindows() error {
 		}
 		g.hosts = append(g.hosts, row.HostID)
 	}
-	merged := map[windowKey]*Event{}
-	var keys []windowKey
-	hostGroups := map[windowKey]map[string]bool{}
+	straddling := map[windowKey]windowFlags{}
+	for _, k := range order {
+		g := groups[k]
+		length := policy.WindowLength(g.sched)
+		span := max(length, minDuration)
+		for _, at := range policy.WindowOccurrences(g.sched, bd.now.Add(-span-time.Second), bd.now.Add(time.Second), g.loc, maxOccurrences) {
+			if at.After(bd.now) || !at.Before(bd.rng.To) || !at.Add(length).After(bd.rng.From) {
+				continue
+			}
+			var f windowFlags
+			if !at.Add(span).Before(bd.now) {
+				f |= windowCurrent
+			}
+			if bd.now.Before(at.Add(length)) {
+				f |= windowRunning
+			}
+			if f != 0 {
+				straddling[windowKey{g.policyID, at.Unix()}] |= f
+			}
+		}
+	}
+	kept := map[windowKey]*windowSlot{}
+	h := make(windowHeap, 0, bd.q.Limit)
 	for _, k := range order {
 		g := groups[k]
 		length := policy.WindowLength(g.sched)
@@ -455,32 +479,48 @@ func (bd *build) policyWindows() error {
 		}
 		for _, at := range occurrences {
 			wk := windowKey{g.policyID, at.Unix()}
-			ev := merged[wk]
-			if ev == nil {
-				ev = &Event{UID: bd.uid(string(KindPolicyWindow), g.policyID, strconv.FormatInt(at.Unix(), 10)), Kind: KindPolicyWindow,
-					Start: at, End: at.Add(length), Link: "/policies/" + g.policyID,
-					Refs:   Refs{PolicyID: g.policyID, PolicyName: g.name},
-					Detail: "Window opens " + at.In(g.loc).Format("Mon 2 Jan 2006 15:04") + " " + g.loc.String() + "."}
-				merged[wk] = ev
-				keys = append(keys, wk)
-				hostGroups[wk] = map[string]bool{}
-			}
-			if end := at.Add(length); end.After(ev.End) {
-				ev.End = end
-			}
-			ev.Refs.HostCount += len(g.hosts)
-			for _, h := range g.hosts {
-				if len(ev.Refs.HostIDs) < refHostLimit {
-					ev.Refs.HostIDs = append(ev.Refs.HostIDs, h)
+			s := kept[wk]
+			if s == nil {
+				c := windowSlot{key: wk, start: at, current: !at.Before(bd.now) || straddling[wk]&windowCurrent != 0}
+				if !bd.windowVisible(&c, straddling[wk]) {
+					continue
 				}
-				for _, gid := range members[h] {
-					hostGroups[wk][gid] = true
+				if len(h) == bd.q.Limit {
+					bd.truncated = true
+					if c.current == h[0].current && c.key.start == h[0].key.start {
+						bd.windowUID(&c)
+					}
+					if !c.before(h[0]) {
+						continue
+					}
+					delete(kept, heap.Pop(&h).(*windowSlot).key)
+				}
+				bd.windowUID(&c)
+				c.name, c.loc, c.end, c.groups = g.name, g.loc, at, map[string]bool{}
+				s = new(windowSlot)
+				*s = c
+				kept[wk] = s
+				heap.Push(&h, s)
+			}
+			if end := at.Add(length); end.After(s.end) {
+				s.end = end
+			}
+			s.hosts += len(g.hosts)
+			for _, hid := range g.hosts {
+				if len(s.hostIDs) < refHostLimit {
+					s.hostIDs = append(s.hostIDs, hid)
+				}
+				for _, gid := range members[hid] {
+					s.groups[gid] = true
 				}
 			}
 		}
 	}
-	for _, wk := range keys {
-		ev := merged[wk]
+	for _, s := range h {
+		ev := Event{UID: s.uid, Kind: KindPolicyWindow, Start: s.start, End: s.end, Link: "/policies/" + s.key.policyID,
+			Title:  fmt.Sprintf("Patch window: %s (%s)", policyLabel(s.name), hostsLabel(s.hosts)),
+			Refs:   Refs{PolicyID: s.key.policyID, PolicyName: s.name, HostCount: s.hosts, HostIDs: s.hostIDs},
+			Detail: "Window opens " + s.start.In(s.loc).Format("Mon 2 Jan 2006 15:04") + " " + s.loc.String() + "."}
 		switch {
 		case bd.now.Before(ev.Start):
 			ev.Status = StatusScheduled
@@ -489,13 +529,80 @@ func (bd *build) policyWindows() error {
 		default:
 			ev.Status = StatusDone
 		}
-		ev.Title = fmt.Sprintf("Patch window: %s (%s)", policyLabel(ev.Refs.PolicyName), hostsLabel(ev.Refs.HostCount))
-		for gid := range hostGroups[wk] {
+		for gid := range s.groups {
 			ev.Refs.HostGroupIDs = append(ev.Refs.HostGroupIDs, gid)
 		}
 		sort.Strings(ev.Refs.HostGroupIDs)
 		sort.Strings(ev.Refs.HostIDs)
-		bd.add(*ev)
+		bd.add(ev)
 	}
 	return nil
+}
+
+type windowFlags uint8
+
+const (
+	windowCurrent windowFlags = 1 << iota
+	windowRunning
+)
+
+type windowSlot struct {
+	key     windowKey
+	start   time.Time
+	current bool
+	uid     string
+	name    string
+	loc     *time.Location
+	end     time.Time
+	hosts   int
+	hostIDs []string
+	groups  map[string]bool
+}
+
+func (a *windowSlot) before(b *windowSlot) bool {
+	if a.current != b.current {
+		return a.current
+	}
+	if a.key.start != b.key.start {
+		return (a.key.start < b.key.start) == a.current
+	}
+	return (a.uid < b.uid) == a.current
+}
+
+func (bd *build) windowUID(s *windowSlot) {
+	if s.uid == "" {
+		s.uid = bd.uid(string(KindPolicyWindow), s.key.policyID, strconv.FormatInt(s.key.start, 10))
+	}
+}
+
+func (bd *build) windowVisible(s *windowSlot, f windowFlags) bool {
+	status := StatusDone
+	switch {
+	case bd.now.Before(s.start):
+		status = StatusScheduled
+	case f&windowRunning != 0:
+		status = StatusRunning
+	}
+	if len(bd.q.Statuses) > 0 && !slices.Contains(bd.q.Statuses, status) {
+		return false
+	}
+	if len(bd.q.Hidden) == 0 {
+		return true
+	}
+	bd.windowUID(s)
+	return !hidden(Event{UID: s.uid, Kind: KindPolicyWindow, Refs: Refs{PolicyID: s.key.policyID}}, bd.q.Hidden)
+}
+
+type windowHeap []*windowSlot
+
+func (h windowHeap) Len() int           { return len(h) }
+func (h windowHeap) Less(i, j int) bool { return h[j].before(h[i]) }
+func (h windowHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *windowHeap) Push(x any)        { *h = append(*h, x.(*windowSlot)) }
+func (h *windowHeap) Pop() any {
+	old := *h
+	s := old[len(old)-1]
+	old[len(old)-1] = nil
+	*h = old[:len(old)-1]
+	return s
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -441,5 +442,98 @@ func TestKeepNearFutureTreatsInProgressAsCurrent(t *testing.T) {
 	}
 	if got := uids(keepNearFuture(sorted, testNow, 5)); !slices.Equal(got, []string{"running", "past2", "open-ended-past", "future1", "future2"}) {
 		t.Errorf("limit 5 = %v", got)
+	}
+}
+
+func perHostWindowLayers(hosts, policies int) []db.ListPolicyScheduleLayersRow {
+	settings := []byte(`{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC"}}`)
+	layers := make([]db.ListPolicyScheduleLayersRow, 0, hosts)
+	for i := 0; i < hosts; i++ {
+		n := i / policies
+		layers = append(layers, db.ListPolicyScheduleLayersRow{HostID: fmt.Sprintf("h%05d", i), HostStatus: "active", PolicyID: fmt.Sprintf("pol%02d", i%policies),
+			PolicyName: "P", PolicySettings: settings, TargetType: "group",
+			OverrideSettings: fmt.Appendf(nil, `{"version":1,"schedule":{"window_start":"%02d:%02d"}}`, n/60%24, n%60)})
+	}
+	return layers
+}
+
+func BenchmarkPolicyWindowsPerHostFeed(b *testing.B) {
+	for _, hosts := range []int{1000, 5000} {
+		b.Run(fmt.Sprintf("hosts=%d", hosts), func(b *testing.B) {
+			src := &fakeSource{layers: perHostWindowLayers(hosts, 50)}
+			q := Query{From: testNow.Add(-FeedPast), To: testNow.Add(FeedFuture), Kinds: []Kind{KindPolicyWindow}}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildPerHostPolicyWindowsStayBounded(t *testing.T) {
+	src := &fakeSource{layers: perHostWindowLayers(5000, 50)}
+	q := Query{From: testNow.Add(-FeedPast), To: testNow.Add(FeedFuture), Kinds: []Kind{KindPolicyWindow}}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 256<<20 {
+		t.Errorf("allocated %d MiB for 5000 per-host windows", allocated>>20)
+	}
+	if !res.Truncated || len(res.Events) != MaxEvents {
+		t.Fatalf("got %d events truncated=%v", len(res.Events), res.Truncated)
+	}
+	first, last := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 21, 0, 39, 0, 0, time.UTC)
+	if !res.Events[0].Start.Equal(first) || !res.Events[len(res.Events)-1].Start.Equal(last) {
+		t.Errorf("kept %v..%v, want the nearest upcoming %v..%v", res.Events[0].Start, res.Events[len(res.Events)-1].Start, first, last)
+	}
+	for _, e := range res.Events {
+		if e.Refs.HostCount != 1 || len(e.Refs.HostIDs) != 1 || e.Status != StatusScheduled {
+			t.Fatalf("unexpected window %+v", e)
+		}
+	}
+	if !slices.IsSortedFunc(res.Events, func(a, b Event) int { return a.Start.Compare(b.Start) }) {
+		t.Errorf("output not ascending")
+	}
+}
+
+func TestBuildPerHostPolicyWindowsStatusFilterBeforeTrim(t *testing.T) {
+	src := &fakeSource{layers: perHostWindowLayers(1000, 50)}
+	q := Query{From: testNow.Add(-FeedPast), To: testNow.Add(FeedFuture), Kinds: []Kind{KindPolicyWindow}, Statuses: []Status{StatusDone}}
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || len(res.Events) != MaxEvents {
+		t.Fatalf("got %d events truncated=%v", len(res.Events), res.Truncated)
+	}
+	if want := time.Date(2026, 11, 20, 0, 19, 0, 0, time.UTC); !res.Events[len(res.Events)-1].Start.Equal(want) {
+		t.Errorf("last done window %v, want the most recent %v", res.Events[len(res.Events)-1].Start, want)
+	}
+	for _, e := range res.Events {
+		if e.Status != StatusDone {
+			t.Fatalf("status filter leaked %+v", e)
+		}
+	}
+}
+
+func TestBuildScheduledReportBadCronStaleNextRun(t *testing.T) {
+	src := &fakeSource{reports: []db.CalendarScheduledReportsRow{{ID: "rep", Name: "Broken", CronExpr: "not a cron", Enabled: true, Timezone: "UTC",
+		NextRunAt: pgtime.From(testNow.AddDate(0, 0, -10))}}}
+	feed := Query{From: testNow.Add(-FeedPast), To: testNow.Add(FeedFuture), Kinds: []Kind{KindScheduledReport}}
+	res, err := newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, feed)
+	if err != nil || len(res.Events) != 0 {
+		t.Errorf("stale next_run_at with an unparseable cron must not show as scheduled: %+v %v", res.Events, err)
+	}
+	next := testNow.Add(24 * time.Hour)
+	src.reports[0].NextRunAt = pgtime.From(next)
+	res, err = newTestBuilder(src).Build(context.Background(), Viewer{Perms: allPerms}, Env{}, feed)
+	if err != nil || len(res.Events) != 1 || !res.Events[0].Start.Equal(next) || res.Events[0].Status != StatusScheduled {
+		t.Errorf("future next_run_at with an unparseable cron: %+v %v", res.Events, err)
 	}
 }
