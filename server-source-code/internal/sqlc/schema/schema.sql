@@ -1604,6 +1604,7 @@ CREATE TABLE IF NOT EXISTS calendar_build_state (
     built_through TIMESTAMP(3) NOT NULL,
     max_window_minutes INTEGER NOT NULL DEFAULT 0,
     org_timezone TEXT NOT NULL,
+    windows_capped BOOLEAN NOT NULL DEFAULT false,
     version BIGINT NOT NULL DEFAULT 1,
     last_full_build_at TIMESTAMP(3) NOT NULL,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -1616,6 +1617,6 @@ CREATE TABLE IF NOT EXISTS calendar_changes (
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS job_history_created_at ON job_history (created_at);
-CREATE INDEX IF NOT EXISTS host_reboots_created_at ON host_reboots (created_at);
-CREATE INDEX IF NOT EXISTS patch_runs_dispatch_deadline ON patch_runs (dispatch_deadline) WHERE dispatch_deadline IS NOT NULL AND NOT dry_run;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS job_history_created_at ON job_history (created_at);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS host_reboots_created_at ON host_reboots (created_at);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS patch_runs_dispatch_deadline ON patch_runs (dispatch_deadline) WHERE dispatch_deadline IS NOT NULL AND NOT dry_run;

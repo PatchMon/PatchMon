@@ -1,8 +1,13 @@
 -- name: GetCalendarBuildState :one
-SELECT built_from, built_through, max_window_minutes, org_timezone, version, last_full_build_at,
-       EXISTS (SELECT 1 FROM calendar_changes) AS pending
-FROM calendar_build_state
-WHERE id;
+SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.version, s.last_full_build_at,
+       EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope IN ('windows', 'policy'))::BOOLEAN AS pending_windows,
+       EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope = 'report')::BOOLEAN AS pending_reports,
+       (SELECT MIN(c.created_at) FROM calendar_changes c)::TIMESTAMP AS oldest_pending
+FROM calendar_build_state s
+WHERE s.id;
+
+-- name: CalendarSettingsTimezone :one
+SELECT timezone FROM settings LIMIT 1;
 
 -- name: ListCalendarChangeScopes :many
 SELECT scope, source_id FROM calendar_changes GROUP BY scope, source_id ORDER BY scope, source_id;
@@ -11,10 +16,10 @@ SELECT scope, source_id FROM calendar_changes GROUP BY scope, source_id ORDER BY
 DELETE FROM calendar_changes;
 
 -- name: SaveCalendarBuildState :exec
-INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, version, last_full_build_at, updated_at)
-VALUES (true, @built_from, @built_through, @max_window_minutes, @org_timezone, 1, @last_full_build_at, CURRENT_TIMESTAMP)
+INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, version, last_full_build_at, updated_at)
+VALUES (true, @built_from, @built_through, @max_window_minutes, @org_timezone, @windows_capped, 1, @last_full_build_at, CURRENT_TIMESTAMP)
 ON CONFLICT (id) DO UPDATE SET built_from = EXCLUDED.built_from, built_through = EXCLUDED.built_through,
-    max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone,
+    max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone, windows_capped = EXCLUDED.windows_capped,
     version = calendar_build_state.version + 1, last_full_build_at = EXCLUDED.last_full_build_at, updated_at = CURRENT_TIMESTAMP;
 
 -- name: DeleteCalendarWindowOccurrences :exec
@@ -24,6 +29,35 @@ WHERE kind = 'policy_window' AND (sqlc.narg(policy_id)::TEXT IS NULL OR source_i
 -- name: DeleteCalendarWindowSets :exec
 DELETE FROM calendar_window_sets
 WHERE sqlc.narg(policy_id)::TEXT IS NULL OR policy_id = sqlc.narg(policy_id)::TEXT;
+
+-- name: ListCalendarWindowSetsAll :many
+SELECT id, policy_id, policy_name, timezone, first_host_id, host_count, host_ids, group_ids
+FROM calendar_window_sets
+ORDER BY id;
+
+-- name: ListCalendarWindowSetHosts :many
+SELECT set_id, host_id FROM calendar_window_set_hosts ORDER BY set_id, host_id;
+
+-- name: DeleteCalendarWindowOccurrencesForSets :exec
+DELETE FROM calendar_occurrences
+WHERE kind = 'policy_window' AND source_id = ANY(@policy_ids::TEXT[]) AND set_id = ANY(@set_ids::TEXT[]);
+
+-- name: DeleteCalendarWindowSetsByID :exec
+DELETE FROM calendar_window_sets WHERE id = ANY(@set_ids::TEXT[]);
+
+-- name: UpdateCalendarWindowSet :exec
+UPDATE calendar_window_sets
+SET policy_name = @policy_name, timezone = @timezone, first_host_id = @first_host_id, host_count = @host_count,
+    host_ids = @host_ids::TEXT[], group_ids = @group_ids::TEXT[]
+WHERE id = @id;
+
+-- name: DeleteCalendarWindowSetHostPairs :exec
+DELETE FROM calendar_window_set_hosts
+WHERE host_id = ANY(@host_ids::TEXT[]) AND set_id = ANY(@set_ids::TEXT[]);
+
+-- name: PruneCalendarWindowOccurrences :exec
+DELETE FROM calendar_occurrences
+WHERE kind = 'policy_window' AND ((starts_at < @before_at AND active_until <= @before_at) OR starts_at >= @after_at);
 
 -- name: DeleteCalendarReportOccurrences :exec
 DELETE FROM calendar_occurrences
@@ -115,6 +149,3 @@ SELECT EXISTS (
     JOIN scheduled_reports r ON r.id = o.source_id
     WHERE o.kind = 'scheduled_report' AND o.capped AND r.enabled AND o.starts_at < @to_at
 )::BOOLEAN AS short;
-
--- name: CalendarHasChanges :one
-SELECT EXISTS (SELECT 1 FROM calendar_changes)::BOOLEAN AS pending;

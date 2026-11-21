@@ -51,15 +51,11 @@ type Result struct {
 	Events         []Event `json:"events"`
 	KindsAvailable []Kind  `json:"kinds_available"`
 	Truncated      bool    `json:"truncated"`
+	fromTable      []Kind
 }
 
 type Materialised interface {
-	BuildState(ctx context.Context) (*store.CalendarBuildState, error)
-	WindowSetIDs(ctx context.Context, policyIDs, hiddenPolicies, groupIDs []string) ([]string, error)
-	WindowRows(ctx context.Context, p store.CalendarWindowScan) ([]store.CalendarWindowOccurrence, error)
-	WindowSets(ctx context.Context, ids, groupIDs []string) (map[string]store.CalendarWindowSet, error)
-	ReportOccurrences(ctx context.Context, r store.CalendarRange, perReport int32) ([]db.CalendarReportOccurrencesRow, error)
-	ReportCoverageShort(ctx context.Context, to time.Time) (bool, error)
+	Snapshot(ctx context.Context) (*store.CalendarSnapshot, error)
 }
 
 type Builder struct {
@@ -89,17 +85,19 @@ func (b *Builder) requestRebuild(ctx context.Context) {
 }
 
 type build struct {
-	ctx       context.Context
-	src       Source
-	env       Env
-	q         Query
-	rng       store.CalendarRange
-	now       time.Time
-	truncated bool
-	events    []Event
-	hidesUID  bool
-	mat       Materialised
-	state     *store.CalendarBuildState
+	ctx        context.Context
+	src        Source
+	env        Env
+	q          Query
+	rng        store.CalendarRange
+	now        time.Time
+	truncated  bool
+	events     []Event
+	hidesUID   bool
+	snap       *store.CalendarSnapshot
+	state      *store.CalendarBuildState
+	matWindows bool
+	matReports bool
 }
 
 func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result, error) {
@@ -124,9 +122,17 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 	if err := b.useMaterialised(ctx, bd, kinds); err != nil {
 		return res, err
 	}
+	if bd.snap != nil {
+		defer bd.snap.Close(ctx)
+	}
 	windows, reports := bd.policyWindows, bd.scheduledReports
-	if bd.mat != nil {
-		windows, reports = bd.policyWindowsMaterialised, bd.scheduledReportsMaterialised
+	if bd.matWindows {
+		windows = bd.policyWindowsMaterialised
+		res.fromTable = append(res.fromTable, KindPolicyWindow)
+	}
+	if bd.matReports {
+		reports = bd.scheduledReportsMaterialised
+		res.fromTable = append(res.fromTable, KindScheduledReport)
 	}
 	steps := map[Kind]func() error{
 		KindPolicyWindow:     windows,

@@ -2,10 +2,12 @@ package calendar
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +63,7 @@ func (f *matFixture) policy(id, settings string, priority int) {
 }
 
 func (f *matFixture) generator(now time.Time) *Generator {
-	return NewGenerator(f.store, func(context.Context) (string, error) { return "UTC", nil }).WithClock(func() time.Time { return now })
+	return NewGenerator(f.store, func(*string) string { return "UTC" }, nil).WithClock(func() time.Time { return now })
 }
 
 func (f *matFixture) rebuild(now time.Time, full bool) RebuildStats {
@@ -88,14 +90,8 @@ func (f *matFixture) layers() ([]db.ListPolicyScheduleLayersRow, map[string][]st
 
 type onRequestOnly struct{ Source }
 
-type spySource struct {
-	*store.CalendarStore
-	pages int
-}
-
-func (s *spySource) WindowRows(ctx context.Context, p store.CalendarWindowScan) ([]store.CalendarWindowOccurrence, error) {
-	s.pages++
-	return s.CalendarStore.WindowRows(ctx, p)
+func fromTable(res Result, k Kind) bool {
+	return slices.Contains(res.fromTable, k)
 }
 
 func scheduleJSON(rng *rand.Rand, withTrigger bool) string {
@@ -123,7 +119,7 @@ func (f *matFixture) seedRandom(rng *rand.Rand, hosts int) {
 		f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ($1, 'group', $2)`, fmt.Sprintf("p%d", rng.Intn(npol)), fmt.Sprintf("g%d", g))
 	}
 	for i := 0; i < hosts; i++ {
-		id := fmt.Sprintf("h%02d", i)
+		id := fmt.Sprintf("h%03d", i)
 		status := "active"
 		if rng.Intn(10) == 0 {
 			status = "pending"
@@ -133,8 +129,25 @@ func (f *matFixture) seedRandom(rng *rand.Rand, hosts int) {
 		if rng.Intn(3) == 0 {
 			f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ($1, 'host', $2)`, fmt.Sprintf("p%d", rng.Intn(npol)), id)
 		}
-		if rng.Intn(3) == 0 {
+		switch rng.Intn(6) {
+		case 0, 1:
 			f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, $2::jsonb)`, id, scheduleJSON(rng, false))
+		case 2:
+			f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, '{"version":1,"schedule":{"approval":"required"}}')`, id)
+		case 3:
+			f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, '{"version":1,"schedule":{"window_minutes":30}}')`, id)
+		}
+	}
+}
+
+func (f *matFixture) seedManyOnOnePolicy(override string) {
+	f.policy("pa", dailyUTC, 10)
+	for i := 0; i < 120; i++ {
+		id := fmt.Sprintf("h%03d", i)
+		f.host(id, "active")
+		f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('pa', 'host', $1)`, id)
+		if i%2 == 0 {
+			f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, $2::jsonb)`, id, override)
 		}
 	}
 }
@@ -142,10 +155,19 @@ func (f *matFixture) seedRandom(rng *rand.Rand, hosts int) {
 func TestMaterialisedMatchesNaiveAndOnRequest(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	bases := []time.Time{time.Date(2026, 3, 20, 10, 0, 0, 0, time.UTC), time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC), testNow}
-	var compared, truncated, merged, scanned int
-	for scenario := 0; scenario < 6; scenario++ {
+	var compared, truncated, merged, scanned, big int
+	for scenario := 0; scenario < 9; scenario++ {
 		f := newMatFixture(t)
-		f.seedRandom(rng, 4+rng.Intn(14))
+		switch scenario {
+		case 6:
+			f.seedManyOnOnePolicy(`{"version":1,"schedule":{"window_minutes":30}}`)
+		case 7:
+			f.seedManyOnOnePolicy(`{"version":1,"schedule":{"approval":"required"}}`)
+		case 8:
+			f.seedRandom(rng, 130)
+		default:
+			f.seedRandom(rng, 4+rng.Intn(60))
+		}
 		gen := bases[scenario%len(bases)]
 		f.rebuild(gen, true)
 		layers, members := f.layers()
@@ -184,14 +206,16 @@ func TestMaterialisedMatchesNaiveAndOnRequest(t *testing.T) {
 				if e.Refs.HostCount > 1 {
 					merged++
 				}
+				if e.Refs.HostCount > refHostLimit {
+					big++
+				}
 			}
 			clock := func() time.Time { return now }
-			spy := &spySource{CalendarStore: f.store}
-			mat, err := NewBuilder(spy).WithClock(clock).Build(f.ctx, Viewer{Perms: allPerms}, env, c.q)
+			mat, err := NewBuilder(f.store).WithClock(clock).Build(f.ctx, Viewer{Perms: allPerms}, env, c.q)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if spy.pages > 0 {
+			if fromTable(mat, KindPolicyWindow) {
 				scanned++
 			}
 			req, err := NewBuilder(onRequestOnly{f.store}).WithClock(clock).Build(f.ctx, Viewer{Perms: allPerms}, env, c.q)
@@ -205,10 +229,10 @@ func TestMaterialisedMatchesNaiveAndOnRequest(t *testing.T) {
 			}
 		}
 	}
-	if compared < 1000 || truncated < 20 || merged < 100 || scanned < 400 {
-		t.Errorf("the randomised cases are too thin: %d events, %d truncated, %d merged, %d scanned", compared, truncated, merged, scanned)
+	if compared < 1000 || truncated < 20 || merged < 100 || scanned < 700 || big < 50 {
+		t.Errorf("the randomised cases are too thin: %d events, %d truncated, %d merged, %d scanned, %d over 50 hosts", compared, truncated, merged, scanned, big)
 	}
-	t.Logf("compared %d events, %d truncated queries, %d merged windows, %d queries read pre-generated rows", compared, truncated, merged, scanned)
+	t.Logf("compared %d events, %d truncated queries, %d merged windows, %d over 50 hosts, %d queries read pre-generated rows", compared, truncated, merged, big, scanned)
 }
 
 const dailyUTC = `{"version":1,"schedule":{"trigger":"recurring","recurrence":"daily","window_start":"02:00","window_minutes":60,"timezone":"UTC"}}`
@@ -226,7 +250,7 @@ func TestGeneratorHorizonRebuildAndPrune(t *testing.T) {
 	if err != nil || st == nil {
 		t.Fatalf("state %v %v", st, err)
 	}
-	if !st.BuiltFrom.Equal(testNow.Add(-MaterialisedPast)) || !st.BuiltThrough.Equal(testNow.Add(MaterialisedFuture)) || st.MaxWindow != time.Hour || st.Pending {
+	if !st.BuiltFrom.Equal(testNow.Add(-MaterialisedPast)) || !st.BuiltThrough.Equal(testNow.Add(MaterialisedFuture)) || st.MaxWindow != time.Hour || st.PendingWindows {
 		t.Fatalf("state = %+v", st)
 	}
 	days := int((MaterialisedPast + MaterialisedFuture) / (24 * time.Hour))
@@ -335,7 +359,7 @@ func TestChangeTriggersAndPartialRebuild(t *testing.T) {
 	if s := scopes(); s != "policy:pa,report:rep" {
 		t.Fatalf("scopes = %q", s)
 	}
-	if st, _ := f.store.BuildState(f.ctx); !st.Pending {
+	if st, _ := f.store.BuildState(f.ctx); !st.PendingWindows {
 		t.Fatalf("state not pending after a change")
 	}
 	f.exec(`UPDATE calendar_occurrences SET capped = true WHERE source_id = 'pb'`)
@@ -358,10 +382,23 @@ func TestChangeTriggersAndPartialRebuild(t *testing.T) {
 	for _, c := range []struct{ sql, want string }{
 		{`INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'g', NOW())`, ""},
 		{`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'h1', 'g')`, "windows:"},
-		{`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h2', '{}')`, "windows:"},
+		{`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m2', 'h1', 'g') ON CONFLICT (host_id, host_group_id) DO NOTHING`, ""},
+		{`DELETE FROM host_group_memberships WHERE host_id = 'nobody'`, ""},
+		{`UPDATE policy_assignments SET target_id = target_id WHERE false`, ""},
+		{`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h2', '{"version":1}')`, ""},
+		{`UPDATE host_policy_overrides SET settings = '{"version":1,"reboot":{"reboot_policy":"never"}}' WHERE host_id = 'h2'`, ""},
+		{`UPDATE host_policy_overrides SET settings = '{"version":1,"schedule":{"window_start":"04:00"}}' WHERE host_id = 'h2'`, "windows:"},
+		{`DELETE FROM host_policy_overrides WHERE host_id = 'h2'`, "windows:"},
 		{`UPDATE policies SET priority = 5 WHERE id = 'pb'`, "windows:"},
-		{`UPDATE hosts SET status = 'pending' WHERE id = 'h2'`, "windows:"},
-		{`DELETE FROM hosts WHERE id = 'h2'`, "windows:"},
+		{`INSERT INTO policies (id, name, priority, settings) VALUES ('pc', 'pc', 50, '{}')`, "policy:pc"},
+		{`DELETE FROM policies WHERE id = 'pc'`, "policy:pc"},
+		{`UPDATE hosts SET agent_permissions = '{"allow":true}'::jsonb WHERE id = 'h1'`, ""},
+		{`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key, status) VALUES ('hp', 'hp', 'linux', '1', NOW(), 'hp', 'hp', 'pending')`, ""},
+		{`UPDATE hosts SET last_update = NOW(), status = 'active' WHERE id = 'hp'`, "windows:"},
+		{`UPDATE hosts SET status = 'pending' WHERE id = 'hp'`, "windows:"},
+		{`DELETE FROM hosts WHERE id = 'hp'`, ""},
+		{`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ('hq', 'hq', 'linux', '1', NOW(), 'hq', 'hq')`, "windows:"},
+		{`DELETE FROM hosts WHERE id = 'hq'`, "windows:"},
 	} {
 		f.exec(`DELETE FROM calendar_changes`)
 		f.exec(c.sql)
@@ -414,45 +451,184 @@ func TestGeneratorReportCap(t *testing.T) {
 	}
 }
 
-func TestReadPathColdStartAndHorizon(t *testing.T) {
+func TestReadPathColdStartHorizonAndPending(t *testing.T) {
 	f := newMatFixture(t)
 	f.policy("pa", dailyUTC, 10)
 	f.host("h1", "active")
 	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('pa', 'host', 'h1')`)
+	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, next_run_at) VALUES ('rep', 'Daily', '0 8 * * *', $1)`, testNow.Add(20*time.Hour))
 	requests := 0
-	build := func(q Query) (Result, int) {
-		spy := &spySource{CalendarStore: f.store}
-		res, err := NewBuilder(spy).WithClock(func() time.Time { return testNow }).WithRebuildRequest(func(context.Context) { requests++ }).
-			Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
+	build := func(q Query, tz string) Result {
+		res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow }).WithRebuildRequest(func(context.Context) { requests++ }).
+			Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: tz}, q)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res, spy.pages
+		return res
 	}
-	week := Query{From: testNow.Add(-3 * 24 * time.Hour), To: testNow.Add(4 * 24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
-	res, pages := build(week)
-	if pages != 0 || requests != 1 || len(res.Events) != 7 {
-		t.Fatalf("cold start: pages=%d requests=%d events=%d", pages, requests, len(res.Events))
+	week := Query{From: testNow.Add(-3 * 24 * time.Hour), To: testNow.Add(4 * 24 * time.Hour), Kinds: []Kind{KindPolicyWindow, KindScheduledReport}}
+	count := func(res Result, k Kind) int {
+		n := 0
+		for _, e := range res.Events {
+			if e.Kind == k {
+				n++
+			}
+		}
+		return n
+	}
+	res := build(week, "UTC")
+	if len(res.fromTable) != 0 || requests != 1 || count(res, KindPolicyWindow) != 7 || count(res, KindScheduledReport) != 4 {
+		t.Fatalf("cold start: table=%v requests=%d events=%d", res.fromTable, requests, len(res.Events))
 	}
 	f.rebuild(testNow, true)
-	res, pages = build(week)
-	if pages == 0 || requests != 1 || len(res.Events) != 7 {
-		t.Fatalf("built: pages=%d requests=%d events=%d", pages, requests, len(res.Events))
+	res = build(week, "UTC")
+	if !fromTable(res, KindPolicyWindow) || !fromTable(res, KindScheduledReport) || requests != 1 || count(res, KindPolicyWindow) != 7 || count(res, KindScheduledReport) != 4 {
+		t.Fatalf("built: table=%v requests=%d events=%d", res.fromTable, requests, len(res.Events))
 	}
 	far := Query{From: testNow.Add(200 * 24 * time.Hour), To: testNow.Add(207 * 24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
-	res, pages = build(far)
-	if pages != 0 || len(res.Events) != 7 {
-		t.Fatalf("beyond the horizon: pages=%d events=%d", pages, len(res.Events))
+	if res = build(far, "UTC"); len(res.fromTable) != 0 || len(res.Events) != 7 {
+		t.Fatalf("beyond the horizon: table=%v events=%d", res.fromTable, len(res.Events))
 	}
-	f.exec(`UPDATE policies SET name = 'renamed' WHERE id = 'pa'`)
-	_, pages = build(week)
-	if pages == 0 || requests != 2 {
-		t.Fatalf("pending change: pages=%d requests=%d", pages, requests)
+	f.exec(`UPDATE policies SET settings = replace(settings::text, '02:00', '06:00')::jsonb WHERE id = 'pa'`)
+	res = build(week, "UTC")
+	if fromTable(res, KindPolicyWindow) || !fromTable(res, KindScheduledReport) || requests != 2 {
+		t.Fatalf("pending window change: table=%v requests=%d", res.fromTable, requests)
 	}
-	res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow }).WithRebuildRequest(func(context.Context) { requests++ }).
-		Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "Europe/Paris"}, week)
-	if err != nil || requests != 3 || len(res.Events) != 7 {
-		t.Fatalf("timezone mismatch: %v requests=%d events=%d", err, requests, len(res.Events))
+	for _, e := range res.Events {
+		if e.Kind == KindPolicyWindow && e.Start.Hour() != 6 {
+			t.Fatalf("a pending change served the old window %v", e.Start)
+		}
+	}
+	f.exec(`UPDATE scheduled_reports SET cron_expr = '0 9 * * *'`)
+	res = build(week, "UTC")
+	if fromTable(res, KindScheduledReport) {
+		t.Fatalf("pending report change read the stored runs")
+	}
+	f.rebuild(testNow, false)
+	if res = build(week, "Europe/Paris"); len(res.fromTable) != 0 || count(res, KindPolicyWindow) != 7 {
+		t.Fatalf("timezone mismatch: table=%v events=%d", res.fromTable, len(res.Events))
+	}
+}
+
+func TestIncrementalRebuildTouchesOneSet(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 200, 10)
+	f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'g', NOW())`)
+	f.exec(`DELETE FROM calendar_changes`)
+	f.rebuild(testNow, true)
+	rows := f.count(`SELECT COUNT(*) FROM calendar_occurrences`)
+	f.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'h00007', 'g')`)
+	stats := f.rebuild(testNow, false)
+	if stats.Full || stats.Sets != 0 || stats.SetsDeleted != 0 || stats.SetsUpdated != 1 || stats.Windows != 0 || stats.Hosts != 0 {
+		t.Fatalf("group change stats = %+v", stats)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM calendar_window_sets WHERE 'g' = ANY(group_ids)`); n != 1 {
+		t.Fatalf("%d sets carry the new group", n)
+	}
+	f.exec(`UPDATE host_policy_overrides SET settings = '{"version":1,"schedule":{"window_start":"12:34"}}' WHERE host_id = 'h00007'`)
+	stats = f.rebuild(testNow, false)
+	if stats.Sets != 1 || stats.SetsDeleted != 1 || stats.SetsUpdated != 0 || stats.Hosts != 1 || stats.Windows < 270 || stats.Windows > 290 {
+		t.Fatalf("schedule change stats = %+v", stats)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM calendar_occurrences`); n != rows {
+		t.Fatalf("%d rows after moving one host, want %d", n, rows)
+	}
+	f.exec(`UPDATE host_policy_overrides SET settings = '{"version":1,"schedule":{"window_start":"00:01"}}' WHERE host_id = 'h00007'`)
+	stats = f.rebuild(testNow, false)
+	if stats.Sets != 0 || stats.SetsDeleted != 1 || stats.SetsUpdated != 1 || stats.Hosts != 1 || stats.Windows != 0 {
+		t.Fatalf("joining an existing set stats = %+v", stats)
+	}
+	rows = f.count(`SELECT COUNT(*) FROM calendar_occurrences`)
+	stats = f.rebuild(testNow.Add(24*time.Hour), true)
+	if stats.Sets != 0 || stats.SetsDeleted != 0 || stats.Windows < 198 || stats.Windows > 200 {
+		t.Fatalf("daily horizon move stats = %+v, want one new window per set", stats)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM calendar_occurrences`); n < rows-2 || n > rows+2 {
+		t.Fatalf("%d rows after a day, want about %d", n, rows)
+	}
+	layers, members := f.layers()
+	q := Query{From: testNow, To: testNow.Add(48 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
+	env := Env{OrgTimezone: "UTC"}
+	clock := func() time.Time { return testNow.Add(24 * time.Hour) }
+	want, wantTrunc := naivePolicyWindows(layers, members, env, q, clock())
+	res, err := NewBuilder(f.store).WithClock(clock).Build(f.ctx, Viewer{Perms: allPerms}, env, q)
+	if err != nil || !fromTable(res, KindPolicyWindow) {
+		t.Fatalf("read after incremental builds: %v %v", err, res.fromTable)
+	}
+	diffEvents(t, "after incremental builds", want, res.Events, wantTrunc, res.Truncated)
+}
+
+func TestWindowsCapFallsBackToOnRequest(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 20, 2)
+	old := maxWindowRows
+	maxWindowRows = 1000
+	defer func() { maxWindowRows = old }()
+	stats := f.rebuild(testNow, true)
+	if !stats.Capped {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM calendar_occurrences WHERE kind = 'policy_window'`); n != 0 {
+		t.Fatalf("%d window rows stored over the cap", n)
+	}
+	q := Query{From: testNow, To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
+	res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
+	if err != nil || fromTable(res, KindPolicyWindow) || len(res.Events) != 20 {
+		t.Fatalf("capped read: %v table=%v events=%d", err, res.fromTable, len(res.Events))
+	}
+	maxWindowRows = old
+	if stats := f.rebuild(testNow, true); stats.Capped || stats.Sets != 20 {
+		t.Fatalf("uncapped stats = %+v", stats)
+	}
+}
+
+func TestSetHostGroupsResaveRecordsNothing(t *testing.T) {
+	f := newMatFixture(t)
+	f.host("h1", "active")
+	for _, g := range []string{"g1", "g2"} {
+		f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ($1, $1, NOW())`, g)
+	}
+	hosts := store.NewHostsStore(&hostctx.DBResolver{Default: f.d})
+	if err := hosts.SetHostGroupsChecked(f.ctx, []string{"h1"}, []string{"g1", "g2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`DELETE FROM calendar_changes`)
+	if err := hosts.SetHostGroupsChecked(f.ctx, []string{"h1"}, []string{"g2", "g1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM calendar_changes`); n != 0 {
+		t.Fatalf("re-saving the same groups recorded %d changes", n)
+	}
+	if err := hosts.SetHostGroupsChecked(f.ctx, []string{"h1"}, []string{"g2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM calendar_changes`); n != 1 {
+		t.Fatalf("leaving a group recorded %d changes", n)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM host_group_memberships WHERE host_id = 'h1'`); n != 1 {
+		t.Fatalf("%d memberships left", n)
+	}
+}
+
+func TestConcurrentRebuildsQueueBehindTheLock(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 50, 5)
+	f.rebuild(testNow, true)
+	start := time.Now()
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() {
+			_, err := f.generator(testNow.Add(time.Duration(i)*time.Hour)).Rebuild(f.ctx, true)
+			errs <- err
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent rebuild: %v", err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {
+		t.Errorf("concurrent rebuilds took %v; they should wait on the lock, not retry", elapsed)
 	}
 }
 
@@ -510,12 +686,125 @@ func BenchmarkGenerator5000PerHostWindows(b *testing.B) {
 	f := newMatFixture(b)
 	seedPerHostWindows(f, 5000, 50)
 	b.ReportAllocs()
+	var wal float64
+	n := 0
 	for b.Loop() {
+		b.StopTimer()
+		f.exec(`DELETE FROM calendar_build_state`)
+		f.exec(`DELETE FROM calendar_occurrences`)
+		f.exec(`DELETE FROM calendar_window_sets`)
+		lsn := f.walLSN()
+		b.StartTimer()
 		f.rebuild(testNow, true)
+		b.StopTimer()
+		wal += f.walSince(lsn)
+		n++
+		b.StartTimer()
+	}
+	b.ReportMetric(wal/float64(n), "wal-B/op")
+}
+
+func TestTimezoneRebuildCoolsDown(t *testing.T) {
+	f := newMatFixture(t)
+	f.exec(`INSERT INTO settings (id, updated_at, timezone) SELECT 's', NOW(), 'UTC' WHERE NOT EXISTS (SELECT 1 FROM settings)`)
+	f.exec(`UPDATE settings SET timezone = 'UTC'`)
+	gen := func(now time.Time) *Generator {
+		return NewGenerator(f.store, func(tz *string) string {
+			if tz == nil {
+				return "UTC"
+			}
+			return *tz
+		}, nil).WithClock(func() time.Time { return now })
+	}
+	if _, err := gen(testNow).Rebuild(f.ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE settings SET timezone = 'Europe/Paris'`)
+	_, err := gen(testNow.Add(time.Minute)).Rebuild(f.ctx, false)
+	cool, ok := errors.AsType[*RebuildCooldownError](err)
+	if !ok || cool.RetryAfter != FullRebuildCooldown-time.Minute {
+		t.Fatalf("second full build within the cooldown: %v", err)
+	}
+	if stats, err := gen(testNow.Add(2*time.Minute)).Rebuild(f.ctx, true); err != nil || !stats.Full {
+		t.Fatalf("the daily build is exempt: %+v %v", stats, err)
+	}
+	if st, _ := f.store.BuildState(f.ctx); st.OrgTimezone != "Europe/Paris" || st.PendingWindows {
+		t.Fatalf("state after the daily build: %+v", st)
 	}
 }
 
-func (s *spySource) WindowSetIDs(ctx context.Context, policyIDs, hiddenPolicies, groupIDs []string) ([]string, error) {
-	s.pages++
-	return s.CalendarStore.WindowSetIDs(ctx, policyIDs, hiddenPolicies, groupIDs)
+func (f *matFixture) walLSN() string {
+	var lsn string
+	if err := f.d.RawQueryRow(context.Background(), `SELECT pg_current_wal_lsn()::text`).Scan(&lsn); err != nil {
+		f.t.Fatal(err)
+	}
+	return lsn
+}
+
+func (f *matFixture) walSince(lsn string) float64 {
+	var n float64
+	if err := f.d.RawQueryRow(context.Background(), `SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::float8`, lsn).Scan(&n); err != nil {
+		f.t.Fatal(err)
+	}
+	return n
+}
+
+func BenchmarkIncrementalRebuild5000(b *testing.B) {
+	f := newMatFixture(b)
+	seedPerHostWindows(f, 5000, 50)
+	f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'g', NOW())`)
+	f.exec(`DELETE FROM calendar_changes`)
+	f.rebuild(testNow, true)
+	cases := []struct {
+		name   string
+		change func(i int)
+	}{
+		{"agent-permissions", func(i int) {
+			f.exec(`UPDATE hosts SET agent_permissions = jsonb_build_object('n', $1::int) WHERE id = 'h00007'`, i)
+		}},
+		{"group-membership", func(i int) {
+			if i%2 == 0 {
+				f.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'h00007', 'g')`)
+			} else {
+				f.exec(`DELETE FROM host_group_memberships WHERE id = 'm'`)
+			}
+		}},
+		{"override-start", func(i int) {
+			f.exec(`UPDATE host_policy_overrides SET settings = jsonb_build_object('version', 1, 'schedule', jsonb_build_object('window_start', $1::text)) WHERE host_id = 'h00007'`,
+				fmt.Sprintf("23:%02d", i%60))
+		}},
+	}
+	for _, c := range cases {
+		b.Run(c.name, func(b *testing.B) {
+			var wal float64
+			i := 0
+			for b.Loop() {
+				b.StopTimer()
+				c.change(i)
+				i++
+				lsn := f.walLSN()
+				b.StartTimer()
+				f.rebuild(testNow, false)
+				b.StopTimer()
+				wal += f.walSince(lsn)
+				b.StartTimer()
+			}
+			b.ReportMetric(wal/float64(i), "wal-B/op")
+		})
+	}
+	b.Run("daily", func(b *testing.B) {
+		var wal float64
+		day := 0
+		for b.Loop() {
+			day++
+			b.StopTimer()
+			lsn := f.walLSN()
+			b.StartTimer()
+			f.rebuild(testNow.Add(time.Duration(day)*24*time.Hour), true)
+			b.StopTimer()
+			wal += f.walSince(lsn)
+			b.StartTimer()
+		}
+		b.ReportMetric(wal/float64(day), "wal-B/op")
+	})
 }

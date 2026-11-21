@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -237,21 +238,15 @@ func main() {
 	if queueClient != nil {
 		applyHosts.WithApplyQueue(queueClient)
 	}
-	calendarSettings := store.NewSettingsStore(schedDB)
-	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(ctx context.Context) (string, error) {
-		st, err := calendarSettings.GetFirst(ctx)
-		if err != nil {
-			return "", err
-		}
-		if st == nil {
-			return config.ResolveTimezone(nil, cfg), nil
-		}
-		return config.ResolveTimezone(st.Timezone, cfg), nil
-	})
+	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(tz *string) string { return config.ResolveTimezone(tz, cfg) }, slog)
 	calendarRebuild := func(ctx context.Context, _ *database.DB, full bool) error {
 		stats, err := calendarGen.Rebuild(ctx, full)
+		if cool, ok := errors.AsType[*calendar.RebuildCooldownError](err); ok {
+			return &queue.CalendarRebuildLater{After: cool.RetryAfter}
+		}
 		if err == nil && !stats.Skipped {
-			slog.Debug("calendar rebuild", "context", hostctx.TenantHostKey(ctx), "full", stats.Full, "sets", stats.Sets, "windows", stats.Windows, "reports", stats.Reports)
+			slog.Debug("calendar rebuild", "context", hostctx.TenantHostKey(ctx), "full", stats.Full, "sets_added", stats.Sets,
+				"sets_updated", stats.SetsUpdated, "sets_deleted", stats.SetsDeleted, "windows", stats.Windows, "reports", stats.Reports)
 		}
 		return err
 	}

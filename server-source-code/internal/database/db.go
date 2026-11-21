@@ -171,17 +171,23 @@ func (d *DB) BeginLong(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
-// BeginRepeatableRead starts a REPEATABLE READ transaction, so every read in it sees one snapshot.
-func (d *DB) BeginRepeatableRead(ctx context.Context, statementTimeout time.Duration) (pgx.Tx, error) {
+// BeginRepeatableRead runs first (LOCK TABLE, not a query) before any snapshot exists, so the snapshot follows the lock.
+func (d *DB) BeginRepeatableRead(ctx context.Context, statementTimeout time.Duration, first ...string) (pgx.Tx, error) {
 	tx, err := d.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = "+strconv.FormatInt(statementTimeout.Milliseconds(), 10)); err != nil {
-		_ = tx.Rollback(ctx)
-		return d.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	for _, sql := range append(first, "SET LOCAL statement_timeout = "+strconv.FormatInt(statementTimeout.Milliseconds(), 10)) {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, err
+		}
 	}
 	return tx, nil
+}
+
+func (d *DB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	return d.pool.BeginTx(ctx, opts)
 }
 
 // Raw executes a raw query using the pgx pool (for information_schema, etc).

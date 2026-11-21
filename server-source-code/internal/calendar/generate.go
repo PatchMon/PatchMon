@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -20,26 +22,42 @@ import (
 const (
 	MaterialisedPast     = 100 * 24 * time.Hour
 	MaterialisedFuture   = 180 * 24 * time.Hour
+	FullRebuildCooldown  = 5 * time.Minute
 	maxReportOccurrences = 1000
 )
 
+var maxWindowRows int64 = 2_000_000
+
+type RebuildCooldownError struct{ RetryAfter time.Duration }
+
+func (e *RebuildCooldownError) Error() string {
+	return fmt.Sprintf("calendar full rebuild cooling down for %s", e.RetryAfter)
+}
+
 type RebuildStats struct {
-	Full    bool
-	Skipped bool
-	Sets    int64
-	Hosts   int64
-	Windows int64
-	Reports int64
+	Full        bool
+	Skipped     bool
+	Capped      bool
+	Sets        int64
+	SetsUpdated int64
+	SetsDeleted int64
+	Hosts       int64
+	Windows     int64
+	Reports     int64
 }
 
 type Generator struct {
-	st    *store.CalendarStore
-	orgTZ func(context.Context) (string, error)
-	now   func() time.Time
+	st        *store.CalendarStore
+	resolveTZ func(*string) string
+	now       func() time.Time
+	log       *slog.Logger
 }
 
-func NewGenerator(st *store.CalendarStore, orgTZ func(context.Context) (string, error)) *Generator {
-	return &Generator{st: st, orgTZ: orgTZ, now: time.Now}
+func NewGenerator(st *store.CalendarStore, resolveTZ func(*string) string, log *slog.Logger) *Generator {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Generator{st: st, resolveTZ: resolveTZ, now: time.Now, log: log}
 }
 
 func (g *Generator) WithClock(now func() time.Time) *Generator {
@@ -47,56 +65,56 @@ func (g *Generator) WithClock(now func() time.Time) *Generator {
 	return g
 }
 
-func (g *Generator) Rebuild(ctx context.Context, full bool) (RebuildStats, error) {
-	tz, err := g.orgTZ(ctx)
-	if err != nil {
-		return RebuildStats{}, fmt.Errorf("calendar rebuild: org timezone: %w", err)
-	}
+func (g *Generator) Rebuild(ctx context.Context, daily bool) (RebuildStats, error) {
 	now := g.now().UTC().Truncate(time.Second)
 	var stats RebuildStats
-	err = g.st.Rebuild(ctx, func(tx *store.CalendarRebuildTx) error {
+	err := g.st.Rebuild(ctx, func(tx *store.CalendarRebuildTx) error {
 		stats = RebuildStats{}
-		st, err := tx.State(ctx)
+		prev, err := tx.State(ctx)
 		if err != nil {
 			return err
 		}
+		raw, err := tx.SettingsTimezone(ctx)
+		if err != nil {
+			return err
+		}
+		tz := g.resolveTZ(raw)
 		scopes, err := tx.ChangeScopes(ctx)
 		if err != nil {
 			return err
 		}
-		full := full || st == nil || st.OrgTimezone != tz
+		tzChanged := prev != nil && prev.OrgTimezone != tz
+		full := daily || prev == nil || tzChanged
 		if !full && len(scopes) == 0 {
 			stats.Skipped = true
 			return nil
 		}
+		if tzChanged && !daily {
+			if since := now.Sub(prev.LastFullBuildAt); since >= 0 && since < FullRebuildCooldown {
+				return &RebuildCooldownError{RetryAfter: FullRebuildCooldown - since}
+			}
+		}
 		stats.Full = full
 		next := store.CalendarBuildState{OrgTimezone: tz}
+		if prev != nil {
+			next = *prev
+			next.OrgTimezone = tz
+		}
 		if full {
 			next.BuiltFrom, next.BuiltThrough, next.LastFullBuildAt = now.Add(-MaterialisedPast), now.Add(MaterialisedFuture), now
-			if next.MaxWindow, err = g.windows(ctx, tx, nil, next.BuiltFrom, next.BuiltThrough, tz, &stats); err != nil {
+		}
+		if full || slices.ContainsFunc(scopes, func(s db.ListCalendarChangeScopesRow) bool { return s.Scope != "report" }) {
+			if err := g.windows(ctx, tx, prev, &next, &stats); err != nil {
 				return err
 			}
+		}
+		if full {
 			if err := g.reports(ctx, tx, nil, now, next.BuiltThrough, &stats); err != nil {
 				return err
 			}
 		} else {
-			next = *st
-			allWindows := slices.ContainsFunc(scopes, func(s db.ListCalendarChangeScopesRow) bool { return s.Scope == "windows" })
-			if allWindows {
-				if next.MaxWindow, err = g.windows(ctx, tx, nil, next.BuiltFrom, next.BuiltThrough, tz, &stats); err != nil {
-					return err
-				}
-			}
 			for _, s := range scopes {
-				switch {
-				case s.Scope == "policy" && !allWindows:
-					id := s.SourceID
-					m, err := g.windows(ctx, tx, &id, next.BuiltFrom, next.BuiltThrough, tz, &stats)
-					if err != nil {
-						return err
-					}
-					next.MaxWindow = max(next.MaxWindow, m)
-				case s.Scope == "report":
+				if s.Scope == "report" {
 					id := s.SourceID
 					if err := g.reports(ctx, tx, &id, now, next.BuiltThrough, &stats); err != nil {
 						return err
@@ -121,6 +139,17 @@ type windowSet struct {
 	groups             map[string]struct{}
 }
 
+func (s *windowSet) stored() store.CalendarStoredSet {
+	ids := s.hosts[:min(len(s.hosts), refHostLimit)]
+	groups := make([]string, 0, len(s.groups))
+	for g := range s.groups {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	return store.CalendarStoredSet{ID: s.id, PolicyID: s.policyID, PolicyName: s.name, Timezone: s.loc.String(), FirstHostID: s.hosts[0],
+		HostCount: len(s.hosts), HostIDs: ids, GroupIDs: groups}
+}
+
 type windowTiming struct {
 	Recurrence    *string     `json:"r"`
 	Weekdays      []int32     `json:"wd"`
@@ -130,6 +159,15 @@ type windowTiming struct {
 	Nth           *policy.Nth `json:"n"`
 	Weekday       *int32      `json:"w"`
 	OffsetDays    *int32      `json:"o"`
+}
+
+func windowGroupKey(policyID string, loc *time.Location, sc policy.ScheduleSettings) (string, error) {
+	sig, err := json.Marshal(windowTiming{Recurrence: sc.Recurrence, Weekdays: sc.Weekdays, Monthday: sc.Monthday, WindowStart: sc.WindowStart,
+		WindowMinutes: sc.WindowMinutes, Nth: sc.Nth, Weekday: sc.Weekday, OffsetDays: sc.OffsetDays})
+	if err != nil {
+		return "", err
+	}
+	return policyID + "\x00" + loc.String() + "\x00" + string(sig), nil
 }
 
 type resolvedSchedule struct {
@@ -170,17 +208,14 @@ func resolveSchedule(row db.ListPolicyScheduleLayersRow, def *policy.Settings, d
 		return &resolvedSchedule{}
 	}
 	loc := location(e.Schedule.Timezone, orgTZ)
-	sc := e.Schedule
-	sig, err := json.Marshal(windowTiming{Recurrence: sc.Recurrence, Weekdays: sc.Weekdays, Monthday: sc.Monthday, WindowStart: sc.WindowStart,
-		WindowMinutes: sc.WindowMinutes, Nth: sc.Nth, Weekday: sc.Weekday, OffsetDays: sc.OffsetDays})
+	key, err := windowGroupKey(policyID, loc, e.Schedule)
 	if err != nil {
 		return &resolvedSchedule{}
 	}
-	return &resolvedSchedule{ok: true, policyID: policyID, name: policyName, sched: e.Schedule, loc: loc,
-		key: policyID + "\x00" + loc.String() + "\x00" + string(sig)}
+	return &resolvedSchedule{ok: true, policyID: policyID, name: policyName, sched: e.Schedule, loc: loc, key: key}
 }
 
-func planWindowSets(rows []db.ListPolicyScheduleLayersRow, def *policy.Settings, defSrc policy.Source, orgTZ string, members map[string][]string, onlyPolicy *string) []*windowSet {
+func planWindowSets(rows []db.ListPolicyScheduleLayersRow, def *policy.Settings, defSrc policy.Source, orgTZ string, members map[string][]string) []*windowSet {
 	memo := scheduleMemo{}
 	byKey := map[string]*windowSet{}
 	var sets []*windowSet
@@ -193,7 +228,7 @@ func planWindowSets(rows []db.ListPolicyScheduleLayersRow, def *policy.Settings,
 			r = resolveSchedule(row, def, defSrc, orgTZ)
 			save(r)
 		}
-		if !r.ok || (onlyPolicy != nil && r.policyID != *onlyPolicy) {
+		if !r.ok {
 			continue
 		}
 		s := byKey[r.key]
@@ -209,54 +244,155 @@ func planWindowSets(rows []db.ListPolicyScheduleLayersRow, def *policy.Settings,
 			s.groups[g] = struct{}{}
 		}
 	}
+	for _, s := range sets {
+		sort.Strings(s.hosts)
+	}
 	return sets
 }
 
-func (g *Generator) windows(ctx context.Context, tx *store.CalendarRebuildTx, onlyPolicy *string, from, to time.Time, orgTZ string, stats *RebuildStats) (time.Duration, error) {
+func (g *Generator) windows(ctx context.Context, tx *store.CalendarRebuildTx, prev, next *store.CalendarBuildState, stats *RebuildStats) error {
 	rows, err := tx.ScheduleLayers(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defRow, err := tx.DefaultPolicySettings(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	var def *policy.Settings
 	defSrc := policy.Source{Kind: policy.SourceDefault}
 	if defRow != nil {
 		s, err := policy.Parse(defRow.Settings)
 		if err != nil {
-			return 0, fmt.Errorf("default policy: %w", err)
+			return fmt.Errorf("default policy: %w", err)
 		}
 		def, defSrc = &s, policy.Source{Kind: policy.SourceDefault, PolicyID: defRow.ID, PolicyName: defRow.Name}
 	}
 	members, err := tx.HostGroupMemberships(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	sets := planWindowSets(rows, def, defSrc, orgTZ, members, onlyPolicy)
-	if err := tx.DeleteWindows(ctx, onlyPolicy); err != nil {
-		return 0, err
+	plan := planWindowSets(rows, def, defSrc, next.OrgTimezone, members)
+	days := int64(next.BuiltThrough.Sub(next.BuiltFrom)/(24*time.Hour)) + 2
+	if int64(len(plan))*days > maxWindowRows {
+		if prev == nil || !prev.WindowsCapped {
+			g.log.Warn("calendar: too many distinct patch windows to pre-generate, serving them on request", "context", hostctx.TenantHostKey(ctx),
+				"sets", len(plan), "limit_rows", maxWindowRows)
+		}
+		next.WindowsCapped, next.MaxWindow, stats.Capped = true, 0, true
+		return tx.DeleteAllWindows(ctx)
 	}
+	next.WindowsCapped = false
 	var maxLen time.Duration
-	for _, s := range sets {
+	for _, s := range plan {
 		maxLen = max(maxLen, s.length)
 	}
-	n, err := tx.CopyWindowSets(ctx, &setRows{sets: sets, i: -1})
+	next.MaxWindow = maxLen
+	stored, err := tx.StoredSets(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("copy window sets: %w", err)
+		return err
 	}
-	stats.Sets += n
-	if n, err = tx.CopyWindowSetHosts(ctx, &setHostRows{sets: sets, i: 0, j: -1}); err != nil {
-		return 0, fmt.Errorf("copy window set hosts: %w", err)
+	storedHosts, err := tx.StoredSetHosts(ctx)
+	if err != nil {
+		return err
 	}
-	stats.Hosts += n
-	occ := newOccurrenceRows(sets, from, to)
-	if n, err = tx.CopyOccurrences(ctx, occ); err != nil {
-		return 0, fmt.Errorf("copy window occurrences: %w", err)
+	planned := make(map[string]bool, len(plan))
+	var fresh, kept []*windowSet
+	for _, s := range plan {
+		planned[s.id] = true
+		if _, ok := stored[s.id]; ok {
+			kept = append(kept, s)
+		} else {
+			fresh = append(fresh, s)
+		}
 	}
-	stats.Windows += n
-	return maxLen, nil
+	var gonePolicies, goneSets []string
+	for id, s := range stored {
+		if !planned[id] {
+			gonePolicies, goneSets = append(gonePolicies, s.PolicyID), append(goneSets, id)
+		}
+	}
+	if err := tx.DeleteSets(ctx, gonePolicies, goneSets); err != nil {
+		return err
+	}
+	stats.SetsDeleted = int64(len(goneSets))
+	var dropSets, dropHosts []string
+	var addPairs [][2]string
+	for _, s := range kept {
+		want := s.stored()
+		if have := stored[s.id]; !sameStoredSet(have, want) {
+			if err := tx.UpdateSet(ctx, want); err != nil {
+				return err
+			}
+			stats.SetsUpdated++
+		}
+		have := storedHosts[s.id]
+		i, j := 0, 0
+		for i < len(have) || j < len(s.hosts) {
+			switch {
+			case j == len(s.hosts) || (i < len(have) && have[i] < s.hosts[j]):
+				dropSets, dropHosts = append(dropSets, s.id), append(dropHosts, have[i])
+				i++
+			case i == len(have) || s.hosts[j] < have[i]:
+				addPairs = append(addPairs, [2]string{s.id, s.hosts[j]})
+				j++
+			default:
+				i, j = i+1, j+1
+			}
+		}
+	}
+	if err := tx.DeleteSetHosts(ctx, dropSets, dropHosts); err != nil {
+		return err
+	}
+	if len(fresh) > 0 {
+		n, err := tx.CopyWindowSets(ctx, &setRows{sets: fresh, i: -1})
+		if err != nil {
+			return fmt.Errorf("copy window sets: %w", err)
+		}
+		stats.Sets = n
+	}
+	for _, s := range fresh {
+		for _, h := range s.hosts {
+			addPairs = append(addPairs, [2]string{s.id, h})
+		}
+	}
+	if len(addPairs) > 0 {
+		n, err := tx.CopyWindowSetHosts(ctx, &pairRows{pairs: addPairs, i: -1})
+		if err != nil {
+			return fmt.Errorf("copy window set hosts: %w", err)
+		}
+		stats.Hosts = n
+	}
+	jobs := make([]occurrenceJob, 0, len(fresh)+len(kept))
+	for _, s := range fresh {
+		jobs = append(jobs, occurrenceJob{set: s, from: next.BuiltFrom, to: next.BuiltThrough})
+	}
+	if prev != nil && !prev.WindowsCapped && (!prev.BuiltFrom.Equal(next.BuiltFrom) || !prev.BuiltThrough.Equal(next.BuiltThrough)) {
+		if err := tx.PruneWindows(ctx, next.BuiltFrom, next.BuiltThrough); err != nil {
+			return err
+		}
+		for _, s := range kept {
+			if next.BuiltFrom.Before(prev.BuiltFrom) {
+				jobs = append(jobs, occurrenceJob{set: s, from: next.BuiltFrom, to: minTime(prev.BuiltFrom, next.BuiltThrough), oldFrom: prev.BuiltFrom, oldTo: prev.BuiltThrough})
+			}
+			if next.BuiltThrough.After(prev.BuiltThrough) {
+				jobs = append(jobs, occurrenceJob{set: s, from: maxTime(prev.BuiltThrough, next.BuiltFrom), to: next.BuiltThrough, oldFrom: prev.BuiltFrom, oldTo: prev.BuiltThrough})
+			}
+		}
+	}
+	if len(jobs) > 0 {
+		n, err := tx.CopyOccurrences(ctx, newOccurrenceRows(jobs))
+		if err != nil {
+			return fmt.Errorf("copy window occurrences: %w", err)
+		}
+		stats.Windows = n
+	}
+	return nil
+}
+
+func sameStoredSet(a, b store.CalendarStoredSet) bool {
+	return a.PolicyID == b.PolicyID && a.PolicyName == b.PolicyName && a.Timezone == b.Timezone && a.FirstHostID == b.FirstHostID &&
+		a.HostCount == b.HostCount && slices.Equal(a.HostIDs, b.HostIDs) && slices.Equal(a.GroupIDs, b.GroupIDs)
 }
 
 type copyText struct{ s *string }
@@ -286,66 +422,62 @@ func (r *setRows) Next() bool {
 }
 
 func (r *setRows) Values() ([]any, error) {
-	s := r.sets[r.i]
-	ids := s.hosts
-	if len(ids) > refHostLimit {
-		ids = ids[:refHostLimit]
-	}
-	groups := make([]string, 0, len(s.groups))
-	for g := range s.groups {
-		groups = append(groups, g)
-	}
-	sort.Strings(groups)
-	return []any{s.id, s.policyID, s.name, s.loc.String(), s.hosts[0], int32(len(s.hosts)), ids, groups}, nil
+	s := r.sets[r.i].stored()
+	return []any{s.ID, s.PolicyID, s.PolicyName, s.Timezone, s.FirstHostID, int32(s.HostCount), s.HostIDs, s.GroupIDs}, nil
 }
 
 func (r *setRows) Err() error { return nil }
 
-type setHostRows struct {
-	sets []*windowSet
-	i, j int
-	set  string
-	host string
-	vals []any
+type pairRows struct {
+	pairs     [][2]string
+	i         int
+	set, host string
+	vals      []any
 }
 
-func (r *setHostRows) Next() bool {
-	for r.i < len(r.sets) {
-		r.j++
-		if r.j < len(r.sets[r.i].hosts) {
-			r.set, r.host = r.sets[r.i].id, r.sets[r.i].hosts[r.j]
-			return true
-		}
-		r.i, r.j = r.i+1, -1
+func (r *pairRows) Next() bool {
+	r.i++
+	if r.i >= len(r.pairs) {
+		return false
 	}
-	return false
+	r.set, r.host = r.pairs[r.i][0], r.pairs[r.i][1]
+	return true
 }
 
-func (r *setHostRows) Values() ([]any, error) {
+func (r *pairRows) Values() ([]any, error) {
 	if r.vals == nil {
 		r.vals = []any{copyText{&r.set}, copyText{&r.host}}
 	}
 	return r.vals, nil
 }
 
-func (r *setHostRows) Err() error { return nil }
+func (r *pairRows) Err() error { return nil }
+
+type occurrenceJob struct {
+	set            *windowSet
+	from, to       time.Time
+	oldFrom, oldTo time.Time
+}
 
 type occurrenceRows struct {
 	kind, source, set string
 	start, until, end time.Time
 	capped            bool
 	vals              []any
-	sets              []*windowSet
+	jobs              []occurrenceJob
 	i, j              int
 	buf               []time.Time
-	from, to          time.Time
 	collect           func(time.Time) bool
 }
 
-func newOccurrenceRows(sets []*windowSet, from, to time.Time) *occurrenceRows {
-	o := &occurrenceRows{kind: string(KindPolicyWindow), sets: sets, i: -1, from: from, to: to, buf: make([]time.Time, 0, 256)}
+func newOccurrenceRows(jobs []occurrenceJob) *occurrenceRows {
+	o := &occurrenceRows{kind: string(KindPolicyWindow), jobs: jobs, i: -1, buf: make([]time.Time, 0, 256)}
 	o.vals = []any{copyText{&o.kind}, copyText{&o.source}, copyText{&o.set}, copyTime{&o.start}, copyTime{&o.until}, copyTime{&o.end}, copyBool{&o.capped}}
 	o.collect = func(at time.Time) bool {
+		job := o.jobs[o.i]
+		if !job.oldTo.IsZero() && at.Before(job.oldTo) && at.Add(job.set.length).After(job.oldFrom) {
+			return true
+		}
 		o.buf = append(o.buf, at)
 		return true
 	}
@@ -356,7 +488,7 @@ func (o *occurrenceRows) Next() bool {
 	for {
 		if o.i >= 0 && o.j+1 < len(o.buf) {
 			o.j++
-			s := o.sets[o.i]
+			s := o.jobs[o.i].set
 			o.start = o.buf[o.j]
 			o.until = o.start.Add(s.length)
 			o.end = o.until
@@ -366,12 +498,14 @@ func (o *occurrenceRows) Next() bool {
 			return true
 		}
 		o.i++
-		if o.i >= len(o.sets) {
+		if o.i >= len(o.jobs) {
 			return false
 		}
-		s := o.sets[o.i]
-		o.source, o.set, o.buf, o.j = s.policyID, s.id, o.buf[:0], -1
-		policy.EachWindowOccurrence(s.sched, o.from, o.to, s.loc, o.collect)
+		job := o.jobs[o.i]
+		o.source, o.set, o.buf, o.j = job.set.policyID, job.set.id, o.buf[:0], -1
+		if job.from.Before(job.to) {
+			policy.EachWindowOccurrence(job.set.sched, job.from, job.to, job.set.loc, o.collect)
+		}
 	}
 }
 

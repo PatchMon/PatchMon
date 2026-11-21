@@ -11,7 +11,6 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/hibiken/asynq"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -20,76 +19,80 @@ const (
 	QueueCalendar        = "calendar"
 
 	CalendarRebuildDebounce = 5 * time.Second
-	CalendarRebuildMarkTTL  = 10 * time.Minute
+	calendarRebuildUnique   = time.Minute
 	calendarRebuildTimeout  = 10 * time.Minute
 	calendarMaintainUnique  = 23 * time.Hour
 	calendarMaintainStagger = 10 * time.Second
+	calendarBusyDelay       = 15 * time.Second
+	CalendarRebuildSlots    = 2
 )
 
+var calendarRebuildSlots = make(chan struct{}, CalendarRebuildSlots)
+
 type CalendarRebuildPayload struct {
-	Host string `json:"host"`
-	Full bool   `json:"full,omitempty"`
+	Host     string `json:"host"`
+	Full     bool   `json:"full,omitempty"`
+	Deferred int    `json:"deferred,omitempty"`
 }
 
 type CalendarRebuildFunc func(ctx context.Context, d *database.DB, full bool) error
 
-func CalendarRebuildMarkKey(host string) string {
-	return "calendar-rebuild:queued:" + host
+type CalendarRebuildLater struct{ After time.Duration }
+
+func (e *CalendarRebuildLater) Error() string {
+	return fmt.Sprintf("calendar rebuild deferred for %s", e.After)
 }
 
-func NewCalendarRebuildTask(host string, full bool) (*asynq.Task, error) {
-	b, err := json.Marshal(CalendarRebuildPayload{Host: host, Full: full})
+func newCalendarRebuildTask(p CalendarRebuildPayload, delay time.Duration) (*asynq.Task, error) {
+	b, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
-	opts := []asynq.Option{asynq.Queue(QueueCalendar), asynq.MaxRetry(5), asynq.Timeout(calendarRebuildTimeout), asynq.Retention(time.Hour)}
-	if full {
+	opts := []asynq.Option{asynq.Queue(QueueCalendar), asynq.MaxRetry(5), asynq.Timeout(calendarRebuildTimeout), asynq.ProcessIn(delay)}
+	if p.Full {
 		opts = append(opts, asynq.Unique(calendarMaintainUnique))
 	} else {
-		opts = append(opts, asynq.ProcessIn(CalendarRebuildDebounce))
+		opts = append(opts, asynq.Unique(calendarRebuildUnique))
 	}
 	return asynq.NewTask(TypeCalendarRebuild, b, opts...), nil
 }
 
-func RequestCalendarRebuild(ctx context.Context, rdb *redis.Client, q TaskEnqueuer, host string) error {
+func NewCalendarRebuildTask(host string, full bool) (*asynq.Task, error) {
+	delay := CalendarRebuildDebounce
+	if full {
+		delay = 0
+	}
+	return newCalendarRebuildTask(CalendarRebuildPayload{Host: host, Full: full}, delay)
+}
+
+func RequestCalendarRebuild(ctx context.Context, q TaskEnqueuer, host string) error {
 	if q == nil {
 		return nil
 	}
-	if rdb != nil {
-		fresh, err := rdb.SetNX(ctx, CalendarRebuildMarkKey(host), "1", CalendarRebuildMarkTTL).Result()
-		if err == nil && !fresh {
-			return nil
-		}
-	}
 	task, err := NewCalendarRebuildTask(host, false)
-	if err == nil {
-		_, err = q.EnqueueContext(ctx, task)
+	if err != nil {
+		return err
 	}
-	if err != nil && rdb != nil {
-		_ = rdb.Del(ctx, CalendarRebuildMarkKey(host)).Err()
+	if _, err := q.EnqueueContext(ctx, task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		return err
 	}
-	return err
+	return nil
 }
 
 type CalendarRebuildHandler struct {
 	defaultDB *database.DB
 	poolCache *hostctx.PoolCache
-	rdb       *redis.Client
-	redisFor  func(ctx context.Context, host string) (*redis.Client, error)
 	queue     TaskEnqueuer
 	rebuild   CalendarRebuildFunc
+	slots     chan struct{}
 	log       *slog.Logger
 }
 
-func NewCalendarRebuildHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, rdb *redis.Client, redisCache *hostctx.RedisCache, q TaskEnqueuer, fn CalendarRebuildFunc, log *slog.Logger) *CalendarRebuildHandler {
+func NewCalendarRebuildHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, q TaskEnqueuer, fn CalendarRebuildFunc, log *slog.Logger) *CalendarRebuildHandler {
 	if log == nil {
 		log = slog.Default()
 	}
-	h := &CalendarRebuildHandler{defaultDB: defaultDB, poolCache: poolCache, rdb: rdb, queue: q, rebuild: fn, log: log}
-	if redisCache != nil {
-		h.redisFor = redisCache.GetOrCreate
-	}
-	return h
+	return &CalendarRebuildHandler{defaultDB: defaultDB, poolCache: poolCache, queue: q, rebuild: fn, slots: calendarRebuildSlots, log: log}
 }
 
 func (h *CalendarRebuildHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
@@ -103,24 +106,36 @@ func (h *CalendarRebuildHandler) ProcessTask(ctx context.Context, t *asynq.Task)
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return fmt.Errorf("calendar rebuild payload: %v: %w", err, asynq.SkipRetry)
 	}
-	if !p.Full {
-		rdb := h.rdb
-		if h.redisFor != nil && p.Host != "" {
-			if c, err := h.redisFor(ctx, p.Host); err == nil && c != nil {
-				rdb = c
-			}
-		}
-		if rdb != nil {
-			if err := rdb.Del(ctx, CalendarRebuildMarkKey(p.Host)).Err(); err != nil {
-				h.log.Warn("calendar: could not clear the rebuild mark", "context", p.Host, "error", err)
-			}
-		}
+	select {
+	case h.slots <- struct{}{}:
+	default:
+		return h.later(ctx, p, calendarBusyDelay)
 	}
-	ctx, d, err := resolveDBForHost(ctx, p.Host, h.defaultDB, h.poolCache)
+	defer func() { <-h.slots }()
+	rctx, d, err := resolveDBForHost(ctx, p.Host, h.defaultDB, h.poolCache)
 	if err != nil {
 		return err
 	}
-	return h.rebuild(hostctx.WithDB(ctx, d), d, p.Full)
+	err = h.rebuild(hostctx.WithDB(rctx, d), d, p.Full)
+	if later, ok := errors.AsType[*CalendarRebuildLater](err); ok {
+		return h.later(ctx, p, later.After)
+	}
+	return err
+}
+
+func (h *CalendarRebuildHandler) later(ctx context.Context, p CalendarRebuildPayload, delay time.Duration) error {
+	if h.queue == nil {
+		return fmt.Errorf("calendar rebuild for %q deferred with no queue", p.Host)
+	}
+	p.Deferred++
+	task, err := newCalendarRebuildTask(p, delay)
+	if err != nil {
+		return err
+	}
+	if _, err := h.queue.EnqueueContext(ctx, task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		return err
+	}
+	return nil
 }
 
 func (h *CalendarRebuildHandler) fanOut(ctx context.Context) error {
@@ -132,11 +147,11 @@ func (h *CalendarRebuildHandler) fanOut(ctx context.Context) error {
 		hosts = append(hosts, h.poolCache.ListHosts()...)
 	}
 	for i, host := range hosts {
-		task, err := NewCalendarRebuildTask(host, true)
+		task, err := newCalendarRebuildTask(CalendarRebuildPayload{Host: host, Full: true}, time.Duration(i)*calendarMaintainStagger)
 		if err != nil {
 			return err
 		}
-		if _, err := h.queue.EnqueueContext(ctx, task, asynq.ProcessIn(time.Duration(i)*calendarMaintainStagger)); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		if _, err := h.queue.EnqueueContext(ctx, task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
 			h.log.Warn("calendar: could not queue a context rebuild", "context", host, "error", err)
 		}
 	}

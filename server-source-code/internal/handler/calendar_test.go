@@ -413,54 +413,30 @@ func (r *recordingEnqueuer) EnqueueContext(_ context.Context, task *asynq.Task, 
 	return &asynq.TaskInfo{}, nil
 }
 
-func (r *recordingEnqueuer) settled(want int) []*asynq.Task {
-	deadline, quiet := time.Now().Add(2*time.Second), time.Now().Add(300*time.Millisecond)
-	for {
-		r.mu.Lock()
-		got := append([]*asynq.Task(nil), r.tasks...)
-		r.mu.Unlock()
-		if (len(got) >= want && time.Now().After(quiet)) || time.Now().After(deadline) {
-			return got
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 func TestCalendarRebuildQueuedAfterWrites(t *testing.T) {
-	f := newCalendarFixture(t)
-	f.exec(`DELETE FROM calendar_changes`)
 	q := &recordingEnqueuer{}
-	n := NewCalendarRebuildNotifier(store.NewCalendarStore(&hostctx.DBResolver{Default: f.d}), q, nil)
-	write := func(method string, status int, sql string) {
-		h := n.AfterWrite(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if sql != "" {
-				f.exec(sql)
-			}
-			w.WriteHeader(status)
-		}))
-		req := httptest.NewRequest(method, "/", nil).WithContext(hostctx.WithDB(context.Background(), f.d))
-		h.ServeHTTP(httptest.NewRecorder(), req)
+	n := NewCalendarRebuildNotifier(q, nil)
+	write := func(method string, status int) {
+		h := n.AfterWrite(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/", nil))
 	}
-	write(http.MethodPost, http.StatusOK, "")
-	if got := q.settled(0); len(got) != 0 {
-		t.Fatalf("queued %d rebuilds with nothing changed", len(got))
-	}
-	write(http.MethodGet, http.StatusOK, `INSERT INTO policies (id, name, settings) VALUES ('p-get', 'p', '{}')`)
-	if got := q.settled(0); len(got) != 0 {
+	write(http.MethodGet, http.StatusOK)
+	if len(q.tasks) != 0 {
 		t.Fatalf("a GET queued a rebuild")
 	}
-	write(http.MethodPut, http.StatusOK, `UPDATE policies SET settings = '{"version":1}' WHERE id = 'p-get'`)
-	got := q.settled(1)
-	if len(got) != 1 || got[0].Type() != queue.TypeCalendarRebuild {
-		t.Fatalf("policy update queued %d tasks", len(got))
+	write(http.MethodDelete, http.StatusBadRequest)
+	if len(q.tasks) != 0 {
+		t.Fatalf("a failed write queued a rebuild")
+	}
+	write(http.MethodPut, http.StatusOK)
+	if len(q.tasks) != 1 || q.tasks[0].Type() != queue.TypeCalendarRebuild {
+		t.Fatalf("a write queued %d tasks", len(q.tasks))
 	}
 	var p queue.CalendarRebuildPayload
-	if err := json.Unmarshal(got[0].Payload(), &p); err != nil || p.Full || p.Host != "" {
-		t.Fatalf("payload %s %v", got[0].Payload(), err)
+	if err := json.Unmarshal(q.tasks[0].Payload(), &p); err != nil || p.Full || p.Host != "" {
+		t.Fatalf("payload %s %v", q.tasks[0].Payload(), err)
 	}
-	f.exec(`DELETE FROM calendar_changes`)
-	write(http.MethodDelete, http.StatusBadRequest, `INSERT INTO host_group_memberships (id, host_id, host_group_id) SELECT 'm', 'h-cal', id FROM host_groups LIMIT 0`)
-	if got := q.settled(1); len(got) != 1 {
-		t.Fatalf("a failed write queued a rebuild")
+	if NewCalendarRebuildNotifier(nil, nil).AfterWrite(http.NotFoundHandler()) == nil {
+		t.Fatal("no queue must pass requests through")
 	}
 }

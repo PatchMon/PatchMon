@@ -106,6 +106,7 @@ type CalendarBuildState struct {
 	BuiltThrough     pgtype.Timestamp `json:"built_through"`
 	MaxWindowMinutes int32            `json:"max_window_minutes"`
 	OrgTimezone      string           `json:"org_timezone"`
+	WindowsCapped    bool             `json:"windows_capped"`
 	Version          int64            `json:"version"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
 	UpdatedAt        pgtype.Timestamp `json:"updated_at"`

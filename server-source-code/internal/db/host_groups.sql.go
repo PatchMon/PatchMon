@@ -54,6 +54,20 @@ func (q *Queries) DeleteHostGroupMemberships(ctx context.Context, hostID string)
 	return err
 }
 
+const deleteHostGroupMembershipsExcept = `-- name: DeleteHostGroupMembershipsExcept :exec
+DELETE FROM host_group_memberships WHERE host_id = $1 AND NOT (host_group_id = ANY($2::TEXT[]))
+`
+
+type DeleteHostGroupMembershipsExceptParams struct {
+	HostID       string   `json:"host_id"`
+	KeepGroupIds []string `json:"keep_group_ids"`
+}
+
+func (q *Queries) DeleteHostGroupMembershipsExcept(ctx context.Context, arg DeleteHostGroupMembershipsExceptParams) error {
+	_, err := q.db.Exec(ctx, deleteHostGroupMembershipsExcept, arg.HostID, arg.KeepGroupIds)
+	return err
+}
+
 const getHostGroupByID = `-- name: GetHostGroupByID :one
 SELECT id, name, description, color, created_at, updated_at FROM host_groups WHERE id = $1
 `

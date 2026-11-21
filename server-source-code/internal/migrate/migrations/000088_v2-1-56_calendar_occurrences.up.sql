@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS calendar_build_state (
     built_through TIMESTAMP(3) NOT NULL,
     max_window_minutes INTEGER NOT NULL DEFAULT 0,
     org_timezone TEXT NOT NULL,
+    windows_capped BOOLEAN NOT NULL DEFAULT false,
     version BIGINT NOT NULL DEFAULT 1,
     last_full_build_at TIMESTAMP(3) NOT NULL,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -50,19 +51,43 @@ CREATE TABLE IF NOT EXISTS calendar_changes (
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS job_history_created_at ON job_history (created_at);
-CREATE INDEX IF NOT EXISTS host_reboots_created_at ON host_reboots (created_at);
-CREATE INDEX IF NOT EXISTS patch_runs_dispatch_deadline ON patch_runs (dispatch_deadline) WHERE dispatch_deadline IS NOT NULL AND NOT dry_run;
-
 CREATE OR REPLACE FUNCTION calendar_note_windows() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO calendar_changes (scope) VALUES ('windows');
     RETURN NULL;
 END $$;
 
+CREATE OR REPLACE FUNCTION calendar_note_windows_new_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM calendar_new_rows) THEN
+        INSERT INTO calendar_changes (scope) VALUES ('windows');
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION calendar_note_windows_old_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM calendar_old_rows) THEN
+        INSERT INTO calendar_changes (scope) VALUES ('windows');
+    END IF;
+    RETURN NULL;
+END $$;
+
 CREATE OR REPLACE FUNCTION calendar_note_policy() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF OLD.is_default OR NEW.is_default OR OLD.priority <> NEW.priority OR OLD.created_at <> NEW.created_at OR OLD.id <> NEW.id THEN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.is_default THEN
+            INSERT INTO calendar_changes (scope) VALUES ('windows');
+        ELSE
+            INSERT INTO calendar_changes (scope, source_id) VALUES ('policy', NEW.id);
+        END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF OLD.is_default THEN
+            INSERT INTO calendar_changes (scope) VALUES ('windows');
+        ELSE
+            INSERT INTO calendar_changes (scope, source_id) VALUES ('policy', OLD.id);
+        END IF;
+    ELSIF OLD.is_default OR NEW.is_default OR OLD.priority <> NEW.priority OR OLD.created_at <> NEW.created_at OR OLD.id <> NEW.id THEN
         INSERT INTO calendar_changes (scope) VALUES ('windows');
     ELSE
         INSERT INTO calendar_changes (scope, source_id) VALUES ('policy', NEW.id);
@@ -83,9 +108,11 @@ BEGIN
     RETURN NULL;
 END $$;
 
-DROP TRIGGER IF EXISTS calendar_policies_rows ON policies;
-CREATE TRIGGER calendar_policies_rows AFTER INSERT OR DELETE ON policies
-    FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows();
+DROP TRIGGER IF EXISTS calendar_policies_insert ON policies;
+CREATE TRIGGER calendar_policies_insert AFTER INSERT ON policies FOR EACH ROW EXECUTE FUNCTION calendar_note_policy();
+
+DROP TRIGGER IF EXISTS calendar_policies_delete ON policies;
+CREATE TRIGGER calendar_policies_delete AFTER DELETE ON policies FOR EACH ROW EXECUTE FUNCTION calendar_note_policy();
 
 DROP TRIGGER IF EXISTS calendar_policies_update ON policies;
 CREATE TRIGGER calendar_policies_update AFTER UPDATE ON policies FOR EACH ROW
@@ -93,26 +120,58 @@ CREATE TRIGGER calendar_policies_update AFTER UPDATE ON policies FOR EACH ROW
           OR OLD.is_default IS DISTINCT FROM NEW.is_default OR OLD.created_at IS DISTINCT FROM NEW.created_at OR OLD.id IS DISTINCT FROM NEW.id)
     EXECUTE FUNCTION calendar_note_policy();
 
-DROP TRIGGER IF EXISTS calendar_policy_assignments ON policy_assignments;
-CREATE TRIGGER calendar_policy_assignments AFTER INSERT OR UPDATE OR DELETE ON policy_assignments
-    FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows();
+DROP TRIGGER IF EXISTS calendar_policy_assignments_insert ON policy_assignments;
+CREATE TRIGGER calendar_policy_assignments_insert AFTER INSERT ON policy_assignments
+    REFERENCING NEW TABLE AS calendar_new_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_new_rows();
 
-DROP TRIGGER IF EXISTS calendar_host_policy_overrides ON host_policy_overrides;
-CREATE TRIGGER calendar_host_policy_overrides AFTER INSERT OR UPDATE OR DELETE ON host_policy_overrides
-    FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows();
+DROP TRIGGER IF EXISTS calendar_policy_assignments_update ON policy_assignments;
+CREATE TRIGGER calendar_policy_assignments_update AFTER UPDATE ON policy_assignments
+    REFERENCING NEW TABLE AS calendar_new_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_new_rows();
 
-DROP TRIGGER IF EXISTS calendar_host_group_memberships ON host_group_memberships;
-CREATE TRIGGER calendar_host_group_memberships AFTER INSERT OR UPDATE OR DELETE ON host_group_memberships
-    FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows();
+DROP TRIGGER IF EXISTS calendar_policy_assignments_delete ON policy_assignments;
+CREATE TRIGGER calendar_policy_assignments_delete AFTER DELETE ON policy_assignments
+    REFERENCING OLD TABLE AS calendar_old_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_old_rows();
 
-DROP TRIGGER IF EXISTS calendar_hosts_rows ON hosts;
-CREATE TRIGGER calendar_hosts_rows AFTER INSERT OR DELETE ON hosts
-    FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows();
+DROP TRIGGER IF EXISTS calendar_host_group_memberships_insert ON host_group_memberships;
+CREATE TRIGGER calendar_host_group_memberships_insert AFTER INSERT ON host_group_memberships
+    REFERENCING NEW TABLE AS calendar_new_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_new_rows();
+
+DROP TRIGGER IF EXISTS calendar_host_group_memberships_update ON host_group_memberships;
+CREATE TRIGGER calendar_host_group_memberships_update AFTER UPDATE ON host_group_memberships
+    REFERENCING NEW TABLE AS calendar_new_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_new_rows();
+
+DROP TRIGGER IF EXISTS calendar_host_group_memberships_delete ON host_group_memberships;
+CREATE TRIGGER calendar_host_group_memberships_delete AFTER DELETE ON host_group_memberships
+    REFERENCING OLD TABLE AS calendar_old_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_old_rows();
+
+DROP TRIGGER IF EXISTS calendar_host_policy_overrides_insert ON host_policy_overrides;
+CREATE TRIGGER calendar_host_policy_overrides_insert AFTER INSERT ON host_policy_overrides FOR EACH ROW
+    WHEN (NEW.settings ? 'schedule')
+    EXECUTE FUNCTION calendar_note_windows();
+
+DROP TRIGGER IF EXISTS calendar_host_policy_overrides_update ON host_policy_overrides;
+CREATE TRIGGER calendar_host_policy_overrides_update AFTER UPDATE ON host_policy_overrides FOR EACH ROW
+    WHEN (OLD.settings -> 'schedule' IS DISTINCT FROM NEW.settings -> 'schedule' OR OLD.host_id IS DISTINCT FROM NEW.host_id)
+    EXECUTE FUNCTION calendar_note_windows();
+
+DROP TRIGGER IF EXISTS calendar_host_policy_overrides_delete ON host_policy_overrides;
+CREATE TRIGGER calendar_host_policy_overrides_delete AFTER DELETE ON host_policy_overrides FOR EACH ROW
+    WHEN (OLD.settings ? 'schedule')
+    EXECUTE FUNCTION calendar_note_windows();
+
+DROP TRIGGER IF EXISTS calendar_hosts_insert ON hosts;
+CREATE TRIGGER calendar_hosts_insert AFTER INSERT ON hosts FOR EACH ROW
+    WHEN (NEW.status <> 'pending')
+    EXECUTE FUNCTION calendar_note_windows();
+
+DROP TRIGGER IF EXISTS calendar_hosts_delete ON hosts;
+CREATE TRIGGER calendar_hosts_delete AFTER DELETE ON hosts FOR EACH ROW
+    WHEN (OLD.status <> 'pending')
+    EXECUTE FUNCTION calendar_note_windows();
 
 DROP TRIGGER IF EXISTS calendar_hosts_update ON hosts;
 CREATE TRIGGER calendar_hosts_update AFTER UPDATE ON hosts FOR EACH ROW
-    WHEN ((OLD.status = 'pending') IS DISTINCT FROM (NEW.status = 'pending') OR OLD.agent_permissions IS DISTINCT FROM NEW.agent_permissions
-          OR OLD.id IS DISTINCT FROM NEW.id)
+    WHEN ((OLD.status = 'pending') IS DISTINCT FROM (NEW.status = 'pending') OR OLD.id IS DISTINCT FROM NEW.id)
     EXECUTE FUNCTION calendar_note_windows();
 
 DROP TRIGGER IF EXISTS calendar_settings_timezone ON settings;

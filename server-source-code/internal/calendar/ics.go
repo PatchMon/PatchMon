@@ -183,8 +183,10 @@ const icsEnd = "END:VCALENDAR\r\n"
 func FeedETag(events []Event, o ICSOptions) string {
 	h := sha256.New()
 	field := func(s string) {
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(s)))
+		_, _ = h.Write(n[:])
 		_, _ = io.WriteString(h, s)
-		_, _ = h.Write([]byte{0})
 	}
 	stamp := func(t time.Time) {
 		var b [8]byte
@@ -194,6 +196,7 @@ func FeedETag(events []Event, o ICSOptions) string {
 	field(o.Name)
 	field(o.Detail)
 	field(o.BaseURL)
+	field(strconv.Itoa(len(events)))
 	for _, e := range events {
 		field(e.UID)
 		field(string(e.Kind))
@@ -205,6 +208,7 @@ func FeedETag(events []Event, o ICSOptions) string {
 		field(e.Link)
 		field(e.Refs.PolicyName)
 		field(strconv.Itoa(e.Refs.HostCount))
+		field(strconv.Itoa(len(e.Refs.HostNames)))
 		for _, n := range e.Refs.HostNames {
 			field(n)
 		}

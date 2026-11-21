@@ -11,17 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const calendarHasChanges = `-- name: CalendarHasChanges :one
-SELECT EXISTS (SELECT 1 FROM calendar_changes)::BOOLEAN AS pending
-`
-
-func (q *Queries) CalendarHasChanges(ctx context.Context) (bool, error) {
-	row := q.db.QueryRow(ctx, calendarHasChanges)
-	var pending bool
-	err := row.Scan(&pending)
-	return pending, err
-}
-
 const calendarReportCoverageShort = `-- name: CalendarReportCoverageShort :one
 SELECT EXISTS (
     SELECT 1 FROM calendar_occurrences o
@@ -112,6 +101,17 @@ func (q *Queries) CalendarReportOccurrences(ctx context.Context, arg CalendarRep
 		return nil, err
 	}
 	return items, nil
+}
+
+const calendarSettingsTimezone = `-- name: CalendarSettingsTimezone :one
+SELECT timezone FROM settings LIMIT 1
+`
+
+func (q *Queries) CalendarSettingsTimezone(ctx context.Context) (*string, error) {
+	row := q.db.QueryRow(ctx, calendarSettingsTimezone)
+	var timezone *string
+	err := row.Scan(&timezone)
+	return timezone, err
 }
 
 const calendarWindowRowsAsc = `-- name: CalendarWindowRowsAsc :many
@@ -406,6 +406,36 @@ func (q *Queries) DeleteCalendarWindowOccurrences(ctx context.Context, policyID 
 	return err
 }
 
+const deleteCalendarWindowOccurrencesForSets = `-- name: DeleteCalendarWindowOccurrencesForSets :exec
+DELETE FROM calendar_occurrences
+WHERE kind = 'policy_window' AND source_id = ANY($1::TEXT[]) AND set_id = ANY($2::TEXT[])
+`
+
+type DeleteCalendarWindowOccurrencesForSetsParams struct {
+	PolicyIds []string `json:"policy_ids"`
+	SetIds    []string `json:"set_ids"`
+}
+
+func (q *Queries) DeleteCalendarWindowOccurrencesForSets(ctx context.Context, arg DeleteCalendarWindowOccurrencesForSetsParams) error {
+	_, err := q.db.Exec(ctx, deleteCalendarWindowOccurrencesForSets, arg.PolicyIds, arg.SetIds)
+	return err
+}
+
+const deleteCalendarWindowSetHostPairs = `-- name: DeleteCalendarWindowSetHostPairs :exec
+DELETE FROM calendar_window_set_hosts
+WHERE host_id = ANY($1::TEXT[]) AND set_id = ANY($2::TEXT[])
+`
+
+type DeleteCalendarWindowSetHostPairsParams struct {
+	HostIds []string `json:"host_ids"`
+	SetIds  []string `json:"set_ids"`
+}
+
+func (q *Queries) DeleteCalendarWindowSetHostPairs(ctx context.Context, arg DeleteCalendarWindowSetHostPairsParams) error {
+	_, err := q.db.Exec(ctx, deleteCalendarWindowSetHostPairs, arg.HostIds, arg.SetIds)
+	return err
+}
+
 const deleteCalendarWindowSets = `-- name: DeleteCalendarWindowSets :exec
 DELETE FROM calendar_window_sets
 WHERE $1::TEXT IS NULL OR policy_id = $1::TEXT
@@ -416,11 +446,22 @@ func (q *Queries) DeleteCalendarWindowSets(ctx context.Context, policyID *string
 	return err
 }
 
+const deleteCalendarWindowSetsByID = `-- name: DeleteCalendarWindowSetsByID :exec
+DELETE FROM calendar_window_sets WHERE id = ANY($1::TEXT[])
+`
+
+func (q *Queries) DeleteCalendarWindowSetsByID(ctx context.Context, setIds []string) error {
+	_, err := q.db.Exec(ctx, deleteCalendarWindowSetsByID, setIds)
+	return err
+}
+
 const getCalendarBuildState = `-- name: GetCalendarBuildState :one
-SELECT built_from, built_through, max_window_minutes, org_timezone, version, last_full_build_at,
-       EXISTS (SELECT 1 FROM calendar_changes) AS pending
-FROM calendar_build_state
-WHERE id
+SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.version, s.last_full_build_at,
+       EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope IN ('windows', 'policy'))::BOOLEAN AS pending_windows,
+       EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope = 'report')::BOOLEAN AS pending_reports,
+       (SELECT MIN(c.created_at) FROM calendar_changes c)::TIMESTAMP AS oldest_pending
+FROM calendar_build_state s
+WHERE s.id
 `
 
 type GetCalendarBuildStateRow struct {
@@ -428,9 +469,12 @@ type GetCalendarBuildStateRow struct {
 	BuiltThrough     pgtype.Timestamp `json:"built_through"`
 	MaxWindowMinutes int32            `json:"max_window_minutes"`
 	OrgTimezone      string           `json:"org_timezone"`
+	WindowsCapped    bool             `json:"windows_capped"`
 	Version          int64            `json:"version"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
-	Pending          bool             `json:"pending"`
+	PendingWindows   bool             `json:"pending_windows"`
+	PendingReports   bool             `json:"pending_reports"`
+	OldestPending    pgtype.Timestamp `json:"oldest_pending"`
 }
 
 func (q *Queries) GetCalendarBuildState(ctx context.Context) (GetCalendarBuildStateRow, error) {
@@ -441,9 +485,12 @@ func (q *Queries) GetCalendarBuildState(ctx context.Context) (GetCalendarBuildSt
 		&i.BuiltThrough,
 		&i.MaxWindowMinutes,
 		&i.OrgTimezone,
+		&i.WindowsCapped,
 		&i.Version,
 		&i.LastFullBuildAt,
-		&i.Pending,
+		&i.PendingWindows,
+		&i.PendingReports,
+		&i.OldestPending,
 	)
 	return i, err
 }
@@ -516,11 +563,85 @@ func (q *Queries) ListCalendarReportSchedules(ctx context.Context, reportID *str
 	return items, nil
 }
 
+const listCalendarWindowSetHosts = `-- name: ListCalendarWindowSetHosts :many
+SELECT set_id, host_id FROM calendar_window_set_hosts ORDER BY set_id, host_id
+`
+
+func (q *Queries) ListCalendarWindowSetHosts(ctx context.Context) ([]CalendarWindowSetHost, error) {
+	rows, err := q.db.Query(ctx, listCalendarWindowSetHosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CalendarWindowSetHost
+	for rows.Next() {
+		var i CalendarWindowSetHost
+		if err := rows.Scan(&i.SetID, &i.HostID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCalendarWindowSetsAll = `-- name: ListCalendarWindowSetsAll :many
+SELECT id, policy_id, policy_name, timezone, first_host_id, host_count, host_ids, group_ids
+FROM calendar_window_sets
+ORDER BY id
+`
+
+func (q *Queries) ListCalendarWindowSetsAll(ctx context.Context) ([]CalendarWindowSet, error) {
+	rows, err := q.db.Query(ctx, listCalendarWindowSetsAll)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CalendarWindowSet
+	for rows.Next() {
+		var i CalendarWindowSet
+		if err := rows.Scan(
+			&i.ID,
+			&i.PolicyID,
+			&i.PolicyName,
+			&i.Timezone,
+			&i.FirstHostID,
+			&i.HostCount,
+			&i.HostIds,
+			&i.GroupIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pruneCalendarWindowOccurrences = `-- name: PruneCalendarWindowOccurrences :exec
+DELETE FROM calendar_occurrences
+WHERE kind = 'policy_window' AND ((starts_at < $1 AND active_until <= $1) OR starts_at >= $2)
+`
+
+type PruneCalendarWindowOccurrencesParams struct {
+	BeforeAt pgtype.Timestamp `json:"before_at"`
+	AfterAt  pgtype.Timestamp `json:"after_at"`
+}
+
+func (q *Queries) PruneCalendarWindowOccurrences(ctx context.Context, arg PruneCalendarWindowOccurrencesParams) error {
+	_, err := q.db.Exec(ctx, pruneCalendarWindowOccurrences, arg.BeforeAt, arg.AfterAt)
+	return err
+}
+
 const saveCalendarBuildState = `-- name: SaveCalendarBuildState :exec
-INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, version, last_full_build_at, updated_at)
-VALUES (true, $1, $2, $3, $4, 1, $5, CURRENT_TIMESTAMP)
+INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, version, last_full_build_at, updated_at)
+VALUES (true, $1, $2, $3, $4, $5, 1, $6, CURRENT_TIMESTAMP)
 ON CONFLICT (id) DO UPDATE SET built_from = EXCLUDED.built_from, built_through = EXCLUDED.built_through,
-    max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone,
+    max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone, windows_capped = EXCLUDED.windows_capped,
     version = calendar_build_state.version + 1, last_full_build_at = EXCLUDED.last_full_build_at, updated_at = CURRENT_TIMESTAMP
 `
 
@@ -529,6 +650,7 @@ type SaveCalendarBuildStateParams struct {
 	BuiltThrough     pgtype.Timestamp `json:"built_through"`
 	MaxWindowMinutes int32            `json:"max_window_minutes"`
 	OrgTimezone      string           `json:"org_timezone"`
+	WindowsCapped    bool             `json:"windows_capped"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
 }
 
@@ -538,7 +660,38 @@ func (q *Queries) SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBu
 		arg.BuiltThrough,
 		arg.MaxWindowMinutes,
 		arg.OrgTimezone,
+		arg.WindowsCapped,
 		arg.LastFullBuildAt,
+	)
+	return err
+}
+
+const updateCalendarWindowSet = `-- name: UpdateCalendarWindowSet :exec
+UPDATE calendar_window_sets
+SET policy_name = $1, timezone = $2, first_host_id = $3, host_count = $4,
+    host_ids = $5::TEXT[], group_ids = $6::TEXT[]
+WHERE id = $7
+`
+
+type UpdateCalendarWindowSetParams struct {
+	PolicyName  string   `json:"policy_name"`
+	Timezone    string   `json:"timezone"`
+	FirstHostID string   `json:"first_host_id"`
+	HostCount   int32    `json:"host_count"`
+	HostIds     []string `json:"host_ids"`
+	GroupIds    []string `json:"group_ids"`
+	ID          string   `json:"id"`
+}
+
+func (q *Queries) UpdateCalendarWindowSet(ctx context.Context, arg UpdateCalendarWindowSetParams) error {
+	_, err := q.db.Exec(ctx, updateCalendarWindowSet,
+		arg.PolicyName,
+		arg.Timezone,
+		arg.FirstHostID,
+		arg.HostCount,
+		arg.HostIds,
+		arg.GroupIds,
+		arg.ID,
 	)
 	return err
 }

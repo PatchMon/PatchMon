@@ -3,34 +3,68 @@ package calendar
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
+
+const staleRebuildAfter = 10 * time.Minute
+
+var staleLog = struct {
+	sync.Mutex
+	last map[string]time.Time
+}{last: map[string]time.Time{}}
+
+func logStaleRebuild(contextHost string, oldest, now time.Time) {
+	staleLog.Lock()
+	defer staleLog.Unlock()
+	if last, ok := staleLog.last[contextHost]; ok && now.Sub(last) < staleRebuildAfter {
+		return
+	}
+	staleLog.last[contextHost] = now
+	slog.Error("calendar: pre-generated calendar has not caught up; serving windows and reports on request", "context", contextHost,
+		"pending_since", oldest)
+}
 
 func (b *Builder) useMaterialised(ctx context.Context, bd *build, kinds []Kind) error {
 	m, ok := b.src.(Materialised)
 	if !ok || !slices.ContainsFunc(kinds, func(k Kind) bool { return k == KindPolicyWindow || k == KindScheduledReport }) {
 		return nil
 	}
-	st, err := m.BuildState(ctx)
+	snap, err := m.Snapshot(ctx)
 	if err != nil {
+		return fmt.Errorf("calendar snapshot: %w", err)
+	}
+	st, err := snap.BuildState(ctx)
+	if err != nil {
+		snap.Close(ctx)
 		return fmt.Errorf("calendar state: %w", err)
 	}
 	if st == nil || st.OrgTimezone != bd.env.OrgTimezone {
+		snap.Close(ctx)
 		b.requestRebuild(ctx)
 		return nil
 	}
-	if st.Pending {
+	if st.PendingWindows || st.PendingReports {
 		b.requestRebuild(ctx)
+		if !st.OldestPending.IsZero() && bd.now.Sub(st.OldestPending) > staleRebuildAfter {
+			logStaleRebuild(bd.env.ContextHost, st.OldestPending, bd.now)
+		}
 	}
-	if !bd.rng.From.Before(st.BuiltFrom) && !bd.rng.To.After(st.BuiltThrough) {
-		bd.mat, bd.state = m, st
+	inRange := !bd.rng.From.Before(st.BuiltFrom) && !bd.rng.To.After(st.BuiltThrough)
+	bd.matWindows = inRange && !st.PendingWindows && !st.WindowsCapped
+	bd.matReports = inRange && !st.PendingReports
+	if !bd.matWindows && !bd.matReports {
+		snap.Close(ctx)
+		return nil
 	}
+	bd.snap, bd.state = snap, st
 	return nil
 }
 
@@ -80,7 +114,7 @@ func (bd *build) scanWindows(desc bool, low, high time.Time, setIDs []string, hi
 		return len(out) >= want
 	}
 	for {
-		rows, err := bd.mat.WindowRows(bd.ctx, scan)
+		rows, err := bd.snap.WindowRows(bd.ctx, scan)
 		if err != nil {
 			return nil, err
 		}
@@ -123,7 +157,7 @@ func (bd *build) policyWindowsMaterialised() error {
 	}
 	var setIDs []string
 	if len(bd.rng.PolicyIDs) > 0 || len(bd.rng.GroupIDs) > 0 || len(hiddenPolicies) > 0 {
-		ids, err := bd.mat.WindowSetIDs(bd.ctx, bd.rng.PolicyIDs, hiddenPolicies, bd.rng.GroupIDs)
+		ids, err := bd.snap.WindowSetIDs(bd.ctx, bd.rng.PolicyIDs, hiddenPolicies, bd.rng.GroupIDs)
 		if err != nil {
 			return err
 		}
@@ -167,7 +201,7 @@ func (bd *build) policyWindowsMaterialised() error {
 			}
 		}
 	}
-	sets, err := bd.mat.WindowSets(bd.ctx, ids, bd.rng.GroupIDs)
+	sets, err := bd.snap.WindowSets(bd.ctx, ids, bd.rng.GroupIDs)
 	if err != nil {
 		return err
 	}
@@ -195,11 +229,7 @@ func (bd *build) policyWindowsMaterialised() error {
 		for _, id := range g.sets {
 			s := sets[id]
 			ev.Refs.HostCount += s.HostCount
-			for _, h := range s.HostIDs {
-				if len(ev.Refs.HostIDs) < refHostLimit {
-					ev.Refs.HostIDs = append(ev.Refs.HostIDs, h)
-				}
-			}
+			ev.Refs.HostIDs = firstHosts(ev.Refs.HostIDs, s.HostIDs)
 			for _, gid := range s.GroupIDs {
 				groupIDs[gid] = true
 			}
@@ -223,7 +253,7 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func (bd *build) scheduledReportsMaterialised() error {
-	short, err := bd.mat.ReportCoverageShort(bd.ctx, bd.rng.To)
+	short, err := bd.snap.ReportCoverageShort(bd.ctx, bd.rng.To)
 	if err != nil {
 		return err
 	}
@@ -241,7 +271,7 @@ func (bd *build) scheduledReportsMaterialised() error {
 				Title: "Scheduled report: " + r.Name, Start: last, End: last.Add(minDuration), Status: StatusDone, Link: "/reporting", Updated: ts(r.UpdatedAt)})
 		}
 	}
-	occ, err := bd.mat.ReportOccurrences(bd.ctx, bd.rng, maxReportRepeats+1)
+	occ, err := bd.snap.ReportOccurrences(bd.ctx, bd.rng, maxReportRepeats+1)
 	if err != nil {
 		return err
 	}

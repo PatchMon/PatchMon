@@ -325,7 +325,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 	calendarStore := store.NewCalendarStore(dbProvider)
 	var calendarRebuild *handler.CalendarRebuildNotifier
 	if queueClient != nil {
-		calendarRebuild = handler.NewCalendarRebuildNotifier(calendarStore, queueClient, log)
+		calendarRebuild = handler.NewCalendarRebuildNotifier(queueClient, log)
 	}
 	calendarHandler := handler.NewCalendarHandler(calendarStore, usersStore, permissionsStore, settingsStore, auditLogsStore, lic, cfg, log).WithRebuild(calendarRebuild)
 

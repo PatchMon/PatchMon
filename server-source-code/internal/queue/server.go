@@ -152,7 +152,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	for _, typ := range []string{TypePolicyScheduler, TypePolicySchedulerContext, TypePolicyHostCheck} {
 		mux.Handle(typ, wrap(typ, policyScheduler))
 	}
-	calendarRebuild := NewCalendarRebuildHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, schedQueue, opts.CalendarRebuild, log)
+	calendarRebuild := NewCalendarRebuildHandler(db, opts.PoolCache, schedQueue, opts.CalendarRebuild, log)
 	for _, typ := range []string{TypeCalendarRebuild, TypeCalendarMaintain} {
 		mux.Handle(typ, wrap(typ, calendarRebuild))
 	}

@@ -37,6 +37,9 @@ ORDER BY hgm.host_id, hg.name;
 -- name: DeleteHostGroupMemberships :exec
 DELETE FROM host_group_memberships WHERE host_id = $1;
 
+-- name: DeleteHostGroupMembershipsExcept :exec
+DELETE FROM host_group_memberships WHERE host_id = @host_id AND NOT (host_group_id = ANY(@keep_group_ids::TEXT[]));
+
 -- name: InsertHostGroupMembership :exec
 -- ON CONFLICT: callers may pass the same group id twice, and the delete has
 -- already run by then.

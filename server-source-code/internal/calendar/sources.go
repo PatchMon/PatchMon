@@ -2,7 +2,6 @@ package calendar
 
 import (
 	"container/heap"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -433,11 +432,10 @@ func (bd *build) policyWindows() error {
 			continue
 		}
 		loc := location(e.Schedule.Timezone, bd.env.OrgTimezone)
-		sig, err := json.Marshal(e.Schedule)
+		key, err := windowGroupKey(policyID, loc, e.Schedule)
 		if err != nil {
 			continue
 		}
-		key := policyID + "\x00" + loc.String() + "\x00" + string(sig)
 		g := groups[key]
 		if g == nil {
 			g = &windowGroup{policyID: policyID, name: policyName, sched: e.Schedule, loc: loc}
@@ -445,6 +443,9 @@ func (bd *build) policyWindows() error {
 			order = append(order, key)
 		}
 		g.hosts = append(g.hosts, row.HostID)
+	}
+	for _, g := range groups {
+		sort.Strings(g.hosts)
 	}
 	straddling := map[windowKey]windowFlags{}
 	for _, k := range order {
@@ -506,10 +507,8 @@ func (bd *build) policyWindows() error {
 				s.end = end
 			}
 			s.hosts += len(g.hosts)
+			s.hostIDs = firstHosts(s.hostIDs, g.hosts)
 			for _, hid := range g.hosts {
-				if len(s.hostIDs) < refHostLimit {
-					s.hostIDs = append(s.hostIDs, hid)
-				}
 				for _, gid := range members[hid] {
 					s.groups[gid] = true
 				}
@@ -607,4 +606,20 @@ func (h *windowHeap) Pop() any {
 	old[len(old)-1] = nil
 	*h = old[:len(old)-1]
 	return s
+}
+
+func firstHosts(have, more []string) []string {
+	more = more[:min(len(more), refHostLimit)]
+	if len(have) == 0 {
+		return slices.Clone(more)
+	}
+	merged := make([]string, 0, min(len(have)+len(more), refHostLimit))
+	for len(merged) < refHostLimit && (len(have) > 0 || len(more) > 0) {
+		if len(more) == 0 || (len(have) > 0 && have[0] <= more[0]) {
+			merged, have = append(merged, have[0]), have[1:]
+		} else {
+			merged, more = append(merged, more[0]), more[1:]
+		}
+	}
+	return merged
 }
