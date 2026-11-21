@@ -258,9 +258,9 @@ func (bd *build) scheduledReportsMaterialised() error {
 		return err
 	}
 	if short {
-		return bd.scheduledReports()
+		return bd.scheduledReportsFrom(bd.snap)
 	}
-	rows, err := bd.src.ScheduledReports(bd.ctx, bd.rng)
+	rows, err := bd.snap.ScheduledReports(bd.ctx, bd.rng)
 	if err != nil {
 		return err
 	}

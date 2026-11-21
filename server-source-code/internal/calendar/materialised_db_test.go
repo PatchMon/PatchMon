@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"io"
 	"math/rand"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -273,7 +275,7 @@ func TestGeneratorHorizonRebuildAndPrune(t *testing.T) {
 		}()
 	}
 	for i := 0; i < 4; i++ {
-		if err := <-errs; err != nil {
+		if err := <-errs; err != nil && !errors.Is(err, store.ErrCalendarRebuildBusy) {
 			t.Fatalf("concurrent rebuild: %v", err)
 		}
 	}
@@ -384,6 +386,9 @@ func TestChangeTriggersAndPartialRebuild(t *testing.T) {
 		{`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'h1', 'g')`, "windows:"},
 		{`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m2', 'h1', 'g') ON CONFLICT (host_id, host_group_id) DO NOTHING`, ""},
 		{`DELETE FROM host_group_memberships WHERE host_id = 'nobody'`, ""},
+		{`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key, status) VALUES ('hpend', 'hpend', 'linux', '1', NOW(), 'hpend', 'hpend', 'pending')`, ""},
+		{`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('mp', 'hpend', 'g')`, ""},
+		{`DELETE FROM host_group_memberships WHERE id = 'mp'`, ""},
 		{`UPDATE policy_assignments SET target_id = target_id WHERE false`, ""},
 		{`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h2', '{"version":1}')`, ""},
 		{`UPDATE host_policy_overrides SET settings = '{"version":1,"reboot":{"reboot_policy":"never"}}' WHERE host_id = 'h2'`, ""},
@@ -558,30 +563,6 @@ func TestIncrementalRebuildTouchesOneSet(t *testing.T) {
 	diffEvents(t, "after incremental builds", want, res.Events, wantTrunc, res.Truncated)
 }
 
-func TestWindowsCapFallsBackToOnRequest(t *testing.T) {
-	f := newMatFixture(t)
-	seedPerHostWindows(f, 20, 2)
-	old := maxWindowRows
-	maxWindowRows = 1000
-	defer func() { maxWindowRows = old }()
-	stats := f.rebuild(testNow, true)
-	if !stats.Capped {
-		t.Fatalf("stats = %+v", stats)
-	}
-	if n := f.count(`SELECT COUNT(*) FROM calendar_occurrences WHERE kind = 'policy_window'`); n != 0 {
-		t.Fatalf("%d window rows stored over the cap", n)
-	}
-	q := Query{From: testNow, To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
-	res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
-	if err != nil || fromTable(res, KindPolicyWindow) || len(res.Events) != 20 {
-		t.Fatalf("capped read: %v table=%v events=%d", err, res.fromTable, len(res.Events))
-	}
-	maxWindowRows = old
-	if stats := f.rebuild(testNow, true); stats.Capped || stats.Sets != 20 {
-		t.Fatalf("uncapped stats = %+v", stats)
-	}
-}
-
 func TestSetHostGroupsResaveRecordsNothing(t *testing.T) {
 	f := newMatFixture(t)
 	f.host("h1", "active")
@@ -607,28 +588,6 @@ func TestSetHostGroupsResaveRecordsNothing(t *testing.T) {
 	}
 	if n := f.count(`SELECT COUNT(*) FROM host_group_memberships WHERE host_id = 'h1'`); n != 1 {
 		t.Fatalf("%d memberships left", n)
-	}
-}
-
-func TestConcurrentRebuildsQueueBehindTheLock(t *testing.T) {
-	f := newMatFixture(t)
-	seedPerHostWindows(f, 50, 5)
-	f.rebuild(testNow, true)
-	start := time.Now()
-	errs := make(chan error, 4)
-	for i := 0; i < 4; i++ {
-		go func() {
-			_, err := f.generator(testNow.Add(time.Duration(i)*time.Hour)).Rebuild(f.ctx, true)
-			errs <- err
-		}()
-	}
-	for i := 0; i < 4; i++ {
-		if err := <-errs; err != nil {
-			t.Fatalf("concurrent rebuild: %v", err)
-		}
-	}
-	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {
-		t.Errorf("concurrent rebuilds took %v; they should wait on the lock, not retry", elapsed)
 	}
 }
 
@@ -704,35 +663,6 @@ func BenchmarkGenerator5000PerHostWindows(b *testing.B) {
 	b.ReportMetric(wal/float64(n), "wal-B/op")
 }
 
-func TestTimezoneRebuildCoolsDown(t *testing.T) {
-	f := newMatFixture(t)
-	f.exec(`INSERT INTO settings (id, updated_at, timezone) SELECT 's', NOW(), 'UTC' WHERE NOT EXISTS (SELECT 1 FROM settings)`)
-	f.exec(`UPDATE settings SET timezone = 'UTC'`)
-	gen := func(now time.Time) *Generator {
-		return NewGenerator(f.store, func(tz *string) string {
-			if tz == nil {
-				return "UTC"
-			}
-			return *tz
-		}, nil).WithClock(func() time.Time { return now })
-	}
-	if _, err := gen(testNow).Rebuild(f.ctx, false); err != nil {
-		t.Fatal(err)
-	}
-	f.exec(`UPDATE settings SET timezone = 'Europe/Paris'`)
-	_, err := gen(testNow.Add(time.Minute)).Rebuild(f.ctx, false)
-	cool, ok := errors.AsType[*RebuildCooldownError](err)
-	if !ok || cool.RetryAfter != FullRebuildCooldown-time.Minute {
-		t.Fatalf("second full build within the cooldown: %v", err)
-	}
-	if stats, err := gen(testNow.Add(2*time.Minute)).Rebuild(f.ctx, true); err != nil || !stats.Full {
-		t.Fatalf("the daily build is exempt: %+v %v", stats, err)
-	}
-	if st, _ := f.store.BuildState(f.ctx); st.OrgTimezone != "Europe/Paris" || st.PendingWindows {
-		t.Fatalf("state after the daily build: %+v", st)
-	}
-}
-
 func (f *matFixture) walLSN() string {
 	var lsn string
 	if err := f.d.RawQueryRow(context.Background(), `SELECT pg_current_wal_lsn()::text`).Scan(&lsn); err != nil {
@@ -798,6 +728,7 @@ func BenchmarkIncrementalRebuild5000(b *testing.B) {
 		for b.Loop() {
 			day++
 			b.StopTimer()
+			f.exec(`CHECKPOINT`)
 			lsn := f.walLSN()
 			b.StartTimer()
 			f.rebuild(testNow.Add(time.Duration(day)*24*time.Hour), true)
@@ -807,4 +738,208 @@ func BenchmarkIncrementalRebuild5000(b *testing.B) {
 		}
 		b.ReportMetric(wal/float64(day), "wal-B/op")
 	})
+}
+
+func (f *matFixture) addHostOnPolicy(id, policyID, start string) {
+	f.host(id, "active")
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ($1, 'host', $2)`, policyID, id)
+	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, jsonb_build_object('version', 1, 'schedule', jsonb_build_object('window_start', $2::text)))`, id, start)
+}
+
+func TestWindowsCapHysteresisAndCooldown(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 20, 2)
+	oldMax, oldResume := maxWindowRows, resumeWindowRows
+	maxWindowRows, resumeWindowRows = 5700, 5400
+	defer func() { maxWindowRows, resumeWindowRows = oldMax, oldResume }()
+	if stats := f.rebuild(testNow, true); stats.Capped || stats.Sets != 20 {
+		t.Fatalf("20 sets under the cap: %+v", stats)
+	}
+	f.addHostOnPolicy("hx1", "pol00", "21:01")
+	stats := f.rebuild(testNow.Add(time.Minute), false)
+	if !stats.Capped || !stats.Heavy {
+		t.Fatalf("21 sets over the cap: %+v", stats)
+	}
+	if n := f.count(`SELECT COUNT(*) FROM calendar_occurrences WHERE kind = 'policy_window'`); n != 0 {
+		t.Fatalf("%d window rows kept over the cap", n)
+	}
+	q := Query{From: testNow, To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
+	res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
+	if err != nil || fromTable(res, KindPolicyWindow) || len(res.Events) != 21 {
+		t.Fatalf("capped read: %v table=%v events=%d", err, res.fromTable, len(res.Events))
+	}
+	f.exec(`DELETE FROM hosts WHERE id = 'hx1'`)
+	if stats := f.rebuild(testNow.Add(2*time.Minute), false); !stats.Capped {
+		t.Fatalf("20 sets are above the resume mark and must stay capped: %+v", stats)
+	}
+	f.exec(`DELETE FROM hosts WHERE id = 'h00019'`)
+	_, err = f.generator(testNow.Add(3*time.Minute)).Rebuild(f.ctx, false)
+	cool, ok := errors.AsType[*RebuildCooldownError](err)
+	if !ok || cool.RetryAfter != 3*time.Minute {
+		t.Fatalf("leaving the cap two minutes after entering it must wait: %v", err)
+	}
+	if st, _ := f.store.BuildState(f.ctx); !st.WindowsCapped || !st.PendingWindows {
+		t.Fatalf("a deferred build must leave the state and the changes alone: %+v", st)
+	}
+	if stats := f.rebuild(testNow.Add(7*time.Minute), false); stats.Capped || stats.Sets != 19 {
+		t.Fatalf("19 sets after the cooldown: %+v", stats)
+	}
+}
+
+func TestHeavyRebuildCoolsDown(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 200, 10)
+	old := heavyRebuildRows
+	heavyRebuildRows = 5000
+	defer func() { heavyRebuildRows = old }()
+	f.rebuild(testNow, true)
+	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', '30') WHERE host_id IN (SELECT target_id FROM policy_assignments WHERE policy_id = 'pol00')`)
+	stats := f.rebuild(testNow.Add(time.Minute), false)
+	if !stats.Heavy || stats.Sets != 20 || stats.SetsDeleted != 20 {
+		t.Fatalf("first heavy edit: %+v", stats)
+	}
+	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', '45') WHERE host_id IN (SELECT target_id FROM policy_assignments WHERE policy_id = 'pol00')`)
+	_, err := f.generator(testNow.Add(2*time.Minute)).Rebuild(f.ctx, false)
+	cool, ok := errors.AsType[*RebuildCooldownError](err)
+	if !ok || cool.RetryAfter != 4*time.Minute {
+		t.Fatalf("second heavy edit within five minutes: %v", err)
+	}
+	q := Query{From: testNow, To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
+	res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow.Add(2 * time.Minute) }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
+	if err != nil || fromTable(res, KindPolicyWindow) {
+		t.Fatalf("a deferred change must be read on request: %v %v", err, res.fromTable)
+	}
+	if stats := f.rebuild(testNow.Add(2*time.Minute), true); !stats.Full || stats.Heavy {
+		t.Fatalf("the daily build is exempt: %+v", stats)
+	}
+	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', '50') WHERE host_id IN (SELECT target_id FROM policy_assignments WHERE policy_id = 'pol00')`)
+	if _, err := f.generator(testNow.Add(3*time.Minute)).Rebuild(f.ctx, false); err == nil {
+		t.Fatalf("still cooling down after the daily build")
+	}
+	if stats := f.rebuild(testNow.Add(7*time.Minute), false); !stats.Heavy || stats.Sets != 20 {
+		t.Fatalf("after the cooldown: %+v", stats)
+	}
+}
+
+func TestConcurrentRebuildsDoNotWait(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 50, 5)
+	f.rebuild(testNow, true)
+	start := time.Now()
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() {
+			_, err := f.generator(testNow.Add(time.Duration(i)*time.Hour)).Rebuild(f.ctx, true)
+			errs <- err
+		}()
+	}
+	var ok, busy int
+	for i := 0; i < 4; i++ {
+		switch err := <-errs; {
+		case err == nil:
+			ok++
+		case errors.Is(err, store.ErrCalendarRebuildBusy):
+			busy++
+		default:
+			t.Fatalf("concurrent rebuild: %v", err)
+		}
+	}
+	if ok == 0 || ok+busy != 4 {
+		t.Fatalf("ok=%d busy=%d", ok, busy)
+	}
+	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {
+		t.Errorf("concurrent rebuilds took %v; a busy context must be refused at once", elapsed)
+	}
+}
+
+func TestBuildsNeverHoldTwoConnections(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 20, 2)
+	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, next_run_at, last_run_at) VALUES ('rep', 'Daily', '0 8 * * *', $1, $2)`, testNow.Add(20*time.Hour), testNow.Add(-4*time.Hour))
+	f.exec(`DELETE FROM calendar_changes`)
+	f.rebuild(testNow, true)
+	var name string
+	if err := f.d.RawQueryRow(context.Background(), `SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(pgtest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	kinds := [][]Kind{{KindPolicyWindow, KindPatchRun, KindReboot}, {KindScheduledReport, KindAlert}, {KindPolicyWindow, KindScheduledReport, KindServerJob},
+		{KindPatchRun, KindApprovalDeadline, KindRolloutRing}}
+	for _, conns := range []int{1, 2, 5} {
+		for _, builds := range []int{conns, conns + 2} {
+			small, err := database.NewFromURL(context.Background(), u.String(), conns, 0, &config.Config{DBConnectTimeout: 5})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := store.NewCalendarStore(&hostctx.DBResolver{Default: small})
+			ctx := hostctx.WithDB(context.Background(), small)
+			errs := make(chan error, builds)
+			start := time.Now()
+			for i := 0; i < builds; i++ {
+				go func() {
+					c, cancel := context.WithTimeout(ctx, 5*time.Second)
+					defer cancel()
+					q := Query{From: testNow.Add(-24 * time.Hour), To: testNow.Add(24 * time.Hour), Kinds: kinds[i%len(kinds)]}
+					res, err := NewBuilder(st).WithClock(func() time.Time { return testNow }).Build(c, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC", AlertsEnabled: true}, q)
+					if err == nil && slices.Contains(q.Kinds, KindPolicyWindow) && !fromTable(res, KindPolicyWindow) {
+						err = errors.New("windows not read from the table")
+					}
+					errs <- err
+				}()
+			}
+			for i := 0; i < builds; i++ {
+				if err := <-errs; err != nil {
+					t.Fatalf("%d builds on a %d-connection pool: %v", builds, conns, err)
+				}
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Errorf("%d builds on a %d-connection pool took %v", builds, conns, elapsed)
+			}
+			small.Close()
+		}
+	}
+}
+
+func BenchmarkHeavyEditOnOnePolicy5000(b *testing.B) {
+	f := newMatFixture(b)
+	seedPerHostWindows(f, 5000, 1)
+	f.rebuild(testNow, true)
+	feed := Query{From: testNow.Add(-FeedPast), To: testNow.Add(FeedFuture), Limit: MaxEvents}
+	readFeed := func(at time.Time) (time.Duration, bool) {
+		start := time.Now()
+		res, err := NewBuilder(f.store).WithClock(func() time.Time { return at }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, feed)
+		if err != nil {
+			b.Fatal(err)
+		}
+		return time.Since(start), fromTable(res, KindPolicyWindow)
+	}
+	edit := 0
+	for b.Loop() {
+		at := testNow.Add(time.Duration(edit*12+1) * time.Minute)
+		edit++
+		f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', to_jsonb($1::int))`, 30+edit)
+		f.exec(`CHECKPOINT`)
+		lsn := f.walLSN()
+		start := time.Now()
+		stats := f.rebuild(at, false)
+		b.Logf("heavy edit %d: %v, %.0f MB WAL, sets +%d -%d, heavy=%v", edit, time.Since(start), f.walSince(lsn)/1e6, stats.Sets, stats.SetsDeleted, stats.Heavy)
+		f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', to_jsonb($1::int))`, 300+edit)
+		lsn = f.walLSN()
+		start = time.Now()
+		_, err := f.generator(at.Add(time.Minute)).Rebuild(f.ctx, false)
+		pendingRead, table := readFeed(at.Add(time.Minute))
+		b.Logf("edit again a minute later: %v after %v, %.0f MB WAL; feed while pending %v (from table %v)", err, time.Since(start), f.walSince(lsn)/1e6, pendingRead, table)
+		f.rebuild(at.Add(6*time.Minute), false)
+		var dead int
+		time.Sleep(1500 * time.Millisecond)
+		if err := f.d.RawQueryRow(context.Background(), `SELECT n_dead_tup FROM pg_stat_user_tables WHERE relname = 'calendar_occurrences'`).Scan(&dead); err != nil {
+			b.Fatal(err)
+		}
+		read, _ := readFeed(at.Add(6 * time.Minute))
+		b.Logf("after the deferred edit lands: %d dead tuples, feed %v", dead, read)
+	}
 }

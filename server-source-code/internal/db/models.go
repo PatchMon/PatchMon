@@ -107,6 +107,7 @@ type CalendarBuildState struct {
 	MaxWindowMinutes int32            `json:"max_window_minutes"`
 	OrgTimezone      string           `json:"org_timezone"`
 	WindowsCapped    bool             `json:"windows_capped"`
+	LastHeavyBuildAt pgtype.Timestamp `json:"last_heavy_build_at"`
 	Version          int64            `json:"version"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
 	UpdatedAt        pgtype.Timestamp `json:"updated_at"`
@@ -148,6 +149,7 @@ type CalendarWindowSet struct {
 	PolicyID    string   `json:"policy_id"`
 	PolicyName  string   `json:"policy_name"`
 	Timezone    string   `json:"timezone"`
+	Timing      []byte   `json:"timing"`
 	FirstHostID string   `json:"first_host_id"`
 	HostCount   int32    `json:"host_count"`
 	HostIds     []string `json:"host_ids"`

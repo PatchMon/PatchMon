@@ -244,9 +244,12 @@ func main() {
 		if cool, ok := errors.AsType[*calendar.RebuildCooldownError](err); ok {
 			return &queue.CalendarRebuildLater{After: cool.RetryAfter}
 		}
+		if errors.Is(err, store.ErrCalendarRebuildBusy) {
+			return &queue.CalendarRebuildLater{After: 10 * time.Second}
+		}
 		if err == nil && !stats.Skipped {
 			slog.Debug("calendar rebuild", "context", hostctx.TenantHostKey(ctx), "full", stats.Full, "sets_added", stats.Sets,
-				"sets_updated", stats.SetsUpdated, "sets_deleted", stats.SetsDeleted, "windows", stats.Windows, "reports", stats.Reports)
+				"sets_updated", stats.SetsUpdated, "sets_deleted", stats.SetsDeleted, "heavy", stats.Heavy, "windows", stats.Windows, "reports", stats.Reports)
 		}
 		return err
 	}

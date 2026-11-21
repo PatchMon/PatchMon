@@ -271,9 +271,10 @@ type Querier interface {
 	DeleteCalendarChanges(ctx context.Context) error
 	DeleteCalendarFeedAny(ctx context.Context, id string) (string, error)
 	DeleteCalendarFeedOwned(ctx context.Context, arg DeleteCalendarFeedOwnedParams) (int64, error)
+	DeleteCalendarOrphanWindows(ctx context.Context) error
 	DeleteCalendarReportOccurrences(ctx context.Context, reportID *string) error
 	DeleteCalendarWindowOccurrences(ctx context.Context, policyID *string) error
-	DeleteCalendarWindowOccurrencesForSets(ctx context.Context, arg DeleteCalendarWindowOccurrencesForSetsParams) error
+	DeleteCalendarWindowOccurrencesForSet(ctx context.Context, arg DeleteCalendarWindowOccurrencesForSetParams) error
 	DeleteCalendarWindowSetHostPairs(ctx context.Context, arg DeleteCalendarWindowSetHostPairsParams) error
 	DeleteCalendarWindowSets(ctx context.Context, policyID *string) error
 	DeleteCalendarWindowSetsByID(ctx context.Context, setIds []string) error
@@ -653,8 +654,7 @@ type Querier interface {
 	InsertCoordinationRuleTarget(ctx context.Context, arg InsertCoordinationRuleTargetParams) error
 	InsertDashboardPreference(ctx context.Context, arg InsertDashboardPreferenceParams) error
 	InsertDockerImageFromContainer(ctx context.Context, arg InsertDockerImageFromContainerParams) (string, error)
-	// ON CONFLICT: callers may pass the same group id twice, and the delete has
-	// already run by then.
+	// ON CONFLICT: a group the host is already in, or the same id passed twice, is left as it is.
 	InsertHostGroupMembership(ctx context.Context, arg InsertHostGroupMembershipParams) error
 	InsertHostRepository(ctx context.Context, arg InsertHostRepositoryParams) error
 	InsertInstallIdentityIfMissing(ctx context.Context) (int64, error)

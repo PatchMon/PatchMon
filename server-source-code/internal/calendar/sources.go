@@ -2,6 +2,7 @@ package calendar
 
 import (
 	"container/heap"
+	"context"
 	"fmt"
 	"slices"
 	"sort"
@@ -9,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/robfig/cron/v3"
 )
@@ -200,8 +203,16 @@ func (bd *build) rolloutRings() error {
 	return nil
 }
 
+type reportSource interface {
+	ScheduledReports(ctx context.Context, r store.CalendarRange) ([]db.CalendarScheduledReportsRow, error)
+}
+
 func (bd *build) scheduledReports() error {
-	rows, err := bd.src.ScheduledReports(bd.ctx, bd.rng)
+	return bd.scheduledReportsFrom(bd.src)
+}
+
+func (bd *build) scheduledReportsFrom(src reportSource) error {
+	rows, err := src.ScheduledReports(bd.ctx, bd.rng)
 	if err != nil {
 		return err
 	}

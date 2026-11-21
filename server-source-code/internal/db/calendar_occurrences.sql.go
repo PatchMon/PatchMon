@@ -386,6 +386,16 @@ func (q *Queries) DeleteCalendarChanges(ctx context.Context) error {
 	return err
 }
 
+const deleteCalendarOrphanWindows = `-- name: DeleteCalendarOrphanWindows :exec
+DELETE FROM calendar_occurrences o
+WHERE o.kind = 'policy_window' AND NOT EXISTS (SELECT 1 FROM calendar_window_sets s WHERE s.id = o.set_id)
+`
+
+func (q *Queries) DeleteCalendarOrphanWindows(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteCalendarOrphanWindows)
+	return err
+}
+
 const deleteCalendarReportOccurrences = `-- name: DeleteCalendarReportOccurrences :exec
 DELETE FROM calendar_occurrences
 WHERE kind = 'scheduled_report' AND ($1::TEXT IS NULL OR source_id = $1::TEXT)
@@ -406,33 +416,34 @@ func (q *Queries) DeleteCalendarWindowOccurrences(ctx context.Context, policyID 
 	return err
 }
 
-const deleteCalendarWindowOccurrencesForSets = `-- name: DeleteCalendarWindowOccurrencesForSets :exec
+const deleteCalendarWindowOccurrencesForSet = `-- name: DeleteCalendarWindowOccurrencesForSet :exec
 DELETE FROM calendar_occurrences
-WHERE kind = 'policy_window' AND source_id = ANY($1::TEXT[]) AND set_id = ANY($2::TEXT[])
+WHERE kind = 'policy_window' AND starts_at = ANY($1::TIMESTAMP[]) AND source_id = $2 AND set_id = $3
 `
 
-type DeleteCalendarWindowOccurrencesForSetsParams struct {
-	PolicyIds []string `json:"policy_ids"`
-	SetIds    []string `json:"set_ids"`
+type DeleteCalendarWindowOccurrencesForSetParams struct {
+	Starts   []pgtype.Timestamp `json:"starts"`
+	PolicyID string             `json:"policy_id"`
+	SetID    string             `json:"set_id"`
 }
 
-func (q *Queries) DeleteCalendarWindowOccurrencesForSets(ctx context.Context, arg DeleteCalendarWindowOccurrencesForSetsParams) error {
-	_, err := q.db.Exec(ctx, deleteCalendarWindowOccurrencesForSets, arg.PolicyIds, arg.SetIds)
+func (q *Queries) DeleteCalendarWindowOccurrencesForSet(ctx context.Context, arg DeleteCalendarWindowOccurrencesForSetParams) error {
+	_, err := q.db.Exec(ctx, deleteCalendarWindowOccurrencesForSet, arg.Starts, arg.PolicyID, arg.SetID)
 	return err
 }
 
 const deleteCalendarWindowSetHostPairs = `-- name: DeleteCalendarWindowSetHostPairs :exec
 DELETE FROM calendar_window_set_hosts
-WHERE host_id = ANY($1::TEXT[]) AND set_id = ANY($2::TEXT[])
+WHERE host_id = ANY($1::TEXT[]) AND (set_id || chr(31) || host_id) = ANY($2::TEXT[])
 `
 
 type DeleteCalendarWindowSetHostPairsParams struct {
 	HostIds []string `json:"host_ids"`
-	SetIds  []string `json:"set_ids"`
+	Pairs   []string `json:"pairs"`
 }
 
 func (q *Queries) DeleteCalendarWindowSetHostPairs(ctx context.Context, arg DeleteCalendarWindowSetHostPairsParams) error {
-	_, err := q.db.Exec(ctx, deleteCalendarWindowSetHostPairs, arg.HostIds, arg.SetIds)
+	_, err := q.db.Exec(ctx, deleteCalendarWindowSetHostPairs, arg.HostIds, arg.Pairs)
 	return err
 }
 
@@ -456,7 +467,7 @@ func (q *Queries) DeleteCalendarWindowSetsByID(ctx context.Context, setIds []str
 }
 
 const getCalendarBuildState = `-- name: GetCalendarBuildState :one
-SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.version, s.last_full_build_at,
+SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.last_heavy_build_at, s.version, s.last_full_build_at,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope IN ('windows', 'policy'))::BOOLEAN AS pending_windows,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope = 'report')::BOOLEAN AS pending_reports,
        (SELECT MIN(c.created_at) FROM calendar_changes c)::TIMESTAMP AS oldest_pending
@@ -470,6 +481,7 @@ type GetCalendarBuildStateRow struct {
 	MaxWindowMinutes int32            `json:"max_window_minutes"`
 	OrgTimezone      string           `json:"org_timezone"`
 	WindowsCapped    bool             `json:"windows_capped"`
+	LastHeavyBuildAt pgtype.Timestamp `json:"last_heavy_build_at"`
 	Version          int64            `json:"version"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
 	PendingWindows   bool             `json:"pending_windows"`
@@ -486,6 +498,7 @@ func (q *Queries) GetCalendarBuildState(ctx context.Context) (GetCalendarBuildSt
 		&i.MaxWindowMinutes,
 		&i.OrgTimezone,
 		&i.WindowsCapped,
+		&i.LastHeavyBuildAt,
 		&i.Version,
 		&i.LastFullBuildAt,
 		&i.PendingWindows,
@@ -588,7 +601,7 @@ func (q *Queries) ListCalendarWindowSetHosts(ctx context.Context) ([]CalendarWin
 }
 
 const listCalendarWindowSetsAll = `-- name: ListCalendarWindowSetsAll :many
-SELECT id, policy_id, policy_name, timezone, first_host_id, host_count, host_ids, group_ids
+SELECT id, policy_id, policy_name, timezone, timing, first_host_id, host_count, host_ids, group_ids
 FROM calendar_window_sets
 ORDER BY id
 `
@@ -607,6 +620,7 @@ func (q *Queries) ListCalendarWindowSetsAll(ctx context.Context) ([]CalendarWind
 			&i.PolicyID,
 			&i.PolicyName,
 			&i.Timezone,
+			&i.Timing,
 			&i.FirstHostID,
 			&i.HostCount,
 			&i.HostIds,
@@ -638,10 +652,11 @@ func (q *Queries) PruneCalendarWindowOccurrences(ctx context.Context, arg PruneC
 }
 
 const saveCalendarBuildState = `-- name: SaveCalendarBuildState :exec
-INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, version, last_full_build_at, updated_at)
-VALUES (true, $1, $2, $3, $4, $5, 1, $6, CURRENT_TIMESTAMP)
+INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, last_heavy_build_at, version, last_full_build_at, updated_at)
+VALUES (true, $1, $2, $3, $4, $5, $6, 1, $7, CURRENT_TIMESTAMP)
 ON CONFLICT (id) DO UPDATE SET built_from = EXCLUDED.built_from, built_through = EXCLUDED.built_through,
     max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone, windows_capped = EXCLUDED.windows_capped,
+    last_heavy_build_at = EXCLUDED.last_heavy_build_at,
     version = calendar_build_state.version + 1, last_full_build_at = EXCLUDED.last_full_build_at, updated_at = CURRENT_TIMESTAMP
 `
 
@@ -651,6 +666,7 @@ type SaveCalendarBuildStateParams struct {
 	MaxWindowMinutes int32            `json:"max_window_minutes"`
 	OrgTimezone      string           `json:"org_timezone"`
 	WindowsCapped    bool             `json:"windows_capped"`
+	LastHeavyBuildAt pgtype.Timestamp `json:"last_heavy_build_at"`
 	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
 }
 
@@ -661,6 +677,7 @@ func (q *Queries) SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBu
 		arg.MaxWindowMinutes,
 		arg.OrgTimezone,
 		arg.WindowsCapped,
+		arg.LastHeavyBuildAt,
 		arg.LastFullBuildAt,
 	)
 	return err

@@ -1569,6 +1569,7 @@ CREATE TABLE IF NOT EXISTS calendar_window_sets (
     policy_id TEXT NOT NULL,
     policy_name TEXT NOT NULL,
     timezone TEXT NOT NULL,
+    timing JSONB NOT NULL DEFAULT '{}'::jsonb,
     first_host_id TEXT NOT NULL,
     host_count INTEGER NOT NULL,
     host_ids TEXT[] NOT NULL DEFAULT '{}',
@@ -1593,10 +1594,10 @@ CREATE TABLE IF NOT EXISTS calendar_occurrences (
     active_until TIMESTAMP(3) NOT NULL,
     ends_at TIMESTAMP(3) NOT NULL,
     capped BOOLEAN NOT NULL DEFAULT false,
-    PRIMARY KEY (kind, source_id, set_id, starts_at)
-);
+    PRIMARY KEY (kind, starts_at, source_id, set_id)
+) WITH (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
 
-CREATE INDEX IF NOT EXISTS calendar_occurrences_kind_start ON calendar_occurrences (kind, starts_at, source_id, set_id);
+CREATE INDEX IF NOT EXISTS calendar_occurrences_report ON calendar_occurrences (source_id) WHERE kind = 'scheduled_report';
 
 CREATE TABLE IF NOT EXISTS calendar_build_state (
     id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
@@ -1605,6 +1606,7 @@ CREATE TABLE IF NOT EXISTS calendar_build_state (
     max_window_minutes INTEGER NOT NULL DEFAULT 0,
     org_timezone TEXT NOT NULL,
     windows_capped BOOLEAN NOT NULL DEFAULT false,
+    last_heavy_build_at TIMESTAMP(3),
     version BIGINT NOT NULL DEFAULT 1,
     last_full_build_at TIMESTAMP(3) NOT NULL,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP

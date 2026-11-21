@@ -4,11 +4,14 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	chimw "github.com/go-chi/chi/v5/middleware"
 )
+
+const afterWriteEnqueueTimeout = 200 * time.Millisecond
 
 type CalendarRebuildNotifier struct {
 	queue queue.TaskEnqueuer
@@ -32,6 +35,22 @@ func (n *CalendarRebuildNotifier) Request(ctx context.Context) {
 	}
 }
 
+func (n *CalendarRebuildNotifier) requestWithin(ctx context.Context, limit time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		n.Request(ctx)
+	}()
+	t := time.NewTimer(limit)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	}
+}
+
 func (n *CalendarRebuildNotifier) AfterWrite(next http.Handler) http.Handler {
 	if n == nil || n.queue == nil {
 		return next
@@ -45,7 +64,7 @@ func (n *CalendarRebuildNotifier) AfterWrite(next http.Handler) http.Handler {
 		ww := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
 		next.ServeHTTP(ww, r)
 		if s := ww.Status(); s == 0 || s < 400 {
-			n.Request(context.WithoutCancel(r.Context()))
+			n.requestWithin(context.WithoutCancel(r.Context()), afterWriteEnqueueTimeout)
 		}
 	})
 }

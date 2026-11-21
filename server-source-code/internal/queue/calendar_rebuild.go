@@ -24,6 +24,9 @@ const (
 	calendarMaintainUnique  = 23 * time.Hour
 	calendarMaintainStagger = 10 * time.Second
 	calendarBusyDelay       = 15 * time.Second
+	calendarAgedAfter       = 3
+	calendarAgedWait        = 20 * time.Second
+	calendarMaxDeferrals    = 12
 	CalendarRebuildSlots    = 2
 )
 
@@ -106,9 +109,7 @@ func (h *CalendarRebuildHandler) ProcessTask(ctx context.Context, t *asynq.Task)
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return fmt.Errorf("calendar rebuild payload: %v: %w", err, asynq.SkipRetry)
 	}
-	select {
-	case h.slots <- struct{}{}:
-	default:
+	if !h.takeSlot(ctx, p.Deferred >= calendarAgedAfter) {
 		return h.later(ctx, p, calendarBusyDelay)
 	}
 	defer func() { <-h.slots }()
@@ -123,7 +124,32 @@ func (h *CalendarRebuildHandler) ProcessTask(ctx context.Context, t *asynq.Task)
 	return err
 }
 
+func (h *CalendarRebuildHandler) takeSlot(ctx context.Context, aged bool) bool {
+	select {
+	case h.slots <- struct{}{}:
+		return true
+	default:
+	}
+	if !aged {
+		return false
+	}
+	t := time.NewTimer(calendarAgedWait)
+	defer t.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func (h *CalendarRebuildHandler) later(ctx context.Context, p CalendarRebuildPayload, delay time.Duration) error {
+	if p.Deferred >= calendarMaxDeferrals {
+		h.log.Warn("calendar: rebuild deferred too often, dropping it until the next change, read or daily build", "context", p.Host, "full", p.Full)
+		return nil
+	}
 	if h.queue == nil {
 		return fmt.Errorf("calendar rebuild for %q deferred with no queue", p.Host)
 	}

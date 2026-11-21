@@ -9,6 +9,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type CalendarBuildState struct {
@@ -17,6 +18,7 @@ type CalendarBuildState struct {
 	MaxWindow               time.Duration
 	OrgTimezone             string
 	WindowsCapped           bool
+	LastHeavyBuildAt        time.Time
 	Version                 int64
 	PendingWindows          bool
 	PendingReports          bool
@@ -49,6 +51,7 @@ type CalendarWindowSet struct {
 
 type CalendarStoredSet struct {
 	ID, PolicyID, PolicyName, Timezone, FirstHostID string
+	Timing                                          []byte
 	HostCount                                       int
 	HostIDs, GroupIDs                               []string
 }
@@ -73,6 +76,9 @@ func buildState(ctx context.Context, q *db.Queries) (*CalendarBuildState, error)
 		PendingWindows: r.PendingWindows, PendingReports: r.PendingReports}
 	if r.OldestPending.Valid {
 		st.OldestPending = r.OldestPending.Time.UTC()
+	}
+	if r.LastHeavyBuildAt.Valid {
+		st.LastHeavyBuildAt = r.LastHeavyBuildAt.Time.UTC()
 	}
 	return st, nil
 }
@@ -168,6 +174,10 @@ func (r *CalendarSnapshot) ReportOccurrences(ctx context.Context, rng CalendarRa
 		ToAt: pgtime.From(rng.To), FromAt: pgtime.From(rng.From), NowAt: rng.nowAt()})
 }
 
+func (r *CalendarSnapshot) ScheduledReports(ctx context.Context, rng CalendarRange) ([]db.CalendarScheduledReportsRow, error) {
+	return r.q.CalendarScheduledReports(ctx, db.CalendarScheduledReportsParams{MaxRows: rng.MaxRows, FromAt: pgtime.From(rng.From), ToAt: pgtime.From(rng.To)})
+}
+
 func (r *CalendarSnapshot) ReportCoverageShort(ctx context.Context, to time.Time) (bool, error) {
 	return r.q.CalendarReportCoverageShort(ctx, pgtime.From(to))
 }
@@ -178,6 +188,8 @@ type CalendarRebuildTx struct {
 }
 
 const calendarRebuildStatementTimeout = 10 * time.Minute
+
+var ErrCalendarRebuildBusy = errors.New("calendar rebuild already running for this context")
 
 func (s *CalendarStore) Rebuild(ctx context.Context, fn func(*CalendarRebuildTx) error) error {
 	var err error
@@ -202,7 +214,10 @@ func lostRebuildRace(err error) bool {
 }
 
 func (s *CalendarStore) rebuildOnce(ctx context.Context, fn func(*CalendarRebuildTx) error) error {
-	tx, err := s.db.DB(ctx).BeginRepeatableRead(ctx, calendarRebuildStatementTimeout, "LOCK TABLE calendar_build_state IN SHARE ROW EXCLUSIVE MODE")
+	tx, err := s.db.DB(ctx).BeginRepeatableRead(ctx, calendarRebuildStatementTimeout, "LOCK TABLE calendar_build_state IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+		return ErrCalendarRebuildBusy
+	}
 	if err != nil {
 		return err
 	}
@@ -234,8 +249,12 @@ func (t *CalendarRebuildTx) ClearChanges(ctx context.Context) error {
 }
 
 func (t *CalendarRebuildTx) SaveState(ctx context.Context, st CalendarBuildState) error {
-	return t.q.SaveCalendarBuildState(ctx, db.SaveCalendarBuildStateParams{BuiltFrom: pgtime.From(st.BuiltFrom), BuiltThrough: pgtime.From(st.BuiltThrough),
-		MaxWindowMinutes: int32(st.MaxWindow / time.Minute), OrgTimezone: st.OrgTimezone, WindowsCapped: st.WindowsCapped, LastFullBuildAt: pgtime.From(st.LastFullBuildAt)})
+	p := db.SaveCalendarBuildStateParams{BuiltFrom: pgtime.From(st.BuiltFrom), BuiltThrough: pgtime.From(st.BuiltThrough),
+		MaxWindowMinutes: int32(st.MaxWindow / time.Minute), OrgTimezone: st.OrgTimezone, WindowsCapped: st.WindowsCapped, LastFullBuildAt: pgtime.From(st.LastFullBuildAt)}
+	if !st.LastHeavyBuildAt.IsZero() {
+		p.LastHeavyBuildAt = pgtime.From(st.LastHeavyBuildAt)
+	}
+	return t.q.SaveCalendarBuildState(ctx, p)
 }
 
 func (t *CalendarRebuildTx) ScheduleLayers(ctx context.Context) ([]db.ListPolicyScheduleLayersRow, error) {
@@ -266,7 +285,7 @@ func (t *CalendarRebuildTx) StoredSets(ctx context.Context) (map[string]Calendar
 	}
 	out := make(map[string]CalendarStoredSet, len(rows))
 	for _, r := range rows {
-		out[r.ID] = CalendarStoredSet{ID: r.ID, PolicyID: r.PolicyID, PolicyName: r.PolicyName, Timezone: r.Timezone, FirstHostID: r.FirstHostID,
+		out[r.ID] = CalendarStoredSet{ID: r.ID, PolicyID: r.PolicyID, PolicyName: r.PolicyName, Timezone: r.Timezone, Timing: r.Timing, FirstHostID: r.FirstHostID,
 			HostCount: int(r.HostCount), HostIDs: r.HostIds, GroupIDs: r.GroupIds}
 	}
 	return out, nil
@@ -291,14 +310,26 @@ func (t *CalendarRebuildTx) DeleteAllWindows(ctx context.Context) error {
 	return t.q.DeleteCalendarWindowSets(ctx, nil)
 }
 
-func (t *CalendarRebuildTx) DeleteSets(ctx context.Context, policyIDs, setIDs []string) error {
+func (t *CalendarRebuildTx) DeleteSetWindows(ctx context.Context, policyID, setID string, starts []time.Time) error {
+	if len(starts) == 0 {
+		return nil
+	}
+	ts := make([]pgtype.Timestamp, len(starts))
+	for i, at := range starts {
+		ts[i] = pgtime.From(at)
+	}
+	return t.q.DeleteCalendarWindowOccurrencesForSet(ctx, db.DeleteCalendarWindowOccurrencesForSetParams{Starts: ts, PolicyID: policyID, SetID: setID})
+}
+
+func (t *CalendarRebuildTx) DeleteSetRows(ctx context.Context, setIDs []string) error {
 	if len(setIDs) == 0 {
 		return nil
 	}
-	if err := t.q.DeleteCalendarWindowOccurrencesForSets(ctx, db.DeleteCalendarWindowOccurrencesForSetsParams{PolicyIds: policyIDs, SetIds: setIDs}); err != nil {
-		return err
-	}
 	return t.q.DeleteCalendarWindowSetsByID(ctx, setIDs)
+}
+
+func (t *CalendarRebuildTx) DeleteOrphanWindows(ctx context.Context) error {
+	return t.q.DeleteCalendarOrphanWindows(ctx)
 }
 
 func (t *CalendarRebuildTx) UpdateSet(ctx context.Context, s CalendarStoredSet) error {
@@ -310,7 +341,11 @@ func (t *CalendarRebuildTx) DeleteSetHosts(ctx context.Context, setIDs, hostIDs 
 	if len(hostIDs) == 0 {
 		return nil
 	}
-	return t.q.DeleteCalendarWindowSetHostPairs(ctx, db.DeleteCalendarWindowSetHostPairsParams{HostIds: hostIDs, SetIds: setIDs})
+	pairs := make([]string, len(hostIDs))
+	for i := range hostIDs {
+		pairs[i] = setIDs[i] + "\x1f" + hostIDs[i]
+	}
+	return t.q.DeleteCalendarWindowSetHostPairs(ctx, db.DeleteCalendarWindowSetHostPairsParams{HostIds: hostIDs, Pairs: pairs})
 }
 
 func (t *CalendarRebuildTx) PruneWindows(ctx context.Context, before, after time.Time) error {
@@ -327,7 +362,7 @@ func (t *CalendarRebuildTx) DeleteReports(ctx context.Context, reportID *string)
 
 func (t *CalendarRebuildTx) CopyWindowSets(ctx context.Context, src pgx.CopyFromSource) (int64, error) {
 	return t.tx.CopyFrom(ctx, pgx.Identifier{"calendar_window_sets"},
-		[]string{"id", "policy_id", "policy_name", "timezone", "first_host_id", "host_count", "host_ids", "group_ids"}, src)
+		[]string{"id", "policy_id", "policy_name", "timezone", "timing", "first_host_id", "host_count", "host_ids", "group_ids"}, src)
 }
 
 func (t *CalendarRebuildTx) CopyWindowSetHosts(ctx context.Context, src pgx.CopyFromSource) (int64, error) {

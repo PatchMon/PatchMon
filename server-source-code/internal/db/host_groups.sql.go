@@ -209,8 +209,7 @@ type InsertHostGroupMembershipParams struct {
 	HostGroupID string `json:"host_group_id"`
 }
 
-// ON CONFLICT: callers may pass the same group id twice, and the delete has
-// already run by then.
+// ON CONFLICT: a group the host is already in, or the same id passed twice, is left as it is.
 func (q *Queries) InsertHostGroupMembership(ctx context.Context, arg InsertHostGroupMembershipParams) error {
 	_, err := q.db.Exec(ctx, insertHostGroupMembership, arg.ID, arg.HostID, arg.HostGroupID)
 	return err

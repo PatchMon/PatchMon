@@ -78,6 +78,13 @@ func (b *Builder) WithRebuildRequest(fn func(context.Context)) *Builder {
 	return b
 }
 
+func (bd *build) closeSnapshot() {
+	if bd.snap != nil {
+		bd.snap.Close(bd.ctx)
+		bd.snap = nil
+	}
+}
+
 func (b *Builder) requestRebuild(ctx context.Context) {
 	if b.rebuild != nil {
 		b.rebuild(ctx)
@@ -123,29 +130,36 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 		return res, err
 	}
 	if bd.snap != nil {
-		defer bd.snap.Close(ctx)
-	}
-	windows, reports := bd.policyWindows, bd.scheduledReports
-	if bd.matWindows {
-		windows = bd.policyWindowsMaterialised
-		res.fromTable = append(res.fromTable, KindPolicyWindow)
-	}
-	if bd.matReports {
-		reports = bd.scheduledReportsMaterialised
-		res.fromTable = append(res.fromTable, KindScheduledReport)
+		defer bd.closeSnapshot()
 	}
 	steps := map[Kind]func() error{
-		KindPolicyWindow:     windows,
+		KindPolicyWindow:     bd.policyWindows,
 		KindPatchRun:         bd.patchRuns,
 		KindApprovalDeadline: bd.approvalDeadlines,
 		KindReboot:           bd.reboots,
 		KindRolloutRing:      bd.rolloutRings,
-		KindScheduledReport:  reports,
+		KindScheduledReport:  bd.scheduledReports,
 		KindServerJob:        bd.serverJobs,
 		KindAlert:            bd.alerts,
 	}
+	fromTable := map[Kind]func() error{}
+	if bd.matWindows {
+		fromTable[KindPolicyWindow] = bd.policyWindowsMaterialised
+	}
+	if bd.matReports {
+		fromTable[KindScheduledReport] = bd.scheduledReportsMaterialised
+	}
 	for _, k := range kinds {
-		if !bd.applies(k) {
+		if step, ok := fromTable[k]; ok && bd.applies(k) {
+			if err := step(); err != nil {
+				return res, fmt.Errorf("calendar %s: %w", k, err)
+			}
+			res.fromTable = append(res.fromTable, k)
+		}
+	}
+	bd.closeSnapshot()
+	for _, k := range kinds {
+		if _, ok := fromTable[k]; ok || !bd.applies(k) {
 			continue
 		}
 		if err := steps[k](); err != nil {

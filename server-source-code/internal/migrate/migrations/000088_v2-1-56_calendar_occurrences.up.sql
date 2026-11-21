@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS calendar_window_sets (
     policy_id TEXT NOT NULL,
     policy_name TEXT NOT NULL,
     timezone TEXT NOT NULL,
+    timing JSONB NOT NULL DEFAULT '{}'::jsonb,
     first_host_id TEXT NOT NULL,
     host_count INTEGER NOT NULL,
     host_ids TEXT[] NOT NULL DEFAULT '{}',
@@ -27,10 +28,10 @@ CREATE TABLE IF NOT EXISTS calendar_occurrences (
     active_until TIMESTAMP(3) NOT NULL,
     ends_at TIMESTAMP(3) NOT NULL,
     capped BOOLEAN NOT NULL DEFAULT false,
-    PRIMARY KEY (kind, source_id, set_id, starts_at)
-);
+    PRIMARY KEY (kind, starts_at, source_id, set_id)
+) WITH (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
 
-CREATE INDEX IF NOT EXISTS calendar_occurrences_kind_start ON calendar_occurrences (kind, starts_at, source_id, set_id);
+CREATE INDEX IF NOT EXISTS calendar_occurrences_report ON calendar_occurrences (source_id) WHERE kind = 'scheduled_report';
 
 CREATE TABLE IF NOT EXISTS calendar_build_state (
     id BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS calendar_build_state (
     max_window_minutes INTEGER NOT NULL DEFAULT 0,
     org_timezone TEXT NOT NULL,
     windows_capped BOOLEAN NOT NULL DEFAULT false,
+    last_heavy_build_at TIMESTAMP(3),
     version BIGINT NOT NULL DEFAULT 1,
     last_full_build_at TIMESTAMP(3) NOT NULL,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -68,6 +70,22 @@ END $$;
 CREATE OR REPLACE FUNCTION calendar_note_windows_old_rows() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM calendar_old_rows) THEN
+        INSERT INTO calendar_changes (scope) VALUES ('windows');
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION calendar_note_memberships_new_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM calendar_new_rows n JOIN hosts h ON h.id = n.host_id WHERE h.status <> 'pending') THEN
+        INSERT INTO calendar_changes (scope) VALUES ('windows');
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION calendar_note_memberships_old_rows() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM calendar_old_rows o JOIN hosts h ON h.id = o.host_id WHERE h.status <> 'pending') THEN
         INSERT INTO calendar_changes (scope) VALUES ('windows');
     END IF;
     RETURN NULL;
@@ -134,15 +152,15 @@ CREATE TRIGGER calendar_policy_assignments_delete AFTER DELETE ON policy_assignm
 
 DROP TRIGGER IF EXISTS calendar_host_group_memberships_insert ON host_group_memberships;
 CREATE TRIGGER calendar_host_group_memberships_insert AFTER INSERT ON host_group_memberships
-    REFERENCING NEW TABLE AS calendar_new_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_new_rows();
+    REFERENCING NEW TABLE AS calendar_new_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_memberships_new_rows();
 
 DROP TRIGGER IF EXISTS calendar_host_group_memberships_update ON host_group_memberships;
 CREATE TRIGGER calendar_host_group_memberships_update AFTER UPDATE ON host_group_memberships
-    REFERENCING NEW TABLE AS calendar_new_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_new_rows();
+    REFERENCING NEW TABLE AS calendar_new_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_memberships_new_rows();
 
 DROP TRIGGER IF EXISTS calendar_host_group_memberships_delete ON host_group_memberships;
 CREATE TRIGGER calendar_host_group_memberships_delete AFTER DELETE ON host_group_memberships
-    REFERENCING OLD TABLE AS calendar_old_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_windows_old_rows();
+    REFERENCING OLD TABLE AS calendar_old_rows FOR EACH STATEMENT EXECUTE FUNCTION calendar_note_memberships_old_rows();
 
 DROP TRIGGER IF EXISTS calendar_host_policy_overrides_insert ON host_policy_overrides;
 CREATE TRIGGER calendar_host_policy_overrides_insert AFTER INSERT ON host_policy_overrides FOR EACH ROW

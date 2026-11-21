@@ -440,3 +440,24 @@ func TestCalendarRebuildQueuedAfterWrites(t *testing.T) {
 		t.Fatal("no queue must pass requests through")
 	}
 }
+
+type slowEnqueuer struct{ delay time.Duration }
+
+func (s slowEnqueuer) EnqueueContext(ctx context.Context, _ *asynq.Task, _ ...asynq.Option) (*asynq.TaskInfo, error) {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+	}
+	time.Sleep(s.delay)
+	return &asynq.TaskInfo{}, nil
+}
+
+func TestCalendarRebuildNeverHoldsAWriteLong(t *testing.T) {
+	n := NewCalendarRebuildNotifier(slowEnqueuer{delay: 3 * time.Second}, nil)
+	h := n.AfterWrite(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	start := time.Now()
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("a slow queue held the write for %v", elapsed)
+	}
+}

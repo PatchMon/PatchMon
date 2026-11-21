@@ -64,9 +64,7 @@ type CalendarHandler struct {
 func (h *CalendarHandler) WithRebuild(n *CalendarRebuildNotifier) *CalendarHandler {
 	if n != nil {
 		h.builder.WithRebuildRequest(func(ctx context.Context) {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			n.Request(ctx)
+			n.requestWithin(context.WithoutCancel(ctx), afterWriteEnqueueTimeout)
 		})
 	}
 	return h

@@ -41,8 +41,7 @@ DELETE FROM host_group_memberships WHERE host_id = $1;
 DELETE FROM host_group_memberships WHERE host_id = @host_id AND NOT (host_group_id = ANY(@keep_group_ids::TEXT[]));
 
 -- name: InsertHostGroupMembership :exec
--- ON CONFLICT: callers may pass the same group id twice, and the delete has
--- already run by then.
+-- ON CONFLICT: a group the host is already in, or the same id passed twice, is left as it is.
 INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ($1, $2, $3)
 ON CONFLICT (host_id, host_group_id) DO NOTHING;
 

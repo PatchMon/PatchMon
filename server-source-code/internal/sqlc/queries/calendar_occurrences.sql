@@ -1,5 +1,5 @@
 -- name: GetCalendarBuildState :one
-SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.version, s.last_full_build_at,
+SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.last_heavy_build_at, s.version, s.last_full_build_at,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope IN ('windows', 'policy'))::BOOLEAN AS pending_windows,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope = 'report')::BOOLEAN AS pending_reports,
        (SELECT MIN(c.created_at) FROM calendar_changes c)::TIMESTAMP AS oldest_pending
@@ -16,10 +16,11 @@ SELECT scope, source_id FROM calendar_changes GROUP BY scope, source_id ORDER BY
 DELETE FROM calendar_changes;
 
 -- name: SaveCalendarBuildState :exec
-INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, version, last_full_build_at, updated_at)
-VALUES (true, @built_from, @built_through, @max_window_minutes, @org_timezone, @windows_capped, 1, @last_full_build_at, CURRENT_TIMESTAMP)
+INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, last_heavy_build_at, version, last_full_build_at, updated_at)
+VALUES (true, @built_from, @built_through, @max_window_minutes, @org_timezone, @windows_capped, sqlc.narg(last_heavy_build_at), 1, @last_full_build_at, CURRENT_TIMESTAMP)
 ON CONFLICT (id) DO UPDATE SET built_from = EXCLUDED.built_from, built_through = EXCLUDED.built_through,
     max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone, windows_capped = EXCLUDED.windows_capped,
+    last_heavy_build_at = EXCLUDED.last_heavy_build_at,
     version = calendar_build_state.version + 1, last_full_build_at = EXCLUDED.last_full_build_at, updated_at = CURRENT_TIMESTAMP;
 
 -- name: DeleteCalendarWindowOccurrences :exec
@@ -31,16 +32,20 @@ DELETE FROM calendar_window_sets
 WHERE sqlc.narg(policy_id)::TEXT IS NULL OR policy_id = sqlc.narg(policy_id)::TEXT;
 
 -- name: ListCalendarWindowSetsAll :many
-SELECT id, policy_id, policy_name, timezone, first_host_id, host_count, host_ids, group_ids
+SELECT id, policy_id, policy_name, timezone, timing, first_host_id, host_count, host_ids, group_ids
 FROM calendar_window_sets
 ORDER BY id;
 
 -- name: ListCalendarWindowSetHosts :many
 SELECT set_id, host_id FROM calendar_window_set_hosts ORDER BY set_id, host_id;
 
--- name: DeleteCalendarWindowOccurrencesForSets :exec
+-- name: DeleteCalendarWindowOccurrencesForSet :exec
 DELETE FROM calendar_occurrences
-WHERE kind = 'policy_window' AND source_id = ANY(@policy_ids::TEXT[]) AND set_id = ANY(@set_ids::TEXT[]);
+WHERE kind = 'policy_window' AND starts_at = ANY(@starts::TIMESTAMP[]) AND source_id = @policy_id AND set_id = @set_id;
+
+-- name: DeleteCalendarOrphanWindows :exec
+DELETE FROM calendar_occurrences o
+WHERE o.kind = 'policy_window' AND NOT EXISTS (SELECT 1 FROM calendar_window_sets s WHERE s.id = o.set_id);
 
 -- name: DeleteCalendarWindowSetsByID :exec
 DELETE FROM calendar_window_sets WHERE id = ANY(@set_ids::TEXT[]);
@@ -53,7 +58,7 @@ WHERE id = @id;
 
 -- name: DeleteCalendarWindowSetHostPairs :exec
 DELETE FROM calendar_window_set_hosts
-WHERE host_id = ANY(@host_ids::TEXT[]) AND set_id = ANY(@set_ids::TEXT[]);
+WHERE host_id = ANY(@host_ids::TEXT[]) AND (set_id || chr(31) || host_id) = ANY(@pairs::TEXT[]);
 
 -- name: PruneCalendarWindowOccurrences :exec
 DELETE FROM calendar_occurrences

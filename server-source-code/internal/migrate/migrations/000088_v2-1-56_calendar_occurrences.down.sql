@@ -18,6 +18,8 @@ DROP TRIGGER IF EXISTS calendar_policies_delete ON policies;
 DROP TRIGGER IF EXISTS calendar_policies_insert ON policies;
 DROP FUNCTION IF EXISTS calendar_note_report();
 DROP FUNCTION IF EXISTS calendar_note_policy();
+DROP FUNCTION IF EXISTS calendar_note_memberships_old_rows();
+DROP FUNCTION IF EXISTS calendar_note_memberships_new_rows();
 DROP FUNCTION IF EXISTS calendar_note_windows_old_rows();
 DROP FUNCTION IF EXISTS calendar_note_windows_new_rows();
 DROP FUNCTION IF EXISTS calendar_note_windows();

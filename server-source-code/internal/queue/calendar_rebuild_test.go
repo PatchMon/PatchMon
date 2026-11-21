@@ -109,3 +109,41 @@ func TestRequestCalendarRebuildQueuesAUniqueTask(t *testing.T) {
 		t.Fatalf("tasks %+v", q.tasks)
 	}
 }
+
+func TestCalendarRebuildDropsAfterTooManyDeferrals(t *testing.T) {
+	q := &fakeSchedEnqueuer{}
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+		return &CalendarRebuildLater{After: time.Second}
+	}, nil)
+	task, err := newCalendarRebuildTask(CalendarRebuildPayload{Host: "ctx.example", Deferred: calendarMaxDeferrals}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ProcessTask(context.Background(), task); err != nil || len(q.tasks) != 0 {
+		t.Fatalf("err=%v queued=%d", err, len(q.tasks))
+	}
+}
+
+func TestCalendarRebuildAgedTaskWaitsForASlot(t *testing.T) {
+	q := &fakeSchedEnqueuer{}
+	ran := make(chan struct{}, 1)
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+		ran <- struct{}{}
+		return nil
+	}, nil)
+	h.slots = make(chan struct{}, 1)
+	h.slots <- struct{}{}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		<-h.slots
+	}()
+	task, _ := newCalendarRebuildTask(CalendarRebuildPayload{Host: "ctx.example", Deferred: calendarAgedAfter}, 0)
+	if err := h.ProcessTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ran:
+	default:
+		t.Fatalf("an aged task must wait for the slot instead of deferring again (queued %d)", len(q.tasks))
+	}
+}
