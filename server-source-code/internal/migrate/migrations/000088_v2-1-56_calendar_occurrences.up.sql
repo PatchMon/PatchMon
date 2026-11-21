@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS calendar_build_state (
     max_window_minutes INTEGER NOT NULL DEFAULT 0,
     org_timezone TEXT NOT NULL,
     windows_capped BOOLEAN NOT NULL DEFAULT false,
-    last_heavy_build_at TIMESTAMP(3),
+    budget_started_at TIMESTAMP(3),
+    budget_rows BIGINT NOT NULL DEFAULT 0,
     version BIGINT NOT NULL DEFAULT 1,
     last_full_build_at TIMESTAMP(3) NOT NULL,
     updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP

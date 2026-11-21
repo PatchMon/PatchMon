@@ -22,28 +22,29 @@ import (
 const (
 	MaterialisedPast     = 100 * 24 * time.Hour
 	MaterialisedFuture   = 180 * 24 * time.Hour
-	HeavyRebuildCooldown = 5 * time.Minute
+	RebuildBudgetWindow  = 5 * time.Minute
 	maxReportOccurrences = 1000
+	bulkDeleteSets       = 64
 )
 
 var (
-	maxWindowRows    int64 = 2_000_000
-	resumeWindowRows int64 = 1_800_000
-	heavyRebuildRows int64 = 100_000
-	windowWriteChunk       = 24 * time.Hour
+	maxWindowRows     int64 = 2_000_000
+	resumeWindowRows  int64 = 1_800_000
+	rebuildBudgetRows int64 = 200_000
+	windowWriteChunk        = 24 * time.Hour
 )
 
 type RebuildCooldownError struct{ RetryAfter time.Duration }
 
 func (e *RebuildCooldownError) Error() string {
-	return fmt.Sprintf("calendar heavy rebuild cooling down for %s", e.RetryAfter)
+	return fmt.Sprintf("calendar rebuild budget spent, next rebuild in %s", e.RetryAfter)
 }
 
 type RebuildStats struct {
 	Full        bool
 	Skipped     bool
 	Capped      bool
-	Heavy       bool
+	Cost        int64
 	Sets        int64
 	SetsUpdated int64
 	SetsDeleted int64
@@ -71,6 +72,18 @@ func (g *Generator) WithClock(now func() time.Time) *Generator {
 	return g
 }
 
+func budgetOpen(st *store.CalendarBuildState, now time.Time) bool {
+	if st == nil || st.BudgetStartedAt.IsZero() {
+		return false
+	}
+	since := now.Sub(st.BudgetStartedAt)
+	return since >= 0 && since < RebuildBudgetWindow
+}
+
+func budgetWait(st *store.CalendarBuildState, now time.Time) *RebuildCooldownError {
+	return &RebuildCooldownError{RetryAfter: st.BudgetStartedAt.Add(RebuildBudgetWindow).Sub(now)}
+}
+
 func (g *Generator) Rebuild(ctx context.Context, daily bool) (RebuildStats, error) {
 	now := g.now().UTC().Truncate(time.Second)
 	var stats RebuildStats
@@ -95,6 +108,10 @@ func (g *Generator) Rebuild(ctx context.Context, daily bool) (RebuildStats, erro
 			stats.Skipped = true
 			return nil
 		}
+		exempt := daily || prev == nil
+		if !exempt && budgetOpen(prev, now) && prev.BudgetRows >= rebuildBudgetRows {
+			return budgetWait(prev, now)
+		}
 		stats.Full = full
 		next := store.CalendarBuildState{OrgTimezone: tz}
 		if prev != nil {
@@ -104,23 +121,49 @@ func (g *Generator) Rebuild(ctx context.Context, daily bool) (RebuildStats, erro
 		if full {
 			next.BuiltFrom, next.BuiltThrough, next.LastFullBuildAt = now.Add(-MaterialisedPast), now.Add(MaterialisedFuture), now
 		}
+		var wp *windowPlan
 		if full || slices.ContainsFunc(scopes, func(s db.ListCalendarChangeScopesRow) bool { return s.Scope != "report" }) {
-			if err := g.windows(ctx, tx, prev, &next, now, daily, &stats); err != nil {
+			if wp, err = g.planWindows(ctx, tx, prev, &next); err != nil {
 				return err
 			}
 		}
+		var rp *reportPlan
 		if full {
-			if err := g.reports(ctx, tx, nil, now, next.BuiltThrough, &stats); err != nil {
-				return err
-			}
+			rp, err = planReports(ctx, tx, nil, now, next.BuiltThrough)
 		} else {
+			var ids []string
 			for _, s := range scopes {
 				if s.Scope == "report" {
-					id := s.SourceID
-					if err := g.reports(ctx, tx, &id, now, next.BuiltThrough, &stats); err != nil {
-						return err
-					}
+					ids = append(ids, s.SourceID)
 				}
+			}
+			if len(ids) > 0 {
+				rp, err = planReports(ctx, tx, ids, now, next.BuiltThrough)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		cost := wp.costRows() + rp.costRows()
+		stats.Cost = cost
+		switch {
+		case exempt:
+		case budgetOpen(prev, now):
+			if prev.BudgetRows > 0 && prev.BudgetRows+cost > rebuildBudgetRows {
+				return budgetWait(prev, now)
+			}
+			next.BudgetRows = prev.BudgetRows + cost
+		default:
+			next.BudgetStartedAt, next.BudgetRows = now, cost
+		}
+		if wp != nil {
+			if err := g.applyWindows(ctx, tx, wp, prev, &next, &stats); err != nil {
+				return err
+			}
+		}
+		if rp != nil {
+			if err := rp.apply(ctx, tx, &stats); err != nil {
+				return err
 			}
 		}
 		if err := tx.SaveState(ctx, next); err != nil {
@@ -258,111 +301,140 @@ func planWindowSets(rows []db.ListPolicyScheduleLayersRow, def *policy.Settings,
 	return sets
 }
 
-func (g *Generator) windows(ctx context.Context, tx *store.CalendarRebuildTx, prev, next *store.CalendarBuildState, now time.Time, daily bool, stats *RebuildStats) error {
+type windowPlan struct {
+	plan        []*windowSet
+	fresh, kept []*windowSet
+	gone        []store.CalendarStoredSet
+	stored      map[string]store.CalendarStoredSet
+	storedHosts map[string][]string
+	capped      bool
+	wasCapped   bool
+	horizon     bool
+	cost        int64
+}
+
+func (wp *windowPlan) costRows() int64 {
+	if wp == nil {
+		return 0
+	}
+	return wp.cost
+}
+
+func (g *Generator) planWindows(ctx context.Context, tx *store.CalendarRebuildTx, prev, next *store.CalendarBuildState) (*windowPlan, error) {
 	rows, err := tx.ScheduleLayers(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defRow, err := tx.DefaultPolicySettings(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var def *policy.Settings
 	defSrc := policy.Source{Kind: policy.SourceDefault}
 	if defRow != nil {
 		s, err := policy.Parse(defRow.Settings)
 		if err != nil {
-			return fmt.Errorf("default policy: %w", err)
+			return nil, fmt.Errorf("default policy: %w", err)
 		}
 		def, defSrc = &s, policy.Source{Kind: policy.SourceDefault, PolicyID: defRow.ID, PolicyName: defRow.Name}
 	}
 	members, err := tx.HostGroupMemberships(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	plan := planWindowSets(rows, def, defSrc, next.OrgTimezone, members)
+	wp := &windowPlan{plan: planWindowSets(rows, def, defSrc, next.OrgTimezone, members)}
 	days := int64(next.BuiltThrough.Sub(next.BuiltFrom)/(24*time.Hour)) + 2
-	planned := int64(len(plan)) * days
-	wasCapped := prev != nil && prev.WindowsCapped
-	capped := planned > maxWindowRows || (wasCapped && planned > resumeWindowRows)
-	stored, err := tx.StoredSets(ctx)
-	if err != nil {
-		return err
+	planned := int64(len(wp.plan)) * days
+	wp.wasCapped = prev != nil && prev.WindowsCapped
+	wp.capped = planned > maxWindowRows || (wp.wasCapped && planned > resumeWindowRows)
+	if wp.stored, err = tx.StoredSets(ctx); err != nil {
+		return nil, err
 	}
-	storedHosts, err := tx.StoredSetHosts(ctx)
-	if err != nil {
-		return err
+	if wp.storedHosts, err = tx.StoredSetHosts(ctx); err != nil {
+		return nil, err
 	}
-	inPlan := make(map[string]bool, len(plan))
-	var fresh, kept []*windowSet
-	for _, s := range plan {
+	inPlan := make(map[string]bool, len(wp.plan))
+	for _, s := range wp.plan {
 		inPlan[s.id] = true
-		if _, ok := stored[s.id]; ok {
-			kept = append(kept, s)
-		} else {
-			fresh = append(fresh, s)
+		if _, ok := wp.stored[s.id]; ok && !wp.capped {
+			wp.kept = append(wp.kept, s)
+		} else if !wp.capped {
+			wp.fresh = append(wp.fresh, s)
 		}
 	}
-	var gone []store.CalendarStoredSet
-	for id, s := range stored {
-		if capped || !inPlan[id] {
-			gone = append(gone, s)
+	for id, s := range wp.stored {
+		if wp.capped || !inPlan[id] {
+			wp.gone = append(wp.gone, s)
 		}
 	}
-	churn := int64(len(gone)) * days
-	if !capped {
-		churn += int64(len(fresh)) * days
+	wp.horizon = prev != nil && !wp.wasCapped && (!prev.BuiltFrom.Equal(next.BuiltFrom) || !prev.BuiltThrough.Equal(next.BuiltThrough))
+	wp.cost = int64(len(wp.gone)+len(wp.fresh)) * days
+	if wp.horizon {
+		moved := int64(next.BuiltThrough.Sub(prev.BuiltThrough)/(24*time.Hour)) + 1
+		wp.cost += 2 * int64(len(wp.kept)) * max(moved, 1)
 	}
-	exempt := daily || prev == nil
-	if heavy := churn > heavyRebuildRows || capped != wasCapped; heavy && !exempt {
-		if since := now.Sub(prev.LastHeavyBuildAt); !prev.LastHeavyBuildAt.IsZero() && since >= 0 && since < HeavyRebuildCooldown {
-			return &RebuildCooldownError{RetryAfter: HeavyRebuildCooldown - since}
+	for _, s := range wp.kept {
+		if !sameStoredSet(wp.stored[s.id], s.stored()) {
+			wp.cost++
 		}
-		next.LastHeavyBuildAt, stats.Heavy = now, true
 	}
-	if capped {
-		if !wasCapped {
+	return wp, nil
+}
+
+func (g *Generator) applyWindows(ctx context.Context, tx *store.CalendarRebuildTx, wp *windowPlan, prev, next *store.CalendarBuildState, stats *RebuildStats) error {
+	if wp.capped {
+		if !wp.wasCapped {
 			g.log.Warn("calendar: too many distinct patch windows to pre-generate, serving them on request", "context", hostctx.TenantHostKey(ctx),
-				"sets", len(plan), "limit_rows", maxWindowRows)
+				"sets", len(wp.plan), "limit_rows", maxWindowRows)
 		}
 		next.WindowsCapped, next.MaxWindow, stats.Capped = true, 0, true
-		stats.SetsDeleted = int64(len(gone))
+		stats.SetsDeleted = int64(len(wp.gone))
 		return tx.DeleteAllWindows(ctx)
 	}
 	next.WindowsCapped = false
 	var maxLen time.Duration
-	for _, s := range plan {
+	for _, s := range wp.plan {
 		maxLen = max(maxLen, s.length)
 	}
 	next.MaxWindow = maxLen
-	if prev != nil && !wasCapped {
-		var ids []string
-		for _, s := range gone {
-			starts, err := storedSetStarts(s, prev.BuiltFrom, prev.BuiltThrough)
-			if err != nil {
-				return err
-			}
-			if err := tx.DeleteSetWindows(ctx, s.PolicyID, s.ID, starts); err != nil {
-				return err
-			}
+	if len(wp.gone) > 0 {
+		ids := make([]string, 0, len(wp.gone))
+		for _, s := range wp.gone {
 			ids = append(ids, s.ID)
+		}
+		switch {
+		case prev == nil || wp.wasCapped:
+		case len(wp.gone) > bulkDeleteSets:
+			if err := tx.DeleteWindowsOfSets(ctx, ids); err != nil {
+				return err
+			}
+		default:
+			for _, s := range wp.gone {
+				starts, err := storedSetStarts(s, prev.BuiltFrom, prev.BuiltThrough)
+				if err != nil {
+					return err
+				}
+				if err := tx.DeleteSetWindows(ctx, s.PolicyID, s.ID, starts); err != nil {
+					return err
+				}
+			}
 		}
 		if err := tx.DeleteSetRows(ctx, ids); err != nil {
 			return err
 		}
 	}
-	stats.SetsDeleted = int64(len(gone))
+	stats.SetsDeleted = int64(len(wp.gone))
 	var dropSets, dropHosts []string
 	var addPairs [][2]string
-	for _, s := range kept {
+	for _, s := range wp.kept {
 		want := s.stored()
-		if have := stored[s.id]; !sameStoredSet(have, want) {
+		if have := wp.stored[s.id]; !sameStoredSet(have, want) {
 			if err := tx.UpdateSet(ctx, want); err != nil {
 				return err
 			}
 			stats.SetsUpdated++
 		}
-		have := storedHosts[s.id]
+		have := wp.storedHosts[s.id]
 		i, j := 0, 0
 		for i < len(have) || j < len(s.hosts) {
 			switch {
@@ -380,14 +452,14 @@ func (g *Generator) windows(ctx context.Context, tx *store.CalendarRebuildTx, pr
 	if err := tx.DeleteSetHosts(ctx, dropSets, dropHosts); err != nil {
 		return err
 	}
-	if len(fresh) > 0 {
-		n, err := tx.CopyWindowSets(ctx, &setRows{sets: fresh, i: -1})
+	if len(wp.fresh) > 0 {
+		n, err := tx.CopyWindowSets(ctx, &setRows{sets: wp.fresh, i: -1})
 		if err != nil {
 			return fmt.Errorf("copy window sets: %w", err)
 		}
 		stats.Sets = n
 	}
-	for _, s := range fresh {
+	for _, s := range wp.fresh {
 		for _, h := range s.hosts {
 			addPairs = append(addPairs, [2]string{s.id, h})
 		}
@@ -399,18 +471,18 @@ func (g *Generator) windows(ctx context.Context, tx *store.CalendarRebuildTx, pr
 		}
 		stats.Hosts = n
 	}
-	jobs := make([]occurrenceJob, 0, len(fresh)+len(kept))
-	for _, s := range fresh {
+	jobs := make([]occurrenceJob, 0, len(wp.fresh)+len(wp.kept))
+	for _, s := range wp.fresh {
 		jobs = append(jobs, occurrenceJob{set: s, from: next.BuiltFrom, to: next.BuiltThrough})
 	}
-	if prev != nil && !wasCapped && (!prev.BuiltFrom.Equal(next.BuiltFrom) || !prev.BuiltThrough.Equal(next.BuiltThrough)) {
+	if wp.horizon {
 		if err := tx.PruneWindows(ctx, next.BuiltFrom, next.BuiltThrough); err != nil {
 			return err
 		}
 		if err := tx.DeleteOrphanWindows(ctx); err != nil {
 			return err
 		}
-		for _, s := range kept {
+		for _, s := range wp.kept {
 			if next.BuiltFrom.Before(prev.BuiltFrom) {
 				jobs = append(jobs, occurrenceJob{set: s, from: next.BuiltFrom, to: minTime(prev.BuiltFrom, next.BuiltThrough), oldFrom: prev.BuiltFrom, oldTo: prev.BuiltThrough})
 			}
@@ -611,16 +683,43 @@ func (r *reportRows) Values() ([]any, error) { return r.vals, nil }
 
 func (r *reportRows) Err() error { return nil }
 
-func (g *Generator) reports(ctx context.Context, tx *store.CalendarRebuildTx, onlyReport *string, now, to time.Time, stats *RebuildStats) error {
-	if err := tx.DeleteReports(ctx, onlyReport); err != nil {
-		return err
+type plannedReport struct {
+	id       string
+	times    []time.Time
+	cappedAt int
+}
+
+type reportPlan struct {
+	only    []string
+	reports []plannedReport
+	rows    int64
+}
+
+func (rp *reportPlan) costRows() int64 {
+	if rp == nil {
+		return 0
 	}
-	schedules, err := tx.ReportSchedules(ctx, onlyReport)
-	if err != nil {
-		return err
+	return 2 * rp.rows
+}
+
+func planReports(ctx context.Context, tx *store.CalendarRebuildTx, only []string, now, to time.Time) (*reportPlan, error) {
+	rp := &reportPlan{only: only}
+	var schedules []db.ListCalendarReportSchedulesRow
+	if only == nil {
+		all, err := tx.ReportSchedules(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		schedules = all
+	} else {
+		for _, id := range only {
+			one, err := tx.ReportSchedules(ctx, &id)
+			if err != nil {
+				return nil, err
+			}
+			schedules = append(schedules, one...)
+		}
 	}
-	r := &reportRows{kind: string(KindScheduledReport), times: make([]time.Time, 0, 64)}
-	r.vals = []any{copyText{&r.kind}, copyText{&r.source}, copyText{&r.set}, copyTime{&r.start}, copyTime{&r.until}, copyTime{&r.end}, copyBool{&r.capped}}
 	for _, s := range schedules {
 		if !s.Enabled {
 			continue
@@ -633,7 +732,7 @@ func (g *Generator) reports(ctx context.Context, tx *store.CalendarRebuildTx, on
 		if err != nil {
 			loc = time.UTC
 		}
-		r.times, r.cappedAt, r.i, r.source = r.times[:0], -1, -1, s.ID
+		r := plannedReport{id: s.ID, cappedAt: -1}
 		for next := sched.Next(now.Add(-time.Second).In(loc)).UTC(); next.Before(to) && !next.IsZero(); {
 			if len(r.times) == maxReportOccurrences {
 				r.cappedAt = len(r.times) - 1
@@ -646,9 +745,30 @@ func (g *Generator) reports(ctx context.Context, tx *store.CalendarRebuildTx, on
 			}
 			next = n
 		}
-		if len(r.times) == 0 {
-			continue
+		if len(r.times) > 0 {
+			rp.reports = append(rp.reports, r)
+			rp.rows += int64(len(r.times))
 		}
+	}
+	return rp, nil
+}
+
+func (rp *reportPlan) apply(ctx context.Context, tx *store.CalendarRebuildTx, stats *RebuildStats) error {
+	if rp.only == nil {
+		if err := tx.DeleteReports(ctx, nil); err != nil {
+			return err
+		}
+	} else {
+		for _, id := range rp.only {
+			if err := tx.DeleteReports(ctx, &id); err != nil {
+				return err
+			}
+		}
+	}
+	r := &reportRows{kind: string(KindScheduledReport)}
+	r.vals = []any{copyText{&r.kind}, copyText{&r.source}, copyText{&r.set}, copyTime{&r.start}, copyTime{&r.until}, copyTime{&r.end}, copyBool{&r.capped}}
+	for _, p := range rp.reports {
+		r.times, r.cappedAt, r.i, r.source = p.times, p.cappedAt, -1, p.id
 		n, err := tx.CopyOccurrences(ctx, r)
 		if err != nil {
 			return fmt.Errorf("copy report occurrences: %w", err)

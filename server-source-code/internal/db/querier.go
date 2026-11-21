@@ -275,6 +275,7 @@ type Querier interface {
 	DeleteCalendarReportOccurrences(ctx context.Context, reportID *string) error
 	DeleteCalendarWindowOccurrences(ctx context.Context, policyID *string) error
 	DeleteCalendarWindowOccurrencesForSet(ctx context.Context, arg DeleteCalendarWindowOccurrencesForSetParams) error
+	DeleteCalendarWindowOccurrencesForSets(ctx context.Context, setIds []string) error
 	DeleteCalendarWindowSetHostPairs(ctx context.Context, arg DeleteCalendarWindowSetHostPairsParams) error
 	DeleteCalendarWindowSets(ctx context.Context, policyID *string) error
 	DeleteCalendarWindowSetsByID(ctx context.Context, setIds []string) error

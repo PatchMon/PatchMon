@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,38 +30,48 @@ type fakeSource struct {
 	members map[string][]string
 	calls   []string
 	lastRng store.CalendarRange
+	mu      sync.Mutex
+}
+
+func (f *fakeSource) note(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
 }
 
 func (f *fakeSource) PatchRunGroups(_ context.Context, r store.CalendarRange) ([]db.CalendarPatchRunGroupsRow, error) {
-	f.calls, f.lastRng = append(f.calls, "runs"), r
+	f.note("runs")
+	f.mu.Lock()
+	f.lastRng = r
+	f.mu.Unlock()
 	return f.runs, nil
 }
 func (f *fakeSource) ApprovalDeadlineGroups(context.Context, store.CalendarRange) ([]db.CalendarApprovalDeadlineGroupsRow, error) {
-	f.calls = append(f.calls, "deadlines")
+	f.note("deadlines")
 	return nil, nil
 }
 func (f *fakeSource) RebootGroups(context.Context, store.CalendarRange) ([]db.CalendarRebootGroupsRow, error) {
-	f.calls = append(f.calls, "reboots")
+	f.note("reboots")
 	return nil, nil
 }
 func (f *fakeSource) RolloutRings(context.Context, store.CalendarRange) ([]db.CalendarRolloutRingsRow, error) {
-	f.calls = append(f.calls, "rings")
+	f.note("rings")
 	return nil, nil
 }
 func (f *fakeSource) ScheduledReports(context.Context, store.CalendarRange) ([]db.CalendarScheduledReportsRow, error) {
-	f.calls = append(f.calls, "reports")
+	f.note("reports")
 	return f.reports, nil
 }
 func (f *fakeSource) JobHistoryGroups(context.Context, store.CalendarRange) ([]db.CalendarJobHistoryGroupsRow, error) {
-	f.calls = append(f.calls, "jobs")
+	f.note("jobs")
 	return f.jobs, nil
 }
 func (f *fakeSource) Alerts(context.Context, store.CalendarRange) ([]db.CalendarAlertsRow, error) {
-	f.calls = append(f.calls, "alerts")
+	f.note("alerts")
 	return f.alerts, nil
 }
 func (f *fakeSource) ScheduleLayers(context.Context) ([]db.ListPolicyScheduleLayersRow, error) {
-	f.calls = append(f.calls, "layers")
+	f.note("layers")
 	return f.layers, nil
 }
 func (f *fakeSource) DefaultPolicySettings(context.Context) (*db.GetDefaultPolicySettingsRow, error) {
@@ -70,7 +81,7 @@ func (f *fakeSource) HostGroupMemberships(context.Context) (map[string][]string,
 	return f.members, nil
 }
 func (f *fakeSource) HostNames(_ context.Context, ids []string) (map[string]string, error) {
-	f.calls = append(f.calls, "host_names")
+	f.note("host_names")
 	out := map[string]string{}
 	for _, id := range ids {
 		out[id] = "name-" + id

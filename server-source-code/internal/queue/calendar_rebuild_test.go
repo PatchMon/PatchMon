@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,4 +147,66 @@ func TestCalendarRebuildAgedTaskWaitsForASlot(t *testing.T) {
 	default:
 		t.Fatalf("an aged task must wait for the slot instead of deferring again (queued %d)", len(q.tasks))
 	}
+}
+
+func TestCalendarRebuildHoldsAtMostOneWaiter(t *testing.T) {
+	q := &fakeSchedEnqueuer{}
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error { return nil }, nil)
+	h.slots, h.waiters = make(chan struct{}, 2), make(chan struct{}, 1)
+	h.slots <- struct{}{}
+	h.slots <- struct{}{}
+	h.waiters <- struct{}{}
+	task, _ := newCalendarRebuildTask(CalendarRebuildPayload{Host: "ctx.example", Deferred: calendarAgedAfter + 1}, 0)
+	start := time.Now()
+	if err := h.ProcessTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond || len(q.tasks) != 1 {
+		t.Fatalf("with a waiter already blocked, an aged task must defer at once: %v, queued %d", elapsed, len(q.tasks))
+	}
+}
+
+func TestCalendarRebuildWorkerOccupancy(t *testing.T) {
+	q := &fakeSchedEnqueuer{}
+	release := make(chan struct{})
+	var mu sync.Mutex
+	inside := 0
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+		<-release
+		return nil
+	}, nil)
+	h.slots, h.waiters = make(chan struct{}, CalendarRebuildSlots), make(chan struct{}, 1)
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			task, _ := newCalendarRebuildTask(CalendarRebuildPayload{Host: "ctx.example", Deferred: calendarAgedAfter + i%2}, 0)
+			mu.Lock()
+			inside++
+			mu.Unlock()
+			_ = h.ProcessTask(context.Background(), task)
+			mu.Lock()
+			inside--
+			mu.Unlock()
+		}()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := inside
+		mu.Unlock()
+		if n <= CalendarRebuildSlots+1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	held := inside
+	mu.Unlock()
+	if held > CalendarRebuildSlots+1 {
+		t.Fatalf("%d calendar tasks still hold a worker, want at most %d", held, CalendarRebuildSlots+1)
+	}
+	close(release)
+	wg.Wait()
 }

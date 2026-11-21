@@ -249,7 +249,7 @@ func main() {
 		}
 		if err == nil && !stats.Skipped {
 			slog.Debug("calendar rebuild", "context", hostctx.TenantHostKey(ctx), "full", stats.Full, "sets_added", stats.Sets,
-				"sets_updated", stats.SetsUpdated, "sets_deleted", stats.SetsDeleted, "heavy", stats.Heavy, "windows", stats.Windows, "reports", stats.Reports)
+				"sets_updated", stats.SetsUpdated, "sets_deleted", stats.SetsDeleted, "cost_rows", stats.Cost, "windows", stats.Windows, "reports", stats.Reports)
 		}
 		return err
 	}

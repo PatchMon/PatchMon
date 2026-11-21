@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/calendar"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -459,5 +460,29 @@ func TestCalendarRebuildNeverHoldsAWriteLong(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("a slow queue held the write for %v", elapsed)
+	}
+}
+
+func TestCalendarBusyAnswersRetryLater(t *testing.T) {
+	f := newCalendarFixture(t)
+	_, path := f.create(`{"name":"Ops"}`)
+	f.h.builder.WithGate(calendar.NewExpansionGate(0, 0))
+	from := time.Now().UTC().Add(300 * 24 * time.Hour).Format(time.RFC3339)
+	to := time.Now().UTC().Add(301 * 24 * time.Hour).Format(time.RFC3339)
+	rc := chi.NewRouteContext()
+	ctx := context.WithValue(context.WithValue(context.WithValue(hostctx.WithDB(context.Background(), f.d), chi.RouteCtxKey, rc),
+		middleware.UserRoleKey, "cal_viewer"), middleware.UserIDKey, "u-owner")
+	rec := httptest.NewRecorder()
+	f.h.Events(rec, httptest.NewRequest(http.MethodGet, "/calendar/events?from="+from+"&to="+to, nil).WithContext(ctx))
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != calendarBusyRetryAfter || !strings.Contains(rec.Body.String(), "calendar_busy") {
+		t.Fatalf("events while busy = %d %v %s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	code, _, hdr := f.fetch(path)
+	if code != http.StatusServiceUnavailable || hdr.Get("Retry-After") != feedBusyRetryAfter {
+		t.Fatalf("feed while busy = %d %v", code, hdr)
+	}
+	f.h.builder.WithGate(calendar.NewExpansionGate(4, 2))
+	if code, _, _ := f.fetch(path); code != http.StatusOK {
+		t.Fatalf("feed with a free gate = %d", code)
 	}
 }

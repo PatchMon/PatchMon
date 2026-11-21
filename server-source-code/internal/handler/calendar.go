@@ -34,6 +34,9 @@ const (
 	maxFeedFilterValueLen   = 256
 	feedSecretBytes         = 32
 	feedUserAgentMax        = 256
+	feedBusyWait            = 3 * time.Second
+	feedBusyRetryAfter      = "60"
+	calendarBusyRetryAfter  = "5"
 )
 
 const (
@@ -291,6 +294,11 @@ func (h *CalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.builder.Build(r.Context(), v, h.env(r, s), q)
+	if errors.Is(err, calendar.ErrBusy) {
+		w.Header().Set("Retry-After", calendarBusyRetryAfter)
+		errorCode(w, http.StatusTooManyRequests, "The calendar is busy, try again in a few seconds", "calendar_busy")
+		return
+	}
 	if err != nil {
 		h.log.Error("calendar: build failed", "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to load calendar")
@@ -633,11 +641,17 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 	filter := parseFeedFilter(feed.Filter)
 	now := h.now().UTC()
 	q := calendar.Query{From: now.Add(-calendar.FeedPast), To: now.Add(calendar.FeedFuture), HostGroupIDs: filter.HostGroupIDs,
-		PolicyIDs: filter.PolicyIDs, Hidden: filter.Hidden, Limit: calendar.MaxEvents}
+		PolicyIDs: filter.PolicyIDs, Hidden: filter.Hidden, Limit: calendar.MaxEvents, BusyWait: feedBusyWait}
 	if len(filter.Kinds) > 0 {
 		q.Kinds = filter.Kinds
 	}
 	res, err := h.builder.Build(r.Context(), v, h.env(r, s), q)
+	if errors.Is(err, calendar.ErrBusy) {
+		w.Header().Set("Retry-After", feedBusyRetryAfter)
+		w.Header().Set("Cache-Control", "no-store")
+		Error(w, http.StatusServiceUnavailable, "The calendar is busy, try again shortly")
+		return
+	}
 	if err != nil {
 		h.log.Error("calendar feed: build failed", "feed_id", feed.ID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to build calendar")

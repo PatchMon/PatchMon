@@ -18,7 +18,8 @@ type CalendarBuildState struct {
 	MaxWindow               time.Duration
 	OrgTimezone             string
 	WindowsCapped           bool
-	LastHeavyBuildAt        time.Time
+	BudgetStartedAt         time.Time
+	BudgetRows              int64
 	Version                 int64
 	PendingWindows          bool
 	PendingReports          bool
@@ -77,9 +78,10 @@ func buildState(ctx context.Context, q *db.Queries) (*CalendarBuildState, error)
 	if r.OldestPending.Valid {
 		st.OldestPending = r.OldestPending.Time.UTC()
 	}
-	if r.LastHeavyBuildAt.Valid {
-		st.LastHeavyBuildAt = r.LastHeavyBuildAt.Time.UTC()
+	if r.BudgetStartedAt.Valid {
+		st.BudgetStartedAt = r.BudgetStartedAt.Time.UTC()
 	}
+	st.BudgetRows = r.BudgetRows
 	return st, nil
 }
 
@@ -251,9 +253,10 @@ func (t *CalendarRebuildTx) ClearChanges(ctx context.Context) error {
 func (t *CalendarRebuildTx) SaveState(ctx context.Context, st CalendarBuildState) error {
 	p := db.SaveCalendarBuildStateParams{BuiltFrom: pgtime.From(st.BuiltFrom), BuiltThrough: pgtime.From(st.BuiltThrough),
 		MaxWindowMinutes: int32(st.MaxWindow / time.Minute), OrgTimezone: st.OrgTimezone, WindowsCapped: st.WindowsCapped, LastFullBuildAt: pgtime.From(st.LastFullBuildAt)}
-	if !st.LastHeavyBuildAt.IsZero() {
-		p.LastHeavyBuildAt = pgtime.From(st.LastHeavyBuildAt)
+	if !st.BudgetStartedAt.IsZero() {
+		p.BudgetStartedAt = pgtime.From(st.BudgetStartedAt)
 	}
+	p.BudgetRows = st.BudgetRows
 	return t.q.SaveCalendarBuildState(ctx, p)
 }
 
@@ -319,6 +322,10 @@ func (t *CalendarRebuildTx) DeleteSetWindows(ctx context.Context, policyID, setI
 		ts[i] = pgtime.From(at)
 	}
 	return t.q.DeleteCalendarWindowOccurrencesForSet(ctx, db.DeleteCalendarWindowOccurrencesForSetParams{Starts: ts, PolicyID: policyID, SetID: setID})
+}
+
+func (t *CalendarRebuildTx) DeleteWindowsOfSets(ctx context.Context, setIDs []string) error {
+	return t.q.DeleteCalendarWindowOccurrencesForSets(ctx, setIDs)
 }
 
 func (t *CalendarRebuildTx) DeleteSetRows(ctx context.Context, setIDs []string) error {

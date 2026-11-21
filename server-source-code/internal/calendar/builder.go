@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -45,6 +46,7 @@ type Query struct {
 	Statuses     []Status
 	Hidden       []Hidden
 	Limit        int
+	BusyWait     time.Duration
 }
 
 type Result struct {
@@ -59,13 +61,15 @@ type Materialised interface {
 }
 
 type Builder struct {
-	src     Source
-	now     func() time.Time
-	rebuild func(context.Context)
+	src       Source
+	now       func() time.Time
+	rebuild   func(context.Context)
+	gate      *ExpansionGate
+	buildGate *ExpansionGate
 }
 
 func NewBuilder(src Source) *Builder {
-	return &Builder{src: src, now: time.Now}
+	return &Builder{src: src, now: time.Now, gate: DefaultExpansionGate, buildGate: DefaultBuildGate}
 }
 
 func (b *Builder) WithClock(now func() time.Time) *Builder {
@@ -73,9 +77,37 @@ func (b *Builder) WithClock(now func() time.Time) *Builder {
 	return b
 }
 
+func (b *Builder) WithGate(g *ExpansionGate) *Builder {
+	b.gate = g
+	return b
+}
+
+func (b *Builder) WithBuildGate(g *ExpansionGate) *Builder {
+	b.buildGate = g
+	return b
+}
+
+func busyWait(q Query) time.Duration {
+	if q.BusyWait > 0 {
+		return q.BusyWait
+	}
+	return defaultExpansionWait
+}
+
 func (b *Builder) WithRebuildRequest(fn func(context.Context)) *Builder {
 	b.rebuild = fn
 	return b
+}
+
+func (b *Builder) gated(bd *build, step func() error) func() error {
+	return func() error {
+		release, err := b.gate.Acquire(bd.ctx, hostctx.TenantHostKey(bd.ctx), busyWait(bd.q))
+		if err != nil {
+			return err
+		}
+		defer release()
+		return step()
+	}
 }
 
 func (bd *build) closeSnapshot() {
@@ -92,19 +124,20 @@ func (b *Builder) requestRebuild(ctx context.Context) {
 }
 
 type build struct {
-	ctx        context.Context
-	src        Source
-	env        Env
-	q          Query
-	rng        store.CalendarRange
-	now        time.Time
-	truncated  bool
-	events     []Event
-	hidesUID   bool
-	snap       *store.CalendarSnapshot
-	state      *store.CalendarBuildState
-	matWindows bool
-	matReports bool
+	ctx          context.Context
+	src          Source
+	env          Env
+	q            Query
+	rng          store.CalendarRange
+	now          time.Time
+	truncated    bool
+	events       []Event
+	hidesUID     bool
+	snap         *store.CalendarSnapshot
+	state        *store.CalendarBuildState
+	matWindows   bool
+	matReports   bool
+	rebuildAfter bool
 }
 
 func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result, error) {
@@ -113,6 +146,11 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 	if !q.To.After(q.From) {
 		return res, ErrInvalidRange
 	}
+	release, err := b.buildGate.Acquire(ctx, hostctx.TenantHostKey(ctx), busyWait(q))
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	if q.Limit <= 0 || q.Limit > MaxEvents {
 		q.Limit = MaxEvents
 	}
@@ -133,7 +171,7 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 		defer bd.closeSnapshot()
 	}
 	steps := map[Kind]func() error{
-		KindPolicyWindow:     bd.policyWindows,
+		KindPolicyWindow:     b.gated(bd, bd.policyWindows),
 		KindPatchRun:         bd.patchRuns,
 		KindApprovalDeadline: bd.approvalDeadlines,
 		KindReboot:           bd.reboots,
@@ -158,6 +196,9 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 		}
 	}
 	bd.closeSnapshot()
+	if bd.rebuildAfter {
+		b.requestRebuild(ctx)
+	}
 	for _, k := range kinds {
 		if _, ok := fromTable[k]; ok || !bd.applies(k) {
 			continue

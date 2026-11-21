@@ -30,7 +30,10 @@ const (
 	CalendarRebuildSlots    = 2
 )
 
-var calendarRebuildSlots = make(chan struct{}, CalendarRebuildSlots)
+var (
+	calendarRebuildSlots   = make(chan struct{}, CalendarRebuildSlots)
+	calendarRebuildWaiters = make(chan struct{}, 1)
+)
 
 type CalendarRebuildPayload struct {
 	Host     string `json:"host"`
@@ -88,6 +91,7 @@ type CalendarRebuildHandler struct {
 	queue     TaskEnqueuer
 	rebuild   CalendarRebuildFunc
 	slots     chan struct{}
+	waiters   chan struct{}
 	log       *slog.Logger
 }
 
@@ -95,7 +99,7 @@ func NewCalendarRebuildHandler(defaultDB *database.DB, poolCache *hostctx.PoolCa
 	if log == nil {
 		log = slog.Default()
 	}
-	return &CalendarRebuildHandler{defaultDB: defaultDB, poolCache: poolCache, queue: q, rebuild: fn, slots: calendarRebuildSlots, log: log}
+	return &CalendarRebuildHandler{defaultDB: defaultDB, poolCache: poolCache, queue: q, rebuild: fn, slots: calendarRebuildSlots, waiters: calendarRebuildWaiters, log: log}
 }
 
 func (h *CalendarRebuildHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
@@ -131,6 +135,12 @@ func (h *CalendarRebuildHandler) takeSlot(ctx context.Context, aged bool) bool {
 	default:
 	}
 	if !aged {
+		return false
+	}
+	select {
+	case h.waiters <- struct{}{}:
+		defer func() { <-h.waiters }()
+	default:
 		return false
 	}
 	t := time.NewTimer(calendarAgedWait)

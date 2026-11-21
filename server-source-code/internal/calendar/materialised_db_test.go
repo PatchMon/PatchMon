@@ -746,18 +746,18 @@ func (f *matFixture) addHostOnPolicy(id, policyID, start string) {
 	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, jsonb_build_object('version', 1, 'schedule', jsonb_build_object('window_start', $2::text)))`, id, start)
 }
 
-func TestWindowsCapHysteresisAndCooldown(t *testing.T) {
+func TestWindowsCapHysteresisAndBudget(t *testing.T) {
 	f := newMatFixture(t)
 	seedPerHostWindows(f, 20, 2)
-	oldMax, oldResume := maxWindowRows, resumeWindowRows
-	maxWindowRows, resumeWindowRows = 5700, 5400
-	defer func() { maxWindowRows, resumeWindowRows = oldMax, oldResume }()
+	oldMax, oldResume, oldBudget := maxWindowRows, resumeWindowRows, rebuildBudgetRows
+	maxWindowRows, resumeWindowRows, rebuildBudgetRows = 5700, 5400, 6000
+	defer func() { maxWindowRows, resumeWindowRows, rebuildBudgetRows = oldMax, oldResume, oldBudget }()
 	if stats := f.rebuild(testNow, true); stats.Capped || stats.Sets != 20 {
 		t.Fatalf("20 sets under the cap: %+v", stats)
 	}
 	f.addHostOnPolicy("hx1", "pol00", "21:01")
 	stats := f.rebuild(testNow.Add(time.Minute), false)
-	if !stats.Capped || !stats.Heavy {
+	if !stats.Capped {
 		t.Fatalf("21 sets over the cap: %+v", stats)
 	}
 	if n := f.count(`SELECT COUNT(*) FROM calendar_occurrences WHERE kind = 'policy_window'`); n != 0 {
@@ -776,48 +776,53 @@ func TestWindowsCapHysteresisAndCooldown(t *testing.T) {
 	_, err = f.generator(testNow.Add(3*time.Minute)).Rebuild(f.ctx, false)
 	cool, ok := errors.AsType[*RebuildCooldownError](err)
 	if !ok || cool.RetryAfter != 3*time.Minute {
-		t.Fatalf("leaving the cap two minutes after entering it must wait: %v", err)
+		t.Fatalf("leaving the cap must wait for the budget: %v", err)
 	}
 	if st, _ := f.store.BuildState(f.ctx); !st.WindowsCapped || !st.PendingWindows {
 		t.Fatalf("a deferred build must leave the state and the changes alone: %+v", st)
 	}
 	if stats := f.rebuild(testNow.Add(7*time.Minute), false); stats.Capped || stats.Sets != 19 {
-		t.Fatalf("19 sets after the cooldown: %+v", stats)
+		t.Fatalf("19 sets after the budget window: %+v", stats)
 	}
 }
 
-func TestHeavyRebuildCoolsDown(t *testing.T) {
+func TestRebuildBudgetThrottlesSmallAndReportEdits(t *testing.T) {
 	f := newMatFixture(t)
 	seedPerHostWindows(f, 200, 10)
-	old := heavyRebuildRows
-	heavyRebuildRows = 5000
-	defer func() { heavyRebuildRows = old }()
+	old := rebuildBudgetRows
+	rebuildBudgetRows = 10_000
+	defer func() { rebuildBudgetRows = old }()
 	f.rebuild(testNow, true)
-	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', '30') WHERE host_id IN (SELECT target_id FROM policy_assignments WHERE policy_id = 'pol00')`)
-	stats := f.rebuild(testNow.Add(time.Minute), false)
-	if !stats.Heavy || stats.Sets != 20 || stats.SetsDeleted != 20 {
-		t.Fatalf("first heavy edit: %+v", stats)
+	at := testNow.Add(time.Minute)
+	applied := 0
+	var err error
+	for i := 0; i < 40; i++ {
+		f.exec(`UPDATE host_policy_overrides SET settings = jsonb_build_object('version', 1, 'schedule', jsonb_build_object('window_start', $1::text)) WHERE host_id = 'h00007'`,
+			fmt.Sprintf("22:%02d", i))
+		if _, err = f.generator(at).Rebuild(f.ctx, false); err != nil {
+			break
+		}
+		applied++
 	}
-	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', '45') WHERE host_id IN (SELECT target_id FROM policy_assignments WHERE policy_id = 'pol00')`)
-	_, err := f.generator(testNow.Add(2*time.Minute)).Rebuild(f.ctx, false)
 	cool, ok := errors.AsType[*RebuildCooldownError](err)
-	if !ok || cool.RetryAfter != 4*time.Minute {
-		t.Fatalf("second heavy edit within five minutes: %v", err)
+	if !ok || applied < 10 || applied > 20 || cool.RetryAfter != 5*time.Minute {
+		t.Fatalf("small edits: %d applied before %v", applied, err)
 	}
 	q := Query{From: testNow, To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
-	res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow.Add(2 * time.Minute) }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
+	res, err := NewBuilder(f.store).WithClock(func() time.Time { return at }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
 	if err != nil || fromTable(res, KindPolicyWindow) {
-		t.Fatalf("a deferred change must be read on request: %v %v", err, res.fromTable)
+		t.Fatalf("deferred windows must be read on request: %v %v", err, res.fromTable)
 	}
-	if stats := f.rebuild(testNow.Add(2*time.Minute), true); !stats.Full || stats.Heavy {
-		t.Fatalf("the daily build is exempt: %+v", stats)
+	later := testNow.Add(10 * time.Minute)
+	f.rebuild(later, false)
+	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, next_run_at) SELECT 'rep' || i, 'R' || i, '0 8 * * *', $1 FROM generate_series(1, 20) i`, later.Add(time.Hour))
+	if stats := f.rebuild(later.Add(time.Minute), false); stats.Reports < 3500 {
+		t.Fatalf("report insert: %+v", stats)
 	}
-	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', '50') WHERE host_id IN (SELECT target_id FROM policy_assignments WHERE policy_id = 'pol00')`)
-	if _, err := f.generator(testNow.Add(3*time.Minute)).Rebuild(f.ctx, false); err == nil {
-		t.Fatalf("still cooling down after the daily build")
-	}
-	if stats := f.rebuild(testNow.Add(7*time.Minute), false); !stats.Heavy || stats.Sets != 20 {
-		t.Fatalf("after the cooldown: %+v", stats)
+	f.exec(`UPDATE scheduled_reports SET cron_expr = '0 9 * * *'`)
+	_, err = f.generator(later.Add(2*time.Minute)).Rebuild(f.ctx, false)
+	if _, ok := errors.AsType[*RebuildCooldownError](err); !ok {
+		t.Fatalf("a bulk report edit over the budget must wait: %v", err)
 	}
 }
 
@@ -926,7 +931,7 @@ func BenchmarkHeavyEditOnOnePolicy5000(b *testing.B) {
 		lsn := f.walLSN()
 		start := time.Now()
 		stats := f.rebuild(at, false)
-		b.Logf("heavy edit %d: %v, %.0f MB WAL, sets +%d -%d, heavy=%v", edit, time.Since(start), f.walSince(lsn)/1e6, stats.Sets, stats.SetsDeleted, stats.Heavy)
+		b.Logf("heavy edit %d: %v, %.0f MB WAL, sets +%d -%d, cost %d rows", edit, time.Since(start), f.walSince(lsn)/1e6, stats.Sets, stats.SetsDeleted, stats.Cost)
 		f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_minutes}', to_jsonb($1::int))`, 300+edit)
 		lsn = f.walLSN()
 		start = time.Now()
@@ -941,5 +946,26 @@ func BenchmarkHeavyEditOnOnePolicy5000(b *testing.B) {
 		}
 		read, _ := readFeed(at.Add(6 * time.Minute))
 		b.Logf("after the deferred edit lands: %d dead tuples, feed %v", dead, read)
+	}
+}
+
+func TestOrphanWindowRowsAreNotShown(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 2, 1)
+	f.rebuild(testNow, true)
+	f.exec(`INSERT INTO calendar_occurrences (kind, source_id, set_id, starts_at, active_until, ends_at)
+		VALUES ('policy_window', 'pol00', 'gone', $1, $2, $2)`, testNow.Add(3*time.Hour), testNow.Add(4*time.Hour))
+	q := Query{From: testNow, To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
+	res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
+	if err != nil || !fromTable(res, KindPolicyWindow) {
+		t.Fatalf("read: %v %v", err, res.fromTable)
+	}
+	for _, e := range res.Events {
+		if e.Refs.HostCount == 0 {
+			t.Fatalf("an orphan row showed as %q", e.Title)
+		}
+	}
+	if len(res.Events) != 2 {
+		t.Fatalf("%d events, want the two real windows", len(res.Events))
 	}
 }

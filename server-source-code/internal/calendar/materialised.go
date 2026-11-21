@@ -52,7 +52,7 @@ func (b *Builder) useMaterialised(ctx context.Context, bd *build, kinds []Kind) 
 		return nil
 	}
 	if st.PendingWindows || st.PendingReports {
-		b.requestRebuild(ctx)
+		bd.rebuildAfter = true
 		if !st.OldestPending.IsZero() && bd.now.Sub(st.OldestPending) > staleRebuildAfter {
 			logStaleRebuild(bd.env.ContextHost, st.OldestPending, bd.now)
 		}
@@ -207,6 +207,13 @@ func (bd *build) policyWindowsMaterialised() error {
 	}
 	locs := map[string]*time.Location{}
 	for _, g := range groups {
+		g.sets = slices.DeleteFunc(g.sets, func(id string) bool {
+			_, ok := sets[id]
+			return !ok
+		})
+		if len(g.sets) == 0 {
+			continue
+		}
 		sort.Slice(g.sets, func(i, j int) bool {
 			a, b := sets[g.sets[i]], sets[g.sets[j]]
 			if a.FirstHostID != b.FirstHostID {
