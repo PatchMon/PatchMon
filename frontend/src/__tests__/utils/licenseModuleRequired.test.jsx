@@ -12,6 +12,7 @@ import api from "../../utils/api";
 import {
 	LICENSE_MODULE_REQUIRED_EVENT,
 	licenseErrorMessage,
+	queryRetryDelay,
 	shouldRetryQuery,
 } from "../../utils/license";
 
@@ -117,6 +118,26 @@ describe("query retries", () => {
 	it("retries other failures once", () => {
 		expect(shouldRetryQuery(0, { response: { status: 500 } })).toBe(true);
 		expect(shouldRetryQuery(1, { response: { status: 500 } })).toBe(false);
+	});
+
+	it("keeps retrying a busy calendar after its Retry-After", () => {
+		const busy = {
+			response: {
+				status: 429,
+				data: { code: "calendar_busy" },
+				headers: { "retry-after": "5" },
+			},
+		};
+		expect(shouldRetryQuery(2, busy)).toBe(true);
+		expect(shouldRetryQuery(3, busy)).toBe(false);
+		expect(queryRetryDelay(0, busy)).toBe(5000);
+		expect(
+			queryRetryDelay(0, {
+				response: { status: 429, data: { code: "calendar_busy" } },
+			}),
+		).toBe(5000);
+		expect(queryRetryDelay(1, { response: { status: 500 } })).toBe(2000);
+		expect(shouldRetryQuery(1, { response: { status: 429 } })).toBe(false);
 	});
 });
 

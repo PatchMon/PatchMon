@@ -36,12 +36,26 @@ var (
 )
 
 type CalendarRebuildPayload struct {
-	Host     string `json:"host"`
-	Full     bool   `json:"full,omitempty"`
-	Deferred int    `json:"deferred,omitempty"`
+	Host      string `json:"host"`
+	Full      bool   `json:"full,omitempty"`
+	IfMissing bool   `json:"if_missing,omitempty"`
+	Deferred  int    `json:"deferred,omitempty"`
 }
 
-type CalendarRebuildFunc func(ctx context.Context, d *database.DB, full bool) error
+type CalendarMaintainPayload struct {
+	IfMissing bool `json:"if_missing,omitempty"`
+}
+
+type CalendarRebuildFunc func(ctx context.Context, d *database.DB, full, ifMissing bool) error
+
+func NewCalendarFirstBuildsTask() (*asynq.Task, error) {
+	b, err := json.Marshal(CalendarMaintainPayload{IfMissing: true})
+	if err != nil {
+		return nil, err
+	}
+	return asynq.NewTask(TypeCalendarMaintain, b, asynq.Queue(QueueCalendar), asynq.MaxRetry(0), asynq.Unique(10*time.Minute),
+		asynq.Retention(time.Hour)), nil
+}
 
 type CalendarRebuildLater struct{ After time.Duration }
 
@@ -107,7 +121,13 @@ func (h *CalendarRebuildHandler) ProcessTask(ctx context.Context, t *asynq.Task)
 		return nil
 	}
 	if t.Type() == TypeCalendarMaintain {
-		return h.fanOut(ctx)
+		var m CalendarMaintainPayload
+		if len(t.Payload()) > 0 {
+			if err := json.Unmarshal(t.Payload(), &m); err != nil {
+				return fmt.Errorf("calendar maintain payload: %v: %w", err, asynq.SkipRetry)
+			}
+		}
+		return h.fanOut(ctx, m.IfMissing)
 	}
 	var p CalendarRebuildPayload
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
@@ -121,7 +141,7 @@ func (h *CalendarRebuildHandler) ProcessTask(ctx context.Context, t *asynq.Task)
 	if err != nil {
 		return err
 	}
-	err = h.rebuild(hostctx.WithDB(rctx, d), d, p.Full)
+	err = h.rebuild(hostctx.WithDB(rctx, d), d, p.Full, p.IfMissing)
 	if later, ok := errors.AsType[*CalendarRebuildLater](err); ok {
 		return h.later(ctx, p, later.After)
 	}
@@ -174,7 +194,7 @@ func (h *CalendarRebuildHandler) later(ctx context.Context, p CalendarRebuildPay
 	return nil
 }
 
-func (h *CalendarRebuildHandler) fanOut(ctx context.Context) error {
+func (h *CalendarRebuildHandler) fanOut(ctx context.Context, ifMissing bool) error {
 	if h.queue == nil {
 		return fmt.Errorf("calendar maintenance has no queue to fan out to: %w", asynq.SkipRetry)
 	}
@@ -183,7 +203,7 @@ func (h *CalendarRebuildHandler) fanOut(ctx context.Context) error {
 		hosts = append(hosts, h.poolCache.ListHosts()...)
 	}
 	for i, host := range hosts {
-		task, err := newCalendarRebuildTask(CalendarRebuildPayload{Host: host, Full: true}, time.Duration(i)*calendarMaintainStagger)
+		task, err := newCalendarRebuildTask(CalendarRebuildPayload{Host: host, Full: true, IfMissing: ifMissing}, time.Duration(i)*calendarMaintainStagger)
 		if err != nil {
 			return err
 		}

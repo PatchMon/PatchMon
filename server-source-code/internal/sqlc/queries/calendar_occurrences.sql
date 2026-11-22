@@ -1,5 +1,5 @@
 -- name: GetCalendarBuildState :one
-SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.budget_started_at, s.budget_rows, s.version, s.last_full_build_at,
+SELECT s.built_from, s.built_through, s.max_window_minutes, s.org_timezone, s.windows_capped, s.budget_at, s.budget_tokens, s.version, s.last_full_build_at,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope IN ('windows', 'policy'))::BOOLEAN AS pending_windows,
        EXISTS (SELECT 1 FROM calendar_changes c WHERE c.scope = 'report')::BOOLEAN AS pending_reports,
        (SELECT MIN(c.created_at) FROM calendar_changes c)::TIMESTAMP AS oldest_pending
@@ -16,11 +16,11 @@ SELECT scope, source_id FROM calendar_changes GROUP BY scope, source_id ORDER BY
 DELETE FROM calendar_changes;
 
 -- name: SaveCalendarBuildState :exec
-INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, budget_started_at, budget_rows, version, last_full_build_at, updated_at)
-VALUES (true, @built_from, @built_through, @max_window_minutes, @org_timezone, @windows_capped, sqlc.narg(budget_started_at), @budget_rows, 1, @last_full_build_at, CURRENT_TIMESTAMP)
+INSERT INTO calendar_build_state (id, built_from, built_through, max_window_minutes, org_timezone, windows_capped, budget_at, budget_tokens, version, last_full_build_at, updated_at)
+VALUES (true, @built_from, @built_through, @max_window_minutes, @org_timezone, @windows_capped, sqlc.narg(budget_at), @budget_tokens, 1, @last_full_build_at, CURRENT_TIMESTAMP)
 ON CONFLICT (id) DO UPDATE SET built_from = EXCLUDED.built_from, built_through = EXCLUDED.built_through,
     max_window_minutes = EXCLUDED.max_window_minutes, org_timezone = EXCLUDED.org_timezone, windows_capped = EXCLUDED.windows_capped,
-    budget_started_at = EXCLUDED.budget_started_at, budget_rows = EXCLUDED.budget_rows,
+    budget_at = EXCLUDED.budget_at, budget_tokens = EXCLUDED.budget_tokens,
     version = calendar_build_state.version + 1, last_full_build_at = EXCLUDED.last_full_build_at, updated_at = CURRENT_TIMESTAMP;
 
 -- name: DeleteCalendarWindowOccurrences :exec

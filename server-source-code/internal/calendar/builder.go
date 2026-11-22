@@ -47,6 +47,7 @@ type Query struct {
 	Hidden       []Hidden
 	Limit        int
 	BusyWait     time.Duration
+	AllowStale   bool
 }
 
 type Result struct {
@@ -101,9 +102,21 @@ func (b *Builder) WithRebuildRequest(fn func(context.Context)) *Builder {
 
 func (b *Builder) gated(bd *build, step func() error) func() error {
 	return func() error {
-		release, err := b.gate.Acquire(bd.ctx, hostctx.TenantHostKey(bd.ctx), busyWait(bd.q))
-		if err != nil {
-			return err
+		key := hostctx.TenantHostKey(bd.ctx)
+		release, ok := b.gate.TryAcquire(key)
+		if !ok {
+			(*bd.buildRelease)()
+			*bd.buildRelease = func() {}
+			var err error
+			if release, err = b.gate.Acquire(bd.ctx, key, max(time.Until(bd.deadline), 0)); err != nil {
+				return err
+			}
+			buildRelease, err := b.buildGate.Acquire(bd.ctx, key, max(time.Until(bd.deadline), 0))
+			if err != nil {
+				release()
+				return err
+			}
+			*bd.buildRelease = buildRelease
 		}
 		defer release()
 		return step()
@@ -138,6 +151,8 @@ type build struct {
 	matWindows   bool
 	matReports   bool
 	rebuildAfter bool
+	deadline     time.Time
+	buildRelease *func()
 }
 
 func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result, error) {
@@ -146,11 +161,13 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 	if !q.To.After(q.From) {
 		return res, ErrInvalidRange
 	}
+	deadline := time.Now().Add(busyWait(q))
 	release, err := b.buildGate.Acquire(ctx, hostctx.TenantHostKey(ctx), busyWait(q))
 	if err != nil {
 		return res, err
 	}
-	defer release()
+	held := &release
+	defer func() { (*held)() }()
 	if q.Limit <= 0 || q.Limit > MaxEvents {
 		q.Limit = MaxEvents
 	}
@@ -161,7 +178,7 @@ func (b *Builder) Build(ctx context.Context, v Viewer, env Env, q Query) (Result
 		}
 	}
 	now := b.now().UTC()
-	bd := &build{ctx: ctx, src: b.src, env: env, q: q, now: now,
+	bd := &build{deadline: deadline, buildRelease: held, ctx: ctx, src: b.src, env: env, q: q, now: now,
 		rng:      store.CalendarRange{From: q.From.UTC(), To: q.To.UTC(), Now: now, PolicyIDs: nilIfEmpty(q.PolicyIDs), GroupIDs: nilIfEmpty(q.HostGroupIDs), MaxRows: int32(q.Limit + 1)},
 		hidesUID: slices.ContainsFunc(q.Hidden, func(h Hidden) bool { return h.Type == HideByUID })}
 	if err := b.useMaterialised(ctx, bd, kinds); err != nil {

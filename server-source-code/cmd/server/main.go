@@ -239,8 +239,12 @@ func main() {
 		applyHosts.WithApplyQueue(queueClient)
 	}
 	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(tz *string) string { return config.ResolveTimezone(tz, cfg) }, slog)
-	calendarRebuild := func(ctx context.Context, _ *database.DB, full bool) error {
-		stats, err := calendarGen.Rebuild(ctx, full)
+	calendarRebuild := func(ctx context.Context, _ *database.DB, full, ifMissing bool) error {
+		rebuild := calendarGen.Rebuild
+		if ifMissing {
+			rebuild = func(ctx context.Context, _ bool) (calendar.RebuildStats, error) { return calendarGen.FirstBuild(ctx) }
+		}
+		stats, err := rebuild(ctx, full)
 		if cool, ok := errors.AsType[*calendar.RebuildCooldownError](err); ok {
 			return &queue.CalendarRebuildLater{After: cool.RetryAfter}
 		}
@@ -298,6 +302,11 @@ func main() {
 			}
 		}()
 		slog.Info("scheduler started")
+	}
+	if task, err := queue.NewCalendarFirstBuildsTask(); err == nil {
+		if _, err := queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
+			slog.Warn("calendar: could not queue first builds", "error", err)
+		}
 	}
 
 	// Seed event-driven scheduled report chains so reports fire at their next_run_at.

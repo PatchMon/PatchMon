@@ -35,6 +35,7 @@ const (
 	feedSecretBytes         = 32
 	feedUserAgentMax        = 256
 	feedBusyWait            = 3 * time.Second
+	calendarWriteTimeout    = 30 * time.Second
 	feedBusyRetryAfter      = "60"
 	calendarBusyRetryAfter  = "5"
 )
@@ -52,16 +53,25 @@ type CalendarModuleGate interface {
 }
 
 type CalendarHandler struct {
-	store       *store.CalendarStore
-	builder     *calendar.Builder
-	users       *store.UsersStore
-	permissions *store.PermissionsStore
-	settings    *store.SettingsStore
-	audit       *store.AuditLogsStore
-	modules     CalendarModuleGate
-	cfg         *config.Config
-	log         *slog.Logger
-	now         func() time.Time
+	store        *store.CalendarStore
+	builder      *calendar.Builder
+	users        *store.UsersStore
+	permissions  *store.PermissionsStore
+	settings     *store.SettingsStore
+	audit        *store.AuditLogsStore
+	modules      CalendarModuleGate
+	cfg          *config.Config
+	log          *slog.Logger
+	now          func() time.Time
+	writeTimeout time.Duration
+}
+
+func (h *CalendarHandler) limitWrite(w http.ResponseWriter) func() {
+	rc := http.NewResponseController(w)
+	if rc.SetWriteDeadline(time.Now().Add(h.writeTimeout)) != nil {
+		return func() {}
+	}
+	return func() { _ = rc.SetWriteDeadline(time.Time{}) }
 }
 
 func (h *CalendarHandler) WithRebuild(n *CalendarRebuildNotifier) *CalendarHandler {
@@ -79,7 +89,7 @@ func NewCalendarHandler(cs *store.CalendarStore, users *store.UsersStore, permis
 		log = slog.Default()
 	}
 	return &CalendarHandler{store: cs, builder: calendar.NewBuilder(cs), users: users, permissions: permissions, settings: settings,
-		audit: audit, modules: modules, cfg: cfg, log: log, now: time.Now}
+		audit: audit, modules: modules, cfg: cfg, log: log, now: time.Now, writeTimeout: calendarWriteTimeout}
 }
 
 type FeedFilter struct {
@@ -243,6 +253,7 @@ func splitList(v string) []string {
 }
 
 func (h *CalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
+	defer h.limitWrite(w)()
 	v, ok := h.sessionViewer(r)
 	if !ok || !calendar.CanSeeCalendar(v.Perms) {
 		Error(w, http.StatusForbidden, "Insufficient permissions")
@@ -294,6 +305,9 @@ func (h *CalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.builder.Build(r.Context(), v, h.env(r, s), q)
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	if errors.Is(err, calendar.ErrBusy) {
 		w.Header().Set("Retry-After", calendarBusyRetryAfter)
 		errorCode(w, http.StatusTooManyRequests, "The calendar is busy, try again in a few seconds", "calendar_busy")
@@ -633,6 +647,7 @@ func (h *CalendarHandler) feedViewer(ctx context.Context, feedID, secret string)
 }
 
 func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
+	defer h.limitWrite(w)()
 	feed, s, v, ok := h.feedViewer(r.Context(), chi.URLParam(r, "feedId"), chi.URLParam(r, "secret"))
 	if !ok {
 		feedNotFound(w)
@@ -641,11 +656,14 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 	filter := parseFeedFilter(feed.Filter)
 	now := h.now().UTC()
 	q := calendar.Query{From: now.Add(-calendar.FeedPast), To: now.Add(calendar.FeedFuture), HostGroupIDs: filter.HostGroupIDs,
-		PolicyIDs: filter.PolicyIDs, Hidden: filter.Hidden, Limit: calendar.MaxEvents, BusyWait: feedBusyWait}
+		PolicyIDs: filter.PolicyIDs, Hidden: filter.Hidden, Limit: calendar.MaxEvents, BusyWait: feedBusyWait, AllowStale: true}
 	if len(filter.Kinds) > 0 {
 		q.Kinds = filter.Kinds
 	}
 	res, err := h.builder.Build(r.Context(), v, h.env(r, s), q)
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	if errors.Is(err, calendar.ErrBusy) {
 		w.Header().Set("Retry-After", feedBusyRetryAfter)
 		w.Header().Set("Cache-Control", "no-store")

@@ -697,7 +697,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/dashboard/recent-collection", dashboardHandler.RecentCollection)
 
 			viewCalendar := middleware.RequireAnyPermission(permissionsStore, "can_view_hosts", "can_view_reports", "can_view_dashboard")
-			r.With(viewCalendar, middleware.RateLimitPerUser(redisResolver, "calendar-events", 120, time.Minute)).Get("/calendar/events", calendarHandler.Events)
+			r.With(viewCalendar, middleware.RateLimitPerUser(redisResolver, "calendar-events", 120, time.Minute),
+				middleware.RateLimitPerContext(redisResolver, "calendar-events-context", 600, time.Minute)).Get("/calendar/events", calendarHandler.Events)
 			r.Get("/calendar/feeds", calendarHandler.ListFeeds)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/calendar/feeds/all", calendarHandler.ListAllFeeds)
 			r.With(viewCalendar, middleware.RateLimitPerUser(redisResolver, "calendar-feed-create", 30, time.Hour)).Post("/calendar/feeds", calendarHandler.CreateFeed)

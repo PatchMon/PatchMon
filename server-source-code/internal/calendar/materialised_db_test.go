@@ -775,8 +775,8 @@ func TestWindowsCapHysteresisAndBudget(t *testing.T) {
 	f.exec(`DELETE FROM hosts WHERE id = 'h00019'`)
 	_, err = f.generator(testNow.Add(3*time.Minute)).Rebuild(f.ctx, false)
 	cool, ok := errors.AsType[*RebuildCooldownError](err)
-	if !ok || cool.RetryAfter != 3*time.Minute {
-		t.Fatalf("leaving the cap must wait for the budget: %v", err)
+	if !ok || cool.RetryAfter < 2*time.Minute || cool.RetryAfter > 3*time.Minute {
+		t.Fatalf("leaving the cap must wait for the budget to refill: %v", err)
 	}
 	if st, _ := f.store.BuildState(f.ctx); !st.WindowsCapped || !st.PendingWindows {
 		t.Fatalf("a deferred build must leave the state and the changes alone: %+v", st)
@@ -805,7 +805,7 @@ func TestRebuildBudgetThrottlesSmallAndReportEdits(t *testing.T) {
 		applied++
 	}
 	cool, ok := errors.AsType[*RebuildCooldownError](err)
-	if !ok || applied < 10 || applied > 20 || cool.RetryAfter != 5*time.Minute {
+	if !ok || applied < 10 || applied > 20 || cool.RetryAfter > time.Minute {
 		t.Fatalf("small edits: %d applied before %v", applied, err)
 	}
 	q := Query{From: testNow, To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
@@ -967,5 +967,87 @@ func TestOrphanWindowRowsAreNotShown(t *testing.T) {
 	}
 	if len(res.Events) != 2 {
 		t.Fatalf("%d events, want the two real windows", len(res.Events))
+	}
+}
+
+func TestRebuildBudgetOverdraftIsRepaid(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 200, 10)
+	old := rebuildBudgetRows
+	rebuildBudgetRows = 10_000
+	defer func() { rebuildBudgetRows = old }()
+	f.rebuild(testNow, true)
+	f.exec(`UPDATE policies SET settings = jsonb_set(settings, '{schedule,window_minutes}', '90')`)
+	stats := f.rebuild(testNow.Add(time.Minute), false)
+	if stats.Cost < 100_000 || stats.Sets != 200 {
+		t.Fatalf("a rebuild larger than the bucket runs when the bucket is full: %+v", stats)
+	}
+	st, _ := f.store.BuildState(f.ctx)
+	if st.BudgetTokens > -90_000 {
+		t.Fatalf("the bucket must go into debt: %d tokens", st.BudgetTokens)
+	}
+	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_start}', '"23:59"') WHERE host_id = 'h00007'`)
+	gen := f.generator(testNow.Add(11 * time.Minute))
+	_, err := gen.Rebuild(f.ctx, false)
+	cool, ok := errors.AsType[*RebuildCooldownError](err)
+	debtMinutes := float64(-st.BudgetTokens) / float64(rebuildBudgetRows) * 5
+	if !ok || cool.RetryAfter.Minutes() < debtMinutes-11 || cool.RetryAfter.Minutes() > debtMinutes {
+		t.Fatalf("a small edit ten minutes later must wait for the debt (%.0f min): %v", debtMinutes, err)
+	}
+	f.exec(`UPDATE calendar_build_state SET budget_tokens = $1`, rebuildBudgetRows)
+	if _, err := gen.Rebuild(f.ctx, false); err == nil {
+		t.Fatalf("a refused context must not plan again until its refusal ends")
+	}
+	if _, err := f.generator(testNow.Add(11*time.Minute)).Rebuild(f.ctx, false); err != nil {
+		t.Fatalf("with the debt paid the edit runs: %v", err)
+	}
+	if stats, err := gen.Rebuild(f.ctx, true); err != nil || !stats.Full {
+		t.Fatalf("the daily build ignores the refusal: %+v %v", stats, err)
+	}
+}
+
+func TestFirstBuildRunsOnlyWithoutState(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 10, 2)
+	stats, err := f.generator(testNow).FirstBuild(f.ctx)
+	if err != nil || stats.Skipped || stats.Sets != 10 {
+		t.Fatalf("first build: %+v %v", stats, err)
+	}
+	if stats, err := f.generator(testNow.Add(time.Hour)).FirstBuild(f.ctx); err != nil || !stats.Skipped {
+		t.Fatalf("a context with a build must be left alone: %+v %v", stats, err)
+	}
+}
+
+func TestFeedsServeStoredRowsWhilePending(t *testing.T) {
+	f := newMatFixture(t)
+	f.policy("pa", dailyUTC, 10)
+	f.host("h1", "active")
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('pa', 'host', 'h1')`)
+	week := Query{From: testNow.Add(-3 * 24 * time.Hour), To: testNow.Add(4 * 24 * time.Hour), Kinds: []Kind{KindPolicyWindow}}
+	feed := week
+	feed.AllowStale = true
+	requests := 0
+	build := func(q Query, tz string) Result {
+		res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow }).WithRebuildRequest(func(context.Context) { requests++ }).
+			Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: tz}, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := build(feed, "UTC"); fromTable(res, KindPolicyWindow) || requests != 1 {
+		t.Fatalf("no build yet: a feed is answered on request: %v", res.fromTable)
+	}
+	f.rebuild(testNow, true)
+	f.exec(`UPDATE policies SET settings = replace(settings::text, '02:00', '06:00')::jsonb WHERE id = 'pa'`)
+	res := build(feed, "UTC")
+	if !fromTable(res, KindPolicyWindow) || requests != 2 || len(res.Events) != 7 || res.Events[0].Start.Hour() != 2 {
+		t.Fatalf("pending: a feed keeps the stored rows: table=%v requests=%d", res.fromTable, requests)
+	}
+	if res := build(week, "UTC"); fromTable(res, KindPolicyWindow) || res.Events[0].Start.Hour() != 6 {
+		t.Fatalf("pending: the page stays exact")
+	}
+	if res := build(feed, "Europe/Paris"); !fromTable(res, KindPolicyWindow) {
+		t.Fatalf("a time zone change keeps feeds on the stored rows")
 	}
 }

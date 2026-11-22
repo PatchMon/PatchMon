@@ -23,7 +23,7 @@ func calendarPayload(t *testing.T, task *asynq.Task) CalendarRebuildPayload {
 
 func TestCalendarMaintainQueuesAFullRebuildPerContext(t *testing.T) {
 	q := &fakeSchedEnqueuer{}
-	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool, bool) error {
 		t.Error("the daily tick must not rebuild inline")
 		return nil
 	}, nil)
@@ -42,7 +42,7 @@ func TestCalendarRebuildRunsInTheDefaultContext(t *testing.T) {
 	def := &database.DB{}
 	var got *database.DB
 	var gotFull bool
-	h := NewCalendarRebuildHandler(def, nil, nil, func(ctx context.Context, d *database.DB, full bool) error {
+	h := NewCalendarRebuildHandler(def, nil, nil, func(ctx context.Context, d *database.DB, full, _ bool) error {
 		got, gotFull = d, full
 		if hostctx.TenantHostKey(ctx) != "" {
 			t.Errorf("context host %q", hostctx.TenantHostKey(ctx))
@@ -64,7 +64,7 @@ func TestCalendarRebuildRunsInTheDefaultContext(t *testing.T) {
 func TestCalendarRebuildWaitsForAFreeSlot(t *testing.T) {
 	q := &fakeSchedEnqueuer{}
 	ran := 0
-	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool, bool) error {
 		ran++
 		return nil
 	}, nil)
@@ -89,7 +89,7 @@ func TestCalendarRebuildWaitsForAFreeSlot(t *testing.T) {
 
 func TestCalendarRebuildLaterRequeues(t *testing.T) {
 	q := &fakeSchedEnqueuer{}
-	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool, bool) error {
 		return &CalendarRebuildLater{After: 3 * time.Minute}
 	}, nil)
 	task, _ := NewCalendarRebuildTask("ctx.example", false)
@@ -113,7 +113,7 @@ func TestRequestCalendarRebuildQueuesAUniqueTask(t *testing.T) {
 
 func TestCalendarRebuildDropsAfterTooManyDeferrals(t *testing.T) {
 	q := &fakeSchedEnqueuer{}
-	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool, bool) error {
 		return &CalendarRebuildLater{After: time.Second}
 	}, nil)
 	task, err := newCalendarRebuildTask(CalendarRebuildPayload{Host: "ctx.example", Deferred: calendarMaxDeferrals}, 0)
@@ -128,7 +128,7 @@ func TestCalendarRebuildDropsAfterTooManyDeferrals(t *testing.T) {
 func TestCalendarRebuildAgedTaskWaitsForASlot(t *testing.T) {
 	q := &fakeSchedEnqueuer{}
 	ran := make(chan struct{}, 1)
-	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool, bool) error {
 		ran <- struct{}{}
 		return nil
 	}, nil)
@@ -151,7 +151,7 @@ func TestCalendarRebuildAgedTaskWaitsForASlot(t *testing.T) {
 
 func TestCalendarRebuildHoldsAtMostOneWaiter(t *testing.T) {
 	q := &fakeSchedEnqueuer{}
-	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error { return nil }, nil)
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool, bool) error { return nil }, nil)
 	h.slots, h.waiters = make(chan struct{}, 2), make(chan struct{}, 1)
 	h.slots <- struct{}{}
 	h.slots <- struct{}{}
@@ -171,7 +171,7 @@ func TestCalendarRebuildWorkerOccupancy(t *testing.T) {
 	release := make(chan struct{})
 	var mu sync.Mutex
 	inside := 0
-	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool) error {
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(context.Context, *database.DB, bool, bool) error {
 		<-release
 		return nil
 	}, nil)
@@ -209,4 +209,29 @@ func TestCalendarRebuildWorkerOccupancy(t *testing.T) {
 	}
 	close(release)
 	wg.Wait()
+}
+
+func TestCalendarFirstBuildsFanOutOnlyMissing(t *testing.T) {
+	q := &fakeSchedEnqueuer{}
+	var got []bool
+	h := NewCalendarRebuildHandler(&database.DB{}, nil, q, func(_ context.Context, _ *database.DB, full, ifMissing bool) error {
+		got = append(got, full, ifMissing)
+		return nil
+	}, nil)
+	start, err := NewCalendarFirstBuildsTask()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ProcessTask(context.Background(), start); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.tasks) != 1 {
+		t.Fatalf("queued %d", len(q.tasks))
+	}
+	if p := calendarPayload(t, q.tasks[0]); !p.Full || !p.IfMissing || p.Host != "" {
+		t.Fatalf("payload %+v", p)
+	}
+	if err := h.ProcessTask(context.Background(), q.tasks[0]); err != nil || len(got) != 2 || !got[0] || !got[1] {
+		t.Fatalf("rebuild called with %v: %v", got, err)
+	}
 }

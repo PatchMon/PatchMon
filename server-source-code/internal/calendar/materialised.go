@@ -46,20 +46,22 @@ func (b *Builder) useMaterialised(ctx context.Context, bd *build, kinds []Kind) 
 		snap.Close(ctx)
 		return fmt.Errorf("calendar state: %w", err)
 	}
-	if st == nil || st.OrgTimezone != bd.env.OrgTimezone {
+	stale := bd.q.AllowStale
+	tzChanged := st != nil && st.OrgTimezone != bd.env.OrgTimezone
+	if st == nil || (tzChanged && !stale) {
 		snap.Close(ctx)
 		b.requestRebuild(ctx)
 		return nil
 	}
-	if st.PendingWindows || st.PendingReports {
+	if st.PendingWindows || st.PendingReports || tzChanged {
 		bd.rebuildAfter = true
 		if !st.OldestPending.IsZero() && bd.now.Sub(st.OldestPending) > staleRebuildAfter {
 			logStaleRebuild(bd.env.ContextHost, st.OldestPending, bd.now)
 		}
 	}
 	inRange := !bd.rng.From.Before(st.BuiltFrom) && !bd.rng.To.After(st.BuiltThrough)
-	bd.matWindows = inRange && !st.PendingWindows && !st.WindowsCapped
-	bd.matReports = inRange && !st.PendingReports
+	bd.matWindows = inRange && !st.WindowsCapped && (stale || !st.PendingWindows)
+	bd.matReports = inRange && (stale || !st.PendingReports)
 	if !bd.matWindows && !bd.matReports {
 		snap.Close(ctx)
 		return nil
@@ -85,7 +87,7 @@ func (bd *build) windowStatus(start, until time.Time) Status {
 	return StatusDone
 }
 
-func (bd *build) scanWindows(desc bool, low, high time.Time, setIDs []string, hiddenUIDs map[string]bool, want int) ([]windowGroupRows, error) {
+func (bd *build) scanWindows(desc bool, low, high time.Time, setIDs []string, known, hiddenUIDs map[string]bool, want int) ([]windowGroupRows, error) {
 	var out []windowGroupRows
 	if want <= 0 || !low.Before(high) {
 		return out, nil
@@ -108,6 +110,9 @@ func (bd *build) scanWindows(desc bool, low, high time.Time, setIDs []string, hi
 			return false
 		}
 		if len(hiddenUIDs) > 0 && hiddenUIDs[string(KindPolicyWindow)+"-"+g.policyID+"-"+strconv.FormatInt(g.start.Unix(), 10)] {
+			return false
+		}
+		if known != nil && !slices.ContainsFunc(g.sets, func(id string) bool { return known[id] }) {
 			return false
 		}
 		out = append(out, *g)
@@ -156,15 +161,22 @@ func (bd *build) policyWindowsMaterialised() error {
 		}
 	}
 	var setIDs []string
-	if len(bd.rng.PolicyIDs) > 0 || len(bd.rng.GroupIDs) > 0 || len(hiddenPolicies) > 0 {
-		ids, err := bd.snap.WindowSetIDs(bd.ctx, bd.rng.PolicyIDs, hiddenPolicies, bd.rng.GroupIDs)
-		if err != nil {
-			return err
+	var known map[string]bool
+	filtered := len(bd.rng.PolicyIDs) > 0 || len(bd.rng.GroupIDs) > 0 || len(hiddenPolicies) > 0
+	eligible, err := bd.snap.WindowSetIDs(bd.ctx, bd.rng.PolicyIDs, hiddenPolicies, bd.rng.GroupIDs)
+	if err != nil {
+		return err
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	if filtered {
+		setIDs = eligible
+	} else {
+		known = make(map[string]bool, len(eligible))
+		for _, id := range eligible {
+			known[id] = true
 		}
-		if len(ids) == 0 {
-			return nil
-		}
-		setIDs = ids
 	}
 	wants := func(s Status) bool { return len(bd.q.Statuses) == 0 || slices.Contains(bd.q.Statuses, s) }
 	scanFrom := bd.rng.From.Add(-bd.state.MaxWindow - time.Second)
@@ -173,7 +185,7 @@ func (bd *build) policyWindowsMaterialised() error {
 	if !wants(StatusScheduled) {
 		high = minTime(high, bd.now.Add(time.Millisecond))
 	}
-	groups, err := bd.scanWindows(false, low, high, setIDs, hiddenUIDs, limit+1)
+	groups, err := bd.scanWindows(false, low, high, setIDs, known, hiddenUIDs, limit+1)
 	if err != nil {
 		return err
 	}
@@ -182,7 +194,7 @@ func (bd *build) policyWindowsMaterialised() error {
 		groups, bd.truncated = groups[:limit], true
 	}
 	if rest := limit - len(groups); !full && wants(StatusDone) {
-		past, err := bd.scanWindows(true, scanFrom, minTime(bd.rng.To, bd.now.Add(time.Millisecond)), setIDs, hiddenUIDs, rest+1)
+		past, err := bd.scanWindows(true, scanFrom, minTime(bd.rng.To, bd.now.Add(time.Millisecond)), setIDs, known, hiddenUIDs, rest+1)
 		if err != nil {
 			return err
 		}

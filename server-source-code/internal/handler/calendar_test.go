@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -484,5 +485,48 @@ func TestCalendarBusyAnswersRetryLater(t *testing.T) {
 	f.h.builder.WithGate(calendar.NewExpansionGate(4, 2))
 	if code, _, _ := f.fetch(path); code != http.StatusOK {
 		t.Fatalf("feed with a free gate = %d", code)
+	}
+}
+
+type stalledWriter struct {
+	header    http.Header
+	mu        sync.Mutex
+	deadlines []time.Time
+}
+
+func (s *stalledWriter) Header() http.Header { return s.header }
+func (s *stalledWriter) WriteHeader(int)     {}
+
+func (s *stalledWriter) SetWriteDeadline(t time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deadlines = append(s.deadlines, t)
+	return nil
+}
+
+func (s *stalledWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	d := s.deadlines[len(s.deadlines)-1]
+	s.mu.Unlock()
+	time.Sleep(time.Until(d))
+	return 0, os.ErrDeadlineExceeded
+}
+
+func TestCalendarFeedCutsOffAStalledReader(t *testing.T) {
+	f := newCalendarFixture(t)
+	_, path := f.create(`{"name":"Ops","filter":{"kinds":["patch_run"]}}`)
+	f.h.writeTimeout = 200 * time.Millisecond
+	w := &stalledWriter{header: http.Header{}}
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Host = "cal.example.test"
+	start := time.Now()
+	f.router.ServeHTTP(w, req)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("a stalled reader held the feed for %v", elapsed)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.deadlines) != 2 || w.deadlines[0].IsZero() || !w.deadlines[1].IsZero() {
+		t.Fatalf("write deadlines %v: want one set and one cleared", w.deadlines)
 	}
 }

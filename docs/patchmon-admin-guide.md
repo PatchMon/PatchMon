@@ -6092,7 +6092,7 @@ You only see the types your role allows, using the same permission as each type'
 - A short event that runs past midnight, such as a policy window from 23:00 to 01:00, is shown on the day it starts in the month and list views. The week and day views show it running across midnight.
 - The view and date are kept in the address, so a bookmark or a shared link opens the same place.
 - If a period has more events than the calendar can show at once, a note says so. Narrow the filters or pick a shorter view to see the rest.
-- Policy windows and scheduled report runs are worked out ahead of time, so the calendar opens quickly on large fleets. Changes to policies, overrides, host groups and scheduled reports show straight away.
+- Policy windows and scheduled report runs are worked out ahead of time, so the calendar opens quickly on large fleets. Changes to policies, overrides, host groups and scheduled reports show straight away. If the server is busy, the calendar says so and tries again by itself after a few seconds.
 
 Click an event to see its type, status, time, policy, host count and, where PatchMon has them, the host names. **Open in PatchMon** goes to the patch run, policy or report it belongs to. Press **Esc** or click elsewhere to close it.
 

@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -58,6 +60,7 @@ type Generator struct {
 	resolveTZ func(*string) string
 	now       func() time.Time
 	log       *slog.Logger
+	refusals  sync.Map
 }
 
 func NewGenerator(st *store.CalendarStore, resolveTZ func(*string) string, log *slog.Logger) *Generator {
@@ -72,26 +75,59 @@ func (g *Generator) WithClock(now func() time.Time) *Generator {
 	return g
 }
 
-func budgetOpen(st *store.CalendarBuildState, now time.Time) bool {
-	if st == nil || st.BudgetStartedAt.IsZero() {
-		return false
+func budgetTokens(st *store.CalendarBuildState, now time.Time) int64 {
+	if st == nil || st.BudgetAt.IsZero() {
+		return rebuildBudgetRows
 	}
-	since := now.Sub(st.BudgetStartedAt)
-	return since >= 0 && since < RebuildBudgetWindow
+	elapsed := max(now.Sub(st.BudgetAt), 0)
+	refill := int64(float64(rebuildBudgetRows) * elapsed.Seconds() / RebuildBudgetWindow.Seconds())
+	return min(rebuildBudgetRows, st.BudgetTokens+refill)
 }
 
-func budgetWait(st *store.CalendarBuildState, now time.Time) *RebuildCooldownError {
-	return &RebuildCooldownError{RetryAfter: st.BudgetStartedAt.Add(RebuildBudgetWindow).Sub(now)}
+func budgetWaitFor(tokens, need int64) *RebuildCooldownError {
+	missing := need - tokens
+	wait := time.Duration(float64(missing) / float64(rebuildBudgetRows) * float64(RebuildBudgetWindow))
+	return &RebuildCooldownError{RetryAfter: max(wait.Round(time.Second), time.Second)}
+}
+
+func (g *Generator) refusedUntil(ctx context.Context, now time.Time) (time.Duration, bool) {
+	v, ok := g.refusals.Load(hostctx.TenantHostKey(ctx))
+	if !ok {
+		return 0, false
+	}
+	until := v.(time.Time)
+	if !now.Before(until) {
+		g.refusals.Delete(hostctx.TenantHostKey(ctx))
+		return 0, false
+	}
+	return until.Sub(now), true
 }
 
 func (g *Generator) Rebuild(ctx context.Context, daily bool) (RebuildStats, error) {
+	return g.rebuild(ctx, daily, false)
+}
+
+func (g *Generator) FirstBuild(ctx context.Context) (RebuildStats, error) {
+	return g.rebuild(ctx, true, true)
+}
+
+func (g *Generator) rebuild(ctx context.Context, daily, onlyIfMissing bool) (RebuildStats, error) {
 	now := g.now().UTC().Truncate(time.Second)
+	if !daily {
+		if wait, refused := g.refusedUntil(ctx, now); refused {
+			return RebuildStats{}, &RebuildCooldownError{RetryAfter: wait}
+		}
+	}
 	var stats RebuildStats
 	err := g.st.Rebuild(ctx, func(tx *store.CalendarRebuildTx) error {
 		stats = RebuildStats{}
 		prev, err := tx.State(ctx)
 		if err != nil {
 			return err
+		}
+		if onlyIfMissing && prev != nil {
+			stats.Skipped = true
+			return nil
 		}
 		raw, err := tx.SettingsTimezone(ctx)
 		if err != nil {
@@ -109,8 +145,9 @@ func (g *Generator) Rebuild(ctx context.Context, daily bool) (RebuildStats, erro
 			return nil
 		}
 		exempt := daily || prev == nil
-		if !exempt && budgetOpen(prev, now) && prev.BudgetRows >= rebuildBudgetRows {
-			return budgetWait(prev, now)
+		tokens := budgetTokens(prev, now)
+		if !exempt && tokens <= 0 {
+			return budgetWaitFor(tokens, 1)
 		}
 		stats.Full = full
 		next := store.CalendarBuildState{OrgTimezone: tz}
@@ -146,15 +183,11 @@ func (g *Generator) Rebuild(ctx context.Context, daily bool) (RebuildStats, erro
 		}
 		cost := wp.costRows() + rp.costRows()
 		stats.Cost = cost
-		switch {
-		case exempt:
-		case budgetOpen(prev, now):
-			if prev.BudgetRows > 0 && prev.BudgetRows+cost > rebuildBudgetRows {
-				return budgetWait(prev, now)
+		if !exempt {
+			if need := min(cost, rebuildBudgetRows); tokens < need {
+				return budgetWaitFor(tokens, need)
 			}
-			next.BudgetRows = prev.BudgetRows + cost
-		default:
-			next.BudgetStartedAt, next.BudgetRows = now, cost
+			next.BudgetAt, next.BudgetTokens = now, tokens-cost
 		}
 		if wp != nil {
 			if err := g.applyWindows(ctx, tx, wp, prev, &next, &stats); err != nil {
@@ -171,6 +204,11 @@ func (g *Generator) Rebuild(ctx context.Context, daily bool) (RebuildStats, erro
 		}
 		return tx.ClearChanges(ctx)
 	})
+	if cool, ok := errors.AsType[*RebuildCooldownError](err); ok {
+		g.refusals.Store(hostctx.TenantHostKey(ctx), now.Add(cool.RetryAfter))
+	} else if err == nil {
+		g.refusals.Delete(hostctx.TenantHostKey(ctx))
+	}
 	return stats, err
 }
 

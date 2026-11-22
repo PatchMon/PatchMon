@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import Calendar from "../../pages/Calendar";
+import { shouldRetryQuery } from "../../utils/license";
 import {
 	prefetchRoute,
 	registerPrefetchClient,
@@ -400,5 +401,33 @@ describe("Calendar page", () => {
 			),
 		);
 		expect(screen.getByTestId("location")).toHaveTextContent("view=week");
+	});
+	it("shows a busy calendar as retrying, then offers to try again", async () => {
+		const busy = Object.assign(new Error("busy"), {
+			response: {
+				status: 429,
+				data: { code: "calendar_busy" },
+				headers: { "retry-after": "5" },
+			},
+		});
+		api.events.mockImplementation(() => Promise.reject(busy));
+		const client = new QueryClient({
+			defaultOptions: {
+				queries: { retry: shouldRetryQuery, retryDelay: () => 30 },
+			},
+		});
+		renderAt("/calendar", client);
+		expect(
+			await screen.findByText("Calendar is busy, retrying"),
+		).toBeInTheDocument();
+		expect(
+			await screen.findByText(
+				"The calendar is busy. Try again in a few seconds.",
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText("Could not load calendar events"),
+		).not.toBeInTheDocument();
+		expect(api.events).toHaveBeenCalledTimes(4);
 	});
 });
