@@ -364,7 +364,7 @@ Controls whether users can subscribe to their PatchMon calendar from an external
 
 These are stored in the database for this PatchMon instance.
 
-**All feeds** lists every user's feeds with their owner. Delete one to stop it straight away; you can delete the feed of any user whose role holds no permission you lack. See [Calendar and Subscriptions](#calendar).
+**All feeds** lists every user's feeds with their owner. Delete one to stop it straight away; you can delete the feed of any user whose role holds no permission you lack, apart from the two calendar permissions. See [Calendar and Subscriptions](#calendar).
 
 ---
 
@@ -6127,7 +6127,7 @@ Then add it to your calendar app:
 - **Outlook or Microsoft 365**: **Add calendar**, then **Subscribe from web**, and paste the URL.
 - **Apple Calendar**: **File**, then **New Calendar Subscription**, and paste the URL.
 
-Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account. If your account is disabled, your role loses `can_view_calendar` or `can_subscribe_calendar`, you are moved to a role without them, or your role is deleted, PatchMon deletes your feeds straight away. Giving the access back does not bring the old links back: create new feeds and add them to your calendar app again. If your role only loses access to a type of event, the feed stays and stops showing that type.
+Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account. If your account is disabled, your role loses `can_view_calendar` or `can_subscribe_calendar`, you are moved to a role without them, or your role is deleted, PatchMon deletes your feeds straight away. Giving the access back does not bring the old links back: create new feeds and add them to your calendar app again. Before saving a change that would do this, the **Roles** editor and the user edit window say how many feeds it deletes and ask you to confirm. Each deleted feed is recorded in the audit log as `calendar_feed_deleted`. If your role only loses access to a type of event, the feed stays and stops showing that type.
 
 ### Managing feeds
 
@@ -6139,6 +6139,6 @@ The **Subscribe** window lists your feeds with when they were created, when a ca
 
 Renaming and regenerating a feed need both calendar permissions.
 
-Users with `can_manage_users` also get an **All feeds** list of everyone's feeds with their owner: in the **Subscribe** window, and in **Settings → Calendar feeds**, which they can open without the calendar permissions. They can delete the feed of any user whose role holds no permission they lack themselves.
+Users with `can_manage_users` also get an **All feeds** list of everyone's feeds with their owner: in the **Subscribe** window, and in **Settings → Calendar feeds**, which they can open without the calendar permissions. They can delete the feed of any user whose role holds no permission they lack themselves, apart from the two calendar permissions.
 
 If your administrator has turned subscriptions off, the window says so instead of offering **New feed**. Existing feeds stop updating until subscriptions are turned back on. Administrators control this in **Settings → Calendar feeds** (see [Settings in the Web UI](#settings-in-the-web-ui)).

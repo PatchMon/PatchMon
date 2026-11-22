@@ -19,6 +19,8 @@ const (
 
 var ErrCalendarFeedLimit = errors.New("calendar feed limit reached")
 
+var ErrCalendarAccessRevoked = errors.New("calendar access revoked")
+
 func ValidCalendarDetail(v string) bool {
 	return v == CalendarDetailMinimal || v == CalendarDetailFull
 }
@@ -83,29 +85,45 @@ func feedFromRow(id, userID, username, name string, filter []byte, detail string
 	return f
 }
 
-func (s *CalendarStore) CreateFeed(ctx context.Context, id, userID, name string, secretHash, filter []byte, detail string, maxFeeds int32) (*CalendarFeed, error) {
+func (s *CalendarStore) withFeedAccess(ctx context.Context, userID string, fn func(*db.Queries) error) error {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	q := d.Queries.WithTx(tx)
 	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
-		return nil, err
+		return err
 	}
-	row, err := q.CreateCalendarFeed(ctx, db.CreateCalendarFeedParams{ID: id, UserID: userID, Name: name, SecretHash: secretHash,
-		Filter: filter, DetailLevel: detail, MaxFeeds: maxFeeds})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrCalendarFeedLimit
+	if _, err := q.LockCalendarFeedAccess(ctx, userID); errors.Is(err, pgx.ErrNoRows) {
+		return ErrCalendarAccessRevoked
+	} else if err != nil {
+		return err
 	}
+	if err := fn(q); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *CalendarStore) CreateFeed(ctx context.Context, id, userID, name string, secretHash, filter []byte, detail string, maxFeeds int32) (*CalendarFeed, error) {
+	var f CalendarFeed
+	err := s.withFeedAccess(ctx, userID, func(q *db.Queries) error {
+		row, err := q.CreateCalendarFeed(ctx, db.CreateCalendarFeedParams{ID: id, UserID: userID, Name: name, SecretHash: secretHash,
+			Filter: filter, DetailLevel: detail, MaxFeeds: maxFeeds})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrCalendarFeedLimit
+		}
+		if err != nil {
+			return err
+		}
+		f = feedFromRow(row.ID, row.UserID, "", row.Name, row.Filter, row.DetailLevel, row.CreatedAt, row.UpdatedAt, row.LastFetchedAt, row.FetchCount, row.LastUserAgent)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	f := feedFromRow(row.ID, row.UserID, "", row.Name, row.Filter, row.DetailLevel, row.CreatedAt, row.UpdatedAt, row.LastFetchedAt, row.FetchCount, row.LastUserAgent)
 	return &f, nil
 }
 
@@ -157,20 +175,30 @@ func (s *CalendarStore) GetFeedForAuth(ctx context.Context, id string) (*Calenda
 }
 
 func (s *CalendarStore) UpdateFeed(ctx context.Context, id, userID, name string, filter []byte, detail string) (*CalendarFeed, error) {
-	r, err := s.q(ctx).UpdateCalendarFeed(ctx, db.UpdateCalendarFeedParams{ID: id, UserID: userID, Name: name, Filter: filter, DetailLevel: detail})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	f := feedFromRow(r.ID, r.UserID, "", r.Name, r.Filter, r.DetailLevel, r.CreatedAt, r.UpdatedAt, r.LastFetchedAt, r.FetchCount, r.LastUserAgent)
-	return &f, nil
+	var f *CalendarFeed
+	err := s.withFeedAccess(ctx, userID, func(q *db.Queries) error {
+		r, err := q.UpdateCalendarFeed(ctx, db.UpdateCalendarFeedParams{ID: id, UserID: userID, Name: name, Filter: filter, DetailLevel: detail})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		row := feedFromRow(r.ID, r.UserID, "", r.Name, r.Filter, r.DetailLevel, r.CreatedAt, r.UpdatedAt, r.LastFetchedAt, r.FetchCount, r.LastUserAgent)
+		f = &row
+		return nil
+	})
+	return f, err
 }
 
 func (s *CalendarStore) RegenerateSecret(ctx context.Context, id, userID string, secretHash []byte) (bool, error) {
-	n, err := s.q(ctx).RegenerateCalendarFeedSecret(ctx, db.RegenerateCalendarFeedSecretParams{SecretHash: secretHash, ID: id, UserID: userID})
-	return n > 0, err
+	var found bool
+	err := s.withFeedAccess(ctx, userID, func(q *db.Queries) error {
+		n, err := q.RegenerateCalendarFeedSecret(ctx, db.RegenerateCalendarFeedSecretParams{SecretHash: secretHash, ID: id, UserID: userID})
+		found = n > 0
+		return err
+	})
+	return found, err
 }
 
 func (s *CalendarStore) DeleteOwnedFeed(ctx context.Context, id, userID string) (bool, error) {
@@ -179,21 +207,31 @@ func (s *CalendarStore) DeleteOwnedFeed(ctx context.Context, id, userID string) 
 }
 
 func (s *CalendarStore) DeleteAnyFeed(ctx context.Context, id string, allow func(ownerRole string) bool) (owner string, refused bool, err error) {
-	row, err := s.q(ctx).GetCalendarFeedOwnerRole(ctx, id)
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	row, err := q.LockCalendarFeedOwner(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
+	if _, err := q.LockCalendarFeedOwnerRole(ctx, row.Role); err != nil {
+		return "", false, err
+	}
 	if !allow(row.Role) {
 		return row.UserID, true, nil
 	}
-	n, err := s.q(ctx).DeleteCalendarFeedOfRole(ctx, db.DeleteCalendarFeedOfRoleParams{ID: id, UserID: row.UserID, Role: row.Role})
+	n, err := q.DeleteCalendarFeedOwned(ctx, db.DeleteCalendarFeedOwnedParams{ID: id, UserID: row.UserID})
 	if err != nil || n == 0 {
 		return "", false, err
 	}
-	return row.UserID, false, nil
+	return row.UserID, false, tx.Commit(ctx)
 }
 
 func (s *CalendarStore) TouchFeed(ctx context.Context, id string, userAgent *string) error {
@@ -279,4 +317,13 @@ func (s *CalendarStore) HostNames(ctx context.Context, ids []string) (map[string
 		out[r.ID] = r.Name
 	}
 	return out, nil
+}
+
+func (s *CalendarStore) CountFeedsForRole(ctx context.Context, role string) (feeds, users int32, err error) {
+	r, err := s.q(ctx).CountCalendarFeedsForRole(ctx, role)
+	return r.Feeds, r.Users, err
+}
+
+func (s *CalendarStore) CountFeedsForUser(ctx context.Context, userID string) (int32, error) {
+	return s.q(ctx).CountCalendarFeedsForUser(ctx, userID)
 }

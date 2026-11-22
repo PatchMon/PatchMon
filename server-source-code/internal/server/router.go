@@ -176,7 +176,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 		r.Post("/internal/reload-tenant", hostctx.ReloadHandler(poolCache, redisCache, cfg.RegistryReloadSecret, cfgResolver, oidcHandler, lic))
 	}
 
-	permissionsHandler := handler.NewPermissionsHandler(permissionsStore)
+	permissionsHandler := handler.NewPermissionsHandler(permissionsStore).WithAudit(auditLogsStore)
 	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log)
 	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay)
 	hostsStore := store.NewHostsStore(dbProvider).WithSeatPolicy(lic)
@@ -590,6 +590,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			// Listing roles stays open (used for role dropdowns in Users tab).
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/permissions/roles", permissionsHandler.GetRoles)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/permissions/roles/{role}", permissionsHandler.GetRole)
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/permissions/roles/{role}/calendar-feeds", calendarHandler.RoleFeedCount)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/permissions/roles/{role}", permissionsHandler.UpdateRole)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Delete("/permissions/roles/{role}", permissionsHandler.DeleteRole)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/settings", settingsHandler.Get)
@@ -849,6 +850,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 			r.With(middleware.RequirePermission("can_view_users", permissionsStore)).Get("/auth/admin/users", usersHandler.List)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users", usersHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Put("/auth/admin/users/{userId}", usersHandler.Update)
+			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Get("/auth/admin/users/{userId}/calendar-feeds", calendarHandler.UserFeedCount)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Delete("/auth/admin/users/{userId}", usersHandler.Delete)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/reset-password", usersHandler.ResetPassword)
 			r.With(middleware.RequirePermission("can_manage_users", permissionsStore)).Post("/auth/admin/users/{userId}/unlink-oidc", usersHandler.UnlinkOidc)

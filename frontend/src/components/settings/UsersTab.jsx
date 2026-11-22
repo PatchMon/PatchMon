@@ -36,6 +36,11 @@ import {
 	settingsAPI,
 } from "../../utils/api";
 import { isRenderableAvatarSrc } from "../../utils/avatar";
+import {
+	calendarAPI,
+	feedDeletionMessage,
+	keepsCalendarFeeds,
+} from "../../utils/calendarApi";
 import { emailError } from "../../utils/email";
 import { usernameAtError } from "../../utils/username";
 import UserMcpConnectionsModal from "../mcp/UserMcpConnectionsModal";
@@ -1468,6 +1473,7 @@ const EditUserModal = ({
 			);
 			if (!proceed) return;
 		}
+		if (!(await confirmFeedDeletion())) return;
 		try {
 			await onUpdateUser({
 				id: user.id,
@@ -1481,6 +1487,29 @@ const EditUserModal = ({
 		} catch (err) {
 			setError(err.response?.data?.error || "Failed to update user");
 		}
+	};
+
+	const confirmFeedDeletion = async () => {
+		const deactivating = user.is_active && !formData.is_active;
+		const newRole =
+			formData.role !== user.role
+				? roles?.find((r) => r.role === formData.role)
+				: null;
+		const losesCalendar =
+			formData.role !== user.role && !keepsCalendarFeeds(newRole);
+		if (!deactivating && !losesCalendar) return true;
+		let counts = null;
+		try {
+			counts = await calendarAPI.userFeedCount(user.id);
+		} catch {
+			counts = null;
+		}
+		if (!(counts?.feeds > 0)) return true;
+		return confirm({
+			title: `Delete ${user.username}'s calendar feeds`,
+			message: feedDeletionMessage(counts.feeds, 0),
+			confirmLabel: "Save and delete feeds",
+		});
 	};
 
 	const confirmDisableWithTokens = async () => {

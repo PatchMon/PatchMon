@@ -120,6 +120,9 @@ type AdminUserChanges struct {
 func (s *UsersStore) ApplyAdminEdit(ctx context.Context, id string, expect AdminEditExpect, caller CallerExpect, ch AdminUserChanges) (before, after *models.User, err error) {
 	var b, a db.User
 	err = s.inAdminTx(ctx, func(q *db.Queries) error {
+		if err := q.SetAuditActor(ctx, caller.ID); err != nil {
+			return err
+		}
 		var err error
 		newRole := ""
 		if ch.Role != nil && *ch.Role != expect.Role {

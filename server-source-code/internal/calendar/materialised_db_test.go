@@ -1120,6 +1120,16 @@ func TestTimezoneRebuildIsNotCharged(t *testing.T) {
 	if err != nil || !stats.Full {
 		t.Fatalf("a time zone change after the cooldown must rebuild even in debt: %+v %v", stats, err)
 	}
+	charged := later.Add(time.Minute)
+	f.exec(`UPDATE calendar_build_state SET budget_tokens = $1, budget_at = $2`, rebuildBudgetRows, charged)
+	stats, err = zone("Europe/Paris", charged).Rebuild(f.ctx, false)
+	if err != nil || !stats.Full {
+		t.Fatalf("a charged time zone change runs on a full bucket: %+v %v", stats, err)
+	}
+	st, _ := f.store.BuildState(f.ctx)
+	if want := rebuildBudgetRows - stats.Cost; st.BudgetTokens != want || want >= -rebuildBudgetRows {
+		t.Fatalf("a charged time zone rebuild pays its whole cost: %d tokens, want %d", st.BudgetTokens, want)
+	}
 }
 
 func TestRefusalIgnoredWithoutState(t *testing.T) {

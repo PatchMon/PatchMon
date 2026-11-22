@@ -701,6 +701,34 @@ func (q *Queries) CalendarScheduledReports(ctx context.Context, arg CalendarSche
 	return items, nil
 }
 
+const countCalendarFeedsForRole = `-- name: CountCalendarFeedsForRole :one
+SELECT COUNT(*)::INT AS feeds, COUNT(DISTINCT f.user_id)::INT AS users
+FROM calendar_feeds f JOIN users u ON u.id = f.user_id WHERE u.role = $1
+`
+
+type CountCalendarFeedsForRoleRow struct {
+	Feeds int32 `json:"feeds"`
+	Users int32 `json:"users"`
+}
+
+func (q *Queries) CountCalendarFeedsForRole(ctx context.Context, role string) (CountCalendarFeedsForRoleRow, error) {
+	row := q.db.QueryRow(ctx, countCalendarFeedsForRole, role)
+	var i CountCalendarFeedsForRoleRow
+	err := row.Scan(&i.Feeds, &i.Users)
+	return i, err
+}
+
+const countCalendarFeedsForUser = `-- name: CountCalendarFeedsForUser :one
+SELECT COUNT(*)::INT FROM calendar_feeds WHERE user_id = $1
+`
+
+func (q *Queries) CountCalendarFeedsForUser(ctx context.Context, userID string) (int32, error) {
+	row := q.db.QueryRow(ctx, countCalendarFeedsForUser, userID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createCalendarFeed = `-- name: CreateCalendarFeed :one
 INSERT INTO calendar_feeds (id, user_id, name, secret_hash, filter, detail_level)
 SELECT $1::TEXT, $2::TEXT, $3::TEXT, $4::BYTEA, $5::JSONB, $6::TEXT
@@ -755,25 +783,6 @@ func (q *Queries) CreateCalendarFeed(ctx context.Context, arg CreateCalendarFeed
 		&i.LastUserAgent,
 	)
 	return i, err
-}
-
-const deleteCalendarFeedOfRole = `-- name: DeleteCalendarFeedOfRole :execrows
-DELETE FROM calendar_feeds f USING users u
-WHERE f.id = $1 AND f.user_id = $2 AND u.id = f.user_id AND u.role = $3
-`
-
-type DeleteCalendarFeedOfRoleParams struct {
-	ID     string `json:"id"`
-	UserID string `json:"user_id"`
-	Role   string `json:"role"`
-}
-
-func (q *Queries) DeleteCalendarFeedOfRole(ctx context.Context, arg DeleteCalendarFeedOfRoleParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteCalendarFeedOfRole, arg.ID, arg.UserID, arg.Role)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const deleteCalendarFeedOwned = `-- name: DeleteCalendarFeedOwned :execrows
@@ -861,22 +870,6 @@ func (q *Queries) GetCalendarFeedOwned(ctx context.Context, arg GetCalendarFeedO
 		&i.FetchCount,
 		&i.LastUserAgent,
 	)
-	return i, err
-}
-
-const getCalendarFeedOwnerRole = `-- name: GetCalendarFeedOwnerRole :one
-SELECT f.user_id, u.role FROM calendar_feeds f JOIN users u ON u.id = f.user_id WHERE f.id = $1
-`
-
-type GetCalendarFeedOwnerRoleRow struct {
-	UserID string `json:"user_id"`
-	Role   string `json:"role"`
-}
-
-func (q *Queries) GetCalendarFeedOwnerRole(ctx context.Context, id string) (GetCalendarFeedOwnerRoleRow, error) {
-	row := q.db.QueryRow(ctx, getCalendarFeedOwnerRole, id)
-	var i GetCalendarFeedOwnerRoleRow
-	err := row.Scan(&i.UserID, &i.Role)
 	return i, err
 }
 
@@ -977,6 +970,59 @@ func (q *Queries) ListCalendarFeedsByUser(ctx context.Context, userID string) ([
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCalendarFeedAccess = `-- name: LockCalendarFeedAccess :one
+SELECT u.id FROM users u JOIN role_permissions p ON p.role = u.role
+WHERE u.id = $1 AND u.is_active AND p.can_view_calendar AND p.can_subscribe_calendar
+FOR SHARE OF u, p
+`
+
+func (q *Queries) LockCalendarFeedAccess(ctx context.Context, userID string) (string, error) {
+	row := q.db.QueryRow(ctx, lockCalendarFeedAccess, userID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockCalendarFeedOwner = `-- name: LockCalendarFeedOwner :one
+SELECT f.user_id, u.role FROM calendar_feeds f JOIN users u ON u.id = f.user_id WHERE f.id = $1 FOR SHARE OF u
+`
+
+type LockCalendarFeedOwnerRow struct {
+	UserID string `json:"user_id"`
+	Role   string `json:"role"`
+}
+
+func (q *Queries) LockCalendarFeedOwner(ctx context.Context, id string) (LockCalendarFeedOwnerRow, error) {
+	row := q.db.QueryRow(ctx, lockCalendarFeedOwner, id)
+	var i LockCalendarFeedOwnerRow
+	err := row.Scan(&i.UserID, &i.Role)
+	return i, err
+}
+
+const lockCalendarFeedOwnerRole = `-- name: LockCalendarFeedOwnerRole :many
+SELECT role FROM role_permissions WHERE role = $1 FOR SHARE
+`
+
+func (q *Queries) LockCalendarFeedOwnerRole(ctx context.Context, role string) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockCalendarFeedOwnerRole, role)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var role string
+		if err := rows.Scan(&role); err != nil {
+			return nil, err
+		}
+		items = append(items, role)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

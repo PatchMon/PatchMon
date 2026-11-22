@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -17,6 +18,12 @@ type PermissionsHandler struct {
 	permissions *store.PermissionsStore
 	terminals   *TerminalConns
 	log         *slog.Logger
+	audit       *store.AuditLogsStore
+}
+
+func (h *PermissionsHandler) WithAudit(a *store.AuditLogsStore) *PermissionsHandler {
+	h.audit = a
+	return h
 }
 
 // WithTerminalConns lets removing can_use_remote_access from a role close its users' SSH terminals.
@@ -171,7 +178,9 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	var before *models.RolePermission
 	err := h.permissions.UpsertRoleChecked(r.Context(), store.CallerExpect{ID: callerID, Role: callerRole}, p, func(rc store.RoleEditCheck) error {
+		before = rc.Current
 		if req.CanManageApprovalRules != nil {
 			p.CanManageApprovalRules = *req.CanManageApprovalRules
 		} else if rc.Current != nil {
@@ -204,6 +213,13 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		h.writeRoleError(w, err, "Failed to update role permissions")
 		return
+	}
+	if h.audit != nil {
+		granted, revoked := permissionChanges(before, p)
+		meta := map[string]any{"role": role, "created": before == nil, "granted": granted, "revoked": revoked}
+		if err := h.audit.Record(r.Context(), newAuditEntry(r, AuditRolePermissionsUpdated, callerID, "", true, meta)); err != nil && h.log != nil {
+			h.log.Warn("role permissions audit write failed", "role", role, "error", err)
+		}
 	}
 	if !p.CanUseRemoteAccess {
 		h.closeRoleTerminals(r, role)
@@ -390,4 +406,25 @@ func fullPermissions() map[string]bool {
 		"can_view_calendar":         false,
 		"can_subscribe_calendar":    false,
 	}
+}
+
+const AuditRolePermissionsUpdated = "role_permissions_updated"
+
+func permissionChanges(before, after *models.RolePermission) (granted, revoked []string) {
+	granted, revoked = []string{}, []string{}
+	if before == nil {
+		before = &models.RolePermission{}
+	}
+	bv, av := reflect.ValueOf(before).Elem(), reflect.ValueOf(after).Elem()
+	for i := 0; i < av.NumField(); i++ {
+		if av.Field(i).Kind() != reflect.Bool || av.Field(i).Bool() == bv.Field(i).Bool() {
+			continue
+		}
+		if name := av.Type().Field(i).Tag.Get("db"); av.Field(i).Bool() {
+			granted = append(granted, name)
+		} else {
+			revoked = append(revoked, name)
+		}
+	}
+	return granted, revoked
 }

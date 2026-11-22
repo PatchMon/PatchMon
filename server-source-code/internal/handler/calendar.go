@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -25,27 +24,24 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
-	maxCalendarFeedsPerUser    = 25
-	maxFeedNameLen             = 100
-	maxFeedFilterItems         = 100
-	maxFeedHiddenItems         = 500
-	maxFeedFilterValueLen      = 256
-	feedSecretBytes            = 32
-	feedUserAgentMax           = 256
-	feedBusyWait               = 3 * time.Second
-	calendarWriteTimeout       = 30 * time.Second
-	approxEventBytes           = 400
-	writeBytesPerSecond        = 16 << 10
-	maxCalendarWriteTimeout    = calendarWriteTimeout + time.Duration(calendar.MaxEvents*approxEventBytes/writeBytesPerSecond)*time.Second
-	calendarWriteSlots         = 32
-	calendarWriteSlotsPerCtx   = 8
-	expansionsPerContextMinute = 600
-	expansionCountTimeout      = 500 * time.Millisecond
-	feedBusyRetryAfter         = "60"
-	calendarBusyRetryAfter     = "5"
+	maxCalendarFeedsPerUser = 25
+	maxFeedNameLen          = 100
+	maxFeedFilterItems      = 100
+	maxFeedHiddenItems      = 500
+	maxFeedFilterValueLen   = 256
+	feedSecretBytes         = 32
+	feedUserAgentMax        = 256
+	feedBusyWait            = 3 * time.Second
+	calendarWriteTimeout    = 30 * time.Second
+	approxEventBytes        = 400
+	writeBytesPerSecond     = 8 << 10
+	maxCalendarWriteTimeout = calendarWriteTimeout + time.Duration(calendar.MaxEvents*approxEventBytes/writeBytesPerSecond)*time.Second
+	feedBusyRetryAfter      = "60"
+	calendarBusyRetryAfter  = "5"
 )
 
 const (
@@ -73,93 +69,6 @@ type CalendarHandler struct {
 	now          func() time.Time
 	writeTimeout time.Duration
 	writes       *writeSlots
-}
-
-func (h *CalendarHandler) limitWrite(w http.ResponseWriter, events int) func() {
-	limit := h.writeTimeout + time.Duration(events*approxEventBytes/writeBytesPerSecond)*time.Second
-	rc := http.NewResponseController(w)
-	if rc.SetWriteDeadline(time.Now().Add(min(limit, maxCalendarWriteTimeout))) != nil {
-		return func() {}
-	}
-	return func() { _ = rc.SetWriteDeadline(time.Time{}) }
-}
-
-func (h *CalendarHandler) admitExpansion(ctx context.Context) error {
-	key := hostctx.TenantKey(ctx, "ratelimit:context:calendar-expansion")
-	n, err := int64(0), errors.New("no redis")
-	if rdb := hostctx.RedisFromContext(ctx); rdb != nil {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), expansionCountTimeout)
-		n, err = middleware.RateLimitHit(rctx, rdb, key, time.Minute)
-		cancel()
-	}
-	if err != nil {
-		n = localExpansions.hit(key, time.Now(), time.Minute)
-	}
-	if n > expansionsPerContextMinute {
-		return calendar.ErrBusy
-	}
-	return nil
-}
-
-var localExpansions = &windowCounter{m: map[string]*windowCount{}}
-
-var responseWrites = &writeSlots{total: calendarWriteSlots, perKey: calendarWriteSlotsPerCtx, held: map[string]int{}}
-
-type writeSlots struct {
-	mu            sync.Mutex
-	total, perKey int
-	inUse         int
-	held          map[string]int
-}
-
-func (s *writeSlots) tryAcquire(key string) (func(), bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.inUse >= s.total || s.held[key] >= s.perKey {
-		return nil, false
-	}
-	s.inUse++
-	s.held[key]++
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			s.inUse--
-			if s.held[key]--; s.held[key] <= 0 {
-				delete(s.held, key)
-			}
-		})
-	}, true
-}
-
-type windowCount struct {
-	start time.Time
-	n     int64
-}
-
-type windowCounter struct {
-	mu sync.Mutex
-	m  map[string]*windowCount
-}
-
-func (c *windowCounter) hit(key string, now time.Time, window time.Duration) int64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.m) > 4096 {
-		for k, v := range c.m {
-			if now.Sub(v.start) >= window {
-				delete(c.m, k)
-			}
-		}
-	}
-	w := c.m[key]
-	if w == nil || now.Sub(w.start) >= window {
-		w = &windowCount{start: now}
-		c.m[key] = w
-	}
-	w.n++
-	return w.n
 }
 
 func (h *CalendarHandler) WithRebuild(n *CalendarRebuildNotifier) *CalendarHandler {
@@ -407,15 +316,16 @@ func (h *CalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to load calendar")
 		return
 	}
-	release, ok := h.writes.tryAcquire(hostctx.TenantHostKey(r.Context()))
+	release, ok := h.writes.tryAcquire(hostctx.TenantHostKey(r.Context()), "user:"+v.UserID)
 	if !ok {
 		w.Header().Set("Retry-After", calendarBusyRetryAfter)
 		errorCode(w, http.StatusTooManyRequests, "The calendar is busy, try again in a few seconds", "calendar_busy")
 		return
 	}
 	defer release()
-	defer h.limitWrite(w, len(res.Events))()
-	JSON(w, http.StatusOK, res)
+	pw, done := h.progressWriter(w, len(res.Events))
+	defer done()
+	JSON(pw, http.StatusOK, res)
 }
 
 func (h *CalendarHandler) ListFeeds(w http.ResponseWriter, r *http.Request) {
@@ -550,6 +460,10 @@ func (h *CalendarHandler) CreateFeed(w http.ResponseWriter, r *http.Request) {
 		errorCode(w, http.StatusConflict, "You already have the maximum number of calendar feeds", "calendar_feed_limit")
 		return
 	}
+	if errors.Is(err, store.ErrCalendarAccessRevoked) {
+		Error(w, http.StatusForbidden, "Insufficient permissions")
+		return
+	}
 	if err != nil {
 		h.log.Error("calendar: create feed failed", "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to create calendar feed")
@@ -623,6 +537,10 @@ func (h *CalendarHandler) UpdateFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := h.store.UpdateFeed(r.Context(), id, v.UserID, name, filterJSON, detail)
+	if errors.Is(err, store.ErrCalendarAccessRevoked) {
+		Error(w, http.StatusForbidden, "Insufficient permissions")
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to save calendar feed")
 		return
@@ -654,6 +572,10 @@ func (h *CalendarHandler) RegenerateFeed(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	found, err := h.store.RegenerateSecret(r.Context(), id, v.UserID, hash)
+	if errors.Is(err, store.ErrCalendarAccessRevoked) {
+		Error(w, http.StatusForbidden, "Insufficient permissions")
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to regenerate calendar feed")
 		return
@@ -689,7 +611,7 @@ func (h *CalendarHandler) DeleteFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	owner, refused, err := h.store.DeleteAnyFeed(r.Context(), id, func(ownerRole string) bool {
-		return roleCovers(r.Context(), h.permissions, callerRole, ownerRole)
+		return feedOwnerCovered(r.Context(), h.permissions, callerRole, ownerRole)
 	})
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to delete calendar feed")
@@ -806,7 +728,7 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	release, ok := h.writes.tryAcquire(hostctx.TenantHostKey(r.Context()))
+	release, ok := h.writes.tryAcquire(hostctx.TenantHostKey(r.Context()), "feed:"+feed.ID)
 	if !ok {
 		w.Header().Set("Retry-After", feedBusyRetryAfter)
 		w.Header().Set("Cache-Control", "no-store")
@@ -817,9 +739,10 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	defer h.limitWrite(w, len(res.Events))()
+	pw, done := h.progressWriter(w, len(res.Events))
+	defer done()
 	w.WriteHeader(http.StatusOK)
-	if err := calendar.WriteICS(w, res.Events, opts); err != nil {
+	if err := calendar.WriteICS(pw, res.Events, opts); err != nil {
 		h.log.Warn("calendar feed: write failed", "feed_id", feed.ID, "error", err)
 	}
 }
@@ -846,4 +769,42 @@ func requestHost(r *http.Request) string {
 		}
 	}
 	return r.Host
+}
+
+func (h *CalendarHandler) RoleFeedCount(w http.ResponseWriter, r *http.Request) {
+	feeds, users, err := h.store.CountFeedsForRole(r.Context(), decodedURLParam(r, "role"))
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to count calendar feeds")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]int32{"feeds": feeds, "users": users})
+}
+
+func (h *CalendarHandler) UserFeedCount(w http.ResponseWriter, r *http.Request) {
+	feeds, err := h.store.CountFeedsForUser(r.Context(), chi.URLParam(r, "userId"))
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to count calendar feeds")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]int32{"feeds": feeds})
+}
+
+func feedOwnerCovered(ctx context.Context, perms *store.PermissionsStore, callerRole, ownerRole string) bool {
+	if callerRole == "superadmin" {
+		return true
+	}
+	caller, err := perms.GetByRole(ctx, callerRole)
+	if err != nil || caller == nil {
+		return false
+	}
+	owner, err := perms.GetByRole(ctx, ownerRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ownerRole != "admin" && ownerRole != "superadmin"
+	}
+	if err != nil || owner == nil {
+		return false
+	}
+	c, o := *caller, *owner
+	c.CanViewCalendar, c.CanSubscribeCalendar, o.CanViewCalendar, o.CanSubscribeCalendar = false, false, false, false
+	return len(missingPermissions(&c, &o)) == 0
 }

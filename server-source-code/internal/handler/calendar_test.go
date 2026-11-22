@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -521,8 +523,14 @@ func TestCalendarFeedCutsOffAStalledReader(t *testing.T) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.deadlines) != 2 || w.deadlines[0].IsZero() || !w.deadlines[1].IsZero() {
-		t.Fatalf("write deadlines %v: want one set and one cleared", w.deadlines)
+	n := len(w.deadlines)
+	if n < 2 || !w.deadlines[n-1].IsZero() {
+		t.Fatalf("write deadlines %v: want them set and then cleared", w.deadlines)
+	}
+	for _, d := range w.deadlines[:n-1] {
+		if d.IsZero() || d.After(start.Add(writeProgressTimeout+time.Second)) {
+			t.Fatalf("write deadlines %v: each must be set and within the progress timeout", w.deadlines)
+		}
 	}
 }
 
@@ -682,8 +690,10 @@ func TestCalendarAdminFeedDeleteNeedsCoveringRole(t *testing.T) {
 		t.Fatalf("feeds after refused delete = %d", n)
 	}
 	f.exec(`UPDATE users SET role = 'cal_viewer' WHERE id = 'u-owner'`)
-	if code, out := f.as("u-admin", "cal_admin", f.h.DeleteFeed, http.MethodDelete, "/", "", "id", id); code != http.StatusNoContent {
-		t.Fatalf("delete of a covered role's feed = %d %s, want 204", code, out)
+	mustUpsertRole(t, perms, &models.RolePermission{ID: "r-cal-mgr", Role: "cal_mgr", CanViewHosts: true, CanManageUsers: true})
+	f.exec(`UPDATE users SET role = 'cal_mgr' WHERE id = 'u-admin'`)
+	if code, out := f.as("u-admin", "cal_mgr", f.h.DeleteFeed, http.MethodDelete, "/", "", "id", id); code != http.StatusNoContent {
+		t.Fatalf("a user manager without the calendar permissions deleting a covered user's feed = %d %s, want 204", code, out)
 	}
 }
 
@@ -704,35 +714,47 @@ func TestAdminWithoutARoleRowIsNotOfferedTheCalendar(t *testing.T) {
 	}
 }
 
-func TestCalendarWriteSlotsAreCappedPerProcessAndContext(t *testing.T) {
-	s := &writeSlots{total: 3, perKey: 2, held: map[string]int{}}
-	a1, ok1 := s.tryAcquire("a")
-	_, ok2 := s.tryAcquire("a")
-	if _, ok := s.tryAcquire("a"); !ok1 || !ok2 || ok {
-		t.Fatalf("one context may hold at most perKey slots")
+func TestCalendarWriteSlotsAreCappedPerProcessContextAndKey(t *testing.T) {
+	s := newWriteSlots(6, 2, 3, 2)
+	a1, ok1 := s.tryAcquire("a", "feed:1")
+	_, ok2 := s.tryAcquire("a", "feed:1")
+	if _, ok := s.tryAcquire("a", "feed:1"); !ok1 || !ok2 || ok {
+		t.Fatalf("one feed may hold at most perKey slots")
 	}
-	b1, ok := s.tryAcquire("b")
+	if _, ok := s.tryAcquire("a", "feed:2"); !ok {
+		t.Fatalf("another feed of the same context still gets a slot")
+	}
+	if _, ok := s.tryAcquire("a", "feed:3"); ok {
+		t.Fatalf("one context may hold at most perCtx slots")
+	}
+	if _, ok := s.tryAcquire("b", "feed:4"); !ok {
+		t.Fatalf("b fits below the reserve")
+	}
+	if _, ok := s.tryAcquire("b", "feed:5"); !ok {
+		t.Fatalf("a context holding fewer than 2 slots may use the reserve")
+	}
+	if _, ok := s.tryAcquire("b", "feed:9"); ok {
+		t.Fatalf("b holds 2 slots and the free ones are reserved")
+	}
+	c1, ok := s.tryAcquire("c", "feed:6")
 	if !ok {
-		t.Fatalf("another context still gets a slot")
+		t.Fatalf("a context holding no slot is admitted from the reserve")
 	}
-	if _, ok := s.tryAcquire("c"); ok {
+	if _, ok := s.tryAcquire("d", "feed:7"); ok {
 		t.Fatalf("the process total is a hard cap")
 	}
 	a1()
 	a1()
-	if s.inUse != 2 || s.held["a"] != 1 {
-		t.Fatalf("a release counts once: inUse=%d held=%v", s.inUse, s.held)
-	}
-	b1()
-	if _, ok := s.tryAcquire("c"); !ok || s.held["b"] != 0 {
-		t.Fatalf("released slots are reusable: %v", s.held)
+	c1()
+	if s.inUse != 4 || s.held["a"] != 2 || s.keys["feed:1"] != 1 || s.held["c"] != 0 {
+		t.Fatalf("a release counts once: inUse=%d held=%v keys=%v", s.inUse, s.held, s.keys)
 	}
 }
 
 func TestCalendarWriteSlotsAnswerBusyWhenFull(t *testing.T) {
 	f := newCalendarFixture(t)
 	_, path := f.create(`{"name":"Ops"}`)
-	f.h.writes = &writeSlots{total: 0, perKey: 0, held: map[string]int{}}
+	f.h.writes = newWriteSlots(0, 0, 0, 0)
 	if code, _, h := f.fetch(path); code != http.StatusServiceUnavailable || h.Get("Retry-After") == "" || h.Get("ETag") != "" {
 		t.Fatalf("feed with no write slot = %d %v", code, h)
 	}
@@ -745,7 +767,7 @@ func TestCalendarWriteSlotsAnswerBusyWhenFull(t *testing.T) {
 
 func TestCalendarWriteDeadlineFitsMaxEvents(t *testing.T) {
 	want := calendarWriteTimeout + time.Duration(calendar.MaxEvents*approxEventBytes/writeBytesPerSecond)*time.Second
-	if maxCalendarWriteTimeout != want || maxCalendarWriteTimeout > 90*time.Second {
+	if maxCalendarWriteTimeout != want || maxCalendarWriteTimeout > 130*time.Second {
 		t.Fatalf("maxCalendarWriteTimeout = %s, want %s", maxCalendarWriteTimeout, want)
 	}
 }
@@ -780,4 +802,219 @@ func TestExpansionAdmissionIsAtomicAndFallsBackLocally(t *testing.T) {
 	if busy != 5 {
 		t.Fatalf("with Redis down the local counter must still limit: %d busy", busy)
 	}
+}
+
+func TestExpansionAdmissionBoundsAHungRedisAndKeepsTheLocalCountOnRecovery(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+	hung := goredis.NewClient(&goredis.Options{Addr: ln.Addr().String(), MaxRetries: -1})
+	t.Cleanup(func() { _ = hung.Close() })
+	h := &CalendarHandler{}
+	ctx := hostctx.WithRedis(context.Background(), hung)
+	localExpansions.mu.Lock()
+	delete(localExpansions.m, hostctx.TenantKey(ctx, "ratelimit:context:calendar-expansion"))
+	localExpansions.mu.Unlock()
+	start := time.Now()
+	if err := h.admitExpansion(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > expansionCountTimeout+250*time.Millisecond {
+		t.Fatalf("a hung Redis held the request for %s", d)
+	}
+	mr := miniredis.RunT(t)
+	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	up := hostctx.WithRedis(context.Background(), rdb)
+	key := hostctx.TenantKey(up, "ratelimit:context:calendar-expansion")
+	localExpansions.mu.Lock()
+	localExpansions.m[key] = &windowCount{start: time.Now(), n: expansionsPerContextMinute}
+	localExpansions.mu.Unlock()
+	if err := h.admitExpansion(up); !errors.Is(err, calendar.ErrBusy) {
+		t.Fatalf("after Redis recovers the higher local count must still apply: %v", err)
+	}
+	localExpansions.mu.Lock()
+	delete(localExpansions.m, key)
+	localExpansions.mu.Unlock()
+}
+
+func TestCalendarProgressDeadlineDropsAStalledReader(t *testing.T) {
+	h := &CalendarHandler{writeTimeout: calendarWriteTimeout}
+	body := bytes.Repeat([]byte("x"), 8<<20)
+	done := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pw, finish := h.progressWriter(w, calendar.MaxEvents)
+		defer finish()
+		_, err := pw.Write(body)
+		done <- err
+	}))
+	defer srv.Close()
+	cn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cn.Close() }()
+	_ = cn.(*net.TCPConn).SetReadBuffer(2048)
+	_, _ = cn.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+	start := time.Now()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("a reader that never reads must not receive 8 MB")
+		}
+		if d := time.Since(start); d > writeProgressTimeout+3*time.Second {
+			t.Fatalf("stalled reader dropped after %s", d)
+		}
+	case <-time.After(writeProgressTimeout + 10*time.Second):
+		t.Fatalf("stalled reader was not dropped")
+	}
+}
+
+func TestCalendarFeedWritesRacingRevocationLeaveNoFeed(t *testing.T) {
+	f := newCalendarFixture(t)
+	perms := store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d})
+	grant := &models.RolePermission{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true, CanViewCalendar: true, CanSubscribeCalendar: true}
+	revoke := &models.RolePermission{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true, CanViewCalendar: true}
+	created, survived := 0, 0
+	for i := range 40 {
+		mustUpsertRole(t, perms, grant)
+		f.exec(`DELETE FROM calendar_feeds`)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		for range 6 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				code, _ := f.as("u-owner", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", `{"name":"Race"}`)
+				if code == http.StatusCreated {
+					mu.Lock()
+					created++
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			time.Sleep(time.Duration(i%8) * time.Millisecond)
+			mustUpsertRole(t, perms, revoke)
+		}()
+		wg.Wait()
+		survived += f.count(`SELECT COUNT(*) FROM calendar_feeds`)
+	}
+	if survived != 0 || created == 0 {
+		t.Fatalf("%d of %d feeds created during revocation survived it", survived, created)
+	}
+	t.Logf("created during revocation: %d, survived: %d", created, survived)
+}
+
+func TestCalendarRevocationIsAudited(t *testing.T) {
+	type row struct {
+		actor   *string
+		target  string
+		details string
+	}
+	read := func(f *calendarFixture) []row {
+		rows, err := f.d.Raw(context.Background(), `SELECT user_id, target_user_id, details FROM audit_logs
+			WHERE event = 'calendar_feed_deleted' ORDER BY created_at, id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.actor, &r.target, &r.details); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	ctx := context.Background()
+	admin := store.CallerExpect{ID: "u-admin", Role: "cal_admin"}
+	for _, c := range []struct {
+		name, op, actor string
+		revoke          func(f *calendarFixture, p *store.PermissionsStore, u *store.UsersStore)
+	}{
+		{"role editor clears a flag", "role_permissions_updated", "u-admin", func(f *calendarFixture, p *store.PermissionsStore, _ *store.UsersStore) {
+			rp := &models.RolePermission{ID: "r-cal-viewer", Role: "cal_viewer", CanViewHosts: true, CanViewCalendar: true}
+			if err := p.UpsertRoleChecked(ctx, admin, rp, func(store.RoleEditCheck) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"admin deactivates the user", "user_deactivated", "u-admin", func(f *calendarFixture, _ *store.PermissionsStore, u *store.UsersStore) {
+			off := false
+			if _, _, err := u.ApplyAdminEdit(ctx, "u-owner", store.AdminEditExpect{Role: "cal_viewer", IsActive: true}, admin, store.AdminUserChanges{IsActive: &off}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"admin moves the user to a role without the calendar", "user_role_changed", "u-admin", func(f *calendarFixture, _ *store.PermissionsStore, u *store.UsersStore) {
+			role := "cal_none"
+			if _, _, err := u.ApplyAdminEdit(ctx, "u-owner", store.AdminEditExpect{Role: "cal_viewer", IsActive: true}, admin, store.AdminUserChanges{Role: &role}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"role deleted outside the API", "role_deleted", "", func(f *calendarFixture, _ *store.PermissionsStore, _ *store.UsersStore) {
+			f.exec(`DELETE FROM role_permissions WHERE role = 'cal_viewer'`)
+		}},
+		{"role renamed outside the API", "role_renamed", "", func(f *calendarFixture, _ *store.PermissionsStore, _ *store.UsersStore) {
+			f.exec(`UPDATE role_permissions SET role = 'cal_viewer2' WHERE role = 'cal_viewer'`)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newCalendarFixture(t)
+			res := &hostctx.DBResolver{Default: f.d}
+			id, _ := f.create(`{"name":"Ops"}`)
+			c.revoke(f, store.NewPermissionsStore(res), store.NewUsersStore(res))
+			rows := read(f)
+			if len(rows) != 1 {
+				t.Fatalf("audit rows = %d, want 1", len(rows))
+			}
+			r := rows[0]
+			var details map[string]string
+			if err := json.Unmarshal([]byte(r.details), &details); err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if r.actor != nil {
+				got = *r.actor
+			}
+			if r.target != "u-owner" || got != c.actor || details["feed_id"] != id || details["reason"] != "access_revoked" || details["op"] != c.op {
+				t.Fatalf("audit row actor=%q target=%q details=%s", got, r.target, r.details)
+			}
+			t.Logf("%s: actor=%q target=%s details=%s", c.name, got, r.target, r.details)
+		})
+	}
+}
+
+func TestRoleUpdateIsAudited(t *testing.T) {
+	f := newCalendarFixture(t)
+	h := NewPermissionsHandler(store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d})).WithAudit(store.NewAuditLogsStore(&hostctx.DBResolver{Default: f.d}))
+	mustUpsertRole(t, store.NewPermissionsStore(&hostctx.DBResolver{Default: f.d}), &models.RolePermission{ID: "r-cal-top", Role: "cal_top", CanViewHosts: true,
+		CanManageSettings: true, CanViewCalendar: true, CanSubscribeCalendar: true})
+	f.exec(`UPDATE users SET role = 'cal_top' WHERE id = 'u-admin'`)
+	code, out := f.as("u-admin", "cal_top", h.UpdateRole, http.MethodPut, "/", `{"can_view_hosts":true,"can_view_calendar":true,"can_subscribe_calendar":false}`, "role", "cal_viewer")
+	if code != http.StatusOK {
+		t.Fatalf("update = %d %s", code, out)
+	}
+	var actor, details string
+	if err := f.d.RawQueryRow(context.Background(), `SELECT user_id, details FROM audit_logs WHERE event = 'role_permissions_updated'`).Scan(&actor, &details); err != nil {
+		t.Fatal(err)
+	}
+	if actor != "u-admin" || !strings.Contains(details, `"revoked":["can_subscribe_calendar"]`) || !strings.Contains(details, `"role":"cal_viewer"`) {
+		t.Fatalf("role audit actor=%s details=%s", actor, details)
+	}
+	t.Logf("role_permissions_updated: actor=%s details=%s", actor, details)
 }

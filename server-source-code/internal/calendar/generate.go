@@ -195,7 +195,10 @@ func (g *Generator) rebuild(ctx context.Context, daily, onlyIfMissing bool) (Reb
 			if need := min(cost, rebuildBudgetRows); tokens < need {
 				return budgetWaitFor(tokens, need)
 			}
-			next.BudgetAt, next.BudgetTokens = now, max(tokens-cost, -rebuildBudgetRows)
+			next.BudgetAt, next.BudgetTokens = now, tokens-cost
+			if !tzChanged {
+				next.BudgetTokens = max(next.BudgetTokens, -rebuildBudgetRows)
+			}
 		}
 		if wp != nil {
 			if err := g.applyWindows(ctx, tx, wp, prev, &next, &stats); err != nil {

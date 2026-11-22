@@ -26,6 +26,11 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { permissionsAPI } from "../../utils/api";
+import {
+	calendarAPI,
+	feedDeletionMessage,
+	keepsCalendarFeeds,
+} from "../../utils/calendarApi";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 
@@ -45,6 +50,22 @@ const PermissionCheckbox = ({ id, checked, onChange, disabled, className }) => (
 		)}
 	</button>
 );
+
+export const confirmRoleFeedLoss = async (confirm, role, permissions) => {
+	if (keepsCalendarFeeds(permissions)) return true;
+	let counts = null;
+	try {
+		counts = await calendarAPI.roleFeedCount(role);
+	} catch {
+		counts = null;
+	}
+	if (!(counts?.feeds > 0)) return true;
+	return confirm({
+		title: "Delete calendar feeds",
+		message: feedDeletionMessage(counts.feeds, counts.users),
+		confirmLabel: "Save and delete feeds",
+	});
+};
 
 const RolesTab = () => {
 	const confirm = useConfirm();
@@ -130,6 +151,7 @@ const RolesTab = () => {
 	});
 
 	const handleSavePermissions = async (role, permissions) => {
+		if (!(await confirmRoleFeedLoss(confirm, role, permissions))) return;
 		try {
 			await updateRoleMutation.mutateAsync({ role, permissions });
 		} catch (error) {
@@ -560,6 +582,7 @@ const RolePermissionsCard = ({
 
 // Add Role Modal Component
 const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
+	const confirm = useConfirm();
 	const roleNameInputId = useId();
 	const [formData, setFormData] = useState({
 		role: "",
@@ -570,6 +593,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 
 	const handleSubmit = async (e) => {
 		e.preventDefault();
+		if (!(await confirmRoleFeedLoss(confirm, formData.role, formData))) return;
 		setIsLoading(true);
 		setError("");
 

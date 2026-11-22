@@ -1,6 +1,11 @@
 -- name: LockCalendarFeedsForUser :exec
 SELECT pg_advisory_xact_lock(hashtextextended('patchmon.calendar-feeds:' || @user_id::text, 0));
 
+-- name: LockCalendarFeedAccess :one
+SELECT u.id FROM users u JOIN role_permissions p ON p.role = u.role
+WHERE u.id = @user_id AND u.is_active AND p.can_view_calendar AND p.can_subscribe_calendar
+FOR SHARE OF u, p;
+
 -- name: CreateCalendarFeed :one
 INSERT INTO calendar_feeds (id, user_id, name, secret_hash, filter, detail_level)
 SELECT @id::TEXT, @user_id::TEXT, @name::TEXT, @secret_hash::BYTEA, @filter::JSONB, @detail_level::TEXT
@@ -43,12 +48,11 @@ WHERE id = @id AND user_id = @user_id;
 -- name: DeleteCalendarFeedOwned :execrows
 DELETE FROM calendar_feeds WHERE id = @id AND user_id = @user_id;
 
--- name: GetCalendarFeedOwnerRole :one
-SELECT f.user_id, u.role FROM calendar_feeds f JOIN users u ON u.id = f.user_id WHERE f.id = $1;
+-- name: LockCalendarFeedOwner :one
+SELECT f.user_id, u.role FROM calendar_feeds f JOIN users u ON u.id = f.user_id WHERE f.id = $1 FOR SHARE OF u;
 
--- name: DeleteCalendarFeedOfRole :execrows
-DELETE FROM calendar_feeds f USING users u
-WHERE f.id = @id AND f.user_id = @user_id AND u.id = f.user_id AND u.role = @role;
+-- name: LockCalendarFeedOwnerRole :many
+SELECT role FROM role_permissions WHERE role = $1 FOR SHARE;
 
 -- name: TouchCalendarFeed :exec
 UPDATE calendar_feeds
@@ -247,3 +251,10 @@ SELECT host_id, host_group_id FROM host_group_memberships;
 SELECT id, COALESCE(NULLIF(friendly_name, ''), hostname, id)::TEXT AS name
 FROM hosts
 WHERE id = ANY(@ids::TEXT[]);
+
+-- name: CountCalendarFeedsForRole :one
+SELECT COUNT(*)::INT AS feeds, COUNT(DISTINCT f.user_id)::INT AS users
+FROM calendar_feeds f JOIN users u ON u.id = f.user_id WHERE u.role = $1;
+
+-- name: CountCalendarFeedsForUser :one
+SELECT COUNT(*)::INT FROM calendar_feeds WHERE user_id = $1;

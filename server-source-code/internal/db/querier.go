@@ -182,6 +182,8 @@ type Querier interface {
 	// Running runs, batch hosts restarting from a post-patch reboot, and runs that just completed and whose
 	// reboot row is not written yet, so a sibling cannot take the slot in between.
 	CountBatchDisruptions(ctx context.Context, batchID *string) (int32, error)
+	CountCalendarFeedsForRole(ctx context.Context, role string) (CountCalendarFeedsForRoleRow, error)
+	CountCalendarFeedsForUser(ctx context.Context, userID string) (int32, error)
 	CountComplianceResultsByScan(ctx context.Context, arg CountComplianceResultsByScanParams) (int64, error)
 	CountComplianceScansByHost(ctx context.Context, hostID string) (int64, error)
 	CountComplianceScansHistory(ctx context.Context, arg CountComplianceScansHistoryParams) (int64, error)
@@ -269,7 +271,6 @@ type Querier interface {
 	DeleteAlertsByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteAutoEnrollmentToken(ctx context.Context, id string) error
 	DeleteCalendarChanges(ctx context.Context) error
-	DeleteCalendarFeedOfRole(ctx context.Context, arg DeleteCalendarFeedOfRoleParams) (int64, error)
 	DeleteCalendarFeedOwned(ctx context.Context, arg DeleteCalendarFeedOwnedParams) (int64, error)
 	DeleteCalendarOrphanWindows(ctx context.Context) error
 	DeleteCalendarReportOccurrences(ctx context.Context, reportID *string) error
@@ -377,7 +378,6 @@ type Querier interface {
 	GetCalendarBuildState(ctx context.Context) (GetCalendarBuildStateRow, error)
 	GetCalendarFeedForAuth(ctx context.Context, id string) (GetCalendarFeedForAuthRow, error)
 	GetCalendarFeedOwned(ctx context.Context, arg GetCalendarFeedOwnedParams) (GetCalendarFeedOwnedRow, error)
-	GetCalendarFeedOwnerRole(ctx context.Context, id string) (GetCalendarFeedOwnerRoleRow, error)
 	GetCategories(ctx context.Context) ([]*string, error)
 	GetComplianceProfileByID(ctx context.Context, id string) (ComplianceProfile, error)
 	GetComplianceProfileByName(ctx context.Context, name string) (ComplianceProfile, error)
@@ -846,6 +846,9 @@ type Querier interface {
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
 	LockAdminSet(ctx context.Context) error
+	LockCalendarFeedAccess(ctx context.Context, userID string) (string, error)
+	LockCalendarFeedOwner(ctx context.Context, id string) (LockCalendarFeedOwnerRow, error)
+	LockCalendarFeedOwnerRole(ctx context.Context, role string) ([]string, error)
 	LockCalendarFeedsForUser(ctx context.Context, userID string) error
 	LockCoordinationRule(ctx context.Context, ruleID string) error
 	LockCoordinationRuleWrites(ctx context.Context) error
@@ -951,6 +954,7 @@ type Querier interface {
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
 	SaveCalendarBuildState(ctx context.Context, arg SaveCalendarBuildStateParams) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
+	SetAuditActor(ctx context.Context, actorID string) error
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
 	SetHostAgentPermissions(ctx context.Context, arg SetHostAgentPermissionsParams) error
 	SetHostAwaitingPostPatchReport(ctx context.Context, arg SetHostAwaitingPostPatchReportParams) error

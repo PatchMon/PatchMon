@@ -46,6 +46,9 @@ func (s *PermissionsStore) DeleteRoleChecked(ctx context.Context, caller CallerE
 
 func (s *PermissionsStore) roleTx(ctx context.Context, caller CallerExpect, role string, authorise func(RoleEditCheck) error, write func(*db.Queries, RoleEditCheck) error) error {
 	return adminTx(ctx, s.db, func(q *db.Queries) error {
+		if err := q.SetAuditActor(ctx, caller.ID); err != nil {
+			return err
+		}
 		c, err := q.GetUserRoleForShare(ctx, caller.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrCallerChanged
