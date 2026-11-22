@@ -38,6 +38,7 @@ import {
 import { isRenderableAvatarSrc } from "../../utils/avatar";
 import {
 	calendarAPI,
+	feedCheckFailedMessage,
 	feedDeletionMessage,
 	keepsCalendarFeeds,
 } from "../../utils/calendarApi";
@@ -1436,6 +1437,7 @@ const EditUserModal = ({
 	});
 	const [submitted, setSubmitted] = useState(false);
 	const [checkingTokens, setCheckingTokens] = useState(false);
+	const submittingRef = useRef(false);
 	const [error, setError] = useState("");
 
 	useEffect(() => {
@@ -1466,6 +1468,16 @@ const EditUserModal = ({
 		setSubmitted(true);
 		setError("");
 		if (Object.values(errors).some(Boolean)) return;
+		if (submittingRef.current) return;
+		submittingRef.current = true;
+		try {
+			await submitEdit();
+		} finally {
+			submittingRef.current = false;
+		}
+	};
+
+	const submitEdit = async () => {
 		if (user.is_active && !formData.is_active) {
 			setCheckingTokens(true);
 			const proceed = await confirmDisableWithTokens().finally(() =>
@@ -1473,7 +1485,11 @@ const EditUserModal = ({
 			);
 			if (!proceed) return;
 		}
-		if (!(await confirmFeedDeletion())) return;
+		setCheckingTokens(true);
+		const keep = await confirmFeedDeletion().finally(() =>
+			setCheckingTokens(false),
+		);
+		if (!keep) return;
 		try {
 			await onUpdateUser({
 				id: user.id,
@@ -1504,10 +1520,12 @@ const EditUserModal = ({
 		} catch {
 			counts = null;
 		}
-		if (!(counts?.feeds > 0)) return true;
+		if (counts && !(counts.feeds > 0)) return true;
 		return confirm({
 			title: `Delete ${user.username}'s calendar feeds`,
-			message: feedDeletionMessage(counts.feeds, 0),
+			message: counts
+				? feedDeletionMessage(counts.feeds, 1)
+				: feedCheckFailedMessage(`${user.username} has`),
 			confirmLabel: "Save and delete feeds",
 		});
 	};

@@ -145,4 +145,43 @@ describe("editing a user who has calendar feeds", () => {
 		await waitFor(() => expect(adminUsersAPI.update).toHaveBeenCalledTimes(1));
 		expect(confirm).not.toHaveBeenCalled();
 	});
+
+	it("keeps Save disabled while it counts the feeds, so a second click does not save twice", async () => {
+		const pending = [];
+		feeds.userFeedCount.mockImplementation(
+			() => new Promise((resolve) => pending.push(resolve)),
+		);
+		renderTab();
+		await edit({ role: "nocal" });
+		await waitFor(() => expect(feeds.userFeedCount).toHaveBeenCalledTimes(1));
+		const save = screen.getByRole("button", { name: /Saving/ });
+		expect(save).toBeDisabled();
+		fireEvent.click(save);
+		for (const resolve of pending) resolve({ feeds: 0 });
+		await waitFor(() => expect(adminUsersAPI.update).toHaveBeenCalledTimes(1));
+		expect(feeds.userFeedCount).toHaveBeenCalledTimes(1);
+	});
+
+	it("still asks when the feed count fails", async () => {
+		feeds.userFeedCount.mockRejectedValue(new Error("500"));
+		confirm.mockResolvedValue(false);
+		renderTab();
+		await edit({ deactivate: true });
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(confirm.mock.calls[0][0].message).toMatch(
+			/^Could not check whether alice has calendar feeds\./,
+		);
+		expect(adminUsersAPI.update).not.toHaveBeenCalled();
+	});
+
+	it("names one owner in the singular", async () => {
+		confirm.mockResolvedValue(false);
+		feeds.userFeedCount.mockResolvedValue({ feeds: 1 });
+		renderTab();
+		await edit({ deactivate: true });
+		await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+		expect(confirm.mock.calls[0][0].message).toBe(
+			"This deletes 1 calendar feed. Calendar apps subscribed to it stop updating, and giving the access back does not restore the links: the owner has to create new feeds.",
+		);
+	});
 });

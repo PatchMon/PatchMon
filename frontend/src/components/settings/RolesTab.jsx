@@ -12,7 +12,7 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
 	countPermissions,
 	PERMISSION_GROUPS,
@@ -28,6 +28,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { permissionsAPI } from "../../utils/api";
 import {
 	calendarAPI,
+	feedCheckFailedMessage,
 	feedDeletionMessage,
 	keepsCalendarFeeds,
 } from "../../utils/calendarApi";
@@ -59,10 +60,12 @@ export const confirmRoleFeedLoss = async (confirm, role, permissions) => {
 	} catch {
 		counts = null;
 	}
-	if (!(counts?.feeds > 0)) return true;
+	if (counts && !(counts.feeds > 0)) return true;
 	return confirm({
 		title: "Delete calendar feeds",
-		message: feedDeletionMessage(counts.feeds, counts.users),
+		message: counts
+			? feedDeletionMessage(counts.feeds, counts.users)
+			: feedCheckFailedMessage(`users of the "${role}" role have`),
 		confirmLabel: "Save and delete feeds",
 	});
 };
@@ -427,8 +430,18 @@ const RolePermissionsCard = ({
 		}));
 	};
 
-	const handleSave = () => {
-		onSave(role.role, permissions);
+	const [saving, setSaving] = useState(false);
+	const savingRef = useRef(false);
+	const handleSave = async () => {
+		if (savingRef.current) return;
+		savingRef.current = true;
+		setSaving(true);
+		try {
+			await onSave(role.role, permissions);
+		} finally {
+			savingRef.current = false;
+			setSaving(false);
+		}
 	};
 
 	// Standard built-in roles (always protected from deletion and permission changes)
@@ -469,7 +482,8 @@ const RolePermissionsCard = ({
 								<button
 									type="button"
 									onClick={handleSave}
-									className="btn-primary px-3 py-1"
+									disabled={saving}
+									className="btn-primary px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									<Save className="h-4 w-4 mr-1" />
 									Save
@@ -593,9 +607,13 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 
 	const handleSubmit = async (e) => {
 		e.preventDefault();
-		if (!(await confirmRoleFeedLoss(confirm, formData.role, formData))) return;
+		if (isLoading) return;
 		setIsLoading(true);
 		setError("");
+		if (!(await confirmRoleFeedLoss(confirm, formData.role, formData))) {
+			setIsLoading(false);
+			return;
+		}
 
 		try {
 			await permissionsAPI.updateRole(formData.role, formData);

@@ -37,10 +37,18 @@ export const keepsCalendarFeeds = (perms) =>
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+const noRestore = (users) =>
+	`giving the access back does not restore the links: ${
+		users > 1 ? "the owners have" : "the owner has"
+	} to create new feeds.`;
+
 export const feedDeletionMessage = (feeds, users) =>
 	`This deletes ${plural(feeds, "calendar feed")}${
-		users ? ` belonging to ${plural(users, "user")}` : ""
-	}. Calendar apps subscribed to them stop updating, and giving the access back does not restore the links: the owners have to create new feeds.`;
+		users > 1 ? ` belonging to ${plural(users, "user")}` : ""
+	}. Calendar apps subscribed to ${feeds === 1 ? "it stop" : "them stop"} updating, and ${noRestore(users)}`;
+
+export const feedCheckFailedMessage = (who) =>
+	`Could not check whether ${who} calendar feeds. If so, saving deletes them, calendar apps subscribed to them stop updating, and ${noRestore(2)}`;
 
 export const feedUrl = (path) =>
 	path

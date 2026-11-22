@@ -618,7 +618,7 @@ func (h *CalendarHandler) DeleteFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refused {
-		Error(w, http.StatusForbidden, "Cannot delete a feed owned by a user whose role holds permissions you do not have")
+		Error(w, http.StatusNotFound, "Calendar feed not found")
 		return
 	}
 	if owner == "" {
@@ -728,7 +728,7 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	release, ok := h.writes.tryAcquire(hostctx.TenantHostKey(r.Context()), "feed:"+feed.ID)
+	release, ok := h.writes.tryAcquire(hostctx.TenantHostKey(r.Context()), "user:"+feed.UserID)
 	if !ok {
 		w.Header().Set("Retry-After", feedBusyRetryAfter)
 		w.Header().Set("Cache-Control", "no-store")
@@ -781,7 +781,21 @@ func (h *CalendarHandler) RoleFeedCount(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *CalendarHandler) UserFeedCount(w http.ResponseWriter, r *http.Request) {
-	feeds, err := h.store.CountFeedsForUser(r.Context(), chi.URLParam(r, "userId"))
+	u, err := h.users.GetByID(r.Context(), chi.URLParam(r, "userId"))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && u == nil) {
+		Error(w, http.StatusNotFound, "User not found")
+		return
+	}
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to load user")
+		return
+	}
+	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if !roleCovers(r.Context(), h.permissions, callerRole, u.Role) {
+		Error(w, http.StatusForbidden, "Cannot view a user with a higher-privilege role")
+		return
+	}
+	feeds, err := h.store.CountFeedsForUser(r.Context(), u.ID)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to count calendar feeds")
 		return

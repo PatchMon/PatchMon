@@ -683,8 +683,17 @@ func TestCalendarAdminFeedDeleteNeedsCoveringRole(t *testing.T) {
 		CanManageSettings: true, CanViewCalendar: true, CanSubscribeCalendar: true})
 	id, _ := f.create(`{"name":"Ops"}`)
 	f.exec(`UPDATE users SET role = 'cal_top' WHERE id = 'u-owner'`)
-	if code, out := f.as("u-admin", "cal_admin", f.h.DeleteFeed, http.MethodDelete, "/", "", "id", id); code != http.StatusForbidden {
-		t.Fatalf("delete of a higher role's feed = %d %s, want 403", code, out)
+	if code, out := f.as("u-admin", "cal_admin", f.h.DeleteFeed, http.MethodDelete, "/", "", "id", id); code != http.StatusNotFound {
+		t.Fatalf("delete of a higher role's feed = %d %s, want 404 like a missing feed", code, out)
+	}
+	if code, _ := f.as("u-admin", "cal_admin", f.h.DeleteFeed, http.MethodDelete, "/", "", "id", "no-such-feed"); code != http.StatusNotFound {
+		t.Fatalf("delete of a missing feed = %d", code)
+	}
+	if code, _ := f.as("u-admin", "cal_admin", f.h.UserFeedCount, http.MethodGet, "/", "", "userId", "u-owner"); code != http.StatusForbidden {
+		t.Fatalf("feed count of a higher role's user = %d, want 403", code)
+	}
+	if code, _ := f.as("u-admin", "cal_admin", f.h.UserFeedCount, http.MethodGet, "/", "", "userId", "no-such-user"); code != http.StatusNotFound {
+		t.Fatalf("feed count of a missing user = %d, want 404", code)
 	}
 	if n := f.count(`SELECT COUNT(*) FROM calendar_feeds`); n != 1 {
 		t.Fatalf("feeds after refused delete = %d", n)
@@ -746,7 +755,7 @@ func TestCalendarWriteSlotsAreCappedPerProcessContextAndKey(t *testing.T) {
 	a1()
 	a1()
 	c1()
-	if s.inUse != 4 || s.held["a"] != 2 || s.keys["feed:1"] != 1 || s.held["c"] != 0 {
+	if s.inUse != 4 || s.held["a"] != 2 || s.keys["a|feed:1"] != 1 || s.held["c"] != 0 {
 		t.Fatalf("a release counts once: inUse=%d held=%v keys=%v", s.inUse, s.held, s.keys)
 	}
 }
@@ -1017,4 +1026,37 @@ func TestRoleUpdateIsAudited(t *testing.T) {
 		t.Fatalf("role audit actor=%s details=%s", actor, details)
 	}
 	t.Logf("role_permissions_updated: actor=%s details=%s", actor, details)
+}
+
+func TestCalendarWriteSlotsAreCappedPerFeedOwner(t *testing.T) {
+	f := newCalendarFixture(t)
+	_, first := f.create(`{"name":"One"}`)
+	_, second := f.create(`{"name":"Two"}`)
+	code, out := f.as("u-other", "cal_viewer", f.h.CreateFeed, http.MethodPost, "/", `{"name":"Other"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s", code, out)
+	}
+	var res struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	f.h.writes = newWriteSlots(32, 4, 8, 2)
+	for range 2 {
+		if _, ok := f.h.writes.tryAcquire("", "user:u-owner"); !ok {
+			t.Fatal("slot")
+		}
+	}
+	for _, p := range []string{first, second} {
+		if code, _, _ := f.fetch(p); code != http.StatusServiceUnavailable {
+			t.Fatalf("another feed of an owner already holding 2 slots = %d, want 503", code)
+		}
+	}
+	if code, _, _ := f.fetch(res.Path); code != http.StatusOK {
+		t.Fatalf("another owner's feed = %d, want 200", code)
+	}
+	if code, out := f.as("u-admin", "cal_admin", f.h.UserFeedCount, http.MethodGet, "/", "", "userId", "u-owner"); code != http.StatusOK || out != "{\"feeds\":2}\n" {
+		t.Fatalf("feed count = %d %q", code, out)
+	}
 }

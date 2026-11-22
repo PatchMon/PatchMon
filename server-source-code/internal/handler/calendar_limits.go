@@ -141,6 +141,7 @@ func newWriteSlots(total, reserve, perCtx, perKey int) *writeSlots {
 }
 
 func (s *writeSlots) tryAcquire(ctxKey, key string) (func(), bool) {
+	key = ctxKey + "|" + key
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
