@@ -983,22 +983,21 @@ func TestRebuildBudgetOverdraftIsRepaid(t *testing.T) {
 		t.Fatalf("a rebuild larger than the bucket runs when the bucket is full: %+v", stats)
 	}
 	st, _ := f.store.BuildState(f.ctx)
-	if st.BudgetTokens > -90_000 {
-		t.Fatalf("the bucket must go into debt: %d tokens", st.BudgetTokens)
+	if st.BudgetTokens != -rebuildBudgetRows {
+		t.Fatalf("the bucket must go into debt, at most one bucket deep: %d tokens", st.BudgetTokens)
 	}
 	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_start}', '"23:59"') WHERE host_id = 'h00007'`)
-	gen := f.generator(testNow.Add(11 * time.Minute))
+	gen := f.generator(testNow.Add(2 * time.Minute))
 	_, err := gen.Rebuild(f.ctx, false)
 	cool, ok := errors.AsType[*RebuildCooldownError](err)
-	debtMinutes := float64(-st.BudgetTokens) / float64(rebuildBudgetRows) * 5
-	if !ok || cool.RetryAfter.Minutes() < debtMinutes-11 || cool.RetryAfter.Minutes() > debtMinutes {
-		t.Fatalf("a small edit ten minutes later must wait for the debt (%.0f min): %v", debtMinutes, err)
+	if !ok || cool.RetryAfter < 3*time.Minute || cool.RetryAfter > 6*time.Minute {
+		t.Fatalf("a small edit a minute later must wait for the debt: %v", err)
 	}
 	f.exec(`UPDATE calendar_build_state SET budget_tokens = $1`, rebuildBudgetRows)
 	if _, err := gen.Rebuild(f.ctx, false); err == nil {
 		t.Fatalf("a refused context must not plan again until its refusal ends")
 	}
-	if _, err := f.generator(testNow.Add(11*time.Minute)).Rebuild(f.ctx, false); err != nil {
+	if _, err := f.generator(testNow.Add(2*time.Minute)).Rebuild(f.ctx, false); err != nil {
 		t.Fatalf("with the debt paid the edit runs: %v", err)
 	}
 	if stats, err := gen.Rebuild(f.ctx, true); err != nil || !stats.Full {
@@ -1047,7 +1046,82 @@ func TestFeedsServeStoredRowsWhilePending(t *testing.T) {
 	if res := build(week, "UTC"); fromTable(res, KindPolicyWindow) || res.Events[0].Start.Hour() != 6 {
 		t.Fatalf("pending: the page stays exact")
 	}
-	if res := build(feed, "Europe/Paris"); !fromTable(res, KindPolicyWindow) {
-		t.Fatalf("a time zone change keeps feeds on the stored rows")
+	if res := build(feed, "Europe/Paris"); fromTable(res, KindPolicyWindow) {
+		t.Fatalf("stored rows built for another org time zone must not be served")
+	}
+	f.exec(`UPDATE calendar_changes SET created_at = $1`, testNow.Add(-16*time.Minute))
+	if res := build(feed, "UTC"); fromTable(res, KindPolicyWindow) {
+		t.Fatalf("changes pending for more than 15 minutes must not be served stale")
+	}
+}
+
+func TestDebtDoesNotKeepDeletedPoliciesInFeeds(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 200, 10)
+	old := rebuildBudgetRows
+	rebuildBudgetRows = 10_000
+	defer func() { rebuildBudgetRows = old }()
+	f.rebuild(testNow, true)
+	f.exec(`UPDATE policies SET settings = jsonb_set(settings, '{schedule,window_minutes}', '90')`)
+	f.rebuild(testNow.Add(time.Minute), false)
+	st, _ := f.store.BuildState(f.ctx)
+	if st.BudgetTokens < -rebuildBudgetRows {
+		t.Fatalf("one rebuild left %d tokens, more than one bucket of debt", st.BudgetTokens)
+	}
+	f.exec(`DELETE FROM hosts WHERE id = 'h00017'`)
+	f.exec(`DELETE FROM policies WHERE id = 'pol07'`)
+	if _, err := f.generator(testNow.Add(2*time.Minute)).Rebuild(f.ctx, false); err == nil {
+		t.Fatalf("the deletion must wait for the debt")
+	}
+	q := Query{From: testNow.Add(-FeedPast), To: testNow.Add(FeedFuture), Kinds: []Kind{KindPolicyWindow}, AllowStale: true}
+	res, err := NewBuilder(f.store).WithClock(func() time.Time { return testNow.Add(2 * time.Minute) }).Build(f.ctx, Viewer{Perms: allPerms}, Env{OrgTimezone: "UTC"}, q)
+	if err != nil || !fromTable(res, KindPolicyWindow) {
+		t.Fatalf("feed: %v %v", err, res.fromTable)
+	}
+	for _, e := range res.Events {
+		if e.Refs.PolicyID == "pol07" {
+			t.Fatalf("a deleted policy is still served: %s", e.Title)
+		}
+		if slices.Contains(e.Refs.HostIDs, "h00017") {
+			t.Fatalf("a deleted host is still listed in %s", e.Title)
+		}
+	}
+}
+
+func TestTimezoneRebuildIsNotCharged(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 200, 10)
+	f.exec(`UPDATE policies SET settings = settings #- '{schedule,timezone}'`)
+	f.exec(`DELETE FROM calendar_changes`)
+	old := rebuildBudgetRows
+	rebuildBudgetRows = 10_000
+	defer func() { rebuildBudgetRows = old }()
+	f.rebuild(testNow, true)
+	f.exec(`UPDATE policies SET settings = jsonb_set(settings, '{schedule,window_minutes}', '90')`)
+	f.rebuild(testNow.Add(time.Minute), false)
+	gen := NewGenerator(f.store, func(*string) string { return "Europe/Paris" }, nil).WithClock(func() time.Time { return testNow.Add(2 * time.Minute) })
+	stats, err := gen.Rebuild(f.ctx, false)
+	if err != nil || !stats.Full || stats.Sets == 0 {
+		t.Fatalf("an org time zone change must rebuild even in debt: %+v %v", stats, err)
+	}
+}
+
+func TestRefusalIgnoredWithoutState(t *testing.T) {
+	f := newMatFixture(t)
+	seedPerHostWindows(f, 200, 10)
+	old := rebuildBudgetRows
+	rebuildBudgetRows = 10_000
+	defer func() { rebuildBudgetRows = old }()
+	f.rebuild(testNow, true)
+	f.exec(`UPDATE policies SET settings = jsonb_set(settings, '{schedule,window_minutes}', '90')`)
+	f.rebuild(testNow.Add(time.Minute), false)
+	f.exec(`UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,window_start}', '"23:59"') WHERE host_id = 'h00007'`)
+	gen := f.generator(testNow.Add(2 * time.Minute))
+	if _, err := gen.Rebuild(f.ctx, false); err == nil {
+		t.Fatalf("want a refusal")
+	}
+	f.exec(`DELETE FROM calendar_build_state`)
+	if stats, err := gen.Rebuild(f.ctx, false); err != nil || !stats.Full {
+		t.Fatalf("with no stored state the cached refusal must not apply: %+v %v", stats, err)
 	}
 }

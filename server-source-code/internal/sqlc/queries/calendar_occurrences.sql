@@ -81,7 +81,8 @@ ORDER BY id;
 -- name: CalendarWindowSetIDs :many
 SELECT s.id
 FROM calendar_window_sets s
-WHERE (sqlc.narg(policy_ids)::TEXT[] IS NULL OR s.policy_id = ANY(sqlc.narg(policy_ids)::TEXT[]))
+WHERE EXISTS (SELECT 1 FROM policies p WHERE p.id = s.policy_id)
+  AND (sqlc.narg(policy_ids)::TEXT[] IS NULL OR s.policy_id = ANY(sqlc.narg(policy_ids)::TEXT[]))
   AND NOT (s.policy_id = ANY(@hidden_policies::TEXT[]))
   AND (sqlc.narg(group_ids)::TEXT[] IS NULL OR EXISTS (
        SELECT 1 FROM calendar_window_set_hosts sh
@@ -109,9 +110,12 @@ ORDER BY o.starts_at DESC, o.source_id DESC, o.set_id DESC
 LIMIT @max_rows::INT;
 
 -- name: CalendarWindowSets :many
-SELECT id, host_count, host_ids, group_ids, first_host_id, timezone, policy_name
-FROM calendar_window_sets
-WHERE id = ANY(@set_ids::TEXT[]);
+SELECT s.id, s.host_count,
+       ARRAY(SELECT x FROM unnest(s.host_ids) WITH ORDINALITY AS u(x, n) WHERE EXISTS (SELECT 1 FROM hosts h WHERE h.id = u.x) ORDER BY u.n)::TEXT[] AS host_ids,
+       s.group_ids, s.first_host_id, s.timezone, p.name::TEXT AS policy_name
+FROM calendar_window_sets s
+JOIN policies p ON p.id = s.policy_id
+WHERE s.id = ANY(@set_ids::TEXT[]);
 -- name: CalendarWindowSetsInGroups :many
 SELECT sh.set_id::TEXT AS id,
        MIN(sh.host_id)::TEXT AS first_host_id,
@@ -120,6 +124,7 @@ SELECT sh.set_id::TEXT AS id,
        COALESCE((SELECT array_agg(DISTINCT m2.host_group_id ORDER BY m2.host_group_id) FROM host_group_memberships m2
                  WHERE m2.host_id = ANY(array_agg(sh.host_id))), '{}')::TEXT[] AS group_ids
 FROM calendar_window_set_hosts sh
+JOIN hosts h ON h.id = sh.host_id
 WHERE sh.set_id = ANY(@set_ids::TEXT[])
   AND EXISTS (SELECT 1 FROM host_group_memberships m WHERE m.host_id = sh.host_id AND m.host_group_id = ANY(@group_ids::TEXT[]))
 GROUP BY sh.set_id;

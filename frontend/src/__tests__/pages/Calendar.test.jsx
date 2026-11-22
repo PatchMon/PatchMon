@@ -429,5 +429,13 @@ describe("Calendar page", () => {
 			screen.queryByText("Could not load calendar events"),
 		).not.toBeInTheDocument();
 		expect(api.events).toHaveBeenCalledTimes(4);
+		api.events.mockImplementation(() => new Promise(() => {}));
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(
+			await screen.findByText("Calendar is busy, retrying"),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText("The calendar is busy. Try again in a few seconds."),
+		).not.toBeInTheDocument();
 	});
 });

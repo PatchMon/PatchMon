@@ -27,17 +27,21 @@ import (
 )
 
 const (
-	maxCalendarFeedsPerUser = 25
-	maxFeedNameLen          = 100
-	maxFeedFilterItems      = 100
-	maxFeedHiddenItems      = 500
-	maxFeedFilterValueLen   = 256
-	feedSecretBytes         = 32
-	feedUserAgentMax        = 256
-	feedBusyWait            = 3 * time.Second
-	calendarWriteTimeout    = 30 * time.Second
-	feedBusyRetryAfter      = "60"
-	calendarBusyRetryAfter  = "5"
+	maxCalendarFeedsPerUser    = 25
+	maxFeedNameLen             = 100
+	maxFeedFilterItems         = 100
+	maxFeedHiddenItems         = 500
+	maxFeedFilterValueLen      = 256
+	feedSecretBytes            = 32
+	feedUserAgentMax           = 256
+	feedBusyWait               = 3 * time.Second
+	calendarWriteTimeout       = 30 * time.Second
+	maxCalendarWriteTimeout    = 120 * time.Second
+	approxEventBytes           = 400
+	writeBytesPerSecond        = 16 << 10
+	expansionsPerContextMinute = 600
+	feedBusyRetryAfter         = "60"
+	calendarBusyRetryAfter     = "5"
 )
 
 const (
@@ -66,12 +70,32 @@ type CalendarHandler struct {
 	writeTimeout time.Duration
 }
 
-func (h *CalendarHandler) limitWrite(w http.ResponseWriter) func() {
+func (h *CalendarHandler) limitWrite(w http.ResponseWriter, events int) func() {
+	limit := h.writeTimeout + time.Duration(events*approxEventBytes/writeBytesPerSecond)*time.Second
 	rc := http.NewResponseController(w)
-	if rc.SetWriteDeadline(time.Now().Add(h.writeTimeout)) != nil {
+	if rc.SetWriteDeadline(time.Now().Add(min(limit, maxCalendarWriteTimeout))) != nil {
 		return func() {}
 	}
 	return func() { _ = rc.SetWriteDeadline(time.Time{}) }
+}
+
+func (h *CalendarHandler) admitExpansion(ctx context.Context) error {
+	rdb := hostctx.RedisFromContext(ctx)
+	if rdb == nil {
+		return nil
+	}
+	key := hostctx.TenantKey(ctx, "ratelimit:context:calendar-expansion")
+	n, err := rdb.Incr(ctx, key).Result()
+	if err != nil {
+		return nil
+	}
+	if n == 1 {
+		_ = rdb.Expire(ctx, key, time.Minute).Err()
+	}
+	if n > expansionsPerContextMinute {
+		return calendar.ErrBusy
+	}
+	return nil
 }
 
 func (h *CalendarHandler) WithRebuild(n *CalendarRebuildNotifier) *CalendarHandler {
@@ -88,8 +112,10 @@ func NewCalendarHandler(cs *store.CalendarStore, users *store.UsersStore, permis
 	if log == nil {
 		log = slog.Default()
 	}
-	return &CalendarHandler{store: cs, builder: calendar.NewBuilder(cs), users: users, permissions: permissions, settings: settings,
+	h := &CalendarHandler{store: cs, builder: calendar.NewBuilder(cs), users: users, permissions: permissions, settings: settings,
 		audit: audit, modules: modules, cfg: cfg, log: log, now: time.Now, writeTimeout: calendarWriteTimeout}
+	h.builder.WithExpansionAdmission(h.admitExpansion)
+	return h
 }
 
 type FeedFilter struct {
@@ -253,7 +279,6 @@ func splitList(v string) []string {
 }
 
 func (h *CalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
-	defer h.limitWrite(w)()
 	v, ok := h.sessionViewer(r)
 	if !ok || !calendar.CanSeeCalendar(v.Perms) {
 		Error(w, http.StatusForbidden, "Insufficient permissions")
@@ -308,7 +333,7 @@ func (h *CalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, context.Canceled) {
 		return
 	}
-	if errors.Is(err, calendar.ErrBusy) {
+	if errors.Is(err, calendar.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
 		w.Header().Set("Retry-After", calendarBusyRetryAfter)
 		errorCode(w, http.StatusTooManyRequests, "The calendar is busy, try again in a few seconds", "calendar_busy")
 		return
@@ -318,6 +343,7 @@ func (h *CalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to load calendar")
 		return
 	}
+	defer h.limitWrite(w, len(res.Events))()
 	JSON(w, http.StatusOK, res)
 }
 
@@ -647,7 +673,6 @@ func (h *CalendarHandler) feedViewer(ctx context.Context, feedID, secret string)
 }
 
 func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
-	defer h.limitWrite(w)()
 	feed, s, v, ok := h.feedViewer(r.Context(), chi.URLParam(r, "feedId"), chi.URLParam(r, "secret"))
 	if !ok {
 		feedNotFound(w)
@@ -664,7 +689,7 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, context.Canceled) {
 		return
 	}
-	if errors.Is(err, calendar.ErrBusy) {
+	if errors.Is(err, calendar.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
 		w.Header().Set("Retry-After", feedBusyRetryAfter)
 		w.Header().Set("Cache-Control", "no-store")
 		Error(w, http.StatusServiceUnavailable, "The calendar is busy, try again shortly")
@@ -697,6 +722,7 @@ func (h *CalendarHandler) ServeFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	defer h.limitWrite(w, len(res.Events))()
 	w.WriteHeader(http.StatusOK)
 	if err := calendar.WriteICS(w, res.Events, opts); err != nil {
 		h.log.Warn("calendar feed: write failed", "feed_id", feed.ID, "error", err)

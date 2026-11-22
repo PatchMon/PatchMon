@@ -67,6 +67,7 @@ type Builder struct {
 	rebuild   func(context.Context)
 	gate      *ExpansionGate
 	buildGate *ExpansionGate
+	admit     func(context.Context) error
 }
 
 func NewBuilder(src Source) *Builder {
@@ -80,6 +81,11 @@ func (b *Builder) WithClock(now func() time.Time) *Builder {
 
 func (b *Builder) WithGate(g *ExpansionGate) *Builder {
 	b.gate = g
+	return b
+}
+
+func (b *Builder) WithExpansionAdmission(fn func(context.Context) error) *Builder {
+	b.admit = fn
 	return b
 }
 
@@ -103,6 +109,11 @@ func (b *Builder) WithRebuildRequest(fn func(context.Context)) *Builder {
 func (b *Builder) gated(bd *build, step func() error) func() error {
 	return func() error {
 		key := hostctx.TenantHostKey(bd.ctx)
+		if b.admit != nil {
+			if err := b.admit(bd.ctx); err != nil {
+				return err
+			}
+		}
 		release, ok := b.gate.TryAcquire(key)
 		if !ok {
 			(*bd.buildRelease)()

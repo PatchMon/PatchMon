@@ -247,7 +247,8 @@ func (q *Queries) CalendarWindowRowsDesc(ctx context.Context, arg CalendarWindow
 const calendarWindowSetIDs = `-- name: CalendarWindowSetIDs :many
 SELECT s.id
 FROM calendar_window_sets s
-WHERE ($1::TEXT[] IS NULL OR s.policy_id = ANY($1::TEXT[]))
+WHERE EXISTS (SELECT 1 FROM policies p WHERE p.id = s.policy_id)
+  AND ($1::TEXT[] IS NULL OR s.policy_id = ANY($1::TEXT[]))
   AND NOT (s.policy_id = ANY($2::TEXT[]))
   AND ($3::TEXT[] IS NULL OR EXISTS (
        SELECT 1 FROM calendar_window_set_hosts sh
@@ -282,9 +283,12 @@ func (q *Queries) CalendarWindowSetIDs(ctx context.Context, arg CalendarWindowSe
 }
 
 const calendarWindowSets = `-- name: CalendarWindowSets :many
-SELECT id, host_count, host_ids, group_ids, first_host_id, timezone, policy_name
-FROM calendar_window_sets
-WHERE id = ANY($1::TEXT[])
+SELECT s.id, s.host_count,
+       ARRAY(SELECT x FROM unnest(s.host_ids) WITH ORDINALITY AS u(x, n) WHERE EXISTS (SELECT 1 FROM hosts h WHERE h.id = u.x) ORDER BY u.n)::TEXT[] AS host_ids,
+       s.group_ids, s.first_host_id, s.timezone, p.name::TEXT AS policy_name
+FROM calendar_window_sets s
+JOIN policies p ON p.id = s.policy_id
+WHERE s.id = ANY($1::TEXT[])
 `
 
 type CalendarWindowSetsRow struct {
@@ -333,6 +337,7 @@ SELECT sh.set_id::TEXT AS id,
        COALESCE((SELECT array_agg(DISTINCT m2.host_group_id ORDER BY m2.host_group_id) FROM host_group_memberships m2
                  WHERE m2.host_id = ANY(array_agg(sh.host_id))), '{}')::TEXT[] AS group_ids
 FROM calendar_window_set_hosts sh
+JOIN hosts h ON h.id = sh.host_id
 WHERE sh.set_id = ANY($1::TEXT[])
   AND EXISTS (SELECT 1 FROM host_group_memberships m WHERE m.host_id = sh.host_id AND m.host_group_id = ANY($2::TEXT[]))
 GROUP BY sh.set_id

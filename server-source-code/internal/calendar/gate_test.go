@@ -223,3 +223,18 @@ func TestSlowContextsDoNotStarveOthers(t *testing.T) {
 		t.Fatalf("other contexts: ok=%d busy=%d while three contexts expand on request", ok, busy)
 	}
 }
+
+func TestExpansionAdmissionRefusesBeforeExpanding(t *testing.T) {
+	src := &slowLayers{fakeSource: &fakeSource{layers: perHostWindowLayers(4, 2)}, running: map[string]int{}, peak: map[string]int{}}
+	q := Query{From: testNow, To: testNow.Add(24 * time.Hour), Kinds: []Kind{KindPolicyWindow, KindPatchRun}}
+	_, err := NewBuilder(src).WithExpansionAdmission(func(context.Context) error { return ErrBusy }).WithClock(func() time.Time { return testNow }).
+		Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q)
+	if !errors.Is(err, ErrBusy) || src.peakAll != 0 {
+		t.Fatalf("err=%v expansions=%d", err, src.peakAll)
+	}
+	q.Kinds = []Kind{KindPatchRun}
+	if _, err := NewBuilder(src).WithExpansionAdmission(func(context.Context) error { return ErrBusy }).WithClock(func() time.Time { return testNow }).
+		Build(context.Background(), Viewer{Perms: allPerms}, Env{}, q); err != nil {
+		t.Fatalf("a read that needs no expansion is not counted: %v", err)
+	}
+}

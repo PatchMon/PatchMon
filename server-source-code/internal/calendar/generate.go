@@ -115,7 +115,10 @@ func (g *Generator) rebuild(ctx context.Context, daily, onlyIfMissing bool) (Reb
 	now := g.now().UTC().Truncate(time.Second)
 	if !daily {
 		if wait, refused := g.refusedUntil(ctx, now); refused {
-			return RebuildStats{}, &RebuildCooldownError{RetryAfter: wait}
+			if st, err := g.st.BuildState(ctx); err != nil || st != nil {
+				return RebuildStats{}, &RebuildCooldownError{RetryAfter: wait}
+			}
+			g.refusals.Delete(hostctx.TenantHostKey(ctx))
 		}
 	}
 	var stats RebuildStats
@@ -144,7 +147,7 @@ func (g *Generator) rebuild(ctx context.Context, daily, onlyIfMissing bool) (Reb
 			stats.Skipped = true
 			return nil
 		}
-		exempt := daily || prev == nil
+		exempt := daily || prev == nil || tzChanged
 		tokens := budgetTokens(prev, now)
 		if !exempt && tokens <= 0 {
 			return budgetWaitFor(tokens, 1)
@@ -187,7 +190,7 @@ func (g *Generator) rebuild(ctx context.Context, daily, onlyIfMissing bool) (Reb
 			if need := min(cost, rebuildBudgetRows); tokens < need {
 				return budgetWaitFor(tokens, need)
 			}
-			next.BudgetAt, next.BudgetTokens = now, tokens-cost
+			next.BudgetAt, next.BudgetTokens = now, max(tokens-cost, -rebuildBudgetRows)
 		}
 		if wp != nil {
 			if err := g.applyWindows(ctx, tx, wp, prev, &next, &stats); err != nil {

@@ -530,3 +530,19 @@ func TestCalendarFeedCutsOffAStalledReader(t *testing.T) {
 		t.Fatalf("write deadlines %v: want one set and one cleared", w.deadlines)
 	}
 }
+
+func TestCalendarDeadlineAnswersBusy(t *testing.T) {
+	f := newCalendarFixture(t)
+	f.h.builder.WithGate(calendar.NewExpansionGate(0, 0))
+	from := time.Now().UTC().Add(300 * 24 * time.Hour).Format(time.RFC3339)
+	to := time.Now().UTC().Add(301 * 24 * time.Hour).Format(time.RFC3339)
+	base, cancel := context.WithTimeout(hostctx.WithDB(context.Background(), f.d), 100*time.Millisecond)
+	defer cancel()
+	ctx := context.WithValue(context.WithValue(context.WithValue(base, chi.RouteCtxKey, chi.NewRouteContext()),
+		middleware.UserRoleKey, "cal_viewer"), middleware.UserIDKey, "u-owner")
+	rec := httptest.NewRecorder()
+	f.h.Events(rec, httptest.NewRequest(http.MethodGet, "/calendar/events?from="+from+"&to="+to, nil).WithContext(ctx))
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "calendar_busy") {
+		t.Fatalf("events past their deadline = %d %s", rec.Code, rec.Body.String())
+	}
+}

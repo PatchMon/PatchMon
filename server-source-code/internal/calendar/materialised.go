@@ -14,7 +14,10 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
-const staleRebuildAfter = 10 * time.Minute
+const (
+	staleRebuildAfter = 10 * time.Minute
+	staleFeedLimit    = 15 * time.Minute
+)
 
 var staleLog = struct {
 	sync.Mutex
@@ -46,14 +49,14 @@ func (b *Builder) useMaterialised(ctx context.Context, bd *build, kinds []Kind) 
 		snap.Close(ctx)
 		return fmt.Errorf("calendar state: %w", err)
 	}
-	stale := bd.q.AllowStale
 	tzChanged := st != nil && st.OrgTimezone != bd.env.OrgTimezone
-	if st == nil || (tzChanged && !stale) {
+	stale := bd.q.AllowStale && st != nil && (st.OldestPending.IsZero() || bd.now.Sub(st.OldestPending) <= staleFeedLimit)
+	if st == nil || tzChanged {
 		snap.Close(ctx)
 		b.requestRebuild(ctx)
 		return nil
 	}
-	if st.PendingWindows || st.PendingReports || tzChanged {
+	if st.PendingWindows || st.PendingReports {
 		bd.rebuildAfter = true
 		if !st.OldestPending.IsZero() && bd.now.Sub(st.OldestPending) > staleRebuildAfter {
 			logStaleRebuild(bd.env.ContextHost, st.OldestPending, bd.now)

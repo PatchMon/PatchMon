@@ -99,6 +99,11 @@ const CalendarPage = ({ prefs }) => {
 		enabled: !noKinds,
 		placeholderData: keepPreviousData,
 	});
+	const [busyRetry, setBusyRetry] = useState(false);
+	useEffect(() => {
+		if (isCalendarBusy(eventsQuery.error)) setBusyRetry(true);
+		else if (eventsQuery.isSuccess) setBusyRetry(false);
+	}, [eventsQuery.error, eventsQuery.isSuccess]);
 	const groupsQuery = useQuery({ ...hostGroupsQuery, enabled: canViewHosts() });
 	const policiesQuery = useQuery({
 		...policiesListQuery,
@@ -307,34 +312,38 @@ const CalendarPage = ({ prefs }) => {
 					onClear={() => setFilters({ ...EMPTY_FILTERS })}
 				/>
 			</div>
-			{!eventsQuery.isError && isCalendarBusy(eventsQuery.failureReason) && (
-				<div
-					role="status"
-					className="bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md p-4 flex items-center gap-3"
-				>
-					<RefreshCw className="h-5 w-5 text-warning-500 animate-spin flex-shrink-0" />
-					<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
-						Calendar is busy, retrying
-					</p>
-				</div>
-			)}
-			{eventsQuery.isError && isCalendarBusy(eventsQuery.error) && (
-				<div className="bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md p-4 flex items-start gap-3">
-					<AlertTriangle className="h-5 w-5 text-warning-500 flex-shrink-0" />
-					<div>
+			{(isCalendarBusy(eventsQuery.failureReason) ||
+				(busyRetry && eventsQuery.isFetching)) &&
+				!eventsQuery.isError && (
+					<div
+						role="status"
+						className="bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md p-4 flex items-center gap-3"
+					>
+						<RefreshCw className="h-5 w-5 text-warning-500 animate-spin flex-shrink-0" />
 						<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
-							The calendar is busy. Try again in a few seconds.
+							Calendar is busy, retrying
 						</p>
-						<button
-							type="button"
-							onClick={() => eventsQuery.refetch()}
-							className="mt-2 btn-warning text-xs min-h-[44px] md:min-h-0"
-						>
-							Try again
-						</button>
 					</div>
-				</div>
-			)}
+				)}
+			{eventsQuery.isError &&
+				isCalendarBusy(eventsQuery.error) &&
+				!eventsQuery.isFetching && (
+					<div className="bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 rounded-md p-4 flex items-start gap-3">
+						<AlertTriangle className="h-5 w-5 text-warning-500 flex-shrink-0" />
+						<div>
+							<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
+								The calendar is busy. Try again in a few seconds.
+							</p>
+							<button
+								type="button"
+								onClick={() => eventsQuery.refetch()}
+								className="mt-2 btn-warning text-xs min-h-[44px] md:min-h-0"
+							>
+								Try again
+							</button>
+						</div>
+					</div>
+				)}
 			{eventsQuery.isError && !isCalendarBusy(eventsQuery.error) && (
 				<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex items-start gap-3">
 					<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />
